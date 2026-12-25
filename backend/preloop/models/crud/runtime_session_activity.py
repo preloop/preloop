@@ -3200,7 +3200,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         account_id: Any,
         managed_agent_id: Any,
         tool_names: Sequence[str],
-        arguments_hashes: Sequence[str],
+        call_digests: Sequence[str],
         since: datetime,
     ) -> Optional[UUID]:
         """Return the session whose permission hook just reported this call.
@@ -3214,7 +3214,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             account_id: Account that owns the agent.
             managed_agent_id: Authenticated agent that made the call.
             tool_names: Names under which the hook may have reported the tool.
-            arguments_hashes: Accepted hashes of the call's arguments.
+            call_digests: Accepted keyed digests of the call's exact arguments.
             since: Oldest report to consider.
 
         Returns:
@@ -3235,7 +3235,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 self.model.activity_type == "tool_call",
                 self.model.tool_name.in_(tool_names),
                 self.model.metadata_["origin"].astext == "native_hook",
-                self.model.metadata_["arguments_hash"].astext.in_(arguments_hashes),
+                self.model.metadata_["call_digest"].astext.in_(call_digests),
                 self.model.metadata_["managed_agent_id"].astext
                 == str(managed_agent_id),
             )

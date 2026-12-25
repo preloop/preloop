@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_runtime_session_activity
-from preloop.services.approval_attribution import CallerAttribution
+from preloop.services.approval_attribution import CallerAttribution, call_digest
 from preloop.services.approval_helper import require_approval
 from preloop.services.approval_service import ApprovalService
 from tests.endpoints.test_agent_items_durable_credential import DurableWorld
@@ -159,8 +159,6 @@ async def _hook(
 
 def _report(world: FirewallWorld, session_id: uuid.UUID, **metadata: Any) -> None:
     """Store a hook report without going through the endpoint."""
-    from preloop.services.dynamic_fastmcp import _hash_arguments
-
     with Session(world.engine) as db:
         crud_runtime_session_activity.log_tool_call(
             db,
@@ -172,7 +170,7 @@ def _report(world: FirewallWorld, session_id: uuid.UUID, **metadata: Any) -> Non
             metadata={
                 "origin": "native_hook",
                 "managed_agent_id": str(world.agent_id),
-                "arguments_hash": _hash_arguments(ARGUMENTS),
+                "call_digest": call_digest(world.account_id, ARGUMENTS),
                 **metadata,
             },
         )
@@ -257,14 +255,33 @@ async def test_a_builtin_tool_is_left_to_the_firewall(
 
 async def test_justification_does_not_break_the_match(world: FirewallWorld) -> None:
     """The hook sees the justification that the firewall takes out."""
-    from preloop.services.dynamic_fastmcp import _hash_arguments
-
     sent = {**ARGUMENTS, "justification": "Release day"}
-    _report(world, world.session_id, arguments_hash=_hash_arguments(sent))
+    _report(world, world.session_id, call_digest=call_digest(world.account_id, sent))
 
     await _ask(world, justification="Release day")
 
     assert [row.runtime_session_id for row in world.approvals()] == [world.session_id]
+
+
+async def test_a_call_that_differs_in_a_secret_is_another_call(
+    api: httpx.AsyncClient, world: FirewallWorld
+) -> None:
+    """Redacted hashes are equal here, but the session must not be borrowed."""
+    reported = {**ARGUMENTS, "token": "example-one"}
+    await _hook(api, world, "mcp__preloop__deploy_site", reported)
+
+    await _ask(world, arguments={**ARGUMENTS, "token": "example-two"})
+    assert [row.runtime_session_id for row in world.approvals()] == [None]
+
+    await _ask(world, arguments=reported)
+    assert world.session_id in [row.runtime_session_id for row in world.approvals()]
+    with Session(world.engine) as db:
+        (stored,) = (
+            db.query(models.RuntimeSessionActivity.metadata_)
+            .filter_by(account_id=world.account_id, activity_type="tool_call")
+            .all()
+        )
+    assert "example-one" not in str(stored)
 
 
 @pytest.mark.parametrize("case", ["two_sessions", "other_agent", "other_call", "none"])
@@ -278,7 +295,7 @@ async def test_an_uncertain_match_names_no_session(
     elif case == "other_agent":
         _report(world, world.session_id, managed_agent_id=str(uuid.uuid4()))
     elif case == "other_call":
-        _report(world, world.session_id, arguments_hash="0" * 16)
+        _report(world, world.session_id, call_digest="0" * 64)
 
     await _ask(world)
 

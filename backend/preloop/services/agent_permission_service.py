@@ -524,7 +524,7 @@ def parse_mcp_tool_name(tool_name: str) -> Optional[Tuple[str, str]]:
 FIREWALL_DECIDES_REASON = "Preloop's tool firewall decides this call"
 
 
-def _names_preloop_server(tool_name: str) -> bool:
+def names_preloop_server(tool_name: str) -> bool:
     """Whether a hook reported the tool under Preloop's own server label."""
     from preloop.services.builtin_tool_optimizer import PRELOOP_MCP_SERVERS
 
@@ -550,7 +550,7 @@ def _served_by_firewall(db: Any, account_id: str, tool_name: str) -> bool:
     from preloop.tools.builtin_defs import BUILTIN_TOOL_ANNOTATIONS
 
     route = parse_mcp_tool_name(tool_name)
-    if route is None or not _names_preloop_server(tool_name):
+    if route is None or not names_preloop_server(tool_name):
         return False
     if route[1] in BUILTIN_TOOL_ANNOTATIONS:
         return True
@@ -1184,7 +1184,7 @@ async def request_agent_permission(
             approvals_off
             and matched_require is None
             and not flow_policy_label
-            and _names_preloop_server(tool_name)
+            and names_preloop_server(tool_name)
             and await db.run_sync(
                 lambda sync_db: _served_by_firewall(sync_db, account_id, tool_name)
             )

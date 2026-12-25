@@ -22,7 +22,7 @@ from preloop.config import settings
 from preloop.models import models
 from preloop.models.schemas.approval_request import utc_isoformat
 from preloop.models.crud.approval_request import NoteApprovalLimitError
-from preloop.services.approval_attribution import CallerAttribution
+from preloop.services.approval_attribution import CallerAttribution, call_digest
 from preloop.services.approval_outcome import (
     ApprovalOutcome,
     mcp_approval_outcomes,
@@ -189,7 +189,6 @@ async def _hooked_call_session(
     """
     from preloop.models.crud import crud_runtime_session_activity
     from preloop.services.builtin_tool_optimizer import expand_tool_name_match_keys
-    from preloop.services.dynamic_fastmcp import _hash_arguments
 
     if not isinstance(arguments, dict):
         return None
@@ -204,7 +203,7 @@ async def _hooked_call_session(
                     account_id=account_id,
                     managed_agent_id=managed_agent_id,
                     tool_names=sorted(expand_tool_name_match_keys(tool_name)),
-                    arguments_hashes=[_hash_arguments(value) for value in sent],
+                    call_digests=[call_digest(account_id, value) for value in sent],
                     since=datetime.now(timezone.utc) - HOOKED_CALL_WINDOW,
                 )
             )
