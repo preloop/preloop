@@ -15,6 +15,8 @@
   read_contribution_api_v1_contribution__request_id__get
 - H POST /api/v1/contribution/{request_id}/check
   check_contribution_api_v1_contribution__request_id__check_post
+- H POST /api/v1/contribution/{request_id}/link
+  report_contribution_link_api_v1_contribution__request_id__link_post
 - H POST /api/v1/contribution/receipts
   contribution_receipt_api_v1_contribution_receipts_post
 - H GET /api/v1/agent/holds/{request_id}
@@ -39,6 +41,8 @@
   start_agent_conversation_api_v1_agent_conversations_post
 - H POST /api/v1/agent/conversations/{conversation_id}/messages
   send_agent_message_api_v1_agent_conversations__conversation_id__messages_post
+- H POST /api/v1/agent/conversations/{conversation_id}/continue
+  continue_agent_conversation_api_v1_agent_conversations__conversation_id__continue_post
 - H POST /api/v1/agent/conversations/{conversation_id}/end
   end_agent_conversation_api_v1_agent_conversations__conversation_id__end_post
 - H GET /api/v1/agent/conversations/{conversation_id}/events

@@ -1,6 +1,8 @@
 """Private proposal storage. All caller reads require the exact membership."""
 
 from collections.abc import Sequence
+from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from sqlalchemy import literal, select, tuple_
@@ -88,6 +90,83 @@ def previous(db: Session, row: models.Contribution) -> UUID | None:
         .order_by(Proposal.confirmed_at.desc(), Proposal.id.desc())
         .limit(1)
     )
+
+
+# Names read of one kind. More than this is a list nobody reviews by hand.
+MAX_NAMES = 1000
+
+
+def account_names(db: Session, account_id: UUID) -> dict[str, str]:
+    """Collect what the account calls its things, for a local comparison.
+
+    Args:
+        db: Session to read with.
+        account_id: The account whose names are read.
+
+    Returns:
+        The kind of thing each name belongs to, by name. Never sent anywhere.
+    """
+    tracker, organization, project = (
+        models.Tracker,
+        models.Organization,
+        models.Project,
+    )
+    flow, member, server = models.Flow, models.User, models.MCPServer
+    names: dict[str, str] = {}
+
+    def add(kind: str, query: Any) -> None:
+        for row in db.execute(query.limit(MAX_NAMES)):
+            for value in row:
+                if value and str(value).strip():
+                    names.setdefault(str(value).strip(), kind)
+
+    add(
+        "A repository or project in your account",
+        select(project.name, project.slug)
+        .join(organization, organization.id == project.organization_id)
+        .join(tracker, tracker.id == organization.tracker_id)
+        .where(tracker.account_id == account_id, tracker.is_deleted.is_(False)),
+    )
+    add(
+        "An organization in a tracker",
+        select(organization.name)
+        .join(tracker, tracker.id == organization.tracker_id)
+        .where(tracker.account_id == account_id, tracker.is_deleted.is_(False)),
+    )
+    add(
+        "A tracker in your account",
+        select(tracker.name).where(
+            tracker.account_id == account_id, tracker.is_deleted.is_(False)
+        ),
+    )
+    add(
+        "A flow in your account",
+        select(flow.name).where(
+            flow.account_id == account_id, flow.builtin_agent.is_(False)
+        ),
+    )
+    add(
+        "An agent in your account",
+        select(models.ManagedAgent.display_name).where(
+            models.ManagedAgent.account_id == account_id
+        ),
+    )
+    add(
+        "A server in your account",
+        select(server.name).where(server.account_id == account_id),
+    )
+    for url in db.scalars(
+        select(server.url).where(server.account_id == account_id).limit(MAX_NAMES)
+    ):
+        if host := urlsplit(str(url or "")).hostname:
+            names.setdefault(host, "A server address in your account")
+    add(
+        "A person in your account",
+        select(member.full_name, member.username).where(
+            member.account_id == account_id
+        ),
+    )
+    return names
 
 
 def notices(

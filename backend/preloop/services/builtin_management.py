@@ -126,9 +126,12 @@ def admission(
         revision=state["revision"],
         held=frozenset(state["held"]),
         direct=bool(state["direct_writes"]),
-        # Only the person's own words. Never an answer or a tool result.
+        # Only the person's own words. Never an answer, a tool result or a
+        # message the server wrote after a step was done.
         typed=tuple(
-            item.text for item in flow_conversation.messages(db, row.id, limit=200)
+            item.text
+            for item in flow_conversation.messages(db, row.id, limit=200)
+            if item.input_source != "server"
         ),
         release=human_release is not None,
     )

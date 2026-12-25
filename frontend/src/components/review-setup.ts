@@ -1487,6 +1487,7 @@ export class ReviewSetup extends LitElement {
                 >Repositories
                 <input
                   type="search"
+                  data-agent-field="repository"
                   placeholder="Find a repository"
                   .value=${this.query}
                   @input=${(event: Event) => {
@@ -1631,6 +1632,7 @@ export class ReviewSetup extends LitElement {
       <label class="field"
         >Trigger
         <select
+          data-agent-field="trigger"
           @change=${(event: Event) =>
             this.update_({
               trigger: (event.target as HTMLSelectElement)
@@ -2166,6 +2168,7 @@ export class ReviewSetup extends LitElement {
             () => this.renderReceipt(),
           ][this.step]!();
     return html`<section
+      data-agent-form=${this.draftNote ? nothing : 'review.setup'}
       class=${this.loading ? 'sheet loading' : this.step === 2 ? 'sheet confirm' : 'sheet'}
       aria-labelledby="review-title"
     >

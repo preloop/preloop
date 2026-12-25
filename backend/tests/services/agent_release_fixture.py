@@ -23,13 +23,31 @@ WORKFLOWS = f"{SERVICES}/test_plan_workflows.py"
 CONTRIBUTION = f"{SERVICES}/test_contribution.py"
 ACTING = f"{SERVICES}/test_agent_acting.py"
 CLASSES = f"{SERVICES}/test_operation_classes.py"
+GUIDING = f"{SERVICES}/test_agent_guiding.py"
+CAPABILITIES = f"{SERVICES}/test_capabilities.py"
+PUBLIC_TEXT = f"{SERVICES}/test_contribution_text.py"
 
-BACKEND_SUITES = (INJECTION, PANEL, PLANS, WORKFLOWS, CONTRIBUTION, ACTING, CLASSES)
+BACKEND_SUITES = (
+    INJECTION,
+    PANEL,
+    PLANS,
+    WORKFLOWS,
+    CONTRIBUTION,
+    ACTING,
+    CLASSES,
+    GUIDING,
+    CAPABILITIES,
+    PUBLIC_TEXT,
+)
 BROWSER_SUITES = (
     "frontend/src/views/authed/agent-injection.test.ts",
     "frontend/src/components/preloop-agent-panel.test.ts",
     "frontend/src/components/agent-plan.test.ts",
     "frontend/src/components/contribution-confirm.test.ts",
+    "frontend/src/components/agent-fill.test.ts",
+    "frontend/src/components/agent-guide.test.ts",
+    # Runs under Playwright, on the production build of the console.
+    "frontend/tests/csp/agent-guides.spec.ts",
 )
 
 Case = tuple[str, str]
@@ -151,6 +169,80 @@ BROWSER_REQUIRED: Mapping[str, tuple[Case, ...]] = {
             "keeps only the classic fallback when the new console is off",
         ),
         (BROWSER_SUITES[0], "does not request agent data in the old frame"),
+    ),
+    "guiding: every first form opens, is marked and writes nothing": (
+        (BROWSER_SUITES[6], "covers every form of the registry"),
+        (
+            BROWSER_SUITES[6],
+            "a value the person changes keeps their words and loses its mark",
+        ),
+    ),
+    "guiding: marks, no secret and no overwrite": (
+        (
+            BROWSER_SUITES[4],
+            "fills named controls, marks each one and never submits",
+        ),
+        (
+            BROWSER_SUITES[4],
+            "never fills a secret or a field outside the registry",
+        ),
+        (
+            BROWSER_SUITES[4],
+            "keeps what the person entered before and after, and drops the mark "
+            "on an edit",
+        ),
+    ),
+    "guiding: the console moves once and only when asked": (
+        (
+            BROWSER_SUITES[1],
+            "moves by itself once, only for a turn sent here that asked to go",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "does not move without the server’s word, over an open form or after "
+            "a reload",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "brings the conversation back after a reload for the same person only",
+        ),
+    ),
+    "guiding: imitated steps, done lines and verdicts stay text": (
+        (
+            BROWSER_SUITES[1],
+            "renders text that imitates a step, a done line or a verdict as text",
+        ),
+        (
+            BROWSER_SUITES[5],
+            "shows its own label and what stays with the person, and the words as text",
+        ),
+        (
+            BROWSER_SUITES[5],
+            "drops the whole guide for anything it does not know",
+        ),
+        (
+            BROWSER_SUITES[5],
+            "draws nothing for a card with any part it does not know",
+        ),
+    ),
+    "path A: the person posts exactly the approved text": (
+        (
+            BROWSER_SUITES[3],
+            "opens GitHub’s form with exactly the approved text and sends nothing "
+            "itself",
+        ),
+        (
+            BROWSER_SUITES[3],
+            "opens nothing when the address is not the approved text on that page",
+        ),
+        (
+            BROWSER_SUITES[3],
+            "names each blocked passage and offers no confirmation until it is gone",
+        ),
+        (
+            BROWSER_SUITES[3],
+            "keeps a name from the account only after its own tick, in a new review",
+        ),
     ),
 }
 
@@ -317,6 +409,67 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
     ),
     "person-only: listed with its form, refused on every path": (
         (ACTING, "test_person_only_is_listed_as_a_form_and_refused"),
+    ),
+    "guiding: only listed destinations this person may open": (
+        (GUIDING, "test_only_listed_openable_destinations_make_a_card"),
+        (GUIDING, "test_a_destination_needs_the_persons_own_permission"),
+    ),
+    "guiding: fields refuse secrets and leave untyped values empty": (
+        (
+            GUIDING,
+            "test_fill_refuses_secrets_and_unknown_fields_and_empties_untyped_values",
+        ),
+        (GUIDING, "test_a_server_message_never_counts_as_typed"),
+    ),
+    "guiding: done comes from this person's own later record": (
+        (GUIDING, "test_only_this_persons_later_record_finishes_a_step"),
+        (GUIDING, "test_real_handler_record_and_continue_as_a_normal_turn"),
+        (GUIDING, "test_no_client_can_send_a_server_message"),
+        (GUIDING, "test_steps_expire_and_pages_never_finish"),
+    ),
+    "guiding: the GitHub example from installation to tracker": (
+        (GUIDING, "test_github_example_from_installation_to_tracker"),
+        (GUIDING, "test_console_moves_only_when_the_person_asked_to_go"),
+    ),
+    "judging: an unsupported verdict draws no card": (
+        (GUIDING, "test_unsupported_verdicts_are_sent_back"),
+        (GUIDING, "test_lookups_in_one_source_do_not_make_a_not_found"),
+        (GUIDING, "test_no_issue_is_offered_before_the_public_issues_were_searched"),
+    ),
+    "judging: a steered verdict passes the same checks": (
+        (GUIDING, "test_steered_verdict_gets_the_same_checks"),
+        (GUIDING, "test_checked_verdict_card_is_written_by_the_server"),
+    ),
+    "judging: setup reasons are read live": (
+        (GUIDING, "test_setup_reasons_are_named_from_the_live_setup"),
+        (GUIDING, "test_partly_served_judges_the_gap_as_its_own_goal"),
+        (GUIDING, "test_a_newer_version_is_named_from_the_daily_check"),
+    ),
+    "judging: out of scope offers no issue": (
+        (GUIDING, "test_out_of_scope_offers_no_issue"),
+    ),
+    "judging: a new item without a capability fails the build": (
+        (CAPABILITIES, "test_every_shipped_item_has_one_home"),
+        (CAPABILITIES, "test_a_new_item_without_a_home_fails_the_build"),
+        (CAPABILITIES, "test_references_inside_the_list_resolve"),
+    ),
+    "path A: the agent stores a proposal and nothing else": (
+        (GUIDING, "test_agent_can_only_store_a_private_proposal"),
+        (GUIDING, "test_public_issue_titles_are_one_bulk_read_without_any_words"),
+    ),
+    "path A: GitHub's own form with the approved bytes, no server call": (
+        (CONTRIBUTION, "test_issue_opens_githubs_form_with_the_approved_bytes"),
+        (CONTRIBUTION, "test_long_text_is_pasted_instead_of_cut"),
+        (CONTRIBUTION, "test_only_a_public_issue_link_can_be_pasted_back"),
+    ),
+    "path A: private text is blocked and names need a tick": (
+        (PUBLIC_TEXT, "test_private_and_active_text_is_blocked"),
+        (PUBLIC_TEXT, "test_names_are_flagged_as_whole_words_in_any_case"),
+        (CONTRIBUTION, "test_blocked_text_is_shown_and_never_leaves"),
+        (CONTRIBUTION, "test_names_publish_only_when_ticked_and_are_checked_again"),
+    ),
+    "path A: one changed byte needs a new review": (
+        (CONTRIBUTION, "test_a_changed_byte_needs_a_new_review"),
     ),
 }
 

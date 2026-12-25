@@ -33,6 +33,10 @@ const toolNames: Record<string, string> = {
   preloop_call: 'Call an operation',
   preloop_find_operations: 'Find operations',
   preloop_code_mode: 'Dry run',
+  preloop_lookup: 'Look up what Preloop does',
+  preloop_assess: 'Judge whether a goal fits',
+  preloop_guide: 'Send you to a page or form',
+  preloop_propose_contribution: 'Draft a public issue for your review',
 };
 const tabs = ['Activity', 'Access', 'Rules', 'Cost', 'Extensions'];
 const readKey = { resource: 'agent.eligibility' };

@@ -241,6 +241,28 @@ async def run_scheduler_async(
             catalog_sync_interval_hours,
         )
 
+    # The Preloop agent says when a missing feature was already asked for. It
+    # searches a local copy of the public issue titles, read in bulk here.
+    from preloop.services.public_issues import enabled as public_issues_enabled
+
+    if public_issues_enabled():
+
+        async def _publish_public_issues() -> None:
+            try:
+                await event_bus_service.publish_task("refresh_public_issues")
+            except Exception:
+                logger.error("Failed to publish public issue refresh task")
+
+        scheduler.add_job(
+            _publish_public_issues,
+            trigger=IntervalTrigger(hours=6),
+            id="public_issue_titles_job",
+            name="Refresh Public Issue Titles",
+            replace_existing=True,
+            misfire_grace_time=3600,
+            next_run_time=datetime.now(pytz.utc) + timedelta(minutes=2),
+        )
+
     async def _publish_feedback_tick() -> None:
         try:
             await event_bus_service.publish_task("reconcile_flow_feedback")

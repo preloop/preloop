@@ -1,0 +1,642 @@
+# What Preloop does, in plain words, for the running release.
+#
+# Every curated action, console destination, documentation page and reviewed
+# operation area belongs to one capability or is listed under `internal` with
+# the reason. tests/services/test_capabilities.py fails for one without a home.
+#
+# needs.feature  the feature flag a plan, edition or plugin turns on
+# setup          the thing that has to exist first (services/agent_setup.py)
+# start          the form that sets it up; open: the page where it is used
+# since          the release line it first shipped in
+version: 1
+purpose: Preloop sits between AI agents and the systems they use. It connects agents,
+  tools and models, decides which calls are allowed, asks a person when a call is
+  risky, runs agents on events, and records what they did and what it cost.
+capabilities:
+- id: trackers
+  title: Connect issue trackers and repositories
+  summary: Read issues, pull requests and repositories from GitHub, GitLab, Jira,
+    Bitbucket and Azure DevOps, and keep them in sync.
+  since: 0.8.0
+  words: [issues, tickets, repository, repositories, github, gitlab, jira, bitbucket,
+    azure devops, sync, import, tracker]
+  setup: trackers
+  start: draft.tracker.connect
+  open: page.trackers
+  actions: [tracker.connect]
+  destinations: [page.trackers, draft.tracker.connect, draft.github.connect]
+  docs: [guide/integrations, guide/gitlab-self-hosted, guide/bitbucket-tracker,
+    guide/bitbucket-data-center, guide/azure-devops-tracker, guide/azure-devops-application-identity,
+    guide/jira-tracker, guide/github-repository-transfer, guide/forge-reconciliation,
+    guide/bitbucket-jira-quickstart, guide/flows/jira-repository-binding]
+  areas: [trackers, issues, issues-count, comments, organizations, projects, upstream-connections]
+- id: review
+  title: Review pull requests automatically
+  summary: Start a review when a pull request opens or changes, and post the result
+    on the pull request.
+  since: 0.15.0
+  words: [pull request, pr, merge request, code review, reviewer, review bot]
+  setup: trackers
+  start: draft.review.setup
+  open: page.flows
+  actions: [review.setup, review.check, governor.open, governor.edit, governor.check,
+    governor.update]
+  destinations: [draft.review.setup]
+  docs: [guide/flows/pull-request-review, guide/providers/private-review, guide/flows/repo-review-presets,
+    guide/flows/portfolio-review, guide/cursor-runner-review]
+  areas: [flow-governor]
+- id: flows
+  title: Run agents on events and schedules
+  summary: Build flows that start an agent on an issue, a pull request, a webhook
+    or a schedule.
+  since: 0.8.0
+  words: [automation, automate, workflow, trigger, schedule, cron, nightly, every
+      day, every morning, event, webhook trigger, preset]
+  setup: models
+  start: draft.flow.create
+  open: page.flows
+  actions: [flow.create, flow.update, flow.delete, flow.pause, flow.resume, flow.retire,
+    flow.restore, flow.open, flow.run, preset.open, run.open, run.repair, run.retry,
+    run.stop]
+  destinations: [page.flows, draft.flow.create]
+  docs: [guide/quickstart-flows, guide/flows/creating-flows, guide/flows/flow-triggers,
+    webhook-triggers, guide/flows/flow-execution, guide/flows/persistent-execution,
+    guide/flows/flow-state, guide/flows/model-routing, guide/flows/environments-and-recovery,
+    guide/flows/browser-access, guide/flows/workspace-recovery-acceptance, guide/flows/audio-transcription-agent,
+    guide/flows/transcript-evaluation, guide/flows/scanner-binaries-decision, guide/flows/scanner-image,
+    guide/integrations/trigger-dev, guide/virtual-employees]
+  areas: [flows, runs, flow-executions, work, employee-events, webhooks, audio]
+- id: flow-proposals
+  title: Propose and accept flow changes
+  summary: Agents and people can suggest a change to a flow, and a person accepts
+    or rejects it.
+  since: 0.16.0
+  words: [change proposal, suggest a change]
+  setup: flows
+  open: page.flows
+  actions: [proposal.list, proposal.accept, proposal.reject]
+  destinations: []
+  docs: [guide/flows/flow-proposals]
+  areas: [flow-change-proposals]
+- id: delegation
+  title: Let one flow start another
+  summary: A flow can hand part of its work to child flows, with their own approvals
+    and budgets.
+  since: 0.16.0
+  words: [delegate, subagent, child flow, parallel agents, workers, spawn]
+  setup: flows
+  open: page.flows
+  actions: []
+  destinations: []
+  docs: [guide/flows/flow-delegation, guide/flow-delegation-shapes, guide/flow-delegation-child-approvals,
+    guide/spawning-workers]
+  areas: []
+- id: implementation
+  title: Turn issues into pull requests
+  summary: A flow reads a ready issue, writes the change and follows it through
+    review feedback.
+  since: 0.15.0
+  words: [implement issue, write code, fix bugs, triage, auto fix, backport]
+  setup: trackers
+  start: draft.flow.create
+  open: page.flows
+  actions: []
+  destinations: []
+  docs: [guide/flows/issue-triage, guide/flows/automated-issue-implementation, guide/flows/durable-implementation-feedback,
+    guide/flows/release-backport]
+  areas: []
+- id: readiness
+  title: Check issues before and after the work
+  summary: Judge whether an issue is ready to start and whether the finished work
+    meets it.
+  since: 0.15.0
+  words: [definition of ready, acceptance criteria, ticket quality]
+  setup: trackers
+  open: page.trackers
+  actions: []
+  destinations: []
+  docs: [guide/flows/issue-lifecycle, guide/flows/issue-readiness-policy, guide/ticket-readiness]
+  areas: []
+- id: ci
+  title: Watch CI and start flows from it
+  summary: Collect CI health, start flows from CI jobs and give CI jobs their own
+    identity.
+  since: 0.17.0
+  words: [continuous integration, pipeline, build failure, github actions, flaky
+      tests, ci identity]
+  setup: flows
+  open: page.agents
+  actions: [ci.create]
+  destinations: []
+  docs: [guide/flows/ci-health, guide/flows/daily-ci-qa-review, guide/flows/ci-trigger,
+    guide/flows/github-actions, guide/flows/restricted-ci, ci-slos, ci-test-reuse]
+  areas: [ci-identities]
+- id: security-flows
+  title: Run security audits and maintenance
+  summary: Presets that audit dependencies and code, keep evidence and follow up
+    on findings.
+  since: 1.0.0
+  words: [vulnerability, cve, sbom, dependency, cra, security scan]
+  setup: trackers
+  open: page.flows
+  actions: []
+  destinations: []
+  docs: [guide/flows/security-audit-presets, guide/flows/security-maintenance, guide/flows/product-evidence,
+    security/article-14-runbooks]
+  areas: [security-maintenance]
+- id: conversations
+  title: Talk with a hosted agent
+  summary: Hold a conversation with a flow or with the Preloop agent in the console.
+  since: 1.1.0
+  words: [chat with agent, preloop agent, ask, conversation, assistant]
+  open: page.sessions
+  actions: []
+  destinations: []
+  docs: [guide/flows/interactive-conversations]
+  areas: [flow-conversations, agent, contribution]
+- id: runners
+  title: Run work on your own machines
+  summary: Connect your own Linux, macOS or Windows machines so flows and sessions
+    run there.
+  since: 0.8.0
+  words: [self-hosted runner, my laptop, on premise, own hardware, local execution]
+  setup: runners
+  open: page.runners
+  actions: [runner.create, runner.pause, runner.resume]
+  destinations: [page.runners]
+  docs: [guide/runners/your-machine, guide/runner-local-models, guide/runners/policy,
+    guide/runners/quickstart-linux, guide/runners/quickstart-macos, guide/runners/quickstart-windows,
+    guide/runners/remote-sessions, guide/runners/staging-smoke, security/personal-runners]
+  areas: [runners, runner-flow-grants, runner-notices, runner-sessions, desktop]
+- id: agents
+  title: Bring agents under management
+  summary: Onboard Claude Code, Codex, Cursor, Gemini, OpenCode, Copilot and custom
+    agents, and see what each one does.
+  since: 0.9.0
+  words: [onboard, enrol, claude code, codex, cursor, gemini, copilot, opencode,
+    manage agents, connect agent, mcp client]
+  setup: agents
+  start: draft.agent.add
+  open: page.agents
+  actions: [agent.add, agent.connect, agent.onboard, agent.pause, agent.resume,
+    agent.rename, agent.decide, credential.issue, credential.revoke, connection.signin]
+  destinations: [page.agents, draft.agent.add]
+  docs: [guide/quickstart-cli, guide/getting-started/connect-mcp-client, guide/agent-credentials,
+    guide/clients/claude-code, guide/clients/sandboxed-agents, guide/clients/claude-team-compose,
+    guide/clients/claude-desktop, guide/clients/claude-telemetry-ingest, guide/clients/subscription-recovery,
+    guide/codex-cli, guide/clients/gemini-cli, guide/clients/opencode, guide/hermes,
+    guide/cursor-cli, guide/copilot, guide/copilot-cli, guide/copilot-cloud-agent,
+    guide/clients/vscode-copilot, guide/herdr, guide/browser-agents, guide/clients/other-mcp-clients,
+    guide/tools/framework-agent, guide/integrations/openclaw, guide/integrations/agent-control-runtime-adapters,
+    operations/agent-deployment, operations/mdm-recipes, operations/model-gateway-url]
+  areas: [agents, agent-deployments, connected-mcp-clients]
+- id: claude-org
+  title: Connect a Claude organization
+  summary: Discover and check Claude Code extensions for every member of a Claude
+    Team or Enterprise organization.
+  since: 1.1.0
+  words: [claude team, claude enterprise, managed settings]
+  open: page.settings.account
+  actions: []
+  destinations: []
+  docs: [guide/clients/claude-organization, operations/anthropic-inference-hooks,
+    operations/anthropic-self-hosted-runner, operations/anthropic-managed-rollout,
+    operations/anthropic-acceptance]
+  areas: [claude-org]
+- id: extensions
+  title: Inventory and check agent extensions
+  summary: List skills, plugins, hooks and MCP servers found on devices, and decide
+    which may run.
+  since: 1.1.0
+  words: [skills, plugins, hooks, extension, shadow mcp, device compliance]
+  open: page.agents
+  actions: [extension.review, extension.decide, extension.export, extension.configure,
+    inventory.configure, content.read, content.configure, device.check, device.followup]
+  destinations: []
+  docs: [guide/compliance, guide/agent-discovery-reporting]
+  areas: [compliance-checks]
+- id: devices
+  title: See the devices agents run on
+  summary: A list of machines with agents, their coverage and gaps.
+  since: 0.17.0
+  words: [laptops, fleet, machines, endpoints]
+  needs:
+    feature: fleet_coverage
+  actions: []
+  destinations: []
+  docs: [guide/device-fleet, guide/endpoint-coverage]
+  areas: [fleet]
+- id: mcp-servers
+  title: Connect MCP servers and their tools
+  summary: Put MCP servers behind Preloop so agents reach their tools through one
+    governed address.
+  since: 0.8.0
+  words: [mcp, tool server, connect server, external tools]
+  setup: servers
+  start: draft.server.connect
+  open: page.tools
+  actions: [server.connect, server.disconnect]
+  destinations: [page.tools, draft.server.connect]
+  docs: [architecture/mcp, guide/tools/builtin, guide/tools/external-mcp, guide/tools/upstream-connection-modes,
+    guide/tools/member-connections]
+  areas: [mcp-servers, server-requests, tools, tool-configurations]
+- id: tool-sets
+  title: Choose which tools each agent sees
+  summary: Group tools into sets and give each agent or person one of them.
+  since: 1.1.0
+  words: [limit tools, tool access, tool set, allowed tools]
+  open: page.tools
+  actions: [toolset.create, toolset.edit, access.give, access.revoke, access.request]
+  destinations: []
+  docs: [guide/tools/tool-sets, guide/grant-introspection, guide/concepts/subject-scoped-governance]
+  areas: [tool-sets, access-bindings, access-directory, access-requests, effective-access,
+    person-access]
+- id: rules
+  title: Allow, hold or refuse tool calls
+  summary: Write rules that decide what happens when an agent calls a tool.
+  since: 0.8.0
+  words: [policy, guardrail, block, deny, allow, permission, firewall, prevent,
+    restrict, dangerous command]
+  setup: rules
+  start: draft.rule.create
+  open: page.rules
+  actions: [rule.propose, rule.create, rule.edit, rule.disable, rule.enable, rule.reorder,
+    policy.apply]
+  destinations: [page.rules, draft.rule.create]
+  docs: [guide/quickstart, guide/concepts/safety-layer, guide/concepts/policy-as-code,
+    guide/policies/back-office-ai, guide/tools/management, guide/tools/code-call-inspection,
+    guide/tools/sql-inspection, guide/examples/production-access, guide/tools/policy-generation,
+    guide/examples/policies/openclaw, guide/getting-started/test-workflow]
+  areas: [policies, scoped-rules, security-screen]
+- id: content-policies
+  title: Check what is sent to models
+  summary: Find sensitive data in prompts and block or mask it.
+  since: 0.9.0
+  words: [sensitive data, pii, personal data, secrets in prompts, dlp, redact]
+  open: page.rules
+  actions: []
+  destinations: []
+  docs: [guide/model-content-policies, guide/sensitive-data, guide/policies/local-classifier]
+  areas: []
+- id: approvals
+  title: Ask a person before a risky call
+  summary: Hold a tool call until someone approves it in the console, on a phone
+    or in chat.
+  since: 0.8.0
+  words: [approve, human in the loop, sign-off, confirm, hold, permission request]
+  open: page.approvals
+  actions: []
+  destinations: [page.approvals]
+  docs: [guide/approvals/async-approvals, guide/approvals/timeout-decisions, guide/approvals/justification,
+    guide/approvals/cel-expressions, guide/approvals/notifications, guide/approvals/ai-approvals]
+  areas: [approvals, approval-requests, approval-workflows, approval-bypasses]
+- id: approval-routes
+  title: Route approvals to teams and quorums
+  summary: Send a request to a team, need several approvers, or escalate it.
+  since: 0.8.0
+  words: [quorum, two approvers, escalate, approval team]
+  needs:
+    feature: advanced_approvals
+  open: page.approvals
+  actions: [workflow.create, workflow.edit]
+  destinations: []
+  docs: [guide/approvals/teams]
+  areas: [approval-routes]
+- id: models
+  title: Add models and providers
+  summary: Connect model providers, choose the default model and route traffic through
+    one gateway.
+  since: 0.9.0
+  words: [openai, anthropic, bedrock, azure openai, openrouter, gemini, local model,
+    ollama, llm, provider, gateway]
+  setup: models
+  start: draft.model.add
+  open: page.models
+  actions: [model.add, model.default]
+  destinations: [page.models, draft.model.add]
+  docs: [guide/concepts/model-gateway, guide/concepts/gateway-overhead, guide/providers,
+    guide/providers/local-models, guide/providers/openrouter, guide/providers/bedrock,
+    guide/providers/azure-openai, guide/alibaba-model-studio, guide/model-context-limits]
+  areas: [ai-models]
+- id: spend
+  title: See what agents cost
+  summary: Spend by model, agent, person and session, with imports from other tools.
+  since: 0.9.0
+  words: [cost, costs, usage, tokens, price, money, bill, expensive, usage report]
+  open: page.spend
+  actions: [price.edit, price.reprice]
+  destinations: [page.spend]
+  docs: [guide/concepts/cost-analytics, guide/cost/importing-cursor-usage, guide/cursor-usage-hooks,
+    guide/copilot-usage-import, guide/cost/importing-anthropic-usage, guide/usage-hooks,
+    guide/model-price-refresh, operations/hosted-spending, guide/integrations/enterprise-billing]
+  areas: [cost, usage, anthropic-usage]
+- id: budgets
+  title: Limit what agents may spend
+  summary: Set a limit for the account, an agent or a model, with a warning before
+    it is reached.
+  since: 0.9.0
+  words: [budget, cap, spending limit, stop spending, cost limit]
+  setup: budgets
+  start: draft.budget.set
+  open: page.budgets
+  actions: [budget.set, budget.edit, budget.delete]
+  destinations: [page.budgets, draft.budget.set]
+  docs: []
+  areas: [budget]
+- id: team-budgets
+  title: Budgets for one person or one team
+  summary: Limit the spend of a person or a team and choose who is told.
+  since: 0.9.0
+  words: [per person budget, team budget, per user limit]
+  needs:
+    feature: advanced_budget_administration
+  setup: budgets
+  start: draft.budget.set
+  open: page.budgets
+  actions: []
+  destinations: []
+  docs: []
+  areas: []
+- id: optimization
+  title: Make sessions cheaper
+  summary: Analyse a session, propose changes that lower its cost and check them
+    on a replay.
+  since: 0.10.0
+  words: [reduce cost, optimise, token waste, cheaper]
+  open: page.sessions
+  actions: []
+  destinations: []
+  docs: [guide/cost/session-optimization]
+  areas: []
+- id: sessions
+  title: Follow and search agent sessions
+  summary: A live view and a searchable record of what each agent did, with its
+    artifacts.
+  since: 0.9.0
+  words: [transcript, history, search sessions, what did the agent do, replay, artifacts,
+    live view, handoff]
+  open: page.sessions
+  actions: []
+  destinations: [page.sessions]
+  docs: [guide/concepts/runtime-sessions, guide/subagent-session-identity, guide/sessions-attach,
+    guide/artifacts, guide/agent-session-search, guide/session-saved-searches, guide/session-search-audit,
+    guide/fleet-map, guide/operator-notes, guide/operator-notes-smoke]
+  areas: [runtime-sessions, agent-sessions, sessions, artifacts, cases, operator-notes,
+    search, embeddings, work-selections]
+- id: audit
+  title: Keep a record of every decision
+  summary: An audit log of changes, calls and approvals, with exports, retention
+    and legal holds.
+  since: 0.8.0
+  words: [audit trail, evidence, log, who did, export, retention, legal hold, records,
+    compliance evidence]
+  open: page.audit
+  actions: [audit.export, retention.update]
+  destinations: [page.audit]
+  docs: [guide/audit-events, guide/records, guide/flows/evidence-storage, guide/dora-agent-slice,
+    security/sample-evidence-pack, security/owasp-top-10-coverage]
+  areas: [audit, audit-logs, exports, retention, signing]
+- id: reports
+  title: Send weekly and delivery reports
+  summary: Scheduled reports on delivered work, findings and governance.
+  since: 1.0.0
+  words: [weekly report, digest, summary, delivery, status report, email report]
+  setup: flows
+  open: page.flows
+  actions: [report.schedule]
+  destinations: []
+  docs: [guide/flows/delivery-report, weekly-report-v3]
+  areas: [delivery-report, delivery-reports, weekly-report, weekly-findings, outcomes]
+- id: webhooks
+  title: Send events to other systems
+  summary: Outgoing webhooks for sessions, approvals and flow results.
+  since: 0.15.0
+  words: [webhook, notify my system, push events, integration, export events]
+  open: page.settings.webhooks
+  actions: [webhook.create]
+  destinations: [page.settings.webhooks]
+  docs: [guide/webhooks]
+  areas: [event-webhooks]
+- id: chat
+  title: Use Preloop from Slack, Teams, Discord and Mattermost
+  summary: Approve requests and talk to flows from a chat workspace.
+  since: 0.10.0
+  words: [slack, microsoft teams, discord, mattermost, chat, bot, channel message]
+  needs:
+    feature: chat_connections
+  setup: chat
+  start: draft.chat.connect
+  open: page.settings.chat
+  actions: [chat.connect]
+  destinations: [page.settings.chat, draft.chat.connect]
+  docs: [chat-connections, guide/approvals/slack]
+  areas: [chat]
+- id: notifications
+  title: Choose how you are told
+  summary: Email, phone and chat notices for approvals and problems.
+  since: 0.8.0
+  words: [notify, alert, email me, push notification, phone, mobile app, watch]
+  open: page.settings.notifications
+  actions: []
+  destinations: [page.settings.notifications]
+  docs: [guide/clients/mobile-apps]
+  areas: [notification-preferences]
+- id: people
+  title: Invite people and manage teams
+  summary: Invite members, group them in teams and remove them.
+  since: 0.8.0
+  words: [invite, member, colleague, user, team, offboard, remove user]
+  start: draft.person.invite
+  open: page.people
+  actions: [person.invite, invitation.cancel, person.deactivate, team.create, team.add,
+    team.remove]
+  destinations: [page.people, draft.person.invite]
+  docs: [guide/users/managing-teams, guide/removing-members]
+  areas: [people, users, teams, team-directory, invitations]
+- id: roles
+  title: Give people roles and limited access
+  summary: Roles and access rules decide what each person may see and do.
+  since: 0.8.0
+  words: [role, rbac, permission, access control, read only user, viewer]
+  needs:
+    feature: rbac
+  open: page.people
+  actions: [role.assign]
+  destinations: []
+  docs: [guide/users/roles]
+  areas: [access-rules]
+- id: sso
+  title: Sign in with your identity provider
+  summary: Single sign-on with OIDC or SAML, and people created from your directory.
+  since: 0.13.1
+  words: [sso, saml, oidc, okta, entra, google workspace, scim, identity provider]
+  needs:
+    feature: enterprise_sso
+  open: page.settings.account
+  actions: []
+  destinations: []
+  docs: [guide/users/single-sign-on]
+  areas: []
+- id: sign-in
+  title: Protect your own sign-in
+  summary: Passkeys, an authenticator app and recovery codes.
+  since: 0.14.0
+  words: [passkey, two factor, 2fa, mfa, authenticator, password]
+  open: page.settings.security
+  actions: []
+  destinations: [page.settings.security]
+  docs: [guide/users/passkeys, guide/users/authenticator-app, operations/mfa]
+  areas: [auth, me]
+- id: keys
+  title: Use the API with your own key
+  summary: Create a key for scripts and call the API.
+  since: 0.9.0
+  words: [api key, token, script, rest api, integrate, programmatic]
+  start: draft.key.issue
+  open: page.settings.keys
+  actions: [key.issue, key.revoke]
+  destinations: [page.settings.keys, draft.key.issue]
+  docs: [guide/api-keys, guide/api]
+  areas: []
+- id: cli
+  title: Work from the terminal
+  summary: A command line tool to onboard agents, read sessions and run flows.
+  since: 0.8.0
+  words: [terminal, command line, cli, shell]
+  actions: []
+  destinations: []
+  docs: [guide/cli, guide/accounts-and-profiles, windows-cli]
+  areas: []
+- id: emergency
+  title: Stop every agent at once
+  summary: One action that stops model calls, tool calls and flows for the account.
+  since: 0.16.0
+  words: [kill switch, stop everything, halt, panic button, incident]
+  start: draft.emergency.stop
+  open: draft.emergency.stop
+  actions: [emergency.stop]
+  destinations: [draft.emergency.stop]
+  docs: [guide/account-kill-switch]
+  areas: []
+- id: console
+  title: Find your way in the console
+  summary: The home page, the inbox, your profile and how the console looks.
+  since: 0.8.0
+  words: [home, inbox, theme, dark mode, appearance, profile, settings, what needs
+      me]
+  open: page.home
+  actions: []
+  destinations: [page.home, page.inbox, page.settings.profile, page.settings.access,
+    page.settings.appearance, page.documentation]
+  docs: [index, guide/functionality, guide/appearance, guide/troubleshooting, guide/use-cases]
+  areas: [console, attention, overview, guide, actions]
+- id: account
+  title: Manage the account and its plan
+  summary: Account details, the plan, invoices and deleting the account.
+  since: 0.8.0
+  words: [plan, subscription, invoice, upgrade, organisation name, delete account,
+    billing]
+  open: page.settings.account
+  actions: []
+  destinations: [page.settings.account, page.settings.plan]
+  docs: [guide/getting-started/account, guide/users/deleting-your-account]
+  areas: [account, billing]
+- id: subaccounts
+  title: Manage several accounts together
+  summary: A parent account with subaccounts and pooled billing.
+  since: 0.17.0
+  words: [subaccount, sub-account, multiple organisations, business units, tenant]
+  needs:
+    feature: account_hierarchy
+  open: page.settings.account
+  actions: [subaccount.create]
+  destinations: []
+  docs: []
+  areas: []
+- id: self-hosting
+  title: Run Preloop yourself
+  summary: Install, upgrade, back up and monitor your own Preloop.
+  since: 0.8.0
+  words: [self-host, docker, kubernetes, helm, on premises, upgrade, backup, install,
+    air gapped]
+  actions: []
+  destinations: []
+  docs: [operations/installation, operations/windows-wsl2, operations/kubernetes-helm,
+    operations/tls, operations/production-hardening, operations/upgrade, operations/backup-and-restore,
+    operations/schema-migrations, operations/database-credentials, operations/credential-storage-upgrade,
+    operations/pgbouncer, operations/rate-limiting, operations/monitoring-and-health,
+    operations/data-retention, operations/api-traffic-and-account-health, operations/audit-outbox,
+    operations/gateway-memory, operations/gateway-activity-storage, operations/sizing-aks,
+    operations/upgrade-acceptance, operations/session-search, operations/session-embedding,
+    operations/browser-error-reporting]
+  areas: []
+- id: telemetry-export
+  title: Export traces to your observability tools
+  summary: Send agent and gateway traces over OTLP.
+  since: 0.14.0
+  words: [opentelemetry, otlp, datadog, grafana, traces, metrics, observability]
+  actions: []
+  destinations: []
+  docs: [guide/observability-otlp, guide/otlp-attribute-stability]
+  areas: [telemetry]
+- id: trust
+  title: Check how Preloop is built and secured
+  summary: Security, privacy, isolation, signing and release evidence for Preloop
+    itself.
+  since: 0.8.0
+  words: [security review, gdpr, subprocessors, encryption, vendor assessment, signature,
+    soc]
+  actions: []
+  destinations: []
+  docs: [security/security-privacy, security/hosting, security/redaction, security/agent-isolation,
+    security/credentials-at-rest, security/secrets-history, security/openssf-best-practices,
+    release-verification, release-sbom-audit, code-signing-policy, windows-code-signing,
+    fuzzing, compatibility]
+  areas: []
+not_for:
+- id: chat-assistant
+  title: A general chat assistant
+  summary: Preloop is not meant to answer general questions or write everyday texts.
+  words: [poem, essay, translate, recipe, homework, general knowledge, write an
+      email, joke]
+  nearest: [conversations]
+- id: train-models
+  title: Training or hosting models
+  summary: Preloop is not meant to train, fine-tune or host models.
+  words: [train a model, fine-tune, fine tune, finetune, host a model, gpu, inference
+      server]
+  nearest: [models]
+- id: issue-tracker
+  title: Being the issue tracker
+  summary: Preloop is not meant to replace your issue tracker. It works with the
+    one you have.
+  words: [replace jira, own issue tracker, kanban board, sprint planning, roadmap
+      tool]
+  nearest: [trackers]
+- id: hosting-apps
+  title: Hosting your applications
+  summary: Preloop is not meant to host or deploy your applications.
+  words: [host my app, web hosting, deploy my website, database hosting, domain
+      name]
+  nearest: [runners, flows]
+- id: hr-monitoring
+  title: Rating people
+  summary: Preloop is not meant to rank or watch employees. It records what agents
+    do.
+  words: [employee performance, rank developers, productivity score, monitor employees,
+    spy, time tracking]
+  nearest: [audit, sessions]
+- id: business-software
+  title: Business software such as CRM, payroll or accounting
+  summary: Preloop is not meant to be a system for customers, payroll or accounting.
+  words: [crm, payroll, accounting, invoicing, book travel, bookkeeping, sales pipeline,
+    online shop]
+  nearest: [mcp-servers]
+internal:
+  actions: {}
+  destinations: {}
+  docs:
+    question-notification-payload: A wire format for the mobile apps.
+  areas:
+    operator: Read by the operator of an installation, not by an account.
+    private: Webhook addresses that trackers call.

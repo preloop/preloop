@@ -78,6 +78,7 @@ from preloop.utils.bitbucket import payload_commit_hash as bitbucket_payload_com
 from preloop.utils.prompt_filters import parse_placeholders
 from preloop.utils.workspace_seed import attach_workspace_file_paths
 
+from . import agent_guide
 from .flow_orchestrator import FlowExecutionOrchestrator
 
 logger = logging.getLogger(__name__)
@@ -4083,7 +4084,9 @@ class FlowTriggerService:
             trigger_details["_conversation_owner_user_id"] = str(
                 conversation.owner_user_id
             )
-            trigger_details["_conversation_message"] = turn.text
+            trigger_details["_conversation_message"] = agent_guide.message(
+                turn.text, turn.agent_usage
+            )
         pin_source_id = retry_of_execution_id or source_execution_id
         source_execution = None
         pin_kind = None

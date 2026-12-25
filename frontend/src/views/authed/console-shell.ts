@@ -84,7 +84,7 @@ import {
   focusConsoleHeading,
 } from '../../console-transition';
 import '../../components/console-route-skeleton';
-import { REVIEW_PERMISSIONS, decisionRoute, flowsRoute } from './flows-route';
+import { decisionRoute, flowsRoute } from './flows-route';
 import { showToast } from '../../components/confirm-dialog';
 import '../../components/plan-choice-screen';
 import { consoleDialogStyles } from '../../styles/console-dialog';
@@ -167,6 +167,12 @@ import {
   type OpenOutcome,
   type OpenRequest,
 } from '../../components/agent-suggestion';
+import {
+  mounted,
+  openForm,
+  page,
+  startFill,
+} from '../../components/agent-fill';
 
 /** Longest wait for `confirmAccess` before another page is built. */
 const ACCESS_PATIENCE_MS = 1000;
@@ -282,6 +288,40 @@ export function newFrameOffset(width: number): number {
 //     h2 {}
 
 //     `];
+
+/** Forms the Add menu opens through the mounted page. */
+const LAUNCHED_FORMS: ReadonlySet<string> = new Set([
+  'person.invite',
+  'tracker.connect',
+  'github.connect',
+  'model.add',
+  'server.connect',
+  'agent.add',
+]);
+
+/** Forms outside the Add menu, with the page component that opens each. */
+const FORM_HOSTS: Readonly<Record<string, string>> = {
+  'key.issue': 'api-keys-view',
+  'chat.connect': 'chat-connections-view',
+  'budget.set': 'budget-policy-editor',
+};
+
+/**
+ * A page this person can reach: in the permitted tree, or below an entry of
+ * it. Settings pages are listed inside Settings and checked by permission.
+ */
+function withinNavigation(href: string, entries: readonly NavEntry[]): boolean {
+  return (
+    href.startsWith('/console/settings/') ||
+    entries.some((entry) =>
+      [entry, ...entry.links].some(
+        (link) =>
+          link.href === href ||
+          (link.href !== '/console' && href.startsWith(`${link.href}/`))
+      )
+    )
+  );
+}
 
 @customElement('console-shell')
 export class ConsoleShell extends LitElement {
@@ -1717,41 +1757,48 @@ export class ConsoleShell extends LitElement {
     if (!this._newFrame || this._windowMode || !scope || scope !== this._scope)
       return 'denied';
     const spec = destinationOf(suggestion);
+    if (!spec.href) return 'failed';
     const origin = location.href;
     const [nav, catalogue] = await Promise.all([
       this._readNavigation(),
-      spec.form ? this._refreshActions() : undefined,
+      spec.action ? this._refreshActions() : undefined,
     ]);
     if (scope !== this._scope || origin !== location.href) return 'failed';
-    if (!nav || (spec.form && !catalogue)) return 'failed';
+    if (!nav || (spec.action && !catalogue)) return 'failed';
     const { tree, foot, actions } = this._forms(catalogue);
     const target = new URL(spec.href, location.origin);
-    if (this._deniedPermissionForPath(target.pathname)) return 'denied';
-    if (spec.form === 'person.invite') {
-      if (!actions.some((action) => action.id === 'person.invite'))
-        return 'denied';
-      await this._launch('person.invite', suggestion.draft.email);
-      return location.pathname.startsWith('/console/people') &&
-        new URL(location.href).searchParams.get('dialog') === 'invite'
-        ? 'opened'
-        : 'failed';
+    if (
+      !spec.permissions.every((p) => hasPermission(this._permissions, p)) ||
+      this._deniedPermissionForPath(target.pathname)
+    )
+      return 'denied';
+    const { form } = spec;
+    const action = actions.find(
+      (item) => item.id === spec.action || item.id === form
+    );
+    if (spec.action && !action) return 'denied';
+    // The form of this step is already open: its values go into it as it is.
+    if (openForm(form)) {
+      startFill(suggestion.destination, suggestion.draft);
+      return 'opened';
     }
-    if (spec.form === 'review.setup') {
-      if (
-        !actions.some((action) => action.id === 'flow.create') ||
-        !REVIEW_PERMISSIONS.every((p) => hasPermission(this._permissions, p))
-      )
-        return 'denied';
+    if (action && form && LAUNCHED_FORMS.has(form)) {
+      await this._launch(action.id, suggestion.draft.email);
+      if (form === 'person.invite') {
+        if (
+          !location.pathname.startsWith('/console/people') ||
+          new URL(location.href).searchParams.get('dialog') !== 'invite'
+        )
+          return 'failed';
+      } else if (!(await mounted(() => openForm(form)))) return 'failed';
+      startFill(suggestion.destination, suggestion.draft);
+      return 'opened';
+    }
+    if (form === 'review.setup') {
       const cache = currentConsoleSession()?.cache;
       if (!cache || cache.disposed) return 'failed';
       offerDraft('review.setup', cache, suggestion.draft);
-    } else if (
-      ![...tree, ...foot].some(
-        (entry) =>
-          entry.href === spec.href ||
-          entry.links.some((link) => link.href === spec.href)
-      )
-    )
+    } else if (!form && !withinNavigation(spec.href, [...tree, ...foot]))
       return 'denied';
     const previous = router.location;
     await router.render(spec.href, { history: 'push' });
@@ -1759,6 +1806,17 @@ export class ConsoleShell extends LitElement {
       clearDraft();
       return 'failed';
     }
+    const host = form && FORM_HOSTS[form];
+    if (host) {
+      this._form?.abort();
+      this._form = new AbortController();
+      const { signal } = this._form;
+      const view = await mounted(() => page(host) as FormHost | null);
+      if (!view || signal.aborted || scope !== this._scope) return 'failed';
+      await view.openConsoleForm({ id: form, signal });
+      if (!(await mounted(() => openForm(form)))) return 'failed';
+    }
+    if (form) startFill(suggestion.destination, suggestion.draft);
     return 'opened';
   }
 

@@ -54,6 +54,7 @@ from preloop.services.multiuser import (
     membership_module,
     validate_invitation_roles,
 )
+from preloop.utils.audit import log_config_change
 from preloop.utils.email import (
     EMAIL_NOT_CONFIGURED,
     EmailError,
@@ -486,6 +487,14 @@ def issue_invitation(
         )
     db.commit()
     db.refresh(invitation)
+    # Never the token, the link or the address.
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="invitation",
+        action="created",
+        new_value={"id": str(invitation.id)},
+    )
 
     logger.info(
         f"Invitation created for {invitation_data.email} by {current_user.username}"

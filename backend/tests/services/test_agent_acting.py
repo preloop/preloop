@@ -767,7 +767,7 @@ async def test_typed_values_need_the_persons_words(desk: Desk) -> None:
     assert [form["destination"] for form in forms] == [
         "draft.person.invite",
         "page.people",
-        "page.home",
+        "page.settings.webhooks",
         "page.flows",
         "page.flows",
     ]

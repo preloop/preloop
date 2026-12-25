@@ -33,6 +33,7 @@ from preloop.services.action_catalogue import definitions
 from preloop.services.agent_holds import digest
 from preloop.services.kill_switch import halted_scopes
 from preloop.services.model_runtime_resolver import effective_gateway_alias
+from preloop.tools.builtin_defs import COMPANIONS, FIND_OPERATIONS
 from preloop.utils.permissions import user_holds_permission
 from sqlalchemy.orm import Session
 
@@ -385,7 +386,9 @@ def eligibility(
                 db, user.account_id, None, None, user_id=user.id
             )
             effective = [
-                name for name in TOOLS if surface is None or surface.allows(None, name)
+                name
+                for name in (*TOOLS, *COMPANIONS)
+                if surface is None or surface.allows(None, name)
             ]
         except LookupError:
             effective = []
@@ -496,7 +499,11 @@ def eligibility(
         model_source=source,
         # Why the built-in model replaces the account's own default, if it does.
         model_fallback_reason=fallback_reason,
-        effective_tools=[name for name in effective if name in tools],
+        effective_tools=[
+            name
+            for name in effective
+            if (FIND_OPERATIONS if name in COMPANIONS else name) in tools
+        ],
         daily_usd=cap if member else None,
         remaining_usd=remaining if member else None,
         # Shown apart: money that was spent, and money a running request
@@ -589,6 +596,8 @@ def start_host(db: Session, user: models.User, model_id: UUID) -> models.Flow:
         )
         if not flow or not flow.builtin_agent:
             raise HTTPException(409, "The agent host is unavailable.")
+        if policy:
+            agent_settings.refresh(db, policy, flow)
         return flow
     if policy and policy.flow_id:
         # Never resume a funded runtime against a different default.

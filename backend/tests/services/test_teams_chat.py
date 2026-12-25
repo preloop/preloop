@@ -368,6 +368,11 @@ async def test_setup_package_and_encryption(
         "preloop.services.teams_auth.bot_token",
         AsyncMock(return_value="synthetic-access"),
     )
+    records: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "preloop.api.endpoints.chat_setup.log_config_change",
+        lambda _db, **kwargs: records.append(kwargs),
+    )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=real_app),
         base_url="http://test",
@@ -411,6 +416,12 @@ async def test_setup_package_and_encryption(
             f"/api/v1/chat/setup/{draft['id']}/finish", json={"workspace_id": TENANT}
         )
         assert finished.status_code == 201, finished.text
+        # One record of the new connection, without its credentials.
+        (record,) = records
+        assert record["config_type"] == "chat_connection"
+        assert record["action"] == "created"
+        assert record["new_value"]["id"] == draft["id"]
+        assert "synthetic-secret" not in repr(record["new_value"])
         saved = crud_chat.connections.get(f.db, draft["id"])
         assert "synthetic-secret" not in saved.credentials_encrypted
         values = json.loads(decrypt_value(saved.credentials_encrypted))

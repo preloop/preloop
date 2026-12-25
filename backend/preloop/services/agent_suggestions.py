@@ -16,41 +16,43 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal
 
-Destination = Literal[
-    "page.home",
-    "page.inbox",
-    "page.approvals",
-    "page.sessions",
-    "page.audit",
-    "page.agents",
-    "page.flows",
-    "page.rules",
-    "page.models",
-    "page.tools",
-    "page.people",
-    "draft.person.invite",
-    "draft.review.setup",
-]
+from preloop.services.console_destinations import Destination, registry
+
+# The words a person uses for a page. The registry says who may open it.
+_WORDS: dict[str, Destination] = {
+    "home": "page.home",
+    "start": "page.home",
+    "inbox": "page.inbox",
+    "approvals": "page.approvals",
+    "sessions": "page.sessions",
+    "audit": "page.audit",
+    "audit log": "page.audit",
+    "agents": "page.agents",
+    "flows": "page.flows",
+    "workflows": "page.flows",
+    "rules": "page.rules",
+    "models": "page.models",
+    "tools": "page.tools",
+    "tool servers": "page.tools",
+    "people": "page.people",
+    "members": "page.people",
+    "trackers": "page.trackers",
+    "runners": "page.runners",
+    "spend": "page.spend",
+    "costs": "page.spend",
+    "budgets": "page.budgets",
+    "settings": "page.settings.account",
+    "api keys": "page.settings.keys",
+    "webhooks": "page.settings.webhooks",
+    "documentation": "page.documentation",
+    "docs": "page.documentation",
+}
 
 # Page words, the destination and every permission it needs (empty: anyone).
 PAGES: dict[str, tuple[Destination, tuple[str, ...]]] = {
-    "home": ("page.home", ()),
-    "start": ("page.home", ()),
-    "inbox": ("page.inbox", ()),
-    "approvals": ("page.approvals", ("view_approvals",)),
-    "sessions": ("page.sessions", ()),
-    "audit": ("page.audit", ("view_audit_logs",)),
-    "audit log": ("page.audit", ("view_audit_logs",)),
-    "agents": ("page.agents", ("view_agents",)),
-    "flows": ("page.flows", ("view_flows",)),
-    "workflows": ("page.flows", ("view_flows",)),
-    "rules": ("page.rules", ("view_policies",)),
-    "models": ("page.models", ("view_ai_models",)),
-    "tools": ("page.tools", ("view_mcp_servers",)),
-    "people": ("page.people", ("view_users",)),
-    "members": ("page.people", ("view_users",)),
+    word: (destination, registry()[destination].permissions)
+    for word, destination in _WORDS.items()
 }
 
 # The same set the console requires before it offers Set up review.
@@ -112,6 +114,14 @@ class Suggestion:
             [message_id, revision, self.destination, sorted(self.draft.items())]
         )
         return hashlib.sha256(material.encode()).hexdigest()[:32]
+
+
+def asks_to_go(text: str) -> bool:
+    """Whether a message is only a request to open one known page.
+
+    The console may then move without a further click.
+    """
+    return len(text) <= MAX_TEXT and _PAGE.fullmatch(_words(text)) is not None
 
 
 def _words(text: str) -> str:

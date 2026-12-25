@@ -2438,6 +2438,8 @@ export class AddTrackerModal extends LitElement {
       <sl-input
         label="Name"
         name="name"
+        data-agent-field="name"
+        ?data-agent-default=${[providers[this.trackerType], `GitHub - ${this.githubTargetLogin}`].includes(this.trackerName)}
         .value=${this.trackerName}
         @sl-input=${(e: any) => (this.trackerName = e.target.value)}
         required
@@ -2447,6 +2449,7 @@ export class AddTrackerModal extends LitElement {
       <sl-select
         label=${this.guided ? 'Provider' : 'Type'}
         name="type"
+        data-agent-field="provider"
         .value=${this.trackerType}
         ?disabled=${this.isBitbucketDcEditBlocked || (this.guided && !!this.tracker)}
         @sl-change=${(e: any) => {
@@ -2641,6 +2644,7 @@ export class AddTrackerModal extends LitElement {
               ? html`
                   <div style="margin-bottom: 1rem;">
                     <sl-button
+                      data-agent-next
                       variant=${this.guided ? 'default' : 'primary'}
                       size="large"
                       @click=${this.startGitHubOAuth}
@@ -2703,6 +2707,7 @@ export class AddTrackerModal extends LitElement {
                 ? ''
                 : html`
                     <sl-input
+                      data-agent-next
                       type="password"
                       password-toggle
                       label="API key"

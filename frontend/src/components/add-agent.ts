@@ -1289,6 +1289,7 @@ export class AddAgent extends LitElement {
         <input
           type="text"
           name="display_name"
+          data-agent-field="name"
           maxlength="100"
           autocomplete="off"
           required
@@ -2151,6 +2152,7 @@ export class AddAgent extends LitElement {
         : 'Set the limits before connecting this agent.';
     return html`<sl-dialog
       open
+      data-agent-form="agent.add"
       label="Add an agent"
       @sl-request-close=${(event: CustomEvent<{ source: string }>) => {
         if (event.target !== event.currentTarget) return;

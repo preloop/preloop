@@ -1053,6 +1053,30 @@ The worker rechecks the owner and execution binding. Session history keeps
 its separate read checks, and tools still run with the person's own access.
 Account settings and rules still require an eligible administrator.
 
+The agent has four tools beside the management bridge, and none of them
+changes anything outside its own conversation. `preloop_lookup` searches the
+shipped capability list, documentation index and operation list on the server.
+`preloop_assess` submits a verdict on a goal, which the server checks against
+those lookups before it writes the card. `preloop_guide` stores up to five
+steps. `preloop_propose_contribution` stores a private draft of a public issue.
+
+The console owns every place a step can name, in
+`frontend/src/services/console-destinations.ts`. After changing it, run
+`node scripts/build-destinations.mjs` in `frontend` to update the server's copy
+in `backend/preloop/catalog/destinations.yaml`, which holds no routes. A step is
+done when the audit log, or the attached GitHub installation, shows that the
+person finished it after it was offered. Steps expire after 30 minutes without
+progress. The person hands finished steps back with Continue, which is an
+ordinary turn whose text the server writes.
+
+Every console action, destination, documentation page and API area needs a home
+in `backend/preloop/catalog/capabilities.yaml`. A test fails until it has one.
+
+A scheduled task copies the titles of open public issues of `preloop/preloop`
+every six hours, without sending anything about the account. Set
+`PRELOOP_AGENT_PUBLIC_ISSUES=false` to turn it off. Without a local copy no
+public issue is offered.
+
 The panel sends the displayed model ID with each turn. If the account changes
 its default, the person reviews the new payer before starting a new conversation.
 In `all` mode, the first Send on that default rebinds the shared host and ends

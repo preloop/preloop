@@ -953,6 +953,7 @@ export class InvitePerson extends LitElement {
   private renderPerson() {
     return html`<form
       class="stack"
+      data-agent-form="person.invite"
       @submit=${(e: Event) => {
         e.preventDefault();
         this.next();
@@ -962,6 +963,7 @@ export class InvitePerson extends LitElement {
         ><span class="label">Email</span>
         <input
           type="email"
+          data-agent-field="email"
           autocomplete="off"
           .value=${this.email}
           @input=${(e: Event) => (this.email = (e.target as HTMLInputElement).value)}

@@ -27,11 +27,14 @@ export interface Proposal {
   credit: string | null;
   kind: 'pull' | 'issue';
   repository: string;
-  bot: string;
+  /** Null when the person posts it themselves. */
+  bot: string | null;
   revision: string;
   status: string;
   funding: {
     mode: 'cloud' | 'self-hosted';
+    /** `browser`: the person posts it on GitHub's own form. */
+    path?: 'browser';
     blocked?: 'cap' | 'unknown_cap' | 'publisher' | 'runner' | 'budget';
     used?: number;
     reserved?: number;
@@ -54,6 +57,41 @@ export interface Proposal {
   installed?: string;
   disabled?: boolean;
   rolled_back?: boolean;
+  /** Who wrote the first text of a draft the person posts themselves. */
+  prepared_by?: 'agent' | 'person';
+  blocked?: Finding[];
+  /** Names from this account. Each stays only if the person keeps it. */
+  flagged?: Finding[];
+  keep?: string[];
+  handover?: { url: string; paste: boolean } | null;
+  reported_url?: string | null;
+}
+
+/** A passage the server found, and what kind of thing it is. */
+export interface Finding {
+  kind: string;
+  text: string;
+}
+
+const NEW_ISSUE = 'https://github.com/preloop/preloop/issues/new';
+
+/**
+ * GitHub's new-issue page with exactly the approved text, or null.
+ * The address is the server's; the console checks it before it opens it.
+ */
+export function handoverAddress(row: Proposal): string | null {
+  const { handover } = row;
+  if (!handover || !URL.canParse(handover.url)) return null;
+  const url = new URL(handover.url);
+  const body = url.searchParams.get('body');
+  return url.origin + url.pathname === NEW_ISSUE &&
+    [...url.searchParams.keys()].every((key) =>
+      ['title', 'body'].includes(key)
+    ) &&
+    url.searchParams.get('title') === row.title &&
+    (handover.paste ? body === null : body === row.body)
+    ? handover.url
+    : null;
 }
 
 /** Neutral sentences for a refused receipt; neither confirms that it exists. */
@@ -81,6 +119,16 @@ export const proposalPath = (id: string): string =>
 function outcome(row: Proposal): [string, string] {
   const local = row.funding.mode === 'self-hosted';
   switch (row.status) {
+    case 'handed_over':
+      return row.reported_url
+        ? [
+            'Posted by you',
+            'You pasted this link. Preloop does not follow what happens to the issue.',
+          ]
+        : [
+            'Ready to post',
+            'You post it on GitHub’s own form, as yourself. Preloop sent nothing.',
+          ];
     case 'confirmed':
     case 'reserved':
       return ['Confirmed', 'Waiting for the bot to confirm the start.'];
@@ -164,6 +212,8 @@ export class ContributionResult extends LitElement {
   @state() private error = '';
   @state() private busy = false;
   @state() private denied = false;
+  @state() private copied = false;
+  @state() private linkError = '';
   private generation = 0;
   private release?: () => void;
 
@@ -216,6 +266,30 @@ export class ContributionResult extends LitElement {
       .request {
         font-weight: 600;
       }
+      .link {
+        margin-block: var(--sl-spacing-small);
+      }
+      .link label {
+        display: block;
+        margin-bottom: var(--sl-spacing-2x-small);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      .link input {
+        flex: 1 1 14rem;
+        min-width: 0;
+        box-sizing: border-box;
+        min-height: 32px;
+        padding: 0 var(--sl-spacing-x-small);
+        font: inherit;
+        color: inherit;
+        background: var(--console-page);
+        border: 1px solid var(--sl-input-border-color);
+        border-radius: var(--sl-border-radius-medium);
+      }
+      .link input:focus-visible {
+        outline: var(--sl-focus-ring);
+      }
       sl-skeleton {
         margin-block: var(--sl-spacing-medium);
       }
@@ -227,6 +301,9 @@ export class ContributionResult extends LitElement {
         }
         sl-button {
           --sl-input-height-small: 44px;
+        }
+        .link input {
+          min-height: 44px;
         }
       }
     `,
@@ -333,6 +410,107 @@ export class ContributionResult extends LitElement {
     }
   }
 
+  /** Keep the link the person pasted. The server reads nothing from it. */
+  private async report(event: Event): Promise<void> {
+    event.preventDefault();
+    const row = this.receipt;
+    const field = this.renderRoot.querySelector<HTMLInputElement>('#link');
+    const url = field?.value.trim();
+    if (!row || !url || this.busy) return;
+    const generation = this.generation;
+    this.linkError = '';
+    this.busy = true;
+    try {
+      const saved = await recordRead<Proposal>(
+        proposalPath(row.id) + '/link',
+        undefined,
+        { url }
+      );
+      if (generation !== this.generation || saved.id !== row.id) return;
+      currentConsoleSession()?.cache.invalidate('contribution.' + row.id);
+      this.receipt = saved;
+    } catch (error) {
+      if (generation !== this.generation) return;
+      this.linkError =
+        readStatus(error) === 422
+          ? 'Paste a link that starts with github.com/preloop/preloop/issues/.'
+          : 'Could not keep the link. Try again.';
+    } finally {
+      if (generation === this.generation) this.busy = false;
+    }
+  }
+
+  private handedOver(row: Proposal): unknown {
+    const address = handoverAddress(row);
+    const reported =
+      row.reported_url &&
+      /^https:\/\/github\.com\/preloop\/preloop\/issues\/\d+$/.test(
+        row.reported_url
+      )
+        ? row.reported_url
+        : '';
+    if (reported)
+      return html`<p>
+        <a href=${reported} target="_blank" rel="noopener noreferrer"
+          >Issue #${reported.split('/').pop()} · preloop/preloop</a
+        >
+      </p>`;
+    return html`${
+        row.handover?.paste
+          ? html`<p>
+              The text is too long for a link. Copy it, then paste it into the
+              description on GitHub.
+            </p>`
+          : nothing
+      }
+      <div class="row">
+        ${
+          row.handover?.paste
+            ? html`<sl-button
+                size="small"
+                @click=${async () => {
+                  try {
+                    await navigator.clipboard.writeText(row.body);
+                    this.copied = true;
+                  } catch {
+                    this.linkError = 'Select the text above and copy it.';
+                  }
+                }}
+                >${this.copied ? 'Copied' : 'Copy the text'}</sl-button
+              >`
+            : nothing
+        }
+        ${
+          address
+            ? html`<a
+                href=${address}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="contribution-open-github"
+                >Open GitHub’s form</a
+              >`
+            : nothing
+        }
+      </div>
+      <form class="link" @submit=${this.report}>
+        <label for="link"
+          >Posted it? Paste the issue link to keep it here.</label
+        >
+        <div class="row">
+          <input
+            id="link"
+            type="url"
+            maxlength="200"
+            placeholder="https://github.com/preloop/preloop/issues/…"
+          />
+          <sl-button size="small" type="submit" ?disabled=${this.busy}
+            >Keep link</sl-button
+          >
+        </div>
+      </form>
+      ${this.linkError ? html`<p role="alert">${this.linkError}</p>` : nothing}`;
+  }
+
   private async navigate(id: string): Promise<void> {
     this.earlier = id;
     this.receipt = undefined;
@@ -372,6 +550,7 @@ export class ContributionResult extends LitElement {
               <h3>${row.title}</h3>
               <p class="words">${row.body}</p>
               <p role="status">${next}</p>
+              ${row.status === 'handed_over' ? this.handedOver(row) : nothing}
               ${row.change_url && /^https:\/\/github\.com\/preloop\/preloop\/pull\/\d+$/.test(row.change_url) ? html`<a href=${row.change_url} rel="noreferrer">Open linked pull request</a>` : nothing}
               ${pull ? html`<p class="meta">Preloop contribution · ${local ? [row.funding.model, row.funding.runner].join(' · ') : 'Cloud · funded by Preloop'}</p>` : nothing}
               ${
@@ -408,12 +587,16 @@ export class ContributionResult extends LitElement {
           >Open conversation</a
         >
         <a href="/console/inbox">Inbox</a>
-        <sl-button
-          size="small"
-          ?disabled=${this.busy}
-          @click=${() => this.load(!!row && ['reserved', 'confirmed', 'running', 'publication_pending'].includes(row.status))}
-          >${this.busy ? 'Checking…' : this.error ? 'Retry' : 'Check submission'}</sl-button
-        >
+        ${
+          row?.status === 'handed_over' && !this.error
+            ? nothing
+            : html`<sl-button
+                size="small"
+                ?disabled=${this.busy}
+                @click=${() => this.load(!!row && ['reserved', 'confirmed', 'running', 'publication_pending'].includes(row.status))}
+                >${this.busy ? 'Checking…' : this.error ? 'Retry' : 'Check submission'}</sl-button
+              >`
+        }
       </div>
     </section>`;
   }

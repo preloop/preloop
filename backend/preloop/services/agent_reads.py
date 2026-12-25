@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models.crud import flow_conversation
 from preloop.services.agent_guard import redact
-from preloop.services.agent_suggestions import Destination
+from preloop.services.console_destinations import Destination
 from preloop.services.operation_classifier import CORE_ROUTES, Operation, ReadKind
 from preloop.utils.secret_scrubbing import scrub_secrets
 
@@ -220,8 +220,20 @@ def console_page(op: Operation, arguments: dict[str, Any]) -> str:
 
 
 # Where the console offers the same change. The console owns the routes.
-_FORMS: tuple[tuple[str, Destination], ...] = (
-    ("/api/v1/invitations", "draft.person.invite"),
+# The most exact prefix comes first.
+_FORMS: tuple[tuple[str, str, Destination], ...] = (
+    ("POST", "/api/v1/invitations", "draft.person.invite"),
+    ("POST", "/api/v1/trackers", "draft.tracker.connect"),
+    ("POST", "/api/v1/ai-models", "draft.model.add"),
+    ("POST", "/api/v1/mcp-servers", "draft.server.connect"),
+    ("POST", "/api/v1/auth/api-keys", "draft.key.issue"),
+    ("POST", "/api/v1/budget/policies", "draft.budget.set"),
+    ("POST", "/api/v1/chat/connections", "draft.chat.connect"),
+    ("POST", "/api/v1/account/agents/with-access", "draft.agent.add"),
+    ("POST", "/api/v1/flows", "draft.flow.create"),
+)
+_FORM_PAGES: tuple[tuple[str, Destination], ...] = (
+    ("/api/v1/invitations", "page.people"),
     ("/api/v1/approval", "page.approvals"),
     ("/api/v1/agent/holds", "page.sessions"),
     ("/api/v1/users", "page.people"),
@@ -231,8 +243,16 @@ _FORMS: tuple[tuple[str, Destination], ...] = (
     ("/api/v1/ai-models", "page.models"),
     ("/api/v1/mcp-servers", "page.tools"),
     ("/api/v1/tool", "page.tools"),
+    ("/api/v1/trackers", "page.trackers"),
+    ("/api/v1/budget", "page.budgets"),
+    ("/api/v1/cost", "page.spend"),
+    ("/api/v1/runners", "page.runners"),
+    ("/api/v1/auth/api-keys", "page.settings.keys"),
+    ("/api/v1/event-webhooks", "page.settings.webhooks"),
+    ("/api/v1/chat", "page.settings.chat"),
     ("/api/v1/flows", "page.flows"),
     ("/api/v1/agents", "page.agents"),
+    ("/api/v1/account/agents", "page.agents"),
     ("/api/v1/audit", "page.audit"),
     ("/api/v1/runtime-sessions", "page.sessions"),
     ("/api/v1/flow-conversations", "page.sessions"),
@@ -242,11 +262,14 @@ _FORMS: tuple[tuple[str, Destination], ...] = (
 def form_for(op: Operation) -> Destination:
     """Name the console destination where a person does what ``op`` does.
 
-    The id comes from the fixed list the console already owns. A later
-    destination registry replaces this table without changing its callers.
+    The id comes from the console's own registry. Creating something opens
+    its form. Every other change opens the page the object is on.
     """
+    for method, template, form in _FORMS:
+        if op.method == method and op.template == template:
+            return form
     return next(
-        (form for prefix, form in _FORMS if op.template.startswith(prefix)),
+        (page for prefix, page in _FORM_PAGES if op.template.startswith(prefix)),
         "page.home",
     )
 

@@ -1040,6 +1040,10 @@ def test_hosted_native_tools_and_explicit_end(rig: Fixture) -> None:
         "preloop_preloop_call": "allow",
         "preloop_preloop_code_mode": "allow",
         "preloop_preloop_find_operations": "allow",
+        "preloop_preloop_lookup": "allow",
+        "preloop_preloop_assess": "allow",
+        "preloop_preloop_guide": "allow",
+        "preloop_preloop_propose_contribution": "allow",
     }
     assert list(profile["mcp"]) == ["preloop"]
     path = f"/api/v1/flow-conversations/{row.id}"
