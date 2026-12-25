@@ -30,7 +30,11 @@ from preloop.schemas.session_reader import SessionQuery
 from .agent_settings import private_sources
 from .console_search import matches_word, normalize_query, normalized
 from .runtime_session import CRUDRuntimeSession, _exclude_internal_usage_condition
-from .runtime_session_activity import crud_runtime_session_activity, prompt_boundary
+from .runtime_session_activity import (
+    crud_runtime_session_activity,
+    prompt_boundary,
+    sessions_with_withheld_prompt,
+)
 from .session_search_document import (
     SessionSearchFilters,
     _reader_content,
@@ -1062,6 +1066,9 @@ def page_facts(
                 Document.runtime_session_id.in_(untitled),
                 Document.role == "user",
                 Document.redaction_state.in_(("clear", "redacted")),
+                Document.runtime_session_id.notin_(
+                    sessions_with_withheld_prompt(untitled)
+                ),
             )
             .distinct(Document.runtime_session_id)
             .order_by(
