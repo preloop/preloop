@@ -409,3 +409,18 @@ export function approvalDecisionCause(request: ApprovalRequest): {
     description: 'This record does not identify who made the decision.',
   };
 }
+
+/** A stored line of the route history, in the words the rest of the page uses. */
+export function historyDetail(detail?: string | null): string | undefined {
+  return detail
+    ?.replace(/^Expired:/, 'Not answered:')
+    .replace(/^Declined by (.+?) \(\d+ decline\(s\)\)/, 'Denied by $1')
+    .replace(
+      /^One decline closes this request/,
+      'One denial closes the request'
+    )
+    .replace(
+      /^Approval request declined \(quorum cannot be reached: .*\)$/,
+      'Denied: too few approvals were still possible'
+    );
+}
