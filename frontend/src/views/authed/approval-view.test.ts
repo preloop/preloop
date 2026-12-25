@@ -2084,12 +2084,14 @@ describe('ApprovalView', () => {
   describe('always allow this tool for this agent', () => {
     async function pendingWithAgent(
       permissions: string[] | null,
-      governance?: Record<string, unknown>
+      governance?: Record<string, unknown>,
+      overrides: Record<string, unknown> = {}
     ) {
       fetchStub = createFetchStub({
         request: pendingRequest({
           managed_agent_id: 'agent-1',
           managed_agent_name: 'Claude Code',
+          ...overrides,
         }),
         permissions,
         governance,
@@ -2223,6 +2225,32 @@ describe('ApprovalView', () => {
       await waitUntil(() => !(element as any).loading, 'still loading');
       await element.updateComplete;
       expect(element.shadowRoot!.querySelector('.always-allow')).to.not.exist;
+    });
+
+    it("stores the rule under the tool's own name, not the shown one", async () => {
+      const element = await pendingWithAgent(['manage_agents'], undefined, {
+        tool_name: 'agent/ask_user',
+        called_name: 'ask_user',
+        is_question: false,
+      });
+      const checkbox = element.shadowRoot!.querySelector(
+        '.always-allow'
+      ) as any;
+      checkbox.checked = true;
+      checkbox.dispatchEvent(
+        new CustomEvent('sl-change', { bubbles: true, composed: true })
+      );
+      await element.updateComplete;
+      (
+        element.shadowRoot!.querySelector('.decision-bar .approve') as any
+      ).click();
+      await waitUntil(() => governanceWrites.length === 1, 'no rule written');
+      expect(Object.keys(governanceWrites[0].tool_rules)).to.include(
+        'ask_user'
+      );
+      expect(Object.keys(governanceWrites[0].tool_rules)).not.to.include(
+        'agent/ask_user'
+      );
     });
 
     it('writes an allow rule for the agent after the approve lands', async () => {

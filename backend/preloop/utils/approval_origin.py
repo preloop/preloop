@@ -203,3 +203,20 @@ def approval_origin_text(
     if len(session) > 16:
         session = f"{session[:8]}…{session[-8:]}"
     return f"Session: {session or 'Unknown'} · Model: {model or 'Unknown'}"
+
+
+def called_tool_name(
+    tool_name: str, tool_args: Any, rule_context: Any
+) -> Optional[str]:
+    """Return the real name of a tool that clients get under another name.
+
+    Args:
+        tool_name: The stored tool name.
+        tool_args: The stored arguments, with the server's stamps.
+        rule_context: The stored rule context.
+
+    Returns:
+        The stored name when ``shown_tool_name`` differs from it, else None.
+    """
+    shown = shown_tool_name(tool_name, tool_args, rule_context)
+    return tool_name if shown != tool_name else None

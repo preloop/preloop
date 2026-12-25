@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from preloop.utils.approval_origin import (
+    called_tool_name,
     is_asking_tool,
     recorded_tool_source,
     shown_tool_name,
@@ -810,6 +811,11 @@ class ApprovalService:
                 "approval_workflow_id": str(approval_request.approval_workflow_id),
                 "execution_id": approval_request.execution_id,
                 "tool_name": shown_tool_name(
+                    approval_request.tool_name,
+                    display_args,
+                    approval_request.rule_context,
+                ),
+                "called_name": called_tool_name(
                     approval_request.tool_name,
                     display_args,
                     approval_request.rule_context,
@@ -3106,6 +3112,14 @@ class ApprovalService:
                 "type": "approval_request",
                 "request_id": str(approval_request.id),
                 "tool_name": approval_request.tool_name,
+                # As in the API: set when a tool that is not Preloop's has the
+                # name of one of Preloop's asking tools. `tool_name` has always
+                # been the real name here and stays so.
+                "called_name": called_tool_name(
+                    approval_request.tool_name,
+                    approval_request.tool_args,
+                    approval_request.rule_context,
+                ),
                 # Never null: receivers show this to a person.
                 "summary": ask_text
                 or fallback_approval_summary(

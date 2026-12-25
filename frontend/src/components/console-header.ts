@@ -1550,6 +1550,7 @@ export class ConsoleHeader extends LitElement {
             resolved_at: null,
             approver_comment: null,
             tool_name: message.tool_name,
+            called_name: message.called_name,
             tool_args: message.tool_args || {},
             is_question: message.is_question,
             question: message.question,

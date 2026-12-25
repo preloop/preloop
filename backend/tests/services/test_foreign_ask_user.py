@@ -7,6 +7,7 @@ approve the call.
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -27,6 +28,7 @@ from preloop.services.approval_park import answer_from_request, answers_prompt_b
 from preloop.services.approval_rule_context import keeps_original_call
 from preloop.services.approval_service import ApprovalService
 from preloop.services.approval_summary import fallback_approval_summary
+from preloop.services.event_webhooks.emitters import approval_created_data
 from preloop.services.push_notifications.notification_payloads import (
     NotificationPayloadBuilder,
 )
@@ -252,3 +254,54 @@ def test_the_database_agrees(db_session: Session, route: str, asks: bool) -> Non
     assert stored is asks
     assert row.asks_question is asks
     assert is_own_tool(row.tool_args, row.rule_context) is asks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", FOREIGN)
+async def test_live_updates_and_webhooks_say_the_real_name(route: str) -> None:
+    """Both carry ``called_name`` as the API does."""
+    context, stamps, shown = FOREIGN[route]
+    row = await _store(context, stamps)
+    row.id = uuid.uuid4()
+    row.requested_at = datetime(2026, 12, 1, 10, 0, 0)
+    service = ApprovalService(AsyncMock(), "https://preloop.example.com")
+    publisher = MagicMock()
+    publisher.nc.publish = AsyncMock()
+    enqueue = AsyncMock(return_value=SimpleNamespace(skipped_queue_full=False))
+    module = "preloop.services.approval_service"
+    with (
+        patch(f"{module}.get_task_publisher", AsyncMock(return_value=publisher)),
+        patch.object(service, "_end_read_transaction", new=AsyncMock()),
+        patch(
+            "preloop.models.crud.owner_consent.get_by_approval_async",
+            AsyncMock(return_value=None),
+        ),
+        patch(
+            "preloop.services.realtime_visibility.event_visible",
+            AsyncMock(return_value=True),
+        ),
+        patch(
+            "preloop.services.event_webhooks.approval_shim.sync_shim_endpoint_async",
+            AsyncMock(return_value=MagicMock()),
+        ),
+        patch(
+            "preloop.services.event_webhooks.outbox.enqueue_raw_delivery_async",
+            enqueue,
+        ),
+    ):
+        await service._broadcast_approval_update(row, "requested", webhook=False)
+        await service.post_webhook_notification(
+            row,
+            SimpleNamespace(
+                approval_type="standard",
+                approval_config=None,
+                channel_configs={"webhook": {"url": "https://receiver.example.com"}},
+            ),
+        )
+    live = json.loads(publisher.nc.publish.await_args.args[1])
+    assert live["called_name"] == "ask_user"
+    assert live["tool_name"] == shown
+    sent = enqueue.await_args.kwargs["payload"]
+    assert (sent["tool_name"], sent["called_name"]) == ("ask_user", "ask_user")
+    event = approval_created_data(row)
+    assert (event["tool_name"], event["called_name"]) == ("ask_user", "ask_user")

@@ -2,7 +2,7 @@ import { visibleLine, visibleText } from '../../utils/visible-text';
 import { saveGovernanceChange } from '../../utils/governance-change';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { onLiveReturn } from '../../utils/live-return';
-import { callLabel } from '../../utils/tool-label';
+import { calledTool, callLabel } from '../../utils/tool-label';
 import { pageTitle } from '../../utils/page-title';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
@@ -1358,7 +1358,7 @@ export class ApprovalView extends AuthedElement {
       title: this.isQuestion ? 'Question' : request.tool_name,
       evidence: {
         request_id: this.requestId,
-        tool: request.tool_name,
+        tool: calledTool(request),
         tool_source: request.tool_source,
         arguments: request.tool_args ?? {},
       },
@@ -2255,7 +2255,7 @@ export class ApprovalView extends AuthedElement {
       isNewConsole() &&
       !this.publicOnly &&
       agentWords(request.tool_args) !== null &&
-      isGeneratedSummary(request.summary, request.tool_name);
+      isGeneratedSummary(request.summary, calledTool(request));
     const requestSummary =
       request.summary && !isQuestion && !listed
         ? html`
@@ -2401,7 +2401,7 @@ export class ApprovalView extends AuthedElement {
                 <approval-rule-context-block
                   .ruleContext=${request.rule_context}
                   .autoApproved=${autoApproved && !isNewConsole()}
-                  .toolName=${request.tool_name}
+                  .toolName=${calledTool(request)}
                 ></approval-rule-context-block>
               </div>
             `
@@ -3512,12 +3512,11 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
       const current = await getAgentGovernance(agentId);
       const config = current.config;
       const rules = normalizeScopedToolRules(config.tool_rules);
-      const forTool = rules[request.tool_name] || [];
-      const ruleId = `scoped:${request.tool_name}:allow-from-${request.id.slice(
-        0,
-        8
-      )}`;
-      rules[request.tool_name] = [
+      // The next call arrives under the tool's own name.
+      const toolName = calledTool(request);
+      const forTool = rules[toolName] || [];
+      const ruleId = `scoped:${toolName}:allow-from-${request.id.slice(0, 8)}`;
+      rules[toolName] = [
         {
           id: ruleId,
           action: 'allow',
@@ -3544,7 +3543,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
         {
           label: 'Undo',
           onClick: () => {
-            void this.undoAlwaysAllow(agentId, request.tool_name, ruleId);
+            void this.undoAlwaysAllow(agentId, toolName, ruleId);
           },
         }
       );

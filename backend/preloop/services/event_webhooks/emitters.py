@@ -33,6 +33,7 @@ from preloop.services.event_webhooks.events import (
     EVENT_SESSION_ENDED,
 )
 from preloop.services.realtime_visibility import ordinary_session_end
+from preloop.utils.approval_origin import called_tool_name
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +76,11 @@ def _approval_common(request: Any) -> dict[str, Any]:
         "approval_request_id": _str(getattr(request, "id", None)),
         "status": getattr(request, "status", None),
         "tool_name": getattr(request, "tool_name", None),
+        "called_name": called_tool_name(
+            getattr(request, "tool_name", None) or "",
+            getattr(request, "tool_args", None),
+            getattr(request, "rule_context", None),
+        ),
         "summary": getattr(request, "summary", None),
         "approval_workflow_id": _str(getattr(request, "approval_workflow_id", None)),
         "tool_configuration_id": _str(getattr(request, "tool_configuration_id", None)),

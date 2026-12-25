@@ -1022,6 +1022,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A tool of an agent or an MCP server that is itself named `ask_user` is an
   approval, not a question, in the API, the console, chat and push. The API
   sends it as `agent/ask_user` or `mcp/ask_user`, with the real name in
+  `called_name`. Webhooks keep the real name in `tool_name` and add
   `called_name`.
 - An `input_schema` argument is an answer form only when Preloop's own `ask_user`
   or `request_approval` sends it. On any other call it is shown as an argument,

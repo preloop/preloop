@@ -37,6 +37,18 @@ export function toolLabel(tool: { name: string; source?: string }): string {
   );
 }
 
+/**
+ * The name rules, filters and links know a held call's tool by. A tool that is
+ * not Preloop's but is named like one of Preloop's asking tools is shown as
+ * `mcp/ask_user`, and its own name is in `called_name`.
+ */
+export function calledTool(request: {
+  tool_name: string;
+  called_name?: string | null;
+}): string {
+  return request.called_name ?? request.tool_name;
+}
+
 /** Older call records identify the built-in server by its gateway name. */
 export function callLabel(
   call: {

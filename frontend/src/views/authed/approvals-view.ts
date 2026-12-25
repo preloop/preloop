@@ -1,5 +1,5 @@
 import { visibleLine, visibleText } from '../../utils/visible-text';
-import { callLabel } from '../../utils/tool-label';
+import { calledTool, callLabel } from '../../utils/tool-label';
 import '../../components/conversation-activity';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { consoleHref } from '../../console-route-aliases';
@@ -1046,6 +1046,7 @@ export class ApprovalsView extends AuthedElement {
         approval_workflow_id: message.approval_workflow_id || '',
         execution_id: message.execution_id || null,
         tool_name: message.tool_name,
+        called_name: message.called_name,
         summary: message.summary || null,
         tool_args: message.tool_args || {},
         agent_reasoning: message.agent_reasoning || null,
@@ -1457,7 +1458,7 @@ export class ApprovalsView extends AuthedElement {
 
     // Tool filter
     if (this.toolFilter !== 'all') {
-      filtered = filtered.filter((r) => r.tool_name === this.toolFilter);
+      filtered = filtered.filter((r) => calledTool(r) === this.toolFilter);
     }
 
     // The text search is the server's (`q`): matching it here again, on a
@@ -1475,7 +1476,7 @@ export class ApprovalsView extends AuthedElement {
   }
 
   private getUniqueTools(): string[] {
-    const tools = new Set(this.approvalRequests.map((r) => r.tool_name));
+    const tools = new Set(this.approvalRequests.map(calledTool));
     for (const tool of this.serverStats?.tools ?? []) tools.add(tool);
     if (this.toolFilter !== 'all') tools.add(this.toolFilter);
     return Array.from(tools).sort();
