@@ -162,8 +162,11 @@ def test_the_list_is_bounded_and_drops_the_longest_silent_token() -> None:
     assert "token-1" not in tokens
 
 
-def test_two_devices_registering_at_once_are_both_kept(db_engine: Engine) -> None:
-    """The second writer waits for the first instead of overwriting its list."""
+@pytest.mark.parametrize("has_preferences", [True, False])
+def test_two_devices_registering_at_once_are_both_kept(
+    db_engine: Engine, has_preferences: bool
+) -> None:
+    """The second writer waits for the first, also when neither finds a row."""
     with Session(db_engine) as db:
         account = crud_account.create(
             db, obj_in={"organization_name": f"devices-{uuid.uuid4()}"}
@@ -177,7 +180,8 @@ def test_two_devices_registering_at_once_are_both_kept(db_engine: Engine) -> Non
                 "hashed_password": "x",
             },
         )
-        crud_preferences.get_or_create(db, user.id)
+        if has_preferences:
+            crud_preferences.get_or_create(db, user.id)
         db.commit()
         user_id, account_id = user.id, account.id
 

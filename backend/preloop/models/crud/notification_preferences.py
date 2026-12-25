@@ -3,6 +3,7 @@
 import uuid
 from typing import Optional, List, Dict
 
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from ..models.notification_preferences import NotificationPreferences
@@ -156,13 +157,24 @@ def get_or_create(
     if prefs:
         return prefs
 
-    return create(
-        db,
-        user_id=user_id,
-        preferred_channel=preferred_channel,
-        enable_email=enable_email,
-        enable_mobile_push=enable_mobile_push,
-        stagger_email=stagger_email,
+    # Two first requests of one person can both get here. The second waits for
+    # the first and then reads its row, instead of failing on the unique user.
+    db.execute(
+        insert(NotificationPreferences)
+        .values(
+            user_id=user_id,
+            preferred_channel=preferred_channel,
+            enable_email=enable_email,
+            enable_mobile_push=enable_mobile_push,
+            stagger_email=stagger_email,
+            mobile_device_tokens=[],
+        )
+        .on_conflict_do_nothing(index_elements=["user_id"])
+    )
+    return (
+        db.query(NotificationPreferences)
+        .filter(NotificationPreferences.user_id == user_id)
+        .one()
     )
 
 
