@@ -54,8 +54,11 @@ the app can add the choices or Approve and Decline.
   `LOW_RISK_APPROVAL`: register Approve, Decline and Details for both.
   `REVIEW_APPROVAL` and `EXTERNAL_APPROVAL` only open the request.
 - The push proxy receives `data_only: true` for requests destined for Android
-  and the APNs `category` for iOS. The proxy must preserve the data fields
-  and use the requested delivery mode and category.
+  and the APNs `category` and `thread_id` for iOS. The proxy must preserve the
+  data fields and use the requested delivery mode, category and thread.
+- For a failed Android send the push proxy may answer `should_prune: true` when
+  the device token is dead. The server then removes the token. Without the
+  field, the token is kept.
 - For Preloop decisions, taps fetch `GET /api/v1/approval-requests/<id>` even
   when the request is already cached. Use the same authenticated resource
   for pending, answered, declined and expired requests. The detail includes
