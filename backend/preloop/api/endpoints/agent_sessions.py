@@ -24,6 +24,7 @@ from preloop.schemas.agent_sessions import (
 )
 from preloop.schemas.session_reader import TurnWindow
 from preloop.services import session_progress_log, session_reader
+from preloop.services.analytics_history import history_cutoff
 from preloop.services.agent_control_dispatch import (
     control_offline_reason,
     native_control_session,
@@ -285,6 +286,7 @@ def runtime_turns(
             count_only=count_only,
             changed_since=changed_since,
             costs=scope.costs,
+            captured_since=history_cutoff(db, account=current_user.account),
         )
     except LookupError as exc:
         raise HTTPException(404, "Turn not found") from exc

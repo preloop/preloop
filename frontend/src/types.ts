@@ -86,6 +86,13 @@ export function defaultFlowNotifications(): FlowNotifications {
 
 export interface FlowWebhookConfig {
   dedupe_path?: string | null;
+  signature_header?: string;
+  signature_algorithm?: 'sha256' | 'sha512';
+  signature_scheme?: 'timestamp' | 'body';
+  replay_window_seconds?: number;
+  delivery_id_path?: string | null;
+  inputs?: Record<string, { path: string; default?: string | null }>;
+  pass_payload?: boolean;
   /**
    * Stop this flow's run on an older pull request head when a new head
    * arrives (#1032). Off unless the flow opts in.
@@ -198,6 +205,8 @@ export interface Flow {
   webhook_config?: FlowWebhookConfig;
   webhook_secret_set?: boolean;
   webhook_secret_hint?: string | null;
+  signing_secret_set?: boolean;
+  signing_secret_hint?: string | null;
   webhook_secret_rotated_at?: string | null;
   allowed_mcp_servers?: string[];
   allowed_mcp_tools?: Array<{ server_name: string; tool_name: string }>;
@@ -1421,6 +1430,11 @@ export interface RuntimeSessionActivityItem {
   is_retry?: boolean;
   retry_of_api_usage_id?: string | null;
   metadata?: Record<string, unknown>;
+  /** What a tool call was asked to do, for readers of the audit log. */
+  arguments?: Record<string, unknown> | null;
+  arguments_state?:
+    'recorded' | 'cut' | 'names_only' | 'withheld' | 'absent' | null;
+  audit_event_id?: string | null;
 }
 
 /**

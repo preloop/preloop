@@ -1326,6 +1326,24 @@ class RuntimeSessionActivityItem(BaseModel):
     is_retry: bool = False
     retry_of_api_usage_id: Optional[str] = None
     metadata: dict = Field(default_factory=dict)
+    arguments: Optional[dict] = Field(
+        None,
+        description=(
+            "What a tool call was asked to do, as the audit log shows it. Only "
+            "with `arguments=true`, for readers who may view the audit log."
+        ),
+    )
+    arguments_state: Optional[
+        Literal["recorded", "cut", "names_only", "withheld", "absent"]
+    ] = Field(
+        None,
+        description=(
+            "Why `arguments` is or is not set: recorded in full, cut to a "
+            "preview, reduced to names by a rule, withheld because the reader "
+            "may not view the audit log, or absent from the audit log."
+        ),
+    )
+    audit_event_id: Optional[str] = None
 
 
 class RuntimeSessionActivityListResponse(BaseModel):

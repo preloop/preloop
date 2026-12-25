@@ -113,6 +113,16 @@ def test_repeated_text_at_a_new_position_is_kept():
     assert _texts(result[0]) == [(2, "continue"), (3, "b")]
 
 
+def test_a_repeated_reply_stays_with_its_own_call():
+    """Two short calls of the same shape can get the same words back."""
+    ask = [{"role": "user", "source": "request", "text": "continue"}]
+    result = elide_replayed_history(
+        [_event(1, ask, "Done.", []), _event(0, ask, "Done.", [])]
+    )
+    for event in result:
+        assert (1, "Done.") in _texts(event)
+
+
 def test_events_without_preview_pass_through():
     event = {
         "id": "x",

@@ -329,6 +329,7 @@ async def evaluate_permission_prompt(
             user_id=user_id,
             managed_agent_id=managed_agent_id,
             runtime_session_id=runtime_session_id,
+            managed_agent_name=managed_agent_name,
         )
         rule_ctx = None
         if rule_outcome is not None:

@@ -3863,6 +3863,47 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             .all()
         )
 
+    def record_signed_delivery(
+        self,
+        db: Session,
+        *,
+        flow_id: uuid.UUID,
+        execution_id: uuid.UUID,
+        delivery_key: str,
+    ) -> None:
+        """Stage a receipt in the same transaction as admission or forwarding."""
+        db.add(
+            models.SignedWebhookDelivery(
+                flow_id=flow_id,
+                execution_id=execution_id,
+                delivery_key=delivery_key,
+                created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            )
+        )
+
+    def get_signed_delivery_execution(
+        self,
+        db: Session,
+        *,
+        flow_id: uuid.UUID,
+        delivery_key: str,
+        since: datetime | None,
+    ) -> FlowExecution | None:
+        """Match receipt time even if the target started before the window."""
+        receipt = models.SignedWebhookDelivery
+        query = (
+            db.query(FlowExecution)
+            .join(receipt, receipt.execution_id == FlowExecution.id)
+            .filter(receipt.flow_id == flow_id, receipt.delivery_key == delivery_key)
+        )
+        # Spell out the partial index predicate for parameterized lookups.
+        if delivery_key.startswith("delivery:"):
+            return query.filter(receipt.delivery_key.like("delivery:%")).first()
+        query = query.filter(receipt.delivery_key.like("content:%"))
+        if since is not None:
+            query = query.filter(receipt.created_at >= since)
+        return query.order_by(receipt.created_at.asc()).first()
+
     def lock_webhook_admission(self, db: Session, flow_id: uuid.UUID) -> None:
         """Serialize one flow's admission decision through its insert or note."""
         from sqlalchemy import text

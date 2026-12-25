@@ -30,6 +30,7 @@ from preloop.schemas.session_saved_search import (
     SessionViewPreviewRequest,
 )
 from preloop.services import builtin_conversation, effective_access, session_reader
+from preloop.services.analytics_history import history_cutoff
 from preloop.services.effective_access import PreviewNotFoundError, Stage
 from preloop.services.member_scope import ensure_session_visible
 from preloop.services.session_saved_search import utc_now
@@ -73,10 +74,10 @@ def members(db: Session, author: models.User, offset: int) -> SessionViewMembers
     )
 
 
-def _readable_turn(db: Session, account_id: UUID, target: str) -> bool:
+def _readable_turn(db: Session, author: models.User, target: str) -> bool:
     """Require a real turn with readable content under the reader's redaction rules."""
     if target.startswith("thread-"):
-        thread = flow_conversation.get(db, UUID(target[7:]), account_id)
+        thread = flow_conversation.get(db, UUID(target[7:]), author.account_id)
         if thread is None:
             return False
         page = flow_conversation.turn_window(
@@ -93,7 +94,7 @@ def _readable_turn(db: Session, account_id: UUID, target: str) -> bool:
     else:
         page = crud_runtime_session_activity.turn_window(
             db,
-            account_id=account_id,
+            account_id=author.account_id,
             runtime_session_id=UUID(target),
             limit=1,
             before=None,
@@ -102,6 +103,7 @@ def _readable_turn(db: Session, account_id: UUID, target: str) -> bool:
             changed_since=None,
             count_only=False,
             costs=False,
+            captured_since=history_cutoff(db, account=author.account),
         )
     items = page["items"]
     return isinstance(items, list) and any(t.prompt or t.answer for t in items)
@@ -152,7 +154,7 @@ def _turn_stage(
     target = session_collection.preview_target(db, scope, viewer, query, now)
     if not target or not _visible(db, author, scope, target, now):
         return unknown
-    if not _readable_turn(db, author.account_id, target):
+    if not _readable_turn(db, author, target):
         return unknown
     if not _visible(db, member, viewer, target, now):
         return Stage("turn", "Read a turn", "block", "Session visibility")
