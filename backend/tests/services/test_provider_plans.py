@@ -82,3 +82,21 @@ def test_manual() -> None:
     sub.billing_period = "monthly"
     sub.currency = "EUR"
     assert plans.resolve_price(sub).reason == "needs_price"
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_unknown_seat_count(manual: bool) -> None:
+    """protects=unknown quantity / fails_when=zero total shown / no_claim=usage."""
+    sub = subscription("claude_team")
+    if manual:
+        sub.price_source = "manual"
+        sub.price_amount = Decimal(19)
+    assert plans.monthly_cost(sub, []) is None
+    (line,) = plans.billed_prices(sub, [])
+    seat, price, count = line
+    assert seat is None and count == 0
+    assert price.amount is None and price.reason == "needs_price"
+    if manual:
+        assert plans.resolve_price(sub).amount == 19
+        sub.seats_purchased = 2
+        assert plans.monthly_cost(sub, []) == 38

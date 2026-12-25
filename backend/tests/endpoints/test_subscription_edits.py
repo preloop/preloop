@@ -207,3 +207,18 @@ def test_viewer(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
             ).status_code
             == 403
         )
+
+
+def test_per_seat_without_quantity(client: TestClient) -> None:
+    """protects=missing quantity / fails_when=free subscription / no_claim=FX."""
+    assert client.post(
+        URL,
+        json={"provider": "anthropic", "plan_key": "claude_team", "price_amount": 19},
+    ).is_success
+    sub = first(client)
+    assert sub["seats_seen"] == 0 and sub["seats_purchased"] is None
+    assert Decimal(sub["price"]["amount"]) == 19
+    assert sub["monthly_cost"] is None
+    assert sub["monthly_cost_reason"] == "needs_price"
+    assert client.patch(URL + "/" + sub["id"], json={"seats_purchased": 2}).is_success
+    assert Decimal(first(client)["monthly_cost"]) == 38

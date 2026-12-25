@@ -148,6 +148,13 @@ def billed_prices(
         if default.amount is None and any(s.seat_tier == "standard" for s in seats):
             default = resolve_price(sub, Seat(seat_tier="standard"))
         rows.append((None, default, missing))
+    if not rows:
+        # Without a quantity even a known unit price cannot give a total.
+        # Keep one unresolved line for Cost without inventing a billed seat.
+        default.amount = None
+        default.source = "none"
+        default.reason = default.reason or "needs_price"
+        rows.append((None, default, 0))
     return rows
 
 
