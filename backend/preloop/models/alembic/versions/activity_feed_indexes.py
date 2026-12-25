@@ -11,7 +11,7 @@ from alembic import op
 from preloop.models.concurrent_index_ddl import concurrent_index_ddl
 
 revision = "20270309_activity_feed_idx"
-down_revision = "20270308_provider_prices"
+down_revision = "20270308_database_size"
 branch_labels = None
 depends_on = None
 

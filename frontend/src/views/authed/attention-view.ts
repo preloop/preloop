@@ -1734,7 +1734,13 @@ export class AttentionView extends AuthedElement {
           <div class="section-title">
             <sl-icon name=${ATTENTION_KIND_META.approval.icon}></sl-icon>
             Needs you
-            ${waiting ? html`<sl-badge variant="neutral" pill>${waiting}</sl-badge>` : nothing}
+            ${
+              waiting
+                ? html`<sl-badge class="solid" variant="neutral" pill
+                    >${waiting}</sl-badge
+                  >`
+                : nothing
+            }
           </div>
         </div>
         ${
@@ -2785,9 +2791,11 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
             <sl-icon name=${meta.icon}></sl-icon>
             ${meta.plural}
             <!-- A section count stays a solid pill (wave 4): it is a
-                 badge on a heading, not a state on a row. The page's own
-                 .chip class is the filter strip, so it is not used here. -->
-            <sl-badge variant="neutral" pill>${items.length}</sl-badge>
+                 badge on a heading, not a state on a row. It says so with
+                 .solid, because a pill without it is a tint. -->
+            <sl-badge class="solid" variant="neutral" pill
+              >${items.length}</sl-badge
+            >
           </div>
           ${
             baselineKeys.length

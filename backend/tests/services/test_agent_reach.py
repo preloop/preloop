@@ -324,8 +324,12 @@ def test_default_and_refusals(
     enable(monkeypatch)
     assert panel.state()["available"]
     assert not agent_settings.get(panel.db, panel.user.account_id)
+    hosted = models.AIModel(id=uuid4(), name="Hosted example")
     monkeypatch.setenv("PRELOOP_AGENT_DAILY_USD", "0")
-    assert panel.state()["reason"] == "cap_missing"
+    assert panel.state()["reason"] == "available"
+    with monkeypatch.context() as patch:
+        patch.setattr(agent, "choose_model", lambda *_: (hosted, "ready", None))
+        assert panel.state()["reason"] == "cap_missing"
     enable(monkeypatch)
     with monkeypatch.context() as patch:
         patch.setattr(agent, "choose_model", lambda *_: (None, "missing", None))
@@ -366,6 +370,8 @@ def test_default_and_refusals(
     assert panel.save().status_code == 200
     with monkeypatch.context() as patch:
         patch.setattr(agent_reservation, "charged", lambda *_: Decimal(1))
+        assert panel.state()["reason"] == "available"
+        patch.setattr(agent, "choose_model", lambda *_: (hosted, "ready", None))
         assert panel.state()["reason"] == "daily_cap"
         assert panel.client.post(CHAT, json=ask(panel)).status_code == 403
     console_preference.update(

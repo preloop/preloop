@@ -1750,9 +1750,13 @@ paths:
       tags:
       - Auth
       summary: Get Api Usage
-      description: "Get API usage statistics for the current user.\n\nAggregates in\
-        \ SQL (not in Python). When neither date is provided, the\nwindow defaults\
-        \ to the last 30 days. Endpoint breakdown is capped to\nthe top 50 endpoints\
+      description: "Get API usage statistics for the current user.\n\nCounts stored\
+        \ usage records attributed to this user, including gateway\ncalls and tracked\
+        \ API mutations. New session GETs for approval lists,\naccount gateway summaries,\
+        \ runner notices, approval bypass status and\nkill switch status count only\
+        \ in aggregate traffic. Earlier records\nremain in these totals. Other recorded\
+        \ reads still count.\n\nWhen neither date is provided, the window defaults\
+        \ to the last 30 days.\nEndpoint breakdown is capped to the top 50 endpoints\
         \ by request count.\n\nArgs:\n    start_date: Optional start date for filtering.\n\
         \    end_date: Optional end date for filtering.\n    current_user: The current\
         \ authenticated user.\n\nReturns:\n    API usage statistics."
@@ -38834,7 +38838,12 @@ paths:
       tags:
       - Preloop agent
       summary: Save Agent Settings
-      description: Apply the access and daily cap to each eligible person.
+      description: 'Apply the access and daily cap to each eligible person.
+
+
+        The cap limits what the server pays, so a default model on the account''s
+
+        own key can be turned on without one.'
       operationId: save_agent_settings_api_v1_agent_settings_put
       security:
       - bearerAuth: []
@@ -74997,12 +75006,16 @@ components:
     ConversationSpend:
       properties:
         measured:
-          type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          anyOf:
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          - type: 'null'
           title: Measured
         reserved:
-          type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          anyOf:
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          - type: 'null'
           title: Reserved
         requests:
           type: integer
@@ -75013,7 +75026,12 @@ components:
       - reserved
       - requests
       title: ConversationSpend
-      description: Confirmed cost and the remaining reservations are distinct amounts.
+      description: 'Confirmed cost and the remaining reservations are distinct amounts.
+
+
+        Nothing is reserved for a model on the account''s own key: ``reserved`` is
+
+        then null, and ``measured`` is null while a call has no price.'
     ConversationStart:
       properties:
         message:
@@ -96585,6 +96603,18 @@ components:
           - type: integer
           - type: 'null'
           title: Delivered Turn Index
+        delivery_request_kind:
+          anyOf:
+          - type: string
+            enum:
+            - main_conversation
+            - subagent
+            - unclassified
+          - type: 'null'
+          title: Delivery Request Kind
+          description: 'For a gateway delivery, the conversation whose model call
+            carried the note: the main one, a subagent addressed by its own session,
+            or unclassified when the client does not say.'
         acknowledged_turn_id:
           anyOf:
           - type: string

@@ -323,12 +323,12 @@ describe('Preloop agent panel', () => {
     });
 
     it('says why the built-in model replaces the account default', async () => {
-      const unpriced = {
+      const rejected = {
         model_source: 'built_in',
         model_id: 'm1',
-        model_fallback_reason: 'unpriced',
+        model_fallback_reason: 'credentials_rejected',
       } as const;
-      state = access(unpriced);
+      state = access(rejected);
       route = hostedRoute(5);
       const el = await opened();
       const text = (host: Element, id: string) =>
@@ -339,18 +339,35 @@ describe('Preloop agent panel', () => {
         'Uses the built-in model, paid from the account allowance.'
       );
       expect(text(el, 'agent-model-fallback')).to.equal(
-        'The account’s default model cannot be used here: its price or token limits are not set. Open Models to change it.'
+        'The account’s default model cannot be used here: its provider rejected the credentials. Open Models to change it.'
       );
       expect(
         q(el, '[data-testid=agent-model-fallback] a[href="/console/models"]')
       ).to.exist;
       expect(writes()).to.have.length(0);
-      state = access({ ...unpriced, can_choose_model: false });
+      state = access({ ...rejected, can_choose_model: false });
       const member = await opened();
       expect(text(member, 'agent-model-fallback')).to.contain(
         'An account admin can change it.'
       );
       expect(q(member, 'a[href="/console/models"]')).to.equal(null);
+    });
+
+    it('shows no daily limit while the account’s own model pays', async () => {
+      state = access({
+        model_source: 'own',
+        model_capped: false,
+        daily_usd: 5,
+        remaining_usd: null,
+      });
+      const el = await opened('Summarize review blockers');
+      expect(
+        q(el, '[data-testid="agent-payer"]')!.textContent!.trim()
+      ).to.equal(
+        'Uses the account’s default model with the account’s own key. Preloop does not charge for it or cap it.'
+      );
+      expect(q(el, '[data-testid="agent-model-fallback"]')).to.equal(null);
+      expect(el.shadowRoot!.textContent).not.to.match(/daily limit|left today/);
     });
 
     it('links to Models once when the allowance is also used up', async () => {
@@ -383,11 +400,11 @@ describe('Preloop agent panel', () => {
     });
 
     it('makes no allowance read for an own model, without model access or while closed', async () => {
-      state = access({ model_source: 'own' });
+      state = access({ model_source: 'own', model_capped: false });
       route = hostedRoute(0);
       const el = await opened();
       expect(q(el, '[data-testid="agent-payer"]')!.textContent).to.contain(
-        'own model'
+        'own key'
       );
       state = access({
         model_source: 'built_in',
@@ -668,6 +685,7 @@ describe('Preloop agent panel', () => {
       model_changed: true,
       model_id: 'm2',
       model_source: 'own',
+      model_capped: false,
     });
     await el.show();
     await waitUntil(() => !!q(el, '[data-testid=agent-new-conversation]'));
@@ -677,7 +695,7 @@ describe('Preloop agent panel', () => {
     await el.updateComplete;
     expect(el.draft).to.equal('Next turn');
     expect(q(el, '[data-testid=agent-payer]')!.textContent).to.contain(
-      'billed by its provider'
+      'account’s own key'
     );
     await el.send();
     expect(writes()[1].body).to.include({ model_id: 'm2' });
@@ -1833,8 +1851,18 @@ describe('who pays for a turn', () => {
   });
 
   it('names the payer and the personal cap, never an account balance', () => {
-    const own = payerCopy(access({ model_source: 'own' }), 'unknown')!;
-    expect(own).to.contain('own model');
+    const own = payerCopy(
+      access({ model_source: 'own', model_capped: false }),
+      'unknown'
+    )!;
+    expect(own).to.equal(
+      'Uses the account’s default model with the account’s own key. Preloop does not charge for it or cap it.'
+    );
+    expect(
+      payerCopy(access({ model_source: 'own', model_capped: true }), 'unknown')
+    ).to.equal(
+      'Uses the account’s own model with this server’s cloud credentials.'
+    );
     const hosted = payerCopy(access({ model_source: 'built_in' }), 'open')!;
     expect(hosted).to.contain(
       'built-in model, paid from the account allowance'

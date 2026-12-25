@@ -144,6 +144,16 @@ class OperatorNoteResponse(BaseModel):
     delivery_channel: Optional[OperatorNoteChannel] = None
     delivery_event: Optional[OperatorNoteEvent] = None
     delivered_turn_index: Optional[int] = None
+    delivery_request_kind: Optional[
+        Literal["main_conversation", "subagent", "unclassified"]
+    ] = Field(
+        None,
+        description=(
+            "For a gateway delivery, the conversation whose model call carried "
+            "the note: the main one, a subagent addressed by its own session, or "
+            "unclassified when the client does not say."
+        ),
+    )
     acknowledged_turn_id: Optional[str] = None
     cancelled_at: Optional[datetime] = None
 

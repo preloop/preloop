@@ -733,6 +733,29 @@ def uses_agent_hosted_tariff(model: Any) -> bool:
     )
 
 
+def pays_for_own_model(model: Any, account_id: Any) -> bool:
+    """Whether this account's own key pays for the model.
+
+    The agent's price bound, reservation and daily cap limit what the
+    deployment pays, so they do not apply to such a model. The stored row
+    decides. A model without an owner, with another one, or that runs on the
+    server's own cloud identity stays bounded, as does one without a key.
+
+    Args:
+        model: The stored model row, or its gateway snapshot.
+        account_id: The account the conversation belongs to.
+
+    Returns:
+        True only when the account owns the model and its stored key.
+    """
+    return (
+        model.account_id is not None
+        and str(model.account_id) == str(account_id)
+        and model.credentials_secret_id is not None
+        and not model.uses_ambient_credentials
+    )
+
+
 def _hosted_agent_maximum(model: Any, payload: dict[str, Any]) -> Decimal:
     """Price the full verified text bounds with the ledger's USD precision."""
     from urllib.parse import urlsplit
@@ -871,7 +894,25 @@ def maximum_agent_cost(
 def reserve_agent_request(
     db: Session, auth: ModelGatewayAuthContext, model: Any, payload: dict[str, Any]
 ) -> uuid.UUID | None:
-    """Pin admission to this owner's live, metered attempt across budget plugins."""
+    """Pin admission to this owner's live attempt and reserve what Preloop pays.
+
+    The conversation's bound model decides who pays, never the request: any
+    other model is refused first. A model on the account's own key then needs
+    no reservation. Every other model is bounded, reserved and capped.
+
+    Args:
+        db: Database session.
+        auth: Authenticated gateway principal.
+        model: The model the request resolved to.
+        payload: The gateway request body.
+
+    Returns:
+        The reservation, or None for other traffic and for a model on the
+        account's own key.
+
+    Raises:
+        BudgetDenialError: The request is not authorized or cannot be reserved.
+    """
     from fastapi import HTTPException
 
     from preloop.models.crud import agent_reservation, agent_settings
@@ -902,6 +943,8 @@ def reserve_agent_request(
             if "attempt" not in str(exc.detail):
                 cancel_owner(db, row.account_id, row.owner_user_id)
             raise ValueError("This agent request is no longer authorized.") from exc
+        if pays_for_own_model(model, row.account_id):
+            return None
         pricing = (
             None
             if model.account_id is None
