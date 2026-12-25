@@ -464,7 +464,8 @@ def test_chat_completions_endpoint_rejects_omitted_model_without_gateway_default
 
     assert response.status_code == 404
     assert response.json()["error"]["message"] == (
-        "No gateway-enabled default model configured"
+        "No gateway-enabled default model configured. Choose a model in the agent, "
+        "or set a default model in the Preloop console."
     )
     mock_completion.assert_not_called()
 

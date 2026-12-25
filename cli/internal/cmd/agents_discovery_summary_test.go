@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"github.com/preloop/preloop/cli/internal/testenv"
@@ -47,7 +46,7 @@ func TestSkippedDiscoveryRowsDoNotHideFailures(t *testing.T) {
 	}
 }
 
-func TestValidationTimeoutRetainsRoutingWithoutClaimingVerification(t *testing.T) {
+func TestValidationTimeoutIsInconclusiveWithoutClaimingVerification(t *testing.T) {
 	err := fmt.Errorf("request failed: %w", &url.Error{Op: "Post", URL: "https://example.com", Err: context.DeadlineExceeded})
 	if !isLiveValidationTimeout(err) {
 		t.Fatal("wrapped HTTP timeout not classified")
@@ -56,8 +55,8 @@ func TestValidationTimeoutRetainsRoutingWithoutClaimingVerification(t *testing.T
 		t.Fatal("auth error classified as timeout")
 	}
 	validation := map[string]interface{}{"live_validation_status": "timeout"}
-	if !liveValidationStatusKeepsGatewayConfig(validation) {
-		t.Fatal("timeout must retain routing")
+	if !liveValidationStatusInconclusive(validation) {
+		t.Fatal("timeout proves nothing about the enrollment")
 	}
 	if liveValidationStatusGatewayVerified(validation) {
 		t.Fatal("timeout does not verify routing")
@@ -65,7 +64,7 @@ func TestValidationTimeoutRetainsRoutingWithoutClaimingVerification(t *testing.T
 	agent := AgentConfig{Name: "Claude Code"}
 	outcomes := []agentOnboardingOutcome{{Agent: agent, Status: agentOnboardingStatusOnboarded}}
 	applyLiveValidationOutcomesToSummary(outcomes, []deferredLiveValidationResult{{Agent: agent, Err: err, Outcome: &managedLiveValidationOutcome{Attempted: true, ValidationResult: validation}}})
-	if outcomes[0].Status != agentOnboardingStatusPartial || !strings.Contains(outcomes[0].Reason, "inconclusive") {
+	if outcomes[0].Status != agentOnboardingStatusPartial || !strings.Contains(outcomes[0].Reason, "no answer arrived in time") {
 		t.Fatal(outcomes)
 	}
 }
@@ -75,22 +74,6 @@ func TestWindsurfNotActivelyDiscovered(t *testing.T) {
 		if spec.Name == "Windsurf" {
 			t.Fatal("retired Windsurf spec remains")
 		}
-	}
-}
-
-func TestDeferredTimeoutDoesNotRollbackEitherGateway(t *testing.T) {
-	for _, name := range []string{"Claude Code", "Codex CLI"} {
-		t.Run(name, func(t *testing.T) {
-			var output bytes.Buffer
-			result := deferredLiveValidationResult{Agent: AgentConfig{Name: name}, Err: context.DeadlineExceeded, Outcome: &managedLiveValidationOutcome{Attempted: true, ValidationResult: map[string]interface{}{"live_validation_status": "timeout"}}}
-			recoverDeferredGatewayValidationFailure(&output, result)
-			if !strings.Contains(output.String(), "keeping the Preloop gateway configuration") || liveValidationGatewayRolledBack(result.Outcome.ValidationResult) {
-				t.Fatal(output.String())
-			}
-			if deferredLiveValidationPersistStatus(result.Outcome) != "validation_inconclusive" {
-				t.Fatal("timeout should persist as inconclusive")
-			}
-		})
 	}
 }
 

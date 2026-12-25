@@ -137,11 +137,11 @@ func TestFailedSubscriptionProbeReportsRepairWithoutSuccess(t *testing.T) {
 	result := deferredLiveValidationResult{Agent: AgentConfig{Name: "Claude Code"}, Outcome: &managedLiveValidationOutcome{Attempted: true, ValidationResult: map[string]interface{}{"live_validation_status": "credential_repair_required"}}, Err: errors.New("Model credentials could not be refreshed: invalid_grant")}
 	var output bytes.Buffer
 	printDeferredLiveValidationLine(&output, result)
-	if !strings.Contains(output.String(), "invalid_grant") || !strings.Contains(output.String(), `preloop agents reconnect "Claude Code" --from-local`) || strings.Contains(output.String(), "Onboarded") || strings.Contains(output.String(), "ANTHROPIC_API_KEY") {
+	if !strings.Contains(output.String(), "rejected the imported subscription login") || !strings.Contains(output.String(), `preloop agents reconnect "Claude Code" --from-local`) || strings.Contains(output.String(), "Onboarded") || strings.Contains(output.String(), "ANTHROPIC_API_KEY") {
 		t.Fatal(output.String())
 	}
-	if !liveValidationOutcomeKeepsGatewayConfig(result.Outcome) || liveValidationOutcomeGatewayVerified(result.Outcome) {
-		t.Fatal("repair must preserve the route without marking it verified")
+	if liveValidationOutcomeInconclusive(result.Outcome) || deferredLiveValidationPersistStatus(result.Outcome) != "validation_failed" {
+		t.Fatal("a rejected login is a definitive failure")
 	}
 	outcomes := []agentOnboardingOutcome{{Agent: result.Agent, Status: agentOnboardingStatusOnboarded, Reason: "onboarding completed"}}
 	applyLiveValidationOutcomesToSummary(outcomes, []deferredLiveValidationResult{result})

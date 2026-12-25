@@ -454,6 +454,7 @@ def test_review_native_expiry_route_expires_only_own_request(
         managed_agent_id=None,
         status="expired",
         approver_comment=None,
+        rule_context=None,
     )
     monkeypatch.setattr(crud_approval_request, "get", lambda *a, **kw: row)
     monkeypatch.setattr(session, "get_async_db_session", MagicMock())
