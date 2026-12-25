@@ -3907,7 +3907,8 @@ describe('console frame in the shell', () => {
         shell.shadowRoot!.querySelector(
           'a[href="/console/settings/ci-identities"]'
         );
-      expect(ciLink()).to.exist;
+      // The link has a read of its own, which mounting does not wait for.
+      await waitUntil(ciLink, 'CI identities link');
       const first = currentConsoleSession()!;
       first.waiting = 3;
       shell['_pendingApprovalsCount'] = 5;
