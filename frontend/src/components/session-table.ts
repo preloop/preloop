@@ -1,8 +1,10 @@
 import { css, html, nothing, unsafeCSS } from 'lit';
-import { customElement, property } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import { pendingCell } from './pending-cell';
+import './session-subagents';
+import { subagentOrigin } from './session-subagents';
 import { ConsoleWindowedList, type ConsoleRow } from './console-windowed-list';
 import { pressConsoleLink } from '../console-transition';
 import { formatEstimate } from '../work-case-api';
@@ -97,6 +99,12 @@ const narrow = css`
     align-items: flex-start;
     padding-top: 6px;
   }
+  .data:has(.lineage) {
+    padding-top: 6px;
+  }
+  td.lineage {
+    padding: 0 0 6px;
+  }
   .action {
     grid-area: 1/3/2/4;
   }
@@ -114,6 +122,8 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
   /** The costs are being read again, so say nothing about them yet. */
   @property({ type: Boolean }) checking = false;
   @property({ attribute: false }) warm?: (row: SessionRow) => void;
+  /** Rows that scroll away and come back keep their subagents open. */
+  @state() private unfolded: ReadonlySet<string> = new Set();
 
   constructor() {
     super();
@@ -123,6 +133,13 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
       href: sessionCaseHref(row.id, { mode: sessionEntryMode(row) }),
       facts: [],
     });
+  }
+
+  private unfold(id: string, open: boolean): void {
+    const next = new Set(this.unfolded);
+    if (open) next.add(id);
+    else next.delete(id);
+    this.unfolded = next;
   }
 
   private sortByColumn(sort: string): void {
@@ -196,6 +213,24 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
                 @pointerenter=${warm}
                 >${row.excerpt.replace(/<\/?mark>/g, '')}</a
               >
+            </td>`
+          : nothing
+      }
+      ${
+        row.is_subagent || row.subagents
+          ? html`<td class="lineage">
+              ${row.is_subagent ? html`<div>${subagentOrigin(row)}</div>` : nothing}
+              ${
+                row.subagents
+                  ? html`<session-subagents
+                      .parentId=${row.runtime_session_id ?? ''}
+                      .counts=${row.subagents}
+                      .open=${this.unfolded.has(row.id)}
+                      @subagents-toggle=${(event: CustomEvent<boolean>) =>
+                        this.unfold(row.id, event.detail)}
+                    ></session-subagents>`
+                  : nothing
+              }
             </td>`
           : nothing
       }
@@ -425,6 +460,28 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
       .excerpt a {
         display: block;
         line-height: 1.55;
+      }
+      /* Above the row's own link, which covers the whole row. */
+      .lineage {
+        grid-column: 1/-1;
+        white-space: normal;
+        padding: 0 16px 6px;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+        pointer-events: none;
+      }
+      .data:has(.lineage) {
+        padding-top: 10px;
+      }
+      .lineage div {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .lineage a,
+      .lineage session-subagents {
+        position: relative;
+        pointer-events: auto;
       }
       .data:has(.excerpt) {
         row-gap: 6px;

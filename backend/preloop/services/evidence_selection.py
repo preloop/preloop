@@ -12,7 +12,14 @@ from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
 from preloop.models.crud import audit_events
 from preloop.services import record_expiry, retention_policy
+from preloop.schemas.gateway_usage import RuntimeSessionActivityItem
 from preloop.services.agent_guard import redact
+from preloop.services.agent_visibility import agent_fact_allowed
+from preloop.services.audit.service import is_reference_record
+from preloop.services.runtime_session_visibility import (
+    can_view_session_cost,
+    gateway_metadata,
+)
 
 
 class EventSelection(BaseModel):
@@ -103,7 +110,7 @@ def describe_event(
     expanded: bool = False,
 ) -> dict[str, Any]:
     """Show an approval alongside the caller, even when the decider is unknown."""
-    entry, log, actor, approval, decider, consent, undone = item
+    entry, log, actor, approval, decider, consent, undone, agent_owner = item
     details = redact(log.details or {}) if log else {}
     if log and log.details:
         # The display mask can replace a stored redaction marker. Flag the
@@ -119,6 +126,9 @@ def describe_event(
         for key in ("total_tokens", "prompt_tokens", "completion_tokens"):
             if isinstance(log.details.get(key), int):
                 details[key] = log.details[key]
+        # So is the label a person gave a key, when the text itself is clean.
+        if isinstance(label := log.details.get("api_key_name"), str):
+            details["api_key_name"] = redact({"label": label})["label"]
     agent = audit_events.stored_agent(details) or (
         approval.managed_agent_name if approval else None
     )
@@ -127,7 +137,7 @@ def describe_event(
     # server then did about that request stays the system's own act.
     agent_acted = bool(
         log
-        and not log.user_id
+        and not actor
         and agent
         and (audit_events.stored_agent(details) or log.action == "approval_created")
     )
@@ -212,6 +222,7 @@ def describe_event(
         "actor_kind": "person" if actor else "agent" if agent_acted else None,
         "user_id": str(log.user_id) if log and log.user_id else None,
         "agent": agent,
+        "agent_owner": agent_owner,
         "decider": decider,
         "decision": decision,
         "approval": approval_info,
@@ -268,6 +279,9 @@ def event_page(
         describe_event(row, rules, user, expanded=located is not None)
         for row in rows[:limit]
     ]
+    if not can_view_session_cost(db, user):
+        for item in items:
+            item["details"] = gateway_metadata(item["details"], can_view_cost=False)
     if located and not cursor:
         items.sort(key=lambda i: i["id"] != reference)
     if located and not cursor and all(i["id"] != reference for i in items):
@@ -283,3 +297,100 @@ def event_page(
         "nextCursor": f"{last.stamp.isoformat()}|{last.id}" if last else None,
         "focus_at": record_expiry.utc(located[1]).isoformat() if located else None,
     }
+
+
+#: Characters of a call's arguments that a list of calls carries. The audit
+#: event has the rest.
+ARGUMENT_PREVIEW = 4000
+
+
+def _preview(value: Any, left: int) -> tuple[Any, int]:
+    """Copy as much of ``value`` as fits; below zero left, something was cut."""
+    if left <= 0:
+        return None, -1
+    if isinstance(value, dict):
+        kept = {}
+        for key, child in value.items():
+            left -= len(str(key))
+            part, left = _preview(child, left)
+            if part is not None or left >= 0:
+                kept[key] = part
+            if left < 0:
+                break
+        return kept, left
+    if isinstance(value, list):
+        items = []
+        for child in value:
+            part, left = _preview(child, left)
+            if part is not None or left >= 0:
+                items.append(part)
+            if left < 0:
+                break
+        return items, left
+    if isinstance(value, str) and len(value) > left:
+        return value[:left] + "…", -1
+    return value, left - len(str(value))
+
+
+def attach_arguments(
+    db: Session,
+    user: models.User,
+    account_id: UUID,
+    session_id: str,
+    items: list[RuntimeSessionActivityItem],
+) -> None:
+    """Show what each call was asked to do, exactly as the audit log shows it.
+
+    The timeline keeps only names and sizes. The audit log keeps the values,
+    masked when they were stored, and may be read with its own permission. A
+    reader without it is told so, and not whether the values exist.
+
+    Args:
+        db: Database session.
+        user: The reader.
+        account_id: Account of the session.
+        session_id: Runtime session whose timeline is read.
+        items: The page's items. Tool calls among them are changed in place.
+    """
+    calls = [item for item in items if item.activity_type == "tool_call"]
+    if not calls:
+        return
+    if not agent_fact_allowed(db, user, "view_audit_logs"):
+        for item in calls:
+            item.arguments_state = "withheld"
+        return
+    ids = {
+        id(item): str(key)
+        for item in calls
+        if (key := item.metadata.get("call_id") or item.metadata.get("correlation_id"))
+    }
+    stamps = [record_expiry.utc(item.timestamp) for item in calls]
+    # A row is written when its call ends. The decision can be hours older,
+    # because the call waited for a person.
+    waited = max(
+        (
+            int(item.metadata.get("duration_ms") or 0)
+            for item in calls
+            if isinstance(item.metadata.get("duration_ms") or 0, (int, float))
+        ),
+        default=0,
+    )
+    found = audit_events.call_arguments(
+        db,
+        account_id,
+        session_id,
+        set(ids.values()),
+        start=min(stamps) - timedelta(milliseconds=waited) - timedelta(days=1),
+        end=max(stamps) + timedelta(hours=1),
+    )
+    for item in calls:
+        event_id, stored = found.get(ids.get(id(item), ""), (None, None))
+        if stored is None:
+            item.arguments_state = "absent"
+            continue
+        item.audit_event_id = str(event_id)
+        if is_reference_record(stored):
+            item.arguments_state = "names_only"
+            continue
+        item.arguments, left = _preview(redact(stored), ARGUMENT_PREVIEW)
+        item.arguments_state = "recorded" if left >= 0 else "cut"

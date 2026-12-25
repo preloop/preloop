@@ -282,5 +282,5 @@ def timeout_approval_notice(request: Any) -> str:
         return ""
     deadline = f"{request.expires_at:%Y-%m-%d %H:%M:%S} UTC"
     if context.get("mcp_execution") == "poll":
-        return f"Will be approved automatically at {deadline} unless declined. The agent must poll to run it."
+        return f"Will be approved automatically at {deadline} unless declined. The call then runs when the agent asks again."
     return f"Will run automatically at {deadline} unless declined."

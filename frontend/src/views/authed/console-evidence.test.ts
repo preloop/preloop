@@ -222,6 +222,85 @@ describe('Audit evidence in the new console', () => {
     }
   });
 
+  it('names the agent, its owner and key, and the cost of a model request', async () => {
+    const saved = { ...entry };
+    Object.assign(entry, {
+      action: 'model_gateway_request',
+      actor: 'Example Agent',
+      actor_kind: 'agent',
+      agent: 'Example Agent',
+      agent_owner: 'Sam Lee',
+      via_agent: false,
+      approval: null,
+      decider: null,
+      details: {
+        api_key_name: 'Example key',
+        total_tokens: 1200,
+        estimated_cost: 0.25,
+      },
+    });
+    try {
+      const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+      await waitUntil(() => !!table(view)?.querySelector('.name a'));
+      const text = () =>
+        table(view)!
+          .querySelector('.name a')!
+          .closest('tr')!
+          .textContent!.replace(/\s+/g, ' ');
+      expect(text()).to.contain('Example Agent · ');
+      expect(text()).to.contain('1,200 tok');
+      expect(text()).to.contain('$0.25');
+      // Under the name and the time, where a narrow column does not cut it.
+      const spent = table(view)!.querySelector<HTMLElement>('.spent')!;
+      expect(spent.textContent!.replace(/\s+/g, ' ').trim()).to.equal(
+        '1,200 tok · $0.25'
+      );
+      expect(getComputedStyle(spent).display).to.equal('block');
+    } finally {
+      Object.assign(entry, saved);
+    }
+  });
+
+  for (const [name, change, said] of [
+    [
+      'names the key of a request that no recorded agent made',
+      {
+        action: 'model_gateway_request',
+        details: { api_key_name: 'Example key' },
+      },
+      'Key Example key',
+    ],
+    [
+      'never calls an unnamed caller of a rule the system',
+      { action: 'policy_allow', details: {} },
+      'Not recorded',
+    ],
+  ] as const)
+    it(name, async () => {
+      const saved = { ...entry };
+      Object.assign(
+        entry,
+        {
+          actor: null,
+          actor_kind: null,
+          agent: null,
+          user_id: null,
+          via_agent: false,
+          approval: null,
+          decider: null,
+        },
+        change
+      );
+      try {
+        const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+        await waitUntil(() => !!table(view)?.querySelector('.name a'));
+        expect(table(view)!.textContent).to.contain(said);
+        expect(table(view)!.textContent).not.to.contain('System');
+      } finally {
+        Object.assign(entry, saved);
+      }
+    });
+
   it('names Preloop as the sender of a notice, not the reviewer', async () => {
     const saved = { ...entry };
     Object.assign(entry, {

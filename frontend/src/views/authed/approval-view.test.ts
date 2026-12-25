@@ -967,7 +967,7 @@ describe('ApprovalView', () => {
   });
 
   describe('an expired pending request', () => {
-    it('renders as timed out with no decision bar', async () => {
+    it('renders as not answered with no decision bar', async () => {
       const element = await renderRequest(
         pendingRequest({
           requested_at: '2026-07-13T14:59:10Z',
@@ -975,7 +975,7 @@ describe('ApprovalView', () => {
         })
       );
 
-      expect(element.shadowRoot?.textContent).to.contain('Timed out');
+      expect(element.shadowRoot?.textContent).to.contain('Not answered');
       expect(element.shadowRoot?.textContent).to.not.contain('Pending');
       expect(element.shadowRoot?.querySelector('.decision-bar')).to.not.exist;
     });
@@ -2267,14 +2267,14 @@ describe('ApprovalView', () => {
     await waitUntil(() => !(element as any).loading, 'still loading');
     await element.updateComplete;
 
-    expect(element.shadowRoot?.textContent).to.contain('Timed out');
+    expect(element.shadowRoot?.textContent).to.contain('Not answered');
     expect(element.shadowRoot?.textContent).to.contain(
       'no response within the window'
     );
     const banner = element.shadowRoot?.querySelector('.expired-banner');
     expect(banner).to.exist;
     // Same word as the status badge above it, not "Expired".
-    expect(banner?.textContent).to.contain('Timed out');
+    expect(banner?.textContent).to.contain('Not answered');
     expect(banner?.textContent).to.not.contain('Expired');
     expect(element.shadowRoot?.querySelector('.actions')).to.not.exist;
   });
@@ -2302,7 +2302,9 @@ describe('ApprovalView', () => {
       'Claude Code may have asked in its terminal.'
     );
     expect(banner?.textContent).to.contain('Not answered in Preloop');
-    expect(element.shadowRoot?.textContent).to.not.contain('Timed out');
+    expect(element.shadowRoot?.textContent).to.not.match(
+      /Not answered(?! in Preloop)/
+    );
     expect(banner?.textContent).to.not.contain('no response');
   });
 
@@ -2471,10 +2473,10 @@ describe('ApprovalView', () => {
     expect(
       element.shadowRoot!.querySelector('a[href="/console/approval/req-1"]')
     ).to.exist;
-    expect(element.shadowRoot?.textContent).to.contain('Timed out');
+    expect(element.shadowRoot?.textContent).to.contain('Not answered');
     expect(element.shadowRoot?.textContent).to.contain('Route history');
     expect(element.shadowRoot?.textContent).to.contain(
-      'Expired: no response within the approval window'
+      'Not answered: no response within the approval window'
     );
     window.history.replaceState({}, '', '/');
   });
@@ -2653,7 +2655,7 @@ describe('ApprovalView', () => {
         expect((element as any).publicOnly).to.equal(true);
         const text = element.shadowRoot!.textContent;
         expect(text).to.contain(words);
-        expect(text).to.not.contain('Timed out');
+        expect(text).to.not.match(/Not answered(?! in Preloop)/);
         expect(text).to.not.contain('no response within the window');
       });
     }

@@ -91,6 +91,7 @@ class ApprovalRequestPublic(BaseModel):
     external_reference: Optional[str] = None
     external_handoff_state: Optional[str] = None
     execution_notice: Optional[str] = None
+    awaiting_poll: bool = False
     timeout_decision: Literal["decline", "approve"] = "decline"
     timeout_approval_notice: Optional[str] = None
     auto_approved_reason: Optional[str] = None
@@ -229,6 +230,7 @@ def _to_public_request(
         execution_notice=_text_or_none(
             getattr(approval_request, "execution_notice", None)
         ),
+        awaiting_poll=getattr(approval_request, "awaiting_poll", None) is True,
         timeout_decision=(
             "approve"
             if getattr(approval_request, "timeout_decision", None) == "approve"

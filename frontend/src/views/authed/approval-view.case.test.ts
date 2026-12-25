@@ -271,6 +271,158 @@ describe('ApprovalView in the new console', () => {
       }
     });
 
+  it('says before the decision that the agent stopped waiting', async () => {
+    stubFetch(
+      request({ rule_context: { caller_stopped_at: '2026-01-01T10:00:00Z' } }),
+      caseOf()
+    );
+    const { frame } = await mount();
+    const said = text(frame.shadowRoot);
+    expect(said).to.include(
+      'The agent stopped waiting, so this call will not run.'
+    );
+    expect(said).to.include('only records your decision');
+    expect(said).not.to.include('run this call once');
+  });
+
+  it('heads an approval that came too late "Approved, did not run"', async () => {
+    stubFetch(
+      request({
+        status: 'approved',
+        rule_context: { caller_stopped_at: '2026-01-01T10:00:00Z' },
+      }),
+      caseOf({
+        status: 'approved',
+        can_decide: false,
+        receipt: { state: 'not_run', status: null, summary: null },
+      })
+    );
+    const { frame } = await mount();
+    expect(frame.chip).to.equal('Approved, did not run');
+    expect(frame.chipTone).to.equal('warn');
+    expect(text(frame.shadowRoot)).to.include(
+      'The call did not run. The agent had stopped waiting.'
+    );
+  });
+
+  describe('when the agent already has the answer pending', () => {
+    const POLL = { mcp_execution: 'poll' };
+    const NOT_YET =
+      'Approved. The call has not run yet: it runs when the agent asks again.';
+
+    it('says before the decision that the call runs when the agent asks again', async () => {
+      stubFetch(request({ awaiting_poll: true, rule_context: POLL }), caseOf());
+      const { frame } = await mount();
+      expect(frame.note).to.equal(
+        'The agent is not waiting on the line. If you approve, the call runs when the agent asks again.'
+      );
+      expect(
+        frame
+          .shadowRoot!.querySelector<HTMLElement>('[data-testid="case-note"]')!
+          .getBoundingClientRect().height
+      ).to.be.greaterThan(0);
+      const said = text(frame.shadowRoot);
+      expect(said).to.include('run this call once');
+      expect(said).to.include('when it asks again');
+      expect(said).not.to.include('stopped waiting');
+    });
+
+    it('says first after the decision that the call has not run', async () => {
+      stubFetch(
+        request({
+          status: 'approved',
+          awaiting_poll: true,
+          rule_context: POLL,
+        }),
+        caseOf({
+          status: 'approved',
+          can_decide: false,
+          receipt: { state: 'awaiting_poll', status: null, summary: null },
+        })
+      );
+      const { frame } = await mount();
+      expect(frame.chip).to.equal('Approved, not run yet');
+      expect(frame.chipTone).to.equal('warn');
+      expect(frame.note).to.equal(NOT_YET);
+      const said = text(frame.shadowRoot);
+      expect(said).to.include(
+        'Not run yet. It runs when the agent asks again.'
+      );
+      expect(said).not.to.include('Cannot tell yet');
+      expect(said).not.to.include('stopped waiting');
+    });
+
+    it('says so in the confirmation of the approval', async () => {
+      stubFetch(request(), caseOf());
+      const { view } = await mount();
+      fetchStub.callsFake(async () =>
+        json(request({ status: 'approved', awaiting_poll: true }))
+      );
+      await view['handleApprove']();
+      await waitUntil(() =>
+        [...document.querySelectorAll('sl-alert')].some((alert) =>
+          alert.textContent!.includes(NOT_YET)
+        )
+      );
+      document.querySelectorAll('sl-alert').forEach((alert) => alert.remove());
+    });
+
+    it('says so when somebody else approves', async () => {
+      stubFetch(request({ awaiting_poll: true, rule_context: POLL }), caseOf());
+      const { view } = await mount();
+      view['handleWebSocketMessage']({
+        type: 'approval_approved',
+        approval_request_id: 'req-1',
+        status: 'approved',
+        awaiting_poll: true,
+        rule_context: POLL,
+      });
+      await waitUntil(() =>
+        [...document.querySelectorAll('sl-alert')].some((alert) =>
+          alert.textContent!.includes(NOT_YET)
+        )
+      );
+      document.querySelectorAll('sl-alert').forEach((alert) => alert.remove());
+    });
+
+    it('changes by itself when the call starts and when it has run', async () => {
+      const current = request({
+        status: 'approved',
+        awaiting_poll: true,
+        rule_context: POLL,
+      });
+      const data = caseOf({
+        status: 'approved',
+        can_decide: false,
+        receipt: { state: 'awaiting_poll', status: null, summary: null },
+      });
+      stubFetch(current, data);
+      const { view, frame } = await mount();
+      expect(frame.note).to.equal(NOT_YET);
+      const live = (call_state: string) =>
+        view['handleWebSocketMessage']({
+          type: 'approval_updated',
+          approval_request_id: 'req-1',
+          status: 'approved',
+          awaiting_poll: false,
+          rule_context: POLL,
+          call_state,
+        });
+      data.receipt = { state: 'running', status: null, summary: null };
+      live('running');
+      await waitUntil(() =>
+        text(frame.shadowRoot).includes('The call is running.')
+      );
+      expect(frame.note).to.equal('The call is running.');
+      expect(frame.chip).to.equal('Approved');
+      data.receipt = { state: 'received', status: 'executed', summary: null };
+      live('executed');
+      await waitUntil(() => text(frame.shadowRoot).includes('The call ran.'));
+      expect(frame.note).to.equal('The call ran.');
+      expect(text(frame.shadowRoot)).not.to.include('reported');
+    });
+  });
+
   it('shows the request heading while case evidence is pending', async () => {
     stubFetch(request(), caseOf());
     fetchStub

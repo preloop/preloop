@@ -206,6 +206,54 @@ describe('realtime remount, filter races and burst recovery', () => {
     expect(el.tickTimer).to.equal(undefined);
     expect(el.statsTimer).to.equal(null);
   });
+  it('keeps each line once when the running log is read again', async () => {
+    sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
+    sinon.stub(unifiedWebSocketManager, 'onStateChange').returns(() => {});
+    const line = (index: number, text: string) => ({
+      execution_id: 'stream',
+      log_id: `line-${index}`,
+      timestamp: `2026-01-01T00:00:0${index}Z`,
+      type: 'agent_log_line',
+      payload: { line: text },
+    });
+    // Two identical lines are two lines. The feed missed the third one.
+    const all = [
+      line(1, 'Reading'),
+      line(2, 'Retrying'),
+      line(3, 'Retrying'),
+      line(4, 'Done'),
+    ];
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input) =>
+        json(
+          String(input).includes('/logs?')
+            ? { logs: all, source: 'container', has_more: false }
+            : {}
+        )
+      );
+    el = document.createElement('flow-execution-view');
+    document.body.append(el);
+    await el.updateComplete;
+    Object.defineProperty(el, 'executionId', {
+      value: 'stream',
+      writable: true,
+    });
+    el.execution = {
+      id: 'stream',
+      status: 'RUNNING',
+      start_time: '2026-01-01T00:00:00Z',
+    };
+    el.logs = [all[0], all[1], all[3]];
+    await el.recoverRealtime();
+    await el.recoverRealtime();
+    expect(el.logs.map((log: any) => log.log_id)).to.deep.equal([
+      'line-1',
+      'line-2',
+      'line-3',
+      'line-4',
+    ]);
+  });
   it('yields during bursts and bounds rendered history without losing lines or a paused reading position', async () => {
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(unifiedWebSocketManager, 'onStateChange').returns(() => {});

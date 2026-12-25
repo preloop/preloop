@@ -4247,12 +4247,15 @@ export async function getAccountRuntimeSessionActivityTimeline(
     around?: string | null;
     before?: string | null;
     after?: string | null;
+    /** Ask for what each call did, from the audit log. */
+    arguments?: boolean;
   } = {}
 ): Promise<RuntimeSessionActivityListResponse> {
   const query = new URLSearchParams({
     limit: String(options.limit ?? SESSION_ACTIVITY_TURNS),
     page_by_turn: 'true',
   });
+  if (options.arguments) query.set('arguments', 'true');
   if (options.around) query.set('around', options.around);
   if (options.before) query.set('before', options.before);
   if (options.after) query.set('after', options.after);
@@ -5633,7 +5636,7 @@ export interface CliSession {
 export async function listCliSessions(): Promise<CliSession[]> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/auth/sessions/cli');
   if (!response.ok) {
-    throw new Error('Failed to load CLI sessions');
+    throw new ApiError('Failed to load CLI sessions', response.status);
   }
   return response.json();
 }
@@ -10537,7 +10540,7 @@ export async function getFeatures(): Promise<FeaturesResponse> {
       const response =
         overview ?? (await fetchPublic(REST_API_PREFIX + '/features'));
       if (!response.ok) {
-        throw new Error('Failed to fetch features');
+        throw new ApiError('Failed to fetch features', response.status);
       }
       const data = (await response.json()) as FeaturesResponse;
       if (epoch === featuresEpoch) {

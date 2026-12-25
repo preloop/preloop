@@ -15,6 +15,7 @@ from aiodocker.exceptions import DockerError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from preloop.agents.log_lines import StampedLines, line_time, log_line_id, map_line
 from preloop.models import models
 from preloop.models.crud import crud_flow, crud_flow_execution, crud_flow_execution_log
 from preloop.models.crud.flow_execution import ARTIFACT_TRANSFER_FAILURES
@@ -144,23 +145,34 @@ async def _store_terminal_logs(container: Any, db: Session, execution_id: str) -
     """Fill gaps in the live transcript before its Docker log source is removed."""
     batch: list[tuple[str, dict]] = []
     ordinal = 0
-    async for frame in container.log(stdout=True, stderr=True, follow=True):
-        line = (
-            frame.decode("utf-8", errors="replace")
-            if isinstance(frame, bytes)
-            else frame
-        ).rstrip()
+    # A run streamed before lines had ids of their own is stored by number.
+    numbered = crud_flow_execution_log.get(
+        db, id=UUID(docker_log_id(execution_id, container.id, 1))
+    )
+    stamped = StampedLines()
+    async for frame in container.log(
+        stdout=True, stderr=True, follow=True, timestamps=True
+    ):
+        line = map_line(
+            stamped.read(
+                frame.decode("utf-8", errors="replace")
+                if isinstance(frame, bytes)
+                else frame
+            ),
+            str.rstrip,
+        )
         if not line:
             continue
         ordinal += 1
+        log_id = None if numbered else log_line_id(execution_id, line)
         batch.append(
             (
                 execution_id,
                 {
                     "type": "agent_log_line",
-                    "_persistence_id": docker_log_id(
-                        execution_id, container.id, ordinal
-                    ),
+                    **({"log_id": log_id, **line_time(line)} if log_id else {}),
+                    "_persistence_id": log_id
+                    or docker_log_id(execution_id, container.id, ordinal),
                     "payload": {
                         "line": line,
                         "docker_container_id": container.id,
