@@ -28214,6 +28214,51 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/projects/{project_id}/repository-binding:
+    put:
+      tags:
+      - Projects
+      summary: Put Repository Binding
+      description: 'Bind an issue project to repositories without changing other settings.
+
+
+        ``PUT /projects/{id}`` replaces ``settings`` whole. This writes only the
+
+        repository binding, so the project''s other settings stay as they are.'
+      operationId: put_repository_binding_api_v1_projects__project_id__repository_binding_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectRepositoryBinding'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectResponse'
+        '404':
+          description: Project not found in the caller's account
+        '422':
+          description: The project or a repository cannot be bound
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/projects/{project_id}/refresh:
     post:
       tags:
@@ -41210,6 +41255,52 @@ paths:
                 additionalProperties: true
                 type: object
                 title: Response Preview Flow Creation Api V1 Flows Creation Preview
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/flows/creation/check-suggestion:
+    post:
+      tags:
+      - Flows
+      summary: Suggest Flow Check
+      description: 'Suggest a test command from the file names in the repository root.
+
+
+        Reads one directory listing from the code tracker. A repository that
+
+        cannot be read gives no suggestion, not an error.'
+      operationId: suggest_flow_check_api_v1_flows_creation_check_suggestion_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlowCreate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                type: object
+                title: Response Suggest Flow Check Api V1 Flows Creation Check Suggestion
                   Post
         '422':
           description: Validation Error
@@ -98873,6 +98964,21 @@ components:
       - updated_at
       title: ProjectRegistrationResponse
       description: Project registration and the outcome of its live repository lookup.
+    ProjectRepositoryBinding:
+      properties:
+        repository_bindings:
+          items:
+            $ref: '#/components/schemas/RepositoryBinding-Input'
+          type: array
+          maxItems: 50
+          title: Repository Bindings
+          description: Repositories on connected code trackers. An empty list removes
+            the binding. With several entries, mark one as the default.
+      type: object
+      required:
+      - repository_bindings
+      title: ProjectRepositoryBinding
+      description: The code repositories an issue project's flows work on.
     ProjectRepositoryMetadata:
       properties:
         repository_id:
@@ -118282,6 +118388,13 @@ components:
         profile:
           $ref: '#/components/schemas/VerificationProfile'
           description: Versioned trusted test profile driving required checks
+        docs_only:
+          type: boolean
+          title: Docs Only
+          description: 'Someone chose to start without repository checks: documentation
+            changes can be published, code changes stay blocked until the profile
+            names a runnable check'
+          default: false
         image:
           anyOf:
           - type: string

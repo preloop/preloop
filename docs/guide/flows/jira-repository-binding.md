@@ -25,10 +25,21 @@ Two places, checked in this order:
 2. `settings.repository_bindings` on the Jira project, the default every flow
    on that project inherits.
 
-A non-empty flow list overrides the project default. The project default is
-set with `PUT /api/v1/projects/{id}`. That call replaces the whole `settings`
-object, so send the existing keys along with `repository_bindings`. There is
-no form for it in the console yet. Each entry:
+A non-empty flow list overrides the project default. Set the project default
+in one of these places. Each saves at once and applies to every flow on the
+Jira project:
+
+- In the flow editor, choose a Jira trigger and its projects and turn on git
+  clone. **Code repository** lists each selected project.
+- On the Jira tracker's page, open a project's details (**…**) and choose
+  **Repository**. In the classic console the button is on the project's row.
+- With the API, send `{"repository_bindings": [...]}` to
+  `PUT /api/v1/projects/{id}/repository-binding`. Other project settings stay
+  as they are. An empty list removes the binding. A repository that its
+  tracker has not synced is refused. `PUT /api/v1/projects/{id}` still
+  replaces the whole `settings` object.
+
+Each entry:
 
 ```json
 {

@@ -884,6 +884,32 @@ def preview_flow_creation(
     return _creation_plan(db, current_user, flow)
 
 
+@router.post("/flows/creation/check-suggestion")
+@heavy_route
+@require_permission("create_flows")
+def suggest_flow_check(
+    flow: schemas.FlowCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, str | None]:
+    """Suggest a test command from the file names in the repository root.
+
+    Reads one directory listing from the code tracker. A repository that
+    cannot be read gives no suggestion, not an error.
+    """
+    import anyio.from_thread
+
+    from preloop.services import check_suggestion, flow_creation
+
+    flow_creation.prerequisites(db, current_user, flow)
+    repository = check_suggestion.target_repository(db, current_user, flow)
+    if repository is None:
+        return {"repository": None, "command": None, "detected_from": None}
+    account_id = str(current_user.account_id)
+    listing = check_suggestion.prepare(db, repository)
+    return anyio.from_thread.run(check_suggestion.suggest, listing, account_id)
+
+
 def _creation_result(
     db: Session, user: User, row: models.FlowCreation
 ) -> dict[str, Any]:

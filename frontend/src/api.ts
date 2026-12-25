@@ -34,6 +34,7 @@ import type {
   SearchIssuesResponse,
   ApiKey,
   Project,
+  RepositoryBinding,
   Organization,
   Issue,
   IssueListItem,
@@ -6845,6 +6846,28 @@ export async function getFlowRepositoryProject(id: string): Promise<Project> {
     REST_API_PREFIX + '/projects/' + encodeURIComponent(id)
   );
   if (!response.ok) throw new Error('Failed to fetch repository project');
+  return response.json();
+}
+
+/** Change only a project's repository binding. Other settings stay as saved. */
+export async function saveRepositoryBinding(
+  projectId: string,
+  repositoryBindings: RepositoryBinding[]
+): Promise<Project> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/projects/${encodeURIComponent(projectId)}/repository-binding`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repository_bindings: repositoryBindings }),
+    }
+  );
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(
+      trackerErrorDetail(body, 'Could not save the repository. Try again.')
+    );
+  }
   return response.json();
 }
 

@@ -63,6 +63,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: a scheduled Delivery Report that fails raises one Inbox item,
   from the first failure until a scheduled run succeeds. It counts the failures
   in a row and says why the latest one failed.
+- Choose the code repository of a Jira project in the flow editor or on the
+  tracker's page. `PUT /api/v1/projects/{id}/repository-binding` changes only
+  the binding and keeps the project's other settings.
+- Creating a flow from an implementation preset asks for the repository's test
+  or lint command, with a suggestion, or for **Docs only for now**. A run
+  blocked because no checks are set links to the form.
 
 ### Changed
 

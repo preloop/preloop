@@ -2668,6 +2668,18 @@ export class FlowView extends LitElement {
     currentConsoleSession()?.cache.invalidate('flow', 'flows');
   }
 
+  /** The link asked for the editor once; a reload must not ask again. */
+  private verificationOpened(): void {
+    const params = new URLSearchParams(this._routeSearch);
+    params.delete('verification');
+    this._routeSearch = params.size ? `?${params}` : '';
+    history.replaceState(
+      history.state,
+      '',
+      location.pathname + this._routeSearch + location.hash
+    );
+  }
+
   private renderPublicationPolicy() {
     const policy = this.flow?.effective_publication_policy;
     if (!policy || policy.mode === 'disabled') return '';
@@ -2708,6 +2720,8 @@ export class FlowView extends LitElement {
                 .flow=${this.flow}
                 .editable=${this.verificationAccess()}
                 .checkAccess=${this.checkVerificationAccess}
+                .openEditor=${new URLSearchParams(this._routeSearch).get('verification') === 'edit'}
+                @editor-opened=${this.verificationOpened}
                 @flow-updated=${this.applyVerification}
               ></flow-verification-profile>`
             : nothing
