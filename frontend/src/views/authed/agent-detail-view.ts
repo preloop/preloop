@@ -1214,6 +1214,22 @@ export class AgentDetailView extends LitElement {
       .ap-fact sl-skeleton {
         width: 4rem;
       }
+      /* The price arrives after the rest and may bring two lines about a
+         subscription. Their room is held, so nothing below moves. */
+      .ap-fact.cost {
+        min-height: calc(
+          (var(--console-text-meta) * 3 + var(--console-text-card-title)) *
+            1.25 + 4px
+        );
+      }
+      @media (max-width: 1099px) {
+        .ap-facts dl {
+          grid-template-columns: repeat(7, minmax(0, 1fr));
+        }
+        .ap-fact.cost {
+          grid-column: span 2;
+        }
+      }
       .ap-count {
         color: var(--console-meta-color);
         font-weight: 400;
@@ -2414,7 +2430,9 @@ export class AgentDetailView extends LitElement {
       try {
         const [governance, tools, servers, workflows, models, defaults] =
           await Promise.all([
-            getAgentGovernance(agentId),
+            refresh
+              ? getAgentGovernance(agentId)
+              : this.takeGovernance(agentId),
             reuseCatalogs ? Promise.resolve(this.toolCatalog) : getTools(),
             reuseCatalogs ? Promise.resolve(this.mcpServers) : getMCPServers(),
             reuseCatalogs
@@ -5939,11 +5957,34 @@ export class AgentDetailView extends LitElement {
     }
   }
 
+  /** What the header read, for the first tab that edits governance. */
+  private keptGovernance?: {
+    agentId: string;
+    read: ReturnType<typeof getAgentGovernance>;
+    at: number;
+  };
+
+  /**
+   * The governance the header just read, once. Older than a minute, failed or
+   * of another agent, it is read again. A save still checks the revision.
+   */
+  private takeGovernance(
+    agentId: string
+  ): ReturnType<typeof getAgentGovernance> {
+    const kept = this.keptGovernance;
+    this.keptGovernance = undefined;
+    return kept?.agentId === agentId && Date.now() - kept.at < 60_000
+      ? kept.read.catch(() => getAgentGovernance(agentId))
+      : getAgentGovernance(agentId);
+  }
+
   /** Header links: rules scoped to this agent and its active connections. */
   private async loadHeaderFacts(): Promise<void> {
     const agentId = this.agentId;
+    const read = getAgentGovernance(agentId);
+    this.keptGovernance = { agentId, read, at: Date.now() };
     const [governance, keys] = await Promise.allSettled([
-      getAgentGovernance(agentId),
+      read,
       listManagedAgentCredentials(agentId),
     ]);
     if (
@@ -6528,7 +6569,7 @@ export class AgentDetailView extends LitElement {
       aggregate.session_count > 0;
     const factSpend = aggregate ? this.spendLabel(aggregate) : null;
     const fact = (label: string, known: boolean, value: unknown, title = '') =>
-      html`<div class="ap-fact">
+      html`<div class="ap-fact ${label === 'Cost' && canSpend ? 'cost' : ''}">
         <dt>${label}</dt>
         <dd title=${title}>
           ${
@@ -6848,7 +6889,7 @@ export class AgentDetailView extends LitElement {
             'Last seen',
           ].map(
             (label) =>
-              html`<div class="ap-fact">
+              html`<div class="ap-fact ${label === 'Cost' ? 'cost' : ''}">
                 <dt>${label}</dt>
                 <dd><sl-skeleton effect="pulse"></sl-skeleton></dd>
               </div>`

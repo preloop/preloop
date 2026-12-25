@@ -1544,6 +1544,39 @@ describe('AgentDetailView in the new console', () => {
     );
   });
 
+  it('holds the room of the price, so cases stay where they are', async () => {
+    const el = await mount();
+    await waitUntil(() => !$(el, '[data-testid="agent-facts"] sl-skeleton'));
+    const strip = $(el, '[data-testid="agent-facts"]')!;
+    const height = () => strip.getBoundingClientRect().height;
+    const full = height();
+    const cost = strip.querySelector('.ap-fact.cost')!;
+    const note = document.createElement('small');
+    note.innerHTML = 'plus subscription,<br />about $40 at list price';
+    cost.querySelector('small')?.remove();
+    cost.querySelector('dd')!.append(note);
+    expect(height()).to.be.closeTo(full, 1);
+    cost.querySelector('dd')!.replaceChildren();
+    expect(height()).to.be.closeTo(full, 1);
+  });
+
+  it('opens Cost with the governance the header already read', async () => {
+    const reads = () =>
+      world.requests.filter(({ url }) => /agents\/[^/]+\/governance/.test(url))
+        .length;
+    const el = await mount();
+    await waitUntil(() => $(el, '[data-testid="agent-rules-link"]'));
+    expect(reads()).to.equal(1);
+    $(el, '[data-tab="cost"]')!.click();
+    await waitUntil(() => $(el, '[data-testid="agent-cost"]'));
+    // The editor reads go out together, so the others show it has asked.
+    await waitUntil(() =>
+      world.requests.some(({ url }) => url.endsWith('/governance-defaults'))
+    );
+    await el.updateComplete;
+    expect(reads()).to.equal(1);
+  });
+
   describe('the first load', () => {
     const asked = (part: string): number =>
       world.requests.filter(({ url }) => url.includes(part)).length;

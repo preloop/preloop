@@ -2349,9 +2349,13 @@ def get_account_managed_agent(
 def _require_managed_agent_view(
     db: Session, current_user: UserModel, *, account_id: str, agent_id: str
 ) -> dict[str, Any]:
-    """Use the same raw summary fields as the agent inventory H4 check."""
+    """Use the same raw summary fields as the agent inventory H4 check.
+
+    Who may see the agent does not depend on what it used, so no usage is
+    summed here: every read of the agent page passes this check.
+    """
     summary = crud_managed_agent.get_summary_for_account(
-        db, account_id=account_id, agent_id=agent_id
+        db, account_id=account_id, agent_id=agent_id, include_usage=False
     )
     if summary is None or not filter_viewable(
         db, current_user, VISIBLE_MANAGED_AGENT, [summary]
