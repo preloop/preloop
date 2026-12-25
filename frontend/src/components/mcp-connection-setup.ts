@@ -1,3 +1,4 @@
+import { selectArrowStyles } from '../styles/page-frame';
 import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -160,6 +161,7 @@ export class McpConnectionSetup extends LitElement {
       border: 1px solid var(--sl-input-border-color);
       border-radius: var(--sl-input-border-radius-medium);
       font: inherit;
+      ${selectArrowStyles}
     }
     pre {
       min-width: 0;

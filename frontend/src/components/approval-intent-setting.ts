@@ -1,5 +1,7 @@
+import { selectArrowStyles } from '../styles/page-frame';
 import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { live } from 'lit/directives/live.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -209,6 +211,8 @@ export class ApprovalIntentSetting extends LitElement {
   }
 
   /** Chosen here, not saved: the whole account changes only on a press. */
+  /** In a form of plain selects it is one too, not a second kind of control. */
+  @property({ type: Boolean }) plain = false;
   @state() private chosen?: Mode;
 
   private choose(event: Event): void {
@@ -231,7 +235,7 @@ export class ApprovalIntentSetting extends LitElement {
   private async keep(): Promise<void> {
     this.chosen = undefined;
     await this.updateComplete;
-    this.renderRoot.querySelector<HTMLElement>('sl-select')?.focus();
+    this.renderRoot.querySelector<HTMLElement>('sl-select, select')?.focus();
   }
 
   private async save(): Promise<void> {
@@ -295,18 +299,28 @@ export class ApprovalIntentSetting extends LitElement {
         : ' Per-tool choices take precedence.');
     return html`${
         this.mode
-          ? html`<sl-select
-              label="Ask agents why"
-              hoist
-              .value=${this.chosen ?? this.mode}
-              ?disabled=${this.saving || !editable}
-              @sl-change=${this.choose}
-              help-text=${help}
-            >
-              <sl-option value="off">Off</sl-option>
-              <sl-option value="optional">Optional</sl-option>
-              <sl-option value="required">Required</sl-option>
-            </sl-select>`
+          ? this.plain
+            ? html`<label
+                >Ask agents why<select
+                  .value=${live(this.chosen ?? this.mode)}
+                  ?disabled=${this.saving || !editable}
+                  @change=${this.choose}
+                >
+                  ${Object.entries(LABELS).map(([id, label]) => html`<option value=${id} ?selected=${id === (this.chosen ?? this.mode)}>${label}</option>`)}</select
+                ><small>${help}</small></label
+              >`
+            : html`<sl-select
+                label="Ask agents why"
+                hoist
+                .value=${this.chosen ?? this.mode}
+                ?disabled=${this.saving || !editable}
+                @sl-change=${this.choose}
+                help-text=${help}
+              >
+                <sl-option value="off">Off</sl-option>
+                <sl-option value="optional">Optional</sl-option>
+                <sl-option value="required">Required</sl-option>
+              </sl-select>`
           : !this.message
             ? html`<sl-skeleton
                 effect="none"
@@ -345,6 +359,27 @@ export class ApprovalIntentSetting extends LitElement {
       display: block;
       margin-block: var(--sl-spacing-medium);
       font-size: var(--console-text-body);
+    }
+    label {
+      display: grid;
+      gap: var(--sl-spacing-x-small);
+      font-weight: 500;
+    }
+    label small {
+      color: var(--console-meta-color);
+      font-size: var(--console-text-meta);
+      font-weight: 400;
+    }
+    select {
+      width: 100%;
+      min-height: var(--target, 32px);
+      padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
+      border: 1px solid var(--sl-input-border-color);
+      border-radius: var(--sl-border-radius-medium);
+      background: var(--console-surface);
+      color: inherit;
+      font: inherit;
+      ${selectArrowStyles}
     }
     .confirm {
       display: flex;

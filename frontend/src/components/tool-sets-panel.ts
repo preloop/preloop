@@ -1,3 +1,4 @@
+import { selectArrowStyles } from '../styles/page-frame';
 import { disclose } from '../console-motion';
 import { toolLabel } from '../utils/tool-label';
 import { Router } from '../router';
@@ -210,6 +211,11 @@ export class ToolSetsPanel extends LitElement {
         border: 1px solid var(--sl-input-border-color);
         padding: 0.45rem 0.65rem;
         border-radius: 4px;
+        ${selectArrowStyles}
+      }
+      /* As in every dialog: Cancel, then the action, at the right edge. */
+      sl-dialog footer {
+        justify-content: flex-end;
       }
       .catalogue {
         display: grid;
@@ -888,6 +894,7 @@ export class ToolSetsPanel extends LitElement {
 
       ${this.error ? html`<div role="alert">${this.error}</div>` : nothing}
       <footer>
+        ${this.creating ? html`<sl-button ?disabled=${this.busy} @click=${this.cancelCreation}>Cancel</sl-button>` : nothing}
         <sl-button
           type="submit"
           variant="primary"
@@ -895,7 +902,6 @@ export class ToolSetsPanel extends LitElement {
           ?disabled=${!this.dirty || !draft.slug || !draft.name.trim()}
           >${this.creating ? 'Create tool set' : 'Save changes'}</sl-button
         >
-        ${this.creating ? html`<sl-button ?disabled=${this.busy} @click=${this.cancelCreation}>Cancel</sl-button>` : nothing}
       </footer>
     </form>`;
     return this.creating

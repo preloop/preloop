@@ -337,6 +337,22 @@ describe('Tool set membership', () => {
       preset: 'code_no_delete',
     });
   });
+  it('puts Cancel before Create tool set in the dialog, at the right edge', async () => {
+    localStorage.setItem('accessToken', 'test');
+    sinon.stub(window, 'fetch').callsFake(async () => Response.json([]));
+    const el = await fixture<ToolSetsPanel>(
+      html`<tool-sets-panel createOnly .tools=${[]}></tool-sets-panel>`
+    );
+    const footer = () =>
+      el.shadowRoot!.querySelector<HTMLElement>('sl-dialog footer');
+    await waitUntil(footer);
+    expect(
+      [...footer()!.querySelectorAll('sl-button')].map((b) =>
+        b.textContent!.trim()
+      )
+    ).to.deep.equal(['Cancel', 'Create tool set']);
+    expect(getComputedStyle(footer()!).justifyContent).to.equal('flex-end');
+  });
   it('keeps the existing binding visible when an update fails', async () => {
     localStorage.setItem('accessToken', 'test');
     sinon

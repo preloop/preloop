@@ -1170,6 +1170,7 @@ export class WriteRule extends LitElement {
         hasPermission(this.session.permissions, 'view_policies') &&
         !this.workflow
           ? html`<approval-intent-setting
+              plain
               .session=${this.session}
             ></approval-intent-setting>`
           : nothing

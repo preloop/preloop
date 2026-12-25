@@ -238,9 +238,9 @@ describe('Write a rule · inspection and account settings', () => {
       ?.shadowRoot;
   }
   function setMode(node: WriteRule, value: string): void {
-    const field = intent(node)!.querySelector('sl-select')!;
+    const field = intent(node)!.querySelector('select')!;
     field.value = value;
-    field.dispatchEvent(new Event('sl-change'));
+    field.dispatchEvent(new Event('change'));
   }
 
   /** Choosing is a draft; the account changes on its own button. */
@@ -254,9 +254,9 @@ describe('Write a rule · inspection and account settings', () => {
 
   it('changes nothing for the account until the change is confirmed', async () => {
     const node = await mount('?source=reports&tool=reports_run_query');
-    await waitUntil(() => intent(node)?.querySelector('sl-select'));
+    await waitUntil(() => intent(node)?.querySelector('select'));
     const stored = mode;
-    const before = intent(node)!.querySelector('sl-select')!.value as string;
+    const before = intent(node)!.querySelector('select')!.value as string;
     const other = before === 'required' ? 'off' : 'required';
     const confirm = () => intent(node)!.querySelector<HTMLElement>('.confirm');
     setMode(node, other);
@@ -270,7 +270,7 @@ describe('Write a rule · inspection and account settings', () => {
     ].find((button) => !button.hasAttribute('data-confirm'))!;
     keep.click();
     await waitUntil(() => !confirm());
-    expect(intent(node)!.querySelector('sl-select')!.value).to.equal(before);
+    expect(intent(node)!.querySelector('select')!.value).to.equal(before);
     expect(mode).to.equal(stored);
     await confirmMode(node, other);
     await waitUntil(() => mode === other);
@@ -286,7 +286,7 @@ describe('Write a rule · inspection and account settings', () => {
         !!panel()?.querySelector('[role=alert]') &&
         !!intent(node)?.querySelector('sl-button')
     );
-    expect(intent(node)?.querySelector('sl-select')).not.to.exist;
+    expect(intent(node)?.querySelector('select')).not.to.exist;
     expect(panel()?.textContent).not.to.include('private failure');
     unavailable = false;
     panel()!.querySelector('sl-button')!.click();
@@ -294,7 +294,7 @@ describe('Write a rule · inspection and account settings', () => {
     await waitUntil(
       () =>
         !!panel()?.querySelector('summary') &&
-        !!intent(node)?.querySelector('sl-select')
+        !!intent(node)?.querySelector('select')
     );
     expect(changes()).to.be.empty;
   });
@@ -713,7 +713,7 @@ describe('Write a rule · inspection and account settings', () => {
     const node = await mount('?source=reports&tool=reports_run_query');
     expect(node.shadowRoot!.textContent).to.contain('cannot save');
     expect(defaults()).to.be.empty;
-    expect(intent(node)?.querySelector('sl-select')).not.to.exist;
+    expect(intent(node)?.querySelector('select')).not.to.exist;
     session.permissions.push('view_policies');
     mode = 'optional';
     const viewer = await mount('?source=reports&tool=reports_run_query');
@@ -728,10 +728,12 @@ describe('Write a rule · inspection and account settings', () => {
     const node = await mount('', true);
     choose(node, tool);
     click(node, 'Continue');
-    await waitUntil(() => !!intent(node)?.querySelector('sl-select'));
-    const select = intent(node)!.querySelector('sl-select')!;
+    await waitUntil(() => !!intent(node)?.querySelector('select'));
+    const select = intent(node)!.querySelector('select')!;
     expect(select.value).to.equal('off');
-    expect(select.helpText).to.include('until you confirm');
+    expect(select.closest('label')!.textContent).to.include(
+      'until you confirm'
+    );
     setMode(node, 'required');
     await node.updateComplete;
     expect(changes(), 'choosing alone saves nothing').to.be.empty;
@@ -761,13 +763,13 @@ describe('Write a rule · inspection and account settings', () => {
 
   it('blocks competing changes while saving and drops late confirmations on a profile change', async () => {
     const node = await mount('?source=reports&tool=reports_run_query');
-    await waitUntil(() => !!intent(node)?.querySelector('sl-select'));
+    await waitUntil(() => !!intent(node)?.querySelector('select'));
     pending = new Promise((resolve) => {
       release = resolve;
     });
     await confirmMode(node, 'required');
     setMode(node, 'optional');
-    await waitUntil(() => !!intent(node)?.querySelector('sl-select')?.disabled);
+    await waitUntil(() => !!intent(node)?.querySelector('select')?.disabled);
     expect(changes()).to.have.length(1);
     session.cache.dispose();
     release();
