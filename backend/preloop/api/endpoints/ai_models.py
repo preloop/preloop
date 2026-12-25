@@ -295,9 +295,9 @@ def _collapse_usage_by_model(usage_rows: List[Dict]) -> Dict[str, Dict]:
 
     Returns:
         Mapping of model id to summed counters, with the latest
-        ``last_request_at`` across that model's aliases, the latest
-        ``last_failure_at`` and the alias that failure was recorded under,
-        plus the raw per-alias rows ``_alias_failures`` folds.
+        ``last_request_at`` and ``last_success_at`` across that model's
+        aliases, the latest ``last_failure_at`` and the alias that failure was
+        recorded under, plus the raw per-alias rows ``_alias_failures`` folds.
     """
     totals: Dict[str, Dict] = {}
     for row in usage_rows:
@@ -317,6 +317,7 @@ def _collapse_usage_by_model(usage_rows: List[Dict]) -> Dict[str, Dict]:
                 "failed_request_count": 0,
                 "failed_request_count_since": 0,
                 "last_request_at": None,
+                "last_success_at": None,
                 "last_failure_at": None,
                 "last_failure_alias": None,
                 "failure_groups": [],
@@ -338,12 +339,10 @@ def _collapse_usage_by_model(usage_rows: List[Dict]) -> Dict[str, Dict]:
             total["estimated_cost"] = None
         else:
             total["estimated_cost"] += row["estimated_cost"]
-        last_request_at = row.get("last_request_at")
-        if last_request_at is not None and (
-            total["last_request_at"] is None
-            or last_request_at > total["last_request_at"]
-        ):
-            total["last_request_at"] = last_request_at
+        for key in ("last_request_at", "last_success_at"):
+            moment = row.get(key)
+            if moment is not None and (total[key] is None or moment > total[key]):
+                total[key] = moment
         last_failure_at = row.get("last_failure_at")
         if last_failure_at is not None and (
             total["last_failure_at"] is None

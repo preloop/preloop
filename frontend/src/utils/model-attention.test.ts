@@ -43,6 +43,24 @@ describe('modelAttentionState', () => {
     lastFailureAt: FAILED_AT,
     ...overrides,
   });
+  it('is quieted by a marker nothing has failed since', () => {
+    const state = (since: number | null, extra = {}) =>
+      modelAttentionState(
+        summary({
+          lastFailureAt: '2026-09-14T09:00:01Z',
+          failedRequests: 3,
+          failedRequestsSince: since,
+          ...extra,
+        }),
+        [dismissal()],
+        NOW
+      ).status;
+    expect(state(0)).to.equal('marked');
+    expect(state(1)).to.equal('failing');
+    expect(state(null)).to.equal('failing');
+    // The sign-in is broken whatever the requests say.
+    expect(state(0, { credentialsStatus: 'error' })).to.equal('failing');
+  });
 
   it('names the item the way the inbox names it', () => {
     const state = modelAttentionState(summary(), [], NOW);

@@ -460,3 +460,47 @@ def test_quick_directory_keeps_the_cost_permission(
     assert page["items"][0]["cost"] is None and page["items"][0]["cost_withheld"]
     refused = client.get(PATH, params={"include_usage": False, "sort": "-cost"})
     assert refused.status_code in {403, 422}
+
+
+def test_failing_means_the_models_own_traffic_fails_now(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An old failure, or one of Preloop's own calls, does not make it Failing."""
+    from datetime import UTC, datetime, timedelta
+
+    from tests.endpoints.test_ai_models_overview import _make_usage
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    def request(name: str, status: int, hours: int, purpose: str | None = None) -> None:
+        row = _make_usage(
+            db_session, test_user, model=registered[name], alias=name, estimated_cost=0
+        )
+        row.status_code = status
+        row.timestamp = now - timedelta(hours=hours)
+        if purpose:
+            row.meta_data = {**(row.meta_data or {}), "purpose": purpose}
+
+    registered = {
+        name: register(db_session, test_user, name)
+        for name in ("recovered", "down", "refused", "never")
+    }
+    request("recovered", 500, 5)
+    request("recovered", 200, 4)
+    request("down", 200, 5)
+    request("down", 500, 4)
+    request("refused", 200, 5)
+    request("refused", 402, 4, "session_summary")
+    request("never", 500, 4)
+    db_session.flush()
+
+    rows = {row["name"]: row for row in client.get(PATH).json()["items"]}
+    assert {name: row["health"] for name, row in rows.items()} == {
+        "recovered": "Healthy",
+        "down": "Failing",
+        "refused": "Healthy",
+        "never": "Failing",
+    }
+    # What failed in the window stays a figure of its own.
+    assert rows["recovered"]["failures"] == 1
+    assert rows["refused"]["failures"] == 0 and rows["refused"]["requests"] == 2

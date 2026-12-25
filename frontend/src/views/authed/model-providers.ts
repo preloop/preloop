@@ -63,6 +63,7 @@ import { formatUsd } from '../../utils/money';
 import { formatCount } from '../../utils/count-format';
 import {
   markerSinceLabel,
+  withFailuresSinceMarker,
   modelAttentionState,
   unpricedAttentionState,
   type ModelAttentionState,
@@ -1193,14 +1194,19 @@ export class ModelDirectory extends LitElement {
     >`;
   }
   private row(row: ModelRow, rows: readonly ModelRow[] = []): ConsoleRow {
-    const failure = this.failureState(row);
+    const marker = this.marker(row);
+    const count = marker && this.markerCounts.get(marker.key);
+    const known = this.failureState(row);
+    const failure = known && withFailuresSinceMarker(known, count);
     // The names are here and the period's figures are still being read.
     const pending = !!this.pager?.partial && row.ownership !== 'Shared';
     const waiting = this.pager?.pageFailed ? '–' : pendingCell();
     const status = pending
       ? ''
       : row.health === 'Failing'
-        ? 'Failing'
+        ? failure?.marked
+          ? 'Acknowledged'
+          : 'Failing'
         : (this.providers ? row.unpriced > 0 : withoutPrice(row))
           ? 'Unpriced'
           : row.health;
@@ -1286,10 +1292,8 @@ export class ModelDirectory extends LitElement {
     const warm = this.warm(row);
     const href = this.href(row);
     const price = priceLabels[row.price] || 'Unknown';
-    const marker = this.marker(row);
-    const count = marker && this.markerCounts.get(marker.key);
     const since =
-      marker && count != null
+      marker && count
         ? html`<span data-testid="since-marker" style="display:block">
             ${number(count)} failed
             ${markerSinceLabel(marker.state.dismissal?.reason)}

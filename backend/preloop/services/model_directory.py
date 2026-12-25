@@ -172,12 +172,16 @@ def registration(
     facts = usage or {}
     failures = facts.get("failed_request_count", 0)
     requests = facts.get("request_count", 0)
-    verified = facts.get("last_request_at") if requests and not failures else None
+    verified = facts.get("last_success_at")
+    last_failure = facts.get("last_failure_at")
+    # A model that answered after its last failure works now. How many requests
+    # failed in the window is its own figure and stays on the row.
+    failing = last_failure is not None and (verified is None or last_failure > verified)
     health = (
         "Failing"
-        if failures or status == "error"
+        if failing or status == "error"
         else "Healthy"
-        if requests
+        if verified
         else "Pending"
     )
     return DirectoryRow(

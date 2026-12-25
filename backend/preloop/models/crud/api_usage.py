@@ -2593,6 +2593,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "unpriced_request_count"
             ),
             func.max(ApiUsage.timestamp).label("last_request_at"),
+            func.max(case((ApiUsage.status_code < 400, ApiUsage.timestamp))).label(
+                "last_success_at"
+            ),
             *cache_split_columns(),
         ).filter(
             # Aggregate by model identity; aliases that share ai_model_id still
@@ -2762,6 +2765,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "failed_request_count": int(failure.failed),
                 "failed_request_count_since": int(failure.failed_since or 0),
                 "last_request_at": row.last_request_at,
+                "last_success_at": row.last_success_at,
                 "last_failure_at": failure.last_at,
                 **cache_split_from_row(row),
             }

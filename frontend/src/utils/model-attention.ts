@@ -132,6 +132,30 @@ export function markerSinceLabel(reason: string | undefined): string {
   }
 }
 
+/**
+ * A marker nothing has failed since still stands, also when its fingerprint no
+ * longer matches (the failure it names left the window, or was not the model's
+ * own). "0 failed since fix" next to a flag says two things at once.
+ *
+ * @param state Where the model stands by its fingerprints.
+ * @param count Failures since the marker, null or undefined when not known.
+ * @returns The same state, or the acknowledged one.
+ */
+export function withFailuresSinceMarker(
+  state: ModelAttentionState,
+  count: number | null | undefined
+): ModelAttentionState {
+  if (
+    count !== 0 ||
+    state.status !== 'failing' ||
+    !state.markerFailureAt ||
+    state.credentialsStatus === 'error'
+  ) {
+    return state;
+  }
+  return { ...state, status: 'marked', marked: true, dismissable: false };
+}
+
 /** The failure the marker was taken against, read back out of its fingerprint. */
 export function markerFailureTimestamp(
   dismissal: AttentionDismissal | null | undefined
@@ -301,9 +325,10 @@ export function modelAttentionState(
           credentialType: summary.credentialType,
         }))
       : [summary];
-  const states = groups.map((group) =>
-    modelAttentionStateForAlias(group, dismissals, now)
-  );
+  const states = groups.map((group) => {
+    const state = modelAttentionStateForAlias(group, dismissals, now);
+    return withFailuresSinceMarker(state, state.failuresSinceMarker);
+  });
   const failing = states.filter((state) => state.status === 'failing');
   if (failing.length > 0) {
     return failing.reduce(newestAliasState);

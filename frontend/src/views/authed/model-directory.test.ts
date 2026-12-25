@@ -613,8 +613,8 @@ describe('Scoped model directory and budgets', () => {
       expect(crumb(el)?.getAttribute('href')).to.equal(
         '/console/models?health=Failing'
       );
-      next(Response.json({ model: 0 }));
-      await waitUntil(() => since(el) === '0 failed since fix');
+      next(Response.json({ model: 1 }));
+      await waitUntil(() => since(el) === '1 failed since fix');
     });
 
     it('matches only the active alias and marker and prefers an explicit zero', async () => {
@@ -646,12 +646,15 @@ describe('Scoped model directory and budgets', () => {
 
       other.failed_requests_since = 0;
       click(el, 'Refresh');
-      await waitUntil(() => since(list) === '0 failed since fix');
+      await waitUntil(() => content(list).includes('Acknowledged'));
+      expect(content(list)).to.include('Marked fixed');
+      expect(content(list)).not.to.include('Failing');
+      expect(since(list)).to.be.undefined;
       markers = [marker(alias, latest), marker('other', other.last_failure_at)];
       click(el, 'Refresh');
       await waitUntil(() => since(list) === undefined);
       expect(batches()).to.have.length(3);
-      expect(content(list)).to.include('Failing');
+      expect(content(list)).to.include('Acknowledged');
     });
 
     it('removes omitted and failed counts and ignores a late fallback veto', async () => {
@@ -702,12 +705,11 @@ describe('Scoped model directory and budgets', () => {
           ],
         });
       click(el, 'Refresh');
-      await waitUntil(() => since(list) === '0 failed since fix');
+      await waitUntil(() => content(list).includes('Acknowledged'));
       const withheld = (): void => {
         expect(content(el)).to.include('Cost withheld');
         expect(content(el) + content(list)).not.to.include('$');
         expect(content(el)).not.to.include('prior period');
-        expect(content(list)).to.include('Failing');
       };
       withheld();
       for (const status of [401, 403]) {
@@ -768,7 +770,10 @@ describe('Scoped model directory and budgets', () => {
     it('keeps Usage alerts independent of omitted counts and withheld spend', async () => {
       groups[0].failed_requests_since = 0;
       const el = await usage();
-      await waitUntil(() => since(el) === '0 failed since fix');
+      await waitUntil(() =>
+        el.shadowRoot!.querySelector('[data-testid="model-attention"]')
+      );
+      expect(since(el)).to.be.undefined;
       expect(batches()).to.be.empty;
       groups = [group()];
       batch = () => Response.json({});
