@@ -46,6 +46,13 @@ Runner-owner prompts use the stored runner snapshot. Tool-call prompts show
 caller attribution, the matched rule, and a bounded preview of redacted
 arguments. Review links open the full approval in the console.
 
+Mattermost bot messages carry Approve and Deny as post actions
+(`mattermost_approvals`). Mattermost does not sign the callback, and keeps the
+action context on its server, so the context holds an HMAC over the workspace,
+delivery receipt and action. The ingress route verifies it, matches the post and
+member to the receipt, and queues a `mattermost_decision`. The worker decides
+through `ChatBroker` as the linked identity, as for Slack.
+
 Interactive chat flows use `ChatConversationBinding` to reserve one connection
 and chat address before calling the shared conversation start API. The stable
 start request UUID is reserved before the conversation exists. Slack channel

@@ -5,17 +5,20 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from preloop.route_fields import RouteFields
+from preloop.schemas.subject_governance import ClaudeCodePrompts
 
 
 class ApprovalReadiness(RouteFields):
     """Configured human route, independent of enforcement or notification delivery."""
 
     enforced: bool = True
-    claude_code_prompts: Literal["ask", "terminal"] | None = Field(
+    claude_code_prompts: ClaudeCodePrompts | None = Field(
         default=None,
         description=(
-            "Where prompts Claude Code raises itself are answered: by a person "
-            "in Preloop, or in the terminal. Independent of enforced. Null where "
+            "How prompts Claude Code raises itself are answered: ask (a person "
+            "in Preloop), rules (allow rules and AI review first, then a "
+            "person), auto (approved at once), or terminal. Independent of "
+            "enforced. Null where "
             "it is not evaluated, as for one request."
         ),
     )

@@ -26,6 +26,8 @@ The web dashboard always shows pending requests in real time regardless of chann
 
 Mobile push and opted-in private chat delivery start as soon as the approval is ready for a human. With email and **Quiet duplicate alerts** on, a successful push or a queued private chat message delays email by 60 seconds. If the request closes first, the email is skipped. A queued chat message counts even if push is unavailable or the chat worker fails. A channel post alone never delays email. Turn off **Quiet duplicate alerts** for immediate email.
 
+Preloop reads the request again right before each email, push and chat message, and sends nothing once it is decided or expired. A decision made after the mail server accepted a message cannot recall it.
+
 In **Settings → Notifications**, look for **Slack**. If it says **Not connected**, an administrator can select **Connect Slack** to open setup. If it says **Not delivering**, check worker readiness and the latest failure in Chat. [Link Slack and send a test](slack.md#link-your-account-and-send-a-test).
 
 ---
@@ -101,7 +103,11 @@ Client and proxy integrations use the [request notification payload](../../quest
 
 1. Approval request created
 2. Push sent to all registered devices immediately
-3. Tap to open the request, approve or decline from the app (or straight from the watch)
+3. Choose Approve or Decline in the notification, or tap it to open the request
+
+Every request is sent for immediate delivery, whatever its priority. When the
+notification cannot show everything, for example a withheld or shortened value,
+it only opens the request.
 
 ### Setup
 
@@ -140,8 +146,10 @@ forwards the environment with each iOS push.
 ## Slack and Mattermost
 
 Link-only Slack and Mattermost notifications post to an **incoming webhook**
-configured per approval route. The **Review** button opens the approval
-page. Policy holds direct reviewers to the signed-in console.
+configured per approval route. **Review** (Slack) or **Review this request**
+(Mattermost) opens the approval page. A webhook does not say who pressed a
+button, so it cannot record a decision. Policy holds direct reviewers to the
+signed-in console.
 
 Tool-call messages show the requesting agent or API key, the tool, a short
 preview of redacted arguments, and the matched rule and explanation when
@@ -150,6 +158,9 @@ its operating system, the harness and model, how the flow started, its
 publication permissions, and the time limit.
 
 Connect a Slack bot to receive interactive decisions in channels and approvers’ DMs. [Slack: approvals and chat](slack.md)
+
+A connected Mattermost bot sends approvers a private message with **Approve** and
+**Deny** buttons. [Set up Mattermost](../../chat-connections.md#mattermost-setup)
 
 Configure via `channel_configs` on the route, in policy YAML:
 
