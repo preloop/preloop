@@ -23,6 +23,8 @@ _PROVENANCE = {
     "cli": "cli",
     "github_mcp": "mcp",
     "gitlab_mcp": "mcp",
+    "bitbucket_mcp": "mcp",
+    "atlassian_mcp": "mcp",
 }
 RUN_LIMIT = 5000
 Kind = Literal["issue", "pull_request"]

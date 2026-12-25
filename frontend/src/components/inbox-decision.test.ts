@@ -1354,6 +1354,17 @@ describe('inbox-decision', () => {
     }
   });
 
+  it('says that an unanswered held call goes to its agent', async () => {
+    const el = await mount(
+      row({ asked_locally_on_expiry: true, asked_locally_by: 'cursor' })
+    );
+    const said = el.shadowRoot!.querySelector('.consequence')!.textContent!;
+    expect(said).to.contain(
+      'With no answer in 4 min, the agent asks at its own prompt.'
+    );
+    expect(said).not.to.contain('Claude Code');
+  });
+
   it("links one of Claude Code's own prompts to its setting", async () => {
     const link = (el: { shadowRoot: ShadowRoot | null }) =>
       el.shadowRoot!.querySelector('[data-prompt-setting]');

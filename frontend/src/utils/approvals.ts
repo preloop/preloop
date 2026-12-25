@@ -393,8 +393,18 @@ export function localPromptOutcome(
 export interface LocalPromptFacts {
   status: string;
   rule_context?: Partial<
-    Pick<ApprovalRuleContext, 'asked_locally_on_expiry' | 'local_run'>
+    Pick<
+      ApprovalRuleContext,
+      'asked_locally_on_expiry' | 'asked_locally_by' | 'local_run'
+    >
   > | null;
+}
+
+/** Who asked after nobody answered in Preloop, as far as Preloop knows. */
+export function localPromptAsker(askedBy: string | null | undefined): string {
+  return askedBy
+    ? 'The agent asked at its own permission prompt.'
+    : 'Claude Code may have asked in its terminal.';
 }
 
 /** The status label, except for a prompt Claude Code also asked in its terminal. */

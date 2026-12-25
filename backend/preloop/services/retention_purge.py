@@ -59,7 +59,11 @@ from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.models import models
-from preloop.models.crud import crud_audit_log, crud_governance_session_digest
+from preloop.models.crud import (
+    crud_audit_log,
+    crud_gateway_call_body,
+    crud_governance_session_digest,
+)
 from preloop.models.crud import retention_sweeps
 from preloop.models.crud.history_policy import lock_account_for_retention
 from preloop.models.crud.legal_hold import execution_in_account
@@ -592,6 +596,11 @@ def purge_class(
         result.derived_deleted += delete_derived_chunks(
             db, record_class=record_class, ids=ids, account_id=account_id
         )
+        if record_class == SWEEP_EXECUTION_LOGS:
+            # The content of a run's model calls is stored beside its log rows.
+            result.derived_deleted += crud_gateway_call_body.delete_for_log_rows(
+                db, ids
+            )
         deleted = db.execute(
             delete(model)
             .where(model.id.in_(ids))

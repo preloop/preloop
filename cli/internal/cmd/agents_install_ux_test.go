@@ -52,8 +52,8 @@ func TestPrintLiveValidationRoundTripResultFailure(t *testing.T) {
 	if !strings.Contains(rendered, "gateway returned 401") {
 		t.Fatalf("expected error detail, got %q", rendered)
 	}
-	if !strings.Contains(rendered, "preloop agents validate") {
-		t.Fatalf("expected actionable validate hint, got %q", rendered)
+	if strings.Contains(rendered, "preloop agents validate") {
+		t.Fatalf("the caller knows whether the route was kept and names the next step, got %q", rendered)
 	}
 }
 

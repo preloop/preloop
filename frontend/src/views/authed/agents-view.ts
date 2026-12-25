@@ -34,6 +34,7 @@ import {
   subscribeConsolePreferences,
 } from '../../utils/console-preferences';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
+import { confirmAgentRemoval } from '../../components/agent-remove-dialog';
 import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { claimedBadge, claimedName } from '../../utils/claimed-identity';
 import {
@@ -158,7 +159,6 @@ import { renderAgentIcon } from '../../utils/agent-icons';
 import { openTalkWindow } from '../../utils/talk-window';
 import {
   OWN_MODEL_LOGIN_LABEL,
-  REMOVE_AGENT_CONSEQUENCE,
   getAgentSourceLabel,
   getAgentStatusChip,
   getSystemAgentTags,
@@ -3547,13 +3547,10 @@ export class AgentsView extends LitElement {
   }
 
   private async removeAgent(agent: ManagedAgentSummary): Promise<void> {
-    const confirmed = await confirmDialog({
-      title: 'Remove agent',
-      message: `Remove ${agent.display_name} from the managed agents list?`,
-      detail: REMOVE_AGENT_CONSEQUENCE,
-      confirmLabel: 'Remove agent',
-      variant: 'danger',
-    });
+    const confirmed = await confirmAgentRemoval(
+      agent.display_name,
+      agent.agent_kind || agent.session_source_type
+    );
     if (!confirmed) return;
     this.actionAgentId = agent.id;
     this.error = null;

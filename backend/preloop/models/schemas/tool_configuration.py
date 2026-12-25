@@ -245,6 +245,14 @@ class ApprovalWorkflowResponse(ApprovalWorkflowBase):
     ai_confidence_threshold: float
     ai_fallback_behavior: str
     escalation_workflow_id: Optional[UUID] = None
+    timeout_decision_set: bool = Field(
+        False,
+        description=(
+            "True once somebody chose timeout_decision. While no route of the "
+            "account has a choice, an unanswered native-tool approval of an "
+            "interactive agent goes back to the agent's own permission prompt."
+        ),
+    )
     generated: Optional[bool] = Field(
         None,
         description=(

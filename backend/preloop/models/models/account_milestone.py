@@ -19,8 +19,11 @@ class AccountMilestone(Base):
     ``first_mcp_server``, ``first_flow``, and the derived ``activated``
     (first agent or first flow — the point an account gets real value).
 
-    Rows are materialized by the EE growth plugin scanning existing product
-    tables — OSS deployments have the table but nothing populates it.
+    Those rows are materialized by the EE growth plugin scanning existing
+    product tables. The model gateway itself writes ``first_call_failed`` when
+    the account's first model call ends in an error, with
+    ``{"status_code", "error_class"}`` in ``meta`` and no content. The same
+    scan can read it to tell accounts that never got a first answer.
     """
 
     __tablename__ = "account_milestone"

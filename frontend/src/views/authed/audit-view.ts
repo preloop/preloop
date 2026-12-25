@@ -107,6 +107,7 @@ import {
   approvedCallLabel,
   approvalStatusLabel,
   approvalStatusVariant,
+  localPromptAsker,
   localPromptOutcome,
   type LocalPromptFacts,
 } from '../../utils/approvals';
@@ -3840,7 +3841,7 @@ export class AuditView extends AuthedElement {
           story += '. ';
         } else if (approvalResolutionSubevent.action === 'approval_expired') {
           story += approvalResolutionSubevent.details?.asked_locally
-            ? 'Nobody answered in Preloop. Claude Code may have asked in its terminal. '
+            ? `Nobody answered in Preloop. ${localPromptAsker(approvalResolutionSubevent.details.asked_locally_by)} `
             : `Nobody answered the approval request in time. `;
         }
       } else {

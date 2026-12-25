@@ -244,3 +244,34 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	}
 	return strings.TrimSpace(string(output))
 }
+
+func TestPushedGitBranch(t *testing.T) {
+	// The branch is under test here, not how fast this machine starts git.
+	budget := repositoryIdentityTimeout
+	repositoryIdentityTimeout = 30 * time.Second
+	t.Cleanup(func() { repositoryIdentityTimeout = budget })
+	isolateGit(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	initGitRepo(t, repo)
+	gitIn(t, repo, "remote", "add", "origin", "git@bitbucket.org:example-team/storefront.git")
+	gitIn(t, repo, "checkout", "-q", "-b", "feature/APP-12-cart")
+
+	request := func(command string) permissionCheckRequest {
+		return permissionCheckRequest{
+			Cwd:        repo,
+			Repository: resolveRepositoryIdentity(repo),
+			ToolInput:  map[string]interface{}{"command": command},
+		}
+	}
+	if got := pushedGitBranch(request("git push")); got != "feature/APP-12-cart" {
+		t.Errorf("push branch = %q", got)
+	}
+	if got := pushedGitBranch(request("git status")); got != "" {
+		t.Errorf("only a push sends the branch, got %q", got)
+	}
+	without := request("git push")
+	without.Repository = nil
+	if got := pushedGitBranch(without); got != "" {
+		t.Errorf("no repository, got %q", got)
+	}
+}

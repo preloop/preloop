@@ -634,6 +634,8 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
 
         # Create the workflow
         close_on_decline = obj_data.pop("close_on_decline", True)
+        if "timeout_decision" in obj_data:
+            obj_data["timeout_decision_set"] = True
         db_obj = self.model(**obj_data)
         db_obj.close_on_decline = close_on_decline
         db.add(db_obj)
@@ -675,6 +677,8 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         if update_data.get("is_default", False) and not db_obj.is_default:
             self._unmark_default(db, db_obj.account_id)
 
+        if "timeout_decision" in update_data:
+            update_data["timeout_decision_set"] = True
         # Update the object
         close_on_decline = update_data.pop("close_on_decline", db_obj.close_on_decline)
         for field, value in update_data.items():
@@ -802,6 +806,36 @@ async def subject_workflow_async(
 
 
 # Async helper functions
+async def timeout_decision_chosen_async(
+    db: AsyncSession, account_id: UUID | str
+) -> bool:
+    """Whether the account chose what happens when nobody answers in time.
+
+    One route is enough: an account that made this choice anywhere knows the
+    setting, so no route of it changes behaviour behind its back.
+
+    Args:
+        db: The async database session.
+        account_id: The account to check.
+
+    Returns:
+        True when any approval route of the account carries a chosen decision.
+    """
+    route = models.ApprovalWorkflow
+    result = await db.execute(
+        select(route.id)
+        .where(
+            route.account_id == account_id,
+            or_(
+                route.timeout_decision_set.is_(True),
+                route.timeout_decision != "decline",
+            ),
+        )
+        .limit(1)
+    )
+    return result.first() is not None
+
+
 async def get_approval_workflow_async(
     db: Session, workflow_id: UUID, *, account_id: UUID | str
 ) -> Optional[models.ApprovalWorkflow]:

@@ -12,7 +12,11 @@ from sqlalchemy.orm import Session
 from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud.flow_visibility import ordinary_flow
-from preloop.models.crud import crud_audit_log, crud_flow_execution
+from preloop.models.crud import (
+    crud_audit_log,
+    crud_flow_execution,
+    crud_gateway_call_body,
+)
 from preloop.models.crud.history_policy import lock_account_for_retention
 
 
@@ -103,6 +107,7 @@ def _clean_inventory(
     search = models.SessionSearchDocument
     digest = models.GovernanceSessionDigest
     log = models.FlowExecutionLog
+    body = models.GatewayCallBody
     owned = (
         session.account_id == aid,
         session.session_source_type == "flow_execution",
@@ -133,6 +138,16 @@ def _clean_inventory(
             ),
         ),
         "logs": (log, (log.execution_id == execution_id,)),
+        "gateway_bodies": (
+            body,
+            (
+                body.account_id == aid,
+                or_(
+                    body.flow_execution_id == execution_id,
+                    body.runtime_session_id.in_(sessions),
+                ),
+            ),
+        ),
         "artifacts": (
             pack,
             (pack.account_id == aid, pack.execution_id == execution_id),
@@ -224,6 +239,7 @@ def _clean_inventory(
             "separate approvals, governance findings, other executions and exports",
             "usage and audit history",
             "artifact manifests",
+            "tool definitions and system prompts that other calls sent too",
             "supervisor session outcomes (summary and question)",
             "agent control commands (body and envelope)",
             "session replay and optimization payloads",
@@ -244,7 +260,10 @@ def _clean_inventory(
     ):
         raise StaleError
 
+    shared = crud_gateway_call_body.context_ids(db, *targets["gateway_bodies"][1])
     _remove_content(db, targets, counts)
+    if shared:
+        crud_gateway_call_body.prune_contexts(db, ids=shared)
     audit = crud_audit_log.log_action(
         db,
         account_id=aid,

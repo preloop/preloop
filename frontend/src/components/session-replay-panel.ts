@@ -40,6 +40,12 @@ import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/range/range.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
+import {
+  TOOL_DETAIL_REQUESTED,
+  requestEventDetail,
+  requestToolDetails,
+  withFullContent,
+} from '../utils/event-details';
 import type {
   AIModel,
   FlowGatewayConversationPreviewMessage,
@@ -1992,14 +1998,21 @@ export class SessionReplayPanel extends LitElement {
     return event.type.replace(/_/g, ' ');
   }
 
-  private requestEventDetail(event: FlowGatewayEvent): void {
-    this.dispatchEvent(
-      new CustomEvent('session-event-detail-requested', {
-        detail: { eventId: event.id },
-        bubbles: true,
-        composed: true,
-      })
+  constructor() {
+    super();
+    this.addEventListener(
+      TOOL_DETAIL_REQUESTED,
+      requestToolDetails(this, () => this.toolEvents)
     );
+  }
+
+  /** Events whose tool texts are whole once their detail was read. */
+  private get toolEvents(): FlowGatewayEvent[] {
+    return withFullContent(this.events, this.eventDetails);
+  }
+
+  private requestEventDetail(event: FlowGatewayEvent): void {
+    requestEventDetail(this, event.id);
   }
 
   private requestMoreEvents(): void {
@@ -4808,7 +4821,7 @@ export class SessionReplayPanel extends LitElement {
   private getChatTurns(): ChatTurn[] {
     if (this.renderedChatTurns) return this.renderedChatTurns;
     const events = this.getChatEvents();
-    const tools = sessionTools(this.events, this.activity);
+    const tools = sessionTools(this.toolEvents, this.activity);
     const seenSignatures = new Set<string>();
     const eventTurns: ChatTurn[] = [];
     const idleExpiryById = this.getIdleExpiryByEventId();
@@ -5107,7 +5120,7 @@ export class SessionReplayPanel extends LitElement {
         : null;
     // Count tools the way the Conversation shows them: one row per call.
     toolCallCount = countToolRows(
-      sessionTools(this.events, this.activity).map((tool) => ({
+      sessionTools(this.toolEvents, this.activity).map((tool) => ({
         type: 'tool' as const,
         key: tool.id,
         tool,
@@ -6381,7 +6394,7 @@ export class SessionReplayPanel extends LitElement {
         timestamp: turn.timestamp,
         turn,
       })),
-      ...sessionTools(this.events, this.activity).map((tool) => ({
+      ...sessionTools(this.toolEvents, this.activity).map((tool) => ({
         id: tool.id,
         timestamp: tool.timestamp,
         tool,
