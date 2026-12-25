@@ -18,6 +18,8 @@ from nats.aio.client import Client
 from preloop.agents.docker_lifecycle import retire_successful_agent
 from preloop.services.review_publication import (
     github_review_prompt,
+    reactionless_review_prompt,
+    reactionless_reviewer,
     managed_github_reviewer,
 )
 from preloop.services.flow_handoff import wait_for_poll
@@ -1822,12 +1824,12 @@ class FlowExecutionOrchestrator:
                 isinstance(merged_result, dict)
                 and str(merged_result.get("status") or "").lower() == "success"
             )
+            event = getattr(self, "trigger_event_data", None)
             progress = summarize_review_progress(
                 activities,
                 result_confirmed=confirmed,
-                managed_reaction=managed_github_reviewer(
-                    self.flow, getattr(self, "trigger_event_data", None)
-                ),
+                managed_reaction=managed_github_reviewer(self.flow, event)
+                or reactionless_reviewer(self.flow, event),
             )
         except Exception:
             logger.warning(
@@ -2768,6 +2770,9 @@ class FlowExecutionOrchestrator:
         managed_reviewer = managed_github_reviewer(self.flow, self.trigger_event_data)
         if managed_reviewer:
             prompt_template = github_review_prompt(prompt_template)
+        without_reactions = reactionless_reviewer(self.flow, self.trigger_event_data)
+        if without_reactions:
+            prompt_template = reactionless_review_prompt(self.flow)
         # Raw placeholder text -> what replaces it. Applied in one pass at the
         # end, so a resolved value is never itself scanned for placeholders.
         replacements: Dict[str, str] = {}
@@ -2900,10 +2905,14 @@ class FlowExecutionOrchestrator:
             and not getattr(self.flow, "prompt_customized", False)
             and "<!-- preloop-review:flow-id:pr-reviewer -->" in prompt_template
         ):
-            resolved_prompt += (
-                "\n\nFor the initial eyes reaction, call "
+            resolved_prompt += "\n\n" + (
+                "Skip progress comments. Start with get_pull_request. "
+                if without_reactions
+                else "For the initial eyes reaction, call "
                 'update_pull_request once with just pull_request and add_reaction="eyes". '
                 "Skip progress comments. Continue with get_pull_request even if the reaction fails. "
+            )
+            resolved_prompt += (
                 "Omit title, state and unused fields. Never send null placeholders. "
                 "Submit findings with review_action. If a call returns unchanged or fails, "
                 "do not repeat identical arguments. Metadata edits never publish a review."

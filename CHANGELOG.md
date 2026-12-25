@@ -773,6 +773,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asks for the approved call again. The call runs once with the approved
   arguments, a verdict or comment that is already posted is not posted twice,
   and the run is told what was done before the pause.
+- The Pull Request Reviewer no longer calls `update_pull_request` for a
+  reaction on Bitbucket and Azure DevOps, which have none, so a rule that holds
+  the tool does not ask a person to approve one. The verdict is always a call
+  of its own, and the review guide documents the rule that holds only an
+  approval: `args.review_action == "approve"`.
 
 ### Added
 

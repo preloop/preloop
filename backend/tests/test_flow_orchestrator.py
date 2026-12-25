@@ -405,6 +405,41 @@ class TestFlowExecutionOrchestrator:
         assert '"fail"' in resolved_prompt
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("source", "asks_for_reaction"),
+        [("bitbucket", False), ("azure_devops", False), ("gitlab", True)],
+    )
+    async def test_reviewer_prompt_asks_for_reactions_only_where_they_exist(
+        self, source: str, asks_for_reaction: bool
+    ) -> None:
+        """No reaction call is requested on a tracker that ignores it."""
+        from pathlib import Path
+
+        import yaml
+
+        preset = yaml.safe_load(
+            (
+                Path(__file__).parents[1] / "presets" / "002-pull-request-reviewer.yaml"
+            ).read_text()
+        )
+        orchestrator = FlowExecutionOrchestrator(
+            db=MagicMock(spec=Session),
+            flow_id=uuid4(),
+            trigger_event_data={"source": source, "payload": {}},
+            nats_client=MagicMock(),
+        )
+        orchestrator.flow = MagicMock(
+            prompt_template=preset["prompt_template"],
+            prompt_customized=False,
+            git_clone_config={"review_publication": {"required": True}},
+        )
+        resolved = await orchestrator._resolve_prompt()
+
+        assert ('add_reaction="eyes"' in resolved) is asks_for_reaction
+        assert ("`add_reaction`" in resolved) is asks_for_reaction
+        assert "Submit findings with review_action" in resolved
+
+    @pytest.mark.asyncio
     async def test_resume_prompt_includes_rebase_conflict_hint_before_success(self):
         """Resume prompts tell the agent to inspect rebase-conflict.txt.
 

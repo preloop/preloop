@@ -293,3 +293,16 @@ def test_reaction_managed_outside_model() -> None:
         [_review(), DESCRIPTION], result_confirmed=True, managed_reaction=True
     )
     assert progress and not progress.remaining
+
+
+def test_no_reaction_step_is_missing_on_a_tracker_without_reactions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    orch = _orchestrator([_review(), DESCRIPTION], monkeypatch)
+    orch.flow.prompt_template = "<!-- preloop-review:flow-id:pr-reviewer -->"
+    orch.trigger_event_data = {"source": "bitbucket"}
+    described = FlowExecutionOrchestrator._describe_incomplete_review(
+        orch, "STOPPED", {"status": "success"}
+    )
+    assert described is not None
+    assert described[0] == "success"
