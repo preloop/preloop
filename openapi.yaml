@@ -16586,6 +16586,53 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/oauth/register-client:
+    post:
+      tags:
+      - MCP Servers
+      summary: Register Mcp Oauth Client
+      description: 'Register Preloop with the provider again and use the new client.
+
+
+        For a provider that no longer recognises the registered client. Its sign-in
+
+        page may only show an error, so Preloop cannot detect it. People who are
+
+        signed in stay signed in. A client ID an administrator entered is never
+
+        replaced.'
+      operationId: register_mcp_oauth_client_api_v1_mcp_servers__server_id__oauth_register_client_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Server Id
+      responses:
+        '204':
+          description: Successful Response
+        '404':
+          description: OAuth server not found or unavailable
+        '409':
+          description: Nothing to replace, or a registration is in progress
+        '502':
+          description: The provider did not register a client
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/mcp-servers/{server_id}/oauth/authorize-token:
     post:
       tags:
@@ -75434,10 +75481,22 @@ components:
         consecutive_failures:
           type: integer
           title: Consecutive Failures
+        first_failed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First Failed At
         latest_execution_id:
           type: string
           format: uuid
           title: Latest Execution Id
+        latest_failed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Latest Failed At
         latest_failure_category:
           anyOf:
           - type: string

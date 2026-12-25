@@ -696,10 +696,17 @@ the account's assessment budgets and tracker-write rules.
 Delivery Report automatic checkout skips repositories with no synced activity
 in the report window and preserves unknowns. Setup and git credentials travel
 as a gzip file: a Job-owned Kubernetes Secret, Docker pre-start upload, or the
-private runner's existing chunked seed transport. Launch scripts contain a
-constant file reader. Failed runs remain visible without a result document;
-account-scoped row locking claims one owner/lead failure email per execution.
+private runner's existing chunked seed transport. A Kubernetes identity that
+may not create Secrets (asked with a SelfSubjectAccessReview) also gets the
+chunked seed. Launch scripts contain a constant file reader. Failed runs remain
+visible without a result document; account-scoped row locking claims one
+owner/lead failure email per execution.
+Consecutive failed scheduled runs are one derived Inbox row per flow
+(`failure:{flow_id}:scheduled_report`), gone after the next scheduled success.
 See [launch verification](../testing/delivery-report-launch-size.md).
+
+Jira verdicts come only from published `merge_audit` lifecycle rows, never from
+the audit run's raw result.
 
 Delivery Report repository checkouts never generate post-execution push or
 publication credential-refresh scripts, including for older presets using

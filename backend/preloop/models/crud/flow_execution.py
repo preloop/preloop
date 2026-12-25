@@ -362,6 +362,13 @@ def run_outcome_expression() -> ColumnElement[str]:
     )
 
 
+def scheduled_run_expression() -> ColumnElement[bool]:
+    """Whether a schedule started the run, from its trigger payload."""
+    scheduled_at = FlowExecution.trigger_event_details["payload"]["scheduled_at"]
+    scheduled: ColumnElement[bool] = scheduled_at.astext.isnot(None)
+    return scheduled
+
+
 def failure_cause_expression() -> ColumnElement[str]:
     """SQL form of :func:`preloop.services.run_limits.cause_key`.
 
@@ -2911,9 +2918,12 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
 
         Returns:
             One entry per flagged flow: ``flow_id``, ``flow_name``,
-            ``consecutive_failures``, ``latest_execution_id`` and
-            ``latest_failure_category``.
+            ``consecutive_failures``, ``first_failed_at``,
+            ``latest_execution_id``, ``latest_failed_at``,
+            ``latest_failure_category`` and ``latest_error_message``.
         """
+        from preloop.services.flow_failure_category import FAILURE_STATUSES
+
         if not account_id:
             return []
         flows = [
@@ -2924,38 +2934,48 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             if isinstance(flow.agent_config, dict)
             and flow.agent_config.get("report_kind") == "delivery_report"
         ]
-        scheduled_at = FlowExecution.trigger_event_details["payload"][
-            "scheduled_at"
-        ].astext
-        failed = ("FAILED", "TIMEOUT", "TIMED_OUT")
         flagged: List[Dict[str, Any]] = []
         for flow in flows:
-            rows = (
-                db.query(FlowExecution)
-                .filter(
-                    FlowExecution.flow_id == flow.id,
-                    scheduled_at.isnot(None),
-                    FlowExecution.status.in_(("SUCCEEDED", *failed)),
+            scheduled = db.query(FlowExecution).filter(
+                FlowExecution.flow_id == flow.id, scheduled_run_expression()
+            )
+            succeeded_at = (
+                scheduled.filter(FlowExecution.status == "SUCCEEDED")
+                .with_entities(func.max(FlowExecution.start_time))
+                .scalar()
+            )
+            streak = scheduled.filter(FlowExecution.status.in_(FAILURE_STATUSES))
+            if succeeded_at is not None:
+                streak = streak.filter(FlowExecution.start_time > succeeded_at)
+            count, first = streak.with_entities(
+                func.count(FlowExecution.id), func.min(FlowExecution.start_time)
+            ).one()
+            if count < max(threshold, 1):
+                continue
+            latest = (
+                streak.with_entities(
+                    FlowExecution.id,
+                    FlowExecution.start_time,
+                    FlowExecution.failure_category,
+                    FlowExecution.error_message,
                 )
                 .order_by(FlowExecution.start_time.desc(), FlowExecution.id.desc())
-                .limit(max(threshold, 1) * 4)
-                .all()
+                .first()
             )
-            streak: List[FlowExecution] = []
-            for row in rows:
-                if row.status not in failed:
-                    break
-                streak.append(row)
-            if len(streak) >= threshold:
-                flagged.append(
-                    {
-                        "flow_id": flow.id,
-                        "flow_name": flow.name,
-                        "consecutive_failures": len(streak),
-                        "latest_execution_id": streak[0].id,
-                        "latest_failure_category": streak[0].failure_category,
-                    }
-                )
+            if latest is None:  # Removed between the two reads.
+                continue
+            flagged.append(
+                {
+                    "flow_id": flow.id,
+                    "flow_name": flow.name,
+                    "consecutive_failures": int(count),
+                    "first_failed_at": first,
+                    "latest_execution_id": latest.id,
+                    "latest_failed_at": latest.start_time,
+                    "latest_failure_category": latest.failure_category,
+                    "latest_error_message": latest.error_message,
+                }
+            )
         return flagged
 
     def claim_report_failure_notice(
