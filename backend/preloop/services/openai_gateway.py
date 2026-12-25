@@ -2772,7 +2772,14 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="openai",
         )
-        budget_result = self._check_budget(model, payload, gateway_provider="openai")
+        budget_result = self._check_request_budget(
+            model,
+            payload,
+            endpoint="/openai/v1/chat/completions",
+            endpoint_kind="chat_completions",
+            started_at=started_at,
+            gateway_provider="openai",
+        )
         if budget_result and budget_result.hard_limit_exceeded:
             detail = self._budget_denial_detail(budget_result)
             denial = self._preflight_denial_error(budget_result, "openai", detail)
@@ -2990,7 +2997,14 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="openai",
         )
-        budget_result = self._check_budget(model, payload, gateway_provider="openai")
+        budget_result = self._check_request_budget(
+            model,
+            payload,
+            endpoint="/openai/v1/responses",
+            endpoint_kind="responses",
+            started_at=started_at,
+            gateway_provider="openai",
+        )
         if budget_result and budget_result.hard_limit_exceeded:
             detail = self._budget_denial_detail(budget_result)
             denial = self._preflight_denial_error(budget_result, "openai", detail)
@@ -3157,7 +3171,14 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="openai",
         )
-        budget_result = self._check_budget(model, payload, gateway_provider="openai")
+        budget_result = self._check_request_budget(
+            model,
+            payload,
+            endpoint="/openai/v1/embeddings",
+            endpoint_kind="embeddings",
+            started_at=started_at,
+            gateway_provider="openai",
+        )
         if budget_result and budget_result.hard_limit_exceeded:
             detail = self._budget_denial_detail(budget_result)
             denial = self._preflight_denial_error(budget_result, "openai", detail)
@@ -3328,8 +3349,14 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="anthropic",
         )
-        budget_result = self._check_budget(
-            model, {**payload, "messages": messages}, gateway_provider="anthropic"
+        budget_result = self._check_request_budget(
+            model,
+            {**payload, "messages": messages},
+            endpoint="/anthropic/v1/messages",
+            endpoint_kind="anthropic_messages",
+            started_at=started_at,
+            gateway_provider="anthropic",
+            request_payload=payload,
         )
         if budget_result and budget_result.hard_limit_exceeded:
             detail = self._budget_denial_detail(budget_result)
@@ -3721,8 +3748,14 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="anthropic",
         )
-        budget_result = self._check_budget(
-            model, budget_payload, gateway_provider="anthropic"
+        budget_result = self._check_request_budget(
+            model,
+            budget_payload,
+            endpoint="/anthropic/v1/messages",
+            endpoint_kind="anthropic_messages_stream",
+            started_at=started_at,
+            gateway_provider="anthropic",
+            request_payload=payload,
         )
         if budget_result and budget_result.hard_limit_exceeded:
             detail = self._budget_denial_detail(budget_result)
@@ -4228,7 +4261,14 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="openai",
         )
-        budget_result = self._check_budget(model, payload, gateway_provider="openai")
+        budget_result = self._check_request_budget(
+            model,
+            payload,
+            endpoint="/openai/v1/chat/completions",
+            endpoint_kind="chat_completions_stream",
+            started_at=started_at,
+            gateway_provider="openai",
+        )
         if budget_result and budget_result.hard_limit_exceeded:
             detail = self._budget_denial_detail(budget_result)
             denial = self._preflight_denial_error(budget_result, "openai", detail)
@@ -4558,7 +4598,14 @@ class OpenAIGatewayService:
             started_at=started_at,
             gateway_provider="openai",
         )
-        budget_result = self._check_budget(model, payload, gateway_provider="openai")
+        budget_result = self._check_request_budget(
+            model,
+            payload,
+            endpoint="/openai/v1/responses",
+            endpoint_kind="responses_stream",
+            started_at=started_at,
+            gateway_provider="openai",
+        )
         if budget_result and budget_result.hard_limit_exceeded:
             detail = self._budget_denial_detail(budget_result)
             denial = self._preflight_denial_error(budget_result, "openai", detail)
@@ -14857,6 +14904,62 @@ class OpenAIGatewayService:
             actual = Decimal(str(estimate)) if estimate is not None else None
         if actual is not None:
             agent_reservation.settle(self.db, self._agent_reservation, actual)
+
+    def _check_request_budget(
+        self,
+        ai_model: GatewayModel,
+        payload: Dict[str, Any],
+        *,
+        endpoint: str,
+        endpoint_kind: str,
+        started_at: float,
+        gateway_provider: GatewayProvider,
+        request_payload: Optional[Dict[str, Any]] = None,
+    ) -> Optional[BudgetCheckResult]:
+        """Check budgets for a client request and record a refusal.
+
+        A refusal raised by the enforcer skips the caller's own recording, so
+        without this the only trace of a stopped agent is its error message.
+        A run past its own ceiling is not recorded here: the run is already
+        marked failed with that cause, and a usage row would count as a turn.
+
+        Args:
+            ai_model: Model the request resolved to.
+            payload: Request as budgets measure it.
+            endpoint: Public path of the request.
+            endpoint_kind: Ledger name of the request kind.
+            started_at: ``time.perf_counter`` when the request started.
+            gateway_provider: Error format of the active router.
+            request_payload: Client payload, when ``payload`` differs from it.
+
+        Returns:
+            The preflight result, if any budget applies.
+
+        Raises:
+            ModelGatewayAPIError: The request is refused.
+        """
+        try:
+            return self._check_budget(
+                ai_model, payload, gateway_provider=gateway_provider
+            )
+        except ModelGatewayAPIError as exc:
+            if is_budget_denial(exc) and exc.code != EXECUTION_BUDGET_EXCEEDED_CODE:
+                client_payload = payload if request_payload is None else request_payload
+                self._record_gateway_request(
+                    endpoint=endpoint,
+                    method="POST",
+                    status_code=exc.status_code,
+                    duration=time.perf_counter() - started_at,
+                    ai_model=ai_model,
+                    requested_model=client_payload.get("model"),
+                    response_payload=None,
+                    upstream_response=None,
+                    endpoint_kind=endpoint_kind,
+                    error_detail=exc.message,
+                    error_class=exc.error_class,
+                    request_payload=client_payload,
+                )
+            raise
 
     def _check_budget(
         self,

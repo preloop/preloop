@@ -330,7 +330,7 @@ def test_plan_without_custom_prices_does_not_read_them() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("superuser", "listed"), [(False, False), (True, True)])
-async def test_shell_reads_update_status_only_for_instance_admins(
+async def test_shell_reads_instance_state_only_for_instance_admins(
     superuser: bool, listed: bool
 ) -> None:
     """Other users got a 403 for the update status on every refresh."""
@@ -351,6 +351,7 @@ async def test_shell_reads_update_status_only_for_instance_admins(
     manifest = json.loads(response.text.splitlines()[0])["paths"]
     assert manifest[:2] == ["/api/v1/features", "/api/v1/auth/users/me"]
     assert ("/api/v1/version/status" in manifest) is listed
+    assert ("/api/v1/licence/status" in manifest) is listed
     assert "/api/v1/approval-requests?status=pending" in manifest
     assert (
         "/api/v1/flows/executions?limit=10&status=PENDING&status=STARTING"

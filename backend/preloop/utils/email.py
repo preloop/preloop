@@ -370,6 +370,18 @@ def send_account_deletion_confirmation_email(
     send_email(user_email, subject, text_body, html_body)
 
 
+def invitation_link(token: str) -> str:
+    """Return the address where an invited person joins.
+
+    Args:
+        token: The invitation token.
+
+    Returns:
+        The absolute join URL. It is a credential: never log it.
+    """
+    return f"{PRELOOP_URL}/invitations/accept?token={token}"
+
+
 def send_invitation_email(
     user_email: str,
     token: str,
@@ -394,7 +406,7 @@ def send_invitation_email(
     Raises:
         EmailError: If the mail server could not take the message.
     """
-    accept_link = f"{PRELOOP_URL}/invitations/accept?token={token}"
+    accept_link = invitation_link(token)
 
     subject = f"You've been invited to join {organization_name}"
 

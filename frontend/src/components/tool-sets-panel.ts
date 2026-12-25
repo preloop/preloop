@@ -686,9 +686,11 @@ export class ToolSetsPanel extends LitElement {
                         decision: 'require_approval',
                         preset: value,
                       }
-                    : value
-                      ? { ...identity, decision: value }
-                      : null;
+                    : value === 'treat_as_read'
+                      ? { ...identity, decision: 'allow', preset: value }
+                      : value
+                        ? { ...identity, decision: value }
+                        : null;
                 this.change({
                   rules: [
                     ...rules.filter((r) => !sameMember(r, row)),
@@ -707,6 +709,9 @@ export class ToolSetsPanel extends LitElement {
                     ? 'Every call needs approval'
                     : 'Require approval',
                 ],
+                ...(current?.preset === 'treat_as_read'
+                  ? [['treat_as_read', 'Treat as read']]
+                  : []),
                 ...(row.tool?.free_form_code || row.tool?.code_inspection
                   ? [
                       ['code_writes', 'Reads run, writes need approval'],

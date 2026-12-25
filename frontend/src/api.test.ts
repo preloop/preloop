@@ -1105,7 +1105,7 @@ describe('api', () => {
       expect(routerGoStub).not.to.have.been.calledWith('/login');
     });
 
-    it('keeps session and retries once when refresh fails transiently', async () => {
+    it('keeps session and retries twice when refresh fails transiently', async () => {
       let refreshCalls = 0;
       fetchStub.callsFake(async (input: RequestInfo | URL) => {
         const url = typeof input === 'string' ? input : input.toString();
@@ -1124,7 +1124,7 @@ describe('api', () => {
 
       // Transient failure: original 401 response is returned, session intact.
       expect(response.status).to.equal(401);
-      expect(refreshCalls).to.equal(2); // initial attempt + one retry
+      expect(refreshCalls).to.equal(3); // initial attempt + two retries
       expect(localStorage.getItem('accessToken')).to.equal('test-access-token');
       expect(localStorage.getItem('refreshToken')).to.equal(
         'test-refresh-token'

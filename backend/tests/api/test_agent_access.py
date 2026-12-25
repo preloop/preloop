@@ -188,6 +188,63 @@ def test_unmarked_tools_are_held_never_allowed(
     assert client.get(path).json()["state"] == "verified"
 
 
+def test_a_person_can_treat_an_unmarked_tool_as_a_read(
+    client: TestClient,
+    draft: dict[str, Any],
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """protects=a tool its server does not mark runs without approval only when
+    a person names it, and never against the server's own hint; fails_when=it
+    is guessed, stays after the server marks it as a change, or spreads to
+    other tools; no_claim=account rules, which still apply on top."""
+    from preloop.models.crud import crud_mcp_tool
+
+    server = draft.pop("reads")[0].split("/")[0]
+    sid = UUID(server)
+    lookup = crud_mcp_tool.get_by_server_and_name(
+        db_session, server_id=sid, name="lookup"
+    )
+    assert lookup
+    chosen = f"{server}/lookup"
+    preview = ROOT + "/preview"
+    # The server says what these do. Nobody overrules that here.
+    for tool in (chosen, f"{server}/refund"):
+        assert (
+            client.post(preview, json=dict(draft, treat_as_read=[tool])).status_code
+            == 422
+        )
+    lookup.annotations = None
+    db_session.commit()
+    draft["treat_as_read"] = [chosen]
+    assert client.post(preview, json=dict(draft, reads=[chosen])).status_code == 422
+    view = client.post(preview, json=draft).json()
+    assert view["can_create"] and view["read_only"]
+    row = next(r for r in view["samples"] if r["tool_id"] == chosen)
+    assert row["before"]["outcome"] == "blocked"
+    assert row["preview"]["outcome"] == "allowed"
+    issued = client.post(ROOT, json=dict(draft, revision=view["revision"])).json()
+    assert issued["state"] == "waiting"
+
+    def decision(tool: str) -> str:
+        surface = tool_sets.resolve(
+            db_session,
+            test_user.account_id,
+            UUID(issued["tool_set_id"]),
+            issued["endpoint"].split("/")[-1],
+            agent_id=issued["agent_id"],
+        )
+        assert surface is not None
+        return surface.decision(sid, tool)[0]
+
+    assert decision("lookup") == "allow"
+    assert decision("refund") == decision("delete") == "deny"
+    # The server starts to say that it changes something: the choice is void.
+    lookup.annotations = {"readOnlyHint": False}
+    db_session.commit()
+    assert decision("lookup") == "deny"
+
+
 def _payload(client: TestClient, draft: dict[str, Any]) -> dict[str, Any]:
     """Freeze the server's review."""
     response = client.post(ROOT + "/preview", json=draft)
@@ -1755,3 +1812,21 @@ async def test_other_keys_are_not_marked_by_the_tool_endpoint(
         )
     )
     assert recorded == []
+
+
+def test_treat_as_read_is_an_exact_allowed_server_tool() -> None:
+    """The choice names one tool of one server and never softens a refusal."""
+    from pydantic import ValidationError
+
+    from preloop.api.endpoints.tool_sets import SetRule
+    from preloop.services.policy.schema import PolicySetRule
+
+    chosen = dict(tool_name="lookup", preset="treat_as_read")
+    for model, target in (
+        (SetRule, {"mcp_server_id": uuid4()}),
+        (PolicySetRule, {"server": "Payments"}),
+    ):
+        assert model(**chosen, **target, decision="allow").preset == "treat_as_read"
+        for decision in ("deny", "require_approval"):
+            with pytest.raises(ValidationError):
+                model(**chosen, **target, decision=decision)

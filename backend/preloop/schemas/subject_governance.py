@@ -115,6 +115,9 @@ class SubjectGovernanceResponse(BaseModel):
     subject_type: str
     subject_id: str
     config: SubjectGovernanceConfig
+    #: Names exactly this stored config. Send it back with a change, so the
+    #: change is refused when somebody else saved in between.
+    revision: str | None = None
     #: Set only for an agent whose tools are limited by a tool set.
     tool_limit: AgentToolLimitView | None = None
     #: The agent may be limited, but its sets could not be read.

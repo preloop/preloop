@@ -1046,7 +1046,12 @@ def mode_change(db: Session, server_id: UUID, user: models.User) -> dict[str, An
             )
             if selection:
                 pending_reads = {
-                    name for sid, name in selection["reads"] if UUID(sid) == server_id
+                    name
+                    for sid, name in [
+                        *selection["reads"],
+                        *selection.get("treat_as_read", []),
+                    ]
+                    if UUID(sid) == server_id
                 }
         layers = [surface]
         while layers:

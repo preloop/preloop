@@ -73,6 +73,9 @@ export interface ServerSummary {
   unknown: number;
   disabled: number;
   last_scan_at: string | null;
+  /** A real call or scan got no answer, and nothing has answered since. */
+  unreachable?: boolean;
+  unreachable_since?: string | null;
 }
 export interface Totals extends ConsoleCount {
   pending?: number;

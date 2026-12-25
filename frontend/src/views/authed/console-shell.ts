@@ -1848,6 +1848,8 @@ export class ConsoleShell extends LitElement {
       kinds.push('model');
     if (children.tools?.includes('tools') && access.can(['view_mcp_servers']))
       kinds.push('server');
+    if (children.runs?.includes('runs') && access.can(['view_flows']))
+      kinds.push('run', 'pull_request');
     return kinds.length
       ? (query, signal) => searchNames(scope, kinds, query, signal)
       : null;

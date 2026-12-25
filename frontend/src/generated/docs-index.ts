@@ -1025,6 +1025,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Classic UI',
       'Enforce the limit for a caller',
       'See what happens when an agent calls a tool',
+      'Treat as read',
       'Preview effective access',
       'Change or retire a tool set',
       'Policy assistant',

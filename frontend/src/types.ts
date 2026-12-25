@@ -1329,6 +1329,10 @@ export interface ManagedAgentUpdateRequest {
 
 export interface SubjectGovernanceConfig {
   allowed_models: string[];
+  /** Models refused even when the allowed models admit them. */
+  denied_models?: string[];
+  /** Whether allowed models admit newer releases; null inherits. */
+  follow_new_releases?: boolean | null;
   model_budgets: Record<
     string,
     {
@@ -1362,6 +1366,8 @@ export interface SubjectGovernanceResponse {
   subject_type: string;
   subject_id: string;
   config: SubjectGovernanceConfig;
+  /** Names this stored config. Send it back with a change. */
+  revision?: string | null;
   tool_limit?: AgentToolLimit | null;
   /** A limit may exist, but this reader or this read could not see it. */
   tool_limit_unknown?: boolean;
@@ -2605,6 +2611,8 @@ export interface ApiKey {
   scopes?: string[];
   id: string;
   name: string;
+  /** The first characters of the key itself. */
+  key_prefix?: string | null;
   created_at: string;
   last_used_at: string | null;
   expires_at: string | null;
@@ -2829,6 +2837,11 @@ export interface UserCreate {
   password: string;
   user_source?: string;
   is_active?: boolean;
+  /** Neither is set: everything the account allows. */
+  tool_set_id?: string;
+  no_tools?: boolean;
+  /** The pending invitation that was reviewed, null when there was none. */
+  invitation_id?: string | null;
 }
 
 export interface UserUpdate {

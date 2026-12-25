@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session, defer
 from preloop.models import models
 from preloop.models.crud import upstream_connections
 from preloop.models.crud.extension_approval import decode_cursor, encode_cursor
+from preloop.models.crud.mcp_server import unreachable_since
 from preloop.models.crud.upstream_mcp_oauth import INCOMPLETE_SIGN_IN
 from preloop.plugins.account_hooks import (
     VISIBLE_MCP_SERVER,
@@ -150,6 +151,7 @@ def _routes(
             s.auth_type,
             (s.account_id != user.account_id).label("shared"),
             (s.owner_user_id == user.id).label("_owned"),
+            s.last_error.label("_last_error"),
         )
         .outerjoin(
             discovery,
@@ -501,6 +503,11 @@ def inventory(
         )
         manage_own: bool | None = None
         for row in result["items"]:
+            # The recorded reason may name addresses. Only the fact and its
+            # time are for everybody who may see the server.
+            away, since = unreachable_since(row.pop("_last_error"))
+            row["unreachable"] = away and row["status"] == "active"
+            row["unreachable_since"] = since if row["unreachable"] else None
             eligible = (
                 row.pop("_owned") is True
                 and interactive
