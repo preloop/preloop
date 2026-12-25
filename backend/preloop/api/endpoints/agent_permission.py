@@ -1249,6 +1249,8 @@ async def _agent_permission_check(
         return AgentPermissionCheckResponse(
             decision="allow",
             native_hook_released=True,
+            # The CLI shows this notice once per session instead of per call.
+            reason_code="agent_lifecycle_released",
             reason=(
                 f"This agent is {lifecycle} in Preloop; "
                 "its local approval gate is released. "

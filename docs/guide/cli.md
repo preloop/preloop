@@ -289,6 +289,13 @@ or offboard it. Flow execution credentials never inherit lifecycle release.
 Unknown or independently revoked credentials and unreachable servers still
 deny; only a server-recorded lifecycle instruction releases a hook.
 
+Both cases say so once per session, not on every call. When the key is
+inactive, expired or gone, the first refused call names the reason and the two
+commands that end it: `preloop agents offboard "<agent>"` removes the hook and
+restores your configuration, `preloop agents onboard "<agent>" --approvals`
+connects the agent again. Later calls in that session are refused with the
+reason only. The console's **Remove** dialog shows the offboard command to copy.
+
 When the server answers a check with `503` and a `Retry-After` header, it is
 busy for a moment and has decided nothing. The hook waits the time it was given
 (one to five seconds) and asks again, at most twice and never past its own time

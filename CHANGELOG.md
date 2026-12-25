@@ -224,6 +224,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   audit entry and `ai_model.credential_rejected` webhook event, with the sign-in
   command to run. A login that Claude Code renews on the enrolled machine is
   announced only when it is still refused after ten minutes.
+- An approval hook whose key was revoked or whose agent was removed says so once
+  per session, with the command that removes it (`preloop agents offboard`).
+  Every call was refused with "could not reach Preloop" and advice to repair the
+  hook. The calls are still refused. A paused or removed agent whose gate is
+  released shows its notice once per session instead of on every call, and the
+  console's Remove dialog shows the command that restores the machine.
 
 ### Fixed
 

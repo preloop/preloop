@@ -31,7 +31,7 @@ import {
 import './budget-limits-dialog';
 import './inbox-price-form';
 import type { InboxPriceForm, PriceSetDetail } from './inbox-price-form';
-import { REMOVE_AGENT_CONSEQUENCE } from '../utils/agent-display';
+import { confirmAgentRemoval } from './agent-remove-dialog';
 import { confirmDialog } from './confirm-dialog';
 import { decideMCPFinding, type MCPFinding } from '../mcp-findings-api';
 import {
@@ -604,13 +604,10 @@ export class InboxNotice extends LitElement {
     this.busy = true;
     this.error = '';
     try {
-      const confirmed = await confirmDialog({
-        title: 'Remove agent',
-        message: `Remove ${row.title} from the managed agents list?`,
-        detail: REMOVE_AGENT_CONSEQUENCE,
-        confirmLabel: 'Remove agent',
-        variant: 'danger',
-      });
+      const confirmed = await confirmAgentRemoval(
+        row.title,
+        String(row.evidence.agent_kind)
+      );
       if (!confirmed || !current()) return;
       await removeAccountAgent(String(row.evidence.agent_id), {
         detachSubscriptions: true,

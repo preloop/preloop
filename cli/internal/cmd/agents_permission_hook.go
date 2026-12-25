@@ -200,6 +200,9 @@ type hookDecision struct {
 	// ReviewURL points a denial at the extension's console page instead of
 	// Approvals; set only for extension denials.
 	ReviewURL string
+	// CredentialRetired is a denial because the hook's own key or agent is
+	// gone, so there is no request to review in Approvals.
+	CredentialRetired bool
 }
 
 // permissionHookCredential is the small per-agent file written at onboarding
@@ -564,6 +567,10 @@ func (route permissionRoute) resolvePermissionDecision(source string, raw []byte
 		if route.pinned != nil {
 			return failureDecision(source, false, fmt.Sprintf("permission check failed for --credential-file: %v", err))
 		}
+		var retired *permissionCredentialRetiredError
+		if errors.As(err, &retired) && os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") != "1" {
+			return retiredCredentialDecision(source, req.SessionID, retired)
+		}
 		var unavailable *permissionCheckUnavailableError
 		return clientFallbackDecision(req, source, failOpen && errors.As(err, &unavailable), fmt.Sprintf(
 			"could not reach Preloop at %s: %v. %s",
@@ -574,8 +581,7 @@ func (route permissionRoute) resolvePermissionDecision(source string, raw []byte
 	}
 
 	if resp.NativeHookReleased && resp.Decision == "allow" && os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") != "1" {
-		_, _ = fmt.Fprintln(permissionHookStderr, resp.Reason)
-		return hookDecision{Behavior: hookBehaviorPass, Reason: resp.Reason, SystemMessage: resp.Reason}
+		return releasedHookDecision(source, req.SessionID, resp)
 	}
 
 	behavior := "deny"
@@ -1263,6 +1269,9 @@ func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckReques
 
 	// A returned HTTP denial is authoritative even when its body is broken.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if retired := retiredCredentialError(resp); retired != nil {
+			return permissionCheckResponse{}, retired
+		}
 		statusErr := fmt.Errorf("API error (status %d)", resp.StatusCode)
 		if resp.StatusCode >= 500 && resp.StatusCode < 600 {
 			return permissionCheckResponse{}, &permissionCheckUnavailableError{err: statusErr}
@@ -1391,7 +1400,7 @@ func renderHookDecision(source string, decision hookDecision) map[string]interfa
 	ask := decision.Behavior == "ask"
 	if decision.Behavior == hookBehaviorPass {
 		payload := renderPassHookDecision(source, decision)
-		if source == permissionSourceClaudeCode && decision.SystemMessage != "" {
+		if source == permissionSourceClaudeCode && decision.SystemMessage != "" && decision.SystemMessage != decision.Reason {
 			payload["systemMessage"] = strings.TrimSpace(decision.Reason + " " + decision.SystemMessage)
 		}
 		return payload
@@ -1429,7 +1438,7 @@ func renderHookDecision(source string, decision hookDecision) map[string]interfa
 			}
 			if decision.ReviewURL != "" {
 				message += " " + extensionReviewHint(decision.ReviewURL)
-			} else {
+			} else if !decision.CredentialRetired {
 				message += " The tool did not run. Check the tool permission or review the request in Console > Approvals before asking Claude to retry."
 			}
 		}
@@ -1505,6 +1514,9 @@ func renderPassHookDecision(source string, decision hookDecision) map[string]int
 	case permissionSourceDevinCLI:
 		return map[string]interface{}{"decision": "approve"}
 	case permissionSourceClaudeCode:
+		if decision.Reason == "" {
+			return map[string]interface{}{}
+		}
 		return map[string]interface{}{"systemMessage": decision.Reason}
 	default:
 		return map[string]interface{}{}
