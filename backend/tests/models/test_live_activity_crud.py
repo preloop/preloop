@@ -96,6 +96,51 @@ def test_a_repeated_pass_does_not_double_count(
     assert _rollup(db_session, account_id, "p1").prompts == 1
 
 
+def test_a_large_pass_is_written_whole(
+    db_session: Session, account_id: uuid.UUID
+) -> None:
+    """More rows than one statement can bind: a pass must never get stuck."""
+    pass_id = uuid.uuid4()
+    deltas = [
+        RollupDelta(account_id, 60, _minute(), "agent", f"a{n}", requests=1)
+        for n in range(5000)
+    ]
+    for _ in range(2):
+        assert (
+            crud_live_activity.upsert_rollups(
+                db_session, deltas=deltas, pass_id=pass_id
+            )
+            == 5000
+        )
+    stored = [
+        row.requests
+        for row in db_session.query(ActivityRollup).filter(
+            ActivityRollup.account_id == account_id,
+            ActivityRollup.subject_type == "agent",
+        )
+    ]
+    assert stored == [1] * 5000
+
+
+def test_a_pass_that_fails_in_a_later_batch_leaves_nothing(
+    db_session: Session, account_id: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Batches share the caller's transaction, so readers never see half a pass."""
+    monkeypatch.setattr("preloop.models.crud.live_activity.ROLLUP_BATCH", 2)
+    deltas = [
+        RollupDelta(account_id, 60, _minute(), "agent", name, requests=1)
+        for name in ("a", "b", "c")
+    ]
+    deltas[2].subject_type = None  # type: ignore[assignment]
+    with pytest.raises(IntegrityError), db_session.begin_nested():
+        crud_live_activity.upsert_rollups(
+            db_session, deltas=deltas, pass_id=uuid.uuid4()
+        )
+    assert (
+        db_session.query(ActivityRollup).filter_by(account_id=account_id).count() == 0
+    )
+
+
 def test_read_rollups_is_bounded_by_window_and_granularity(
     db_session: Session, account_id: uuid.UUID
 ) -> None:

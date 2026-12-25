@@ -79,8 +79,10 @@ export function costText(cost: SessionCase['cost']): string {
   if (!cost.metered) return 'Not metered: no model requests were recorded.';
   const requests = plural(cost.requests, 'model request', 'model requests');
   if (cost.currency === 'MIXED') return requests + ' · Multiple currencies';
-  const { currency } = cost;
-  if (!currency || cost.unpriced_requests == null)
+  // List prices are in USD, and covered use has no currency of its own.
+  const covered = !!cost.subscription?.request_count;
+  const currency = cost.currency || (covered ? 'USD' : null);
+  if (!currency || (cost.unpriced_requests == null && !covered))
     return requests + ' · No price is known for them.';
   const format = (value: number): string => formatEstimate(value, currency);
   const label = costLabel(
