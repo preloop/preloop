@@ -285,6 +285,9 @@ export interface SessionCase {
     stop_reason: string | null;
     summary: string | null;
     summary_failure_reason?: string | null;
+    /** Set only without a summary, while the account has summaries off. */
+    summaries_off_since?: string | null;
+    summaries_off_reason?: string | null;
     run_status: string | null;
     run_href: string | null;
   };

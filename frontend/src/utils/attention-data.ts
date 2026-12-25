@@ -31,6 +31,7 @@ import type {
 import { getFlowGovernor } from '../flow-governor-api';
 import { loadClassifierStatus, loadPolicyNoticeData } from './attention-policy';
 import { parseUTCDate } from './date';
+import { getSessionSummarySetting } from '../session-summary-api';
 import {
   getSpendOutliers,
   type SpendOutlierFinding,
@@ -159,6 +160,8 @@ export async function loadAttentionInputs(
   // The governor's active holds (#2542). Fails soft: an older server, or an
   // operator without view_flows, simply has no hold items.
   const flowGovernor = getFlowGovernor({ passive: true }).catch(() => null);
+  // Fails soft: an older server has no such setting and shows no item.
+  const sessionSummaries = getSessionSummarySetting().catch(() => null);
   const pendingRequest = (
     prefetched.approvals
       ? Promise.resolve(prefetched.approvals)
@@ -337,6 +340,7 @@ export async function loadAttentionInputs(
     classifierStatus: await classifierStatus,
     policyBlocks: (await policyNoticeData).blocks,
     flowGovernor: await flowGovernor,
+    sessionSummaries: await sessionSummaries,
     dismissals: dismissalList,
     dismissalsSupported:
       dismissals.status === 'fulfilled' &&

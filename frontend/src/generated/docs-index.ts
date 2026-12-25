@@ -720,6 +720,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Agent state',
       'Presence',
       'Session Explorer',
+      'Session summaries',
       'Investigate a run',
       'Following live work and decisions',
       'Related',

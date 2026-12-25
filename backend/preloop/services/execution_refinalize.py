@@ -104,10 +104,26 @@ def preview_stored(
             and _result_artifact_confirmation(answer) == "failure"
         ),
     )
-    checked = evaluate(selected.document)
+    outcome = facts.get("review_integrity") or {}
+    rejected = outcome.get("status") == "rejected"
+    document = selected.document
+    # The rejection gate decorates an already validated result. Only exclude
+    # that exact controller annotation for diagnostics on a non-recoverable
+    # rejection. Never strip a candidate field or change the stored payload.
+    if (
+        rejected
+        and not envelope
+        and isinstance(document, dict)
+        and (execution.result_schema_validation or {}).get("valid") is True
+        and document.get("_review_integrity")
+        == {key: outcome.get(key) for key in ("status", "category", "reasons")}
+    ):
+        document = {
+            key: value for key, value in document.items() if key != "_review_integrity"
+        }
+    checked = evaluate(document)
     validation, integrity = checked["validation"], checked["integrity"]
     agent = facts.get("agent_finished") or {}
-    rejected = (facts.get("review_integrity") or {}).get("status") == "rejected"
     stopped = bool(execution.stop_source or execution.stop_reason)
     allowed_category = execution.failure_category in {
         "model_transient",

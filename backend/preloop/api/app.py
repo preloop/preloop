@@ -1171,6 +1171,7 @@ def _register_control_plane_routes(
         session_optimization,
         session_saved_searches,
         session_search,
+        session_summary_settings,
         spend_outliers,
         tools,
         trackers,
@@ -1874,6 +1875,12 @@ def _register_control_plane_routes(
     # one; see the module docstring.
     app.include_router(
         session_embedding_settings.router,
+        prefix="/api/v1",
+        tags=["Runtime Sessions"],
+        dependencies=[Depends(get_current_active_user)],
+    )
+    app.include_router(
+        session_summary_settings.router,
         prefix="/api/v1",
         tags=["Runtime Sessions"],
         dependencies=[Depends(get_current_active_user)],

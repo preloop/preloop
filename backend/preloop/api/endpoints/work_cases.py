@@ -1154,6 +1154,9 @@ class SessionResult(BaseModel):
     #: Why the latest attempt wrote no summary. It can stand beside an older
     #: summary, which stays.
     summary_failure_reason: Optional[str] = None
+    #: Set only without a summary, while the account has summaries off.
+    summaries_off_since: Optional[datetime] = None
+    summaries_off_reason: Optional[str] = None
     run_status: Optional[str] = None
     run_href: Optional[str] = None
 
@@ -1258,8 +1261,13 @@ def read_session_case(
     Raises:
         HTTPException: 404 when the session is missing or hidden.
     """
-    from preloop.models.crud import crud_runtime_session, flow_conversation
+    from preloop.models.crud import (
+        crud_runtime_session,
+        crud_session_summary_setting,
+        flow_conversation,
+    )
     from preloop.services import session_reader
+    from preloop.services.runtime_session_summary import off_reason_text
 
     if len(session_id) > 64:
         raise HTTPException(404, "Session not found")
@@ -1378,6 +1386,13 @@ def read_session_case(
         run_status=run_status,
         run_href=f"/console/runs/{run_id}" if run_status else None,
     )
+    if not result.summary:
+        setting = crud_session_summary_setting.get_for_account(
+            db, account_id=account_id
+        )
+        if setting is not None and not setting.enabled:
+            result.summaries_off_since = _aware(setting.disabled_at)
+            result.summaries_off_reason = off_reason_text(setting)
 
     if scope.costs:
         # A hosted row already includes every explicitly linked run. The

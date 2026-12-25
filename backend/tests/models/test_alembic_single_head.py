@@ -1020,6 +1020,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270307_timeout_choice",
         # Two new tables, one partitioned; no existing row changes.
         "20270307_gateway_call_body",
+        # One new table; an account without a row keeps today's behaviour.
+        "20270307_session_summary_setting",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

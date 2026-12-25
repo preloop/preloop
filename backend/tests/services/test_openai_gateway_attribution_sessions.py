@@ -29,6 +29,7 @@ from preloop.models.models.api_usage import ApiUsage
 from preloop.services.agent_session_headers import native_session_id_from_headers
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.openai_gateway import OpenAIGatewayService
+from preloop.services.session_summary_queue import get_session_summary_queue
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_API_KEYS,
     set_subject_governance,
@@ -121,7 +122,10 @@ def _run_chat(service: OpenAIGatewayService, payload: Dict[str, Any]) -> Any:
         "preloop.services.openai_gateway.litellm.completion",
         return_value=_LITELLM_RESPONSE,
     ):
-        return service.create_chat_completion(payload)
+        response = service.create_chat_completion(payload)
+        # The session summary is a queued call of its own.
+        get_session_summary_queue().drain()
+        return response
 
 
 def _primary_completion_kwargs(mock_completion: Any) -> Dict[str, Any]:
