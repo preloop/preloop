@@ -90,9 +90,10 @@ def human(user: models.User, authorization: str) -> str:
     return token
 
 
-# Starting amounts per person per day until an account admin sets one: the
-# account's allowance pays for a built-in model, its own provider for its own.
-STARTING_CAP = {"built_in": Decimal("1.00"), "own": Decimal("5.00")}
+# Starting amount per person per day until an account admin sets one. Only a
+# built-in model has one: the account's allowance pays for it. The account's
+# own model is billed by its own provider and starts with no amount.
+STARTING_CAP = {"built_in": Decimal("1.00")}
 
 
 def default_cap(source: str | None = None) -> Decimal | None:
@@ -103,8 +104,10 @@ def default_cap(source: str | None = None) -> Decimal | None:
 
     Returns:
         The operator's ``PRELOOP_AGENT_DAILY_USD`` when it is set, and then
-        only if it is a usable positive amount. Otherwise the starting amount
-        for the model's payer, or None when there is no model.
+        only if it is a usable positive amount, exactly as before. Otherwise
+        the starting amount of a built-in model, and None for the account's
+        own model or when there is no model: this adds no amount for a model
+        that the account's own provider bills.
     """
     configured = os.getenv("PRELOOP_AGENT_DAILY_USD")
     if configured is None:

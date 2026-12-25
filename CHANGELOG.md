@@ -23,9 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from money reserved by requests in progress, labels amounts on your own
   model as an estimate, and says when a request was refused because of a
   reservation. A card can still be approved after the daily amount is used up.
-- Preloop agent: each person starts with $1.00 a day on a built-in model and
-  $5.00 a day on the account's own model until an account admin sets an
-  amount. `PRELOOP_AGENT_DIRECT_WRITES=true` lets a pause or resume the
+- Preloop agent: each person starts with $1.00 a day on a built-in model
+  until an account admin sets an amount. The account's own model gets no
+  starting amount. `PRELOOP_AGENT_DIRECT_WRITES=true` lets a pause or resume the
   person named run without a card (off by default).
   `PRELOOP_AGENT_REQUEST_READING=off` turns off the model reading of the
   request.

@@ -144,6 +144,14 @@ BROWSER_REQUIRED: Mapping[str, tuple[Case, ...]] = {
             BROWSER_SUITES[1],
             "says when reservations, not spending, hold the daily limit",
         ),
+        (
+            BROWSER_SUITES[1],
+            "never shows a zero amount for a model whose cost is unknown",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "says not capped, and no amount, on the account’s own model without a daily amount",
+        ),
     ),
     "disabled: classic frame makes no agent call": (
         (

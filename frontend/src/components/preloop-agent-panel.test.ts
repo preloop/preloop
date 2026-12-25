@@ -23,6 +23,7 @@ import {
   payerCopy,
   SET_ASIDE_LIMIT,
   spendCopy,
+  uncappedCopy,
   unavailableCopy,
 } from './preloop-agent-panel';
 import './preloop-agent-panel';
@@ -1111,6 +1112,25 @@ describe('Preloop agent panel', () => {
     );
   });
 
+  it('says not capped, and no amount, on the account’s own model without a daily amount', async () => {
+    state = access({
+      model_source: 'own',
+      estimate: true,
+      daily_usd: null,
+      remaining_usd: null,
+      spent_usd: null,
+      reserved_usd: null,
+    });
+    const el = await opened();
+    const line = q(el, '[data-testid=agent-spend]')!.textContent!;
+    expect(line.replace(/\s+/g, ' ').trim()).to.equal(
+      'Not capped. Cost unknown, billed by your provider.'
+    );
+    const footer = q(el, '[data-testid=agent-footer]')!.textContent!;
+    expect(footer).not.to.contain('daily limit');
+    expect(el.shadowRoot!.textContent).not.to.contain('$0.00');
+  });
+
   /** A change to one flow that the agent proposed after reading an issue. */
   function proposed() {
     return {
@@ -2075,6 +2095,45 @@ describe('who pays for a turn', () => {
         access({ spent_usd: '1.25', reserved_usd: '0', estimate: true })
       )
     ).to.equal('$1.25 spent (estimate, billed by your provider).');
+  });
+
+  it('never shows a zero amount for a model whose cost is unknown', () => {
+    // An estimate of nothing is said in words.
+    expect(
+      spendCopy(access({ spent_usd: '0', reserved_usd: '0', estimate: true }))
+    ).to.equal('no cost recorded (estimate, billed by your provider).');
+    // A built-in model that spent nothing did cost nothing.
+    expect(spendCopy(access({ spent_usd: '0', reserved_usd: '0' }))).to.equal(
+      '$0.00 spent.'
+    );
+    // The account's own model with no daily amount.
+    const open = access({
+      model_source: 'own',
+      estimate: true,
+      daily_usd: null,
+      remaining_usd: null,
+      spent_usd: null,
+      reserved_usd: null,
+    });
+    expect(spendCopy(open)).to.equal(null);
+    expect(uncappedCopy(open)).to.equal(
+      'Not capped. Cost unknown, billed by your provider.'
+    );
+    // An account amount that limits only the built-in model is not a cap.
+    expect(
+      uncappedCopy(access({ model_source: 'own', remaining_usd: null }))
+    ).to.equal('Not capped. Cost unknown, billed by your provider.');
+    // With an amount left to count down, or on a built-in model, it is capped.
+    expect(uncappedCopy(access({ model_source: 'own' }))).to.equal(null);
+    expect(
+      uncappedCopy(
+        access({
+          model_source: 'built_in',
+          daily_usd: null,
+          remaining_usd: null,
+        })
+      )
+    ).to.equal(null);
   });
 
   it('says when reservations, not spending, hold the daily limit', () => {

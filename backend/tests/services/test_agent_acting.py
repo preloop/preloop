@@ -1218,13 +1218,22 @@ def test_spend_labels_and_starting_amounts(
     state = desk.rig.state()
     assert state["reason"] == "daily_cap" and state["limit_cause"] == "reserved"
     # Before an admin sets an amount: $1.00 when the account's allowance
-    # pays, $5.00 when the account's own provider does.
+    # pays. The account's own model starts with no amount at all.
     monkeypatch.delenv("PRELOOP_AGENT_DAILY_USD", raising=False)
     assert agent.default_cap("built_in") == Decimal("1.00")
-    assert agent.default_cap("own") == Decimal("5.00")
+    assert agent.default_cap("own") is None
     assert agent.default_cap(None) is None
+    # With no amount, eligibility states none. It never reports zero.
+    with monkeypatch.context() as patch:
+        patch.setattr(agent.agent_settings, "get", lambda *args, **kwargs: None)
+        bare = agent.eligibility(desk.rig.db, desk.rig.user)
+    assert bare["model_source"] == "own" and bare["reason"] != "daily_cap"
+    for amount in ("daily_usd", "remaining_usd", "spent_usd", "reserved_usd"):
+        assert bare[amount] is None, amount
+    assert bare["limit_cause"] is None
+    # The operator's amount still replaces the built-in starting amount.
     monkeypatch.setenv("PRELOOP_AGENT_DAILY_USD", "2.50")
-    assert agent.default_cap("own") == Decimal("2.50")
+    assert agent.default_cap("built_in") == Decimal("2.50")
     monkeypatch.setenv("PRELOOP_AGENT_DAILY_USD", "0")
     assert agent.default_cap("built_in") is None
 

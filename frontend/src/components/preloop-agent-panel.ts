@@ -250,11 +250,29 @@ export function spendCopy(access: AgentAccess): string | null {
     !Number.isFinite(spent)
   )
     return null;
+  const held = Number.isFinite(reserved) && reserved > 0;
+  // An estimate of nothing may only mean the model has no price. A zero
+  // amount would read as "this cost nothing", so none is shown.
+  if (access.estimate && spent === 0 && !held)
+    return 'no cost recorded (estimate, billed by your provider).';
   const parts = [`${formatUsd(spent)} spent`];
-  if (Number.isFinite(reserved) && reserved > 0)
+  if (held)
     parts.push(`${formatUsd(reserved)} reserved for requests in progress`);
   const note = access.estimate ? ' (estimate, billed by your provider)' : '';
   return `${parts.join(', ')}${note}.`;
+}
+
+/**
+ * The account's own model with no amount left to count down: nothing caps
+ * it here and Preloop does not know what it costs. Said in words, never as
+ * an amount. An account amount that only limits the built-in model leaves
+ * nothing remaining to show, so it does not count as a cap here.
+ */
+export function uncappedCopy(access: AgentAccess): string | null {
+  if (access.model_source !== 'own') return null;
+  if (access.remaining_usd !== null && access.remaining_usd !== undefined)
+    return null;
+  return 'Not capped. Cost unknown, billed by your provider.';
 }
 
 const FALLBACK_REASONS = new Map([
@@ -2127,11 +2145,15 @@ export class PreloopAgentPanel extends LitElement {
         >
       </div>
       ${
-        remaining !== null && spendCopy(access)
+        access.available && uncappedCopy(access)
           ? html`<p class="meta" data-testid="agent-spend">
-              Today: ${spendCopy(access)}
+              ${uncappedCopy(access)}
             </p>`
-          : nothing
+          : remaining !== null && spendCopy(access)
+            ? html`<p class="meta" data-testid="agent-spend">
+                Today: ${spendCopy(access)}
+              </p>`
+            : nothing
       }
       <p class="meta" data-testid="agent-footer">
         ${[

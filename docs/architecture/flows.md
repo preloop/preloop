@@ -1037,8 +1037,9 @@ active account). Unknown values admit nobody. Only the New console offers
 chat. The account needs one visible, priced default language model on the
 gateway, direct upload for hosted checkpoints, and a positive daily USD cap.
 Until an account admin sets one, each person starts with $1.00 a day on a
-built-in model and $5.00 a day on the account's own model. Setting
-`PRELOOP_AGENT_DAILY_USD` replaces both starting amounts.
+built-in model, which the account's allowance pays for. The account's own
+model is billed by its own provider and gets no starting amount. Setting
+`PRELOOP_AGENT_DAILY_USD` replaces the starting amount, as before.
 
 Set `PRELOOP_AGENT_DEFAULT_ON=true` to enable accounts without a settings row.
 The first Send creates the policy and private flow under the account lock,
