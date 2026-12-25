@@ -408,7 +408,7 @@ export class MapNodeDrawer extends LitElement {
       (held) =>
         html`<dl aria-label="Held request">
           <dt>Asked by</dt>
-          <dd>${held.asked_by}</dd>
+          <dd>${visibleLine(held.asked_by)}</dd>
           <dt>Tool</dt>
           <dd>
             ${visibleLine(`${held.tool}${held.server ? ` · ${held.server}` : ''}`)}

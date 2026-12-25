@@ -2554,7 +2554,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
                     : autoApproved
                       ? `${requester}'s tool call ran without review`
                       : isPending
-                        ? (target && request.summary) ||
+                        ? (target && visibleLine(request.summary ?? '')) ||
                           approvalQuestion(request)
                         : `${requester}'s request for approval`
           }

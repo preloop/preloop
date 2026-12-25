@@ -1,5 +1,6 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { visibleLine, visibleText } from '../utils/visible-text';
 
 @customElement('json-tree')
 export class JsonTree extends LitElement {
@@ -227,7 +228,8 @@ export class JsonTree extends LitElement {
           ${
             this.name
               ? html`
-                  <span class="key" @click=${this.toggle}>${this.name}</span
+                  <span class="key" @click=${this.toggle}
+                    >${visibleLine(this.name)}</span
                   ><span class="colon">:</span>
                 `
               : nothing
@@ -293,12 +295,12 @@ export class JsonTree extends LitElement {
           ${
             this.name
               ? html`
-                  <span class="key">${this.name}</span
+                  <span class="key">${visibleLine(this.name)}</span
                   ><span class="colon">:</span>
                 `
               : nothing
           }
-          <span class="value ${type}">${displayValue}</span>
+          <span class="value ${type}">${visibleText(displayValue)}</span>
         </div>
       </div>
     `;

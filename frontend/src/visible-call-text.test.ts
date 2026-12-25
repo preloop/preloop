@@ -4,6 +4,8 @@ import sinon from 'sinon';
 
 import { invalidateApiCaches } from './api';
 import { denyConfirmation } from './actions/approval-actions';
+import './components/activity-feed';
+import { feedEventFromRealtime } from './components/activity-feed';
 import './components/answer-form';
 import type { AnswerForm } from './components/answer-form';
 import './components/approval-code';
@@ -16,9 +18,14 @@ import {
   decidedTitle,
   type ApprovalEvidence,
 } from './components/inbox-decision';
+import './components/json-tree';
+import './components/map-node';
+import './components/preloop-gateway-event';
 import './components/question-answer-panel';
 import './components/rule-call-preview';
 import './components/session-approval-card';
+import './components/session-case-blocks';
+import './components/session-replay-panel';
 import './components/session-tool-card';
 import type { InboxRow } from './console-inbox-item';
 import { unifiedWebSocketManager } from './services/unified-websocket-manager';
@@ -27,9 +34,11 @@ import {
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
 } from './utils/console-preferences';
+import { activityFromRealtime } from './utils/fleet-map-activity';
 import { toolLabel } from './utils/tool-label';
 import './views/authed/approval-view';
 import './views/authed/approvals-view';
+import './views/authed/attention-view';
 import './views/authed/audit-view';
 import './views/authed/inbox-view';
 
@@ -458,6 +467,169 @@ describe('hidden characters in the text of a call', () => {
       await expectWrittenOut(await open(question()), ['question', 'option']);
     });
   }
+
+  it('are written out in the heading of a held prompt', async () => {
+    answers = (url) =>
+      url.endsWith('/api/v1/approval-requests/req-1')
+        ? request({
+            tool_args: { target: 'model.request', model: h('model') },
+            rule_context: { source: 'model_io_rule', rule_name: 'Example' },
+          })
+        : [];
+    const view = await fixture(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await expectWrittenOut(view, ['summary', 'model']);
+  });
+
+  it('are written out in the activity feed', async () => {
+    const event = feedEventFromRealtime('approvals', {
+      type: 'approval_created',
+      approval_request_id: 'req-1',
+      tool_name: h('tool'),
+      managed_agent_name: h('Agent'),
+      timestamp: new Date().toISOString(),
+    })!;
+    const feed = await fixture(html`<activity-feed></activity-feed>`);
+    const holder = await fixture<HTMLElement>(html`<div></div>`);
+    render(
+      (
+        feed as unknown as {
+          renderRow(row: unknown): TemplateResult;
+        }
+      ).renderRow({ event, repeats: [] }),
+      holder
+    );
+    await expectWrittenOut(holder, ['tool', 'Agent']);
+  });
+
+  it('are written out in what waits on the Attention page', async () => {
+    answers = (url) =>
+      url.includes('/api/v1/approval-requests')
+        ? url.includes('status=approved')
+          ? [
+              question({
+                id: 'req-3',
+                status: 'approved',
+                item_kind: 'decide',
+                question: h('answered'),
+                tool_args: { question: h('answered') },
+                approver_comment: h('answer'),
+                dialog_shown: true,
+                resolved_at: new Date().toISOString(),
+              }),
+            ]
+          : [
+              request(),
+              question({
+                id: 'req-2',
+                item_kind: 'decide',
+                tool_args: { question: h('question'), options: [h('option')] },
+              }),
+            ]
+        : url.includes('/agents')
+          ? { agents: [], total: 0 }
+          : [];
+    const view = await fixture(html`<attention-view></attention-view>`);
+    await expectWrittenOut(view, [
+      'summary',
+      'Agent',
+      'question',
+      'option',
+      'answered',
+      'answer',
+    ]);
+  });
+
+  it('are written out in a call held at a node of the map', async () => {
+    const node = document.createElement('map-node') as unknown as {
+      renderHeld(details: unknown): TemplateResult;
+    };
+    const holder = await fixture<HTMLElement>(html`<div></div>`);
+    render(
+      node.renderHeld({
+        held: [
+          {
+            asked_by: h('Agent'),
+            tool: h('tool'),
+            server: h('server'),
+            arguments: { [h('name')]: h('value') },
+            rule: 'Example rule',
+            compared: h('compared'),
+            deadline: null,
+            href: '/console/approval/req-1',
+          },
+        ],
+      }),
+      holder
+    );
+    await expectWrittenOut(holder, [
+      'Agent',
+      'tool',
+      'server',
+      'name',
+      'value',
+      'compared',
+    ]);
+  });
+
+  it('are written out in a recorded tool event', async () => {
+    const element = await fixture(
+      html`<preloop-gateway-event
+        .event=${{
+          id: 'ev-1',
+          type: 'mcp_call',
+          timestamp: new Date().toISOString(),
+          payload: { tool_name: h('tool'), arguments: { [h('name')]: h('v') } },
+        }}
+      ></preloop-gateway-event>`
+    );
+    await expectWrittenOut(element, ['tool', 'name', 'v']);
+  });
+
+  it('are written out in a tree of values', async () => {
+    const element = await fixture(
+      html`<json-tree
+        .data=${{ [h('name')]: h('value'), deep: { [h('in')]: 1 } }}
+        .expanded=${true}
+      ></json-tree>`
+    );
+    await expectWrittenOut(element, ['name', 'value', 'in']);
+  });
+
+  it('are written out in the tool rows of a session', async () => {
+    const panel = document.createElement('session-replay-panel') as unknown as {
+      renderToolCallRow(item: unknown): TemplateResult;
+      getEventTitle(event: unknown): string;
+    };
+    const holder = await fixture<HTMLElement>(html`<div></div>`);
+    render(
+      panel.renderToolCallRow({
+        activity_type: 'tool_call',
+        tool_name: h('tool'),
+        server_name: h('server'),
+        status: 'completed',
+        timestamp: new Date().toISOString(),
+      }),
+      holder
+    );
+    await expectWrittenOut(holder, ['tool', 'server']);
+    expect(
+      panel.getEventTitle({
+        type: 'mcp_call',
+        payload: { tool_name: h('tool') },
+      })
+    ).to.equal(`Tool: ${s('tool')}`);
+  });
+
+  it('are written out in the bubble over an agent on the map', () => {
+    const hit = activityFromRealtime('approvals', {
+      type: 'approval_created',
+      managed_agent_id: 'agent-1',
+      tool_name: h('tool'),
+    });
+    expect(hit?.label).to.equal(`approval: ${s('tool')}`);
+  });
 
   it('are written out in the approvals list, which decides by id', async () => {
     answers = (url) =>

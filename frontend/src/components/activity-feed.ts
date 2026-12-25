@@ -2348,13 +2348,12 @@ export class ActivityFeed extends LitElement {
   }
 
   private renderField(item: FeedField) {
-    const value = item.href
-      ? html`<a href=${item.href}>${item.value}</a>`
-      : item.value;
+    const title = visibleLine(item.value);
+    const value = item.href ? html`<a href=${item.href}>${title}</a>` : title;
     return html`
       <div class="field ${item.wide ? 'wide' : ''}">
         <dt>${item.label}</dt>
-        <dd class=${item.copy ? 'mono' : ''} title=${item.value}>${value}</dd>
+        <dd class=${item.copy ? 'mono' : ''} title=${title}>${value}</dd>
       </div>
     `;
   }
@@ -2473,12 +2472,12 @@ export class ActivityFeed extends LitElement {
             <button
               class="row-text"
               type="button"
-              title=${event.text}
+              title=${visibleLine(event.text)}
               aria-expanded=${open ? 'true' : 'false'}
               aria-controls=${bodyId}
               @click=${() => this.toggle(event.id)}
             >
-              ${event.text}${
+              ${visibleLine(event.text)}${
                 count > 1
                   ? html` <span class="count">×${count}</span>`
                   : nothing
@@ -2498,7 +2497,7 @@ export class ActivityFeed extends LitElement {
             ${
               event.trail
                 ? html`<span class="sep">·</span
-                    ><span class="trail">${event.trail}</span>`
+                    ><span class="trail">${visibleLine(event.trail)}</span>`
                 : nothing
             }
           </span>
