@@ -905,9 +905,9 @@ def suggest_flow_check(
     repository = check_suggestion.target_repository(db, current_user, flow)
     if repository is None:
         return {"repository": None, "command": None, "detected_from": None}
-    return anyio.from_thread.run(
-        check_suggestion.suggest, db, repository, str(current_user.account_id)
-    )
+    account_id = str(current_user.account_id)
+    listing = check_suggestion.prepare(db, repository)
+    return anyio.from_thread.run(check_suggestion.suggest, listing, account_id)
 
 
 def _creation_result(

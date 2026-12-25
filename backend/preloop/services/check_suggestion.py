@@ -8,6 +8,7 @@ flow uses it.
 import asyncio
 import logging
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 from uuid import UUID
@@ -18,8 +19,9 @@ from preloop.models import models, schemas
 from preloop.models.crud import crud_project, flow_creation
 from preloop.models.crud.tracker import visible_project
 from preloop.models.db.session import release_transaction
+from preloop.services.flow_feedback_provider import feedback_tracker_options
+from preloop.services.managed_credentials import tracker_credential_source
 from preloop.services.project_repository import REPOSITORY_METADATA_LOOKUP
-from preloop.services.pull_request_refresh import _Readers
 from preloop.services.rate_limit import enforce_async
 from preloop.services.repository_binding import (
     RepositoryBindingError,
@@ -27,6 +29,7 @@ from preloop.services.repository_binding import (
     trigger_needs_binding,
 )
 from preloop.sync.exceptions import TrackerError
+from preloop.sync.trackers import create_tracker_client
 
 logger = logging.getLogger(__name__)
 
@@ -158,39 +161,81 @@ def _names(body: Any) -> list[str]:
     ]
 
 
-async def suggest(
-    db: Session, repository: models.Project, account_id: str
-) -> dict[str, str | None]:
-    """Read the root directory once and suggest a command.
+@dataclass(frozen=True)
+class RootListing:
+    """Everything the provider read needs, detached from the database."""
+
+    repository: str
+    path: str | None = None
+    client_args: tuple[Any, ...] = ()
+    credential_source: Any = None
+
+
+def prepare(db: Session, repository: models.Project) -> RootListing:
+    """Load the tracker's address and credentials, then end the transaction.
+
+    This blocks on the database, so call it from a worker thread.
 
     Args:
-        db: Database session. Its transaction ends before the network read.
+        db: Database session. Its transaction ends before this returns.
         repository: The synced repository.
+
+    Returns:
+        The listing to read; ``path`` is None when it cannot be read.
+    """
+    tracker = repository.organization.tracker
+    listing = RootListing(repository=repository.slug or repository.name)
+    path = _listing_path(str(tracker.tracker_type).lower(), repository)
+    if path is not None:
+        try:
+            listing = RootListing(
+                repository=listing.repository,
+                path=path,
+                client_args=(
+                    tracker.tracker_type,
+                    str(tracker.id),
+                    tracker.resolved_api_key,
+                    feedback_tracker_options(db, tracker),
+                ),
+                credential_source=tracker_credential_source(tracker),
+            )
+        except (TrackerError, ValueError) as error:
+            logger.info("No check suggestion: %s", type(error).__name__)
+    release_transaction(db)
+    return listing
+
+
+async def suggest(listing: RootListing, account_id: str) -> dict[str, str | None]:
+    """Read the root directory once and suggest a command.
+
+    Runs on the event loop and takes no session, so it cannot block the loop
+    on the database.
+
+    Args:
+        listing: What :func:`prepare` loaded.
         account_id: Account charged for the provider read.
 
     Returns:
         ``repository``, ``command`` and ``detected_from``; the last two are
         None when nothing was recognized or the listing could not be read.
     """
-    tracker = repository.organization.tracker
-    name = repository.slug or repository.name
     result: dict[str, str | None] = {
-        "repository": name,
+        "repository": listing.repository,
         "command": None,
         "detected_from": None,
     }
-    path = _listing_path(str(tracker.tracker_type).lower(), repository)
-    if path is None:
+    if listing.path is None:
         return result
     await enforce_async(REPOSITORY_METADATA_LOOKUP, account_id)
-    client = await _Readers(db).client(tracker)
-    release_transaction(db)
-    if client is None or not hasattr(client, "conditional_get"):
-        return result
     try:
         async with asyncio.timeout(READ_TIMEOUT_SECONDS):
-            response = await client.conditional_get(path, None)
-    except (TrackerError, TimeoutError) as error:
+            client = await create_tracker_client(
+                *listing.client_args, credential_source=listing.credential_source
+            )
+            if client is None or not hasattr(client, "conditional_get"):
+                return result
+            response = await client.conditional_get(listing.path, None)
+    except (TrackerError, TimeoutError, ValueError) as error:
         logger.info("No check suggestion: %s", type(error).__name__)
         return result
     found = command_for(_names(response.body))

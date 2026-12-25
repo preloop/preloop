@@ -1,6 +1,6 @@
 import { keyed } from 'lit/directives/keyed.js';
 import './tracker-work';
-import '../../components/jira-repository-binding';
+import { canBindRepository } from '../../components/jira-repository-binding';
 import {
   consoleSessionReady,
   currentConsoleSession,
@@ -1515,7 +1515,7 @@ export class TrackerDetailView extends LitElement {
               : ''
           }
           ${
-            this._isJira()
+            this._isJira() && canBindRepository()
               ? html`<sl-button
                   size="small"
                   variant="text"

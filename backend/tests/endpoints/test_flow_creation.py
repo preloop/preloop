@@ -1,5 +1,6 @@
 """New flow, from a read-only draft to the first non-skipped event."""
 
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -8,6 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -422,6 +424,7 @@ def test_check_suggestion_reads_the_bound_repository(
     test_user: models.User,
     db_session: Session,
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> None:
     """A Jira flow gets a suggestion from the repository bound to its project."""
     jira = _project(db_session, _tracker(db_session, test_user, "jira"), "APP")
@@ -438,11 +441,28 @@ def test_check_suggestion_reads_the_bound_repository(
             rows = [{"path": "README.md"}, {"path": "package-lock.json"}]
             return SimpleNamespace(body={"values": rows})
 
-    async def connect(self: Any, tracker: models.Tracker) -> Forge:
-        assert tracker.tracker_type == "bitbucket"
+    async def connect(tracker_type: str, *args: Any, **kwargs: Any) -> Forge:
+        assert tracker_type == "bitbucket"
         return Forge()
 
-    monkeypatch.setattr(check_suggestion._Readers, "client", connect)
+    loop_threads: set[int] = set()
+    query_threads: set[int] = set()
+    suggest = check_suggestion.suggest
+
+    async def on_loop(*args: Any) -> dict[str, str | None]:
+        loop_threads.add(threading.get_ident())
+        return await suggest(*args)
+
+    def on_query(*args: Any) -> None:
+        query_threads.add(threading.get_ident())
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", on_query)
+    request.addfinalizer(
+        lambda: event.remove(engine, "before_cursor_execute", on_query)
+    )
+    monkeypatch.setattr(check_suggestion, "suggest", on_loop)
+    monkeypatch.setattr(check_suggestion, "create_tracker_client", connect)
     flow = {
         **implementation,
         "trigger_event_source": str(jira.organization.tracker_id),
@@ -470,6 +490,9 @@ def test_check_suggestion_reads_the_bound_repository(
         "detected_from": "package-lock.json",
     }
     assert reads == [f"/repositories/{repository.slug}/src/main/?pagelen=100"]
+    # A query on the event loop would stall every other request.
+    assert loop_threads and query_threads
+    assert loop_threads.isdisjoint(query_threads)
 
 
 @pytest.mark.parametrize(

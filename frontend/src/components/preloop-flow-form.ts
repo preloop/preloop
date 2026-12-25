@@ -1,5 +1,5 @@
 import './flow-choice-list';
-import './jira-repository-binding';
+import { canBindRepository } from './jira-repository-binding';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import type { FlowChoiceList } from './flow-choice-list';
 import { hasPermission } from '../permissions';
@@ -6148,7 +6148,7 @@ export class PreloopFlowForm extends LitElement {
       clone.repositories?.length ||
       clone.repository_bindings?.length ||
       !projects.length ||
-      !this.can('edit_projects')
+      !canBindRepository()
     )
       return nothing;
     return html`<section data-jira-repositories>

@@ -10,6 +10,8 @@ import {
   saveRepositoryBinding,
 } from '../api';
 import type { FlowChoice } from '../flow-creation-api';
+import { hasPermission } from '../permissions';
+import { currentConsoleSession } from '../console-session';
 import type { Project, RepositoryBinding } from '../types';
 import { confirmDialog } from './confirm-dialog';
 import './flow-choice-list';
@@ -19,6 +21,17 @@ interface CodeTracker {
   name: string;
   hosts_repositories?: boolean;
   is_active?: boolean;
+}
+
+/**
+ * Whether this person can list repositories and save the choice. Every place
+ * that shows the picker uses this one rule.
+ */
+export function canBindRepository(): boolean {
+  const permissions = currentConsoleSession()?.permissions;
+  return ['edit_projects', 'create_flows'].every((right) =>
+    hasPermission(permissions, right)
+  );
 }
 
 /** The repository a run uses, or undefined when several have no default. */
