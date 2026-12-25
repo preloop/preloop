@@ -182,6 +182,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says "Timed out" and "The call did not run". It says "Not answered in
   Preloop", or "Allowed in the terminal" once Claude Code reports that the call
   ran. Inbox, case page and audit log agree. The second needs an updated CLI.
+- Agent hooks: a permission check that the server answers with "busy, ask again"
+  (503 with `Retry-After`) is asked again, up to twice, inside the hook's own
+  time limit. Before, one busy answer denied the tool call. A check that stays
+  unanswered still denies, and no other error is repeated. Needs the new CLI.
+- Access rules: reading an account's subjects and resources no longer loads every
+  session of the account or the whole context of every API key, so it stays quick
+  for accounts with a long history. Rule outcomes are unchanged.
 - New console: an open page catches up after the live connection was away, for
   example during an update of the server. Requests raised in that time now appear
   in the Inbox and on Home by themselves. Runs, Sessions, the audit log, Agents,

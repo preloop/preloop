@@ -289,6 +289,12 @@ or offboard it. Flow execution credentials never inherit lifecycle release.
 Unknown or independently revoked credentials and unreachable servers still
 deny; only a server-recorded lifecycle instruction releases a hook.
 
+When the server answers a check with `503` and a `Retry-After` header, it is
+busy for a moment and has decided nothing. The hook waits the time it was given
+(one to five seconds) and asks again, at most twice and never past its own time
+limit. If the server is still busy the call is denied as before. Other errors
+are not repeated.
+
 To recover a Cursor installation that still has its local enrollment backup,
 run these in a normal terminal (also supported by CLI v1.0.2):
 
