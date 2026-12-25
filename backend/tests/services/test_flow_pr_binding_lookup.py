@@ -634,12 +634,18 @@ class TestEndToEnd:
 
 @pytest.mark.parametrize("follow_up", [False, True])
 def test_an_opened_pull_request_is_found_by_its_ticket(
-    db_session: Session, flow: Flow, follow_up: bool
+    db_session: Session,
+    flow: Flow,
+    follow_up: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from preloop.models.crud import crud_flow_execution
     from preloop.models.schemas.flow_execution import FlowExecutionCreate
+    from preloop.services.audit import service as audit_service
     from preloop.services.flow_pr_binding import record_opened_pr
 
+    # An app shut down by an earlier test leaves the shared service disabled.
+    monkeypatch.setattr(audit_service, "_audit_service", audit_service.AuditService())
     trigger = {"source": "jira", "payload": {"issue": {"key": "DEMO-10"}}}
     runs = [
         crud_flow_execution.create(
