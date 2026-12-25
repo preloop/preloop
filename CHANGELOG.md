@@ -398,6 +398,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or a missing default model prevents a summary, the session says so.
 - The audit log says **Model not allowed** when a model list refuses a call.
   **Budget denied** is for budgets only. Older events are read the same way.
+- New console: when model requests fail because a subscription sign-in ended or is
+  being renewed, the Inbox and Home say so and what to do.
 - New console, approvals: **Approve** and **Deny** stay in view however long the
   call is. Long arguments fold with their length and **Show everything**. The
   title starts with the agent's own words, marked as such, and the command

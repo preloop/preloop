@@ -1651,7 +1651,7 @@ export class InboxNotice extends LitElement {
           const times = group.count ?? 1;
           const who = callersText(group);
           return [
-            html`${statusText(group.status_code)}${times > 1 ? html` · ${times.toLocaleString()} times` : nothing}`,
+            html`${statusText(group.status_code, group.cause)}${times > 1 ? html` · ${times.toLocaleString()} times` : nothing}`,
             html`${who ? html`${who} · ` : nothing}${group.provider ? html`${group.provider} · ` : nothing}${
               times > 1 && group.first_at
                 ? html`first ${when(group.first_at)}, last ${when(group.at)}`

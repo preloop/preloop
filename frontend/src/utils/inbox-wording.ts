@@ -91,6 +91,8 @@ export type FailureCause =
   | 'limit_unpriced'
   | 'limit_unknown'
   | 'credential'
+  | 'sign_in'
+  | 'sign_in_renewing'
   | 'quota'
   | 'rate_limited'
   | 'provider_down'
@@ -133,8 +135,11 @@ const STATUS: Record<number, string> = {
 };
 
 /** "403, access was refused": the number and what it means. */
-export function statusText(code: unknown): string {
+export function statusText(code: unknown, cause?: FailureCause): string {
   if (typeof code !== 'number') return 'No status recorded';
+  // Preloop answers this 503 itself. The provider was never down.
+  if (cause === 'sign_in_renewing')
+    return `${code}, the sign-in was being renewed`;
   const meaning =
     STATUS[code] ??
     (code >= 500 ? 'the provider had an error' : 'the request was refused');
@@ -175,6 +180,10 @@ export function causeText(group: FailureGroup, model: string): string {
       return 'A limit was reached, so Preloop refused the requests. Which limit was not recorded.';
     case 'credential':
       return `${provider} did not accept the key saved for this model.`;
+    case 'sign_in':
+      return `The subscription sign-in saved for ${model} is no longer valid. Sign in again where the agent runs, then reconnect the agent to Preloop.`;
+    case 'sign_in_renewing':
+      return `The subscription sign-in saved for ${model} was being renewed. Callers can retry later. If it keeps failing, open the agent where it runs.`;
     case 'quota':
       return `The ${group.provider || 'provider'} account has no credit or quota left. Add credit there, or use another key.`;
     case 'rate_limited':
