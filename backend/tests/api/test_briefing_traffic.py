@@ -408,7 +408,11 @@ def test_model_buckets_cover_only_the_requested_interval(
     test_viewer_user: models.User,
     period: str,
 ) -> None:
-    """One bounded aggregate per bucket, including both partial UTC edges."""
+    """One bounded aggregate per bucket, including both partial UTC edges.
+
+    The failed rows are a read of their own: whose call failed is only in the
+    metadata, which the covering index of the totals does not carry.
+    """
     from unittest.mock import patch
 
     from preloop.models.crud.briefing_traffic import _models
@@ -451,9 +455,12 @@ def test_model_buckets_cover_only_the_requested_interval(
 
     with patch.object(db_session, "execute", wraps=db_session.execute) as execute:
         facts = _models(read, window)
-    execute.assert_called_once()
-    sql = str(execute.call_args.args[0].compile(dialect=db_session.get_bind().dialect))
-    assert "LATERAL" in sql and "GROUP BY" not in sql
+    dialect = db_session.get_bind().dialect
+    totals, failures = (
+        str(call.args[0].compile(dialect=dialect)) for call in execute.call_args_list
+    )
+    assert "LATERAL" in totals and "GROUP BY" not in totals
+    assert "'purpose'" in failures and "status_code >= 400" in failures
     empty = [None] * (len(window.starts) - 3)
     assert facts == {
         "requests": 3,

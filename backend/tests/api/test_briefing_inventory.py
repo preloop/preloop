@@ -9,8 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import insert
 from sqlalchemy.orm import Session
 
-from preloop.api.endpoints import console_navigation
-from preloop.api.endpoints.console_briefing import DEFAULT_TOOLS
+from preloop.api.endpoints import console_briefing, console_navigation, flows
 from preloop.models import models
 from preloop.plugins import account_hooks
 from tests.api.test_briefing_traffic import ROOT
@@ -62,14 +61,23 @@ def test_six_tabs(
     held.estimated_cost = None
     held.total_tokens = 100
     _audit(db_session, test_user.account_id, "tool_call", "executed", datetime.now(UTC))
+    server = _seed(db_session, test_user, "server")
+    db_session.add(
+        models.MCPTool(
+            mcp_server_id=server.id,
+            name="search",
+            input_schema={},
+            discovered_at=datetime.now(UTC),
+        )
+    )
     db_session.flush()
     counts = client.get(URL).json()
     assert counts["headline"] == 1 and counts["details"]["first"] == "agents"
     assert counts["details"]["counts"] == {
         "agents": 1,
         "flows": 1,
-        "tools": 1 + len(DEFAULT_TOOLS),
-        "models": 2,
+        "tools": 1,
+        "models": 1,
         "people": 1,
         "devices": 1,
     }
@@ -84,8 +92,8 @@ def test_six_tabs(
         assert data["details"]["sort"] == sort and "counts" not in data["details"]
         row = data["items"][0]
         if tab == "models":
-            # The used alias shows its priced part; the unused model has none.
-            assert [item["spend"] for item in data["items"]] == [0.001, None]
+            # Traffic under a name nobody registered is on Spend, not here.
+            assert [item["spend"] for item in data["items"]] == [None]
         if tab in ("agents", "people"):
             # One of the two is priced: its cost shows, the other is counted.
             assert row["spend"] == 0.001
@@ -150,6 +158,99 @@ def test_inventory_counts_and_agent_seen_use_their_stated_sources(
         datetime.fromisoformat(classic[0]["last_seen_at"]).replace(tzinfo=None)
     )
     assert datetime.fromisoformat(managed["last_seen_at"]).replace(tzinfo=None) == now
+
+
+def test_home_counts_equal_the_pages_they_open(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Flows, models and tools: one definition for Home and for the page."""
+    _save(client, new_console=True)
+    preset = _seed(db_session, test_user, "flow")
+    preset.is_preset = True
+    _seed(db_session, test_user, "flow")
+    _seed(db_session, test_user, "flow").retired_at = datetime.now(UTC)
+    _seed(db_session, test_user, "model")
+    # Traffic under a name nobody registered has no row on the Models page.
+    _seed(db_session, test_user, "paid").model_alias = "unregistered"
+    server = _seed(db_session, test_user, "server")
+    for name in ("search", "switched-off"):
+        db_session.add(
+            models.MCPTool(
+                mcp_server_id=server.id,
+                name=name,
+                input_schema={},
+                discovered_at=datetime.now(UTC),
+            )
+        )
+    db_session.add(
+        models.ToolConfiguration(
+            account_id=test_user.account_id,
+            mcp_server_id=server.id,
+            tool_name="switched-off",
+            tool_source="mcp",
+            is_enabled=False,
+        )
+    )
+    db_session.flush()
+
+    counts = client.get(URL).json()["details"]["counts"]
+    flows = client.get("/api/v1/flows/summary?limit=0").headers["X-Total-Count"]
+    directory = client.get("/api/v1/ai-models/directory?count_only=true").json()
+    tools = client.get("/api/v1/mcp-servers/inventory?count=true").json()
+    assert counts["flows"] == int(flows) == 2
+    assert counts["models"] == directory["total"]
+    assert counts["tools"] == tools["tools"] == 2
+    for tab in ("flows", "models", "tools"):
+        page = client.get(URL + "/page", params={"tab": tab, "limit": 50}).json()
+        assert len(page["items"]) == counts[tab]
+
+
+def test_a_member_sees_figures_of_their_own_flows_only(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another member's flow is listed by name, as on the Flows page, no more."""
+    _save(client, new_console=True)
+    colleague = _seed(db_session, test_user, "member")
+    names = {}
+    for label, owner in (("mine", test_user), ("theirs", colleague)):
+        run = _seed(db_session, test_user, "run")
+        run.trigger_event_details = {"_subject": {"text": f"sample/{label}#1"}}
+        run.status = "FAILED"
+        flow = db_session.get(models.Flow, run.flow_id)
+        flow.name, flow.created_by_user_id = label, owner.id
+        receipt = _seed(db_session, test_user, "paid")
+        receipt.flow_id, receipt.flow_execution_id = flow.id, run.id
+        receipt.estimated_cost, receipt.total_tokens = 0.25, 100
+        names[label] = str(flow.id)
+    db_session.flush()
+    figures = ("runs", "failures", "requests", "tokens", "spend", "last_run")
+
+    def rows(sort: str = "spend") -> dict[str, Any]:
+        page = client.get(URL + "/page", params={"tab": "flows", "sort": sort})
+        assert page.status_code == 200, page.text
+        return {row["name"]: row for row in page.json()["items"]}
+
+    both = rows()
+    assert both["mine"]["spend"] == both["theirs"]["spend"] == 0.25
+    assert both["theirs"]["runs"] == 1
+
+    for module in (console_briefing, flows):
+        monkeypatch.setattr(module, "own_work_user_id", lambda *_: test_user.id)
+    listed = client.get("/api/v1/flows/summary?limit=50&include_stats=true")
+    page = {row["name"]: row for row in listed.json()}
+    assert page["mine"]["execution_stats"] and not page["theirs"]["execution_stats"]
+    counts = client.get(URL).json()["details"]["counts"]
+    assert counts["flows"] == int(listed.headers["X-Total-Count"]) == 2
+    for sort in ("spend", "runs", "failures", "last-run", "name"):
+        mine = rows(sort)
+        assert list(mine) == ["mine", "theirs"]
+        assert mine["mine"] == both["mine"]
+        assert {key: mine["theirs"][key] for key in figures} == dict.fromkeys(figures)
+        for key in ("status", "subject", "execution_id", "unpriced", "covered"):
+            assert mine["theirs"][key] is None
 
 
 def test_large_cursor(

@@ -308,7 +308,7 @@ describe('Home row words', () => {
         phrase('model_gateway_request', 'budget_denied', 'small-model')
       ).to.include('small-model blocked: the reason was not recorded');
       for (const [reason, said] of [
-        ['model_not_allowed', 'this model is not allowed'],
+        ['model_not_allowed', 'Model not allowed'],
         ['limit_turns', 'the run reached its turn limit'],
         ['limit_budget', 'a budget was reached'],
       ])

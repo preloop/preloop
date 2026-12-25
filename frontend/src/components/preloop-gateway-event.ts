@@ -8,6 +8,7 @@ import type {
   FlowGatewayConversationPreviewMessage,
 } from '../types';
 import { formatLocalTime, formatUTCDateTime } from '../utils/date';
+import { gatewayOutcome } from '../utils/outcome-label';
 import { formatTokenCount } from '../utils/execution-presentation';
 import consoleStyles from '../styles/console-styles.css?inline';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
@@ -266,6 +267,7 @@ export class PreloopGatewayEvent extends LitElement {
       case 'success':
         return 'success';
       case 'budget_denied':
+      case 'model_not_allowed':
         return 'warning';
       case 'error':
         return 'danger';
@@ -536,7 +538,7 @@ ${previewText}</pre>
                     class="chip"
                     pill
                     variant=${this.getGatewayOutcomeVariant(payload.outcome)}
-                    >${this.formatGatewayOutcome(payload.outcome)}</sl-badge
+                    >${this.formatGatewayOutcome(gatewayOutcome(payload.outcome, payload))}</sl-badge
                   >`
                 : ''
             }
@@ -593,7 +595,7 @@ ${previewText}</pre>
             class="chip"
             pill
             variant=${this.getGatewayOutcomeVariant(payload.outcome)}
-            >${this.formatGatewayOutcome(payload.outcome)}</sl-badge
+            >${this.formatGatewayOutcome(gatewayOutcome(payload.outcome, payload))}</sl-badge
           >
           <span class="gateway-event-summary-meta"
             >${this.buildGatewaySummaryMeta(payload)}</span

@@ -338,7 +338,7 @@ OPTIONS = {
     "audit": {
         "range": "24h night 7d 30d all",
         "outcome": "* allow deny require_approval approved declined executed "
-        "failed upstream_error budget_denied expired",
+        "failed upstream_error budget_denied model_not_allowed expired",
         "decision": "approved declined expired pending",
         "order": "oldest",
         "event_type": "* tool_call query user.login audit_chain_verified approval_decision "

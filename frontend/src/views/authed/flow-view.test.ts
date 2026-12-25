@@ -2458,7 +2458,7 @@ describe('FlowView load failure', () => {
     const fetch = sinon.stub(window, 'fetch').callsFake(async (input) => {
       const path = String(input).split('?')[0];
       if (path === '/api/v1/projects/missing')
-        return new Response('{}', { status: 404 });
+        return new Response('{}', { status: 503 });
       if (path === '/api/v1/projects/extra')
         return new Response(JSON.stringify({ id: 'extra', name: 'Other' }));
       if (path === '/api/v1/projects')
@@ -2483,7 +2483,7 @@ describe('FlowView load failure', () => {
       expect(failed).to.deep.equal(['projects']);
       expect(element.getProjectName('trigger')).to.equal('Widgets');
       expect(element.getProjectName('extra')).to.equal('Other');
-      expect(element.getProjectName('missing')).to.equal('missing');
+      expect(element.getProjectName('missing')).to.equal('Unavailable project');
     } finally {
       fetch.restore();
     }
@@ -2583,6 +2583,104 @@ describe('FlowView load failure', () => {
     } finally {
       fetchStub.restore();
     }
+  });
+});
+
+describe('FlowView project names', () => {
+  const runner = '11111111-2222-4333-8444-555555555555';
+  let stub: sinon.SinonStub;
+  let requested: string[];
+  let projectStatus: number;
+  const open = async (flow: Record<string, unknown>) => {
+    requested = [];
+    stub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      requested.push(url);
+      const json = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      if (url.startsWith('/api/v1/flows/flow-1/executions')) return json([]);
+      if (url.startsWith('/api/v1/flows/flow-1'))
+        return json({
+          id: 'flow-1',
+          name: 'Example flow',
+          agent_type: 'codex',
+          trigger_event_source: 'tracker-1',
+          allowed_mcp_servers: [],
+          allowed_mcp_tools: [],
+          ...flow,
+        });
+      if (url.startsWith('/api/v1/projects/'))
+        return projectStatus === 200
+          ? json({ id: url.split('/').pop(), name: 'Example shop' })
+          : json({ detail: 'No' }, projectStatus);
+      if (url.startsWith('/api/v1/runners'))
+        return json([{ id: runner, name: 'build-1' }]);
+      if (url.startsWith('/api/v1/trackers'))
+        return json([{ id: 'tracker-1', name: 'Example tracker' }]);
+      return json([]);
+    });
+    const el = await fixture<FlowView>(
+      html`<flow-view flowId="flow-1"></flow-view>`
+    );
+    const view = el as any;
+    await waitUntil(
+      () =>
+        view.flowReady &&
+        !view._loadingReferenceData &&
+        view.trackers.length === 1
+    );
+    await el.updateComplete;
+    return view;
+  };
+  const warning = (view: any) =>
+    view.shadowRoot!.querySelector('[data-reference-data-warning]');
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-token');
+    projectStatus = 200;
+  });
+  afterEach(() => {
+    stub.restore();
+    localStorage.clear();
+  });
+
+  it('reads each project of a flow that names no organization', async () => {
+    const view = await open({ trigger_project_ids: ['project-1'] });
+    expect(warning(view)).to.equal(null);
+    expect(view.getProjectName('project-1')).to.equal('Example shop');
+    expect(requested.some((url) => url.includes('/projects?'))).to.equal(false);
+  });
+
+  for (const status of [403, 404])
+    it(`is not a failed load when a project answers ${status}`, async () => {
+      projectStatus = status;
+      const view = await open({
+        trigger_organization_id: undefined,
+        trigger_project_ids: ['project-1'],
+      });
+      expect(warning(view)).to.equal(null);
+      expect(view.getProjectName('project-1')).to.equal('Unavailable project');
+    });
+
+  it('warns after a real failure and reads the name on Try again', async () => {
+    projectStatus = 503;
+    const view = await open({ trigger_project_ids: ['project-1'] });
+    expect(warning(view)?.textContent).to.include(
+      'Projects could not be loaded.'
+    );
+    projectStatus = 200;
+    warning(view).querySelector('sl-button').click();
+    await waitUntil(() => !view.retryingReferenceLists && !warning(view));
+    expect(view.getProjectName('project-1')).to.equal('Example shop');
+  });
+
+  it('names the runner a flow is pinned to by id', async () => {
+    const view = await open({ runner_pool: runner });
+    await waitUntil(() => view.pinnedRunner === 'build-1');
+    await view.updateComplete;
+    expect(view.shadowRoot!.textContent).not.to.include(runner);
   });
 });
 

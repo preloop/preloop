@@ -71,7 +71,7 @@ import {
   getGatewayEventPreviewMessages,
   getGatewayEventUserRequest,
 } from '../utils/session-observer';
-import { outcomeLabel } from '../utils/outcome-label';
+import { gatewayOutcome, outcomeLabel } from '../utils/outcome-label';
 import { getApprovalRepository } from '../utils/approval-identity';
 import './repository-chip';
 import './browser-step-row';
@@ -1024,6 +1024,7 @@ export class SessionReplayPanel extends LitElement {
 
       .replay-stage {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--sl-spacing-large);
         padding-bottom: var(--sl-spacing-medium);
       }
@@ -1056,6 +1057,8 @@ export class SessionReplayPanel extends LitElement {
 
       .replay-dialog-body {
         display: grid;
+        /* The page sets the width. A long line in a message never does. */
+        grid-template-columns: minmax(0, 1fr);
         grid-template-rows: auto minmax(0, 1fr);
         max-height: min(82vh, 860px);
         min-height: min(72vh, 760px);
@@ -1065,6 +1068,7 @@ export class SessionReplayPanel extends LitElement {
         background: var(--sl-color-neutral-0);
         border-bottom: 1px solid var(--sl-color-neutral-200);
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--sl-spacing-small);
         padding: var(--sl-spacing-medium);
         position: sticky;
@@ -1629,6 +1633,7 @@ export class SessionReplayPanel extends LitElement {
 
       .replay-transcript {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--sl-spacing-large);
         margin: 0 auto;
         max-width: 920px;
@@ -1646,7 +1651,9 @@ export class SessionReplayPanel extends LitElement {
       }
 
       .replay-message {
+        min-width: 0;
         opacity: 0.62;
+        overflow-wrap: anywhere;
         scroll-margin: var(--sl-spacing-2x-large);
         transition:
           opacity 120ms ease,
@@ -1686,13 +1693,17 @@ export class SessionReplayPanel extends LitElement {
 
       @media (max-width: 560px) {
         .playback-bar {
-          grid-template-columns: auto auto auto;
-          overflow-x: auto;
+          display: flex;
+          flex-wrap: wrap;
         }
 
-        .timeline-wrap {
-          grid-column: 1 / -1;
-          min-width: 260px;
+        .playback-bar .timeline-wrap {
+          flex: 1 1 100%;
+        }
+
+        .replay-dialog-header,
+        .replay-scrollport {
+          padding: var(--sl-spacing-x-small);
         }
       }
     `,
@@ -3458,7 +3469,7 @@ export class SessionReplayPanel extends LitElement {
              it says what happened ("Succeeded"), not the enum the gateway
              stored ("success"). -->
         <span class="metric-pill ${outcomeClass}">
-          ${statusCode ? `${statusCode} ` : ''}${outcomeLabel(outcome)}
+          ${statusCode ? `${statusCode} ` : ''}${outcomeLabel(gatewayOutcome(outcome, message.event.payload))}
         </span>
         <span class="metric-pill">${formatNumber(totalTokens)} tokens</span>
         ${this.hideCost ? nothing : html`<span class="metric-pill">${formatCost(estimatedCost)}</span>`}

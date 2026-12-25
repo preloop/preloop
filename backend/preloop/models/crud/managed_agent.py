@@ -47,6 +47,7 @@ from .api_usage import (
     cache_split_from_row,
     exclude_customer_overhead_condition,
     gateway_action_condition,
+    internal_purpose_condition,
     missing_price_condition,
     unpriced_execution_condition,
     untrusted_price_condition,
@@ -713,6 +714,88 @@ def _add_usage_totals(aggregate: dict[str, Any], row: Any) -> None:
         aggregate[key] = int(aggregate.get(key) or 0) + value
 
 
+def _leave_out_internal_failures(
+    db: Session,
+    *,
+    account_id: str,
+    ownership: _AgentSessionOwnership,
+    results: dict[tuple[str, str], dict[str, Any]],
+    start_date: Optional[datetime] = None,
+    end_date: Optional[datetime] = None,
+) -> None:
+    """Take failures of Preloop's own calls out of each agent's failures.
+
+    The totals count every row under the agent, which is right for usage and
+    cost. They come from a covering index or from stored counters, neither of
+    which knows whose call a row was, so the few failed internal rows are
+    subtracted here.
+
+    Args:
+        db: Active database session.
+        account_id: Account that owns the usage.
+        ownership: Sessions owned by each principal.
+        results: Aggregates to correct in place.
+        start_date: Inclusive lower bound of the aggregates.
+        end_date: Inclusive upper bound of the aggregates.
+    """
+    failing = [key for key, value in results.items() if value["failed_requests"]]
+    if not failing:
+        return
+    internal = (
+        ApiUsage.status_code >= literal_column("400"),
+        internal_purpose_condition(),
+    )
+    window = [
+        *([ApiUsage.timestamp >= start_date] if start_date else []),
+        *([ApiUsage.timestamp <= end_date] if end_date else []),
+    ]
+    principal = (ApiUsage.runtime_principal_type, ApiUsage.runtime_principal_id)
+    statements = [
+        select(*principal, func.count())
+        .where(
+            ApiUsage.account_id == account_id,
+            gateway_action_condition(),
+            tuple_(*principal).in_(failing),
+            *internal,
+            *window,
+        )
+        .group_by(*principal)
+    ]
+    owned_pairs = [
+        (session_id, *key)
+        for key in failing
+        for session_id in ownership.sessions_by_principal.get(key, [])
+    ]
+    if owned_pairs:
+        owned = _owned_sessions_from(
+            owned_pairs,
+            ("owned_session_id", "owner_type", "owner_id"),
+            "failing_owned_sessions",
+        )
+        statements.append(
+            select(owned.c.owner_type, owned.c.owner_id, func.count())
+            .select_from(
+                owned.join(
+                    ApiUsage, ApiUsage.runtime_session_id == owned.c.owned_session_id
+                )
+            )
+            .where(
+                *_session_usage_filter(
+                    account_id=account_id,
+                    known_principals=ownership.known_principals,
+                    start_date=start_date,
+                    end_date=end_date,
+                ),
+                *internal,
+            )
+            .group_by(owned.c.owner_type, owned.c.owner_id)
+        )
+    for statement in statements:
+        for kind, uid, count in db.execute(statement):
+            result = results[(kind, uid)]
+            result["failed_requests"] = max(0, result["failed_requests"] - int(count))
+
+
 def _set_untrusted_prices_apart(
     db: Session,
     *,
@@ -1237,6 +1320,9 @@ def _read_stored_usage(
         results=results,
         latest_usage_ids=latest_usage_ids,
     )
+    _leave_out_internal_failures(
+        db, account_id=account_id, ownership=ownership, results=results
+    )
     _set_untrusted_prices_apart(
         db, account_id=account_id, ownership=ownership, results=results
     )
@@ -1632,6 +1718,14 @@ def _usage_aggregates_for_principals(
                 if key in results:
                     _add_subscription(results[key], row)
 
+    _leave_out_internal_failures(
+        db,
+        account_id=account_id,
+        ownership=ownership,
+        results=results,
+        start_date=start_date,
+        end_date=end_date,
+    )
     _set_untrusted_prices_apart(
         db,
         account_id=account_id,

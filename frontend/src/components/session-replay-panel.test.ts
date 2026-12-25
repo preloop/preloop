@@ -109,6 +109,41 @@ describe('SessionReplayPanel', () => {
     ).to.contain('Example 1');
   });
 
+  it('keeps the player and the messages within a phone page', async () => {
+    const page = await fixture(
+      html`<div style="width: 358px">
+        <session-replay-panel
+          replayMode="replay"
+          .session=${SESSION}
+          .events=${[
+            previewEvent('one', '2026-06-07T12:00:00Z', [
+              { role: 'user', text: 'Compare the example catalogue' },
+              {
+                role: 'assistant',
+                text: 'example-'.repeat(40) + '\n\n```\n' + 'x'.repeat(300),
+              },
+            ]),
+          ]}
+        ></session-replay-panel>
+      </div>`
+    );
+    const root = page.querySelector('session-replay-panel')!.shadowRoot!;
+    await waitUntil(() => root.querySelector('.replay-message'));
+    const right = page.getBoundingClientRect().right;
+    for (const part of [
+      '.replay-controls',
+      '.transport-button:last-child',
+      '.reverse-button',
+      '.timeline-wrap',
+      '.replay-scrollport',
+      '.replay-message',
+    ])
+      for (const el of root.querySelectorAll(part))
+        expect(el.getBoundingClientRect().right, part).to.be.at.most(right + 1);
+    const port = root.querySelector('.replay-scrollport')!;
+    expect(port.scrollWidth).to.be.at.most(port.clientWidth + 1);
+  });
+
   it('tells the case header when there is nothing to replay, and says it once', async () => {
     const told: boolean[] = [];
     const element = await fixture<SessionReplayPanel>(

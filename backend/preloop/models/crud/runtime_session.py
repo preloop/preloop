@@ -38,6 +38,7 @@ from .api_usage import (
     cache_split_columns,
     cache_split_from_row,
     gateway_action_condition,
+    own_failure_condition,
 )
 from .base import CRUDBase
 from .name_search import NameSearch
@@ -1977,6 +1978,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                     session_query=session_query.filter(self.model.id.in_(page_ids)),
                     usage_join=usage_links.c.session_id == self.model.id,
                     usage_model=session_usage,
+                    failed_purpose=usage_links.c.failed_purpose,
                     summary_columns_available=self._summary_columns_available(db),
                     summary_failure_reason_available=(
                         self._summary_failure_reason_available(db)
@@ -2441,6 +2443,12 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 ApiUsage.timestamp,
                 ApiUsage.cache_read_tokens,
                 ApiUsage.cache_creation_tokens,
+                case(
+                    (
+                        ApiUsage.status_code >= 400,
+                        ApiUsage.meta_data["purpose"].astext,
+                    )
+                ).label("failed_purpose"),
             ]
         )
         usage = db.query(*usage_columns).filter(
@@ -2503,6 +2511,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         session_query: Any,
         usage_join: Any,
         usage_model: Any,
+        failed_purpose: Any,
         summary_columns_available: bool,
         summary_failure_reason_available: bool = False,
         parent_session_id_available: bool,
@@ -2581,7 +2590,19 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                     func.sum(case((usage_model.status_code < 400, 1), else_=0)), 0
                 ).label("success_count"),
                 func.coalesce(
-                    func.sum(case((usage_model.status_code >= 400, 1), else_=0)), 0
+                    func.sum(
+                        case(
+                            (
+                                own_failure_condition(
+                                    usage_model.status_code,
+                                    failed_purpose,
+                                ),
+                                1,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    0,
                 ).label("error_count"),
                 func.coalesce(func.sum(usage_model.prompt_tokens), 0).label(
                     "prompt_tokens"
@@ -3327,7 +3348,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                     func.sum(case((ApiUsage.status_code < 400, 1), else_=0)), 0
                 ).label("success_count"),
                 func.coalesce(
-                    func.sum(case((ApiUsage.status_code >= 400, 1), else_=0)), 0
+                    func.sum(case((own_failure_condition(), 1), else_=0)), 0
                 ).label("error_count"),
                 func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label(
                     "prompt_tokens"
@@ -3346,6 +3367,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 func.max(ApiUsage.timestamp).label("last_request_at"),
                 *cache_split_columns(),
             )
+            .select_from(self.model)
             .outerjoin(ApiUsage, usage_join)
             .outerjoin(Flow, ApiUsage.flow_id == Flow.id)
             .filter(

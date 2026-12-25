@@ -133,6 +133,7 @@ import { unifiedWebSocketManager } from '../../../services/unified-websocket-man
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import {
   markerSinceLabel,
+  withFailuresSinceMarker,
   modelAttentionState,
   unpricedAttentionState,
   type ModelAttentionState,
@@ -3900,7 +3901,7 @@ export class AIModelDetailView extends LitElement {
    * it everywhere. A model with no failures in the window says nothing.
    */
   private renderAttentionLine() {
-    const state = this.attentionState;
+    let state = this.attentionState;
     let count = state.failuresSinceMarker;
     if (this.redesigned) {
       const marker =
@@ -3910,6 +3911,7 @@ export class AIModelDetailView extends LitElement {
         marker && this.usageMarker?.key === marker.key
           ? this.usageMarker.count
           : null;
+      state = withFailuresSinceMarker(state, count);
     }
     const unpriced = this.unpricedState;
     if (state.status === 'quiet' && unpriced.status === 'quiet') {
@@ -3947,7 +3949,7 @@ export class AIModelDetailView extends LitElement {
           ${label}
         </sl-badge>
         ${
-          count != null
+          count
             ? html`<span class="meta-line" data-testid="since-marker">
                 ${this.formatNumber(count)} failed
                 ${markerSinceLabel(state.dismissal?.reason)}

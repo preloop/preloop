@@ -242,6 +242,11 @@ def _routes(
     return sources, tools
 
 
+def listed_tools(db: Session, user: models.User) -> Any:
+    """Every tool of the servers this user can see, as the Tools page counts them."""
+    return _routes(db, user, None, False)[1]
+
+
 def _kind(hints: Any) -> Any:
     """Group a tool by what its own server says about it, never by its name.
 

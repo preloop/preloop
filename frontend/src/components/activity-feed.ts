@@ -13,7 +13,7 @@ import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 
 import { fetchWithAuth } from '../api';
-import { humaniseAction } from '../utils/outcome-label';
+import { gatewayOutcome, humaniseAction } from '../utils/outcome-label';
 import { showToast } from './confirm-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
 import {
@@ -397,6 +397,7 @@ function toneFromOutcome(outcome: string | undefined): FeedTone {
       return 'danger';
     case 'deny':
     case 'budget_denied':
+    case 'model_not_allowed':
     case 'require_approval':
     case 'expired':
       return 'warning';
@@ -636,7 +637,7 @@ export function feedEventFromAuditGroup(
           ...base,
           kind: 'gateway',
           tone: 'warning',
-          text: `Gateway request denied by budget · ${model || 'model'}`,
+          text: `${gatewayOutcome(status, details) === 'model_not_allowed' ? 'Model not allowed' : 'Budget denied'} · ${model || 'model'}`,
           entity: model || undefined,
           actor: actor || undefined,
           fields: gatewayFields,

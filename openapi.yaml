@@ -24362,10 +24362,10 @@ paths:
               type: string
           - type: 'null'
           description: Filter by outcome(s) (allow, deny, require_approval, approved,
-            declined, failed, budget_denied, upstream_error, error)
+            declined, failed, budget_denied, model_not_allowed, upstream_error, error)
           title: Outcome
         description: Filter by outcome(s) (allow, deny, require_approval, approved,
-          declined, failed, budget_denied, upstream_error, error)
+          declined, failed, budget_denied, model_not_allowed, upstream_error, error)
       - name: outcome_match
         in: query
         required: false
@@ -111698,6 +111698,11 @@ components:
           - type: string
           - type: 'null'
           title: Summary
+        summary_failure_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Summary Failure Reason
         summaries_off_since:
           anyOf:
           - type: string

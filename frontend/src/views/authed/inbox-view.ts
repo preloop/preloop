@@ -602,10 +602,15 @@ export class InboxView extends LitElement {
         padding-bottom: 12px;
         background: var(--console-page);
       }
+      /* The tabs are outside the sticky block here, so they carry the gap
+         the frame puts under it on the other pages. */
       .page-tabs.page-tabs.page-tabs {
-        margin-top: 0;
+        margin: 0 0 16px;
       }
       @media (max-width: 767px) {
+        .page-tabs.page-tabs.page-tabs {
+          margin-bottom: 12px;
+        }
         /* The title may scroll off. The action row stays in reach. */
         header.page-head.page-head.page-head {
           top: calc(var(--inbox-header-top, 0px) - 60px);

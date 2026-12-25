@@ -437,6 +437,13 @@ describe('Home > Map', () => {
     expect(view.shadowRoot!.textContent).to.include('access changed');
   });
 
+  it('leaves the same gap under the tabs as the other pages', async () => {
+    const root = (await mount()).shadowRoot!;
+    const tabs = root.querySelector('.page-tabs')!.getBoundingClientRect();
+    const bar = root.querySelector('.toolbar')!.getBoundingClientRect();
+    expect(bar.top - tabs.bottom).to.be.closeTo(16, 1);
+  });
+
   it('shows the heading, tabs, gaps line and five fixed lanes without a primary', async () => {
     const view = await mount();
     const root = view.shadowRoot!;

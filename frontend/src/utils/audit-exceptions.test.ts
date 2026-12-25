@@ -8,6 +8,7 @@ import {
   exceptionsAuditHref,
   type ExceptionAuditGroup,
 } from './audit-exceptions';
+import { gatewayOutcome } from './outcome-label';
 
 let seq = 0;
 function toolCall(
@@ -107,6 +108,47 @@ describe('audit exceptions', () => {
     );
   });
 
+  it('names a model list refusal, also on an old event', () => {
+    const refused = (details: Record<string, unknown>, outcome: string) =>
+      exceptionRows([
+        {
+          correlation_id: null,
+          outcome,
+          primary_event: {
+            id: 'm',
+            action: 'model_gateway_request',
+            status: 'budget_denied',
+            timestamp: new Date().toISOString(),
+            details,
+          },
+          sub_events: [],
+        },
+      ]).map((row) => exceptionReasonLabel(row.reason));
+    expect(
+      refused({ error_type: 'model_not_allowed' }, 'model_not_allowed')
+    ).to.deep.equal(['Model not allowed']);
+    expect(
+      refused(
+        {
+          error_detail:
+            "Model 'example' is not in this agent's allowed models (other).",
+        },
+        'budget_denied'
+      )
+    ).to.deep.equal(['Model not allowed']);
+  });
+
+  it('knows every text of a model list refusal that the backend knows', async () => {
+    const texts = (await (
+      await fetch(new URL('./model-refusal-details.test.json', import.meta.url))
+    ).json()) as { refused: string[]; other: string[] };
+    const named = (error_detail: string) =>
+      gatewayOutcome('budget_denied', { error_detail });
+    expect(texts.refused.filter((t) => named(t) !== 'model_not_allowed')).to.be
+      .empty;
+    expect(texts.other.filter((t) => named(t) !== 'budget_denied')).to.be.empty;
+  });
+
   it('folds identical failures into one row, newest first', () => {
     const older = toolCall('failed', 'allow', { error_reason: 'x' }, 30);
     const newer = toolCall('failed', 'allow', { error_reason: 'x' }, 2);
@@ -129,6 +171,7 @@ describe('audit exceptions', () => {
       'upstream_error',
       'deny',
       'budget_denied',
+      'model_not_allowed',
     ]);
     expect(url.searchParams.get('outcome_match')).to.equal('any');
     expect(url.searchParams.get('start_date')).to.equal('2026-10-01');

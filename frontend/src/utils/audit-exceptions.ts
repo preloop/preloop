@@ -10,6 +10,8 @@
  * drops a row it cannot name rather than showing an allowed call as a failure.
  */
 
+import { gatewayOutcome } from './outcome-label';
+
 export interface ExceptionAuditEvent {
   id: string;
   action: string;
@@ -34,6 +36,7 @@ export const EXCEPTION_OUTCOMES = [
   'upstream_error',
   'deny',
   'budget_denied',
+  'model_not_allowed',
 ] as const;
 
 export type ExceptionReason = (typeof EXCEPTION_OUTCOMES)[number];
@@ -46,6 +49,7 @@ const REASONS: Record<
   upstream_error: { label: 'Upstream error', variant: 'danger' },
   deny: { label: 'Denied by policy', variant: 'warning' },
   budget_denied: { label: 'Budget denied', variant: 'warning' },
+  model_not_allowed: { label: 'Model not allowed', variant: 'warning' },
 };
 
 const isReason = (value: unknown): value is ExceptionReason =>
@@ -61,7 +65,11 @@ export function exceptionReason(
 ): ExceptionReason | null {
   // What the call itself did comes first: a failed call is "failed" even if
   // the chain also says the policy allowed it.
-  if (isReason(group.primary_event.status)) return group.primary_event.status;
+  const own = gatewayOutcome(
+    group.primary_event.status,
+    group.primary_event.details
+  );
+  if (isReason(own)) return own;
   if (isReason(group.outcome)) return group.outcome;
   const decision = [group.primary_event, ...group.sub_events].find(
     (event) => text(event.details?.decision) === 'deny'

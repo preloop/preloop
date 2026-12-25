@@ -469,7 +469,8 @@ function gatewayErrorText(event: FlowGatewayEvent): string {
 
 function eventIsFailure(event: FlowGatewayEvent): boolean {
   const outcome = String(event.payload?.outcome || '').toLowerCase();
-  if (outcome === 'error' || outcome === 'budget_denied') return true;
+  if (['error', 'budget_denied', 'model_not_allowed'].includes(outcome))
+    return true;
   const statusCode = Number(event.payload?.status_code || 0);
   return statusCode >= 400;
 }

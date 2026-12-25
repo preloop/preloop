@@ -100,6 +100,10 @@ describe('Grouped Flows and retirement on the new console', () => {
     select.dispatchEvent(new Event('sl-change'));
     await view.updateComplete;
   };
+  const groupMenu = (view: FlowsView): string =>
+    view.shadowRoot!.querySelector<HTMLElement & { value: string }>(
+      'sl-select.group-filter'
+    )!.value;
   const selectedText = (root: ShadowRoot): string =>
     root.querySelector('.selected-count')!.textContent!.replace(/\s+/g, ' ');
   const button = (root: ShadowRoot, text: string): HTMLButtonElement =>
@@ -302,9 +306,7 @@ describe('Grouped Flows and retirement on the new console', () => {
     expect(location.hash).to.equal('#flow-list');
     expect(new URLSearchParams(location.search).get('source')).to.equal('home');
     await waitUntil(() => groups(view));
-    expect(
-      view.shadowRoot!.querySelector('.group-note')!.textContent
-    ).to.contain('Grouped by preset');
+    expect(groupMenu(view)).to.equal('preset');
     // Back returns to the flat table the entry showed before.
     history.back();
     await waitUntil(() => !groups(view), 'Back undoes the grouping');
@@ -428,9 +430,7 @@ describe('Grouped Flows and retirement on the new console', () => {
     const view = await mount();
     await waitUntil(() => groups(view), 'a large account opens grouped');
     expect(groups(view)!.by).to.equal('preset');
-    expect(
-      view.shadowRoot!.querySelector('.group-note')!.textContent
-    ).to.contain('Grouped by preset');
+    expect(groupMenu(view)).to.equal('preset');
     // A default is neither saved nor written to the address.
     expect(localStorage.getItem('preloop.console.flows.group')).to.equal(null);
     expect(new URLSearchParams(location.search).has('group')).to.equal(false);
@@ -447,7 +447,7 @@ describe('Grouped Flows and retirement on the new console', () => {
     );
     await view.updateComplete;
     expect(groups(view)).to.equal(null);
-    expect(view.shadowRoot!.querySelector('.group-note')).to.equal(null);
+    expect(groupMenu(view)).to.equal('none');
   });
 
   for (const width of [390, 1280]) {
@@ -498,7 +498,7 @@ describe('Grouped Flows and retirement on the new console', () => {
       const filter = root.querySelector(
         'list-toolbar sl-button[aria-expanded], .preset-filter'
       )!;
-      const settings = root.querySelector('.page-links sl-button[href]')!;
+      const settings = root.querySelector('.page-links .page-more')!;
       const pin = root.querySelector('pin-view')!;
       const input = root
         .querySelector('list-toolbar')!

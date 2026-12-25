@@ -2471,7 +2471,7 @@ describe('session-case-view', () => {
     expect(frame(el)!.facts.join(' ')).not.to.contain('0.0123');
     // Retention is stated once: in Record, not again under the body.
     expect(shadow(frame(el)!, '[data-testid="record-line"]')).to.equal(null);
-    expect(body.match(/Kept 90 days/g)).to.have.length(1);
+    expect(body.match(/Kept for 90 days/g)).to.have.length(1);
     expect(body).to.contain('lower bound');
     expect(body).to.contain('No audit events name this session yet.');
     expect(blocks.shadowRoot!.querySelector('a[href="/console/approvals/r1"]'))

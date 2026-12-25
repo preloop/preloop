@@ -14,7 +14,12 @@ import {
   type Key,
 } from './extension-evidence';
 import { when } from '../views/authed/agent-collection';
-import { CAPABILITY_FILTER_LABELS, SOURCE_LABELS } from './extension-decision';
+import {
+  CAPABILITY_FILTER_LABELS,
+  DECISION_WORDS,
+  SOURCE_LABELS,
+  decisionWord,
+} from './extension-decision';
 
 interface ContextRow extends Key {
   id: string;
@@ -161,14 +166,7 @@ export class ExtensionContext extends LitElement {
         ${filter(
           'All states',
           this.fields.state,
-          [
-            ['waiting', 'Needs review'],
-            ['approved', 'Approved'],
-            ['unapproved', 'Denied'],
-            ['content_changed', 'Content changed'],
-            ['content_unverified', 'Unverified'],
-            ['unknown', 'Undecided'],
-          ],
+          [['waiting', 'Needs review'], ...Object.entries(DECISION_WORDS)],
           (v) => this.change('state', v)
         )}
         ${filter('All sources', this.fields.source_kind || '', Object.entries(SOURCE_LABELS), (v) => this.change('source_kind', v))}
@@ -208,9 +206,7 @@ export class ExtensionContext extends LitElement {
             name: r.name,
             href: href + (params.size ? '?' + params : ''),
             facts: [
-              r.effective_state === 'unapproved'
-                ? 'Denied'
-                : r.effective_state.replace(/_/g, ' '),
+              decisionWord(r.effective_state),
               html`${label(r)} ·
               ${r.direct ? 'Direct load' : this.fingerprint ? 'Installed' : r.attribution === 'device' ? 'On this device' : 'Type only'}`,
               when(r.last_seen_at),

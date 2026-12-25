@@ -323,6 +323,44 @@ def test_review_legacy_model_budget(budget_client: Any, db_session: Session) -> 
     assert saved["hard_limit_usd"] == 0
 
 
+def test_budget_names_what_the_reader_may_see(
+    budget_client: Any, db_session: Session
+) -> None:
+    """A hosted model has a name on every account, another account's has not."""
+    client, account, _ = budget_client
+    stranger = models.Account(organization_name="Example stranger")
+    db_session.add(stranger)
+    db_session.flush()
+
+    def limit(name: str, owner: Any) -> str:
+        model = models.AIModel(
+            account_id=owner,
+            name=name,
+            provider_name="openai",
+            model_identifier=name,
+        )
+        db_session.add(model)
+        db_session.flush()
+        policy = crud_budget_policy.create(
+            db_session,
+            obj_in=dict(
+                account_id=account.id,
+                subject_type="ai_model",
+                subject_id=model.id,
+                period=models.BudgetPeriod.monthly,
+                hard_limit_usd=1,
+            ),
+        )
+        return str(policy.id)
+
+    hosted = limit("Hosted example", None)
+    foreign = limit("Private example", stranger.id)
+    page = client.get(ROOT + "/page")
+    names = {row["id"]: row["name"] for row in page.json()["items"]}
+    assert names == {hosted: "Hosted example", foreign: "Unavailable model"}
+    assert "Private example" not in page.text
+
+
 def test_immediate_and_test_delivery(
     budget_client: Any, db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:

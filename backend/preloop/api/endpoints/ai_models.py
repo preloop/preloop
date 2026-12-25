@@ -295,9 +295,9 @@ def _collapse_usage_by_model(usage_rows: List[Dict]) -> Dict[str, Dict]:
 
     Returns:
         Mapping of model id to summed counters, with the latest
-        ``last_request_at`` across that model's aliases, the latest
-        ``last_failure_at`` and the alias that failure was recorded under,
-        plus the raw per-alias rows ``_alias_failures`` folds.
+        ``last_request_at`` and ``last_success_at`` across that model's
+        aliases, the latest ``last_failure_at`` and the alias that failure was
+        recorded under, plus the raw per-alias rows ``_alias_failures`` folds.
     """
     totals: Dict[str, Dict] = {}
     for row in usage_rows:
@@ -317,6 +317,7 @@ def _collapse_usage_by_model(usage_rows: List[Dict]) -> Dict[str, Dict]:
                 "failed_request_count": 0,
                 "failed_request_count_since": 0,
                 "last_request_at": None,
+                "last_success_at": None,
                 "last_failure_at": None,
                 "last_failure_alias": None,
                 "failure_groups": [],
@@ -338,12 +339,10 @@ def _collapse_usage_by_model(usage_rows: List[Dict]) -> Dict[str, Dict]:
             total["estimated_cost"] = None
         else:
             total["estimated_cost"] += row["estimated_cost"]
-        last_request_at = row.get("last_request_at")
-        if last_request_at is not None and (
-            total["last_request_at"] is None
-            or last_request_at > total["last_request_at"]
-        ):
-            total["last_request_at"] = last_request_at
+        for key in ("last_request_at", "last_success_at"):
+            moment = row.get(key)
+            if moment is not None and (total[key] is None or moment > total[key]):
+                total[key] = moment
         last_failure_at = row.get("last_failure_at")
         if last_failure_at is not None and (
             total["last_failure_at"] is None
@@ -617,6 +616,23 @@ def _visible_overview_models(
     return models, account_default_kinds
 
 
+def _shared_models(db: Session, current_user: User) -> list[Any]:
+    """Public projections of the models other accounts share with this one."""
+    from preloop.models.crud.resource_share import crud_resource_share
+    from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
+
+    shared = crud_resource_share.public_list(
+        db, account_id=current_user.account_id, resource_type="ai_model"
+    )
+    return list(filter_viewable(db, current_user, VISIBLE_AI_MODEL, shared))
+
+
+def listed_model_ids(db: Session, current_user: User) -> list[uuid.UUID]:
+    """Every model the Models page lists, so other pages can count the same."""
+    registered, _ = _visible_overview_models(db, current_user)
+    return [row.id for row in (*registered, *_shared_models(db, current_user))]
+
+
 class CatalogDraft(BaseModel):
     """Non-secret identifiers for previewing a new model."""
 
@@ -693,8 +709,6 @@ def get_model_directory(
 ) -> DirectoryPage | DirectoryCount:
     """List visible models or provider contexts with a fixed set of bulk reads."""
     from sqlalchemy.exc import SQLAlchemyError
-    from preloop.models.crud.resource_share import crud_resource_share
-    from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
     from preloop.services.model_directory import can_view_directory_cost, is_zero_cost
 
     from preloop.services.analytics_history import (
@@ -729,13 +743,7 @@ def get_model_directory(
     )
     assert start is not None and end is not None
     registrations, kinds = _visible_overview_models(db, current_user)
-    shared = crud_resource_share.public_list(
-        db, account_id=current_user.account_id, resource_type="ai_model"
-    )
-    rows = [
-        shared_registration(row)
-        for row in filter_viewable(db, current_user, VISIBLE_AI_MODEL, shared)
-    ]
+    rows = [shared_registration(row) for row in _shared_models(db, current_user)]
     ids = [str(row.id) for row in registrations]
     rates = get_effective_pricing_bulk(
         db, account_id=current_user.account_id, ai_models=registrations
@@ -746,7 +754,9 @@ def get_model_directory(
     available = include_usage
     prior = None
 
-    def usage_groups(since: datetime, until: datetime) -> list[dict[str, Any]]:
+    def usage_groups(
+        since: datetime, until: datetime, *, failures: bool = True
+    ) -> list[dict[str, Any]]:
         """Read the same visible model set and price coverage for either window."""
         return crud_api_usage.get_gateway_usage_by_model(
             db,
@@ -755,6 +765,7 @@ def get_model_directory(
             end_date=until,
             ai_model_ids=ids,
             include_zero_priced_count=False,
+            include_failures=failures,
             require_complete_cost=True,
             limit=None,
         )
@@ -782,7 +793,7 @@ def get_model_directory(
                 and count_only
                 and (history.cutoff is None or start - (end - start) >= history.cutoff)
             ):
-                previous = usage_groups(start - (end - start), start)
+                previous = usage_groups(start - (end - start), start, failures=False)
                 if all(
                     not item.get("unpriced_request_count")
                     and item.get("estimated_cost") is not None

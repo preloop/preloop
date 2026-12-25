@@ -1419,6 +1419,23 @@ describe('AuditView', () => {
     });
   });
 
+  it('tells a model list refusal from a budget, old events too', () => {
+    const view = document.createElement('audit-view') as any;
+    const event = {
+      action: 'model_gateway_request',
+      status: 'budget_denied',
+      details: { requested_model: 'example', error_type: 'model_not_allowed' },
+    };
+    const box = document.createElement('div');
+    render(view.eventBadge(event), box);
+    expect(box.textContent!.trim()).to.equal('Model not allowed');
+    expect(view._getPrimaryLabel(event)).to.contain(
+      'model not allowed: example'
+    );
+    render(view.eventBadge({ ...event, details: {} }), box);
+    expect(box.textContent!.trim()).to.equal('Budget denied');
+  });
+
   it('renders gateway request failures with readable labels and details', async () => {
     const element = document.createElement('audit-view') as AuditView;
     document.body.appendChild(element);

@@ -1,0 +1,24 @@
+{
+  "refused": [
+    "Model 'example' is not in this agent's allowed models. Allowed now: other. An admin can allow it under Models & spend in the Preloop console.",
+    "Model 'example' is blocked for this agent by an admin. Allowed now: other.",
+    "Model 'example' is not in this API key's allowed models. Allowed now: other. It can be changed in the key's settings in the Preloop console.",
+    "Model 'example' is blocked for this API key by an admin. Allowed now: other.",
+    "Model 'example' is not in this flow's allowed models. Allowed now: other. An admin can allow it in the flow's settings in the Preloop console.",
+    "Model 'example' is blocked for this flow by an admin. Allowed now: other.",
+    "Model 'example' is not in this developer's allowed models. Allowed now: other. An admin can allow it in the Preloop console.",
+    "Model 'example' is blocked for this developer by an admin. Allowed now: other.",
+    "Model 'example' is not in this member's allowed models. Allowed now: other. An admin can allow it in the Preloop console.",
+    "Model 'example' is blocked for this member by an admin. Allowed now: other.",
+    "Model 'example' is not in this MCP client's allowed models. Allowed now: other. An admin can allow it in the Preloop console.",
+    "Model 'example' is blocked for this MCP client by an admin. Allowed now: other.",
+    "Model 'example' is not in the sharing owner's allowed models. Allowed now: other. The owner of the shared agent can allow it.",
+    "Model 'example' is blocked by the sharing owner. Allowed now: other.",
+    "Model 'example' is not in this agent's allowed models (other). Pick an allowed model."
+  ],
+  "other": [
+    "Budget limit exceeded.",
+    "The model list could not be read.",
+    "Model 'example' is blocked."
+  ]
+}

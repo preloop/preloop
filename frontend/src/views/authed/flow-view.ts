@@ -61,6 +61,7 @@ import {
   getAIModels,
   listOrganizations,
   listProjects,
+  getRunners,
   getFlowRepositoryProject,
   getAccountAgents,
   getAllFlowSummaries,
@@ -163,6 +164,7 @@ import {
   flowHeaderSentence,
   flowLoadProblem,
   flowNeighbours,
+  isUuid,
   flowState,
   flowStateVariant,
   flowTabFromSearch,
@@ -209,28 +211,30 @@ const REFERENCE_LIST_FETCHERS: Record<
   models: () => getAIModels(),
   organizations: () => listOrganizations(),
   projects: async (flow) => {
+    const ids = new Set(flow.trigger_project_ids ?? []);
+    for (const repo of flow.git_clone_config?.repositories ?? [])
+      if (repo.project_id && !repo.repository_url) ids.add(repo.project_id);
     const organizationId = flow.trigger_organization_id;
     const projects =
       organizationId && flow.trigger_project_ids?.length
         ? await listProjects({ organizationId })
         : [];
-    // Checkout repositories can belong to a different organization.
-    const extra = new Set<string>();
-    for (const repo of flow.git_clone_config?.repositories ?? []) {
-      if (
-        !repo.repository_url &&
-        repo.project_id &&
-        !projects.some((project) => project.id === repo.project_id)
-      ) {
-        extra.add(repo.project_id);
-      }
-    }
-    const lookups = await Promise.allSettled(
-      [...extra].map(getFlowRepositoryProject)
+    // A project can belong to another organization, or the flow may name none.
+    const missing = [...ids].filter(
+      (id) => !projects.some((project) => project.id === id)
     );
-    for (const result of lookups) {
-      if (result.status === 'fulfilled') projects.push(result.value);
+    const reads = await Promise.allSettled(
+      missing.map(getFlowRepositoryProject)
+    );
+    let failure: Error | undefined;
+    for (const read of reads) {
+      if (read.status === 'fulfilled') projects.push(read.value);
+      // Removed, or not this reader's: an answer, so nothing to try again.
+      else if (![403, 404].includes(readStatus(read.reason) ?? 0))
+        failure = read.reason;
     }
+    // The names that did load stay on the page beside the warning.
+    if (failure) throw Object.assign(failure, { loaded: projects });
     return projects;
   },
 };
@@ -1536,6 +1540,7 @@ export class FlowView extends LitElement {
             });
         if (!this.runsRefused) void this.loadExecutionConversations(generation);
 
+        void this.loadPinnedRunner(generation);
         this._loadingReferenceData = true;
         try {
           const failed = await this.loadReferenceLists(
@@ -2890,25 +2895,15 @@ export class FlowView extends LitElement {
               !items.some((org) => org.id === this.flow.trigger_organization_id)
             )
               failed.add(list);
-            if (
-              list === 'projects' &&
-              (this.flow.trigger_project_ids?.some(
-                (id) => !items.some((project) => project.id === id)
-              ) ||
-                this.flow.git_clone_config?.repositories?.some(
-                  (repo) =>
-                    repo.project_id &&
-                    !repo.repository_url &&
-                    !items.some((project) => project.id === repo.project_id)
-                ))
-            )
-              failed.add(list);
           }
         } catch (error) {
           console.error(
             `Failed to load ${REFERENCE_LIST_LABELS[list]} for the flow page:`,
             error
           );
+          const loaded = (error as { loaded?: any[] }).loaded;
+          if (loaded && generation === this.flowLoadGeneration)
+            this.assignReferenceList(list, loaded);
           failed.add(list);
         }
       })
@@ -3250,7 +3245,7 @@ export class FlowView extends LitElement {
                       >${statusBadge(state, flowStateVariant(state))}</span
                     >
                     ·
-                    ${flowHeaderSentence(this.flow, this.getTriggerSummary().label)}`
+                    ${flowHeaderSentence(this.flow, this.getTriggerSummary().label, this.pinnedRunner)}`
             }
           </p>
         </div>
@@ -3342,6 +3337,7 @@ export class FlowView extends LitElement {
           tracker: tracker?.name,
           agent: agent?.display_name || agent?.name,
           model: this.flow.ai_model_name || undefined,
+          runner: this.pinnedRunner || undefined,
         });
     return html`<aside class="flow-related" aria-label="Related">
       <h2>Related</h2>
@@ -3811,7 +3807,7 @@ export class FlowView extends LitElement {
       <section class="flow-card" data-testid="flow-runner">
         <h2>Runner</h2>
         <p>
-          ${flowHeaderSentence(this.flow, '')}
+          ${flowHeaderSentence(this.flow, '', this.pinnedRunner)}
           <a href=${consoleHref('/console/runners')}>Open Runners</a>
         </p>
       </section>
@@ -5905,7 +5901,24 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
   getProjectName(projectId: string | undefined): string {
     if (!projectId) return 'Unknown';
     const project = this.projects.find((p: any) => p.id === projectId);
-    return project?.name || projectId;
+    if (project) return project.name || projectId;
+    return this._loadingReferenceData ? 'Loading…' : 'Unavailable project';
+  }
+
+  /** The name of the one runner this flow is pinned to by id, once read. */
+  @state() private pinnedRunner = '';
+
+  private async loadPinnedRunner(generation: number): Promise<void> {
+    this.pinnedRunner = '';
+    const pool = this.flow.runner_pool;
+    if (!isUuid(pool)) return;
+    try {
+      const runner = (await getRunners()).find((item) => item.id === pool);
+      if (generation === this.flowLoadGeneration)
+        this.pinnedRunner = runner?.name ?? '';
+    } catch {
+      // The page then says "a private runner", which is still true.
+    }
   }
 
   handleTriggerTypeChange(newType: 'webhook' | 'tracker') {

@@ -477,6 +477,26 @@ export class WorkCase extends LitElement {
         width: min(12em, 45vw);
         height: 1em;
       }
+      /* A decision stays in reach however long the call under it is: in the
+         header it holds the top of the page, below a form the bottom. */
+      @media (min-width: 768px) {
+        .page-top.stay {
+          position: sticky;
+          top: calc(-1 * var(--console-page-padding-top, 0px));
+          z-index: 2;
+          margin-top: calc(-1 * var(--console-page-padding-top, 0px));
+          padding-top: var(--console-page-padding-top, 0px);
+          padding-bottom: var(--sl-spacing-x-small);
+          background: var(--console-page);
+        }
+      }
+      .actions.after-form {
+        position: sticky;
+        bottom: calc(-1 * var(--console-page-padding-bottom, 0px));
+        z-index: 2;
+        padding-block: var(--sl-spacing-x-small);
+        background: var(--console-page);
+      }
       @media (max-width: 1099px) {
         .grid {
           grid-template-columns: minmax(0, 1fr);
@@ -822,13 +842,15 @@ export class WorkCase extends LitElement {
     // order and is drawn at the bottom of the screen while the case scrolls.
     const pinned = this.actionsAt === 'narrow-decision' && this.narrow;
     const actions = html`<div
-      class=${pinned ? 'actions pinned page-bar' : below ? 'actions page-bar' : 'actions page-actions'}
+      class=${pinned ? 'actions pinned page-bar' : below ? 'actions after-form page-bar' : 'actions page-actions'}
     >
       <slot name="actions"></slot>
     </div>`;
     const timeline = !this.tabs.length || this.tab === this.tabs[0]?.id;
     return html`
-      <div class="page-top">
+      <div
+        class=${this.actionsAt === 'narrow-decision' ? 'page-top stay' : 'page-top'}
+      >
         ${crumb}
         <header class="page-head">
           <div>

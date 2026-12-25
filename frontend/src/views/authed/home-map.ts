@@ -202,8 +202,9 @@ export class HomeMap extends LitElement {
         font-size: var(--console-text-meta);
         overflow-wrap: anywhere;
       }
-      .page-top {
-        margin-bottom: var(--sl-spacing-medium);
+      /* This page is no grid, so the block under the title keeps its gap. */
+      .page > .page-top {
+        --page-top-gap: initial;
       }
       .toolbar {
         display: flex;

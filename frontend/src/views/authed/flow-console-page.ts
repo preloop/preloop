@@ -52,23 +52,45 @@ export function flowStateVariant(state: FlowState): 'success' | 'neutral' {
   return state === 'Enabled' ? 'success' : 'neutral';
 }
 
-/** "a hosted runner", "the runner pool build-linux", "a persistent agent". */
-export function runnerPhrase(flow: Flow): string {
+/**
+ * "a hosted runner", "the runner pool build-linux", "a persistent agent". On a
+ * self-hosted server nothing is hosted, so it says "this installation".
+ * A flow pinned to one runner stores that runner's id, which nobody can read:
+ * `runner` is its name when the page could look it up.
+ */
+export function runnerPhrase(flow: Flow, runner?: string): string {
   const config = (flow.agent_config ?? {}) as Record<string, unknown>;
   if (config.execution_path === 'persistent') return 'a persistent agent';
-  if (flow.runner_pool) return `the runner pool ${flow.runner_pool}`;
-  return 'a hosted runner';
+  if (isUuid(flow.runner_pool))
+    return runner ? `the runner ${runner}` : 'a private runner';
+  const pool = (flow.runner_pool ?? '').trim();
+  if (pool.toLowerCase() === 'auto')
+    return runsOnThisInstallation()
+      ? 'any private runner, or this installation'
+      : 'any private runner, or a hosted one';
+  if (pool && pool.toLowerCase() !== 'server') return `the runner pool ${pool}`;
+  return runsOnThisInstallation() ? 'this installation' : 'a hosted runner';
 }
 
 /**
  * One sentence under the title naming the trigger and the runner:
  * "Pull request opened. Codex runs on a hosted runner."
  */
-export function flowHeaderSentence(flow: Flow, triggerLabel: string): string {
+export function flowHeaderSentence(
+  flow: Flow,
+  triggerLabel: string,
+  runner?: string
+): string {
   const trigger = triggerLabel.trim().replace(/\.$/, '');
   const runtime = flowRuntimeLabel(flow.agent_type);
-  const runs = `${runtime} runs on ${runnerPhrase(flow)}.`;
+  const runs = `${runtime} runs on ${runnerPhrase(flow, runner)}.`;
   return trigger ? `${trigger}. ${runs}` : runs;
+}
+
+/** The same runner as a link: "Hosted runner", "Runner pool build-linux". */
+function runnerLabel(phrase: string): string {
+  const words = phrase.replace(/^(a|the) /, '');
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 export interface FlowNeighbour {
@@ -78,7 +100,7 @@ export interface FlowNeighbour {
   icon: string;
 }
 
-function isUuid(value: unknown): value is string {
+export function isUuid(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
@@ -94,7 +116,12 @@ function isUuid(value: unknown): value is string {
  */
 export function flowNeighbours(
   flow: Flow,
-  names: { tracker?: string; agent?: string; model?: string } = {}
+  names: {
+    tracker?: string;
+    agent?: string;
+    model?: string;
+    runner?: string;
+  } = {}
 ): FlowNeighbour[] {
   const out: FlowNeighbour[] = [];
   const trackerId = isUuid(flow.trigger_event_source)
@@ -129,13 +156,7 @@ export function flowNeighbours(
     });
   out.push({
     kind: 'runner',
-    label: flow.runner_pool
-      ? `Runner pool ${flow.runner_pool}`
-      : config.execution_path === 'persistent'
-        ? 'Persistent agent'
-        : runsOnThisInstallation()
-          ? 'This installation'
-          : 'Hosted runner',
+    label: runnerLabel(runnerPhrase(flow, names.runner)),
     href: consoleHref('/console/runners'),
     icon: 'hdd-stack',
   });

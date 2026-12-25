@@ -293,6 +293,10 @@ export const evidenceStyles = [
     summary {
       color: var(--console-link-color);
     }
+    /* The longest choice of these filters is "All capabilities". */
+    .bar sl-select {
+      min-width: 11.5rem;
+    }
     .stack {
       display: grid;
       grid-template-columns: minmax(0, 1fr);

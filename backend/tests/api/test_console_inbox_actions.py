@@ -14,6 +14,11 @@ from preloop.models import models
 from preloop.models.crud import console_inbox as crud
 from preloop.models.crud import console_inbox_usage as usage_reads
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
+from preloop.services.model_gateway_errors import (
+    CLAUDE_SUBSCRIPTION_RECONNECT_ERROR,
+    SUBSCRIPTION_RECONNECT_ERROR,
+    SUBSCRIPTION_RENEWING_ERROR,
+)
 from tests.api.test_console_advisories import fail, flow
 
 EVERYTHING = crud.InboxAccess(
@@ -471,6 +476,18 @@ def test_hidden_callers_are_not_named(
             "limit_unknown",
         ),
         ({"status_code": 401, "error_class": "upstream_auth"}, "credential"),
+        (
+            {"status_code": 401, "error_class": SUBSCRIPTION_RECONNECT_ERROR},
+            "sign_in",
+        ),
+        (
+            {"status_code": 401, "error_class": CLAUDE_SUBSCRIPTION_RECONNECT_ERROR},
+            "sign_in",
+        ),
+        (
+            {"status_code": 503, "error_class": SUBSCRIPTION_RENEWING_ERROR},
+            "sign_in_renewing",
+        ),
         ({"status_code": 429, "error_class": "upstream_quota_exhausted"}, "quota"),
         ({"status_code": 429, "error_class": "upstream_rate_limited"}, "rate_limited"),
         ({"status_code": 503, "error_class": "upstream_overloaded"}, "provider_down"),

@@ -453,9 +453,10 @@ export function renderExecutionRunner(
         >`
       : html`<span class="execution-runner-name">${resolved.name}</span>`;
   return html`<span class="execution-runner" data-testid="execution-runner"
-    >${name}${resolved.kind === 'hosted' && runsOnThisInstallation() ? '' : renderExecutionRunnerKind(resolved)}${
+    >${name}
+    ${resolved.kind === 'hosted' && runsOnThisInstallation() ? '' : renderExecutionRunnerKind(resolved)}${
       resolved.pool
-        ? html`<span class="execution-runner-pool">${resolved.pool}</span>`
+        ? html` <span class="execution-runner-pool">${resolved.pool}</span>`
         : ''
     }</span
   >`;

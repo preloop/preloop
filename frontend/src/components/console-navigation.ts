@@ -802,11 +802,23 @@ export class ConsoleNavigation extends LitElement {
         height: var(--frame-row);
       }
       .foot {
+        display: flex;
+        flex-direction: column;
         flex: none;
         max-height: 45%;
-        overflow: auto;
         border-top: 1px solid var(--console-hairline);
         padding-top: 5px;
+      }
+      /* Emergency stop stands under the part that scrolls, so an open
+         Settings group or a low window never moves it out of reach. */
+      .foot-list {
+        flex: 0 1 auto;
+        min-height: 0;
+        overflow: auto;
+        scrollbar-width: thin;
+      }
+      .foot > .nav-item {
+        flex: none;
       }
       .more .count {
         background: none;
@@ -1132,7 +1144,7 @@ export class ConsoleNavigation extends LitElement {
   private _revealGroup(panelId: string, settled = false): void {
     const panel = this.renderRoot.querySelector<HTMLElement>(`#${panelId}`);
     const row = panel?.previousElementSibling;
-    const list = panel?.closest<HTMLElement>('.navmain');
+    const list = panel?.closest<HTMLElement>('.navmain, .foot-list');
     if (!panel || !row || !list) return;
     // Wait once. The motion can end before its mark is removed, and asking
     // again until the mark is gone would never let the page remove it.
@@ -1536,9 +1548,18 @@ export class ConsoleNavigation extends LitElement {
       <nav class="foot" aria-label="Account actions">
         ${
           this._ready
-            ? this._actions.visible.map((entry) =>
-                this._item(entry, nothing, popup ? 'vnav' : 'static')
-              )
+            ? html`<div class="foot-list">
+                  ${this._actions.visible
+                    .filter((entry) => entry.id !== 'emergency')
+                    .map((entry) =>
+                      this._item(entry, nothing, popup ? 'vnav' : 'static')
+                    )}
+                </div>
+                ${this._actions.visible
+                  .filter((entry) => entry.id === 'emergency')
+                  .map((entry) =>
+                    this._item(entry, nothing, popup ? 'vnav' : 'static')
+                  )}`
             : this._loadFailed
               ? nothing
               : this.foot.map(

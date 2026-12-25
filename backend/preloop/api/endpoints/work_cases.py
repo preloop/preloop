@@ -1151,6 +1151,9 @@ class SessionResult(BaseModel):
     ended_at: Optional[datetime] = None
     stop_reason: Optional[str] = None
     summary: Optional[str] = None
+    #: Why the latest attempt wrote no summary. It can stand beside an older
+    #: summary, which stays.
+    summary_failure_reason: Optional[str] = None
     #: Set only without a summary, while the account has summaries off.
     summaries_off_since: Optional[datetime] = None
     summaries_off_reason: Optional[str] = None
@@ -1379,6 +1382,7 @@ def read_session_case(
         ended_at=_aware(getattr(runtime, "ended_at", None)),
         stop_reason=getattr(conversation, "stop_reason", None),
         summary=(getattr(runtime, "summary", None) or None),
+        summary_failure_reason=getattr(runtime, "summary_failure_reason", None),
         run_status=run_status,
         run_href=f"/console/runs/{run_id}" if run_status else None,
     )

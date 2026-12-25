@@ -83,7 +83,7 @@ describe('ExecutionRecordsCard', () => {
     const text = el.shadowRoot!.textContent || '';
     expect(text).to.contain('False');
     expect(text).to.contain('not a storage guarantee');
-    expect(text).to.contain('not_checked');
+    expect(text).to.contain('Not checked yet');
     (
       el.shadowRoot!.querySelector(
         '[data-testid="download-evidence"]'

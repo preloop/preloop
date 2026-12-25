@@ -706,7 +706,7 @@ export class BriefingGateway extends LitElement {
         ${plane.failures.map((group) => {
           const who = callersText(group);
           return html`<li>
-            ${statusText(group.status_code)} ·
+            ${statusText(group.status_code, group.cause)} ·
             ${plural(group.count ?? 0, 'request')}
             <span class="meta"
               >${who ? `${who} · ` : ''}${group.model ? `${group.model} · ` : ''}last

@@ -118,8 +118,6 @@ def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
     totals = (
         select(
             func.count().label("requests"),
-            func.count().filter(failed_request_condition()).label("failed"),
-            func.count().filter(USAGE.status_code == 429).label("rate_limited"),
             func.sum(tokens()).label("tokens"),
             func.sum(USAGE.prompt_tokens).label("input"),
             func.sum(USAGE.completion_tokens).label("output"),
@@ -150,8 +148,6 @@ def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
     facts: dict[str, Any] = {}
     for key in (
         "requests",
-        "failed",
-        "rate_limited",
         "unpriced",
         "zero_priced",
         "missing_tokens",
@@ -168,6 +164,15 @@ def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
     ):
         known = [row[key] for row in rows if row[key] is not None]
         facts[key] = sum(known) if known else None
+    # Apart, so the totals stay index-only: only the failed rows are read for
+    # whose call it was.
+    failures = read.db.execute(
+        select(
+            func.count().label("failed"),
+            func.count().filter(USAGE.status_code == 429).label("rate_limited"),
+        ).where(model_scope(read, w), failed_request_condition())
+    ).one()
+    facts["failed"], facts["rate_limited"] = failures
     by_time = {row["bucket"]: row for row in rows}
     for key, gap in (
         ("requests", None),

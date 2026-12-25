@@ -1,4 +1,5 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { render } from 'lit';
 import sinon from 'sinon';
 import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
@@ -56,8 +57,8 @@ describe('Home Inventory body', () => {
     for (const [tab, label] of [
       ['agents', 'Managed agents'],
       ['flows', 'Flows'],
-      ['models', 'Models and aliases'],
-      ['tools', 'Enabled tools'],
+      ['models', 'Models'],
+      ['tools', 'Tools'],
       ['devices', 'Devices'],
     ]) {
       expect(root.querySelector(`[data-tab="${tab}"]`)?.textContent).to.contain(
@@ -329,6 +330,21 @@ describe('Home Inventory body', () => {
     root.querySelector<HTMLButtonElement>('[data-tab=agents]')!.click();
     await el.updateComplete;
     expect(sort()).to.equal('last-active');
+  });
+
+  it('does not say that a flow without visible runs never ran', async () => {
+    const cells = (row: Record<string, unknown>) => {
+      const host = document.createElement('div');
+      render(
+        COLUMNS.flows.map((c) => html`<i>${c.value(row as never)}</i>`),
+        host
+      );
+      return [...host.children].map((cell) => cell.textContent!.trim());
+    };
+    expect(cells({ id: 'a', name: 'theirs', runs: null })).to.deep.equal(
+      Array(5).fill('—')
+    );
+    expect(cells({ id: 'b', name: 'mine', runs: 0 })[0]).to.equal('No runs');
   });
 
   it('keeps the same sort and range on View all', async () => {

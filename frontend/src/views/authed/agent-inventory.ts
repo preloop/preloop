@@ -634,12 +634,22 @@ export class AgentInventory extends AgentCollection<AgentRow> {
           : nothing
       }
       ${this.filters.group ? html`<small>${agentKindLabel(r.agent_kind)} · ${groups?.[r.agent_kind] ?? ''}</small>` : nothing}`,
-      compactSummary:
+      // A narrow row has room for two columns. Whose agent it is and where it
+      // runs are what tells two of them apart, so they stay under the name.
+      compactSummary: html`${
+        this.columns.slice(1, 3).some((c) => c.id === 'owner')
+          ? nothing
+          : html`<span style="display: block; white-space: normal"
+              >${r.owner || 'Unassigned'}${a?.owner_claimed ? ' (claimed)' : ''}
+              · ${r.device || 'Unknown device'}</span
+            >`
+      }${
         usage && hasLegacyZero(usage)
           ? html`<span style="display: block; white-space: normal"
               >${cost.text}</span
             >`
-          : nothing,
+          : nothing
+      }`,
       facts: this.columns.slice(1).map((c) => facts[c.id]),
       actions: html`<section>
         <span class="full"

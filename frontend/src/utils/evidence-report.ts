@@ -263,3 +263,24 @@ export function sameEvidencePack(
     (current.unsigned_reason || '') === (next.unsigned_reason || '')
   );
 }
+
+/** What was checked on an evidence pack, in words a reader knows. */
+export function integrityLabel(value?: string | null): string {
+  switch (value) {
+    case 'verified':
+      return 'Checked, unchanged';
+    case 'not_checked':
+      return 'Not checked yet';
+    case 'failed':
+      return 'Failed: the file changed';
+    default:
+      return value ? value.replace(/_/g, ' ') : 'Unknown';
+  }
+}
+
+/** The server's note, without the part it writes for callers of the API. */
+export function integrityNote(note?: string | null): string {
+  return /This endpoint does not read the archive/.test(note ?? '')
+    ? 'A download is checked against the SHA-256.'
+    : note || '';
+}

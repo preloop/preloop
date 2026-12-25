@@ -163,7 +163,7 @@ describe('ExecutionReportPanel', () => {
       el.shadowRoot!.querySelectorAll('[data-testid="register-table"] tbody tr')
     ).map((row) => row.children[2].textContent?.trim());
     expect(statuses?.slice(0, 2)).to.eql(['gap', 'partial']);
-    expect(el.shadowRoot!.textContent).to.contain('not_checked');
+    expect(el.shadowRoot!.textContent).to.contain('Not checked yet');
     expect(el.shadowRoot!.textContent).to.contain('abc123');
   });
 

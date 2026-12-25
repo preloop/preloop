@@ -19,6 +19,7 @@ import {
 } from '../../components/console-windowed-list';
 import '../../components/console-windowed-list';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import { removableFrom } from '../../utils/records-format';
 
 export type Selection = Record<string, string | number | boolean | string[]>;
 export interface Retention {
@@ -34,13 +35,7 @@ export function kept(value: Retention): string {
   if (value.held) return 'Held until released';
   if (!value.purge_enabled || value.dry_run || !value.eligible_at)
     return 'No scheduled removal';
-  return (
-    'Eligible from ' +
-    new Date(value.eligible_at).toLocaleDateString(undefined, {
-      timeZone: 'UTC',
-    }) +
-    ' UTC'
-  );
+  return removableFrom(value.eligible_at);
 }
 
 export async function recordRead<T>(

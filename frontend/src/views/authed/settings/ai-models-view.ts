@@ -115,6 +115,7 @@ import {
   markerSinceLabel,
   modelAttentionState,
   unpricedAttentionState,
+  withFailuresSinceMarker,
   type ModelAttentionState,
   type UnpricedAttentionState,
   type UnpricedDismissReason,
@@ -939,7 +940,7 @@ export class AIModelsView extends LitElement {
     const pairs: string[] = [];
     const keys = new Map<string, string>();
     for (const item of this.modelOverview.values()) {
-      const state = this.attentionStateFor(item);
+      const state = this.fingerprintStateFor(item);
       if (state.status === 'failing' && state.markerFailureAt) {
         pairs.push(`${item.ai_model_id}:${state.markerFailureAt}`);
         keys.set(
@@ -981,6 +982,18 @@ export class AIModelsView extends LitElement {
 
   /** Where one model stands, by the rule the Overview and the inbox use. */
   private attentionStateFor(
+    item: AIModelOverviewItem | undefined,
+    model?: AIModel | undefined
+  ): ModelAttentionState {
+    const state = this.fingerprintStateFor(item, model);
+    const id = model?.id || item?.ai_model_id;
+    return withFailuresSinceMarker(
+      state,
+      id ? this.markerCounts.get(this.markerCountKey(id, state)) : null
+    );
+  }
+
+  private fingerprintStateFor(
     item: AIModelOverviewItem | undefined,
     model?: AIModel | undefined
   ): ModelAttentionState {
@@ -1961,7 +1974,8 @@ export class AIModelsView extends LitElement {
     const count =
       state.failuresSinceMarker ??
       this.markerCounts.get(this.markerCountKey(modelId, state));
-    if (count === undefined) return null;
+    // Nothing since the marker is not news, and denies the badge beside it.
+    if (!count) return null;
     const reason = state.dismissal?.reason;
     return html`
       <div class="cell-secondary" data-testid=${`since-marker-${modelId}`}>

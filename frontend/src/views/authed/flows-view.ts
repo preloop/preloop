@@ -597,22 +597,35 @@ export class FlowsView extends LitElement {
         }
 
         .flow-tools {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: var(--sl-spacing-x-small);
           flex: 1 1 36rem;
           min-width: 0;
+        }
+        .flow-tools[hidden] {
+          display: none;
+        }
+        .flow-tools > list-toolbar {
+          flex: 1 1 0;
+          min-width: min(100%, 53rem);
         }
         .page-actions sl-button.pending::part(base) {
           background: var(--console-hover-tint);
         }
-        /* One row under the filters: what the view is on the left, Flow
-           settings and More on the right. */
+        /* Pin view and More end the row of filters, or start the next one
+           where a narrow page has no room for them. */
         .page-links {
           display: flex;
           align-items: center;
           justify-content: flex-end;
           gap: var(--sl-spacing-x-small);
-          flex: 1 1 100%;
-          min-width: 0;
-          margin-top: var(--sl-spacing-x-small);
+          flex: 0 0 auto;
+          /* Pin view arrives late. Its place is kept, so the row never breaks
+             after it was drawn. */
+          min-width: min(100%, 10.25rem);
+          margin-inline-start: auto;
           min-height: var(--hit);
         }
         /* The first page may arrive before the independent count chooses
@@ -643,7 +656,7 @@ export class FlowsView extends LitElement {
         }
         .extra-filters,
         .flow-sort {
-          margin-top: var(--sl-spacing-small);
+          flex: 1 1 100%;
         }
         .flow-sort {
           color: var(--console-meta-color);
@@ -702,8 +715,8 @@ export class FlowsView extends LitElement {
         .preset-dialog .flow-header {
           flex-wrap: wrap;
         }
-        /* Align the count with the first row as the page links appear. */
-        .paged:not([flat])::part(count) {
+        /* The count stays with the first row when the links need a second. */
+        .paged::part(count) {
           align-self: flex-start;
           line-height: var(--hit);
         }
@@ -726,6 +739,8 @@ export class FlowsView extends LitElement {
             min-width: 10ch;
           }
           .paged list-toolbar:not([selecting]) {
+            flex: 0 0 auto;
+            min-width: 0;
             width: calc(100% - 7rem);
           }
           .paged list-toolbar::part(views) {
@@ -2962,23 +2977,12 @@ export class FlowsView extends LitElement {
           ${choosing ? nothing : this.renderToolbar()}
           <div class="page-links" ?hidden=${this.selection.count > 0}>
             ${
-              grouped
+              // The menu in the row says it already, where the row has it.
+              grouped && this.paneWidth < 920
                 ? html`<span class="group-note">${this.groupNote}</span>`
                 : nothing
             }
             ${pinControl('flows', { group: this.groupBy || 'none', status: this.filters.statuses, preset: this.filters.presets, range: this.range, sort: this.query.sort, view: this.currentView })}
-            ${shape.tools
-              ?.filter((link) => link.label === 'Flow settings')
-              .map(
-                (link) =>
-                  html`<sl-button
-                    size="small"
-                    variant="text"
-                    @pointerdown=${pressConsoleLink}
-                    href=${consoleHref(link.href)}
-                    >${link.label}</sl-button
-                  >`
-              )}
             ${this.renderPageMore(shape.tools ?? [])}
           </div>
           ${disclose(
@@ -3661,12 +3665,12 @@ export class FlowsView extends LitElement {
   }
 
   /**
-   * The header keeps Set up review and New flow, as in the design. Flow
-   * settings sits by the filters and the rest in one More menu there. Presets
-   * opens over the page and returns focus to More when it closes.
+   * The header keeps Set up review and New flow, as in the design. The rest
+   * sits in one More menu by the filters. Presets opens over the page and
+   * returns focus to More when it closes.
    */
   private renderPageMore(tools: readonly { label: string; href: string }[]) {
-    const links = tools.filter((link) => link.label === 'Runs');
+    const links = tools.filter((link) => PAGE_MORE.includes(link.label));
     return html`<sl-dropdown
       class="page-more"
       placement="bottom-start"

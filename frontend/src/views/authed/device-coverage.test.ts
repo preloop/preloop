@@ -237,7 +237,7 @@ describe('Devices coverage (new console)', () => {
     ).to.equal(undefined);
     expect(stripParts({ agents: 40, machines: 30 })).to.equal(null);
     expect(headerSentence(COUNTS)).to.equal(
-      '29 of 30 machines reported · 28 have current settings · Last 24 hours'
+      '29 of 30 machines reported · Last 24 hours'
     );
     expect(
       headerSentence({
@@ -248,9 +248,14 @@ describe('Devices coverage (new console)', () => {
         unmatched: null,
         reporting: 29,
       })
-    ).to.equal(
-      '29 machines reported, expected total unknown · 28 have current settings · Last 24 hours'
-    );
+    ).to.equal('29 machines reported · Last 24 hours');
+    // Without a roster the total is the one the list counts.
+    expect(
+      headerSentence(
+        { ...COUNTS, expected: null, matched: null, reporting: 4 },
+        8
+      )
+    ).to.equal('4 of 8 machines reported · Last 24 hours');
     expect(windowLabel('2026-12-10T00:00:00Z', END)).to.equal('Last 7 days');
   });
 
@@ -279,10 +284,20 @@ describe('Devices coverage (new console)', () => {
     expect(compare).to.contain('1 not on the roster');
     expect(compare).to.contain('1 missing');
     expect(compare).to.contain('1 locked');
+    expect(compare).to.contain('28 machines have the current settings');
+    // One line of counters. The rest opens with one click, on any screen.
+    const more = root.querySelector<HTMLDetailsElement>('.coverage-more')!;
+    expect(more.open).to.equal(false);
+    expect(more.querySelector('summary')!.checkVisibility()).to.equal(true);
+    expect(
+      [...root.querySelectorAll('.compare')].filter((p) => p.checkVisibility())
+    ).to.have.length(1);
+    for (const select of root.querySelectorAll('select'))
+      expect(getComputedStyle(select).appearance).to.equal('none');
     expect(compare).to.contain('2 fleet records without a device fingerprint');
     expect(compare).to.contain('Expected list from a roster import');
     expect(skeletonText(root)).to.contain(
-      '29 of 30 machines reported · 28 have current settings · Last 24 hours'
+      '29 of 30 machines reported · Last 24 hours'
     );
     // Rollout channels as counts on one line, each a filter.
     const channels = root.querySelector('[data-testid=rollout-channels]')!;
@@ -370,12 +385,10 @@ describe('Devices coverage (new console)', () => {
     });
     const root = await mount();
     await waitUntil(() => root.querySelector('[data-testid=coverage-compare]'));
-    const compare = root.querySelector(
-      '[data-testid=coverage-compare]'
-    )!.textContent!;
-    expect(compare.replace(/\s+/g, ' ')).to.contain(
-      '29 reporting. The expected total is unknown'
-    );
+    const compare = [...root.querySelectorAll('.compare')]
+      .map((p) => p.textContent)
+      .join(' ');
+    expect(compare).to.contain('No list of expected machines');
     expect(compare).not.to.contain('expected list from');
     expect(root.querySelector('[data-testid=devices-strip]')).to.equal(null);
   });

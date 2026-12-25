@@ -13,8 +13,10 @@ import {
 import { request, DirectoryError } from './tool-directory';
 import {
   CAPABILITY_FILTER_LABELS,
+  DECISION_WORDS,
   EXTENSION_KIND_LABELS,
   SOURCE_LABELS,
+  decisionWord,
 } from './extension-decision';
 import {
   inventory,
@@ -94,27 +96,16 @@ const filters = {
   attribution: '',
 };
 const columns = extensionsRoute.columns;
-const states = [
+const states: [string, string][] = [
   ['waiting', 'Needs review'],
-  ['unknown', 'Undecided'],
-  ['content_changed', 'Content changed'],
-  ['content_unverified', 'Unverified'],
-  ['approved', 'Approved'],
-  ['unapproved', 'Denied'],
+  ...Object.entries(DECISION_WORDS),
   ['legacy', 'Legacy approval'],
   ['reported', 'Reported only'],
 ];
-const words: Record<string, string> = {
-  unknown: 'Review',
-  approved: 'Approved',
-  unapproved: 'Denied',
-  content_changed: 'Changed',
-  content_unverified: 'Unverified',
-};
 function summary(r: Row): string {
   if (!r.decidable) return 'Withheld';
-  if (r.legacy) return 'Legacy';
-  return words[r.effective_state || r.approval_state] || 'Unknown';
+  if (r.legacy) return 'Legacy approval';
+  return decisionWord(r.effective_state || r.approval_state);
 }
 
 export function reportingHint(
@@ -691,7 +682,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
         this.pending.has(route(r))
           ? 'Saving…'
           : r.effective_state === 'unapproved'
-            ? html`<sl-badge pill variant="danger">Denied</sl-badge>`
+            ? html`<sl-badge pill variant="danger">${summary(r)}</sl-badge>`
             : statusChip(
                 r.effective_state === 'approved' && !r.legacy
                   ? 'active'

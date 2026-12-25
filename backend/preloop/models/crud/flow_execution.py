@@ -7462,6 +7462,31 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         Returns:
             The page of groups in the dimension's display order.
         """
+        from preloop.models.crud.api_usage import (
+            exclude_replay_usage_condition,
+            flow_price_columns,
+        )
+
+        receipt = models.ApiUsage
+        # The Flows page reads the same receipts with the same price rule. The
+        # run's own rollup is written once and misses a price set later, so it
+        # only speaks for a run without receipts, as in the run's own row. One
+        # index lookup per run, as in ``get_execution_stats_for_flows``.
+        spend = (
+            select(
+                case(
+                    (func.count(receipt.id) > 0, flow_price_columns()[0]),
+                    else_=func.nullif(FlowExecution.estimated_cost, 0),
+                )
+            )
+            .where(
+                receipt.flow_execution_id == FlowExecution.id,
+                receipt.action_type == "model_gateway",
+                exclude_replay_usage_condition(),
+            )
+            .correlate(FlowExecution)
+            .scalar_subquery()
+        )
         key = _run_group_key(by).label("key")
         outcome = run_outcome_expression()
         subject = FlowExecution.trigger_event_details[TRIGGER_SUBJECT_KEY]
@@ -7479,7 +7504,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 FlowExecution.id.label("id"),
                 FlowExecution.flow_id.label("flow_id"),
                 FlowExecution.start_time.label("start_time"),
-                FlowExecution.estimated_cost.label("cost"),
+                spend.label("cost"),
                 (outcome == literal("failed")).label("is_failed"),
                 Flow.name.label("flow_name"),
                 subject["text"].astext.label("subject"),

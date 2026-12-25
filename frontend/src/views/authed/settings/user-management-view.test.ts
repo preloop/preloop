@@ -249,6 +249,9 @@ describe('UserManagementView', () => {
     expect(
       root.querySelector('.table-card ~ .artifact-policy details:not([open])')
     ).to.exist;
+    expect(root.querySelector('.artifact-policy')!.textContent).to.contain(
+      'cannot be set in the console yet'
+    );
     expect(root.querySelector('tbody tr')).to.exist;
     expect(
       root.querySelector('a[href="/console/settings/invitations?tab=accepted"]')

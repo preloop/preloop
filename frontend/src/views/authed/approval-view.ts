@@ -64,6 +64,7 @@ import {
   getApprovalSource,
   visibleApprovalArguments,
 } from '../../utils/approval-identity';
+import { agentCallTitle, commandLine } from '../../utils/call-title';
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
   approvalOutcomeLabel,
@@ -132,6 +133,9 @@ import '@shoelace-style/shoelace/dist/components/divider/divider.js';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
 import { debugLog } from '../../utils/debug';
+
+/** A heading this short is never cut, at any width that hides the command. */
+const SHORT_HEADING = 80;
 
 /** One workflow-history entry as returned by the history API. */
 /**
@@ -345,6 +349,23 @@ export class ApprovalView extends AuthedElement {
         min-height: 32px;
         color: var(--console-link-color);
         cursor: pointer;
+      }
+      .hidden-call > * {
+        display: block;
+      }
+      .hidden-call code {
+        font-family: var(--sl-font-mono);
+        color: var(--sl-color-neutral-900);
+        overflow-wrap: anywhere;
+      }
+      @media (min-width: 768px) {
+        .hidden-call {
+          max-width: 26rem;
+        }
+        /* The title beside it already ends with the command. */
+        .hidden-call code.titled {
+          display: none;
+        }
       }
       @media (max-width: 767px) {
         /* In the pinned bar: the notice takes what the buttons leave. */
@@ -2982,7 +3003,14 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     const chip = this.caseChip(request, parts.displayStatus);
     const heading = isQuestion
       ? `${who} asked a question`
-      : `${who} asked to run ${callLabel(request)}`;
+      : (agentCallTitle(who, callLabel(request), request.tool_args) ??
+        `${who} asked to run ${callLabel(request)}`);
+    const command = commandLine(request.tool_args);
+    // The heading is cut after two lines, so long words could push the command
+    // out of it. Beside the buttons it is left out only under a short heading.
+    const titled =
+      heading.length <= SHORT_HEADING &&
+      agentCallTitle(who, callLabel(request), request.tool_args) !== null;
     const facts = [
       request.requested_at ? formatRelativeTime(request.requested_at) : '',
       parts.countdown ?? '',
@@ -3012,15 +3040,27 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     const auditHref = data?.record.can_open ? data.record.href : null;
     const primary = decidable
       ? html`${
-            this.hiddenCallLines && !isQuestion
+            command || (this.hiddenCallLines && !isQuestion)
               ? html`<span
                   slot="actions"
                   class="hidden-call"
                   data-testid="hidden-call"
-                  >${hiddenLinesText(this.hiddenCallLines)}.
-                  <button type="button" @click=${this.showWholeCall}>
-                    Show everything
-                  </button></span
+                  >${
+                    command
+                      ? html`<code class=${titled ? 'titled' : nothing}
+                          >${callLabel(request)}: ${command.text}</code
+                        >`
+                      : nothing
+                  }${
+                    this.hiddenCallLines && !isQuestion
+                      ? html`<span
+                          >${hiddenLinesText(this.hiddenCallLines)}.
+                          <button type="button" @click=${this.showWholeCall}>
+                            Show everything
+                          </button></span
+                        >`
+                      : nothing
+                  }</span
                 >`
               : nothing
           }<sl-button

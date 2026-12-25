@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models.crud.api_usage import REPLAY_VALIDATION_PURPOSE
 from preloop.models.crud.runtime_session_activity import TOOL_CALL_SUCCESS_STATUSES
+from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
 
 # Same predicate as ``cache_covered_condition``: a reported read or a
 # reported write means the provider sent a cache split.
@@ -133,6 +134,15 @@ def _names(value: Any) -> tuple[str, ...]:
         return ()
     return tuple(str(name) for name in value if name)
 
+
+# A failure of one of Preloop's own calls is nobody's failed request.
+_OWN_STATUS_SQL = f"""
+    CASE WHEN status_code >= 400 AND (
+        (meta_data ->> 'purpose') IN (
+            {", ".join(repr(name) for name in sorted(GATEWAY_USAGE_PURPOSES))}
+        ) OR LEFT(meta_data ->> 'purpose', 11) = 'governance_'
+    ) THEN NULL ELSE status_code END
+"""
 
 _CUSTOMER_USAGE_FILTER = """
     AND (
@@ -500,7 +510,7 @@ def gateway_latency_signals(
                     SELECT
                         COALESCE(model_alias, '') AS model_alias,
                         user_id,
-                        status_code,
+                        {_OWN_STATUS_SQL} AS status_code,
                         duration,
                         error_class,
                         COALESCE(estimated_cost, 0) AS estimated_cost
@@ -668,7 +678,7 @@ def session_efficiency_signals(
                         user_id,
                         timestamp,
                         COALESCE(model_alias, '') AS model_alias,
-                        status_code,
+                        {_OWN_STATUS_SQL} AS status_code,
                         NULLIF(error_class, '') AS error_class,
                         COALESCE(is_retry, false) AS is_retry,
                         COALESCE(prompt_tokens, 0) AS prompt_tokens,

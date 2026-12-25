@@ -371,6 +371,13 @@ describe('console frame in the shell', () => {
     return el;
   }
 
+  /** The bar at the bottom holds the only Menu of a phone. */
+  function openMenu(el: ConsoleShell): void {
+    el.shadowRoot!.querySelector('console-bottom-bar')!
+      .shadowRoot!.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!
+      .click();
+  }
+
   function nav(el: ConsoleShell) {
     return el.shadowRoot!.querySelector('console-navigation')!;
   }
@@ -883,7 +890,7 @@ describe('console frame in the shell', () => {
       await setViewport({ width: 390, height: 844 });
       const el = await mount();
       expect(getComputedStyle(toggle(el)).display).to.equal('none');
-      el.shadowRoot!.querySelector<HTMLButtonElement>('.frame-menu')!.click();
+      openMenu(el);
       await waitUntil(() => nav(el).shadowRoot!.querySelector('aside.vnav'));
       expect(
         nav(el).shadowRoot!.querySelector<HTMLElement>('aside.vnav')!.inert
@@ -1700,12 +1707,58 @@ describe('console frame in the shell', () => {
       .empty;
   });
 
+  it('offers one Menu on a phone, in the bar at the bottom', async () => {
+    await setViewport({ width: 390, height: 844 });
+    choice = true;
+    const el = await mount();
+    const roots = [
+      el.shadowRoot!,
+      el.shadowRoot!.querySelector('console-header')!.shadowRoot!,
+      el.shadowRoot!.querySelector('console-bottom-bar')!.shadowRoot!,
+    ];
+    const menus = roots.flatMap((r) =>
+      [...r.querySelectorAll<HTMLElement>('button[aria-label="Menu"]')].filter(
+        (b) => b.checkVisibility()
+      )
+    );
+    expect(menus).to.have.length(1);
+    menus[0].click();
+    await waitUntil(() => nav(el).shadowRoot!.querySelector('aside.vnav'));
+  });
+
+  it('keeps Emergency stop in view beside an open Settings group', async () => {
+    await setViewport({ width: 390, height: 480 });
+    choice = true;
+    showEverything = true;
+    const el = await mount();
+    openMenu(el);
+    const root = nav(el).shadowRoot!;
+    const inMenu = (selector: string) =>
+      root.querySelector<HTMLElement>('aside.vnav ' + selector)!;
+    await waitUntil(() => inMenu('[aria-label="More Settings pages"]'));
+    inMenu('[aria-label="More Settings pages"]').click();
+    await waitUntil(() => inMenu('#vnav-group-settings'));
+    await waitUntil(
+      () =>
+        inMenu('.foot-list').scrollHeight > inMenu('.foot-list').clientHeight,
+      'the open group needs scrolling'
+    );
+    const stop = inMenu('[data-entry="emergency"]');
+    const box = stop.getBoundingClientRect();
+    // Under the scrolling part, not inside it: no scroll can move it.
+    expect(stop.closest('.foot-list')).to.equal(null);
+    expect(box.top).to.be.at.least(
+      inMenu('.foot-list').getBoundingClientRect().bottom - 1
+    );
+    expect(box.bottom).to.be.at.most(480);
+  });
+
   it('keeps the account row at full height in a crowded phone drawer', async () => {
     await setViewport({ width: 390, height: 844 });
     choice = true;
     showEverything = true;
     const el = await mount();
-    el.shadowRoot!.querySelector<HTMLButtonElement>('.frame-menu')!.click();
+    openMenu(el);
     const row = (): HTMLElement | null =>
       nav(el).shadowRoot!.querySelector('[data-testid=drawer-account]');
     await waitUntil(() => row());

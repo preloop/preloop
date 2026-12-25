@@ -10,6 +10,13 @@ import { hasPermission } from '../permissions';
 import { canReviewToolRule } from '../utils/rule-authority';
 import { argumentSummary } from '../utils/argument-summary';
 import { visibleApprovalArguments } from '../utils/approval-identity';
+import {
+  agentCallTitle,
+  argumentsBesideTitle,
+  commandLine,
+} from '../utils/call-title';
+import { visibleText } from '../utils/visible-text';
+import './bounded-content';
 import { pressConsoleLink } from '../console-transition';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -220,7 +227,12 @@ export function decidedTitle(row: InboxRow): string {
   if (row.kind === 'questions')
     return `${evidence.agent} asked: ${evidence.question || row.title}`;
   if (row.kind !== 'approvals') return row.title;
-  return `${askedBy(evidence)} asked to run ${inboxToolLabel(evidence)}`;
+  const who = askedBy(evidence);
+  const tool = inboxToolLabel(evidence);
+  return (
+    agentCallTitle(who, tool, evidence.arguments) ??
+    `${who} asked to run ${tool}`
+  );
 }
 
 /** Who decided, then the arguments that tell two calls apart. */
@@ -235,7 +247,7 @@ export function decidedLine(row: InboxRow): string {
   if (!question) {
     if (evidence.did_not_run) parts.push('The agent had stopped waiting');
     else if (evidence.awaiting_poll) parts.push(RUNS_LATER);
-    const args = argumentSummary(visibleApprovalArguments(evidence.arguments));
+    const args = argumentSummary(argumentsBesideTitle(evidence.arguments));
     if (args.line)
       parts.push(args.line + (args.hidden ? ` · ${args.hidden} more` : ''));
   }
@@ -338,7 +350,9 @@ export function inlineArguments(args: Record<string, unknown>): string | null {
   const entries = Object.entries(args ?? {});
   if (!entries.length || entries.length > 8) return null;
   if (entries.some(([, v]) => v !== null && typeof v === 'object')) return null;
-  const line = entries.map(([k, v]) => `${k}: ${String(v)}`).join(' · ');
+  const line = visibleText(
+    entries.map(([k, v]) => `${k}: ${String(v)}`).join(' · ')
+  );
   return line.length <= 240 ? line : null;
 }
 
@@ -405,7 +419,12 @@ export function requestTitle(row: InboxRow): string {
     row.title !== `${evidence.agent} asks to run ${evidence.tool}`
   )
     return row.title;
-  return `${askedBy(evidence)} asks to run ${inboxToolLabel(evidence)}`;
+  const who = askedBy(evidence);
+  const tool = inboxToolLabel(evidence);
+  return (
+    agentCallTitle(who, tool, evidence.arguments) ??
+    `${who} asks to run ${tool}`
+  );
 }
 
 /**
@@ -423,11 +442,15 @@ export function requestLine(row: InboxRow): string {
   if (row.kind === 'approvals') {
     const tool = inboxToolLabel(evidence);
     if (!names(title, tool)) parts.push(tool);
-    const args = argumentSummary(visibleApprovalArguments(evidence.arguments));
-    parts.push(
-      (args.line || 'No arguments') +
-        (args.hidden ? ` · ${args.hidden} more` : '')
+    const all = visibleApprovalArguments(evidence.arguments);
+    const args = argumentSummary(
+      title === row.title ? all : argumentsBesideTitle(evidence.arguments)
     );
+    if (args.line || !Object.keys(all).length)
+      parts.push(
+        (args.line || 'No arguments') +
+          (args.hidden ? ` · ${args.hidden} more` : '')
+      );
     const rule = heldBy(evidence);
     if (rule) parts.push(`Held by ${shortRule(rule)}`);
     const votes = evidence.votes ?? [];
@@ -756,6 +779,29 @@ export class InboxDecision extends LitElement {
       .actions a {
         color: var(--console-link-color);
       }
+      /* However long the call is, the decision stays on screen with the call
+         it is about: it follows the text, and sticks to the bottom edge while
+         more of the text is below. */
+      .decision {
+        position: sticky;
+        /* Down to the edge of the scroller, over its own padding. */
+        bottom: calc(-1 * var(--console-page-padding-bottom, 0px));
+        z-index: 1;
+        padding-block: var(--sl-spacing-x-small);
+        background: var(--console-surface);
+      }
+      bounded-content {
+        --bounded-content-height: min(38vh, 22rem);
+      }
+      .call {
+        margin: 0 0 var(--sl-spacing-x-small);
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .call code {
+        font-family: var(--sl-font-mono);
+        color: var(--sl-color-neutral-900);
+      }
       textarea {
         width: 100%;
         box-sizing: border-box;
@@ -798,6 +844,11 @@ export class InboxDecision extends LitElement {
       .readback a {
         color: var(--console-link-color);
         font-size: var(--console-text-body);
+      }
+      @media (max-width: 767px) {
+        .decision {
+          bottom: calc(-1 * var(--console-page-padding-x-compact, 0px));
+        }
       }
       @media (max-width: 767px), (pointer: coarse) {
         sl-button {
@@ -1178,6 +1229,7 @@ export class InboxDecision extends LitElement {
                 inline ??
                 html`<approval-request-content
                   outline
+                  full
                   .inspection=${evidence.inspection}
                   .args=${args}
                 ></approval-request-content>`
@@ -1193,7 +1245,29 @@ export class InboxDecision extends LitElement {
         : nothing,
       this.renderVotes(evidence),
     ].filter((fact) => fact !== nothing);
-    return facts.length ? html`<dl>${facts}</dl>` : nothing;
+    if (!facts.length) return nothing;
+    // A bulk confirmation lists many calls and has its own scroller.
+    return all
+      ? html`<dl>${facts}</dl>`
+      : html`<bounded-content><dl>${facts}</dl></bounded-content>`;
+  }
+
+  /** The call in one line beside its decision, when the text is long. */
+  private renderCall(evidence: ApprovalEvidence): unknown {
+    const args = visibleApprovalArguments(evidence.arguments);
+    const summary = argumentSummary(args);
+    if (!summary.hidden && !summary.shortened) return nothing;
+    const command = commandLine(args);
+    return html`<p class="call">
+      ${inboxToolLabel(evidence)}:
+      <code>${command?.text ?? summary.line}</code>${
+        command?.text.endsWith('…')
+          ? ` · ${command.length.toLocaleString('en-US')} characters`
+          : !command && summary.hidden
+            ? ` · ${summary.hidden} more`
+            : nothing
+      }
+    </p>`;
   }
 
   /** The quiet link that opens an optional reason, beside the actions. */
@@ -1502,9 +1576,18 @@ export class InboxDecision extends LitElement {
                         >Open case</a
                       >
                     </div>`
-                : html`${this.compact ? nothing : html`<p class="consequence">${this.consequence(evidence)}</p>`}
-                    ${this.closed ? nothing : this.renderReason(evidence)}
-                    <div class="actions">${this.renderActions(evidence)}</div>`
+                : this.closed
+                  ? html`<div class="actions">
+                      ${this.renderActions(evidence)}
+                    </div>`
+                  : html`${this.compact ? nothing : html`<p class="consequence">${this.consequence(evidence)}</p>`}
+                      ${this.renderReason(evidence)}
+                      <div class="decision">
+                        ${this.renderCall(evidence)}
+                        <div class="actions">
+                          ${this.renderActions(evidence)}
+                        </div>
+                      </div>`
       }
       ${this.closed || !evidence.prompt_agent_id ? nothing : html`<p class="consequence" data-prompt-line>${claudePromptSettingLink(evidence.prompt_agent_id, currentConsoleSession()?.permissions)}</p>`}
       ${this.message ? html`<div role="alert">${this.message}</div>` : nothing}

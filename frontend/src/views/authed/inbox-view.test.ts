@@ -245,6 +245,20 @@ describe('Inbox, the routed queue', () => {
     beforeEach(startLive);
     afterEach(endLive);
 
+    it('leaves the same gap under the tabs as the other pages', async () => {
+      const view = await mount();
+      await ready(view);
+      const tabs = root(view).querySelector('.page-tabs')!;
+      const bar = root(view).querySelector('.filters')!;
+      const gap = () =>
+        bar.getBoundingClientRect().top - tabs.getBoundingClientRect().bottom;
+      await setViewport({ width: 1440, height: 900 });
+      expect(gap()).to.be.closeTo(16, 1);
+      await setViewport({ width: 390, height: 844 });
+      expect(gap()).to.be.closeTo(12, 1);
+      await setViewport({ width: 1440, height: 900 });
+    });
+
     it('appears after the return, with the count, the open item and its typed text', async () => {
       let rows = [approval(1), approval(2)];
       pages = () => json({ items: rows, next_cursor: null });

@@ -17,8 +17,10 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import aggregate_order_by, array
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import lazyload
 
 from preloop.models import models
+from preloop.models.crud import tool_inventory
 from preloop.models.crud.api_usage import missing_price_condition
 from preloop.models.crud.briefing_traffic import (
     ERRORS,
@@ -28,6 +30,7 @@ from preloop.models.crud.briefing_traffic import (
     tool_status,
 )
 from preloop.models.crud.console_briefing import Read, Result, StalePageError
+from preloop.models.crud.flow_list import listing_scope
 from preloop.models.crud.managed_agent import crud_managed_agent
 from preloop.models.crud.spend_visibility import (
     _direct,
@@ -50,7 +53,8 @@ A = models.ManagedAgent
 F = models.Flow
 
 
-def _tools(read: Read) -> Any:
+def enabled_tools(read: Read) -> Any:
+    """List what an outcome can name: enabled MCP, built-in and native tools."""
     server, tool, cfg = models.MCPServer, models.MCPTool, models.ToolConfiguration
     name = case(
         (
@@ -115,30 +119,30 @@ def _tools(read: Read) -> Any:
     return union_all(external, configured, enabled)
 
 
-def _models(read: Read) -> Any:
-    model = models.AIModel
-    known = select(
-        model.id.cast(String).label("id"),
-        model.name,
-        model.provider_name.label("provider"),
-    ).where(read.resource(model, account_hooks.VISIBLE_AI_MODEL))
-    if "cost" not in read.rights or account_hooks.get_authorizer() is not None:
-        return known
-    aliases = (
-        select(
-            ("alias-" + func.md5(U.model_alias)).label("id"),
-            U.model_alias.label("name"),
-            func.max(U.provider_name).label("provider"),
-        )
-        .where(
-            model_scope(read, read.window),
-            U.ai_model_id.is_(None),
-            U.model_alias.is_not(None),
-            U.model_alias != "",
-        )
-        .group_by(U.model_alias)
+def _tools(read: Read) -> Any:
+    """List every tool the Tools page lists, also one that is switched off."""
+    tool = tool_inventory.listed_tools(read.db, read.user)
+    return select(
+        tool.c.id.cast(String).label("id"),
+        tool.c.name,
+        tool.c.source_name.label("server"),
     )
-    return union_all(known, aliases)
+
+
+def _flows(read: Read) -> Any:
+    """Match the flows the Flows page lists, shared ones and presets included."""
+    condition = listing_scope(
+        read.db, read.account, include_shared=True, include_retired=False
+    )
+    if account_hooks.get_authorizer() is None:
+        return condition
+    shown = account_hooks.filter_viewable(
+        read.db,
+        read.user,
+        account_hooks.VISIBLE_FLOW,
+        read.db.scalars(select(F).where(condition).options(lazyload("*"))).all(),
+    )
+    return F.id.in_([flow.id for flow in shown])
 
 
 def _base(read: Read, tab: str) -> Any:
@@ -151,11 +155,14 @@ def _base(read: Read, tab: str) -> Any:
             A.last_seen_at.label("last_active"),
         ).where(read.agents())
     if tab == "flows":
-        return select(F.id.cast(String).label("id"), F.name).where(
-            read.flows(), F.is_preset.is_(False), F.retired_at.is_(None)
-        )
+        return select(F.id.cast(String).label("id"), F.name).where(_flows(read))
     if tab == "models":
-        return _models(read)
+        model = models.AIModel
+        return select(
+            model.id.cast(String).label("id"),
+            model.name,
+            model.provider_name.label("provider"),
+        ).where(model.id.in_(read.listed_models()))
     if tab == "tools":
         return _tools(read)
     if tab == "people":
@@ -234,7 +241,9 @@ def _usage(read: Read, tab: str, selected: Any = None) -> Any:
     scope = model_scope(read, read.window)
     query = select().select_from(U).where(scope)
     if tab == "flows":
-        scope = and_(scope, U.flow_id.is_not(None))
+        # The list names every flow this person can see. Their own work scope
+        # decides whose figures stand beside the names, as on the Flows page.
+        scope = and_(scope, U.flow_id.in_(select(F.id).where(read.flows())))
         query = query.where(scope, ordinary_usage(read.account, scope))
     if tab == "agents" and selected is None:
         # Linked receipts have already passed the same direct checks as
@@ -415,6 +424,7 @@ def _rows(read: Read, tab: str, selected: Any = None) -> Any:
             .order_by(run.flow_id, run.start_time.desc(), run.id.desc())
             .subquery()
         )
+        counted = obj.c.id.in_(select(F.id.cast(String)).where(read.flows()))
         query = query.outerjoin(
             recent, recent.c.flow_id.cast(String) == obj.c.id
         ).add_columns(
@@ -422,8 +432,11 @@ def _rows(read: Read, tab: str, selected: Any = None) -> Any:
             recent.c.id.label("execution_id"),
             recent.c.status,
             recent.c.subject,
-            func.coalesce(recent.c.runs, 0).label("runs"),
-            func.coalesce(recent.c.failures, 0).label("failures"),
+            # Zero is only said of a flow whose runs this person can see.
+            *(
+                case((counted, func.coalesce(recent.c[key], 0))).label(key)
+                for key in ("runs", "failures")
+            ),
         )
     if tab == "people":
         role, link = models.Role, models.UserRole

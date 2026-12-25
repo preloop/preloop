@@ -7,7 +7,10 @@ import {
   flowState,
   flowTabFromSearch,
   flowTabHref,
+  runnerPhrase,
 } from './flow-console-page';
+import { noteEdition, resetRunLocation } from '../../utils/run-location';
+import type { Flow } from '../../types';
 
 describe('flow console page helpers', () => {
   it('reads the tab from the address and defaults to Activity', () => {
@@ -98,5 +101,42 @@ describe('flow console page helpers', () => {
     expect(flowLoadProblem({ status: 403 })).to.equal('no-access');
     expect(flowLoadProblem({ status: 500 })).to.equal('error');
     expect(flowLoadProblem(new Error('network'))).to.equal('error');
+  });
+});
+
+describe('the runner a flow names', () => {
+  const id = '11111111-2222-4333-8444-555555555555';
+  const says = (runner_pool: string | null, runner?: string) =>
+    runnerPhrase({ runner_pool } as Flow, runner);
+
+  it('is never an id', () => {
+    expect(says(id, 'build-1')).to.equal('the runner build-1');
+    expect(says(id)).to.equal('a private runner');
+    const label = flowNeighbours({ runner_pool: id } as Flow, {
+      runner: 'build-1',
+    }).find((row) => row.kind === 'runner')!.label;
+    expect(label).to.equal('Runner build-1');
+  });
+
+  it('reads the reserved words as what they do', () => {
+    expect(says('server')).to.equal('a hosted runner');
+    expect(says('auto')).to.equal('any private runner, or a hosted one');
+    expect(says(null)).to.equal('a hosted runner');
+    expect(says('build')).to.equal('the runner pool build');
+  });
+
+  it('names the installation where nothing is hosted', () => {
+    noteEdition('enterprise');
+    try {
+      expect(says('server')).to.equal('this installation');
+      expect(says('auto')).to.equal('any private runner, or this installation');
+      expect(says('build')).to.equal('the runner pool build');
+      const link = flowNeighbours({ runner_pool: null } as Flow, {}).find(
+        (row) => row.kind === 'runner'
+      )!;
+      expect(link.label).to.equal('This installation');
+    } finally {
+      resetRunLocation();
+    }
   });
 });

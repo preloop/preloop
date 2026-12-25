@@ -143,20 +143,35 @@ export function approvalRequesterName(
 
 const INTERNAL_ARGUMENTS = new Set(RESERVED_ARGUMENTS);
 
+/** Where and how long a command runs: details, after what it does. */
+const CALL_DETAILS = new Set([
+  'cwd',
+  'workdir',
+  'working_directory',
+  'timeout',
+  'timeout_ms',
+]);
+
 /**
  * The arguments of a call without the server's own stamps.
  *
  * Every surface that draws a call uses this one filter. It drops the exact
  * top-level names the server reserves and nothing else: a tool's own `_` keys,
  * nested content and a made-up `_preloop_` name on an older record are part of
- * the call, so the approver must see them.
+ * the call, so the approver must see them. A command comes first and where it
+ * runs last; the order changes, never what is there.
  */
 export function visibleApprovalArguments(
   args: Record<string, unknown> | null | undefined
 ): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(args ?? {}).filter(([key]) => !INTERNAL_ARGUMENTS.has(key))
+  const entries = Object.entries(args ?? {}).filter(
+    ([key]) => !INTERNAL_ARGUMENTS.has(key)
   );
+  if (!entries.some(([key]) => key === 'command'))
+    return Object.fromEntries(entries);
+  const rank = (key: string) =>
+    key === 'command' ? 0 : CALL_DETAILS.has(key) ? 2 : 1;
+  return Object.fromEntries(entries.sort(([a], [b]) => rank(a) - rank(b)));
 }
 
 /** Immutable originating hook context, distinct from a shared credential session. */

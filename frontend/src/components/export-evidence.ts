@@ -12,6 +12,7 @@ import {
   type Retention,
   type Selection,
 } from '../views/authed/record-list';
+import { daysInWords, removableFrom } from '../utils/records-format';
 import consoleStyles from '../styles/console-styles.css?inline';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
@@ -490,7 +491,7 @@ export class ExportEvidence extends LitElement {
                           <div>Redactions</div>
                           ${m.redactions.join(' · ')}
                         </details>
-                        ${Object.entries(m.retention).map(([name, value]) => html`<div>${name} · ${value.days < 0 ? 'No scheduled removal' : value.days + ' days'}${value.eligible_at ? ' · Eligible from ' + value.eligible_at.slice(0, 10) + ' UTC' : ''}${value.held ? ' · ' + value.held + ' held' : ''}${!value.purge_enabled || value.dry_run ? ' · No scheduled removal' : ''}</div>`)}
+                        ${Object.entries(m.retention).map(([name, value]) => html`<div>${name} · ${value.days < 0 ? 'No scheduled removal' : daysInWords(value.days)}${value.eligible_at ? ' · ' + removableFrom(value.eligible_at) : ''}${value.held ? ' · ' + value.held + ' held' : ''}${!value.purge_enabled || value.dry_run ? ' · No scheduled removal' : ''}</div>`)}
                         ${m.omissions.map((item) => html`<div class="meta">${item.member} · ${item.reason}</div>`)}
                       </section>`
                     : empty

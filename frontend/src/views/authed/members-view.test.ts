@@ -286,8 +286,17 @@ describe('members-view', () => {
         /GitHub|Unverified|Never|Password/
       );
     await waitUntil(() =>
-      el.shadowRoot!.textContent?.includes('Account artifact grants')
+      el.shadowRoot!.textContent?.includes(
+        'Limit which artifacts someone can read'
+      )
     );
+    // It says what the limit does and that this console cannot set it.
+    const guide = el
+      .shadowRoot!.querySelector('.artifact-policy')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(guide).to.contain('certain kinds with certain labels');
+    expect(guide).to.contain('cannot be set in the console yet');
+    expect(guide).not.to.match(/grant|scoped/i);
     expect(
       el.shadowRoot!.querySelector('.artifact-policy a')?.getAttribute('href')
     ).to.contain('#optional-scoped-readers');
