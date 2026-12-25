@@ -422,6 +422,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Activity on Home answers quickly for an account with a very large audit log,
+  for every period, filter, agent and further page. Each of these used to read
+  every event of the period first. The upgrade builds two indexes on the audit
+  log without blocking writes.
 - Console: state pills on **Agents**, **Connections**, **Rules** and a session's
   held calls are tints like the pills on every other page, not solid colour. A
   pill needs no class for that. Only a pill that asks by name stays solid.

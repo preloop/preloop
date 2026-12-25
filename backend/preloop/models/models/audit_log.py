@@ -23,6 +23,33 @@ LINKED_PREDICATE = (
     "OR (details ->> 'correlation_id') IS NOT NULL"
 )
 
+#: The agent an event is about, as the activity feed shows it. Keep in step
+#: with ``briefing_activity._agent_of`` so an agent's own index can be used.
+ACTIVITY_AGENT = (
+    "COALESCE(details ->> 'managed_agent_id', acting_agent_id, "
+    "CASE WHEN (details ->> 'runtime_principal_type') = 'managed_agent' "
+    "THEN details ->> 'runtime_principal_id' END, "
+    "CASE WHEN action IN ('query', 'read') "
+    "THEN details ->> 'actor_managed_agent_id' END)"
+)
+#: Statuses that count as an error on Home. The partial index below holds
+#: only these rows, so a new status needs a new index.
+ACTIVITY_ERROR_STATUSES = (
+    "failed",
+    "upstream_error",
+    "declined",
+    "expired",
+    "failure",
+    "error",
+    "denied",
+    "blocked",
+    "FAILED",
+    "TIMEOUT",
+    "TIMED_OUT",
+    "budget_denied",
+    "refused",
+)
+
 
 class AuditLog(Base):
     """Audit log model for tracking security-sensitive operations.
@@ -109,6 +136,26 @@ class AuditLog(Base):
             "timestamp",
             postgresql_include=["status", "resource_id"],
             postgresql_where=text("action = 'tool_call'"),
+        ),
+        # Home's activity feed for one agent, and its errors. Both are a small
+        # part of an account's events: without these, choosing either read
+        # the account's whole period, or every account's failures.
+        Index(
+            "ix_audit_log_activity_agent",
+            "account_id",
+            text(f"({ACTIVITY_AGENT})"),
+            "timestamp",
+            postgresql_where=text(f"({ACTIVITY_AGENT}) IS NOT NULL"),
+        ),
+        Index(
+            "ix_audit_log_activity_errors",
+            "account_id",
+            "timestamp",
+            postgresql_where=text(
+                "status IN ("
+                + ", ".join(f"'{status}'" for status in ACTIVITY_ERROR_STATUSES)
+                + ")"
+            ),
         ),
         Index(
             "ix_audit_log_account_grant_consent",
