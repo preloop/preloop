@@ -791,6 +791,28 @@ def seats_for_billing(
     return result
 
 
+def fee_subscription_scope(
+    account_id: UUID, start: datetime, end: datetime
+) -> ColumnElement[bool]:
+    """Match subscriptions that can accrue fees in the window.
+
+    Args:
+        account_id: Account whose subscriptions are visible.
+        start: First included instant.
+        end: Exclusive upper bound.
+
+    Returns:
+        An account and date predicate for the subscription table.
+    """
+    first, stop = dates(start, end)
+    sub = models.ProviderSubscription
+    return and_(
+        sub.account_id == account_id,
+        or_(sub.started_on.is_(None), sub.started_on < stop),
+        or_(sub.ended_on.is_(None), sub.ended_on >= first),
+    )
+
+
 def fees_for_range(
     db: Session, account_id: UUID, start: datetime, end: datetime
 ) -> list[FeeLine]:
@@ -805,7 +827,6 @@ def fees_for_range(
     Returns:
         Unrounded fee lines including explicit gaps for unknown prices.
     """
-    first, stop = dates(start, end)
     sub, seat, user = (
         models.ProviderSubscription,
         models.ProviderSubscriptionSeat,
@@ -821,11 +842,7 @@ def fees_for_range(
         .outerjoin(
             user, and_(user.id == seat.assigned_user_id, user.account_id == account_id)
         )
-        .where(
-            sub.account_id == account_id,
-            or_(sub.started_on.is_(None), sub.started_on < stop),
-            or_(sub.ended_on.is_(None), sub.ended_on >= first),
-        )
+        .where(fee_subscription_scope(account_id, start, end))
         .order_by(sub.id, seat.id)
     )
     charges: list[FeeLine] = []
