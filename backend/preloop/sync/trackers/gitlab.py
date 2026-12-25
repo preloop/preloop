@@ -1310,21 +1310,27 @@ class GitLabTracker(BaseTracker):
             return False
         try:
             if webhook.project:
-                project = await self._make_request(
+                owner = await self._make_request(
                     self.gl.projects.get, webhook.project.identifier
                 )
-                await self._make_request(project.hooks.delete, webhook.external_id)
             elif webhook.organization:
-                group = await self._make_request(
+                owner = await self._make_request(
                     self.gl.groups.get, webhook.organization.identifier
                 )
-                await self._make_request(group.hooks.delete, webhook.external_id)
             else:
                 return False
+            try:
+                await self._make_request(owner.hooks.delete, webhook.external_id)
+            except TrackerResponseError as e:
+                # Already deleted there. A 404 for the project or group itself can
+                # also mean lost access, so that one still counts as a failure.
+                if e.status_code != 404:
+                    raise
 
             crud_webhook.remove(db, id=webhook.id)
             return True
-        except Exception:
+        except Exception as e:
+            logger.error("Failed to delete GitLab webhook: %s", type(e).__name__)
             return False
 
     async def is_webhook_registered_for_project(

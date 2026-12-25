@@ -792,12 +792,14 @@ func (r *onboardRun) execute() error {
 		if len(eligible) == 1 {
 			delete(r.sel.excluded, eligible[0])
 		}
-		if err := reviewer.chooseAgents(); err != nil {
+		// Several agents could be set up: Enter must not quietly mean "none".
+		if err := reviewer.chooseAgents(len(eligible) > 1); err != nil {
 			return err
 		}
 		r.namedSelection = true
 		if len(r.selected()) == 0 {
 			fmt.Fprintln(r.output, "No agents selected. Nothing was changed.")
+			fmt.Fprintln(r.output, "To set up agents later: preloop agents onboard")
 			return nil
 		}
 	}
@@ -1434,52 +1436,81 @@ func (r *onboardRun) eligibleForDefaultSetup(agent AgentConfig) bool {
 }
 
 // chooseAgents reads agent numbers, preserving the current selection on Enter.
-func (p *plainReviewer) chooseAgents() error {
+// With mustAnswer there is no default: Enter or a mistyped number changes
+// nothing and asks again.
+func (p *plainReviewer) chooseAgents(mustAnswer bool) error {
 	r := p.run
-	if len(r.candidates) > 0 {
-		var current []string
-		for index, agent := range r.candidates {
-			mark := " "
-			if !r.sel.excluded[onboardAgentID(agent)] {
-				mark = "x"
-				current = append(current, strconv.Itoa(index+1))
-			}
-			fmt.Fprintf(r.output, "  [%s] %d  %s\n", mark, index+1, resolveAgentDisplayName(r.namedAgent(agent))) //nolint:errcheck
+	if len(r.candidates) == 0 {
+		return nil
+	}
+	var current []string
+	for index, agent := range r.candidates {
+		mark := " "
+		if !r.sel.excluded[onboardAgentID(agent)] {
+			mark = "x"
+			current = append(current, strconv.Itoa(index+1))
 		}
-		defaultChoice := "none"
-		if len(current) > 0 {
-			defaultChoice = strings.Join(current, ",")
-		}
-		answer, err := promptForTextInput(r.input, r.output, fmt.Sprintf("Agents to set up (numbers or none) [%s]: ", defaultChoice))
+		fmt.Fprintf(r.output, "  [%s] %d  %s\n", mark, index+1, resolveAgentDisplayName(r.namedAgent(agent))) //nolint:errcheck
+	}
+	defaultChoice := "none"
+	if len(current) > 0 {
+		defaultChoice = strings.Join(current, ",")
+	}
+	question := fmt.Sprintf("Agents to set up (numbers, all or none) [%s]: ", defaultChoice)
+	if mustAnswer {
+		question = "Agents to set up (numbers such as 1,2, or all, or none): "
+	}
+	for {
+		answer, err := promptForTextInput(r.input, r.output, question)
 		if err != nil {
 			return fmt.Errorf("failed to read answer: %w", err)
 		}
-		if fields := strings.FieldsFunc(answer, func(c rune) bool { return c == ',' || c == ' ' }); len(fields) > 0 {
-			chosen := map[int]bool{}
-			for _, field := range fields {
-				if len(fields) == 1 && strings.EqualFold(field, "none") {
-					break
-				}
-				number, convErr := strconv.Atoi(field)
-				if convErr != nil || number < 1 || number > len(r.candidates) {
-					fmt.Fprintf(r.output, "  %q is not one of the numbers above; the selection is unchanged.\n", field) //nolint:errcheck
-					chosen = nil
-					break
-				}
-				chosen[number-1] = true
-			}
-			if chosen != nil {
-				r.sel.excluded = map[string]bool{}
-				for index, agent := range r.candidates {
-					if !chosen[index] {
-						r.sel.excluded[onboardAgentID(agent)] = true
-					}
-				}
-			}
+		chosen, invalid := parseAgentChoice(answer, len(r.candidates))
+		if invalid != "" {
+			fmt.Fprintf(r.output, "  %q is not one of the numbers above; the selection is unchanged.\n", invalid) //nolint:errcheck
 		}
+		if chosen != nil {
+			r.sel.excluded = map[string]bool{}
+			for index, agent := range r.candidates {
+				if !chosen[index] {
+					r.sel.excluded[onboardAgentID(agent)] = true
+				}
+			}
+			return nil
+		}
+		if !mustAnswer {
+			return nil
+		}
+		fmt.Fprintln(r.output, "  Nothing is selected yet. Type the numbers of the agents to set up, all for every agent above, or none to stop.") //nolint:errcheck
 	}
+}
 
-	return nil
+// parseAgentChoice reads "1,3", "all" or "none" for a list of count agents.
+// It returns the chosen indexes, or nil for an empty or invalid answer, and
+// the part that is not a listed number.
+func parseAgentChoice(answer string, count int) (map[int]bool, string) {
+	fields := strings.FieldsFunc(answer, func(c rune) bool { return c == ',' || c == ' ' })
+	if len(fields) == 0 {
+		return nil, ""
+	}
+	chosen := map[int]bool{}
+	if len(fields) == 1 && strings.EqualFold(fields[0], "none") {
+		return chosen, ""
+	}
+	if len(fields) == 1 && strings.EqualFold(fields[0], "all") {
+		for index := 0; index < count; index++ {
+			chosen[index] = true
+		}
+		return chosen, ""
+	}
+	for _, field := range fields {
+		number, err := strconv.Atoi(field)
+		if err != nil || number < 1 || number > count {
+			return nil, field
+		}
+		chosen[number-1] = true
+	}
+	return chosen, ""
 }
 
 func (p *plainReviewer) chooseRunner() error {
@@ -1512,7 +1543,7 @@ func (p *plainReviewer) offerModelFallback(plan onboardPlan) (bool, error) {
 
 func (p *plainReviewer) change(plan onboardPlan) error {
 	r := p.run
-	if err := p.chooseAgents(); err != nil {
+	if err := p.chooseAgents(false); err != nil {
 		return err
 	}
 

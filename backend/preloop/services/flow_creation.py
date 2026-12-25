@@ -547,6 +547,30 @@ def _runtime(
     return "Hosted fallback" if host or harness or pool else "Hosted runner"
 
 
+CHECKS_REQUIRED = (
+    "Enter the test or lint command for this repository, or choose docs only for now."
+)
+
+
+def checks_undecided(draft: schemas.FlowCreate) -> bool:
+    """Whether nobody has said how this flow checks the repository's code.
+
+    The implementation presets ship a placeholder check that refuses every
+    code change. Saving it unread means the first run does the work and then
+    cannot publish it.
+
+    Args:
+        draft: The flow about to be created.
+
+    Returns:
+        True when the placeholder is still there without the explicit choice
+        to publish documentation changes only.
+    """
+    clone = draft.git_clone_config
+    policy = clone.verification if clone and clone.enabled else None
+    return bool(policy and policy.needs_repository_checks and not policy.docs_only)
+
+
 def plan(
     db: Session, user: models.User, draft: schemas.FlowCreate, fingerprint: str
 ) -> dict[str, Any]:
@@ -595,6 +619,7 @@ def plan(
                 price = dict(
                     currency=quote.currency, **quote.price.model_dump(exclude_none=True)
                 )
+    undecided = checks_undecided(draft)
     result = dict(
         trigger=trigger,
         repositories=repositories,
@@ -602,7 +627,12 @@ def plan(
         model=model_name,
         price=price,
         requirements=needs,
-        blockers=needs if draft.is_enabled else [],
+        blockers=[
+            # Also for a paused flow: nothing asks again when it is resumed.
+            *([CHECKS_REQUIRED] if undecided else []),
+            *(needs if draft.is_enabled else []),
+        ],
+        checks_required=undecided,
         samples=samples,
         unknowns=unknowns,
         tools=tool_names(draft.allowed_mcp_tools),

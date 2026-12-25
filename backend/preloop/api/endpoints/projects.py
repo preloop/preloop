@@ -21,8 +21,10 @@ from preloop.schemas.project_discovery import ProjectDiscovery
 from preloop.services.project_discovery import discover_projects
 from preloop.schemas.readiness import ReadinessPolicy, ReadinessPolicyInput
 from preloop.schemas.project import (
+    REPOSITORY_BINDINGS_SETTING,
     ProjectCreate,
     ProjectRegistrationResponse,
+    ProjectRepositoryBinding,
     ProjectResponse,
     ProjectTransferReceipt,
     ProjectTransferRequest,
@@ -38,6 +40,12 @@ from preloop.services.project_repository import (
     repository_error,
 )
 from preloop.services.rate_limit import RateLimitExceeded
+from preloop.services.repository_binding import (
+    RepositoryBindingError,
+    bound_repository,
+    select_repository_binding,
+    trigger_needs_binding,
+)
 from preloop.sync.trackers import create_tracker_client
 from preloop.models.crud.organization import CRUDOrganization
 from preloop.models.crud.project import (
@@ -615,6 +623,70 @@ def update_project(
     updated_project = crud_project.update(db, db_obj=project, obj_in=update_data)
 
     return _project_response(updated_project)
+
+
+@router.put(
+    "/projects/{project_id}/repository-binding",
+    response_model=ProjectResponse,
+    responses={
+        404: {"description": "Project not found in the caller's account"},
+        422: {"description": "The project or a repository cannot be bound"},
+    },
+)
+@require_permission("edit_projects")
+def put_repository_binding(
+    project_id: str,
+    body: ProjectRepositoryBinding,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Bind an issue project to repositories without changing other settings.
+
+    ``PUT /projects/{id}`` replaces ``settings`` whole. This writes only the
+    repository binding, so the project's other settings stay as they are.
+    """
+    ensure_permission_in_oss(db, current_user, "edit_projects")
+    account_id = str(current_user.account_id)
+    project = _get_project_in_account(db, project_id, account_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if not trigger_needs_binding(project.organization.tracker.tracker_type):
+        raise HTTPException(
+            status_code=422,
+            detail="Only issue tracker projects without repositories need a binding.",
+        )
+    bindings = body.repository_bindings
+    where = f"project {project.slug or project.name}"
+    try:
+        for binding in bindings:
+            bound_repository(db, binding, account_id=account_id, where=where)
+        if bindings:
+            select_repository_binding(bindings, where=where)
+    except RepositoryBindingError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    stored = [binding.model_dump(mode="json") for binding in bindings]
+    updated = crud_project.merge_settings(
+        db,
+        project_id=project.id,
+        account_id=account_id,
+        changes={REPOSITORY_BINDINGS_SETTING: stored or None},
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    crud_audit_log.log_action(
+        db,
+        account_id=current_user.account_id,
+        user_id=current_user.id,
+        action="repository_binding_changed",
+        resource_type="project",
+        resource_id=str(updated.id),
+        status="success",
+        details={REPOSITORY_BINDINGS_SETTING: stored},
+        commit=False,
+    )
+    db.commit()
+    db.refresh(updated)
+    return _project_response(updated)
 
 
 @router.post(

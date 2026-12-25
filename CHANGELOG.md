@@ -63,6 +63,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: a scheduled Delivery Report that fails raises one Inbox item,
   from the first failure until a scheduled run succeeds. It counts the failures
   in a row and says why the latest one failed.
+- Choose the code repository of a Jira project in the flow editor or on the
+  tracker's page. `PUT /api/v1/projects/{id}/repository-binding` changes only
+  the binding and keeps the project's other settings.
+- Creating a flow from an implementation preset asks for the repository's test
+  or lint command, with a suggestion, or for **Docs only for now**. A run
+  blocked because no checks are set links to the form.
 - The account milestone table gets a `first_call_failed` row when the very first
   model call of an account through the gateway fails. It holds the status code
   and the error class, no content, so an operator can count accounts that never
@@ -70,6 +76,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- New console: one wording for what use cost, on Agents, Sessions, Spend and
+  Home. Use that a subscription covers says **Covered by subscription** with its
+  value at list price where there is one, instead of $0.00. **Spend** also shows
+  requests and tokens on its first page.
+- New console: names in the agent, session, flow and device lists use the free
+  width and wrap. A very long name loses its middle, not its end.
+- New console, **Rules**: your own rules come first, by server. Tools that only
+  have an approval route are one counted line that opens. Each row says what a
+  call really gets: a route alone does not hold a native tool, and a tool that
+  is off is refused.
+- **Approval routes**: routes that Preloop makes to ask an owner one question are
+  one counted line, and no longer appear where you choose a route. One that a
+  tool, a rule, another route or an agent uses stays an ordinary route.
+  `GET /approval-routes` still returns all of them, marks these with `generated`,
+  and leaves them out with `include_generated=false`.
+- **Models**: use that a subscription covered no longer reads "$0.00".
+- Home says what its flow and model counts leave out. The cost per output is
+  known again when one call failed before it used a token, and Classic no longer
+  says "No budget set" when it could not read the budgets.
 - `preloop update`: adding missing approval hooks or Claude Code's own prompts
   no longer runs a complete onboarding. The agent keeps its key, model and MCP
   servers. OpenCode, Pi and DeepSeek still go through onboarding.
@@ -209,6 +234,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same image Preloop Cloud has used since 16 December. Expect one image pull of
   about 11 GB on upgrade unless `CODEX_IMAGE` is set. The pull request review
   guide gains a section on changed PDFs, and both guides name the current image.
+- The open-source installer waits until Preloop answers, with progress, before it
+  prints the link. After 10 minutes (`PRELOOP_START_TIMEOUT`) it stops, says what
+  to check and exits with an error. The `api` service has a health check.
+- `preloop agents onboard` with several agents no longer treats Enter as "none".
+  It asks again until you type numbers, `all` or `none`.
+- A failed runner service command shows what `systemctl` or `launchctl` said, and
+  the CLI installer prints the exact command that fixes `PATH` for your shell.
 - `preloop agents onboard` proves the route before it reports success. When the
   test request through the gateway fails for any reason, including a rate limit,
   a billing refusal, a provider outage or a timeout, it says why, names the one
@@ -269,24 +301,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the authenticator app or the account sign-in policy cannot be loaded, the page
   says so and offers **Try again**. Before, one failed request hid the card until
   the page was opened again.
-- Landing page: the Inter typeface it was designed in now reaches every
-  visitor. The page named Inter but no font file was served, so most people
-  saw their system font (Arial on Windows, with no light weight for the
-  headline). Inter is self-hosted as woff2, with no font CDN.
-- Landing page: a feature screenshot opens enlarged again. The dialog behind
-  it was never loaded, so the full-size picture was added under the footer
-  where nobody saw it. The enlarged picture can now be zoomed and moved
-  around, which makes a console page readable on a phone, and each screenshot
-  shows an **Enlarge** label on hover, on keyboard focus and on touch screens.
-- Public footer: links are in named, left-aligned groups (Product, Company,
-  Account, Regulations, Compare) instead of one unlabelled right-aligned list.
 - Claude Code and Codex: the result of an approval now reaches only the agent
   or subagent that asked, and names the tool and the call. Before, the next
   agent of the same session to make a call could get it.
-- Settings, **Security**: when passkeys, the passkey requirement, CLI logins,
-  the authenticator app or the account sign-in policy cannot be loaded, the page
-  says so and offers **Try again**. Before, one failed request hid the card until
-  the page was opened again.
 - Approval pushes are sent for immediate delivery. Ordinary requests used the
   power-saving priority, so a sleeping phone could hold them back. On Android the
   app now builds the notification, which lets it offer Approve and Decline.
@@ -546,12 +563,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the server batches them to the gateway and blank separators are dropped:
   with a 36 ms link to the runner, a 40-chunk reply went from 3.6 s to 0.12 s
   (#2760). Older runners and servers keep the one-frame protocol.
+- Registration and sign-in say "Preloop is still starting, retrying" and retry by
+  themselves while the server starts, instead of showing an HTTP error.
+- A session shows the decision a person made on a call to Preloop's own MCP
+  server. With native approvals off, it showed "Auto-approved without review" for
+  that call, and the person's decision had no session. A session grant ("Allow for
+  this session") now applies to these calls too.
+- A request whose agent has gone says **Agent no longer waiting** in Approvals,
+  Attention, the bell and the session, comes after live requests, and no longer
+  makes the session look as if it waits for approval.
+- `~/.preloop-oss/.env` is readable by its owner only. Running the installer again
+  restricts an existing file.
+- Plain `docker compose` commands in the install directory keep the sign-in and
+  TLS settings: the installer saves its Compose files as `COMPOSE_FILE` (#2812).
+- A flow that this server cannot start because it has no access to Docker says so
+  and points to a private runner. It failed without a message before.
+- Classic console: the empty **Resume conversations** page links to all sessions.
 - Delivery Report runs over several repositories start on execution clusters
   whose identity may not create Secrets. Every such run failed with "Could not
   deliver repository setup". Setup now falls back to the transport private
   runners use; grant `secrets` create to keep it out of the Job. If delivery
   still fails, the error names the repositories, the file and the cluster's
   answer.
+- A flow run on a private runner that is stopped by a turn, token or cost
+  ceiling, the tool loop detector or its time limit keeps the last result the
+  agent wrote. Before, the run ended with no result at all.
+  `GET /flows/executions/{id}/result` marks it with `partial: true`. Agents are
+  told their turn and token ceiling at the start. Private runners need an
+  updated CLI.
+- A flow's page catches up on live updates that were missed while the page was
+  still loading.
+- New console: opening a group in the sidebar could freeze the page on a slow or
+  busy computer.
+
+- **Set up review** accepts **Enable reviews** with a natively priced DeepSeek
+  model. The confirmation covered the moment the price was read, so it never
+  matched. A changed price, model, sign-in or scope is still refused.
+
+- Approving a held call no longer ends a hosted run on Kubernetes that paused
+  within its first minutes. The run saves its workspace before it pauses. If no
+  saved workspace can be restored, it continues from a fresh checkout and is
+  told so.
+
+- A run that hit its time limit is no longer blamed on a model call it had
+  recovered from.
+
+- New console: **Schedule** in the rollout plan opens the delivery reports page.
+
+- Inviting or creating a member beyond the plan's limit names the limit and a
+  plan that lifts it.
+
+- The flow editor saves on the first press after the page was open for a while.
+  If your access changed meanwhile, it says so and sends nothing.
+
+- Disconnecting a tracker removes its webhooks at the provider. The audit log
+  names each one that could not be removed.
+
+- A run that published a pull request says so and links it. The audit log
+  records it once, and finds it by the ticket's key.
 - Models an agent names in its own way reach their provider instead of failing
   with "LLM Provider NOT provided": Kimi for Coding uses its public address when
   none is stored, `litellm/openrouter/vendor/model` routes to OpenRouter, and a
@@ -623,6 +692,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm: `gateway.databaseUrlSecret` lets the gateway Deployment read
   `DATABASE_URL` from its own Secret. Migration and init jobs keep
   `database.urlFromSecret`.
+- Storage and console settings for a Google Workspace directory sync on a
+  single sign-on connection: schedule, preview, member states and the
+  `directory` grant source. The sync itself runs in Preloop Enterprise; the
+  settings stay hidden on a server without it. The single sign-on tab also
+  sets the session length (`session_max_age_seconds`).
 
 ### Security
 

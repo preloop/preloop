@@ -32,6 +32,34 @@ AGENT_LABEL = "preloop.agent_type"
 INSTANCE_LABEL = "preloop.instance_id"
 
 
+NO_DOCKER_MESSAGE = (
+    "This server cannot start agents: it has no access to Docker. Connect a "
+    "private runner to run flows, for example with `preloop runner setup` on "
+    "this machine, then run the flow again."
+)
+
+
+class DockerUnavailableError(RuntimeError):
+    """This process has no Docker daemon to talk to."""
+
+
+def open_docker_client() -> aiodocker.Docker:
+    """Connect to the Docker daemon of this machine.
+
+    Returns:
+        A client the caller must close.
+
+    Raises:
+        DockerUnavailableError: When no Docker host is configured and no socket
+            exists, which is the normal state of a Docker Compose install.
+    """
+    try:
+        return aiodocker.Docker()
+    except AssertionError as exc:
+        # aiodocker only asserts that it found a host.
+        raise DockerUnavailableError(NO_DOCKER_MESSAGE) from exc
+
+
 def image_pull_timeout() -> int:
     """Return the configured pull deadline in seconds, with zero disabling it."""
     limit = int(os.getenv("AGENT_IMAGE_PULL_TIMEOUT_SECONDS", "0"))
@@ -286,7 +314,12 @@ async def sweep_docker_agents(db: Session) -> None:
 
     if detect_kubernetes_environment():
         return
-    async with aiodocker.Docker() as docker:
+    try:
+        client = open_docker_client()
+    except DockerUnavailableError:
+        # Nothing was started here, so there is nothing to sweep.
+        return
+    async with client as docker:
         await remove_finished_containers(docker, db=db)
 
 

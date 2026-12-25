@@ -11,13 +11,20 @@ interface Metering {
   unpriced?: boolean;
   cost_per_review?: number | null;
   review_runs?: number | null;
+  /** Where the cost of one request came from. */
+  rate_source?: string | null;
 }
 
 interface CurrentAmounts {
   amount?: number;
   review?: number;
   excerpt?: string;
+  source?: string | null;
 }
+
+/** Words for a zero that is not what the use cost. */
+export const COVERED = 'Covered by subscription';
+export const NOT_SHOWN = 'Not shown here';
 
 function measured(value: number | null | undefined): number | undefined {
   return typeof value === 'number' && Number.isFinite(value)
@@ -37,6 +44,10 @@ function veto(source: object): boolean {
 export class ModelDetailSpend {
   private refused = false;
   private values = new WeakMap<object, CurrentAmounts>();
+  private period?: {
+    zero?: 'covered' | 'unclear' | null;
+    cost?: number | null;
+  };
 
   constructor(
     private cache: ConsoleReadCache,
@@ -76,6 +87,7 @@ export class ModelDetailSpend {
     this.values.set(key, {
       amount,
       review,
+      source: row.rate_source,
       excerpt: amount == null ? undefined : excerpt,
     });
   }
@@ -84,9 +96,34 @@ export class ModelDetailSpend {
     return this.withheld ? undefined : this.values.get(key);
   }
 
+  /** Keep what the server said about zeros in the period on the page. */
+  explain(summary: {
+    zero_cost?: 'covered' | 'unclear' | null;
+    estimated_cost?: number | null;
+  }): void {
+    this.period = {
+      zero: summary.zero_cost,
+      cost: summary.estimated_cost,
+    };
+  }
+
+  /** The words for a zero that covered use may explain; null for a real one. */
+  zero(key: object): string | null {
+    const value = this.get(key);
+    if (value?.amount !== 0) return null;
+    if (value.source) return value.source === 'subscription' ? COVERED : null;
+    if (!this.period?.zero) return null;
+    // Next to paid use, a zero may also be a model price of zero.
+    return this.period.zero === 'covered' && this.period.cost === 0
+      ? COVERED
+      : NOT_SHOWN;
+  }
+
   label(key: object, unpriced?: boolean): string {
     if (unpriced) return 'Unpriced';
     if (this.withheld) return 'Withheld';
+    const zero = this.zero(key);
+    if (zero) return zero;
     const value = this.get(key)?.amount;
     return value == null ? 'Unknown' : formatUsd(value) + ' est.';
   }

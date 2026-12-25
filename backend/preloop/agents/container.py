@@ -27,6 +27,7 @@ from preloop.agents.docker_lifecycle import (
     INSTANCE_LABEL,
     ensure_agent_image,
     image_pull_timeout,
+    open_docker_client,
 )
 from preloop.services.upstream_identity import instance_id
 from preloop.agents.docker_workspace import own_workspace
@@ -1318,6 +1319,9 @@ unset -v {K8S_INNER_SCRIPT_ENV} {K8S_INNER_SCRIPT_CHUNKS_ENV} {K8S_INNER_SCRIPT_
 if [ -n "${{PRELOOP_EVIDENCE_PUT_TOKEN:-}}" ]; then
     export PRELOOP_EVIDENCE_WRAPPER_OWNS_UPLOAD=1
 fi
+# Deleting the Job signals the whole process group. The child answers by saving
+# its final checkpoint; dying here first would end the container and lose it.
+trap ':' TERM
 bash "$_pl_inner"
 _preloop_rc=$?
 _preloop_emit_artifacts
@@ -1341,6 +1345,9 @@ except ImportError:
         "kubernetes_asyncio not available, Kubernetes execution will not be supported"
     )
 
+
+#: The pod's default termination grace (30 s) plus time for the last upload.
+KUBERNETES_STOP_GRACE_SECONDS = 35.0
 
 #: ``execution_context`` key carrying the seconds an agent runtime may live.
 #: The orchestrator writes it; the Kubernetes executor reads it for the Job's
@@ -1580,7 +1587,7 @@ class ContainerAgentExecutor(AgentExecutor):
     async def _get_docker_client(self) -> aiodocker.Docker:
         """Get or create Docker client."""
         if self._docker_client is None:
-            self._docker_client = aiodocker.Docker()
+            self._docker_client = open_docker_client()
         return self._docker_client
 
     async def _init_kubernetes_clients(self):
@@ -4341,6 +4348,20 @@ class ContainerAgentExecutor(AgentExecutor):
                 f"Failed to stop container {session_reference}: {type(e).__name__}"
             )
             raise
+
+    @property
+    def park_checkpoint_grace_seconds(self) -> Optional[float]:
+        """How long after ``stop`` this run may still be saving its checkpoint.
+
+        Returns:
+            None when the control plane captures the workspace itself. Zero on
+            Docker, where ``stop`` returns after the container has exited. On
+            Kubernetes the delete call returns at once and the pod saves its
+            checkpoint inside its termination grace period.
+        """
+        if not self._direct_checkpoints:
+            return None
+        return KUBERNETES_STOP_GRACE_SECONDS if self.use_kubernetes else 0.0
 
     async def _stop_kubernetes_pod(self, job_name: str) -> None:
         """

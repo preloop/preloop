@@ -15,6 +15,8 @@ import {
   awaitsMyDecision,
   normalizeApprovalRequest,
   approvalOutcomeLabel,
+  isAbandoned,
+  NO_LONGER_WAITING,
   approvalStatusVariant,
 } from '../utils/approvals';
 import './approval-request-content';
@@ -354,7 +356,7 @@ export class SessionApprovalCard extends LitElement {
           pill
           class="chip"
           variant=${approvedAtTimeout ? 'neutral' : approvalStatusVariant(r.status)}
-          >${approvedAtTimeout ? 'Approved at timeout' : approvalOutcomeLabel(r)}</sl-badge
+          >${approvedAtTimeout ? 'Approved at timeout' : isAbandoned(r) ? NO_LONGER_WAITING : approvalOutcomeLabel(r)}</sl-badge
         >
       </header>
       ${r.agent_reasoning ? html`<p><strong>Why the agent wants this</strong><br />${r.agent_reasoning}</p>` : nothing}
@@ -366,10 +368,11 @@ export class SessionApprovalCard extends LitElement {
             ><code>${command}</code></pre>`
           : html`<p>${r.summary || ''}</p>`
       }
+      ${isAbandoned(r) && r.execution_notice ? html`<p>${r.execution_notice}</p>` : nothing}
       ${r.status === 'pending' && r.timeout_approval_notice ? html`<p>${r.timeout_approval_notice}</p>` : nothing}
       <div>
         Requested
-        ${parseUTCDate(r.requested_at).toLocaleString()}${r.expires_at ? ` · Expires ${parseUTCDate(r.expires_at).toLocaleString()}` : ''}
+        ${parseUTCDate(r.requested_at).toLocaleString()}${r.expires_at && !isAbandoned(r) ? ` · Expires ${parseUTCDate(r.expires_at).toLocaleString()}` : ''}
       </div>
       ${r.external_url ? html`<p>The decision is made on the external service. <a href=${r.external_url} rel="noopener noreferrer" referrerpolicy="no-referrer">Decide on external service</a></p>` : nothing}
       <approval-rule-context-block

@@ -396,6 +396,8 @@ def _record_native_tool_call(
         build_account_event,
         emit_account_event,
     )
+    from preloop.services.agent_permission_service import names_preloop_server
+    from preloop.services.approval_attribution import call_digest
     from preloop.services.dynamic_fastmcp import (
         _bounded_summary,
         _hash_arguments,
@@ -416,6 +418,11 @@ def _record_native_tool_call(
     }
     if call_id:
         metadata["call_id"] = call_id
+    if identity.managed_agent_id:
+        # Lets the firewall find the session of a call it is about to decide.
+        metadata["managed_agent_id"] = str(identity.managed_agent_id)
+        if names_preloop_server(payload.tool_name or ""):
+            metadata["call_digest"] = call_digest(identity.account_id, arguments)
     command_name = _native_command_name(arguments)
     if command_name:
         from preloop.services.sensitive_data.storage import (
