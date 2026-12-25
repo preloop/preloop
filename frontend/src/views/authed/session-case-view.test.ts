@@ -35,6 +35,7 @@ import './session-case-view';
 import { formatEstimate, retentionText } from '../../work-case-api';
 import { NEW_SESSION_WAITING } from '../../components/session-new-dialog';
 import { costText } from '../../components/session-case-blocks';
+import { sessionPrice } from '../../components/session-table';
 
 const ID = '10420000-0000-4000-8000-000000000001';
 const AGENT = 'a0000000-0000-4000-8000-00000000000a';
@@ -1140,6 +1141,40 @@ describe('session-case-view', () => {
     const unpriced = sessionFacts(cached, { ...cost, visible: true });
     expect(unpriced).not.to.include('$12.34 est.');
     expect(unpriced).to.include('Price unknown');
+  });
+
+  it('names covered use that has no cost of its own', () => {
+    const covered = {
+      estimated_cost: null,
+      currency: null,
+      unpriced_requests: 0,
+      subscription: {
+        request_count: 3,
+        covered_requests: 3,
+        api_equivalent_cost: 1.5,
+      },
+    };
+    const cost = {
+      visible: true,
+      metered: true,
+      requests: 3,
+      spend_href: null,
+      ...covered,
+    };
+    const label = 'Covered by subscription, about $1.50 at list price';
+    const facts = sessionFacts(row(), cost);
+    expect(facts).to.include(label);
+    expect(facts).not.to.include('Price unknown');
+    expect(costText(cost)).to.equal(label + ' · 3 model requests');
+    expect(sessionPrice(row({ request_count: 3, ...covered }))).to.equal(label);
+    // Without covered use the same row has no known price.
+    const none = { ...covered, subscription: null };
+    expect(sessionFacts(row(), { ...cost, ...none })).to.include(
+      'Price unknown'
+    );
+    expect(sessionPrice(row({ request_count: 3, ...none }))).to.equal(
+      'Unpriced'
+    );
   });
 
   it('keeps the request count without adding multiple currencies', () => {
