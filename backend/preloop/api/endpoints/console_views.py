@@ -144,7 +144,8 @@ class PinnedView(BaseModel):
             f.state = f.state if f.state is not None else "waiting"
             f.range = f.range or "30d"
             if (
-                f.state not in ("waiting", "decided")
+                f.state not in ("waiting", "problems", "decided")
+                or (f.state == "problems" and f.kind)
                 or self.tab is not None
                 or self.sort is not None
                 or self.direction

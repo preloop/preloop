@@ -26566,7 +26566,10 @@ paths:
 
         ``routed=me`` keeps only requests whose rule names the caller or one of
 
-        their teams.'
+        their teams. ``routed=others`` lists the requests that other people decide,
+
+        for a caller who may see them. ``group`` keeps what a person must decide,
+        or the problems.'
       operationId: read_inbox_api_v1_console_inbox_get
       security:
       - bearerAuth: []
@@ -26666,10 +26669,23 @@ paths:
         required: false
         schema:
           anyOf:
-          - const: me
+          - enum:
+            - me
+            - others
             type: string
           - type: 'null'
           title: Routed
+      - name: group
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - requests
+            - problems
+            type: string
+          - type: 'null'
+          title: Group
       responses:
         '200':
           description: Successful Response
@@ -63448,10 +63464,14 @@ components:
           type: string
           enum:
           - waiting
+          - awaiting_poll
+          - running
           - received
           - missing
           - not_run
           title: State
+          description: 'awaiting_poll: approved, and the call runs when its agent
+            asks again.'
         status:
           anyOf:
           - type: string
@@ -63534,6 +63554,10 @@ components:
           - type: string
           - type: 'null'
           title: Execution Notice
+        awaiting_poll:
+          type: boolean
+          title: Awaiting Poll
+          default: false
         timeout_approval_notice:
           anyOf:
           - type: string
@@ -88521,6 +88545,10 @@ components:
           type: integer
           title: Routed To Me
           default: 0
+        for_others:
+          type: integer
+          title: For Others
+          default: 0
         partial:
           type: boolean
           title: Partial
@@ -88546,6 +88574,14 @@ components:
             type: integer
           type: object
           title: Mine By Kind
+        outcomes:
+          additionalProperties:
+            anyOf:
+            - type: integer
+            - type: 'null'
+          type: object
+          title: Outcomes
+          default: {}
       type: object
       required:
       - scope

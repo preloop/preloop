@@ -330,6 +330,8 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     tool_source: str | None = None
     approval_workflow_id: UUID
     execution_notice: Optional[str] = None
+    # The agent already has the answer pending: the call runs when it asks again.
+    awaiting_poll: bool = False
     timeout_approval_notice: Optional[str] = None
     external_reference: Optional[str] = None
     external_url: Optional[str] = None

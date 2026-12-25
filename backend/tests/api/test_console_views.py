@@ -109,6 +109,17 @@ def test_decided_filters_follow_approval_visibility(
     )
 
 
+def test_the_problems_of_the_inbox_can_be_pinned(client: TestClient) -> None:
+    """The whole list of problems is a view of its own, next to the requests."""
+    _save(client, new_console=True)
+    problems = {"list": "inbox", "filters": {"state": "problems", "range": "7d"}}
+    saved = _save(client, pins=[problems, {"list": "inbox", "filters": {}}])
+    assert [pin["filters"]["state"] for pin in saved["pins"]] == [
+        "problems",
+        "waiting",
+    ]
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -121,6 +132,7 @@ def test_decided_filters_follow_approval_visibility(
         {"filters": {"state": "decided", "tool": "a" * 256}},
         {"filters": {"state": "decided", "tool": "read_report", "q": "query"}},
         {"filters": {"state": "waiting", "tool": "read_report"}},
+        {"filters": {"state": "problems", "kind": "limits"}},
         {"filters": {"state": "decided", "kind": "limits", "status": "approved"}},
         {"list": "flows", "filters": {"state": "enabled", "tool": "read_report"}},
         {"filters": {"selected": ["rows"]}},

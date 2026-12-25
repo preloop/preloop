@@ -918,8 +918,9 @@ describe('Rules panels in the personal console', () => {
             a.textContent?.trim()
           )
         ).to.deep.equal([
-          'Waiting',
+          'Requests',
           'Routed to me',
+          'Problems',
           'Decided',
           'Approval routes',
         ]);

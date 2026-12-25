@@ -13,8 +13,11 @@ import {
 } from '../console-inbox-item';
 import type { InboxDecision } from './inbox-decision';
 import {
+  decidedBy,
+  decidedLine,
   decidedState,
   decidedText,
+  decidedTitle,
   decisionChip,
   mustReview,
   requestLine,
@@ -371,6 +374,225 @@ describe('inbox-decision', () => {
     await waitUntil(() => posts.length === 1);
   });
 
+  describe('when the agent stopped waiting', () => {
+    const gone = (extra: Record<string, unknown> = {}) =>
+      row({ caller_stopped: true, ...extra });
+
+    it('says so before the decision, instead of the time left', async () => {
+      expect(requestLine(gone())).to.match(
+        /^The agent stopped waiting, so this call will not run/
+      );
+      expect(requestLine(gone())).not.to.contain('left');
+      const el = await mount(gone());
+      const words = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+      expect(words).to.contain('The agent stopped waiting');
+      expect(words).to.contain('only records your decision');
+      expect(words).not.to.contain('lets this call run once');
+    });
+
+    it('says Approved, did not run after the decision', async () => {
+      const heard: string[] = [];
+      const el = await mount(gone());
+      el.addEventListener('inbox-decided', (event) =>
+        heard.push((event as CustomEvent<{ text: string }>).detail.text)
+      );
+      button(el, 'Approve').click();
+      await waitUntil(() => heard.length === 1);
+      expect(heard[0]).to.match(/^Approved .*, did not run\./);
+    });
+
+    it('believes the answer when the agent left while the person was reading', async () => {
+      answer = async () =>
+        json({
+          id: 'req-1',
+          status: 'approved',
+          rule_context: { caller_stopped_at: '2026-12-01T10:00:00Z' },
+        });
+      const el = await fixture<InboxDecision>(
+        html`<inbox-decision bar .row=${row()}></inbox-decision>`
+      );
+      button(el, 'Approve').click();
+      await waitUntil(() =>
+        el.shadowRoot!.textContent!.includes('Approved, did not run')
+      );
+    });
+
+    it('says only Denied after a denial, and nothing extra for a call that ran', () => {
+      const evidence = gone().evidence as unknown as ApprovalEvidence;
+      expect(
+        decidedText(evidence, false, false, undefined, 'declined', '', true)
+      ).to.match(/^Denied /);
+      expect(
+        decidedText(evidence, false, true, undefined, 'approved')
+      ).not.to.contain('did not run');
+    });
+  });
+
+  describe('when the agent already has the answer pending', () => {
+    const later = (extra: Record<string, unknown> = {}) =>
+      row({ awaiting_poll: true, ...extra });
+    const said = (el: InboxDecision) =>
+      el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+
+    it('says before the decision when the call runs', async () => {
+      expect(requestLine(later())).to.contain('Runs when the agent asks again');
+      const el = await mount(later());
+      expect(said(el)).to.contain(
+        'Approve lets this call run once, when the agent asks again.'
+      );
+      expect(said(el)).not.to.contain('stopped waiting');
+    });
+
+    it('says after the decision that the call has not run', async () => {
+      const heard: string[] = [];
+      answer = async () =>
+        json({ id: 'req-1', status: 'approved', awaiting_poll: true });
+      // The agent got its answer while the person was reading.
+      const el = await mount(row());
+      el.addEventListener('inbox-decided', (event) =>
+        heard.push((event as CustomEvent<{ text: string }>).detail.text)
+      );
+      button(el, 'Approve').click();
+      await waitUntil(() => heard.length === 1);
+      expect(heard[0]).to.match(
+        /^Approved .*\. The call has not run yet: it runs when the agent asks again\.$/
+      );
+    });
+
+    it('marks the closed row, and says only Denied after a denial', async () => {
+      answer = async () =>
+        json({ id: 'req-1', status: 'approved', awaiting_poll: true });
+      const el = await fixture<InboxDecision>(
+        html`<inbox-decision bar .row=${later()}></inbox-decision>`
+      );
+      button(el, 'Approve').click();
+      await waitUntil(() => said(el).includes('Approved, not run yet'));
+      const evidence = later().evidence as unknown as ApprovalEvidence;
+      expect(
+        decidedText(evidence, false, false, undefined, 'declined')
+      ).to.match(/^Denied [^.]*\.$/);
+    });
+
+    it('says so on a decided row until the call has run', () => {
+      const decided = (extra: Record<string, unknown>) =>
+        decidedLine(
+          row({ status: 'approved', ...extra }, { state: 'decided' })
+        );
+      expect(decided({ awaiting_poll: true })).to.contain(
+        'Runs when the agent asks again'
+      );
+      expect(decided({})).not.to.contain('asks again');
+    });
+  });
+
+  describe('a decided row', () => {
+    const by = (extra: Record<string, unknown>, question = false) =>
+      decidedBy(row(extra).evidence as unknown as ApprovalEvidence, question);
+
+    it('states what was asked instead of asking it again', () => {
+      const done = row({ status: 'approved' }, { state: 'decided' });
+      expect(decidedTitle(done)).to.match(/^Example agent asked to run /);
+      expect(decidedTitle(done)).not.to.contain('?');
+    });
+
+    it('names who or what decided', () => {
+      const votes = [{ username: 'Sam Reed', approved: true }];
+      expect(by({ status: 'approved', votes })).to.equal(
+        'Approved by Sam Reed'
+      );
+      expect(
+        by({ status: 'approved', votes: [{ mine: true, approved: true }] })
+      ).to.equal('Approved by you');
+      expect(
+        by({
+          status: 'declined',
+          votes: [{ hidden: true, approved: false, username: null }],
+        })
+      ).to.equal('Denied by a member you cannot see');
+      expect(by({ status: 'expired' })).to.equal('Nobody answered in time');
+      expect(
+        by({ status: 'approved', auto_approved_reason: 'timeout' })
+      ).to.contain('at the deadline');
+      expect(
+        by({ status: 'approved', auto_approved_reason: 'bypass' })
+      ).to.contain('bypass');
+      expect(by({ status: 'approved', decided_by_ai: true })).to.contain(
+        'AI approver'
+      );
+      expect(by({ status: 'approved', votes }, true)).to.equal(
+        'Answered by Sam Reed'
+      );
+      // Votes the other way did not decide it, and unknown stays unsaid.
+      expect(
+        by({ status: 'declined', votes: [{ username: 'A', approved: true }] })
+      ).to.equal('');
+    });
+
+    it('keeps the arguments that tell two calls apart', () => {
+      const line = decidedLine(
+        row({ status: 'approved', did_not_run: true }, { state: 'decided' })
+      );
+      expect(line).to.contain('The agent had stopped waiting');
+      expect(line).to.contain('240.00');
+    });
+  });
+
+  describe('deny with a reason', () => {
+    it('leaves Deny one press on a closed row and asks the page to open for a reason', async () => {
+      const el = await fixture<InboxDecision>(
+        html`<inbox-decision bar .row=${row()}></inbox-decision>`
+      );
+      const asked: unknown[] = [];
+      el.addEventListener('inbox-review', (event) => {
+        event.preventDefault();
+        asked.push((event as CustomEvent).detail);
+      });
+      const why =
+        el.shadowRoot!.querySelector<HTMLElement>('[data-deny-reason]')!;
+      expect(why.querySelector('sl-icon')!.getAttribute('label')).to.equal(
+        'Deny with a reason'
+      );
+      why.click();
+      expect(asked).to.deep.equal([{ reason: true }]);
+      expect(posts).to.have.length(0);
+      button(el, 'Deny').click();
+      await waitUntil(() => posts.length === 1);
+      expect(posts[0].url).to.contain('/req-1/decline');
+      expect(posts[0].body.comment ?? null).to.equal(null);
+    });
+
+    it('opens the field, puts the cursor in it and sends what is typed', async () => {
+      const el = await fixture<InboxDecision>(
+        html`<inbox-decision compact .row=${row()}></inbox-decision>`
+      );
+      await el.askReason();
+      await el.updateComplete;
+      const field = el.shadowRoot!.querySelector('textarea')!;
+      await waitUntil(() => el.shadowRoot!.activeElement === field);
+      const label = el.shadowRoot!.querySelector('label[for=reason]')!;
+      expect(label.textContent).to.contain('optional');
+      expect(label.textContent).to.contain('agent reads it');
+      expect(el.shadowRoot!.querySelector('[data-deny-reason]')).to.equal(null);
+      field.value = 'Use the test account';
+      field.dispatchEvent(new Event('input'));
+      await el.updateComplete;
+      answer = async () => json({ id: 'req-1', status: 'declined' });
+      button(el, 'Deny').click();
+      await waitUntil(() => posts.length === 1);
+      expect(posts[0].body.comment).to.equal('Use the test account');
+    });
+
+    it('offers no second way where a reason is required anyway', async () => {
+      const el = await fixture<InboxDecision>(
+        html`<inbox-decision
+          bar
+          .row=${row({ require_reason: true })}
+        ></inbox-decision>`
+      );
+      expect(el.shadowRoot!.querySelector('[data-deny-reason]')).to.equal(null);
+    });
+  });
+
   describe('on a closed Inbox row', () => {
     const bar = (value: InboxRow) =>
       fixture<InboxDecision>(
@@ -381,7 +603,7 @@ describe('inbox-decision', () => {
 
     it('offers the decision and nothing else', async () => {
       const el = await bar(row());
-      expect(labels(el)).to.deep.equal(['Deny', 'Approve']);
+      expect(labels(el)).to.deep.equal(['', 'Deny', 'Approve']);
       expect(el.shadowRoot!.querySelector('a, dl, .consequence')).to.equal(
         null
       );
@@ -392,16 +614,16 @@ describe('inbox-decision', () => {
 
     it('asks to open whatever cannot be approved from one line', async () => {
       const cases: Array<[Record<string, unknown>, string[]]> = [
-        [{ high_risk: true }, ['Deny', 'Review']],
+        [{ high_risk: true }, ['', 'Deny', 'Review']],
         // An older server does not say: treat it as marked.
-        [{ high_risk: undefined }, ['Deny', 'Review']],
+        [{ high_risk: undefined }, ['', 'Deny', 'Review']],
         [{ require_reason: true }, ['Review']],
-        [{ can_approve: false }, ['Deny', 'Review']],
-        [{ inspection: { statements: [] } }, ['Deny', 'Review']],
-        [{ arguments: { note: 'n'.repeat(61) } }, ['Deny', 'Review']],
-        [{ arguments: { note: 'one\ntwo' } }, ['Deny', 'Review']],
-        [{ arguments: { note: 'a\u202eb' } }, ['Deny', 'Review']],
-        [{ arguments: { a: 1, b: 2, c: 3, d: 4 } }, ['Deny', 'Review']],
+        [{ can_approve: false }, ['', 'Deny', 'Review']],
+        [{ inspection: { statements: [] } }, ['', 'Deny', 'Review']],
+        [{ arguments: { note: 'n'.repeat(61) } }, ['', 'Deny', 'Review']],
+        [{ arguments: { note: 'one\ntwo' } }, ['', 'Deny', 'Review']],
+        [{ arguments: { note: 'a\u202eb' } }, ['', 'Deny', 'Review']],
+        [{ arguments: { a: 1, b: 2, c: 3, d: 4 } }, ['', 'Deny', 'Review']],
       ];
       for (const [evidence, expected] of cases) {
         const el = await bar(row(evidence));
@@ -754,7 +976,7 @@ describe('inbox-decision', () => {
       row({ status: 'expired' }, { state: 'decided', eligible: false })
     );
     expect(el.shadowRoot!.querySelector('sl-badge')!.textContent).to.contain(
-      'Expired'
+      'Not answered'
     );
   });
 
@@ -828,7 +1050,7 @@ describe('inbox-decision', () => {
     const now = Date.parse('2026-01-01T00:00:00Z');
     expect(timeLeft('2026-01-01T00:03:30Z', now)).to.equal('4 min left');
     expect(timeLeft('2026-01-01T03:00:00Z', now)).to.equal('3 h left');
-    expect(timeLeft('2025-12-31T23:00:00Z', now)).to.equal('Expired');
+    expect(timeLeft('2025-12-31T23:00:00Z', now)).to.equal('Not answered');
     const evidence = base.evidence as never;
     expect(ruleFromCallHref(evidence)).to.equal(
       '/console/rule-editor?from_approval=req-1'

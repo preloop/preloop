@@ -102,7 +102,7 @@ export function isResolvedStatus(status: string | undefined): boolean {
 
 /**
  * Returns the request as it should be rendered: a pending request whose
- * expiry has passed reads as timed out, resolved at its expiry.
+ * expiry has passed reads as not answered, resolved at its expiry.
  */
 export function normalizeApprovalRequest(
   request: ApprovalRequest,
@@ -185,6 +185,98 @@ export function callerStoppedWaiting(
   return !!request.rule_context?.caller_stopped_at;
 }
 
+/** Said after the approval of a call that its agent has to ask for again. */
+export const NOT_RUN_YET =
+  'The call has not run yet: it runs when the agent asks again.';
+
+/** Ends the sentence about an approval that came after the agent had gone. */
+export const DID_NOT_RUN = ', did not run. The agent had stopped waiting.';
+
+/** The same request before the decision. */
+export const RUNS_WHEN_ASKED =
+  'The agent is not waiting on the line. If you approve, the call runs when the agent asks again.';
+
+/** The chip of an approved call that has not run. */
+export const NOT_RUN_YET_LABEL = 'Approved, not run yet';
+
+export const CALL_RUNNING = 'The call is running.';
+
+/** How a call ended, for a request that was let through. */
+export const CALL_END: Record<string, string> = {
+  executed: 'The call ran.',
+  upstream_error: 'The call ran. The server returned an error.',
+  failed: 'The call was let through and failed.',
+  cancelled: 'The call was cancelled by its caller.',
+};
+
+/**
+ * True when the agent already has the answer "pending" and still may ask
+ * again. Not the same as an agent that stopped waiting: that call never runs.
+ */
+export function callRunsWhenAsked(
+  request: Pick<ApprovalRequest, 'status' | 'awaiting_poll'>
+): boolean {
+  return (
+    !!request.awaiting_poll &&
+    (request.status === 'pending' || request.status === 'approved')
+  );
+}
+
+/** What a live message says about a held call, as the server recorded it. */
+export interface HeldCallNews {
+  id: string;
+  /** The part of an Inbox row's evidence that the message renews. */
+  evidence: {
+    awaiting_poll: boolean;
+    caller_stopped: boolean;
+    did_not_run: boolean;
+  };
+  /** How the call ended, once it has. */
+  ended?: string;
+}
+
+/** News of a call handed back to its agent, left by it, started or ended. */
+export function heldCallNews(message: unknown): HeldCallNews | null {
+  const news = message as
+    | (Pick<ApprovalRequest, 'status' | 'tool_name' | 'rule_context'> & {
+        type?: string;
+        approval_request_id?: string;
+        awaiting_poll?: boolean;
+        call_state?: string;
+      })
+    | null;
+  if (news?.type !== 'approval_updated' || !news.approval_request_id)
+    return null;
+  return {
+    id: `approval:${news.approval_request_id}`,
+    evidence: {
+      awaiting_poll: !!news.awaiting_poll,
+      caller_stopped: callerStoppedWaiting(news),
+      did_not_run: approvedButDidNotRun(news),
+    },
+    ended: CALL_END[news.call_state ?? ''],
+  };
+}
+
+/** The sentence kept after a decision, once the call ended or was left. */
+export function settledText(text: string, news: HeldCallNews): string {
+  if (news.ended) return text.replace(NOT_RUN_YET, news.ended);
+  // An answer or a denial says nothing about a call.
+  if (!news.evidence.did_not_run || !text.startsWith('Approved ')) return text;
+  return text.includes(DID_NOT_RUN) ? text : text.replace(/\.$/, DID_NOT_RUN);
+}
+
+/** Approved after the agent had gone: the call never ran. */
+export function approvedButDidNotRun(
+  request: Pick<ApprovalRequest, 'status' | 'tool_name' | 'rule_context'>
+): boolean {
+  return (
+    request.status === 'approved' &&
+    request.tool_name !== 'ask_user' &&
+    callerStoppedWaiting(request)
+  );
+}
+
 /**
  * Shoelace badge variant for an approval status. One map, so a denied
  * request is red on Approvals, the detail page, Audit, in a session and on
@@ -217,7 +309,7 @@ export function approvalStatusLabel(status: string): string {
     case 'declined':
       return 'Denied';
     case 'expired':
-      return 'Timed out';
+      return 'Not answered';
     case 'cancelled':
       return 'Cancelled';
     default:
@@ -247,7 +339,7 @@ export interface LocalPromptFacts {
   > | null;
 }
 
-/** The status label, except where "Timed out" would claim too much. */
+/** The status label, except for a prompt Claude Code also asked in its terminal. */
 export function approvalOutcomeLabel(request: LocalPromptFacts): string {
   const local = localPromptOutcome(request);
   if (local)
