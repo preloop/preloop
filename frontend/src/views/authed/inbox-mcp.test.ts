@@ -143,10 +143,9 @@ describe('Linked server evidence in the shared Inbox', () => {
       enabled = reason !== 'feature';
       if (reason === 'permission') permissions = ['approve_mcp_servers'];
       const view = await mount();
-      await nextFrame();
+      await waitUntil(() => /unavailable|access/i.test(words(view)));
       expect(reads).to.equal(0);
       expect(notices(view)).to.be.empty;
-      expect(words(view)).to.match(/unavailable|access/i);
     });
   }
 
@@ -293,8 +292,7 @@ describe('Linked server evidence in the shared Inbox', () => {
     expect(notice.shadowRoot!.querySelector('sl-button')).not.to.exist;
     partial = false;
     await refreshInboxCount();
-    await nextFrame();
-    expect(count()).to.equal('1 waiting');
+    await waitUntil(() => count() === '1 waiting');
     cache.dispose();
     window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
     await nextFrame();
@@ -319,6 +317,6 @@ describe('Linked server evidence in the shared Inbox', () => {
     await nextFrame();
     expect(writes).to.be.empty;
     expect(notices(view)).to.be.empty;
-    expect(words(view)).to.match(/access/i);
+    await waitUntil(() => /access/i.test(words(view)));
   });
 });
