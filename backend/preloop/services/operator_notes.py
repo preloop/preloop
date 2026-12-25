@@ -995,9 +995,9 @@ def settle_gateway_notes(
                 delivered_at=now,
                 channel=CHANNEL_GATEWAY,
             )
-    except Exception:
+    except Exception as exc:
         db.rollback()
-        logger.warning("Operator note receipt failed", exc_info=True)
+        logger.warning("Operator note receipt failed (%s)", type(exc).__name__)
 
 
 def note_state(note: Any) -> str:
