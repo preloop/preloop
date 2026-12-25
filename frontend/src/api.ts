@@ -10537,7 +10537,7 @@ export async function getFeatures(): Promise<FeaturesResponse> {
       const response =
         overview ?? (await fetchPublic(REST_API_PREFIX + '/features'));
       if (!response.ok) {
-        throw new Error('Failed to fetch features');
+        throw new ApiError('Failed to fetch features', response.status);
       }
       const data = (await response.json()) as FeaturesResponse;
       if (epoch === featuresEpoch) {

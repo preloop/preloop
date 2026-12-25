@@ -6,7 +6,7 @@ import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import { getFeatures } from '../api';
 import { confirmDialog } from './confirm-dialog';
-import './read-failed';
+import { notOffered } from './read-failed';
 import {
   BROWSER_SIGN_IN_SENTENCE,
   mfaMessage,
@@ -95,8 +95,12 @@ export class MfaCard extends LitElement {
       const pending = getFeatures();
       pending.catch(() => undefined);
       const data = await mfaRequest('status');
-      const features = await pending;
-      this.enrollmentAvailable = features.features.mfa_totp !== false;
+      // A server without a feature list has not switched enrollment off.
+      const features = await pending.catch((error) => {
+        if (notOffered(error)) return null;
+        throw error;
+      });
+      this.enrollmentAvailable = features?.features.mfa_totp !== false;
       this.enabled = data.totp_enabled;
       this.needsSetup = data.totp_needs_setup === true;
       this.removalBlocked = data.totp_removal_blocked === true;

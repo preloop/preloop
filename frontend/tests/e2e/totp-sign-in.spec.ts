@@ -139,20 +139,21 @@ function watchRequests(page: Page): void {
 /**
  * Navigate, retrying once when Chromium aborts because the host's network
  * interfaces changed (container bridges come and go on shared CI runners),
- * or when a module request failed and the page therefore did not open: it is
+ * and once when a module request failed and the page therefore did not open: it is
  * empty, or the console says "This page did not load".
  * Any other failure, and any other empty page, is the test's to report.
  */
 async function open(page: Page, url: string, wait = 15_000): Promise<void> {
   watchRequests(page);
   const list = failures.get(page)!;
-  const before = list.length;
+  let before = list.length;
   try {
     await page.goto(url);
   } catch (error) {
     if (!String(error).includes('net::ERR_NETWORK_CHANGED')) throw error;
+    // The same change can cost the second try a module: check that one too.
+    before = list.length;
     await page.goto(url);
-    return;
   }
   const lost = () =>
     list.slice(before).some((failure) => failure.type === 'script');
@@ -502,6 +503,21 @@ test.describe('opening a page', () => {
       await expect(page.locator('sl-input[name="username"]')).toBeVisible();
       expect(seen).toEqual({ documents: 2, broken: 1 });
     });
+
+  test('opens again when a module is lost after a network change', async ({
+    page,
+  }) => {
+    const seen = await breakModule(page, '/src/main.ts', 1);
+    // Playwright cannot abort a request with this reason, so goto says it.
+    const goto = page.goto.bind(page);
+    page.goto = async () => {
+      page.goto = goto;
+      throw new Error('page.goto: net::ERR_NETWORK_CHANGED');
+    };
+    await open(page, '/register');
+    await expect(page.locator('sl-input[name="username"]')).toBeVisible();
+    expect(seen).toEqual({ documents: 2, broken: 1 });
+  });
 
   test('tries once only', async ({ page }) => {
     const seen = await breakModule(page, '/src/main.ts', 99);

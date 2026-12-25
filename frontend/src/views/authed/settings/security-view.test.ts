@@ -694,6 +694,18 @@ describe('SecurityView after a failed read', () => {
       expect(all(element), card).not.to.contain(card);
   });
 
+  for (const status of [403, 404])
+    it(`says nothing when the feature list answers ${status}`, async () => {
+      broken['/features'] = status;
+      const element = await render();
+      await waitUntil(() => all(element).includes('No active CLI logins.'));
+      await new Promise((done) => setTimeout(done, 200));
+      expect(all(element)).not.to.contain('could not be loaded');
+      expect(notices(element.shadowRoot!)).to.have.length(0);
+      expect(all(element)).not.to.contain('Add passkey');
+      expect(all(element)).to.contain('Set up authenticator app');
+    });
+
   it('leaves out passkeys that are switched off, also after a failure', async () => {
     broken['/features'] = 'offline';
     const element = await render();
