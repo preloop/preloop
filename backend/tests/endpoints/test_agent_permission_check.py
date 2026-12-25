@@ -1291,6 +1291,45 @@ def test_permission_check_rejects_a_malformed_content_hash(client):
 
 
 @pytest.mark.parametrize(
+    ("event", "code"),
+    [
+        ("PermissionRequest", "approval_not_answered"),
+        ("PreToolUse", "approval_expired"),
+    ],
+)
+def test_an_unanswered_claude_prompt_is_not_audited_as_a_refusal(
+    client: TestClient, event: str, code: str
+) -> None:
+    """Claude Code asks such a prompt itself; other calls are refused."""
+    from preloop.api.endpoints import agent_permission
+
+    timed_out = agent_permission.AgentPermissionCheckResponse(
+        decision="deny", reason="Approval expired", timed_out=True, request_id="r-1"
+    )
+    audit = AsyncMock()
+    with (
+        patch.object(
+            agent_permission,
+            "_agent_permission_check",
+            AsyncMock(return_value=timed_out),
+        ),
+        patch.object(agent_permission, "_audit_permission_denial_safely", audit),
+    ):
+        response = client.post(
+            PERMISSION_CHECK_URL,
+            headers={"Authorization": "Bearer synthetic"},
+            json={
+                "source": "claude_code",
+                "hook_event_name": event,
+                "tool_name": "Bash",
+                "tool_input": {"command": "echo example"},
+            },
+        )
+    assert response.status_code == 200
+    assert audit.await_args.args[2] == code
+
+
+@pytest.mark.parametrize(
     ("decision", "outcome", "errors"),
     [("denied", "declined", 1), ("expired", "expired", 1), ("approved", "approved", 0)],
 )

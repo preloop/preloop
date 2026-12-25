@@ -4327,7 +4327,8 @@ export class AgentDetailView extends LitElement {
           <div class="meta-line">
             Questions Claude Code still asks itself, for example before it
             removes files with a wildcard. The setting above does not affect
-            them. They reach Preloop once the hook is installed on the machine.
+            them. They reach Preloop once the hook is installed on the machine
+            and an approval route is set up.
           </div>
         </div>
         <sl-select
@@ -6530,6 +6531,7 @@ export class AgentDetailView extends LitElement {
                 ? html`<approval-readiness
                     compact
                     .agentId=${this.agentId}
+                    .claudePrompts=${this.isClaudeCode()}
                   ></approval-readiness>`
                 : nothing
             }
@@ -6804,6 +6806,7 @@ export class AgentDetailView extends LitElement {
                 <approval-readiness
                   compact
                   .agentId=${this.agentId}
+                  .claudePrompts=${this.isClaudeCode()}
                 ></approval-readiness>
               `
             : nothing
@@ -7154,7 +7157,8 @@ export class AgentDetailView extends LitElement {
                         ? html`<approval-readiness
                             .agentId=${this.agentId}
                             .workflowId=${this.governance.approval_workflow_id || ''}
-                            .enforced=${this.effectiveNativeToolApprovals() !== 'off'}
+                            .enforced=${this.approvalRouteApplies()}
+                            .claudePrompts=${this.isClaudeCode()}
                           ></approval-readiness>`
                         : nothing
                     }

@@ -24,7 +24,7 @@ Apache 2.0. Self-host it with Docker Compose or Helm, or start on [Preloop Cloud
 </p>
 
 <p align="center">
-  <a href="frontend/public/assets/screenshots/quickstart/dark/dashboard.png"><img alt="The Preloop console: gateway traffic, agents with their token use and spend, a monthly budget and the calls that need attention" src="frontend/public/assets/screenshots/quickstart/dark/dashboard-1600.webp" style="width: 100%; max-width: 1135px; border-radius: 12px;" /></a>
+  <a href="frontend/public/assets/screenshots/quickstart/dark/overview.webp"><img alt="The Preloop console on our own account: gateway and tool traffic, agents with their token use and spend, and a monthly budget" src="frontend/public/assets/screenshots/quickstart/dark/overview.webp" style="width: 100%; max-width: 1135px; border-radius: 12px;" /></a>
 </p>
 
 ## What you get
@@ -102,7 +102,7 @@ preloop policy apply production-safeguards.yaml
 Use [Ask agents why](docs/guide/approvals/justification.md) to set an account default and override it for individual tools. The request arrives where you are. If nobody answers within ten minutes, the call is declined. [Policy as code](docs/guide/concepts/policy-as-code.md) · [Propose policy changes over MCP](docs/guide/tools/management.md) · [Approval channels](docs/guide/approvals/notifications.md) · [Timeout decisions](docs/guide/approvals/timeout-decisions.md)
 
 <p align="center">
-  <img alt="An approval request on a phone, with the tool arguments, Approve and Decline, next to the agent session that is waiting for the decision" src="frontend/public/assets/screenshots/quickstart/mobile_approval.png" style="width: 100%; max-width: 720px; border-radius: 12px;" />
+  <img alt="An approval request on a phone: the payment and its arguments, how long it waits, a comment field, Approve and Deny" src="frontend/public/assets/screenshots/quickstart/dark/approval-phone.webp" style="width: 100%; max-width: 390px; border-radius: 12px;" />
 </p>
 
 **3. Put a reviewer on every pull request.** Connect a repository, create a flow from the Pull Request Reviewer preset and pick a model. Each pull request then gets one summary comment and inline comments, which are resolved as the findings are fixed. [Pull Request Reviewer](docs/guide/flows/pull-request-review.md) · [Create a flow](docs/guide/flows/creating-flows.md)

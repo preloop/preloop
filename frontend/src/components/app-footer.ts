@@ -193,7 +193,11 @@ export class AppFooter extends LitElement {
             <ul>
               ${
                 this._registrationEnabled
-                  ? html`<li><a href="/register">Register</a></li>`
+                  ? html`<li>
+                      <a href="/register"
+                        >${getBrandConfig().header_signup_label || 'Register'}</a
+                      >
+                    </li>`
                   : ''
               }
               <li><a href="/login">Sign in</a></li>
