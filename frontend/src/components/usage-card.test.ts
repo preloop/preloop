@@ -665,6 +665,10 @@ describe('usage-card', () => {
   it('tells the operator when there is no budget at all', async () => {
     const element = await renderCard();
     expect(text(element, '.muted')).to.equal('No budget set.');
+    // An unread list is not an empty one.
+    element.policiesRead = false;
+    await element.updateComplete;
+    expect(text(element, '.muted')).to.equal('Budgets could not be read.');
     expect(element.shadowRoot!.querySelector('.budget-row')).to.be.null;
   });
 

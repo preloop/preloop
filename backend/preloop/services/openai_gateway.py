@@ -14076,6 +14076,7 @@ class OpenAIGatewayService:
                     summary_model,
                     {**payload, "messages": messages},
                     gateway_provider=summary_provider,
+                    internal_purpose=summary_job.USAGE_PURPOSE,
                 )
             except ModelGatewayAPIError as exc:
                 # The plan or an extension enforcer refused the call. Record
@@ -14506,8 +14507,22 @@ class OpenAIGatewayService:
         payload: Dict[str, Any],
         *,
         gateway_provider: GatewayProvider = "openai",
+        internal_purpose: Optional[str] = None,
     ) -> Optional[BudgetCheckResult]:
-        """Check configured gateway budgets before the upstream call."""
+        """Check model rules and gateway budgets before the upstream call.
+
+        Args:
+            ai_model: The resolved model.
+            payload: The gateway request body.
+            gateway_provider: Protocol of the error to raise.
+            internal_purpose: Purpose of a call Preloop makes itself. It is
+                passed in process and never read from the request. A session
+                summary is Preloop's work, not the agent's, so the agent's
+                allowed and blocked models do not apply to it.
+
+        Returns:
+            The budget outcome.
+        """
         self._check_context_failure(gateway_provider=gateway_provider)
         # The run's own per-execution ceiling is independent of the account
         # budget policies below: it applies even when no BudgetPolicy exists,
@@ -14531,7 +14546,9 @@ class OpenAIGatewayService:
                 ) from exc
 
         result = ModelGatewayBudgetService(self.db, self.auth_context).preflight_check(
-            ai_model, payload
+            ai_model,
+            payload,
+            apply_model_rules=internal_purpose != summary_job.USAGE_PURPOSE,
         )
         if (
             result is not None

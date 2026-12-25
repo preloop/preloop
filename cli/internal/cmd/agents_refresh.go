@@ -338,9 +338,11 @@ func refreshAgentManagedModels(
 	}
 	if !isClaudeCodeAgent(agent) && client != nil {
 		options.Policy = fetchAgentModelPolicy(client, agent, output)
-		if permitted := options.Policy.permittedModels(accountModels); len(permitted) > 0 {
-			accountModels = permitted
+		permitted := options.Policy.permittedModels(accountModels)
+		if len(permitted) == 0 && len(accountModels) > 0 {
+			return managedModelRefreshOutcome{SkipReason: noPermittedModelsReason}, nil
 		}
+		accountModels = permitted
 		if state, stateErr := loadLocalEnrollmentState(agent); stateErr == nil {
 			options.Saved = state.ManagedConfig
 		}
@@ -388,6 +390,10 @@ func refreshManagedModelDocument(
 		claudeRefreshOptions{Live: live, PinModelFamilies: pinModelFamilies},
 	)
 }
+
+// noPermittedModelsReason explains a refresh that keeps the config, because
+// every model it could write is refused.
+const noPermittedModelsReason = "this agent's model rules allow none of the account's models; kept the current config"
 
 // claudeRefreshOptions carries the inputs of one refresh besides the config
 // and the catalog: the live Anthropic list, the persisted pinning choice, the
@@ -1046,6 +1052,9 @@ func refreshClaudeManagedModelDocumentWithOptions(
 	catalogAuthorized := authorized
 	if admitted := filterAliasesByAllowlist(authorized, options.Policy, accountModels); len(admitted) > 0 {
 		authorized = admitted
+	} else if len(options.Policy.Denied) > 0 {
+		// The catalog holds models an administrator blocked by name.
+		return managedModelRefreshOutcome{SkipReason: noPermittedModelsReason}, nil
 	} else {
 		// Never write an empty model config: when the allowlist admits none
 		// of the authorized aliases, refresh from the catalog set and say so.

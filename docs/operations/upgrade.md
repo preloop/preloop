@@ -43,8 +43,9 @@ curl -fsSL https://preloop.ai/install/oss | PRELOOP_VERSION=0.16.0 sh
 ```
 
 You can also edit `PRELOOP_VERSION` in `~/.preloop-oss/.env` and run
-`docker compose up -d` again from `~/.preloop-oss` (set `COMPOSE_FILE` first if
-the installer set up TLS; see [Manage the stack](installation.md#manage-the-stack)).
+`docker compose up -d` again from `~/.preloop-oss` (see
+[Manage the stack](installation.md#manage-the-stack) for installs made by an
+older installer).
 This path skips the installer's automatic database backup.
 
 ## Upgrade a Kubernetes (Helm) install

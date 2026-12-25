@@ -155,9 +155,23 @@ class ModelGatewayBudgetService:
         self.auth_context = auth_context
 
     def preflight_check(
-        self, ai_model: AIModel, payload: Dict[str, Any]
+        self,
+        ai_model: AIModel,
+        payload: Dict[str, Any],
+        *,
+        apply_model_rules: bool = True,
     ) -> BudgetCheckResult:
-        """Check whether a gateway request can proceed within configured budgets."""
+        """Check whether a gateway request can proceed within configured budgets.
+
+        Args:
+            ai_model: The resolved model.
+            payload: The gateway request body.
+            apply_model_rules: False only for a call Preloop makes itself that
+                no allowed or blocked list governs. Budgets always apply.
+
+        Returns:
+            The outcome of the model rules and budgets.
+        """
         pricing_override = self._pricing_override_for_request(ai_model, payload)
         estimated_request_cost = self._estimate_request_cost(
             ai_model, payload, pricing_override=pricing_override
@@ -177,7 +191,9 @@ class ModelGatewayBudgetService:
         # its spellings denies the request, including the degenerate case where
         # the request names no model at all.
         decision = evaluate_policies(
-            collect_subject_model_policies(self.db, self.auth_context),
+            collect_subject_model_policies(self.db, self.auth_context)
+            if apply_model_rules
+            else [],
             ai_model,
             governed_model_spellings,
         )

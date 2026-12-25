@@ -73,6 +73,10 @@ This call replaces the agent's other governance settings, so start from the
 `configured` or `blocked`. `PUT /api/v1/account/governance-defaults` sets the
 account default.
 
+These rules limit what the agent asks for. Automatic session summaries are
+Preloop's own calls: they use the account's default model, even when the agent
+may not use it. Budgets still apply to them.
+
 A refused request names the reason and the models that work now, and is
 recorded with the scope that refused it. The audit log also records the first
 use of a followed release and every change to these three settings.

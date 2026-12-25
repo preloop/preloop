@@ -23,6 +23,7 @@ def _receipt(
     amount: float | None,
     *,
     prior: bool = False,
+    source: str | None = None,
 ) -> None:
     """Store a synthetic receipt without calling a gateway."""
     crud.crud_api_usage.create(
@@ -37,6 +38,7 @@ def _receipt(
             "status_code": 200,
             "duration": 0.1,
             "estimated_cost": amount,
+            "cost_source": source,
             "total_tokens": 55,
             "timestamp": datetime.now(UTC) - timedelta(days=31 if prior else 1),
         },
@@ -276,3 +278,58 @@ def test_directory_oss_zero_and_unknown(
     count = client.get(url).json()
     assert count["cost"] is count["prior_cost"] is None
     assert not count["cost_withheld"] and count["unpriced"] == 1
+
+
+def test_directory_says_why_a_cost_is_zero(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Covered use is not a cost of zero, and too much use to check is said so."""
+    covered, free, mixed, idle = [
+        register(db_session, test_user, name)
+        for name in ("covered", "free", "mixed", "idle")
+    ]
+    _receipt(db_session, covered, 0, source="provider")
+    _receipt(db_session, covered, 0, source="subscription")
+    _receipt(db_session, free, 0, source="model_config")
+    _receipt(db_session, free, 0, source="subscription", prior=True)
+    _receipt(db_session, mixed, 0, source="subscription")
+    _receipt(db_session, mixed, 3, source="provider")
+
+    def reasons(**query: Any) -> dict[str, str | None]:
+        items = client.get(PATH, params=query).json()["items"]
+        return {row["name"]: row["zero_cost"] for row in items}
+
+    def count(**query: Any) -> str | None:
+        params = {**query, "count_only": True}
+        return client.get(PATH, params=params).json()["zero_cost"]
+
+    expected = {"covered": "covered", "free": None, "mixed": None, "idle": None}
+    assert reasons() == expected
+    assert (count(), count(q="covered"), count(q="free")) == (None, "covered", None)
+
+    def summary(model: models.AIModel) -> str | None:
+        path = f"/api/v1/ai-models/{model.id}/summary"
+        return client.get(path).json()["zero_cost"]
+
+    assert [summary(m) for m in (covered, free, idle)] == ["covered", None, None]
+
+    # Only the newest requests are read. A model with more is not called free.
+    monkeypatch.setattr("preloop.models.crud.api_usage._COVERED_SAMPLE", 0)
+    assert reasons() == {**expected, "free": "unclear"}
+    assert count(q="free") == "unclear"
+
+
+def test_directory_keeps_the_reason_of_a_zero_with_the_cost(
+    client: TestClient, db_session: Session, viewer: models.User
+) -> None:
+    """How use was paid belongs to spend, so it needs the spend grant."""
+    model = register(db_session, viewer, "covered")
+    _receipt(db_session, model, 0, source="subscription")
+    row = client.get(PATH).json()["items"][0]
+    assert row["cost_withheld"] and row["requests"] == 1
+    assert row["zero_cost"] is None
+    count = client.get(PATH, params={"count_only": True}).json()
+    assert count["cost_withheld"] and count["zero_cost"] is None

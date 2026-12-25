@@ -95,6 +95,7 @@ import {
   type ModelSpend,
 } from './model-data';
 import type { ConsoleReadCache } from '../../console-read-cache';
+import { COVERED, NOT_SHOWN } from './model-detail-spend';
 
 const anchors = new WeakMap<ConsoleReadCache, ListAnchor>();
 const viewKey = 'preloop.models.view_mode';
@@ -291,8 +292,15 @@ export class ModelDirectory extends LitElement {
       access === 'allowed'
         ? (this.spend?.amounts.get(value) ?? aheadSpend.amounts.get(value))
         : undefined;
-    const cost =
-      typeof amount?.cost === 'number' && Number.isFinite(amount.cost)
+    // A zero over covered requests is not what they cost.
+    const reason = amount?.cost === 0 ? amount.zero : null;
+    const cost = reason
+      ? reason === 'covered'
+        ? COVERED
+        : summary
+          ? 'Cost not shown here'
+          : NOT_SHOWN
+      : typeof amount?.cost === 'number' && Number.isFinite(amount.cost)
         ? formatUsd(amount.cost)
         : null;
     // One request without a price hides the total. What is priced is still
@@ -306,12 +314,17 @@ export class ModelDirectory extends LitElement {
         : null;
     if (!summary) return cost ?? (known === null ? 'Unknown' : known + '+');
     const prior =
-      typeof amount?.prior === 'number' && Number.isFinite(amount.prior)
+      // Nobody checked why an earlier period cost nothing, so say nothing.
+      typeof amount?.prior === 'number' &&
+      Number.isFinite(amount.prior) &&
+      amount.prior !== 0
         ? ' · ' + formatUsd(amount.prior) + ' prior period'
         : '';
     return (
       (cost !== null
-        ? cost + ' est.'
+        ? reason
+          ? cost
+          : cost + ' est.'
         : known !== null
           ? known + ' est. or more'
           : 'Unknown cost') + prior
@@ -1475,6 +1488,18 @@ export class ModelDirectory extends LitElement {
         value=${label}
         reason="Some requests had no price, so the cost is at least this much."
       ></explained-value>`;
+    if (label === COVERED)
+      return html`<explained-value
+        style="white-space:normal"
+        value=${label}
+        reason="A subscription paid for this use, so it has no cost of its own."
+      ></explained-value>`;
+    if (label === NOT_SHOWN)
+      return html`<a
+        href=${'/console/spend?' + new URLSearchParams({ range: this.range, ...(row.alias ? { model: row.alias } : {}) })}
+        title="Too many requests to check here whether a subscription paid for them. Open Spend."
+        >${label}</a
+      >`;
     if (withoutPrice(row) && label === formatUsd(0))
       return html`<explained-value
         value=${label}

@@ -327,6 +327,43 @@ describe('New model detail spend', () => {
     );
   });
 
+  it('names covered requests by where their cost came from', async () => {
+    const zero = { ...request, estimated_cost: 0 };
+    requests = page(
+      [
+        { ...zero, rate_source: 'subscription' },
+        { ...zero, api_usage_id: 'free', rate_source: 'model_config' },
+      ],
+      { cost_withheld: false }
+    );
+    const el = await mount('activity');
+    const costs = Array.from(
+      tables(el)[1].shadowRoot!.querySelectorAll('tr.data td:nth-child(3)'),
+      (td) => td.textContent?.split('·').pop()?.trim()
+    );
+    expect(costs).to.deep.equal(['Covered by subscription', '$0.00 est.']);
+  });
+
+  for (const [total, zero, words] of [
+    [0, 'covered', 'Covered by subscription'],
+    [0, 'unclear', 'Not shown here'],
+    // Next to paid use, a zero may also be a model price of zero.
+    [2, 'covered', 'Not shown here'],
+  ] as const)
+    it(`never states a zero as the cost of covered use (${total}, ${zero})`, async () => {
+      usage = () => ({
+        ...summary,
+        cost_withheld: false,
+        estimated_cost: total,
+        zero_cost: zero,
+        requests_by_day: [{ ...day, estimated_cost: 0 }],
+      });
+      const el = await mount('usage');
+      expect(text(el)).to.include(words);
+      expect(text(el)).not.to.include('$0.00');
+      expect(text(el).includes('$2.00')).to.equal(total === 2);
+    });
+
   it('keeps unmarked account decisions unknown even on a granted profile', async () => {
     usage = () => summary;
     requests = page([request]);

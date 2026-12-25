@@ -27,6 +27,7 @@ from preloop.agents.docker_lifecycle import (
     INSTANCE_LABEL,
     ensure_agent_image,
     image_pull_timeout,
+    open_docker_client,
 )
 from preloop.services.upstream_identity import instance_id
 from preloop.agents.docker_workspace import own_workspace
@@ -1580,7 +1581,7 @@ class ContainerAgentExecutor(AgentExecutor):
     async def _get_docker_client(self) -> aiodocker.Docker:
         """Get or create Docker client."""
         if self._docker_client is None:
-            self._docker_client = aiodocker.Docker()
+            self._docker_client = open_docker_client()
         return self._docker_client
 
     async def _init_kubernetes_clients(self):

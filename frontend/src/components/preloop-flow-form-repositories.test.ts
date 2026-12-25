@@ -373,4 +373,36 @@ describe('PreloopFlowForm repository checkouts', () => {
     await element.updateComplete;
     expect((await saved(element)).repositories).to.have.length(1);
   });
+
+  it('asks for the repository of each Jira project the flow clones for', async () => {
+    const element = await mount();
+    const show = async (flow: Record<string, unknown>) => {
+      element.flow = {
+        ...element.flow,
+        trigger_event_source: 'jira',
+        trigger_project_ids: ['app', 'ops'],
+        ...flow,
+      };
+      await element.updateComplete;
+      return [
+        ...element.shadowRoot!.querySelectorAll('jira-repository-binding'),
+      ].map((row) => row.getAttribute('project-id'));
+    };
+    expect(await show({})).to.deep.equal(['app', 'ops']);
+    expect(await show({ git_clone_config: { enabled: false } })).to.be.empty;
+    expect(
+      await show({
+        git_clone_config: {
+          enabled: true,
+          repositories: [{ tracker_id: 'github', clone_path: 'app' }],
+        },
+      })
+    ).to.be.empty;
+    expect(
+      await show({
+        trigger_event_source: 'github',
+        git_clone_config: { enabled: true },
+      })
+    ).to.be.empty;
+  });
 });

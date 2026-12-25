@@ -351,7 +351,10 @@ func TestRefreshMovesUneditedSelectionForEveryAgentKind(t *testing.T) {
 	}
 }
 
-func TestRefreshAddsNewerReleaseToOpenCodeModelList(t *testing.T) {
+// runOpenCodeRefresh refreshes an unedited OpenCode config under the given
+// governance and returns the output and the config on disk.
+func runOpenCodeRefresh(t *testing.T, governance map[string]interface{}) (string, map[string]interface{}) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	path := home + "/opencode.json"
@@ -374,17 +377,7 @@ func TestRefreshAddsNewerReleaseToOpenCodeModelList(t *testing.T) {
 		case strings.HasPrefix(r.URL.Path, "/api/v1/ai-models"):
 			body = models
 		case r.URL.Path == "/api/v1/agents/agent-1/governance":
-			body = map[string]interface{}{
-				"config": map[string]interface{}{
-					"allowed_models": []string{"openai/gpt-6.1-sol"}, "denied_models": []string{"openai/gpt-6.4-sol"},
-				},
-				"follow_new_releases_effective": true,
-				"model_access": []map[string]string{
-					{"ai_model_id": "m-1", "state": "listed"},
-					{"ai_model_id": "m-2", "state": "newer_release"},
-					{"ai_model_id": "m-6", "state": "blocked"},
-				},
-			}
+			body = governance
 		case r.URL.Path == "/api/v1/agents/agent-1/model-bindings":
 			body = []interface{}{}
 		case r.URL.Path == "/api/v1/agents":
@@ -402,18 +395,59 @@ func TestRefreshAddsNewerReleaseToOpenCodeModelList(t *testing.T) {
 	if err := executeAgentsRefresh(api.NewClientWithToken(server.URL, "tok"), []AgentConfig{agent}, &out, false, false); err != nil {
 		t.Fatal(err)
 	}
-	t.Log(out.String())
+	saved, err := loadJSONDocument(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.String(), saved
+}
+
+func TestRefreshKeepsConfigWhenNoModelIsPermitted(t *testing.T) {
+	models, _ := followRefreshModels(false)
+	denied := []string{"openai/gpt-6.4-sol"}
+	for _, model := range models {
+		denied = append(denied, gatewayAliasForAIModel(model))
+	}
+	out, saved := runOpenCodeRefresh(t, map[string]interface{}{
+		"config":                        map[string]interface{}{"denied_models": denied},
+		"follow_new_releases_effective": true,
+	})
+	if !strings.Contains(out, noPermittedModelsReason) {
+		t.Errorf("output = %q", out)
+	}
+	want := openCodeRefreshFixtureDoc()
+	want["model"] = "preloop/openai/gpt-6.1-sol"
+	if got, _ := json.Marshal(saved); string(got) != string(must(json.Marshal(want))) {
+		t.Errorf("config changed: %s", got)
+	}
+}
+
+func must(data []byte, err error) []byte {
+	if err != nil {
+		panic(err)
+	}
+	return data
+}
+
+func TestRefreshAddsNewerReleaseToOpenCodeModelList(t *testing.T) {
+	out, saved := runOpenCodeRefresh(t, map[string]interface{}{
+		"config": map[string]interface{}{
+			"allowed_models": []string{"openai/gpt-6.1-sol"}, "denied_models": []string{"openai/gpt-6.4-sol"},
+		},
+		"follow_new_releases_effective": true,
+		"model_access": []map[string]string{
+			{"ai_model_id": "m-1", "state": "listed"},
+			{"ai_model_id": "m-2", "state": "newer_release"},
+			{"ai_model_id": "m-6", "state": "blocked"},
+		},
+	})
 	for _, want := range []string{
 		"+ openai/gpt-6.2-sol", "gpt-sol: newer version openai/gpt-6.2-sol (was openai/gpt-6.1-sol)",
 		"Selected model: openai/gpt-6.2-sol",
 	} {
-		if !strings.Contains(out.String(), want) {
+		if !strings.Contains(out, want) {
 			t.Errorf("output misses %q", want)
 		}
-	}
-	saved, err := loadJSONDocument(path)
-	if err != nil {
-		t.Fatal(err)
 	}
 	listed, _ := asObjectMap(lookupValue(saved, "provider", "preloop", "models"))
 	for alias, want := range map[string]bool{

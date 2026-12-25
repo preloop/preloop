@@ -150,7 +150,7 @@ Use `https://preloop.example.com/mcp/v1` and set
 3. Fill in the form:
   ```
   Name: Preloop
-  URL: https://preloop.ai/mcp/v1
+  URL: https://preloop.example.com/mcp/v1
   Transport: http-streaming
   Authentication Type: Bearer Token
   Token: YOUR_API_KEY_HERE
@@ -171,7 +171,7 @@ Use `https://preloop.example.com/mcp/v1` and set
 {
   "cline.mcpServers": {
     "preloop": {
-      "url": "https://preloop.ai/mcp/v1",
+      "url": "https://preloop.example.com/mcp/v1",
       "transport": "http-streaming",
       "headers": {
         "Authorization": "Bearer YOUR_API_KEY_HERE"
@@ -238,7 +238,7 @@ Download installer from [zed.dev/download](https://zed.dev/download)
 
 ```
 Name: Preloop
-URL: https://preloop.ai/mcp/v1
+URL: https://preloop.example.com/mcp/v1
 Transport: http-streaming
 Headers:
   Authorization: Bearer YOUR_API_KEY_HERE
@@ -255,7 +255,7 @@ Zed stores MCP config in `~/.config/zed/mcp.json`:
 {
   "servers": {
     "preloop": {
-      "url": "https://preloop.ai/mcp/v1",
+      "url": "https://preloop.example.com/mcp/v1",
       "transport": "http-streaming",
       "headers": {
         "Authorization": "Bearer YOUR_API_KEY_HERE"
@@ -298,7 +298,7 @@ Execute the 'pay' tool with recipient=alice@example.com and amount=500
 
 Building your own MCP client or using a different MCP-compatible tool?
 
-`https://preloop.ai/mcp/v1` is a single streamable-HTTP MCP endpoint speaking JSON-RPC 2.0. Any MCP SDK client (Python `mcp`, TypeScript `@modelcontextprotocol/sdk`, etc.) works against it: point the SDK's streamable-HTTP transport at the URL and set an `Authorization: Bearer YOUR_API_KEY` header. There are no REST-style sub-paths; all methods (`initialize`, `tools/list`, `tools/call`, ...) are JSON-RPC messages POSTed to the same URL.
+`https://preloop.example.com/mcp/v1` is a single streamable-HTTP MCP endpoint speaking JSON-RPC 2.0. Any MCP SDK client (Python `mcp`, TypeScript `@modelcontextprotocol/sdk`, etc.) works against it: point the SDK's streamable-HTTP transport at the URL and set an `Authorization: Bearer YOUR_API_KEY` header. There are no REST-style sub-paths; all methods (`initialize`, `tools/list`, `tools/call`, ...) are JSON-RPC messages POSTed to the same URL.
 
 ### Minimal curl Example
 
@@ -307,7 +307,7 @@ The endpoint is stateless: `initialize` returns no `Mcp-Session-Id` header, and 
 Initialize:
 
 ```bash
-curl -X POST https://preloop.ai/mcp/v1 \
+curl -X POST https://preloop.example.com/mcp/v1 \
   -H "Authorization: Bearer YOUR_API_KEY" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
@@ -317,7 +317,7 @@ curl -X POST https://preloop.ai/mcp/v1 \
 Then call a tool. Send the same headers, with no session header:
 
 ```bash
-curl -X POST https://preloop.ai/mcp/v1 \
+curl -X POST https://preloop.example.com/mcp/v1 \
   -H "Authorization: Bearer YOUR_API_KEY" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \

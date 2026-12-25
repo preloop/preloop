@@ -11,10 +11,12 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterator, Optional
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from litellm import ModelResponse
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -524,6 +526,137 @@ def test_shared_owner_list_follows_like_the_owners_agent(
     error = _refused(world.service(agent), "claude-opus-5-7", "anthropic")
     assert "the sharing owner's allowed models" in error.message
     assert error.reason == "follow_off"
+
+
+@pytest.mark.parametrize(
+    ("owner_follow", "own_follow"), [(True, True), (False, True), (True, False)]
+)
+def test_shared_agent_reports_the_switch_that_applies(
+    owner_follow: bool,
+    own_follow: bool,
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Listing, enforcement and the reported switch agree for both accounts."""
+    from preloop.models.crud.resource_share import crud_resource_share
+    from preloop.services.model_access import agent_model_access
+
+    old = world.model("gpt-6.1-sol", "openai", api_key=True)
+    new = world.model("gpt-6.2-sol", "openai", api_key=True)
+    agent = world.agent(old)
+    owner = {"allowed_models": [SOL_6_1], "follow_new_releases": owner_follow}
+    monkeypatch.setattr(
+        crud_resource_share, "shared_agent_governance", lambda *_a, **_kw: owner
+    )
+    world.govern("managed_agents", agent.id, follow_new_releases=own_follow)
+    follow, rows = agent_model_access(
+        world.db,
+        account=crud_account.get(world.db, id=world.user.account_id),
+        agent_id=str(agent.id),
+        owner_config=owner,
+    )
+    expected = owner_follow and own_follow
+    assert follow is expected
+    assert (str(new.id) in {row.ai_model_id for row in rows}) is expected
+    if expected:
+        _served(world.service(agent), "openai/gpt-6.2-sol", "openai")
+    else:
+        error = _refused(world.service(agent), "openai/gpt-6.2-sol", "openai")
+        assert error.reason == "follow_off"
+
+
+@pytest.mark.parametrize("step", ["bind", "audit"])
+def test_failed_bookkeeping_leaves_the_session_usable(
+    step: str, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A commit that fails must not poison the rest of the request."""
+    from sqlalchemy.exc import OperationalError
+
+    from preloop.services import model_access
+
+    model = world.model("gpt-6.2-sol", "openai", api_key=True)
+    agent = world.agent(None)
+    context = world.service(agent).auth_context
+    rollbacks: list[bool] = []
+    rollback = world.db.rollback
+
+    def fail() -> None:
+        raise OperationalError("COMMIT", {}, Exception("connection lost"))
+
+    def restore() -> None:
+        rollbacks.append(True)
+        rollback()
+
+    monkeypatch.setattr(world.db, "commit", fail)
+    monkeypatch.setattr(world.db, "rollback", restore)
+    if step == "bind":
+        assert not model_access.bind_admitted_release(
+            world.db, context, agent_id=str(agent.id), ai_model=model
+        )
+    else:
+        model_access.audit_admitted_release(
+            world.db,
+            context,
+            agent_id=str(agent.id),
+            ai_model=model,
+            requested_model=None,
+            via_entry=None,
+        )
+    assert rollbacks == [True]
+    monkeypatch.undo()
+    assert world.bound(agent) == set()
+    assert world.audits() == []
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        {"allowed_models": [SOL_6_1]},
+        {"denied_models": ["openai/gpt-5.2"]},
+    ],
+)
+def test_session_summary_is_not_bound_by_the_agents_model_rules(
+    rules: dict[str, Any], world: _World
+) -> None:
+    """Preloop's own summary call runs on a model the agent may not use."""
+    agent = world.agent(world.model("gpt-6.1-sol", "openai", api_key=True))
+    summary_model = world.model("gpt-5.2", "openai", api_key=True)
+    world.govern("managed_agents", agent.id, **rules)
+    service = world.service(agent)
+    service.upstream_backend = MagicMock()
+    service.upstream_backend.completion.return_value = ModelResponse(
+        choices=[{"message": {"role": "assistant", "content": "Fixed a test"}}],
+        usage={"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
+    )
+
+    summary = service._generate_runtime_session_summary(
+        summary_model=summary_model,
+        existing_summary=None,
+        request_payload=None,
+        response_payload=None,
+    )
+
+    assert summary == "Fixed a test"
+    rows = world.db.query(models.ApiUsage).filter(
+        models.ApiUsage.account_id == world.user.account_id
+    )
+    assert [(row.status_code, row.meta_data["purpose"]) for row in rows] == [
+        (200, "session_summary")
+    ]
+    assert "openai/gpt-5.2" not in world.bound(agent)
+
+    # The agent itself stays bound, whatever its request claims to be.
+    result = service._check_budget(
+        summary_model,
+        {
+            "model": "openai/gpt-5.2",
+            "purpose": "session_summary",
+            "internal_purpose": "session_summary",
+            "metadata": {"purpose": "session_summary"},
+        },
+    )
+    assert result is not None
+    assert result.enforcement_reason == "subject_model_not_allowed"
 
 
 @pytest.mark.parametrize(

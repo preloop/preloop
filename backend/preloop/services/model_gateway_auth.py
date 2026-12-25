@@ -519,6 +519,7 @@ def collect_subject_model_policies(
     from preloop.models.crud.resource_share import crud_resource_share
     from preloop.services.model_allowlist import SCOPE_SHARING_OWNER
     from preloop.services.subject_governance import (
+        SUBJECT_TYPE_MANAGED_AGENTS,
         build_subject_context_from_api_key,
         follows_new_releases,
         get_subject_governance,
@@ -534,16 +535,19 @@ def collect_subject_model_policies(
     gateway_subject = getattr(auth_context, "gateway_subject", None)
     if gateway_subject is not None:
         subject_context["gateway_subject_id"] = str(gateway_subject.id)
+    agent_id = resolve_managed_agent_id_for_context(db, auth_context)
     owner_config = crud_resource_share.shared_agent_governance(
-        db,
-        account_id=auth_context.account_id,
-        agent_id=resolve_managed_agent_id_for_context(db, auth_context),
+        db, account_id=auth_context.account_id, agent_id=agent_id
+    )
+    # A shared agent follows only when both accounts let it.
+    shared_follow = (
+        agent_follows_new_releases(db, auth_context, str(agent_id))
+        if owner_config
+        else None
     )
     policies: list[Optional[ModelScopePolicy]] = [
         model_scope_policy(
-            SCOPE_SHARING_OWNER,
-            owner_config,
-            follow=owner_config.get("follow_new_releases") is not False,
+            SCOPE_SHARING_OWNER, owner_config, follow=shared_follow is True
         )
     ]
     account = crud_account.get(db, id=auth_context.account_id)
@@ -556,6 +560,10 @@ def collect_subject_model_policies(
             follow = follows_new_releases(
                 meta_data, subject_type=subject_type, config=config
             )
+            if shared_follow is not None and (
+                subject_type == SUBJECT_TYPE_MANAGED_AGENTS
+            ):
+                follow = shared_follow
             policies.append(model_scope_policy(subject_type, config, follow=follow))
     return [policy for policy in policies if policy is not None]
 

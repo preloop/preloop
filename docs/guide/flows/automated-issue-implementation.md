@@ -78,6 +78,15 @@ the repaired bundle and verifies it independently before publishing.
 
 ### Edit verification commands
 
+The new flow form asks for a test or lint command while the profile still has
+the shipped `repository-profile-required` check. It suggests one from the file
+names in the repository's root (GitHub, GitLab and Bitbucket Cloud). The
+command replaces that check, so it runs for every path no rule covers. **Docs
+only for now** keeps the check: documentation changes can open a pull request,
+other changes are blocked. The flow is not saved without one of the two. A run
+blocked by the check links to the editor below. Flows created directly with
+`POST /api/v1/flows` are not asked.
+
 Open a saved implementation flow and expand **Verification commands** under
 **Publication policy** to see each command, reason, scope and timeout.
 With permission to edit flows, choose **Edit commands**.

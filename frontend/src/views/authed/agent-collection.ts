@@ -193,9 +193,8 @@ export abstract class AgentCollection<
         tool-directory-list[label='Agents'] {
           --console-columns: var(
             --agent-columns,
-            minmax(0, 1.6fr) minmax(7.5rem, 0.9fr) minmax(0, 1.1fr)
-              minmax(0, 1.4fr) minmax(5.5rem, 0.8fr) minmax(5.5rem, 0.7fr)
-              minmax(5rem, 0.7fr) minmax(6.5rem, 0.9fr) 5rem
+            minmax(0, 2fr) 8rem 6.25rem minmax(0, 1fr) 5.25rem 5.25rem 4.5rem
+              8rem 5rem
           );
         }
         tool-directory-list[label='Connections'] {

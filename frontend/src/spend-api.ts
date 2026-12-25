@@ -23,6 +23,7 @@ import {
   currentConsoleSession,
 } from './console-session';
 import { hasPermission } from './permissions';
+import type { CoveredUse } from './utils/cost-label';
 
 /** Bind the mounted report to the resolved membership until it is revoked. */
 export function bindSpendScope(
@@ -53,7 +54,7 @@ export function bindSpendScope(
 const spendKey = (
   resource: string,
   filters: Record<string, string | number>
-): ConsoleQuery => ({ resource, filters: { ...filters, projection: 2 } });
+): ConsoleQuery => ({ resource, filters: { ...filters, projection: 3 } });
 
 /** Read one region of Spend before its page opens. */
 export async function primeSpend(
@@ -100,7 +101,7 @@ export function readSpend<T>(
 export type SpendDimension = 'person' | 'agent' | 'flow' | 'model';
 export type SpendRange = 'period' | '24h' | '7d' | '30d' | '1y';
 export type GroupState =
-  'Actual' | 'Estimated' | 'Partial' | 'Unpriced' | 'Free';
+  'Actual' | 'Estimated' | 'Partial' | 'Unpriced' | 'Free' | 'Covered';
 
 export interface SpendWindow {
   range: SpendRange | 'custom';
@@ -137,6 +138,13 @@ export interface SpendSeries {
   points: SpendPoint[];
   total: number;
   unpriced_requests: number;
+  /** Absent from an older server. */
+  volume?: {
+    requests: number;
+    tokens: number;
+    subscription_requests: number;
+    subscription_tokens: number;
+  };
   last_observed: string | null;
   limit: {
     policy_id: string;
@@ -162,6 +170,27 @@ export interface SpendGroup {
   free: number;
   ranked: boolean;
   note: string | null;
+}
+
+/**
+ * What a subscription covered in the window, with its list price. This reads
+ * stored request records, so it is its own read and never holds up the page.
+ */
+export async function getCoveredUse(
+  window: SpendWindow,
+  signal?: AbortSignal
+): Promise<CoveredUse | null> {
+  const params = new URLSearchParams({
+    projection: 'subscription',
+    start_date: window.start,
+    end_date: window.end,
+  });
+  const body = await read<{ subscription_usage?: CoveredUse | null }>(
+    '/cost/summary',
+    params,
+    signal
+  );
+  return body?.subscription_usage ?? null;
 }
 
 export interface SpendGroups {

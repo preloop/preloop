@@ -154,20 +154,20 @@ def agent_model_access(
         subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
         subject_id=agent_id,
     )
-    follow = follows_new_releases(
-        account.meta_data or {},
-        subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
-        config=config,
+    # Both accounts must follow, as in ``agent_follows_new_releases``.
+    follow = (
+        follows_new_releases(
+            account.meta_data or {},
+            subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
+            config=config,
+        )
+        and (owner_config or {}).get("follow_new_releases") is not False
     )
     policies: list[ModelScopePolicy] = [
         policy
         for policy in (
             model_scope_policy(SUBJECT_TYPE_MANAGED_AGENTS, config, follow=follow),
-            model_scope_policy(
-                SCOPE_SHARING_OWNER,
-                owner_config or {},
-                follow=(owner_config or {}).get("follow_new_releases") is not False,
-            ),
+            model_scope_policy(SCOPE_SHARING_OWNER, owner_config or {}, follow=follow),
         )
         if policy is not None
     ]
@@ -227,6 +227,14 @@ def is_autoregistered(binding: models.ManagedAgentAIModelBinding) -> bool:
     return str(binding.config_key or "").startswith(AUTOREGISTER_CONFIG_KEY_PREFIX)
 
 
+def _restore_session(db: Session) -> None:
+    """Make the request's Session usable again after a failed write."""
+    try:
+        db.rollback()
+    except SQLAlchemyError as exc:
+        logger.warning("Session rollback failed error_type=%s", type(exc).__name__)
+
+
 def bind_admitted_release(
     db: Session,
     auth_context: ModelGatewayAuthContext,
@@ -249,9 +257,10 @@ def bind_admitted_release(
         True when this call created or reactivated the binding.
     """
     account_id = str(auth_context.account_id)
+    model_id = str(ai_model.id)
     try:
         if any(
-            str(binding.ai_model_id) == str(ai_model.id)
+            str(binding.ai_model_id) == model_id
             for binding in crud_managed_agent_ai_model_binding.list_for_agent(
                 db, account_id=account_id, agent_id=agent_id
             )
@@ -263,18 +272,19 @@ def bind_admitted_release(
                 db,
                 account_id=account_id,
                 agent_id=agent_id,
-                ai_model_id=str(ai_model.id),
+                ai_model_id=model_id,
                 gateway_alias=effective_gateway_alias(ai_model) or identifier,
                 config_key=f"{AUTOREGISTER_CONFIG_KEY_PREFIX}{identifier}",
                 commit=False,
             )
         db.commit()
     except (SQLAlchemyError, ValueError):
+        _restore_session(db)
         logger.warning(
             "gateway_release_binding_failed account=%s agent=%s model=%s",
             account_id,
             agent_id,
-            ai_model.id,
+            model_id,
         )
         return False
     return True
@@ -342,6 +352,7 @@ def audit_admitted_release(
             )
         db.commit()
     except Exception as exc:  # noqa: BLE001 - an audit fault must not fail the request
+        _restore_session(db)
         logger.warning(
             "Audit of an admitted release failed error_type=%s", type(exc).__name__
         )

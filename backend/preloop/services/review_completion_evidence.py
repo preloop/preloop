@@ -99,6 +99,46 @@ def result_availability(execution: Any) -> str:
     return "available"
 
 
+#: Failures that cut a run off while the agent was still working.
+INTERRUPTED_CATEGORIES = frozenset(
+    {
+        "agent_no_progress",
+        "agent_tool_loop",
+        "budget_exceeded",
+        "default_limit_reached",
+        "timeout",
+    }
+)
+
+
+def result_is_partial(execution: Any) -> bool:
+    """Whether the captured result is what an interrupted run had so far.
+
+    A run stopped by a turn, token or cost ceiling, by the tool loop detector,
+    by its time limit or by a person keeps the last result the agent wrote.
+    The document is real, but the agent never declared it final.
+
+    Args:
+        execution: The execution row.
+
+    Returns:
+        True when a reader must treat the result as unfinished work.
+    """
+    from preloop.services.flow_result_schema import has_agent_document
+
+    if result_availability(execution) != "available" or not has_agent_document(
+        getattr(execution, "result", None)
+    ):
+        return False
+    status = str(getattr(execution, "status", "") or "").upper()
+    if status in {"STOPPED", "TIMEOUT", "TIMED_OUT"}:
+        return True
+    return (
+        status == "FAILED"
+        and getattr(execution, "failure_category", None) in INTERRUPTED_CATEGORIES
+    )
+
+
 def completion_projection(
     execution: Any, *, publication: dict[str, Any] | None = None
 ) -> dict[str, Any]:

@@ -21,7 +21,7 @@ import {
 import { sessionWork, sessionTools } from '../utils/session-live';
 import type { LiveSessionState } from '../utils/live-session';
 import { formatElapsed } from '../utils/live-session';
-import { isUnexpiredPendingRequest } from '../utils/approvals';
+import { isAbandoned, isUnexpiredPendingRequest } from '../utils/approvals';
 import {
   applyTurnEvent,
   deriveAgentStatus,
@@ -730,8 +730,8 @@ export class SessionLiveActivity extends LitElement {
     ) {
       return nothing;
     }
-    const pending = this.requests.filter((r) =>
-      isUnexpiredPendingRequest(r, this.clock)
+    const pending = this.requests.filter(
+      (r) => isUnexpiredPendingRequest(r, this.clock) && !isAbandoned(r)
     );
     const events = [...this.events, ...this.transient];
     const work = sessionWork(events, this.ended, this.clock);
