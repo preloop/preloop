@@ -556,7 +556,10 @@ class NotificationPayloadBuilder:
 
         if is_question:
             return _fit_payload(assemble(None, ""), PUSH_PAYLOAD_BUDGET_BYTES)
-        if not requires_open and shows_whole_call(
+        # A policy hold's text is about the held content, and its arguments are
+        # not passed in, so an empty comparison would say yes.
+        policy_hold = policy_review is not None or excerpt is not None
+        if not (requires_open or policy_hold) and shows_whole_call(
             tool_name=tool_name,
             arguments=args,
             title=title,

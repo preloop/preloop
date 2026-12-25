@@ -15,6 +15,7 @@ from uuid import uuid4
 import pytest
 
 from preloop.models import models
+from preloop.services.approval_review import Excerpt, Review
 from preloop.services.approval_service import ApprovalService
 from preloop.services.push_notifications.fcm_service import _send_fcm_sync
 from preloop.services.push_notifications.notification_payloads import (
@@ -200,6 +201,20 @@ def test_a_call_the_server_kept_back_only_opens() -> None:
     assert payload["aps"]["alert"]["body"].startswith(SUMMARY_NOTE)
 
 
+@pytest.mark.parametrize("excerpt", [Excerpt("card ", "[number]", " sent"), None])
+def test_a_policy_hold_is_never_the_whole_call(excerpt: Excerpt | None) -> None:
+    """Its text is about the held content; the arguments are not passed on."""
+    payload = _payload(
+        tool_args={},
+        summary="Allow Release agent to run pay?",
+        policy_review=Review("Allow Release agent to run pay?", "Cards", "Flagged."),
+        excerpt=excerpt,
+    )
+    assert payload["shows_whole_call"] is False
+    assert payload["data"]["shows_whole_call"] is False
+    assert payload["aps"]["alert"]["body"].startswith(f"{SUMMARY_NOTE}\n")
+
+
 def test_an_external_decision_has_nothing_to_summarise() -> None:
     payload = _payload(summary="Pay", external_url="https://pay.example.com/1")
     assert payload["aps"]["alert"]["body"] == "Decide on the external service."
@@ -320,20 +335,29 @@ async def test_every_path_carries_the_note_and_the_field(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("marker", ["tool_args_redacted", "reference_only"])
+@pytest.mark.parametrize(
+    ("tool_args", "rule_context"),
+    [
+        ({"to": "[masked]"}, {"tool_args_redacted": True}),
+        ({"to": "[masked]"}, {"reference_only": True}),
+        ({"to": "x"}, {"has_held_content": True}),
+        ({"to": "x", "_preloop_sealed_args": "sealed"}, None),
+        ({"to": "x", "_preloop_policy_held_args": True}, None),
+    ],
+)
 @pytest.mark.parametrize(
     "method", ["_send_push_notification", "_send_escalation_notifications"]
 )
 async def test_every_path_knows_a_call_the_server_kept_back(
-    method: str, marker: str
+    method: str, tool_args: dict[str, Any], rule_context: dict[str, Any] | None
 ) -> None:
     request = models.ApprovalRequest(
         id=uuid4(),
         account_id=uuid4(),
         tool_name="pay",
-        tool_args={"to": "[masked]"},
-        summary="Allow pay with to=[masked]?",
-        rule_context={marker: True},
+        tool_args=tool_args,
+        summary=f"Allow pay with to={tool_args['to']}?",
+        rule_context=rule_context,
         status="pending",
     )
     sent = await _sent(method, "apns", request)
