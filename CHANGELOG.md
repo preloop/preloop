@@ -232,6 +232,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Session summaries that Preloop writes itself no longer count as failed requests
+  of the agent, the flow or the model, also for older rows. If a model list does
+  not allow the summary model, nothing is sent and the session says why.
+- The audit log says **Model not allowed** when a model list refuses a call.
+  **Budget denied** is for budgets only. Older events are read the same way.
+- New console, approvals: **Approve** and **Deny** stay in view however long the
+  call is. Long arguments fold with their length and **Show everything**. The
+  title starts with the agent's own words, marked as such, and the command
+  stays beside the buttons.
+- New console: a model is **Failing** only while its own latest requests fail. A
+  flow has one cost for a period on Flows, Runs and Spend. The counts on Home
+  equal those of the pages they open.
+- New console: the flow page names projects and runner pools and warns only when
+  they really could not be read. Budgets say what they cover instead of
+  **Unavailable scope**. Records say how many years they are kept.
+- New console on a phone: agent cards show owner and device, there is one
+  **Menu**, **Emergency stop** needs no scrolling, and a session's replay stays
+  within the page.
 - Inviting a person without email keeps the tools, agents and models chosen in
   the invitation, and the last step says how the person signs in.
 - A model call refused by a spending limit is recorded, so the refusal shows in

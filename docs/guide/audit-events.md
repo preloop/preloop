@@ -29,7 +29,7 @@ Use the filter bar above the timeline. Filters combine.
 | --- | --- |
 | **Tool** | Searches by tool name. The list updates when you stop typing, or press Enter. |
 | **Event type** | Picks one or more kinds of event. See the list below. |
-| **Outcome** | Picks one or more results, such as **Allowed**, **Blocked by policy**, **Approval required**, **Failed** or **Budget denied**. |
+| **Outcome** | Picks one or more results, such as **Allowed**, **Blocked by policy**, **Approval required**, **Failed**, **Budget denied** or **Model not allowed**. |
 | **From date (UTC)** and **Through date (UTC)** | Limits the timeline to a date range. Both dates are in UTC. |
 | **Min cost ($)** and **Max cost ($)** | Limits the timeline to events within a cost range. |
 
