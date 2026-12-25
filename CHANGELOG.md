@@ -83,8 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: every page opens with the same frame. The title, the sentence
   under it, the tabs and the first control stand in one place on every list, and
   in one place on every detail page. Detail pages start with a breadcrumb.
-- New console: a button at the top left hides and shows the navigation from
-  768 px up, so a page can use the full width. The choice is kept in this
+- New console: a button at the start of the top bar hides and shows the
+  navigation from 768 px up. The page stays centred. The choice is kept in this
   browser. While it is hidden, the button carries the Inbox count.
 - New console: a person's page and **Delivery** no longer jump while they load.
 - New console: people who may not read the audit log no longer see **Audit log**
