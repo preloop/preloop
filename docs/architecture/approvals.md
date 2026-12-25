@@ -58,6 +58,11 @@ decide on less than the tool receives.
 - A request is a question only when its tool is `ask_user`. An `is_question`
   argument is an ordinary argument.
 
+Two names of one object that are the same name in another encoding (`é` as one
+character or as two) are refused in the same places, at any depth. The iOS app
+reads them as one name and would show one of the two values. This covers
+canonical equivalence only: no client folds case or compatibility forms.
+
 Older requests are not rewritten. Characters that hide or reverse text are
 written out (`\u{202E}`) in the title, subtitle and body of every push.
 

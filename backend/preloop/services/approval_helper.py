@@ -502,7 +502,7 @@ async def require_approval(
         - If approved: (True, "")
         - If declined/error: (False, "error message")
     """
-    from preloop.utils.reserved_arguments import reserved_argument_error
+    from preloop.utils.reserved_arguments import argument_name_error
 
     wait_started = monotonic()
     # Scope the approval audit metadata to THIS call: every `require_approval`
@@ -515,8 +515,8 @@ async def require_approval(
     # The caller runs the tool with these same arguments, so a name no
     # approver would see is refused here, with or without an approval. This
     # also keeps an MCP call from looking like a native one (#2595).
-    if reserved := reserved_argument_error(arguments):
-        return False, reserved
+    if refused := argument_name_error(arguments):
+        return False, refused
     arguments = dict(arguments)
 
     async def approved_result(

@@ -26,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from preloop.utils.approval_origin import TOOL_ORIGIN_MARKER
-from preloop.utils.reserved_arguments import reserved_argument_error
+from preloop.utils.reserved_arguments import argument_name_error
 from preloop.models import models
 from preloop.models.crud.approval_workflow import (
     reusable_workflow_async,
@@ -1050,8 +1050,8 @@ async def request_agent_permission(
     """
     stamps = dict(server_args or {})
     agent_args = {k: v for k, v in (tool_input or {}).items() if k not in stamps}
-    if reserved := reserved_argument_error(agent_args):
-        return ("deny", reserved, None, False)
+    if refused := argument_name_error(agent_args):
+        return ("deny", refused, None, False)
     decision = (client_decision or "").strip().lower()
     claude_code_prompt = is_claude_code_prompt(source, hook_event_name)
     # Claude already marks its ordinary reads allow. An ask for a read means
@@ -1699,8 +1699,8 @@ async def decide_external_tool_call(
     from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
     from preloop.services.approval_service import ApprovalService
 
-    if reserved := reserved_argument_error(tool_input):
-        return ExternalDecision("deny", reserved)
+    if refused := argument_name_error(tool_input):
+        return ExternalDecision("deny", refused)
     clean_input = dict(tool_input or {})
     async with get_async_db_session() as db:
         config = await get_tool_config_by_name_and_source_async(

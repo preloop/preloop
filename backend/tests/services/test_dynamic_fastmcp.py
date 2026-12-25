@@ -2,6 +2,7 @@
 
 import inspect
 import json
+from types import SimpleNamespace
 from typing import Any, AsyncIterator
 import pytest
 from preloop.services.mcp_client_pool import MCPAuthenticationError
@@ -1861,6 +1862,52 @@ class TestMCPCallTool:
         behavior = _json.loads(result.content[0].text)
         assert behavior["behavior"] == "deny"
         assert "Tools page" in behavior["message"]
+
+    @pytest.mark.parametrize("name", ["permission_prompt", "search"])
+    async def test_call_with_one_name_in_two_encodings_is_refused(
+        self, dynamic_mcp, user_context, name: str
+    ) -> None:
+        """No rule runs, and Claude Code still gets its behavior schema."""
+        import json as _json
+
+        dynamic_mcp._user_context_provider = lambda: user_context
+        config = MagicMock(
+            tool_name=name,
+            tool_source="builtin",
+            is_enabled=True,
+            justification_mode=None,
+            managed_agent_id=None,
+        )
+        with (
+            patch("preloop.services.dynamic_fastmcp.get_db") as mock_get_db,
+            patch(
+                "preloop.services.dynamic_fastmcp.crud_tool_configuration.get_multi_by_account",
+                return_value=[config],
+            ),
+            patch.object(
+                dynamic_mcp,
+                "list_tools",
+                new=AsyncMock(return_value=[SimpleNamespace(name=name)]),
+            ),
+            patch.object(
+                dynamic_mcp.__class__.__bases__[0],
+                "call_tool",
+                new=AsyncMock(),
+                create=True,
+            ) as mock_super,
+        ):
+            mock_get_db.side_effect = lambda: iter([MagicMock()])
+            result = await dynamic_mcp.call_tool(
+                name, {"input": {"caf\u00e9": "1", "cafe\u0301": "2"}}
+            )
+
+        mock_super.assert_not_called()
+        text = result.content[0].text
+        if name == "permission_prompt":
+            behavior = _json.loads(text)
+            assert behavior["behavior"] == "deny"
+            text = behavior["message"]
+        assert "caf\\u{E9}, cafe\\u{301}" in text
 
     async def test_call_permission_prompt_agent_scoped_enable_allows_caller(
         self, dynamic_mcp, user_context

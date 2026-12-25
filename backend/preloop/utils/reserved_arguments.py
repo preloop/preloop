@@ -1,4 +1,4 @@
-"""Argument names Preloop keeps for itself on a stored approval request.
+"""Argument names an approver would not see, which an agent may not use.
 
 Preloop stamps its own fields next to the arguments of a call (who relayed it,
 from which repository, which prompt it answers). Every client leaves these
@@ -12,8 +12,15 @@ renamed copy would show the approver something the tool never gets.
 
 :data:`RESERVED_ARGUMENTS` is the only list. The console reads the copy that
 ``scripts/generate_reserved_arguments.py`` writes from it.
+
+Two names of one object that are the same name in another encoding are refused
+for the same reason. Swift compares dictionary keys by canonical equivalence, so
+the iOS app keeps one of the two values and shows nothing of the other. That is
+what NFC folds and no more: case, compatibility forms and characters without
+width stay two names there, and Kotlin and JavaScript keep every pair apart.
 """
 
+import unicodedata
 from collections.abc import Mapping
 from typing import Any, Optional
 
@@ -48,7 +55,7 @@ _MAX_NAME_CHARS = 60
 
 
 class ReservedArgumentError(ValueError):
-    """An agent sent an argument under a name reserved for Preloop."""
+    """An agent sent an argument that an approver would not see."""
 
 
 def is_reserved_argument(name: Any) -> bool:
@@ -91,15 +98,81 @@ def reserved_argument_error(arguments: Any) -> Optional[str]:
     )
 
 
-def refuse_reserved_arguments(arguments: Any) -> None:
-    """Raise when agent-sent arguments use a name reserved for Preloop.
+def _folded(name: str) -> tuple[str, bool]:
+    """Return a key that is equal for names a phone reads as one.
+
+    A phone's Unicode tables can be newer than Python's. Characters unknown
+    here cannot be composed or put in order, so names that differ in nothing
+    else count as one.
+    """
+    known = "".join(char for char in name if unicodedata.category(char) != "Cn")
+    return unicodedata.normalize("NFC", known), known != name
+
+
+def _written_out(name: str) -> str:
+    """Write a name so that two encodings of it can be told apart."""
+    return "".join(
+        char if " " <= char <= "~" else f"\\u{{{ord(char):X}}}" for char in name
+    )[:_MAX_NAME_CHARS]
+
+
+def same_argument_name_error(arguments: Any) -> Optional[str]:
+    """Say why a call is refused, or None when all its names stay apart.
+
+    Objects at every depth are read: clients draw nested ones from the same
+    JSON.
+
+    Args:
+        arguments: Tool arguments as the agent sent them.
+
+    Returns:
+        A message for the agent, which names the two arguments.
+    """
+    waiting = [arguments]
+    while waiting:
+        value = waiting.pop()
+        if isinstance(value, (list, tuple)):
+            waiting.extend(value)
+        if not isinstance(value, Mapping):
+            continue
+        waiting.extend(value.values())
+        names = [name for name in value if isinstance(name, str)]
+        if all(name.isascii() for name in names):
+            continue
+        seen: dict[tuple[str, bool], str] = {}
+        for name in names:
+            other = seen.setdefault(_folded(name), name)
+            if other != name:
+                return (
+                    "Refused: two argument names are the same name in another "
+                    f"encoding ({_written_out(other)}, {_written_out(name)}). "
+                    "An approver would see only one of them. "
+                    "Call the tool again with one of them."
+                )
+    return None
+
+
+def argument_name_error(arguments: Any) -> Optional[str]:
+    """Say why the names of a call hide something from an approver, or None.
+
+    Args:
+        arguments: Tool arguments as the agent sent them.
+
+    Returns:
+        A message for the agent.
+    """
+    return reserved_argument_error(arguments) or same_argument_name_error(arguments)
+
+
+def refuse_hidden_arguments(arguments: Any) -> None:
+    """Raise when an approver would not see every agent-sent argument.
 
     Args:
         arguments: Tool arguments as the agent sent them.
 
     Raises:
-        ReservedArgumentError: At least one name is reserved.
+        ReservedArgumentError: A name is reserved, or two names are one.
     """
-    error = reserved_argument_error(arguments)
+    error = argument_name_error(arguments)
     if error is not None:
         raise ReservedArgumentError(error)

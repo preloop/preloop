@@ -342,6 +342,34 @@ def test_permission_check_refuses_reserved_argument(
     decide.assert_not_awaited()
 
 
+def test_permission_check_refuses_one_name_in_two_encodings(
+    client: TestClient,
+) -> None:
+    """A phone reads both names as one and would show one value."""
+    token = _issue_opencode_runtime_token(client)
+    decide = AsyncMock(return_value=("allow", "Approved via Preloop.", "req-8", False))
+    with patch(
+        "preloop.api.endpoints.agent_permission.request_agent_permission", decide
+    ):
+        response = _post_permission_check(
+            client,
+            token,
+            {
+                "source": "opencode",
+                "tool_name": "pay",
+                "tool_input": {"order": {"caf\u00e9": 10, "cafe\u0301": 9000}},
+                "client_decision": "allow",
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["decision"] == "deny"
+    assert body["reason_code"] == "same_argument_name"
+    assert "caf\\u{E9}, cafe\\u{301}" in body["reason"]
+    decide.assert_not_awaited()
+
+
 def test_permission_check_keeps_the_tools_own_cwd(client: TestClient) -> None:
     """The session directory must not replace an argument the tool receives."""
     token = _issue_opencode_runtime_token(client)
