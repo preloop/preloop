@@ -72,6 +72,7 @@ class HoldRecord:
     expires_at: datetime
     payload: dict[str, Any]
     receipts: list[dict[str, str]]
+    denied: bool
 
 
 def read(
@@ -88,6 +89,7 @@ def read(
         expires_at=row.expires_at,
         payload=deepcopy(row.payload),
         receipts=deepcopy(row.receipts),
+        denied=agent_hold.denied(db, row),
     )
 
 

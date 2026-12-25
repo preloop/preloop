@@ -52,6 +52,8 @@ from preloop.models.models.user import User
 from preloop.models.schemas.flow_execution import ExecutionRetryKind
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.route_fields import RouteFields
+from preloop.services.approval_window import asked_locally_on_expiry
+from preloop.services.local_prompt_run import local_run
 from preloop.services.member_scope import (
     ensure_execution_visible,
     own_work_user_id,
@@ -431,6 +433,13 @@ def _receipt(db: Session, user: User, row: Any) -> ApprovalReceipt:
     stored on the request. The audit log then has the call. That record is only
     for a reader of the audit log.
     """
+    if row.status == "expired" and asked_locally_on_expiry(row.rule_context):
+        # Claude Code asked the same question itself, so an approval nobody
+        # answered here does not say whether the call ran.
+        run = local_run(row.rule_context)
+        if run is None:
+            return ApprovalReceipt(state="missing")
+        return ApprovalReceipt(state="received", status=run["status"], ran_at=run["at"])
     if row.status in {"declined", "expired", "cancelled"} or row.did_not_run:
         return ApprovalReceipt(state="not_run")
     if row.status == "pending":
