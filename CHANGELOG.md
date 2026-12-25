@@ -380,7 +380,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and MCP calls, while nobody on the account has chosen a timeout decision. Any
   saved choice keeps its effect for the whole account, and flows, headless runs,
   runner sessions and protected tools still deny. To keep the denial, save an
-  approval route with **If nobody answers in time** set to **Decline**. The audit
+  approval route with **If nobody answers in time** set to **Deny**. The audit
   log says which of the two happened. Needs an updated CLI.
 
 - Model gateway calls take less database space. Text a call only resends is no
@@ -456,7 +456,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with **Details** to open it. A running run has one **Stop**.
 - A request a person denied is called **Denied** wherever its state shows, in
   both consoles. Before, the agent page, the activity feed, the session page and
-  the bell said "Declined".
+  the bell said "Declined". When a call went back to the agent's own prompt, the
+  agent page and the session say **Not answered in Preloop**.
 - Landing page: the Inter typeface it was designed in now reaches every
   visitor. The page named Inter but no font file was served, so most people
   saw their system font (Arial on Windows, with no light weight for the

@@ -14,7 +14,7 @@ import { costLabel } from '../utils/cost-label';
 import consoleStyles from '../styles/console-styles.css?inline';
 import type { SessionCase } from '../session-reader-api';
 import { formatEstimate, retentionText } from '../work-case-api';
-import { NO_LONGER_WAITING } from '../utils/approvals';
+import { LOCAL_PROMPT_LABELS, NO_LONGER_WAITING } from '../utils/approvals';
 import { formatRelativeTime } from '../utils/date';
 import { summaryRefusal } from '../utils/session-summary';
 import { agentText } from '../utils/agent-text';
@@ -38,12 +38,15 @@ const HELD_WORDS: Record<string, string> = {
 };
 
 /** Held-call chip; literal variants keep the chip palette reviewable. */
-function heldChip(status: string, agentGone = false) {
-  if (agentGone)
+function heldChip(row: SessionCase['rules']['rows'][number]) {
+  const { status } = row;
+  if (row.agent_gone)
     return html`<sl-badge pill variant="neutral"
       >${NO_LONGER_WAITING}</sl-badge
     >`;
-  const label = HELD_WORDS[status] ?? status;
+  const label = row.local_prompt
+    ? LOCAL_PROMPT_LABELS[row.local_prompt]
+    : (HELD_WORDS[status] ?? status);
   if (status === 'approved')
     return html`<sl-badge pill variant="success">${label}</sl-badge>`;
   if (status === 'pending')
@@ -271,7 +274,7 @@ export class SessionCaseBlocks extends LitElement {
                         <a href=${row.href}
                           >${row.tool_name}${row.rule_name ? ' · ' + row.rule_name : ''}</a
                         >
-                        ${heldChip(row.status, row.agent_gone)}
+                        ${heldChip(row)}
                       </li>`
                   )}
                 </ul>`
