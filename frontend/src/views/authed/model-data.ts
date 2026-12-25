@@ -119,6 +119,8 @@ export async function readFailureCounts(
 
 export interface ModelCount extends ConsoleCount {
   unpriced: number;
+  /** Models with a price now that had requests without one in the period. */
+  unpriced_use?: number | null;
   health: Record<string, number>;
   providers: string[];
   requests: number | null;

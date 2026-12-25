@@ -142,7 +142,7 @@ import '@shoelace-style/shoelace/dist/components/tab/tab.js';
 import '@shoelace-style/shoelace/dist/components/tab-group/tab-group.js';
 import '@shoelace-style/shoelace/dist/components/tab-panel/tab-panel.js';
 import { consoleDialogStyles } from '../../styles/console-dialog';
-import { hasCapability } from '../../capabilities';
+import { flagsToolCosts, hasCapability } from '../../capabilities';
 import { Router } from '../../router';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
@@ -2039,7 +2039,9 @@ export class CostView extends AuthedElement {
           ? this.loadCostDetail(tab, generation)
           : undefined,
         tab === 'users' ? this.loadAgentOwners(generation) : undefined,
-        tab === 'tools' ? this.loadToolFlagCount(generation) : undefined,
+        tab === 'tools' && flagsToolCosts(this.featureFlags)
+          ? this.loadToolFlagCount(generation)
+          : undefined,
         tab === 'sessions' ? this.sessionPages.reset() : undefined,
         tab === 'reconciliation'
           ? this.loadReconciliation(generation)
@@ -5032,6 +5034,8 @@ export class CostView extends AuthedElement {
   // are flags we keep the richer <tool-cost-flags-panel>; when there are none
   // we degrade to a single-line muted notice rather than a full standalone card.
   private renderToolCostFlagsNotice() {
+    // Without the analysis nothing was looked at, so nothing is said.
+    if (!flagsToolCosts(this.featureFlags)) return nothing;
     if (this.toolFlagCount > 0) {
       return html`
         <div class="tool-cost-flags-section">

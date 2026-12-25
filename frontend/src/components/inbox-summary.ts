@@ -59,7 +59,11 @@ let statsRequest: Promise<InboxStats | null> | null = null;
 
 /** Read the decision counts; `null` without approval access or on error. */
 export function readInboxStats(fresh = false): Promise<InboxStats | null> {
-  const cache = currentConsoleSession()?.cache;
+  const session = currentConsoleSession();
+  // Without approval access the answer is known: nothing to count.
+  if (session?.enabled && !hasPermission(session.permissions, 'view_approvals'))
+    return Promise.resolve(null);
+  const cache = session?.cache;
   if (!statsRequest || fresh || cache !== statsScope) {
     statsScope = cache;
     statsRequest = fetchWithAuth(REST_API_PREFIX + '/approval-requests/stats')

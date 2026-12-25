@@ -216,6 +216,28 @@ def test_cases_say_when_an_approved_call_has_not_run(
     } == expected
 
 
+def test_only_a_denial_shows_its_reason(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """The list says why a case was denied; an approval comment stays inside."""
+    agent, _ = _agent(db_session, test_user)
+    for ago, status, comment in (
+        (1, "declined", " Use the test account "),
+        (2, "declined", None),
+        (3, "approved", "Looks fine"),
+    ):
+        row = _case(db_session, test_user, agent, status=status, ago_minutes=ago)
+        row.approver_comment = comment
+    db_session.commit()
+
+    cases = client.get(URL.format(agent_id=agent.id)).json()["cases"]
+    assert [case["denial_reason"] for case in cases] == [
+        "Use the test account",
+        None,
+        None,
+    ]
+
+
 def test_other_accounts_agent_is_not_found(
     client: Any, db_session: Any, test_user: Any
 ) -> None:

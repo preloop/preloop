@@ -196,6 +196,18 @@ export function formatAbsoluteTime(
   });
 }
 
+/** A length of time in the largest unit that says it whole: "24 hours". */
+export function durationWords(seconds: number): string {
+  const [size, unit] =
+    seconds >= 3600 && seconds % 3600 === 0
+      ? [3600, 'hour']
+      : seconds >= 60 && seconds % 60 === 0
+        ? [60, 'minute']
+        : [1, 'second'];
+  const count = seconds / Number(size);
+  return `${count.toLocaleString()} ${unit}${count === 1 ? '' : 's'}`;
+}
+
 /**
  * Formats the elapsed time between two instants, tolerating missing or
  * unusable data.

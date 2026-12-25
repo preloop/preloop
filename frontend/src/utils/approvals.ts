@@ -331,6 +331,13 @@ export function approvalStatusLabel(status: string): string {
   }
 }
 
+/** Whether a prompt with no answer goes on in Claude Code's own terminal. */
+export function asksLocally(
+  request: Pick<LocalPromptFacts, 'rule_context'>
+): boolean {
+  return !!request.rule_context?.asked_locally_on_expiry;
+}
+
 /**
  * What an expired request says when Claude Code also asked it in its terminal:
  * the call ran, or nobody can tell. Null for every other request.

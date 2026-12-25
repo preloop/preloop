@@ -97,6 +97,26 @@ def test_first_request_previews_requester_notifications(
     db.add.assert_not_called()
 
 
+def test_only_people_on_the_route_can_decide(
+    context: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server refuses a vote from anyone the route does not name."""
+    db, account, user, workflow = context
+    other = models.User(id=UUID(int=9), username="other", is_active=True)
+    monkeypatch.setattr(
+        readiness.crud_readiness, "members", lambda *a, **k: [user, other]
+    )
+    result = readiness.describe_readiness(db, account=account, workflow=workflow)
+    assert result.deciders == result.recipients == ["Jane Doe"]
+    monkeypatch.setattr(readiness.crud_readiness, "deciders", lambda *a: [other])
+    result = readiness.describe_readiness(db, account=account, workflow=workflow)
+    assert result.deciders == []
+    assert any("Nobody on this approval route" in issue for issue in result.issues)
+    workflow.approver_user_ids = []
+    result = readiness.describe_readiness(db, account=account, workflow=workflow)
+    assert result.deciders == ["other"]
+
+
 def test_no_active_member_or_recipient(
     context: tuple, monkeypatch: pytest.MonkeyPatch
 ) -> None:

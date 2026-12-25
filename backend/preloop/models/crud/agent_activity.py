@@ -292,6 +292,7 @@ def recent_cases(
                 request.managed_agent_name,
                 request.decided_by_ai,
                 request.auto_approved_reason,
+                request.approver_comment,
             )
         )
         .filter(

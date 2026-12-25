@@ -314,6 +314,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   access**.
 - A run without model use says so, instead of an error with **Retry**. The counts
   of subagents add up.
+- New console: a held command has the agent's own words as its title on Home and
+  in the Inbox too, and prints a short command once. A prompt that Claude Code
+  asks in its terminal when nobody answers says so on the case page. On a phone,
+  **Add a reason** opens where it can be seen.
+- Who can decide a request: only the people on its approval route are named, at
+  most four, and the wait is in hours.
+- The agent's **Recent cases** give the reason for a denial, and a flow's give the
+  cause of a failed run. The rules an account starts with are listed after your own.
+- **Emergency stop** has the same words, times and one set of **Resume** buttons in
+  the banner and on its page. **Models** counts the models that had requests without
+  a price, as **Spend** does. Home says why a limit counted less than the estimate.
 - Inviting a person without email keeps the tools, agents and models chosen in
   the invitation, and the last step says how the person signs in.
 - A model call refused by a spending limit is recorded, so the refusal shows in

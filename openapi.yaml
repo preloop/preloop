@@ -61328,6 +61328,11 @@ components:
           type: boolean
           title: Decided By Rule
           default: false
+        denial_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Denial Reason
         requested_at:
           type: string
           format: date-time
@@ -76804,6 +76809,11 @@ components:
         unpriced:
           type: integer
           title: Unpriced
+        unpriced_use:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Unpriced Use
         health:
           additionalProperties:
             type: integer

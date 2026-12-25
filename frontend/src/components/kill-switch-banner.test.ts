@@ -388,15 +388,29 @@ describe('kill-switch-banner', () => {
     it('offers no resume to a person who may not manage the stop', async () => {
       signIn(['view_agents']);
       await mount([FULL_HALT]);
-      expect(el.shadowRoot!.textContent).to.contain('halted');
+      expect(el.shadowRoot!.textContent).to.contain('Emergency stop is on');
       expect(buttons()).to.deep.equal([]);
       expect(el.shadowRoot!.querySelector('a')).to.equal(null);
+    });
+
+    it('uses the words of the Emergency stop page, which has the buttons', async () => {
+      signIn(['manage_kill_switch']);
+      await mount([PARTIAL_HALT]);
+      const said = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+      expect(said).to.contain('Emergency stop is on for some areas');
+      expect(said).to.contain('Flow starts blocked');
+      expect(said).not.to.match(/kill switch|flow executions/i);
+      expect(buttons()).to.deep.equal(['Resume flow starts']);
+      (el as any).onPage = true;
+      await el.updateComplete;
+      expect(buttons()).to.deep.equal([]);
+      expect(el.shadowRoot!.textContent).to.contain('Flow starts blocked');
     });
 
     it('says what was not checked, then resumes only the stop it showed', async () => {
       signIn(['manage_kill_switch']);
       await mount([PARTIAL_HALT]);
-      press('Resume flow executions');
+      press('Resume flow starts');
       const root = await dialog();
       expect(root.textContent!.replace(/\s+/g, ' ')).to.contain(
         'Not checked: example requests were not compared'
@@ -415,7 +429,7 @@ describe('kill-switch-banner', () => {
     it('resumes nothing when cancelled or when the stop changed meanwhile', async () => {
       signIn(['manage_kill_switch']);
       await mount([PARTIAL_HALT]);
-      press('Resume flow executions');
+      press('Resume flow starts');
       answer(await dialog(), 'Cancel');
       await waitUntil(
         () =>
@@ -423,7 +437,7 @@ describe('kill-switch-banner', () => {
             .querySelector('confirm-dialog')
             ?.shadowRoot?.querySelector('sl-dialog[open]')
       );
-      press('Resume flow executions');
+      press('Resume flow starts');
       const root = await dialog();
       answerPollWith({
         active: true,

@@ -229,6 +229,7 @@ import {
   gatewayExample,
   setupUrl,
 } from '../../utils/agent-setup';
+import { flagsToolCosts } from '../../capabilities';
 import { hasPermission, type UserPermissions } from '../../permissions';
 import {
   AgentAccessError,
@@ -3976,15 +3977,24 @@ export class AgentDetailView extends LitElement {
     `;
   }
 
-  /** Whether a note can reach this agent (gateway or a harness hook). */
+  /** Notes are read and sent by people who may control the agent. */
+  private get mayUseNotes(): boolean {
+    const session = currentConsoleSession();
+    return (
+      !session?.enabled ||
+      hasPermission(session.permissions, 'control_managed_agent')
+    );
+  }
+
+  /** Whether this person may note this agent, and a note can reach it. */
   private get canSendNotes(): boolean {
-    return this.agent?.supports_operator_notes !== false;
+    return this.mayUseNotes && this.agent?.supports_operator_notes !== false;
   }
 
   /** Read the first notes page for the tab count; never blocks the page. */
   private async loadNotesPage(): Promise<void> {
     const agentId = this.agentId;
-    if (!agentId) return;
+    if (!agentId || !this.mayUseNotes) return;
     if (this.notesPageAgentId !== agentId) {
       this.notesPage = null;
       this.notesTotal = null;
@@ -7800,15 +7810,19 @@ export class AgentDetailView extends LitElement {
                   </div>
                 </div>
               </sl-card>
-              <div style="margin-top: var(--sl-spacing-large);">
-                <div
-                  class="hero-title"
-                  style="margin-bottom: var(--sl-spacing-small);"
-                >
-                  Expensive tool definitions
-                </div>
-                <tool-cost-flags-panel></tool-cost-flags-panel>
-              </div>
+              ${
+                flagsToolCosts(this.featureFlags)
+                  ? html`<div style="margin-top: var(--sl-spacing-large);">
+                      <div
+                        class="hero-title"
+                        style="margin-bottom: var(--sl-spacing-small);"
+                      >
+                        Expensive tool definitions
+                      </div>
+                      <tool-cost-flags-panel></tool-cost-flags-panel>
+                    </div>`
+                  : nothing
+              }
             `
           : nothing
       }

@@ -200,6 +200,26 @@ describe('ApprovalView in the new console', () => {
     expect(links[0].closest('[slot="side"]'), 'beside the actions').to.exist;
   });
 
+  it('says that Claude Code asks in its terminal, as the Inbox does', async () => {
+    stubFetch(
+      request({
+        tool_name: 'Bash',
+        tool_args: { command: 'npm test', description: 'Run the unit tests' },
+        summary: 'Allow Bash with command=npm test?',
+        rule_context: { asked_locally_on_expiry: true },
+      }),
+      caseOf()
+    );
+    const { view, frame } = await mount();
+    const said = text(frame.shadowRoot);
+    expect(said).to.match(
+      /If nobody decides in \d+m \d+s, Claude Code asks in its terminal\./
+    );
+    expect(said).not.to.contain('expires');
+    // The heading has the call, so its generated list is not printed too.
+    expect(text(view.shadowRoot)).not.to.contain('Allow Bash with');
+  });
+
   it('says that nobody reviewed an automatic approval', async () => {
     stubFetch(
       request({

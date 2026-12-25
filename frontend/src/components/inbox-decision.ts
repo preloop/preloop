@@ -14,6 +14,8 @@ import {
   agentCallTitle,
   argumentsBesideTitle,
   commandLine,
+  isGeneratedSummary,
+  titleSaysCommand,
 } from '../utils/call-title';
 import './bounded-content';
 import { pressConsoleLink } from '../console-transition';
@@ -409,25 +411,24 @@ const names = (text: string, name: string): boolean =>
   text.toLowerCase().includes(name.trim().toLowerCase());
 
 /**
- * Who wants to do what. Only a generated title is reworded: a summary the
- * agent supplied is its own text.
+ * Who wants to do what. Only a generated title is reworded, and the server's
+ * list of arguments only for the agent's own words: any other summary is the
+ * agent's text.
  */
 export function requestTitle(row: InboxRow): string {
   // One flow can fail for several reasons, each a row of its own.
   if (row.kind === 'failures' && row.evidence.flow && row.detail)
     return `${row.title}: ${row.detail.toLowerCase()}`;
   const evidence = row.evidence as unknown as ApprovalEvidence;
-  if (
-    row.kind !== 'approvals' ||
-    !evidence?.agent ||
-    row.title !== `${evidence.agent} asks to run ${evidence.tool}`
-  )
+  if (row.kind !== 'approvals' || !evidence?.agent) return row.title;
+  const listed = isGeneratedSummary(row.title, evidence.tool);
+  if (!listed && row.title !== `${evidence.agent} asks to run ${evidence.tool}`)
     return row.title;
   const who = askedBy(evidence);
   const tool = inboxToolLabel(evidence);
   return (
     agentCallTitle(who, tool, evidence.arguments) ??
-    `${who} asks to run ${tool}`
+    (listed ? row.title : `${who} asks to run ${tool}`)
   );
 }
 
@@ -1189,7 +1190,11 @@ export class InboxDecision extends LitElement {
    * it shows all of them; an open row only what the row itself leaves out.
    */
   private renderFacts(evidence: ApprovalEvidence, all = false): unknown {
-    const args = visibleApprovalArguments(evidence.arguments);
+    // The row's title already has a short command in full.
+    const args =
+      !all && this.titleHasCommand(evidence)
+        ? argumentsBesideTitle(evidence.arguments)
+        : visibleApprovalArguments(evidence.arguments);
     const summary = argumentSummary(args);
     const inline = evidence.inspection ? null : inlineArguments(args);
     const name = heldBy(evidence);
@@ -1254,8 +1259,18 @@ export class InboxDecision extends LitElement {
       : html`<bounded-content><dl>${facts}</dl></bounded-content>`;
   }
 
+  /** Whether the title of this row spells out the whole command. */
+  private titleHasCommand(evidence: ApprovalEvidence): boolean {
+    return (
+      !!this.row &&
+      requestTitle(this.row) !== this.row.title &&
+      titleSaysCommand(evidence.arguments)
+    );
+  }
+
   /** The call in one line beside its decision, when the text is long. */
   private renderCall(evidence: ApprovalEvidence): unknown {
+    if (this.titleHasCommand(evidence)) return nothing;
     const args = visibleApprovalArguments(evidence.arguments);
     const summary = argumentSummary(args);
     if (!summary.hidden && !summary.shortened) return nothing;
@@ -1400,7 +1415,11 @@ export class InboxDecision extends LitElement {
     this.reviewed = true;
     this.reasonOpen = true;
     await this.updateComplete;
-    this.renderRoot.querySelector('textarea')?.focus();
+    // The browser counts a field under the sticky decision row as visible,
+    // so focus alone would leave it there on a phone.
+    const field = this.renderRoot.querySelector('textarea');
+    field?.focus({ preventScroll: true });
+    field?.scrollIntoView({ block: 'center' });
   }
 
   /** Home keeps one link in view; the rest wait behind More. */

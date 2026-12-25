@@ -2383,6 +2383,8 @@ class AgentRecentCase(BaseModel):
     approver: Optional[str] = None
     approver_hidden: bool = False
     decided_by_rule: bool = False
+    # Why it was denied, when the person who decided said so.
+    denial_reason: Optional[str] = None
     requested_at: datetime
     resolved_at: Optional[datetime] = None
     href: str
@@ -2616,6 +2618,9 @@ def read_agent_activity(
                 approver=name,
                 approver_hidden=decisive is not None and person is None,
                 decided_by_rule=bool(row.decided_by_ai or row.auto_approved_reason),
+                denial_reason=(row.approver_comment or "").strip() or None
+                if str(row.status) == "declined"
+                else None,
                 requested_at=(
                     requested if requested.tzinfo else requested.replace(tzinfo=UTC)
                 ),

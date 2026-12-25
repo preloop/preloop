@@ -1,16 +1,20 @@
 import { isNewConsole } from '../utils/console-preferences';
 import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
-import { parseUTCDate } from '../utils/date';
+import { formatLocalDateTime, parseUTCDate } from '../utils/date';
 import { LitElement, html, css } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import { deactivateKillSwitch } from '../api';
 import {
   refreshKillSwitch,
   setKillSwitchStatus,
   subscribeKillSwitch,
 } from '../services/kill-switch-store';
-import { canResumeAreas, resumeAreas } from '../services/kill-switch-resume';
+import {
+  canResumeAreas,
+  resumeAreas,
+  STOPPED_AREAS,
+} from '../services/kill-switch-resume';
 import type { KillSwitchScope, KillSwitchStatus } from '../types';
 
 /**
@@ -29,6 +33,9 @@ import type { KillSwitchScope, KillSwitchStatus } from '../types';
  */
 @customElement('kill-switch-banner')
 export class KillSwitchBanner extends LitElement {
+  /** On the Emergency stop page, which has the one set of Resume buttons. */
+  @property({ type: Boolean, attribute: 'on-page' }) onPage = false;
+
   @state()
   private status: KillSwitchStatus | null = null;
 
@@ -305,6 +312,7 @@ export class KillSwitchBanner extends LitElement {
     if (!iso) return '';
     const date = parseUTCDate(iso);
     if (Number.isNaN(date.getTime())) return '';
+    if (isNewConsole()) return formatLocalDateTime(iso);
     return date.toLocaleString(undefined, {
       month: 'short',
       day: 'numeric',
@@ -346,7 +354,9 @@ export class KillSwitchBanner extends LitElement {
           ${
             this.resuming === scope
               ? 'Resuming…'
-              : KillSwitchBanner.SCOPE_LABELS[scope].resume
+              : isNewConsole()
+                ? `Resume ${STOPPED_AREAS[scope].toLowerCase()}`
+                : KillSwitchBanner.SCOPE_LABELS[scope].resume
           }
         </button>
       `
@@ -373,6 +383,8 @@ export class KillSwitchBanner extends LitElement {
     const full = scopes.length === 3;
     const attribution = this.renderAttribution();
     const reason = this.status.scopes.find((entry) => entry.reason)?.reason;
+    // The new console calls it what its page calls it: Emergency stop.
+    const fresh = isNewConsole();
 
     return html`
       <div class="banner" role="alert">
@@ -380,21 +392,31 @@ export class KillSwitchBanner extends LitElement {
         <div class="text">
           <div class="title">
             ${
-              full
-                ? 'Agent requests are halted'
-                : 'Agent requests are partially halted'
+              fresh
+                ? full
+                  ? 'Emergency stop is on'
+                  : 'Emergency stop is on for some areas'
+                : full
+                  ? 'Agent requests are halted'
+                  : 'Agent requests are partially halted'
             }
           </div>
           <div class="detail">
-            The account kill switch is active
-            ${attribution ? html`&middot; ${attribution}` : ''}.
+            ${
+              fresh
+                ? attribution
+                  ? `Stopped ${attribution}.`
+                  : ''
+                : html`The account kill switch is active
+                  ${attribution ? html`&middot; ${attribution}` : ''}.`
+            }
             ${reason ? html` Reason: “${reason}”` : ''}
           </div>
           <div class="scopes">
             ${scopes.map(
               (scope) => html`
                 <span class="scope-chip">
-                  ${KillSwitchBanner.SCOPE_LABELS[scope].blocked} blocked
+                  ${`${fresh ? STOPPED_AREAS[scope] : KillSwitchBanner.SCOPE_LABELS[scope].blocked} blocked`}
                 </span>
               `
             )}
@@ -410,8 +432,8 @@ export class KillSwitchBanner extends LitElement {
           ${this.error ? html`<div class="error">${this.error}</div>` : ''}
         </div>
         ${
-          isNewConsole()
-            ? canResumeAreas()
+          fresh
+            ? canResumeAreas() && !this.onPage
               ? html`<div class="actions">
                   ${this.renderResume(scopes)} ${this.emergencyLink()}
                 </div>`

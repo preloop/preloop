@@ -67,6 +67,28 @@ export function agentCallTitle(
     : null;
 }
 
+/**
+ * Whether a summary is the server's own `Allow <tool> with <arguments>?`,
+ * which repeats the call instead of saying what it is for.
+ */
+export function isGeneratedSummary(
+  summary: string | null | undefined,
+  tool: string
+): boolean {
+  const text = summary?.trim() ?? '';
+  return (
+    text === `Allow ${tool}?` ||
+    (text.startsWith(`Allow ${tool} with `) && /[?…]$/.test(text))
+  );
+}
+
+/** Whether a title made by `agentCallTitle` has the command unabridged. */
+export function titleSaysCommand(args: Args): boolean {
+  return (
+    agentWords(args) !== null && callCommand(args) === commandLine(args)?.text
+  );
+}
+
 /** The arguments that a title made by `agentCallTitle` leaves to its line. */
 export function argumentsBesideTitle(
   args: Record<string, unknown>

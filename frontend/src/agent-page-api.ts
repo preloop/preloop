@@ -37,6 +37,8 @@ export interface AgentRecentCase {
   approver: string | null;
   approver_hidden: boolean;
   decided_by_rule: boolean;
+  /** What the person who denied it wrote. */
+  denial_reason?: string | null;
   requested_at: string;
   resolved_at: string | null;
   href: string;

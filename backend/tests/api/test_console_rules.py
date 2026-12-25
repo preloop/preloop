@@ -1221,6 +1221,43 @@ def test_tool_default_index(
     assert editor.get(ROOT + "/index?action=deny").json()["items"] == []
 
 
+def test_index_lists_the_rules_people_wrote_first(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The rules every account starts with never lead the list."""
+    from preloop.models.crud.agent_note_policy import seed_note_policy
+
+    seed_note_policy(db_session, account_id=test_user.account_id)
+    config = models.ToolConfiguration(
+        account_id=test_user.account_id, tool_name="refund", tool_source="mcp"
+    )
+    db_session.add(config)
+    db_session.flush()
+    db_session.add(
+        models.ToolAccessRule(
+            account_id=test_user.account_id,
+            tool_configuration_id=config.id,
+            description="Review refunds",
+            action="deny",
+            is_enabled=True,
+        )
+    )
+    db_session.commit()
+    for sort in ("source", "-source", "name", "-name"):
+        seen: list[str] = []
+        cursor = None
+        while True:
+            params = {"sort": sort, "limit": 2, "grouped": True}
+            page = editor.get(
+                ROOT + "/index", params=params | ({"cursor": cursor} if cursor else {})
+            ).json()
+            seen += [row["tool_name"] for row in page["items"]]
+            cursor = page["nextCursor"]
+            if not cursor:
+                break
+        assert seen[0] == "refund" and seen.count("send_note") == 3, sort
+
+
 def test_index_says_what_the_evaluator_does(
     editor: TestClient, db_session: Session, test_user: models.User
 ) -> None:

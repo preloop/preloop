@@ -1546,6 +1546,22 @@ describe('FlowView in the new console', () => {
     }
   });
 
+  it('says why a run failed, in the words of Runs', async () => {
+    const rows = [
+      { ...RUNS[0], status: 'FAILED', failure_category: 'runner_conflict' },
+      { ...RUNS[1], status: 'SUCCEEDED', failure_category: null },
+    ];
+    fetch = stubApi({ runs: () => ({ rows, total: rows.length }) });
+    const el = await mount();
+    await waitUntil(() => (el as any).cases?.length === 2);
+    const causes = el.shadowRoot!.querySelectorAll(
+      '[data-testid="case-cause"]'
+    );
+    expect([...causes].map((cause) => text(cause))).to.deep.equal([
+      'runner conflict',
+    ]);
+  });
+
   it('distinguishes runs with matching prefixes and keeps source links separate', async () => {
     const rows = [
       { ...RUNS[0], id: '00000000-0000-4000-8000-000000000001' },

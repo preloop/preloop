@@ -1465,6 +1465,14 @@ export class ModelDirectory extends LitElement {
       <span><b>${count.total.toLocaleString()}</b> configured</span>
       ${filter('health', 'Failing', count.health.Failing || 0, 'failing')}
       ${filter('unpriced', 'true', count.unpriced, 'without a price')}
+      ${
+        count.unpriced_use
+          ? html`<a href="/console/spend/pricing?show=missing" data-unpriced-use
+              ><b>${count.unpriced_use.toLocaleString()}</b> had requests
+              without a price</a
+            >`
+          : nothing
+      }
       <span><b>${number(count.requests)}</b> requests</span>
       <span
         ><b

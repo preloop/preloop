@@ -504,6 +504,34 @@ describe('Home Usage and Gateway bodies', () => {
     await el.updateComplete;
     expect(el.shadowRoot!.textContent).not.to.include('Forecast');
   });
+  it('says why a limit counted less than the estimate beside it', async () => {
+    const budget = {
+      id: 'b',
+      subject_id: null,
+      period: 'monthly',
+      start: '2020-01-01T00:00:00Z',
+      end: '2030-01-01T00:00:00Z',
+      soft: 10,
+      hard: 20,
+      forecast: null,
+      matches_range: false,
+      spend: 0.02,
+    };
+    const el = await fixture<BriefingUsage>(
+      html`<briefing-usage
+        .data=${usage({ current: { ...facts, dollars: 40 }, budgets: [budget] })}
+      ></briefing-usage>`
+    );
+    const note = () =>
+      el.shadowRoot!.querySelector('[data-testid="budget-counted"]');
+    expect(note()!.textContent).to.include('when each request ran');
+    el.data = usage({
+      current: { ...facts, dollars: 40 },
+      budgets: [{ ...budget, spend: 40 }],
+    });
+    await el.updateComplete;
+    expect(note()).to.equal(null);
+  });
   it('keeps all observed limits reachable and the copy fallback explicit', async () => {
     const limits = Array.from({ length: 7 }, (_, i) => ({
       provider: 'Example',

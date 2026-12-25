@@ -1420,6 +1420,46 @@ describe('AgentDetailView in the new console', () => {
     expect($(el, '[data-testid="agent-facts"]')!.textContent).to.contain('742');
   });
 
+  it('shows why a case was denied', async () => {
+    const activity = world.activity as Json;
+    world.activity = {
+      ...activity,
+      cases: [
+        {
+          ...(activity.cases as Json[])[0],
+          status: 'declined',
+          denial_reason: 'Use the test account',
+        },
+      ],
+    };
+    const el = await mount();
+    await waitUntil(() => $(el, '[data-testid="agent-case-reason"]'));
+    expect($(el, '[data-testid="agent-case-reason"]')!.textContent).to.equal(
+      'Reason: “Use the test account”'
+    );
+  });
+
+  it('asks for no notes when the person may not read them', async () => {
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_agents', 'view_approvals'],
+      cache: new ConsoleReadCache({
+        account: 'acct-1',
+        scope: 'own',
+        person: 'p3',
+        effectivePerson: 'p3',
+        accessRevision: '3',
+      }),
+    });
+    const el = await mount();
+    await waitUntil(() => $(el, '[data-testid="agent-case"]'));
+    const asked = () =>
+      (window.fetch as sinon.SinonStub)
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('/operator-notes'));
+    expect(asked()).to.equal(false);
+  });
+
   it('says when cases are not visible and when there are none', async () => {
     world.activity = {
       totals: { tool_calls: 0, held: 0, denied: 0, last_seen: null },

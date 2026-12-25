@@ -124,9 +124,12 @@ def describe_readiness(
                     f"{result.workflow_name} (human fallback: {workflow.name})"
                 )
     users = crud_readiness.members(db, account_id=account.id)
-    deciders = crud_readiness.deciders(db, users)
-    result.deciders = [user.full_name or user.username for user in deciders]
+    permitted = crud_readiness.deciders(db, users)
     recipient_ids = crud_readiness.recipients(db, workflow)
+    # A route that names approvers takes a decision from nobody else.
+    routed = bool(workflow.approver_user_ids or workflow.approver_team_ids)
+    deciders = [user for user in permitted if not routed or user.id in recipient_ids]
+    result.deciders = [user.full_name or user.username for user in deciders]
     recipients = [user for user in users if user.id in recipient_ids]
     result.recipients = [user.full_name or user.username for user in recipients]
     destinations: set[str] = set()
@@ -153,8 +156,6 @@ def describe_readiness(
             if ios or android:
                 destinations.add("Mobile push")
     eligible_ids = {user.id for user in deciders}
-    if workflow.approver_user_ids or workflow.approver_team_ids:
-        eligible_ids &= recipient_ids
     chat = set(
         crud_readiness.chat_destinations(
             db, account_id=account.id, user_ids=eligible_ids
@@ -207,7 +208,9 @@ def describe_readiness(
     if not deciders and not target:
         result.report(
             "approval_decider_missing",
-            "No active account member can decide approvals in the console. Add a member with permission to decide approvals.",
+            "Nobody on this approval route can decide in the console. Add a person with permission to decide approvals to the route."
+            if permitted
+            else "No active account member can decide approvals in the console. Add a member with permission to decide approvals.",
         )
     if not recipients and not target and not chat:
         result.report(

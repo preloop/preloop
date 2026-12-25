@@ -1500,12 +1500,20 @@ describe('Scoped model directory and budgets', () => {
       cost: null,
       known_cost: 16.78,
       cost_withheld: false,
+      unpriced_use: 6,
     };
     pageFacts = { cost_withheld: false };
     const directory = await fixture<LitElement>(
       html`<model-directory></model-directory>`
     );
     await waitUntil(() => content(directory).includes('$16.78 est. or more'));
+    // The models Spend names have a price now, so they are a figure of their own.
+    expect(
+      directory
+        .shadowRoot!.querySelector('[data-unpriced-use]')!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim()
+    ).to.equal('6 had requests without a price');
     const figures = directory
       .shadowRoot!.querySelector('.figures')!
       .textContent!.replace(/\s+/g, ' ');

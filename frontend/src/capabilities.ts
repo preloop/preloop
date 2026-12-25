@@ -23,6 +23,13 @@ export function editionOf(
     : 'oss';
 }
 
+/** Whether this server looks for expensive tool definitions (Enterprise). */
+export function flagsToolCosts(
+  features: FeaturesResponse['features'] | null | undefined
+): boolean {
+  return features?.provider_billing_reconciliation === true;
+}
+
 export const CAPABILITIES = [
   'fleet_coverage',
   'multi_account',

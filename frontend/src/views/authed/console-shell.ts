@@ -3736,7 +3736,9 @@ export class ConsoleShell extends LitElement {
                        above the bypass banner: a halted account is the most
                        severe state and must be impossible to miss on any
                        console page (#157). -->
-                  <kill-switch-banner></kill-switch-banner>
+                  <kill-switch-banner
+                    ?on-page=${/^\/console\/(settings\/)?emergency\/?$/.test(this._currentPath)}
+                  ></kill-switch-banner>
                   ${this._newFrame ? html`<refused-decisions></refused-decisions>` : nothing}
                   <!-- A relaxed governance state is visible on every console
                        page, not just the approvals view. -->

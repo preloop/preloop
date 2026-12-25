@@ -1258,6 +1258,84 @@ describe('inbox-decision', () => {
     }
   });
 
+  describe('a held command with a listed summary', () => {
+    const prompt = (command: string) =>
+      row(
+        {
+          tool: 'Bash',
+          tool_source: 'agent',
+          server: null,
+          high_risk: true,
+          arguments: {
+            command,
+            description: 'Run the unit tests',
+            cwd: '/workspace/example',
+          },
+        },
+        { title: `Allow Bash with command=${command}, cwd=/workspace/example?` }
+      );
+
+    it("titles the row with the agent's own words", () => {
+      const value = prompt('npm test');
+      expect(requestTitle(value)).to.equal(
+        '“Run the unit tests”, says Example agent · Bash: npm test'
+      );
+      expect(requestLine(value)).not.to.contain('npm test');
+      // Without those words, the list is all there is to say.
+      const plain = row(
+        { tool: 'Bash', arguments: { command: 'npm test' } },
+        { title: 'Allow Bash with command=npm test?' }
+      );
+      expect(requestTitle(plain)).to.equal('Allow Bash with command=npm test?');
+    });
+
+    it('prints a short command once, and a long one in full and beside the decision', async () => {
+      const open = async (value: InboxRow) => {
+        const el = await fixture<InboxDecision>(
+          html`<inbox-decision compact .row=${value}></inbox-decision>`
+        );
+        [...el.shadowRoot!.querySelectorAll<HTMLElement>('sl-button')]
+          .find((b) => b.textContent!.trim() === 'Review')!
+          .click();
+        await el.updateComplete;
+        return el;
+      };
+      const short = await open(prompt('npm test'));
+      expect(short.shadowRoot!.querySelector('.review')).to.exist;
+      expect(short.shadowRoot!.textContent).not.to.contain('npm test');
+
+      const command = 'npm run check && '.repeat(8) + 'npm test';
+      const long = await open(prompt(command));
+      expect(long.shadowRoot!.querySelector('.call')!.textContent).to.contain(
+        'characters'
+      );
+    });
+  });
+
+  it('opens the reason above the decision that stays on screen', async () => {
+    const size = [innerWidth, innerHeight];
+    await setViewport({ width: 390, height: 500 });
+    try {
+      const el = await mount(row());
+      el.style.paddingTop = '900px';
+      el.style.display = 'block';
+      [...el.shadowRoot!.querySelectorAll<HTMLElement>('.link-button')]
+        .find((b) => b.textContent!.includes('Add a reason'))!
+        .click();
+      await waitUntil(() => el.shadowRoot!.activeElement?.matches('textarea'));
+      const field = el
+        .shadowRoot!.querySelector('textarea')!
+        .getBoundingClientRect();
+      const actions = el
+        .shadowRoot!.querySelector('.decision')!
+        .getBoundingClientRect();
+      expect(field.top).to.be.at.least(0);
+      expect(field.bottom).to.be.at.most(actions.top + 1);
+    } finally {
+      await setViewport({ width: size[0], height: size[1] });
+    }
+  });
+
   it("links one of Claude Code's own prompts to its setting", async () => {
     const link = (el: { shadowRoot: ShadowRoot | null }) =>
       el.shadowRoot!.querySelector('[data-prompt-setting]');

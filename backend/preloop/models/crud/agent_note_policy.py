@@ -22,6 +22,13 @@ _APPROVAL_DESCRIPTION = (
     "Ask the sender's human before contacting another run they can control"
 )
 _DENY_DESCRIPTION = "Deny notes to runs the sender's human cannot control"
+#: The texts of the rules every account starts with, unedited.
+SEEDED_DESCRIPTIONS = (
+    _LEGACY_ALLOW_DESCRIPTION,
+    _ALLOW_DESCRIPTION,
+    _APPROVAL_DESCRIPTION,
+    _DENY_DESCRIPTION,
+)
 
 CALLER_APPROVER = "note_caller"
 logger = logging.getLogger(__name__)

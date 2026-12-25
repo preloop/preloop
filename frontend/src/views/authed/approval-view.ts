@@ -65,10 +65,16 @@ import {
   visibleApprovalArguments,
   withoutApprovalMetadata,
 } from '../../utils/approval-identity';
-import { agentCallTitle, commandLine } from '../../utils/call-title';
+import {
+  agentCallTitle,
+  agentWords,
+  commandLine,
+  isGeneratedSummary,
+} from '../../utils/call-title';
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
   approvalOutcomeLabel,
+  asksLocally,
   pendingDeclineMessage,
   approvalStatusVariant,
   approvedButDidNotRun,
@@ -1787,8 +1793,9 @@ export class ApprovalView extends AuthedElement {
     if (remaining === null) return null;
     if (remaining <= 0) return 'expired';
     const totalSeconds = Math.floor(remaining / 1000);
-    const prefix =
-      request.timeout_decision === 'approve'
+    const prefix = asksLocally(request)
+      ? 'Claude Code asks in its terminal in'
+      : request.timeout_decision === 'approve'
         ? 'auto-approves in'
         : 'expires in';
     if (totalSeconds < 60) return `${prefix} ${totalSeconds}s`;
@@ -2235,8 +2242,15 @@ export class ApprovalView extends AuthedElement {
           : ''
       }
     `;
+    // The case heading has the agent's own words, so the server's list of
+    // the same arguments says nothing more.
+    const listed =
+      isNewConsole() &&
+      !this.publicOnly &&
+      agentWords(request.tool_args) !== null &&
+      isGeneratedSummary(request.summary, request.tool_name);
     const requestSummary =
-      request.summary && !isQuestion
+      request.summary && !isQuestion && !listed
         ? html`
             <div class="content-section">
               <h2>Request</h2>
@@ -2785,8 +2799,9 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       routing && routing.approvals_required > 1
         ? ` ${routing.approvals_required} approvals are needed.`
         : '';
-    const timeout =
-      request.timeout_decision === 'approve'
+    const timeout = asksLocally(request)
+      ? 'Claude Code asks in its terminal'
+      : request.timeout_decision === 'approve'
         ? 'it is approved on timeout'
         : 'the request expires';
     const approval =
@@ -2797,7 +2812,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               : 'Any approver can decide in Inbox.'
           }${quorum}${
             countdown
-              ? ` If nobody decides ${countdown.replace(/^(expires|auto-approves) /, '')}, ${timeout}.`
+              ? ` If nobody decides ${countdown.slice(countdown.lastIndexOf(' in ') + 1)}, ${timeout}.`
               : ''
           }`
         : html`${approvalOutcomeLabel(request)}${
@@ -3372,9 +3387,11 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           // Once decided there is nothing left to expire, so the deadline goes.
           isPending && countdown
             ? html`<div class="fact">
-                <span class="fact-label">Expires</span>
+                <span class="fact-label"
+                  >${asksLocally(request) ? 'Asked in Claude Code' : 'Expires'}</span
+                >
                 <span title=${this.formatDate(request.expires_at || '')}
-                  >${countdown.replace('expires ', '')}</span
+                  >${countdown.replace(/^(expires|Claude Code asks in its terminal) /, '')}</span
                 >
               </div>`
             : ''

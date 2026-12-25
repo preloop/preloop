@@ -99,6 +99,9 @@ class DirectoryCount(BaseModel):
     matched: int
     total: int
     unpriced: int
+    # Models that have a price now but had requests without one in this period,
+    # such as after an alias was renamed. Spend counts these. None: withheld.
+    unpriced_use: int | None = None
     health: dict[str, int]
     providers: list[str]
     requests: int | None
@@ -359,6 +362,9 @@ def directory(
             providers=sorted({r.provider for r in rows}),
             health=dict(Counter(r.health for r in visible)),
             unpriced=sum(r.needs_price for r in selected),
+            unpriced_use=sum(r.unpriced > 0 and not r.needs_price for r in selected)
+            if can_view_cost and usage_available
+            else None,
             requests=sum(r.requests or 0 for r in measured)
             if usage_available
             else None,
