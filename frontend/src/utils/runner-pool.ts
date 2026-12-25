@@ -1,4 +1,5 @@
 import { formatLocalDateTime } from './date';
+import { runsOnThisInstallation } from './run-location';
 
 export const SERVER_RUNNER_POOL = 'server';
 export const AUTO_RUNNER_POOL = 'auto';
@@ -17,6 +18,15 @@ export const ACCOUNT_AUTO_OPTION_LABEL =
 export const HOSTED_ONLY_LABEL = 'Preloop hosted only';
 export const HOSTED_ONLY_EXHAUSTED_LABEL =
   'Preloop hosted only (no minutes left)';
+
+/** The same label on a self-hosted server, where nothing is hosted. */
+function placed(label: string): string {
+  return runsOnThisInstallation()
+    ? label
+        .replace('Preloop hosted only', 'This installation only')
+        .replace('then hosted', 'then this installation')
+    : label;
+}
 
 export interface RunnerPoolOption {
   value: string;
@@ -193,10 +203,10 @@ export function resolveAccountPoolLabel(
 ): string {
   const token = normalizedPool(accountPool);
   if (isAccountDefaultAuto(token)) {
-    return ACCOUNT_AUTO_RESOLVED;
+    return placed(ACCOUNT_AUTO_RESOLVED);
   }
   if (isServerToken(token)) {
-    return ACCOUNT_HOSTED_RESOLVED;
+    return placed(ACCOUNT_HOSTED_RESOLVED);
   }
   const runner = findRunnerByToken(token, runners);
   if (runner) {
@@ -209,10 +219,10 @@ export function resolveAccountPoolLabel(
 }
 
 function hostedOption(hostedMinutesLeft?: number | null): RunnerPoolOption {
-  const exhausted = hostedMinutesLeft === 0;
+  const exhausted = hostedMinutesLeft === 0 && !runsOnThisInstallation();
   return {
     value: SERVER_RUNNER_POOL,
-    label: exhausted ? HOSTED_ONLY_EXHAUSTED_LABEL : HOSTED_ONLY_LABEL,
+    label: placed(exhausted ? HOSTED_ONLY_EXHAUSTED_LABEL : HOSTED_ONLY_LABEL),
     disabled: exhausted || undefined,
   };
 }
@@ -323,13 +333,13 @@ export function buildRunnerPoolGroups(
     if (!isAccountDefaultAuto(args.accountPool)) {
       primary.push({
         value: AUTO_RUNNER_POOL,
-        label: FLOW_AUTO_OVERRIDE_LABEL,
+        label: placed(FLOW_AUTO_OVERRIDE_LABEL),
       });
     }
   } else {
     primary.push({
       value: AUTO_RUNNER_POOL,
-      label: ACCOUNT_AUTO_OPTION_LABEL,
+      label: placed(ACCOUNT_AUTO_OPTION_LABEL),
     });
   }
   primary.push(hostedOption(args.hostedMinutesLeft));
@@ -414,6 +424,10 @@ export function describeNextRunnerPool(args: {
   hostedMinutesLeft?: number | null;
 }): string {
   const runners = args.runners || [];
+  // Minutes are a Cloud allowance; a self-hosted server has none to spend.
+  const installation = runsOnThisInstallation();
+  const minutesLeft = installation ? null : args.hostedMinutesLeft;
+  const place = installation ? 'on this installation' : 'Preloop hosted';
   const flow = normalizedPool(args.flowPool);
   const inherited = flow === '';
   const effective = inherited
@@ -422,25 +436,25 @@ export function describeNextRunnerPool(args: {
   const kind = classifyToken(effective, runners);
   const hostedCapable = kind === 'auto' || kind === 'server';
   const exhaustedAuto =
-    kind === 'auto' && args.hostedMinutesLeft === 0
+    kind === 'auto' && minutesLeft === 0
       ? 'No hosted minutes left, so the run queues if none is free.'
-      : 'Falls back to Preloop hosted when none is free.';
+      : `Falls back to ${installation ? 'this installation' : 'Preloop hosted'} when none is free.`;
 
   let text = '';
   if (kind === 'server') {
     text =
-      args.hostedMinutesLeft === 0
+      minutesLeft === 0
         ? 'Next run: Preloop hosted, but no hosted minutes are left.'
-        : 'Next run: Preloop hosted.';
+        : `Next run: ${place}.`;
   } else if (kind === 'auto') {
     const names = onlinePrivateNames(runners);
     if (names.length > 0) {
       text = `Next run: a private runner (${names.join(', ')} online). ${exhaustedAuto}`;
-    } else if (args.hostedMinutesLeft === 0) {
+    } else if (minutesLeft === 0) {
       text =
         'Next run: Preloop hosted, but no hosted minutes are left. No private runner is online.';
     } else {
-      text = 'Next run: Preloop hosted. No private runner is online.';
+      text = `Next run: ${place}. No private runner is online.`;
     }
   } else if (kind === 'label') {
     const online = onlineLabelCount(effective, runners);
@@ -465,7 +479,7 @@ export function describeNextRunnerPool(args: {
 
   return withHostedMinutes(
     withInherited(text, inherited && kind !== 'auto'),
-    args.hostedMinutesLeft,
+    minutesLeft,
     hostedCapable
   );
 }

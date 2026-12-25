@@ -7,6 +7,8 @@ import {
 } from '@open-wc/testing';
 import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
 import sinon, { SinonSandbox } from 'sinon';
+import { invalidateApiCaches } from '../api';
+import { resetRunLocation } from '../utils/run-location';
 import './preloop-flow-form.ts';
 import type { PreloopFlowForm } from './preloop-flow-form';
 import { runnerSelectionKind } from '../utils/runner-pool';
@@ -45,6 +47,8 @@ describe('PreloopFlowForm custom container image', () => {
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
     sessionStorage.clear();
+    invalidateApiCaches();
+    resetRunLocation();
     apiState.runners = [
       {
         id: '11111111-1111-4111-8111-111111111111',
@@ -65,6 +69,9 @@ describe('PreloopFlowForm custom container image', () => {
     sandbox = sinon.createSandbox();
     sandbox.stub(window, 'fetch').callsFake(async (url: any) => {
       const target = String(url);
+      if (target.includes('/api/v1/features')) {
+        return new Response(JSON.stringify({ edition: 'cloud', features: {} }));
+      }
       if (target.includes('/api/v1/runners')) {
         return new Response(JSON.stringify(apiState.runners));
       }
@@ -83,6 +90,8 @@ describe('PreloopFlowForm custom container image', () => {
     sandbox.restore();
     localStorage.clear();
     sessionStorage.clear();
+    invalidateApiCaches();
+    resetRunLocation();
   });
 
   const mount = async (flow: Record<string, unknown>) => {

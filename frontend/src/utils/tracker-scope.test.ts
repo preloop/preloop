@@ -4,6 +4,7 @@ import {
   describeTrackerScope,
   groupProjectsByGroup,
   groupProjectsByOrganization,
+  projectPath,
 } from './tracker-scope';
 import type { Organization, Project } from '../types';
 
@@ -121,6 +122,23 @@ describe('groupProjectsByGroup', () => {
     expect(groups.map((g) => g.name)).to.deep.equal(['Platform', 'Mobile', '']);
     expect(groups[0].projects.map((p) => p.id)).to.deep.equal(['r1', 'r4']);
     expect(groups[2].projects.map((p) => p.id)).to.deep.equal(['r2', 'r5']);
+  });
+
+  it('does not repeat the organization as the only group', () => {
+    const repo = { id: 'a', group: 'Example Co' };
+    const names = (projects: Array<{ id: string; group?: string }>) =>
+      groupProjectsByGroup(projects, 'Example Co').map((g) => g.name);
+    expect(names([repo])).to.deep.equal(['']);
+    expect(names([repo, { id: 'b', group: 'Platform' }])).to.deep.equal([
+      'Example Co',
+      'Platform',
+    ]);
+    expect(names([{ id: 'b', group: 'Platform' }])).to.deep.equal(['Platform']);
+    expect(projectPath('Example Co', 'Example Co')).to.equal('Example Co');
+    expect(projectPath('Example Co', null)).to.equal('Example Co');
+    expect(projectPath('Example Co', 'Platform')).to.equal(
+      'Example Co / Platform'
+    );
   });
 
   it('returns one unnamed group when nothing is grouped', () => {

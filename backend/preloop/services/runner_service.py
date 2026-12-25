@@ -18,6 +18,7 @@ from preloop.models.crud.user import crud_user
 from preloop.models.models.flow import Flow
 from preloop.models.models.flow_runner import INVENTORY_ONLY_SOURCE, FlowRunner
 from preloop.services.harness_inventory import redact_harness_inventory
+from preloop.services.instance_service import is_hosted_instance
 from preloop.services.runner_presence import (
     PRESENCE_ASLEEP,
     PRESENCE_OFFLINE,
@@ -54,6 +55,8 @@ DEFAULT_QUEUE_TIMEOUT = timedelta(minutes=15)
 SERVER_RUNNER_POOL = "server"
 AUTO_RUNNER_POOL = "auto"
 HOSTED_RUNNER_NAME = "Preloop hosted"
+#: The same place on a self-hosted server: runs stay on the customer's host.
+INSTALLATION_RUNNER_NAME = "This installation"
 PRIVATE_RUNNER_FALLBACK_NAME = "Private runner"
 
 #: Every runtime reference that names a private runner starts with this.
@@ -256,7 +259,9 @@ def derive_execution_runner(
     return {
         "kind": "hosted",
         "id": None,
-        "name": HOSTED_RUNNER_NAME,
+        "name": HOSTED_RUNNER_NAME
+        if is_hosted_instance()
+        else INSTALLATION_RUNNER_NAME,
         "pool": None,
     }
 

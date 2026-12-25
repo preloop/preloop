@@ -299,6 +299,8 @@ export type ReviewCoverage = {
     tier?: 'own_model' | 'own_repriced' | 'reference' | 'unavailable';
     sizes?: { small: number; typical: number; large: number } | null;
     reference_version?: string | null;
+    /** Cached part of input behind the estimate; null when it counts none. */
+    cached_share?: number | null;
     limit_usd?: number | null;
     rate?: AIModelPrice;
     low?: number | null;

@@ -16,6 +16,7 @@ import {
   resolveAccountPoolLabel,
   runnerPresence,
 } from './runner-pool';
+import { noteEdition, resetRunLocation } from './run-location';
 
 const OFFICE = {
   name: 'office-mac',
@@ -378,5 +379,46 @@ describe('runner-pool next-run hint', () => {
     ).to.equal(
       'Next run: Preloop hosted, but no hosted minutes are left. No private runner is online.'
     );
+  });
+});
+
+describe('runner-pool wording on a self-hosted server', () => {
+  beforeEach(() => noteEdition('oss'));
+  afterEach(() => resetRunLocation());
+
+  const hint = (runners: Array<typeof OFFICE>, flowPool = '') =>
+    describeNextRunnerPool({
+      flowPool,
+      accountPool: null,
+      runners,
+      hostedMinutesLeft: 0,
+    });
+
+  it('says the next run is on this installation and ignores minutes', () => {
+    expect(hint([], 'server')).to.equal('Next run: on this installation.');
+    expect(hint([OFFICE])).to.equal(
+      'Next run: a private runner (office-mac online). Falls back to this installation when none is free.'
+    );
+  });
+
+  it('never calls the customer server hosted, and keeps the stored values', () => {
+    for (const context of ['flow', 'account'] as const) {
+      const groups = buildRunnerPoolGroups({
+        context,
+        accountPool: null,
+        runners: [OFFICE],
+        currentValue: '',
+        hostedMinutesLeft: 0,
+      });
+      expect(flattenLabels(groups).join(' ').toLowerCase()).to.not.contain(
+        'hosted'
+      );
+      expect(flattenValues(groups)).to.include(SERVER_RUNNER_POOL);
+    }
+  });
+
+  it('keeps Cloud wording on Cloud', () => {
+    noteEdition('cloud');
+    expect(hint([], 'server')).to.contain('Preloop hosted');
   });
 });

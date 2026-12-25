@@ -88,14 +88,14 @@ func TestDiscoverNoninteractiveNeverOnboards(t *testing.T) {
 
 func TestOnboardNoninteractiveRequiresConfirm(t *testing.T) {
 	for _, kind := range []string{"closed", "null", "pipe"} {
-		for _, mode := range []string{"single", "batch", "all", "yes", "model-route", "model-route-dry-run"} {
+		for _, mode := range []string{"single", "batch", "all", "model-route", "model-route-dry-run"} {
 			t.Run(kind+"/"+mode, func(t *testing.T) {
 				home := setupDiscoveryHome(t)
 				t.Setenv("PRELOOP_CONFIRM", "")
 				noninteractiveStdin(t, kind)
 				command := &cobra.Command{}
 				command.Flags().Bool("all", mode == "all", "")
-				command.Flags().Bool("yes", mode == "yes", "")
+				command.Flags().Bool("yes", false, "")
 				command.Flags().Bool("dry-run", mode == "model-route-dry-run", "")
 				registerClaudeDesktopRouteFlags(command)
 				args := []string{"Cursor"}
@@ -109,7 +109,7 @@ func TestOnboardNoninteractiveRequiresConfirm(t *testing.T) {
 				}
 				before := inventorySnapshot(t, home)
 				err := runAgentsEnroll(command, args)
-				if err == nil || !strings.Contains(err.Error(), "PRELOOP_CONFIRM") {
+				if err == nil || !strings.Contains(err.Error(), "pass --yes") {
 					t.Fatalf("expected explicit consent error, got %v", err)
 				}
 				if !reflect.DeepEqual(before, inventorySnapshot(t, home)) {

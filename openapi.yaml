@@ -125,7 +125,7 @@ paths:
 
         get a 403 on every refresh, so they are only in the manifest of people who
 
-        can read them.'
+        can read them. Usage nudges exist only with the billing plugin.'
       operationId: overview_shell_api_v1_overview_shell_get
       responses:
         '200':
@@ -79657,7 +79657,8 @@ components:
         name:
           type: string
           title: Name
-          description: Display name. "Preloop hosted" when kind is hosted.
+          description: Display name. "Preloop hosted" when kind is hosted, or "This
+            installation" on a self-hosted server.
         pool:
           anyOf:
           - type: string
@@ -79691,7 +79692,8 @@ components:
         name:
           type: string
           title: Name
-          description: Display name. "Preloop hosted" when kind is hosted.
+          description: Display name. "Preloop hosted" when kind is hosted, or "This
+            installation" on a self-hosted server.
       type: object
       required:
       - kind

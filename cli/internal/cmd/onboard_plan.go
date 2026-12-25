@@ -185,7 +185,6 @@ func (p agentPlan) capabilityState(id string) capabilityState {
 // skippedAgent is a discovered agent the run leaves alone, and why.
 type skippedAgent struct {
 	fallbackID string
-	loginErr   error
 	Name       string
 	Reason     string
 }

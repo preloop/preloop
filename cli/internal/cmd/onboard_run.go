@@ -31,7 +31,7 @@ const (
 
 	// noTerminalOnboardingError is the error onboarding has always returned
 	// without a terminal and without --yes or PRELOOP_CONFIRM.
-	noTerminalOnboardingError = "onboarding requires a terminal; run 'preloop agents onboard' interactively or set PRELOOP_CONFIRM=1 to accept defaults unattended"
+	noTerminalOnboardingError = "onboarding requires a terminal; run 'preloop agents onboard' interactively or pass --yes to accept defaults unattended"
 )
 
 // onboardRun is the state of one run.
@@ -423,8 +423,37 @@ func (r *onboardRun) modelLoginUnavailable(agent AgentConfig, opts managedEnroll
 	if state.mcp.ManagedModelAlias == "" {
 		return true
 	}
+	if state.usesAccountClaudeModel() {
+		return false
+	}
 	return !r.namedSelection && opts.PreferredModel == "" && resolvedAgentAuthState(agent) != agentAuthStateReady &&
 		(state.upstream == nil || state.upstream.BuiltInModel != nil || !state.upstream.CanRouteThroughGateway())
+}
+
+// usesAccountClaudeModel reports whether a Claude agent is routed to a Claude
+// model the account holds the credential for: that needs no login here.
+func (s *enrollmentPlanState) usesAccountClaudeModel() bool {
+	model := s.gatewayHints.SelectedAIModel
+	if model == nil || model.IsBuiltIn ||
+		(!isClaudeCodeAgent(s.agent) && !isClaudeDesktopAgent(s.agent)) {
+		return false
+	}
+	return (model.HasAPIKey || aiModelUsesAmbientProviderCredentials(model)) &&
+		isClaudeModelChoice(gatewayModelChoice{Alias: s.mcp.ManagedModelAlias, Model: model})
+}
+
+// modelLoginReason says why no model login was usable and what to do next.
+func modelLoginReason(agent AgentConfig, err error) string {
+	const prefix = "Model login unavailable for setup: "
+	if err != nil {
+		return prefix + onboardingPlanReason(err)
+	}
+	if isClaudeCodeAgent(agent) || isClaudeDesktopAgent(agent) {
+		return prefix + strings.TrimPrefix(errNoClaudeDefault(agent).Error(), agent.Name+": ")
+	}
+	return prefix + "no login was readable here and no account model could be used; " +
+		"sign in to " + agent.Name + " and onboard again, pass --model <alias> to use an account model, " +
+		"or use --level native to keep its own login"
 }
 
 // plan works out the plan for every selected agent and the run-level rows.
@@ -461,7 +490,7 @@ func (r *onboardRun) plan() onboardPlan {
 		if !opts.NoModelRouting && (state == nil || !state.organizationRouting) && r.modelLoginUnavailable(agent, opts, state, err) {
 			id := onboardAgentID(agent)
 			if !r.sel.AllowModelFallback {
-				plan.Skipped = append(plan.Skipped, skippedAgent{Name: agent.Name, Reason: "Model login unavailable for setup", fallbackID: id, loginErr: err})
+				plan.Skipped = append(plan.Skipped, skippedAgent{Name: agent.Name, Reason: modelLoginReason(agent, err), fallbackID: id})
 				continue
 			}
 			r.sel.includeWithoutModel(id)
@@ -805,7 +834,7 @@ func (r *onboardRun) execute() error {
 	}
 
 	plan := r.plan()
-	if (stdinIsTerminal() || nonInteractiveAutoConfirm()) && r.recoverClaudeLogin(plan, claudeRecoveryTimeout) {
+	if (stdinIsTerminal() || r.autoApprove) && r.recoverClaudeLogin(plan, claudeRecoveryTimeout) {
 		plan = r.plan()
 	}
 	if errors.Is(r.inventoryErr, errInventoryDisabled) {
@@ -822,7 +851,12 @@ func (r *onboardRun) execute() error {
 	}
 	if applicableAgents(plan) == 0 {
 		r.show(plan, false)
-		fmt.Fprintln(r.output, "No agents to set up. Check the agent installation or choose another level.")
+		if len(plan.Agents) > 0 || len(plan.Skipped) > 0 {
+			// Each agent's own reason is printed above.
+			fmt.Fprintln(r.output, "No agents to set up. Nothing was changed.")
+		} else {
+			fmt.Fprintln(r.output, "No agents to set up. Check the agent installation or choose another level.")
+		}
 		if r.single {
 			if r.autoApprove && len(plan.Agents) == 1 && plan.Agents[0].state != nil && plan.Agents[0].state.blocked != nil {
 				return plan.Agents[0].state.blocked
@@ -844,12 +878,12 @@ func (r *onboardRun) execute() error {
 	}
 
 	switch {
-	case !stdinIsTerminal() && !nonInteractiveAutoConfirm():
-		// Without a terminal only PRELOOP_CONFIRM applies a plan (--yes
-		// alone never did): show what would happen, then refuse as before.
+	case !stdinIsTerminal() && !r.autoApprove:
+		// Without a terminal nobody can answer: show what would happen, then
+		// refuse unless --yes or PRELOOP_CONFIRM accepted it.
 		r.show(plan, false)
 		command, _ := r.againCommand(plan)
-		return fmt.Errorf("%s\nThe plan above was not applied. To apply it without a terminal: PRELOOP_CONFIRM=1 %s", noTerminalOnboardingError, strings.TrimSuffix(command, " --yes"))
+		return fmt.Errorf("%s\nThe plan above was not applied. To apply it without a terminal: %s", noTerminalOnboardingError, command)
 	case r.autoApprove:
 		r.show(plan, false)
 	default:

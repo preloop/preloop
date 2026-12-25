@@ -12,6 +12,10 @@ was removed in 2026-09: a failed run already surfaces as a console attention
 item of kind ``flow``, and a redacted log tail pasted onto someone's issue was
 noise on the tracker rather than a notification. Stored flows may still carry
 the key; it is parsed and ignored, like ``on_failure.attention_item``.
+
+A run whose changes the verification gate refused is the one failure a ticket
+hears about. That comment is not a flow setting; see
+:mod:`preloop.services.verification_refusal_comment`.
 """
 
 from __future__ import annotations

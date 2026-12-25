@@ -114,6 +114,8 @@ function stubApi(api: Api = {}) {
               revision: 'one',
               new_console: api.preference,
             });
+      if (path === '/api/v1/features')
+        return json({ edition: 'cloud', features: {} });
       if (path.endsWith('/trackers'))
         return api.trackers === 'denied'
           ? json({}, 403)
