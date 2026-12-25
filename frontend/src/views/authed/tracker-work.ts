@@ -49,6 +49,7 @@ import { consoleSessionReady, isHistoryTraversal } from '../../console-session';
 import { readStatus, type ConsoleReadCache } from '../../console-read-cache';
 import { Router } from '../../router';
 import { pageTitle } from '../../utils/page-title';
+import { WEBHOOKS_REMOVED } from '../../utils/tracker-status';
 import { plural } from '../../utils/briefing-format';
 import {
   authorizationStatus,
@@ -1417,8 +1418,8 @@ export class TrackerWork extends LitElement {
         title: 'Disconnect ' + tracker.name + '?',
         message: 'These flows will stop receiving tracker events.',
         detail:
-          tracker.flows.map((f) => f.name).join(', ') ||
-          'No flows use this tracker.',
+          (tracker.flows.map((f) => f.name).join(', ') ||
+            'No flows use this tracker.') + ` ${WEBHOOKS_REMOVED}`,
         confirmLabel: 'Disconnect',
         variant: 'danger',
       }))

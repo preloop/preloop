@@ -1324,7 +1324,12 @@ class GitLabTracker(BaseTracker):
 
             crud_webhook.remove(db, id=webhook.id)
             return True
-        except Exception:
+        except Exception as e:
+            if getattr(e, "response_code", None) == 404 or "404" in str(e):
+                # Someone already deleted it, or the project is gone.
+                crud_webhook.remove(db, id=webhook.id)
+                return True
+            logger.error("Failed to delete GitLab webhook: %s", type(e).__name__)
             return False
 
     async def is_webhook_registered_for_project(

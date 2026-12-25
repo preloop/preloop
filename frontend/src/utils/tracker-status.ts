@@ -99,3 +99,7 @@ export function renderTrackerStatus(tracker: TrackerStatus) {
     >
   `;
 }
+
+/** What disconnecting does at the provider, for each confirmation. */
+export const WEBHOOKS_REMOVED =
+  'Preloop also removes its webhooks there. If one cannot be removed, the audit log names it.';

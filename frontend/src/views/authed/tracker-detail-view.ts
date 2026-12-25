@@ -73,6 +73,7 @@ import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
 import { confirmDialog } from '../../components/confirm-dialog';
 import { trackerKindLabel } from '../../components/tracker-list';
 import { getStatusVariant } from '../../utils/verdict';
+import { WEBHOOKS_REMOVED } from '../../utils/tracker-status';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import '../../components/add-tracker-modal';
 
@@ -1753,8 +1754,7 @@ export class TrackerDetailView extends LitElement {
     const confirmed = await confirmDialog({
       title: 'Delete tracker',
       message: `Delete the tracker "${this._tracker.name}"?`,
-      detail:
-        'Flows that trigger on it stop firing. The issues themselves stay in the tracker.',
+      detail: `Flows that trigger on it stop firing. The issues themselves stay in the tracker. ${WEBHOOKS_REMOVED}`,
       confirmLabel: 'Delete tracker',
       variant: 'danger',
     });
