@@ -14,6 +14,8 @@ from preloop.models import models
 from preloop.services.provider_plans import billed_prices
 
 DAY = timedelta(days=1)
+MICROSECOND = timedelta(microseconds=1)
+DAY_MICROS = DAY // MICROSECOND
 ZERO = Decimal(0)
 
 
@@ -22,10 +24,16 @@ def money(amount: Decimal) -> float:
     return float(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
+def _instant(value: date) -> datetime:
+    """Treat dates and naive datetimes as UTC."""
+    if isinstance(value, datetime):
+        return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+    return datetime.combine(value, time.min, UTC)
+
+
 def dates(start: datetime, end: datetime) -> tuple[date, date]:
-    """Return the half-open UTC calendar dates touched by the selection."""
-    first = start.astimezone(UTC) if start.tzinfo else start
-    last = end.astimezone(UTC) if end.tzinfo else end
+    """Outer date bounds for SQL filtering only. Fees use the actual instants."""
+    first, last = _instant(start), _instant(end)
     return first.date(), last.date() + (DAY if last.time() != time.min else timedelta())
 
 
@@ -40,24 +48,27 @@ class FeeLine:
     source: str
     reason: str | None
     monthly: Decimal | None
-    start: date
-    end: date
+    start: datetime
+    end: datetime
     user_id: UUID | None
     name: str | None
     count: int
 
-    def accrued(self, start: date, end: date) -> Decimal:
-        """Weight each touched month by its covered days, inclusive of cancellation."""
+    def accrued(self, start: datetime, end: datetime) -> Decimal:
+        """Charge exact UTC time in each month, including fractional boundary days."""
         if self.monthly is None:
             return ZERO
-        day = max(self.start, start)
+        current = max(self.start, start)
         stop = min(self.end, end)
         total = ZERO
-        while day < stop:
-            days = monthrange(day.year, day.month)[1]
-            covered = min((stop - day).days, days - day.day + 1)
-            total += self.monthly * covered / days
-            day += timedelta(days=covered)
+        while current < stop:
+            days = monthrange(current.year, current.month)[1]
+            boundary = min(
+                stop, _instant(current.date() + timedelta(days=days - current.day + 1))
+            )
+            micros = (boundary - current) // MICROSECOND
+            total += self.monthly * micros / (days * DAY_MICROS)
+            current = boundary
         return total
 
     @property
@@ -74,10 +85,12 @@ def fee_lines(
     end: date,
 ) -> list[FeeLine]:
     """Clip the billing relationship and apply the exact Settings price rules."""
-    start = max(start, sub.started_on or start)
-    if sub.ended_on and sub.ended_on < end:
-        end = sub.ended_on + DAY
-    if start >= end:
+    first, stop = _instant(start), _instant(end)
+    if sub.started_on:
+        first = max(first, _instant(sub.started_on))
+    if sub.ended_on and sub.ended_on < stop.date():
+        stop = _instant(sub.ended_on + DAY)
+    if first >= stop:
         return []
     lines = []
     for seat, price, count in billed_prices(sub, seats):
@@ -96,8 +109,8 @@ def fee_lines(
                 price.source,
                 price.reason,
                 monthly,
-                start,
-                end,
+                first,
+                stop,
                 user,
                 names.get(user) if user else None,
                 count,
@@ -214,22 +227,21 @@ def buckets(
     lines: list[FeeLine], start: datetime, end: datetime, granularity: str
 ) -> dict[str, float]:
     """Difference rounded cumulative sums to reconcile even a 31-day daily series."""
-    first, stop = dates(start, end)
+    first, stop = _instant(start), _instant(end)
     amounts: dict[str, Decimal] = defaultdict(Decimal)
     for line in lines:
         if line.currency != "USD" or line.monthly is None:
             continue
         day = max(first, line.start)
         while day < min(stop, line.end):
-            key = day
+            key = day.date()
             if granularity == "week":
                 key -= timedelta(days=key.weekday())
             elif granularity == "month":
                 key = key.replace(day=1)
-            amounts[key.isoformat()] += (
-                line.monthly / monthrange(day.year, day.month)[1]
-            )
-            day += DAY
+            next_day = min(_instant(day.date() + DAY), stop)
+            amounts[key.isoformat()] += line.accrued(day, next_day)
+            day = next_day
     result = {}
     running = ZERO
     previous = ZERO

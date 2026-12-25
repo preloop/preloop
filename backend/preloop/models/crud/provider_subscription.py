@@ -298,6 +298,11 @@ def _find_or_create_seat(
         sub.plan_source = "unknown"
     _plan_basis(sub)
     _clear_shared_owner(sub)
+    # Both stored logins and newly forwarded identities can change the plan,
+    # billable seat count or assignee. Publish the revision with the mutation.
+    from preloop.models.crud import crud_account
+
+    crud_account.bump_cost_revision(db, account_id=account_id)
     return seat
 
 
@@ -393,7 +398,11 @@ def _attach(
         ):
             sub = db.get(models.ProviderSubscription, previous.subscription_id)
             assert sub is not None
+            from preloop.models.crud import crud_account
+
             _apply_device_hint(db, login, previous, sub, secret.version, None)
+            if db.is_modified(sub):
+                crud_account.bump_cost_revision(db, account_id=account_id)
         return previous
     seat = _find_or_create_seat(db, account_id, provider, identity, secret_id)
     now = datetime.now(timezone.utc)
@@ -804,6 +813,7 @@ def fees_for_range(
     )
     query = (
         select(sub, seat, user.username)
+        .options(defer(seat.last_reading))
         .select_from(sub)
         .outerjoin(
             seat, and_(seat.subscription_id == sub.id, seat.account_id == account_id)
@@ -827,7 +837,7 @@ def fees_for_range(
                 seats.append(member)
                 if member.assigned_user_id and name:
                     names[member.assigned_user_id] = name
-        charges.extend(fee_lines(plan, seats, names, first, stop))
+        charges.extend(fee_lines(plan, seats, names, start, end))
     return charges
 
 

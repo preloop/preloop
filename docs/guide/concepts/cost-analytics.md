@@ -200,6 +200,7 @@ stays separate. Budgets still apply to metered spend.
 | API-equivalent estimate | What covered subscription requests might cost at API rates |
 
 Each UTC day gets the monthly amount divided by the days in its month.
+Rolling ranges charge only the portion of the first and last day in the range.
 An annual price contributes one twelfth each month. The start and cancellation
 dates both count. A $200 subscription active for the last seven days of
 November contributes $46.67. Preloop keeps other currencies separate and
