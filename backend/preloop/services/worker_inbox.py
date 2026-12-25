@@ -34,6 +34,8 @@ FAILURE_WINDOW = timedelta(days=7)
 QUESTION_WINDOW = timedelta(days=30)
 #: Bounds a runaway account; the count is then reported as partial.
 ROW_LIMIT = 2000
+#: Reads of ``ROW_LIMIT`` rows made to get past those the person may not see.
+MAX_BATCHES = 5
 ITEM_PREFIX = "worker:"
 #: Longest answer: with the question, it fits one operator note.
 ANSWER_LIMIT = 2000
@@ -294,7 +296,7 @@ def _visible_rows(
     list[tuple[models.SessionSpawn, Any]],
     dict[UUID | None, SessionLabel],
 ]:
-    """Apply the own-work rule, and read the sessions this person may see.
+    """Apply the visibility rules, and read the sessions this person may see.
 
     A member kept to their own work sees a worker through its own session, or
     through its parent while it never registered, exactly as in Worker
@@ -303,6 +305,7 @@ def _visible_rows(
     from preloop.services.member_scope import own_work_user_id
 
     account_id = str(user.account_id)
+    rows = session_supervision.without_private(db, account_id, list(rows))
     ids = {
         found
         for spawn, _ in rows
@@ -364,18 +367,38 @@ def waiting_entries(
 
     account_id = str(user.account_id)
     moment = now.astimezone(UTC).replace(tzinfo=None)
-    found = session_supervision.attention_results(
-        db,
-        account_id,
-        questions_since=moment - QUESTION_WINDOW,
-        failures_since=moment - FAILURE_WINDOW,
-        spawn_ids=spawn_ids,
-        limit=ROW_LIMIT + 1,
-    )
-    rows, sessions = _visible_rows(db, user, bounded(found, ROW_LIMIT, coverage))
+    rows: list[tuple[models.SessionSpawn, models.SessionOutcome | None]] = []
+    sessions: dict[UUID | None, SessionLabel] = {}
+    before = None
+    for _ in range(MAX_BATCHES):
+        found = session_supervision.attention_results(
+            db,
+            account_id,
+            questions_since=moment - QUESTION_WINDOW,
+            failures_since=moment - FAILURE_WINDOW,
+            spawn_ids=spawn_ids,
+            before=before,
+            limit=ROW_LIMIT + 1,
+        )
+        # Hidden rows count towards the limit of one read, not of the result.
+        seen, named = _visible_rows(db, user, found)
+        rows += seen
+        sessions |= named
+        if len(found) <= ROW_LIMIT or len(rows) > ROW_LIMIT:
+            break
+        before = (found[-1][0].created_at, found[-1][0].id)
+    else:
+        if coverage is not None:
+            coverage.partial = True
+    rows = list(bounded(rows, ROW_LIMIT, coverage))
     answers: dict[str, session_supervision.WorkerAnswer] = {}
-    if any(outcome and outcome.state == "needs_owner" for _, outcome in rows):
-        answers = session_supervision.worker_answers(db, account_id)
+    asked = [
+        item_id(spawn.id)
+        for spawn, outcome in rows
+        if outcome and outcome.state == "needs_owner"
+    ]
+    if asked:
+        answers = session_supervision.worker_answers(db, account_id, item_ids=asked)
     entries = []
     for spawn, outcome in rows:
         state = session_supervision.state(spawn, outcome)
@@ -479,20 +502,23 @@ def answered_entries(
     access: InboxAccess,
     since: datetime | None,
     now: datetime,
+    coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
     """Answered worker questions for Decided, with the answer and its reader."""
     if not access.view_sessions or not user.is_active:
         return []
     from preloop.models.crud.console_inbox import DECIDED, PRIORITY, InboxEntry
+    from preloop.models.crud.console_inbox_notices import bounded
 
     account_id = str(user.account_id)
     earliest = since.astimezone(UTC).replace(tzinfo=None) if since else None
+    given = session_supervision.worker_answers(
+        db, account_id, since=earliest, limit=ROW_LIMIT + 1
+    )
     answers = {
         answer.outcome_id: answer
-        for answer in session_supervision.worker_answers(db, account_id).values()
-        if (earliest is None or answer.answered_at >= earliest)
-        and not answer.sending
-        and _lost(answer.note, now) is None
+        for answer in bounded(list(given.values()), ROW_LIMIT, coverage)
+        if not answer.sending and _lost(answer.note, now) is None
     }
     if not answers:
         return []

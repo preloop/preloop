@@ -713,6 +713,87 @@ def test_an_answer_is_a_prompt_where_an_agent_takes_prompts(
     assert answer(client, worker).status_code == 409
 
 
+def test_a_failure_cannot_be_answered(
+    client: TestClient, db_session: Session, add: Callable[..., Worker]
+) -> None:
+    """A failure waits in the Inbox too, but it asked nothing."""
+    worker = add("failed")
+    before = items(client)
+    assert answer(client, worker).status_code == 409
+    assert db_session.query(models.AgentControlCommand).count() == 0
+    assert items(client) == before and set(before) == {key(worker[0])}
+    assert items(client, state="decided") == {}
+
+
+@pytest.mark.parametrize("hidden_by", ["owner", "private"])
+def test_hidden_rows_do_not_use_up_the_limit(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    add: Callable[..., Worker],
+    monkeypatch: pytest.MonkeyPatch,
+    hidden_by: str,
+) -> None:
+    """Newer rows the person may not see neither displace nor hide theirs."""
+    monkeypatch.setattr(worker_inbox, "ROW_LIMIT", 2)
+    now = utcnow()
+    mine, _ = add("failed", created_at=now - timedelta(hours=1))
+    other = session(db_session, test_user)
+    for minute in range(7):
+        add("failed", under=other, created_at=now - timedelta(minutes=minute))
+    if hidden_by == "private":
+        monkeypatch.setattr(
+            session_supervision,
+            "_private_among",
+            lambda _db, _account, ids: {other.id} & set(ids),
+        )
+    else:
+        monkeypatch.setattr(
+            "preloop.services.member_scope.own_work_user_id", lambda *_: test_user.id
+        )
+        monkeypatch.setattr(
+            session_supervision,
+            "owned_sessions",
+            lambda *_: {mine.runtime_session_id, mine.parent_session_id},
+        )
+    assert set(items(client)) == {key(mine)}
+    counts = client.get(COUNT).json()
+    assert counts["by_kind"]["failures"] == 1 and counts["partial"] is False
+    # Past the last batch the count admits that it is not complete.
+    monkeypatch.setattr(worker_inbox, "MAX_BATCHES", 1)
+    assert client.get(COUNT).json()["partial"] is True
+
+
+def test_reading_answers_is_bounded(
+    db_session: Session, test_user: models.User, add: Callable[..., Worker]
+) -> None:
+    """Old answers do not make a page or a period read more."""
+    from preloop.models.crud import crud_attention_dismissal
+
+    asked = [add("needs_owner") for _ in range(4)]
+    for days, (spawn, outcome) in enumerate(asked):
+        row = crud_attention_dismissal.upsert(
+            db_session,
+            account_id=test_user.account_id,
+            item_id=key(spawn),
+            fingerprint=f"answer:{outcome.id}:note-{days}",
+            reason="fixed",
+        )
+        row.created_at = utcnow() - timedelta(days=days)
+    db_session.flush()
+
+    def read(**bounds: Any) -> list[str]:
+        account = str(test_user.account_id)
+        return list(session_supervision.worker_answers(db_session, account, **bounds))
+
+    ids = [key(spawn) for spawn, _ in asked]
+    assert read() == ids
+    assert read(item_ids=ids[2:3]) == ids[2:3]
+    assert read(item_ids=[]) == []
+    assert read(since=utcnow() - timedelta(hours=30)) == ids[:2]
+    assert read(limit=3) == ids[:3]
+
+
 def test_an_answer_without_a_managed_agent_is_a_note(
     client: TestClient, add: Callable[..., Worker]
 ) -> None:

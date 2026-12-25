@@ -188,7 +188,7 @@ describe('inbox-worker', () => {
     }
   });
 
-  it('warns when the question changes under a draft', async () => {
+  it('holds a draft back when the question changes', async () => {
     const el = await mount(workerRow());
     await type(el, 'main');
     el.row = workerRow({ outcome_id: 'outcome-2', question: 'Which day?' });
@@ -196,6 +196,11 @@ describe('inbox-worker', () => {
     expect($(el, '[role=alert]')!.textContent).to.contain(
       'The worker asked something else.'
     );
+    const send = $<HTMLElement & { disabled: boolean }>(el, '[data-send]')!;
+    expect(send.disabled).to.equal(true);
+    await type(el, 'Monday');
+    expect(send.disabled).to.equal(false);
+    expect($(el, '[role=alert]')).to.equal(null);
   });
 
   it('offers no answer box when nobody can read an answer', async () => {

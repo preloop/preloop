@@ -2026,7 +2026,7 @@ def _workers(
         entries = (
             []
             if kind == "failures"
-            else worker_inbox.answered_entries(db, user, access, since, now)
+            else worker_inbox.answered_entries(db, user, access, since, now, coverage)
         )
     else:
         entries = worker_inbox.waiting_entries(
@@ -2456,6 +2456,7 @@ def read_counts(
                 search=search,
                 since=since,
                 now=moment,
+                coverage=coverage,
             )
         )
         decided += answered
