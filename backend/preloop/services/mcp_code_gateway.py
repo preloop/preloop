@@ -55,15 +55,19 @@ _LIMITS = {"calls": 16, "wall_seconds": 15, "result_bytes": 65536}
 
 
 def available() -> bool:
-    """Probe only on deployments with an explicit read allowlist."""
-    return (
-        bool(os.getenv("PRELOOP_CODE_READS") or os.getenv("PRELOOP_CODE_WRITES"))
-        and worker.worker_available()
-    )
+    """Probe the configured runtime independently of tenant authorization."""
+    return worker.worker_available()
 
 
 def routes(account: str) -> dict[tuple[str | None, str], str]:
-    """Resolve the operator-reviewed set of mutually shareable reads per tenant."""
+    """Explicit deployment policies replace the built-in read defaults entirely."""
+    if worker.runtime() not in {"local", "docker"}:
+        return {}
+    if (
+        "PRELOOP_CODE_READS" not in os.environ
+        and "PRELOOP_CODE_WRITES" not in os.environ
+    ):
+        return {(None, name): "read" for name in _BUILTINS}
     try:
         scopes = json.loads(os.getenv("PRELOOP_CODE_READS", "{}"))
         servers = scopes.get(str(account), {}) if isinstance(scopes, dict) else None

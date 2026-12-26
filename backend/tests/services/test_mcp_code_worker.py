@@ -1,4 +1,4 @@
-"""Broker protocol and opt-in real Linux container tests."""
+"""Broker protocol and real Linux sandbox tests."""
 
 import asyncio
 import os
@@ -8,9 +8,9 @@ import pytest
 
 from preloop.services import mcp_code_worker as worker
 
-docker = pytest.mark.skipif(
+integration = pytest.mark.skipif(
     os.environ.get("PRELOOP_TEST_MCP_WORKER") != "1",
-    reason="Requires local Docker and the pinned image",
+    reason="Requires a working Code Mode runtime",
 )
 
 
@@ -58,7 +58,7 @@ async def test_dead_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not worker._ACTIVE["a"]
 
 
-@docker
+@integration
 @pytest.mark.asyncio
 async def test_calls_and_isolation() -> None:
     broker = AsyncMock(side_effect=[{"items": [1, 2]}, {"count": 2}])
@@ -76,7 +76,7 @@ async def test_calls_and_isolation() -> None:
     assert await worker.run_code(check, broker, tenant="b") == []
 
 
-@docker
+@integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("source", "code"),
@@ -85,7 +85,7 @@ async def test_calls_and_isolation() -> None:
         ("async()=>{while(true){}}", "worker_timeout|worker_failed"),
         (
             "async()=>{let a=[];while(true)a.push(new Array(100000).fill(1))}",
-            "worker_failed",
+            "worker_failed|script_error",
         ),
         ("async()=> 'x'.repeat(65536)", "result_limit"),
         ("async t=>{for(let i=0;i<17;i++)await t.call('list',{})}", "call_limit"),
@@ -99,7 +99,7 @@ async def test_limits(source: str, code: str) -> None:
     assert broker.await_count == (16 if code == "call_limit" else 0)
 
 
-@docker
+@integration
 @pytest.mark.asyncio
 async def test_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
     entered = asyncio.Event()
@@ -108,6 +108,15 @@ async def test_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
         entered.set()
         await asyncio.Event().wait()
 
+    processes = []
+    launch = asyncio.create_subprocess_exec
+
+    async def record(*args: str, **kwargs: object) -> asyncio.subprocess.Process:
+        process = await launch(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", record)
     removed = []
     remove = worker._remove
 
@@ -125,7 +134,9 @@ async def test_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-    assert len(removed) == 1 and not worker._ACTIVE["a"]
+    assert len(processes) == 1 and processes[0].returncode is not None
+    assert len(removed) == int(worker.runtime() == "docker")
+    assert not worker._ACTIVE["a"]
 
 
 @pytest.mark.asyncio
@@ -139,3 +150,31 @@ async def test_wall_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(worker.CodeWorkerError, match="worker_timeout"):
         await worker.run_code("async()=>1", AsyncMock(), tenant="a")
     assert not worker._ACTIVE["a"]
+
+
+def test_runtime_defaults_and_disable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PRELOOP_CODE_RUNTIME", raising=False)
+    monkeypatch.setattr(worker, "_health", ("", 0.0, False))
+    calls = []
+
+    def probe(command: list[str], **kwargs: object) -> bytes:
+        calls.append(command)
+        assert kwargs["env"] == {} and kwargs["cwd"] == "/"
+        return b'{"v":1,"handle":"probe","type":"done","value":true}'
+
+    monkeypatch.setattr(worker.subprocess, "check_output", probe)
+    assert worker.worker_available()
+    assert calls == [worker._local_command()]
+    for config in ("off", "typo", ""):
+        monkeypatch.setenv("PRELOOP_CODE_RUNTIME", config)
+        assert not worker.worker_available()
+    assert len(calls) == 1
+
+
+def test_local_probe_failure_has_no_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unavailable(command: list[str], **kwargs: object) -> bytes:
+        assert command == worker._local_command()
+        raise OSError
+
+    monkeypatch.setattr(worker.subprocess, "check_output", unavailable)
+    assert not worker._probe("local")

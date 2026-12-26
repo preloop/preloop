@@ -271,6 +271,19 @@ the application. Call with the root context.
 {{- end -}}
 {{- end -}}
 
+{{/* YAML 1.1 can decode an unquoted off as false. Both must disable. */}}
+{{- define "preloop.mcpCodeEnv" -}}
+{{- $runtime := .Values.mcpCode.runtime -}}
+{{- if and (kindIs "bool" $runtime) (not $runtime) -}}
+{{- $runtime = "off" -}}
+{{- end -}}
+{{- if not (has $runtime (list "local" "off" "docker")) -}}
+{{- fail "mcpCode.runtime must be local, off or docker" -}}
+{{- end -}}
+- name: PRELOOP_CODE_RUNTIME
+  value: {{ $runtime | quote }}
+{{- end }}
+
 {{/*
 Governance review env for the API, workers and scheduler. Each variable is
 rendered only when its value is set, so the application defaults apply

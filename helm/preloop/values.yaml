@@ -875,6 +875,12 @@ otlp:
     deploymentEnvironment: ""
   samplerRatio: 1.0
 
+# Built-in MCP Code Mode runtime for the API, scheduler and workers.
+# Use "off" to disable or "docker" for a separately provisioned Docker host.
+# Supply reviewed tool allowlists and policy via extraEnv or extraEnvFrom.
+mcpCode:
+  runtime: local
+
 # Weekly governance review (Enterprise). Values are unset by default
 # and then render no env, so the application defaults apply. See
 # https://docs.preloop.ai/guide/governance-review/.

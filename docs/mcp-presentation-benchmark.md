@@ -86,6 +86,16 @@ The filter still carries over 8000 replay tokens even with deferred discovery
 because the model would see every build. These figures cannot establish
 billed savings or vendor client performance.
 
+## Local worker startup
+
+On Linux arm64 with Python 3.11 and quickjs-ng 0.18.0.2, 30 fresh processes
+per workload completed successfully. From isolated Python launch through
+seccomp setup, JSON exchange and exit, a no-op took 15.05 ms median and
+15.83 ms p95. Fifteen serial simulated broker calls took 16.27 ms median
+and 17.20 ms p95. Median peak child RSS was 25,436 KiB. These timings
+exclude the gateway, authorization and upstream calls. They cannot be
+compared directly to the end-to-end Docker measurements below.
+
 ## Read-only Docker comparison
 
 Follow the [worker setup](mcp-code-worker.md) first. Use the same environment
@@ -94,7 +104,7 @@ trace storage and configuration in process and must stay separate from a
 running application.
 
 ```sh
-python -m scripts.perf.benchmark_mcp --code-only --runs 30
+PRELOOP_CODE_RUNTIME=docker python -m scripts.perf.benchmark_mcp --code-only --runs 30
 python -m scripts.perf.benchmark_mcp --search-delta
 ```
 

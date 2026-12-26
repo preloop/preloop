@@ -10,6 +10,16 @@
 # (start from `.env.example`). Production installs use
 # docker-compose.release.yaml, which requires SECRET_KEY instead of
 # defaulting it.
+
+# Run scripts in a fresh local child. An unset transfer policy must stay
+# absent (an empty JSON string fails closed).
+x-mcp-code: &mcp-code
+  PRELOOP_CODE_RUNTIME: ${PRELOOP_CODE_RUNTIME:-local}
+  PRELOOP_CODE_READS:
+  PRELOOP_CODE_WRITES:
+  PRELOOP_CODE_POLICY:
+  PRELOOP_CODE_FLOWS:
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -77,6 +87,7 @@ services:
       nats:
         condition: service_healthy
     environment:
+      <<: *mcp-code
       CHAT_SLACK_OAUTH_ENABLED: ${CHAT_SLACK_OAUTH_ENABLED:-true}
       CHAT_SLACK_CLIENT_ID: ${CHAT_SLACK_CLIENT_ID:-}
       CHAT_SLACK_CLIENT_SECRET: ${CHAT_SLACK_CLIENT_SECRET:-}
@@ -186,6 +197,7 @@ services:
       nats:
         condition: service_healthy
     environment:
+      <<: *mcp-code
       DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres/preloop
       NATS_URL: nats://nats:4222
       HOST: 0.0.0.0
@@ -237,6 +249,7 @@ services:
       nats:
         condition: service_healthy
     environment:
+      <<: *mcp-code
       DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres/preloop
       NATS_URL: nats://nats:4222
       HOST: 0.0.0.0

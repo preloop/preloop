@@ -655,6 +655,8 @@
   "POST /api/v1/agent/conversations": "deny",
   "POST /api/v1/agent/conversations/{conversation_id}/end": "deny",
   "POST /api/v1/agent/conversations/{conversation_id}/messages": "deny",
+  "POST /api/v1/agent/conversations/{conversation_id}/stop": "deny",
+  "POST /api/v1/agent/workspace": "deny",
   "POST /api/v1/agent/holds/{request_id}": "deny",
   "POST /api/v1/agent/holds/{request_id}/preview": "deny",
   "POST /api/v1/agent/plans/{plan_id}": "deny",

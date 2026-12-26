@@ -646,7 +646,7 @@ URL to preserve native tool names. For a saved set, put `/sets/{slug}` after
 | --- | --- | --- |
 | `/mcp/v1` | Individual tools | Default |
 | `/mcp/v1/discovery` | `search_tools` and `call_tool` | Existing discovery switch |
-| `/mcp/v1/code` | `search` and `execute` | [Opt-in worker](../mcp-code-worker.md), HTTP 404 when unavailable |
+| `/mcp/v1/code` | `search` and `execute` | [Built-in sandbox](../mcp-code-worker.md), HTTP 404 when unavailable |
 
 Use separate client configurations for agents that need different modes.
 There is no stored presentation preference that overrides the URL. Agent
@@ -690,7 +690,7 @@ comparison method and release criteria.
 
 ### Capability and error handling
 
-The first runtime requires an operator opt-in, a healthy isolated worker,
+Code Mode requires a healthy isolated worker,
 an authenticated caller and reviewed script-compatible routes. A read
 annotation alone cannot grant script access. Proxied output types remain
 `unknown` when ingestion stores only an input schema. Search returns at most

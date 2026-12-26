@@ -85,6 +85,7 @@ spec:
               value: {{ $drain | quote }}
             {{- end }}
             {{- include "preloop.executionEnv" $ | nindent 12 }}
+            {{- include "preloop.mcpCodeEnv" $ | nindent 12 }}
             {{- include "preloop.governanceReviewEnv" $ | nindent 12 }}
             {{- if eq .name "flow-execution" }}
             {{- include "preloop.pushEnv" $ | nindent 12 }}
