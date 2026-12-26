@@ -1,3 +1,4 @@
+import { setViewport } from '@web/test-runner-commands';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import './session-replay-panel';
 import type { SessionReplayPanel } from './session-replay-panel';
@@ -386,6 +387,52 @@ describe('SessionReplayPanel', () => {
     expect(root.textContent).not.to.contain('$8.76');
     expect(root.textContent).to.contain('A request about $20');
     expect(root.querySelector('option[value="costliest"]')).not.to.exist;
+  });
+
+  it('never prints one timeline time over another, and shows only the ends on a phone', async () => {
+    const events = Array.from({ length: 57 }, (_, i) =>
+      previewEvent(
+        `e${i}`,
+        new Date(Date.UTC(2026, 5, 7, 12, i)).toISOString(),
+        [{ role: i % 2 ? 'assistant' : 'user', text: `Turn ${i}` }]
+      )
+    );
+    const holder = await fixture<HTMLElement>(
+      html`<div style="width: 430px">
+        <session-replay-panel
+          replayMode="replay"
+          .session=${SESSION}
+          .events=${events}
+        ></session-replay-panel>
+      </div>`
+    );
+    const root = holder.querySelector('session-replay-panel')!.shadowRoot!;
+    const shown = () =>
+      [
+        ...root.querySelectorAll<HTMLElement>('.timeline-datetime-label'),
+      ].filter((label) => label.checkVisibility());
+    const apart = () => {
+      const boxes = shown().map((label) => label.getBoundingClientRect());
+      return boxes.every((box, i) => !i || box.left > boxes[i - 1].right);
+    };
+    try {
+      await setViewport({ width: 1280, height: 800 });
+      await waitUntil(() => shown().length >= 2);
+      expect(apart()).to.equal(true);
+      // Room for more appears when the bar gets wider, without a render.
+      holder.style.width = '1100px';
+      await waitUntil(() => shown().length > 2);
+      expect(apart()).to.equal(true);
+      await setViewport({ width: 390, height: 844 });
+      holder.style.width = '380px';
+      await waitUntil(() => shown().length === 2);
+      expect(apart()).to.equal(true);
+      expect(
+        getComputedStyle(root.querySelector('.speed-select-native')!).appearance
+      ).to.equal('none');
+    } finally {
+      await setViewport({ width: 800, height: 600 });
+    }
   });
 
   it('renders a per-turn cost/token/tool header for every turn', async () => {

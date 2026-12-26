@@ -3,6 +3,7 @@
 from typing import Any
 from uuid import UUID
 
+from anyio import from_thread
 from fastapi import HTTPException, Request
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
@@ -32,6 +33,7 @@ from preloop.services.operation_classifier import CORE_ROUTES
 from preloop.services.policy_evaluator import evaluate_policy
 from preloop.services.tool_set_access import builtin_enabled_for_replay
 from preloop.tools.builtin_defs import CALL_OPERATION
+from preloop.utils.permissions import current_mutation
 
 INVITE = CORE_ROUTES["POST", "/api/v1/invitations"][0]
 PAUSE = CORE_ROUTES["PUT", "/api/v1/flows/{flow_id}"][0]
@@ -106,7 +108,8 @@ def review(
 ) -> dict[str, Any]:
     """Reauthorize the exact held operation and summarize its proposed access.
 
-    The host admits only an invitation or a pause. A pause grants nothing.
+    An invitation is reviewed with its effective access. Every other change
+    is projected again from the server's own read of the object.
     Never use the requester's tool history or permissions as the invitee's.
     """
     try:
@@ -123,10 +126,17 @@ def review(
             raise HTTPException(409, CHANGED)
         grant, allowed = bridge.http.authorize(db, caller, grant, bridge.manifest)
         op, args = payload["operation_id"], payload["arguments"]
-        plan = grant.plans.get(intent_key(op, args))
-        if not plan or op not in allowed or plan.read_operation_id not in allowed:
+        if op not in allowed:
             raise HTTPException(403, "You cannot review this change.")
         operation = bridge.checked_operation(op, allowed)
+        # A change the agent proposed is rebuilt from its frozen request and
+        # never from the person's current message.
+        proposed = payload.get("proposer") == "agent"
+        plan = None if proposed else grant.plans.get(intent_key(op, args))
+        if plan is None and proposed and grant.proposals is not None:
+            plan = grant.proposals.plan(db, bridge.manifest, operation, args)
+        if not plan or plan.read_operation_id not in allowed:
+            raise HTTPException(403, "You cannot review this change.")
         live = request_scope(caller, grant, operation, hold.request_id, args)
         if any(payload.get(k) != v for k, v in live.items()):
             raise HTTPException(409, CHANGED)
@@ -156,7 +166,9 @@ def review(
                 can_approve = False
             # The exact account-scoped existence checks above establish absence.
             projection = plan.project({"invitations": []})
-        elif op == PAUSE:
+        elif op == PAUSE and plan.atomic:
+            # A pause or a resume. Any other edit of a flow is projected
+            # from the flow's whole read, below.
             flow = crud_flow.get(
                 db,
                 id=UUID(args["path"]["flow_id"]),
@@ -173,21 +185,33 @@ def review(
                     is_enabled=flow.is_enabled,
                 )
             )
+        elif current_mutation.get(None) is not None:
+            # Inside the handler that applies the change. The broker has just
+            # read the object again and checked it against the frozen digest.
+            projection = None
         else:
-            raise HTTPException(409, CHANGED)
-        agent_holds.check_frozen(
-            hold,
-            {
-                **payload,
-                "changes": [c.preview() for c in projection.changes],
-                "state_digest": agent_holds.digest(
-                    [[c.before, c.after] for c in projection.changes]
-                ),
-                "effect_digest": agent_holds.digest(
-                    [effect.evidence() for effect in projection.effects]
-                ),
-            },
-        )
+            read = bridge.manifest.operations[plan.read_operation_id]
+            before = from_thread.run(
+                bridge.http.dispatch,
+                grant,
+                read,
+                {"path": plan.read_path, "query": plan.read_query},
+            )
+            projection = plan.project(before)
+        if projection is not None:
+            agent_holds.check_frozen(
+                hold,
+                {
+                    **payload,
+                    "changes": [c.preview() for c in projection.changes],
+                    "state_digest": agent_holds.digest(
+                        [[c.before, c.after] for c in projection.changes]
+                    ),
+                    "effect_digest": agent_holds.digest(
+                        [effect.evidence() for effect in projection.effects]
+                    ),
+                },
+            )
 
         # The MCP wrapper asks independent approvers before invoking the bridge.
         # A later owner decision carries no proof of a routed workflow quorum.

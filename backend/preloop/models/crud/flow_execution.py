@@ -1134,6 +1134,40 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             ),
         )
 
+    def origin(
+        self, db: Session, id: Any, *, account_id: Any
+    ) -> Optional[tuple[dict[str, Any], Any, Any]]:
+        """Read only what says how one run of this account was started.
+
+        One row by primary key, joined to its flow for the account. No run
+        content is loaded.
+
+        Args:
+            db: Session to read with.
+            id: The execution id.
+            account_id: The account the run's flow must belong to.
+
+        Returns:
+            The run's trigger details, its parent and its root execution id,
+            or None when the account has no such run.
+        """
+        run = models.FlowExecution
+        row = (
+            db.query(run)
+            .join(models.Flow, models.Flow.id == run.flow_id)
+            .filter(run.id == id, models.Flow.account_id == account_id)
+            .with_entities(
+                run.trigger_event_details,
+                run.parent_execution_id,
+                run.root_execution_id,
+            )
+            .first()
+        )
+        if row is None:
+            return None
+        details = row[0] if isinstance(row[0], dict) else {}
+        return details, row[1], row[2]
+
     def get_without_workspace(
         self, db: Session, id: Any, *, account_id: Any, refresh: bool = False
     ) -> Optional[models.FlowExecution]:

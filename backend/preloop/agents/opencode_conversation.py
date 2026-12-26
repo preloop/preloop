@@ -49,7 +49,8 @@ MODEL_RETRY_SECONDS = 60.0
 #: Words of the gateway's own refusals, and the code this driver reports.
 REFUSALS = (
     ("exceed your daily preloop agent limit", "daily_cap"),
-    ("rest of your daily limit", "daily_held"),
+    ("rest of your daily preloop agent limit", "daily_held"),
+    ("limit of model requests", "turn_limit"),
     ("cannot verify", "model_unavailable"),
     ("allowance", "allowance"),
     ("credit", "allowance"),

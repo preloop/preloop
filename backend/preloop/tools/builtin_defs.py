@@ -12,7 +12,20 @@ from typing import Any, Dict, List
 FIND_OPERATIONS = "preloop_find_operations"
 CALL_OPERATION = "preloop_call"
 CODE_MODE = "preloop_code_mode"
+LOOKUP = "preloop_lookup"
+ASSESS = "preloop_assess"
+GUIDE = "preloop_guide"
+PROPOSE_CONTRIBUTION = "preloop_propose_contribution"
+# They come with the permission to find operations. None of them changes the
+# account, reads its data beyond counts, or sends anything out.
+COMPANIONS = (LOOKUP, ASSESS, GUIDE, PROPOSE_CONTRIBUTION)
 _NONEMPTY = {"type": "string", "minLength": 1, "pattern": r"\S"}
+_IDS = {
+    "type": "array",
+    "maxItems": 10,
+    "uniqueItems": True,
+    "items": {**_NONEMPTY, "maxLength": 200},
+}
 BRIDGE_SCHEMAS: dict[str, dict[str, Any]] = {
     FIND_OPERATIONS: {
         "type": "object",
@@ -50,6 +63,127 @@ BRIDGE_SCHEMAS: dict[str, dict[str, Any]] = {
         "additionalProperties": False,
         "required": ["source"],
         "properties": {"source": {**_NONEMPTY, "maxLength": 16384}},
+    },
+    LOOKUP: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["query"],
+        "properties": {
+            "query": {
+                **_NONEMPTY,
+                "maxLength": 200,
+                "description": "A few plain words for what the person wants.",
+            },
+            "in": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": True,
+                "items": {"enum": ["capabilities", "documentation", "operations"]},
+                "description": "Where to search. All three when left out.",
+            },
+        },
+    },
+    ASSESS: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["served", "scope"],
+        "properties": {
+            "served": {"enum": ["fully", "partly", "not_found"]},
+            "scope": {
+                "enum": ["in", "edge", "out"],
+                "description": (
+                    "out only for a deliberate limit that preloop_lookup returned."
+                ),
+            },
+            "about": {
+                "enum": ["goal", "gap"],
+                "default": "goal",
+                "description": "gap for the missing part of a partly served goal.",
+            },
+            "reasons": {
+                "type": "array",
+                "maxItems": 5,
+                "uniqueItems": True,
+                "items": {
+                    "enum": [
+                        "not_set_up",
+                        "no_permission",
+                        "other_plan",
+                        "newer_version",
+                        "not_built",
+                    ]
+                },
+                "description": "What is in the way. Checked against the live setup.",
+            },
+            "capabilities": {
+                **_IDS,
+                "description": "Ids of the capabilities that serve the goal.",
+            },
+            "documentation": {**_IDS, "description": "Ids of pages that show it."},
+            "operations": _IDS,
+            "setup": {**_IDS, "description": "Names of setup facts you relied on."},
+            "limit": {
+                **_NONEMPTY,
+                "maxLength": 60,
+                "description": "The deliberate limit, when scope is out.",
+            },
+            "ruled_out": {
+                **_IDS,
+                "maxItems": 30,
+                "description": (
+                    "Ids your lookups found that do not serve the goal after all."
+                ),
+            },
+        },
+    },
+    GUIDE: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["steps"],
+        "properties": {
+            "steps": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 5,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["destination", "sentence"],
+                    "properties": {
+                        "destination": {
+                            **_NONEMPTY,
+                            "maxLength": 60,
+                            "description": "An id from the list. Never a link.",
+                        },
+                        "fields": {
+                            "type": "object",
+                            "maxProperties": 10,
+                            "additionalProperties": {
+                                "type": "string",
+                                "maxLength": 4000,
+                            },
+                            "description": "Values for fields the form accepts.",
+                        },
+                        "sentence": {
+                            **_NONEMPTY,
+                            "maxLength": 300,
+                            "description": (
+                                "What the person does there and what to press."
+                            ),
+                        },
+                    },
+                },
+            }
+        },
+    },
+    PROPOSE_CONTRIBUTION: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["title", "description"],
+        "properties": {
+            "title": {**_NONEMPTY, "maxLength": 180},
+            "description": {**_NONEMPTY, "maxLength": 12000},
+        },
     },
 }
 
@@ -1260,6 +1394,12 @@ BUILTIN_TOOL_ANNOTATIONS: Dict[str, Dict[str, Any]] = {
         "Call an operation", read_only=False, open_world=True, destructive=True
     ),
     CODE_MODE: _annotations("Dry run", read_only=False, open_world=False),
+    LOOKUP: _annotations("Look up what Preloop does", read_only=True, open_world=False),
+    ASSESS: _annotations("Judge a goal", read_only=False, open_world=False),
+    GUIDE: _annotations("Guide to a page or form", read_only=False, open_world=False),
+    PROPOSE_CONTRIBUTION: _annotations(
+        "Draft a public issue", read_only=False, open_world=False
+    ),
     "search_audit_log": _annotations(
         "Search audit log", read_only=True, open_world=False
     ),

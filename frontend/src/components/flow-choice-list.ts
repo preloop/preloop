@@ -220,6 +220,25 @@ export class FlowChoiceList extends LitElement {
     }
   }
 
+  /** Choose the preset with exactly this name, once the list shows it. */
+  fillFromAgent(value: string): boolean {
+    if (this.kind !== 'preset' || this.busy || this.error) return false;
+    const wanted = value.trim().toLowerCase();
+    const row = this.rows.find(
+      (item) => item.slug === wanted || item.name.toLowerCase() === wanted
+    );
+    // The reviewer preset has its own setup page, with its own step.
+    if (row && !reviewPreset(row)) {
+      this.dispatchEvent(new CustomEvent('choice', { detail: row }));
+      return true;
+    }
+    if (!row && !this.search && (this.matched ?? 0) > this.rows.length) {
+      this.search = value.trim();
+      void this.load();
+    }
+    return false;
+  }
+
   private facts(row: FlowChoice): string {
     const group = row.account_id
       ? row.origin
@@ -269,6 +288,7 @@ export class FlowChoiceList extends LitElement {
     return html`<button
       type="button"
       class="choice"
+      data-agent-pick
       data-id=${row.id}
       aria-pressed=${selected}
       ?disabled=${blocked}

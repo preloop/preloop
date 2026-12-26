@@ -141,6 +141,7 @@ export interface FeedContext {
     start_time?: string;
     end_time?: string | null;
     failure_category?: string | null;
+    failure_cause?: string | null;
   })[];
   users?: { id: string; username?: string | null; full_name?: string | null }[];
   budgetPolicies?: {
@@ -1096,7 +1097,8 @@ export function feedEventFromRealtime(
       // the executions the page already holds are the fallback for a socket
       // message that predates the field.
       const failureCategory =
-        firstString(payload, ['failure_category']) ||
+        known?.failure_cause ||
+        firstString(payload, ['failure_cause', 'failure_category']) ||
         known?.failure_category ||
         null;
       // The open row says it next to the status it qualifies, above the error

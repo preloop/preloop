@@ -1,3 +1,4 @@
+import { routeChoiceLabel } from '../utils/approval-route-choice';
 import { approvalRouteLabel } from '../utils/approval-route-label';
 /**
  * Add an agent: a production identity with its own key and a small explicit
@@ -1289,6 +1290,7 @@ export class AddAgent extends LitElement {
         <input
           type="text"
           name="display_name"
+          data-agent-field="name"
           maxlength="100"
           autocomplete="off"
           required
@@ -1539,7 +1541,7 @@ export class AddAgent extends LitElement {
                         value=${flow.id}
                         ?selected=${flow.id === this.workflowId}
                       >
-                        ${approvalRouteLabel(flow.name)}
+                        ${routeChoiceLabel(flow, this.workflows)}
                       </option>`
                   )}
                 </select>
@@ -2151,6 +2153,7 @@ export class AddAgent extends LitElement {
         : 'Set the limits before connecting this agent.';
     return html`<sl-dialog
       open
+      data-agent-form="agent.add"
       label="Add an agent"
       @sl-request-close=${(event: CustomEvent<{ source: string }>) => {
         if (event.target !== event.currentTarget) return;

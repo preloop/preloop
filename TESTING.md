@@ -40,11 +40,12 @@ assertion leaves release verification incomplete. The
 to the tests that prove it and fails the run if any mapped test is missing,
 deselected, skipped or failed.
 
-The browser half runs under Web Test Runner, which fails on any failed test.
+The browser half runs under Web Test Runner and, for the console forms, under
+Playwright. Both fail on any failed test.
 The manifest test checks before it that each required browser case named in
 `BROWSER_REQUIRED` exists by exact title and that no suite skips or focuses a
-test. Pytest cannot see the browser results, so run both commands and treat
-the fixture as passed only when both exit 0. The seed uses synthetic
+test. Pytest cannot see the browser results, so run all three commands and
+treat the fixture as passed only when each exits 0. The seed uses synthetic
 personas: an owner, an approver and a member with read access only, with
 roles enforced, plus a second account. A green run is local evidence only. It
 does not show that a deployment, adapter or forge is installed or live.
@@ -59,12 +60,21 @@ PYTHONPATH="$PWD/backend" .venv/bin/pytest -q \
   backend/tests/services/test_agent_panel.py \
   backend/tests/services/test_action_plans.py \
   backend/tests/services/test_plan_workflows.py \
-  backend/tests/services/test_contribution.py
+  backend/tests/services/test_contribution.py \
+  backend/tests/services/test_agent_acting.py \
+  backend/tests/services/test_operation_classes.py \
+  backend/tests/services/test_agent_guiding.py \
+  backend/tests/services/test_capabilities.py \
+  backend/tests/services/test_contribution_text.py
 (cd frontend && ./node_modules/.bin/web-test-runner \
   src/views/authed/agent-injection.test.ts \
   src/components/preloop-agent-panel.test.ts \
   src/components/agent-plan.test.ts \
-  src/components/contribution-confirm.test.ts)
+  src/components/contribution-confirm.test.ts \
+  src/components/agent-fill.test.ts \
+  src/components/agent-guide.test.ts)
+# Opens every form the agent may send a person to, in the production build.
+(cd frontend && npm run test:csp -- tests/csp/agent-guides.spec.ts)
 ```
 
 Keep publication adapters disconnected during verification. The worker and

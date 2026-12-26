@@ -1,3 +1,4 @@
+import { selectArrowStyles } from '../styles/page-frame';
 import {
   estimated,
   subtotal,
@@ -479,6 +480,9 @@ export class ReviewSetup extends LitElement {
         width: 100%;
         min-width: 0;
         box-sizing: border-box;
+      }
+      select {
+        ${selectArrowStyles}
       }
       ul {
         list-style: none;
@@ -1487,6 +1491,7 @@ export class ReviewSetup extends LitElement {
                 >Repositories
                 <input
                   type="search"
+                  data-agent-field="repository"
                   placeholder="Find a repository"
                   .value=${this.query}
                   @input=${(event: Event) => {
@@ -1631,6 +1636,7 @@ export class ReviewSetup extends LitElement {
       <label class="field"
         >Trigger
         <select
+          data-agent-field="trigger"
           @change=${(event: Event) =>
             this.update_({
               trigger: (event.target as HTMLSelectElement)
@@ -2166,6 +2172,7 @@ export class ReviewSetup extends LitElement {
             () => this.renderReceipt(),
           ][this.step]!();
     return html`<section
+      data-agent-form=${this.draftNote ? nothing : 'review.setup'}
       class=${this.loading ? 'sheet loading' : this.step === 2 ? 'sheet confirm' : 'sheet'}
       aria-labelledby="review-title"
     >
@@ -2333,6 +2340,7 @@ export class ReviewCostCard extends LitElement {
         background: transparent;
         border: 1px solid var(--console-hairline);
         border-radius: var(--sl-border-radius-medium);
+        ${selectArrowStyles}
       }
       @media (max-width: 767px), (pointer: coarse) {
         .range select {

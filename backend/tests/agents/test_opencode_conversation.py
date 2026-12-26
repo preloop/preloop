@@ -375,7 +375,8 @@ def failed(code: int, message: str = "Synthetic") -> dict[str, Any]:
 
 FULL = "This request would exceed your daily Preloop agent limit."
 HELD = (
-    "Other Preloop agent requests in progress are holding the rest of your daily limit."
+    "Requests still in progress are holding the rest of your daily Preloop "
+    "agent limit. Nothing more was spent. Try again when they finish."
 )
 
 
@@ -384,6 +385,11 @@ HELD = (
     [
         (retrying(FULL, wait=3600), 0, "daily_cap"),
         (retrying(HELD, wait=5), 0, None),
+        (
+            retrying("This turn reached its limit of model requests.", attempt=3),
+            10,
+            "turn_limit",
+        ),
         (retrying(HELD, attempt=3, wait=5), 10, "daily_held"),
         (retrying("Budget limit reached", wait=3600), 0, "budget"),
         (retrying("Upstream unavailable"), 0, None),

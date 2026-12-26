@@ -22,6 +22,8 @@ import {
 import {
   approvalRuleAction,
   approvalRuleHref,
+  RULE_FOR_TOOL,
+  ruleForToolHref,
   OWNER_CONSENT_RULE_REASON,
   hookToolsTab,
   isUnmatchedHookCall,
@@ -2000,7 +2002,7 @@ export class ApprovalView extends AuthedElement {
     if (request.status !== 'expired' && request.status !== 'cancelled')
       return null;
     const status = request.status === 'expired' ? 'expired' : 'been cancelled';
-    return `This approval has ${status}. Create a rule in Tools instead.`;
+    return `This approval has ${status}, so no rule can be made from it.`;
   }
 
   /** Keep token decisions separate from the console's authenticated reads. */
@@ -2033,7 +2035,13 @@ export class ApprovalView extends AuthedElement {
             ? html`<a href=${ruleHref} referrerpolicy="no-referrer"
                 >Create a rule from this call</a
               >`
-            : nothing
+            : reason && !consent
+              ? html`<a
+                  href=${ruleForToolHref(request.id)}
+                  referrerpolicy="no-referrer"
+                  >${RULE_FOR_TOOL}</a
+                >`
+              : nothing
         }
       </p>
     `;
@@ -3075,7 +3083,10 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
       ? null
       : heldBy?.href
         ? { href: heldBy.href, label: 'Open the rule' }
-        : { href: draft.href, label: 'Create a rule from this call' };
+        : {
+            href: draft.href,
+            label: draft.blank ? RULE_FOR_TOOL : 'Create a rule from this call',
+          };
     const primary = decidable
       ? html`${
             command || (this.hiddenCallLines && !isQuestion)
@@ -3285,9 +3296,13 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
             Retry loading the case to check rule access.
           </p>`
         : nothing;
-    const reason = this.caseRuleStatusReason(request);
-    if (reason) return html`<p class="case-note">${reason}</p>`;
     const draft = data.rule_draft;
+    const reason = this.caseRuleStatusReason(request);
+    if (reason || draft?.blank)
+      return html`<p class="case-note">
+          ${reason ?? 'The time to answer has passed, so no rule can be made from this call.'}
+        </p>
+        ${draft?.blank ? html`<sl-button size="small" href=${draft.href}>${RULE_FOR_TOOL}</sl-button>` : nothing}`;
     if (!draft)
       return html`<p class="case-note">
         No rule draft is available for this approval. Ask a rule manager to

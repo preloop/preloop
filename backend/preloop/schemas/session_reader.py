@@ -164,7 +164,10 @@ class SessionRow(BaseModel):
     estimated_cost: float | None = None
     cost_withheld: bool
     currency: str | None = None
+    #: Requests that used tokens and have no price. A refused one is not here.
     unpriced_requests: int | None = None
+    #: Requests that ended in an error, whatever they cost.
+    failed_requests: int | None = None
     subscription: SessionSubscription | None = None
     can_continue: bool
     control: SessionControl
@@ -213,6 +216,11 @@ class Turn(BaseModel):
     estimated_cost: float | None = None
     currency: str | None = None
     unpriced_requests: int | None = None
+    #: Requests of the turn a subscription paid for; None when some request
+    #: has no usage record, so nobody can say.
+    covered_requests: int | None = None
+    #: Requests of the turn, covered or not.
+    request_count: int | None = None
     tools: list[ToolMarker] = Field(default_factory=list)
     tool_count: int = 0
     status: str | None = None

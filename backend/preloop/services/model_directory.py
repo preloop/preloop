@@ -1,7 +1,8 @@
 """Public, scoped model directory. Only projected values leave the server."""
 
 from collections import Counter, defaultdict
-from datetime import datetime
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
 import hashlib
 import json
 from typing import Any, Literal
@@ -255,6 +256,43 @@ def registration(
     )
 
 
+def acknowledged(
+    failures: Sequence[AIModelAliasFailure],
+    dismissals: Mapping[str, models.AttentionDismissal],
+) -> bool:
+    """Tell whether somebody already answered every failure of a model.
+
+    The rule of the Inbox and of the model page: a dismissal holds for an alias
+    until it fails again after the failure the dismissal was made for.
+
+    Args:
+        failures: The aliases of one model that failed in the period.
+        dismissals: The account's dismissals in force, by item id.
+
+    Returns:
+        True when no alias has a failure newer than its dismissal.
+    """
+
+    def answered(group: AIModelAliasFailure) -> bool:
+        found = dismissals.get(f"model:{group.alias}")
+        if found is None:
+            return False
+        if found.fingerprint == "*":
+            return True
+        try:
+            until = datetime.fromisoformat(found.fingerprint.removeprefix("last:"))
+        except ValueError:
+            return False
+        return _aware(group.last_failure_at) <= _aware(until)
+
+    return bool(failures) and all(answered(group) for group in failures)
+
+
+def _aware(value: datetime) -> datetime:
+    """Stored times are naive UTC; a fingerprint can carry an offset."""
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
 def shared_registration(row: SharedResourceRead) -> DirectoryRow:
     """Keep the recipient's read-only projection separate from local connections."""
     provider = provider_label(row.provider)
@@ -293,7 +331,13 @@ def _groups(rows: list[DirectoryRow]) -> list[DirectoryRow]:
                 cost_withheld=any(m.cost_withheld for m in members),
                 health=next(
                     s
-                    for s in ("Failing", "Pending", "Unknown", "Healthy")
+                    for s in (
+                        "Failing",
+                        "Acknowledged",
+                        "Pending",
+                        "Unknown",
+                        "Healthy",
+                    )
                     if s in states
                 ),
                 credentials=first.credentials if len(credentials) == 1 else "Mixed",

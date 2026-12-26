@@ -49,7 +49,7 @@ from preloop.models.crud import (
     crud_approval_request,
     crud_work_case,
 )
-from preloop.models.crud.approval_request import local_prompt_outcome
+from preloop.models.crud.approval_request import local_prompt_outcome, seeds_rule
 from preloop.models.crud.console_inbox import InboxAccess, request_askers, rule_text
 from preloop.models.crud.flow_execution import STOPPABLE_RUN_STATES
 from preloop.models.crud.work_case import DECISION_EVIDENCE_VERSION, RECORD_LIMIT
@@ -178,6 +178,8 @@ class RuleDraft(BaseModel):
     server_name: Optional[str] = None
     fields: list[str] = Field(default_factory=list)
     propose_only: bool = False
+    # The call can no longer seed a rule; the link opens a blank one for its tool.
+    blank: bool = False
     href: str
 
 
@@ -738,16 +740,20 @@ def read_approval_case(
         suggest = console_rules.may(
             db, current_user, "view_approvals"
         ) and console_rules.may(db, current_user, "decide_approvals")
-        if manage_rules or suggest:
+        blank = not seeds_rule(row)
+        # A suggestion repeats a decision. Without one there is nothing to propose.
+        if manage_rules or (suggest and not blank):
             args = row.tool_args if isinstance(row.tool_args, dict) else {}
             draft = RuleDraft(
                 tool_name=row.tool_name,
                 server_name=row.server_name,
                 propose_only=not manage_rules,
                 fields=sorted(key for key in args if not str(key).startswith("_"))[:20]
-                if manage_rules
+                if manage_rules and not blank
                 else [],
-                href=f"/console/rule-editor?from_approval={row.id}",
+                blank=blank,
+                href=f"/console/rule-editor?{'tool_of' if blank else 'from_approval'}"
+                f"={row.id}",
             )
 
     correlation_id = row.correlation_id
@@ -1176,6 +1182,8 @@ class SessionCost(BaseModel):
     currency: str = "USD"
     requests: int = 0
     unpriced_requests: int = 0
+    #: Requests that ended in an error, whatever they cost.
+    failed_requests: int = 0
     subscription: Optional[SessionSubscription] = None
     metered: bool = False
     # Preloop's own requests about the session, in USD; not in estimated_cost.
@@ -1420,6 +1428,7 @@ def read_session_case(
             currency=(usage.currency or "USD").upper(),
             requests=usage.requests,
             unpriced_requests=usage.requests - usage.priced,
+            failed_requests=usage.failed,
             subscription=usage.subscription,
             metered=usage.requests > 0,
             internal_cost=usage.internal_spend,

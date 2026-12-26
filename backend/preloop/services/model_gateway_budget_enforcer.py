@@ -1114,6 +1114,7 @@ def reserve_agent_request(
     payload: dict[str, Any],
     *,
     extend: uuid.UUID | None = None,
+    repeat: bool = False,
 ) -> uuid.UUID | None:
     """Pin admission to this owner's live attempt and reserve what Preloop pays.
 
@@ -1127,6 +1128,7 @@ def reserve_agent_request(
         model: The model the request resolved to.
         payload: The gateway request body.
         extend: A reservation not dispatched yet, to raise for a larger body.
+        repeat: The gateway tries a request again that it already counted.
 
     Returns:
         The reservation, or None for other traffic and for a model on the
@@ -1165,18 +1167,35 @@ def reserve_agent_request(
             if "attempt" not in str(exc.detail):
                 cancel_owner(db, row.account_id, row.owner_user_id)
             raise ValueError("This agent request is no longer authorized.") from exc
-        if pays_for_own_model(model, row.account_id):
-            return None
-        pricing = (
-            None
-            if model.account_id is None
-            else ModelGatewayBudgetService(db, auth)._pricing_override_for_request(
-                model, payload
+        own_key = pays_for_own_model(model, row.account_id)
+        maximum = None
+        if not own_key:
+            pricing = (
+                None
+                if model.account_id is None
+                else ModelGatewayBudgetService(db, auth)._pricing_override_for_request(
+                    model, payload
+                )
             )
-        )
-        return agent_reservation.reserve(
-            db, row, maximum_agent_cost(model, payload, pricing), extend=extend
-        )
+            maximum = maximum_agent_cost(model, payload, pricing)
+        from preloop.models.crud import flow_conversation
+        from preloop.services.agent_plans import LIMITS
+
+        # One message from the person funds a bounded number of requests,
+        # counting the one that read it. The turn stops at that number,
+        # whoever pays: this bound is not about money. Another attempt at the
+        # same request does not count again.
+        if not (extend or repeat) and not flow_conversation.count_turn(
+            db, row.id, row.turns, "model_requests", limit=LIMITS.model_requests
+        ):
+            raise ValueError(
+                "This turn reached its limit of model requests. "
+                "Send a new message to continue."
+            )
+        if maximum is None:
+            # The account's own key pays: nothing is reserved or capped.
+            return None
+        return agent_reservation.reserve(db, row, maximum, extend=extend)
     except agent_reservation.AgentDayFullError as exc:
         now = datetime.now(timezone.utc)
         midnight = datetime.combine(

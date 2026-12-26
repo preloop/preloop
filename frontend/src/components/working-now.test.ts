@@ -1,4 +1,5 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
@@ -158,5 +159,36 @@ describe('working-now', () => {
     const el = await mount();
     expect(text(el)).to.equal('');
     expect(bodies).to.have.length(0);
+  });
+
+  it('gives the first task its own line on a phone, at one height in every state', async () => {
+    await setViewport({ width: 390, height: 844 });
+    try {
+      const hold = Promise.withResolvers<void>();
+      sinon.restore();
+      sinon.stub(window, 'fetch').callsFake(async () => {
+        await hold.promise;
+        return page(11);
+      });
+      const el = await mount();
+      const root = el.shadowRoot!;
+      const before = root.querySelector('p')!.offsetHeight;
+      hold.resolve();
+      await waitUntil(() => root.querySelector('.rows a'));
+      expect(root.querySelector('p')!.offsetHeight).to.equal(before);
+      const task = root.querySelector('.rows')!;
+      const count = root.querySelector('strong')!.getBoundingClientRect();
+      expect(task.getBoundingClientRect().top).to.be.at.least(count.bottom - 2);
+      expect(task.scrollWidth).to.be.at.most(task.clientWidth);
+      expect(
+        [...root.querySelectorAll('.rows a')].filter((a) => a.checkVisibility())
+      ).to.have.length(1);
+      const live = root.querySelector('a[href*="status=live"]')!;
+      expect(
+        Math.abs(live.getBoundingClientRect().top - count.top)
+      ).to.be.below(4);
+    } finally {
+      await setViewport({ width: 800, height: 600 });
+    }
   });
 });

@@ -102,7 +102,17 @@ export function turnFacts(turn: ReaderTurn, hideCost = false): string {
     ? turn.total_tokens!.toLocaleString() + ' tokens'
     : 'Not metered';
   if (!hideCost) {
-    if (turn.currency === 'MIXED') metered = 'Multiple currencies';
+    // Coverage is known only from the reply's own requests. A zero of a reply
+    // whose requests could not all be matched is no price, so it is not shown.
+    const covered = turn.covered_requests ?? 0;
+    const others = (turn.request_count ?? 0) - covered;
+    if (covered && !turn.estimated_cost && !turn.unpriced_requests)
+      metered += others
+        ? ` · ${covered} of ${turn.request_count} requests covered by subscription`
+        : ' · Covered by subscription';
+    else if (turn.covered_requests === null && turn.estimated_cost === 0)
+      metered += ' · Cost not known';
+    else if (turn.currency === 'MIXED') metered = 'Multiple currencies';
     else if (
       turn.estimated_cost != null &&
       Number.isFinite(turn.estimated_cost)
@@ -113,6 +123,7 @@ export function turnFacts(turn: ReaderTurn, hideCost = false): string {
           ? formatEstimate(turn.estimated_cost, turn.currency)
           : '$' + turn.estimated_cost.toFixed(4));
       if (turn.unpriced_requests) metered += ' (partial)';
+      if (covered) metered += ', plus subscription';
     } else if (turn.unpriced_requests) metered += ' · Price unknown';
   }
   return [time, turn.model || 'Model not reported', metered].join(' · ');

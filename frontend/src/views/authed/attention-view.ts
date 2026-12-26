@@ -20,6 +20,7 @@ import { decideMCPFinding, type MCPFinding } from '../../mcp-findings-api';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { formatUsd, formatUsdExact } from '../../utils/money';
+import { recoverStaleBuild } from '../../utils/stale-build';
 import { css, html, nothing, unsafeCSS } from 'lit';
 import {
   unifiedInboxChosen,
@@ -43,6 +44,7 @@ import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import '../../components/attribution-line.ts';
 import '../../components/budget-limits-dialog.ts';
 import '../../components/spend-outlier-settings-dialog.ts';
+import '../../components/route-loading';
 import '../../components/view-header.ts';
 import '../../components/policy-proposals';
 import { keyed } from 'lit/directives/keyed.js';
@@ -772,6 +774,9 @@ export class AttentionView extends AuthedElement {
   /** True once the new console hands this address to the unified Inbox. */
   @state() private unified = false;
   @state() private choosing = false;
+  /** Seam for tests, which cannot take a file off the server. */
+  importInbox = (): Promise<unknown> => import('./inbox-view');
+  @state() private missing?: 'unsaved' | 'failed';
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -783,11 +788,23 @@ export class AttentionView extends AuthedElement {
     this.choosing = true;
     void unifiedInboxChosen().then(async (unified) => {
       if (!this.isConnected) return;
-      if (unified) await import('./inbox-view');
+      if (unified && !(await this.loadInbox())) return;
       this.choosing = false;
       this.unified = unified;
       if (!unified) this.startLegacy();
     });
+  }
+
+  /** Load the Inbox, or say why it is not there: a blank page tells nothing. */
+  private async loadInbox(): Promise<boolean> {
+    try {
+      await this.importInbox();
+      return true;
+    } catch (error) {
+      const outcome = await recoverStaleBuild(error);
+      if (outcome !== 'reloading') this.missing = outcome;
+      return false;
+    }
   }
 
   private startLegacy(): void {
@@ -2929,6 +2946,10 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
       this.style.maxWidth = 'none';
       return html`<inbox-view></inbox-view>`;
     }
+    if (this.missing)
+      return html`<route-load-error
+        ?unsaved=${this.missing === 'unsaved'}
+      ></route-load-error>`;
     if (this.choosing) return nothing;
     const { items, dismissed, needsYou } = this.derived;
     const result =

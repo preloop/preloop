@@ -175,6 +175,8 @@ def test_questions_and_failures_are_listed_and_counted(
         "kind": "parent",
         "session_id": str(parent.id),
         "name": "Release conductor",
+        "alias": None,
+        "agent": None,
     }
     failure = rows[key(failed)]
     assert failure["kind"] == "failures"
@@ -199,6 +201,30 @@ def test_questions_and_failures_are_listed_and_counted(
     }
     assert not items(client, kind="limits")
     assert set(items(client, q=key(failed))) == {key(failed)}
+
+
+def test_a_parent_is_named_by_its_agent_not_only_by_its_first_prompt(
+    db_session: Session,
+    client: TestClient,
+    add: Callable[..., Worker],
+    parent: models.RuntimeSession,
+) -> None:
+    """The title is often a prompt, so the agent and the alias come with it."""
+    parent.title = "Read docs/START.md and begin"
+    parent.runtime_principal_type = "managed_agent"
+    parent.runtime_principal_name = "Example agent"
+    parent.alias = "conductor"
+    db_session.flush()
+    asked, _ = add("needs_owner")
+    target = items(client)[key(asked)]["evidence"]["answer_to"]
+    assert (target["agent"], target["alias"]) == ("Example agent", "conductor")
+
+    # A person's or a key's name is not the name of an agent.
+    parent.runtime_principal_type = "user"
+    parent.alias = None
+    db_session.flush()
+    target = items(client)[key(asked)]["evidence"]["answer_to"]
+    assert (target["agent"], target["alias"]) == (None, None)
 
 
 def test_paging_keeps_worker_rows_in_one_order(
@@ -560,6 +586,8 @@ def test_an_answer_goes_to_the_parent_of_an_exited_worker(
         "kind": "parent",
         "session_id": str(parent.id),
         "name": "Release conductor",
+        "alias": None,
+        "agent": None,
     }
     assert receipt["delivery"] == "note" and receipt["state"] == "pending"
     [note] = crud_agent_control_command.list_notes(

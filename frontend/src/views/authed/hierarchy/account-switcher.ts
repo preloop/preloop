@@ -167,7 +167,8 @@ export class AccountSwitcher extends LitElement {
     }
     @media (max-width: 767px) {
       :host([new-frame]) .trigger-name {
-        max-width: 26vw;
+        /* All the room that the icon, Add and the picture leave. */
+        max-width: calc(100vw - 222px);
       }
     }
     .dialog-error {

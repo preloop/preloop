@@ -102,6 +102,16 @@ export function limitPredicate(limit: RunLimit): string {
   }
 }
 
+/**
+ * The cause of a run a known limit stopped, in the words Runs groups it by.
+ * Null when the run's own message says more than the limit's name.
+ */
+export function limitCauseLine(limit?: RunLimit | null): string | null {
+  if (!limit?.key.startsWith('limit_') || limit.key === 'limit_unknown')
+    return null;
+  return `${limit.label}. The run ${limitPredicate(limit)}.`;
+}
+
 /** The run used the most this setting takes, so raising it is no way out. */
 export function limitAtMax(limit: RunLimit): boolean {
   return (

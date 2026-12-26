@@ -2,7 +2,7 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import type { SessionCase } from '../session-reader-api';
 import './session-case-blocks';
-import type { SessionCaseBlocks } from './session-case-blocks';
+import { askedByText, type SessionCaseBlocks } from './session-case-blocks';
 
 const ID = '11111111-1111-4111-8111-111111111111';
 
@@ -146,6 +146,21 @@ describe('session case blocks', () => {
     const el = await mount(data);
     expect(el.shadowRoot!.textContent).to.contain('Jane Doe · Custom');
     expect(el.shadowRoot!.textContent).not.to.contain('Custom · Custom');
+    // The same agent spelled another way is no second fact.
+    expect(
+      askedByText({
+        ...data.asked_by,
+        connection: 'Claude Code',
+        sign_in: 'Claude code ',
+      })
+    ).to.equal('Jane Doe · Claude Code');
+    expect(
+      askedByText({
+        ...data.asked_by,
+        connection: 'Claude Code',
+        sign_in: 'Agent sign-in',
+      })
+    ).to.equal('Jane Doe · Claude Code · Agent sign-in');
   });
 
   it('says that the agent behind a held call has gone', async () => {

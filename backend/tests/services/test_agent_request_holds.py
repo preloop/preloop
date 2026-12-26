@@ -457,7 +457,7 @@ def test_unfinished_hold_expires_and_can_still_settle(
     assert "in progress" in refused.json()["error"]["message"]
     state = chat.fx.state()
     assert state["reason"] == "daily_cap" and state["cap_resets_at"] is None
-    assert (Decimal(state["spent_usd"]), Decimal(state["held_usd"])) == (0, amount)
+    assert (Decimal(state["spent_usd"]), Decimal(state["reserved_usd"])) == (0, amount)
     hold.created_at -= timedelta(seconds=ledger.HOLD_SECONDS + 1)
     db.commit()
     assert chat.totals() == (0, 0)
@@ -541,7 +541,7 @@ def test_full_day_is_refused_before_and_after_send(chat: Chat) -> None:
     resets = datetime.fromisoformat(state["cap_resets_at"])
     assert resets.time() == datetime.min.time() and now < resets
     assert resets - now <= timedelta(days=1)
-    assert Decimal(state["held_usd"]) == 0
+    assert Decimal(state["reserved_usd"]) == 0
 
     body = {
         "request_id": str(uuid4()),

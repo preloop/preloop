@@ -148,6 +148,11 @@ console:
   repository: ghcr.io/preloop/console
   tag: "latest"  # Latest stable release. A version tag moves this; main does not.
   pullPolicy: Always
+  # Image reference (repository:tag) of the console release this one replaces.
+  # When set, its hashed files stay available, so a tab opened before the
+  # upgrade can still open pages. The image must stay pullable: a pod cannot
+  # start without it. Empty keeps only the current build's files.
+  previousImage: ""
   # Preloop Console frontend resources (nginx - lightweight)
   resources:
     requests:

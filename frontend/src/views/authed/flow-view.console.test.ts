@@ -1553,15 +1553,23 @@ describe('FlowView in the new console', () => {
     const rows = [
       { ...RUNS[0], status: 'FAILED', failure_category: 'runner_conflict' },
       { ...RUNS[1], status: 'SUCCEEDED', failure_category: null },
+      {
+        ...RUNS[1],
+        id: 'run-limit',
+        status: 'FAILED',
+        failure_category: 'budget_exceeded',
+        failure_cause: 'limit_turns',
+      },
     ];
     fetch = stubApi({ runs: () => ({ rows, total: rows.length }) });
     const el = await mount();
-    await waitUntil(() => (el as any).cases?.length === 2);
+    await waitUntil(() => (el as any).cases?.length === 3);
     const causes = el.shadowRoot!.querySelectorAll(
       '[data-testid="case-cause"]'
     );
     expect([...causes].map((cause) => text(cause))).to.deep.equal([
-      'runner conflict',
+      'Runner conflict',
+      'Turn limit reached',
     ]);
   });
 

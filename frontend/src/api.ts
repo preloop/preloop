@@ -2073,6 +2073,8 @@ export interface WorkerAnswerReceipt {
     kind: 'worker' | 'parent';
     session_id: string;
     name: string | null;
+    alias?: string | null;
+    agent?: string | null;
   };
   /** A note only when no managed agent can take a prompt for the session. */
   delivery: 'prompt' | 'note';
@@ -7068,6 +7070,8 @@ export interface ExecutionTreeNode {
   start_time: string;
   end_time?: string | null;
   failure_category?: string | null;
+  /** The category, or the exact limit that stopped the run. */
+  failure_cause?: string | null;
   /** Which row this one hangs under; null only on a lineage root. */
   parent_execution_id?: string | null;
   delegation_depth?: number;
@@ -12671,6 +12675,9 @@ export interface SubscriptionProviderNote {
   tracked: boolean;
   subscriptions: number;
   note: string;
+  /** Where the note says to go, and what the link is called. */
+  href?: string | null;
+  href_label?: string | null;
 }
 
 export interface SubscriptionListResponse {

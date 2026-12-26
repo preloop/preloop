@@ -69,6 +69,21 @@ def session_name(session: SessionLabel | None) -> str | None:
     return (session.alias or "").strip() or _line(session.title, 80) or None
 
 
+def _reader(kind: str, session: SessionLabel) -> dict[str, Any]:
+    """Name the reader of an answer.
+
+    ``name`` may be the title, which is often the first prompt. ``alias`` and
+    ``agent`` say who it is, so a reader need not take a prompt for a name.
+    """
+    return {
+        "kind": kind,
+        "session_id": str(session.id),
+        "name": session_name(session),
+        "alias": (session.alias or "").strip() or None,
+        "agent": (session.agent or "").strip() or None,
+    }
+
+
 @dataclass(frozen=True)
 class AnswerTarget:
     """The session an answer goes to, and what it is to the worker."""
@@ -78,11 +93,7 @@ class AnswerTarget:
 
     def to_dict(self) -> dict[str, Any]:
         """Name the target for the row that says where the answer goes."""
-        return {
-            "kind": self.kind,
-            "session_id": str(self.session.id),
-            "name": session_name(self.session),
-        }
+        return _reader(self.kind, self.session)
 
 
 def answer_target(
@@ -603,13 +614,10 @@ def answered_entries(
             status="approved",
             comment=_given_answer(spawn, outcome, answer.note),
             answered_by=people.get(answer.answered_by_id),
-            answer_to={
-                "kind": "worker"
-                if reader and reader.id == spawn.runtime_session_id
-                else "parent",
-                "session_id": str(reader.id),
-                "name": session_name(reader),
-            }
+            answer_to=_reader(
+                "worker" if reader.id == spawn.runtime_session_id else "parent",
+                reader,
+            )
             if reader
             else None,
             answer_state=answer.note.status if answer.note else None,

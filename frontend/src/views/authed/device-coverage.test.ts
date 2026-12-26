@@ -221,7 +221,7 @@ describe('Devices coverage (new console)', () => {
         missing_device: fp(4),
       })
     ).to.deep.equal({
-      text: '40 agents in coverage. 30 machines on the roster. 12 extensions need a decision. 1 write failed. 1 machine has not reported.',
+      text: '40 agents in coverage. 30 machines on the roster. 12 extensions need a decision on devices. 1 write failed. 1 machine has not reported.',
       review: '/console/devices/' + fp(3) + '?tab=evidence',
     });
     // Review: failed delivery first, then the missing report, then definitions.
@@ -261,10 +261,19 @@ describe('Devices coverage (new console)', () => {
 
   it('labels agent ownership separately from the machine roster', () => {
     const coverage = document.createElement('device-coverage');
-    const fact = (owners: number): unknown =>
-      coverage['present'](row(1, { owners, discovered: 1 })).facts[3];
-    expect(fact(0)).to.equal('No linked agent owner');
-    expect(fact(2)).to.equal('2 linked agent owners');
+    const fact = (owners: number): HTMLElement => {
+      const host = document.createElement('div');
+      litRender(
+        coverage['present'](row(1, { owners, discovered: 1 })).facts[3],
+        host
+      );
+      return host;
+    };
+    expect(fact(0).textContent!.trim()).to.equal('No owner linked');
+    const link = fact(2).querySelector('a')!;
+    expect(link.textContent).to.equal('2 owners');
+    expect(link.title).to.contain('agents linked to this machine');
+    expect(link.getAttribute('href')).to.match(/^\/console\/devices\/./);
   });
 
   it('compares 30 expected machines with 29 fresh reports, two unlinked records, one locked and one missing', async () => {
@@ -319,7 +328,7 @@ describe('Devices coverage (new console)', () => {
     // The strip names the gaps once, with one Review.
     const strip = root.querySelector('[data-testid=devices-strip]')!;
     expect(strip.textContent!.replace(/\s+/g, ' ')).to.contain(
-      '40 agents in coverage. 30 machines on the roster. 12 extensions need a decision. 1 write failed. 1 machine has not reported.'
+      '40 agents in coverage. 30 machines on the roster. 12 extensions need a decision on devices. 1 write failed. 1 machine has not reported.'
     );
     expect(strip.querySelectorAll('a')).to.have.length(1);
   });
@@ -430,6 +439,13 @@ describe('Devices coverage (new console)', () => {
     expect(rows[5]).to.contain('Unverified');
     expect(rows[6]).to.contain('Reported manually, not device proof');
     expect(rows[7]).to.contain('Not on roster');
+    // Source and People are read whole, on more lines when the cell is small.
+    for (const cell of list
+      .shadowRoot!.querySelectorAll('tr.data')[2]!
+      .querySelectorAll('td.fact'))
+      expect(cell.scrollWidth, cell.textContent!).to.be.at.most(
+        cell.clientWidth + 1
+      );
     // The locked device shows its manual step beside it when expanded.
     list
       .shadowRoot!.querySelectorAll<HTMLButtonElement>('td.action button')[1]

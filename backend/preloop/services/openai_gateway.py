@@ -14880,7 +14880,8 @@ class OpenAIGatewayService:
             self.auth_context,
             model,
             payload,
-            **({"extend": extend} if extend else {}),
+            extend=extend,
+            repeat=self._agent_reservation is not None,
         )
         if key is None:
             if self._agent_reservation is not None:

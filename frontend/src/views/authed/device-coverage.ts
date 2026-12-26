@@ -222,7 +222,7 @@ export function stripParts(s: DevicesSummary | undefined): {
   if (s.machines) parts.push(`${plural(s.machines, 'machine')} on the roster.`);
   if (s.definitions)
     parts.push(
-      `${s.definitions.toLocaleString()} ${s.definitions === 1 ? 'extension needs' : 'extensions need'} a decision.`
+      `${s.definitions.toLocaleString()} ${s.definitions === 1 ? 'extension needs' : 'extensions need'} a decision on devices.`
     );
   if (s.failed) parts.push(`${plural(s.failed, 'write')} failed.`);
   if (s.missing)
@@ -1023,9 +1023,15 @@ export class DeviceCoverage extends LitElement {
         coverageChip(label, variant),
         this.reportText(row),
         this.sourceText(row),
+        // The device page names them under People.
         row.owners
-          ? plural(row.owners, 'linked agent owner')
-          : 'No linked agent owner',
+          ? html`<a
+              href=${href}
+              title="Owners of the agents linked to this machine"
+              @pointerdown=${pressConsoleLink}
+              >${plural(row.owners, 'owner')}</a
+            >`
+          : 'No owner linked',
         agents,
         ext.total
           ? `${ext.total}${ext.needs_decision ? ` · ${ext.needs_decision} to decide` : ''}`

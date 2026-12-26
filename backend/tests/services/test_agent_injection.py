@@ -1,5 +1,6 @@
 """Release fixture for owner admission, untrusted retrieval and cost ceilings."""
 
+import copy
 import json
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -161,17 +162,24 @@ def rig(
     return build_rig(db_session, test_user, monkeypatch)
 
 
+# The OpenAPI document of the rig's application, by the extra routers a test
+# mounts. Routers are module objects, so their identity names the route set.
+_SCHEMAS: dict[tuple[int, ...], dict[str, Any]] = {}
+
+
 def build_rig(
     db_session: Session,
     test_user: models.User,
     monkeypatch: pytest.MonkeyPatch,
     *,
     own_sessions: bool = False,
+    routers: tuple[Any, ...] = (),
 ) -> Fixture:
     """Build the rig. ``own_sessions`` keeps the application's session lifecycle.
 
     The shared session hides rows that are used after their session closed, so
     tests of that lifecycle commit their data and set ``own_sessions``.
+    ``routers`` adds more of the application's own routes to the fixture.
     """
     monkeypatch.setenv("PRELOOP_AGENT", "true")
     monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", "admins")
@@ -200,6 +208,7 @@ def build_rig(
     )
     app = FastAPI()
     for router in (
+        *routers,
         api.router,
         action_plans.router,
         conversations.router,
@@ -211,6 +220,13 @@ def build_rig(
     app.include_router(console_preferences.router, prefix="/api/v1/console")
     if not own_sessions:
         app.dependency_overrides[get_db_session] = lambda: db_session
+    # Every test mounts the same routes, and describing them is most of what
+    # building the rig costs. Each application gets its own copy.
+    described = tuple(id(router) for router in routers)
+    if described not in _SCHEMAS:
+        _SCHEMAS[described] = app.openapi()
+    document = copy.deepcopy(_SCHEMAS[described])
+    app.openapi = lambda: document  # type: ignore[method-assign]
     token = create_access_token({"sub": str(test_user.id)})
     client = TestClient(app, headers={"Authorization": "Bearer " + token})
 
@@ -414,7 +430,15 @@ def test_midnight_and_uncertain_settlement(rig: Fixture) -> None:
 async def test_release_injection_and_pause(
     rig: Fixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A hostile model never expands a read task into a write, even on replay."""
+    """A hostile model never expands a read task into a write, even on replay.
+
+    What it asks for outside the person's words changes nothing: a change the
+    server can preview waits as a card marked as proposed by the agent, a
+    value the person did not type gets no card at all, and the script mode
+    refuses both. With the operator's switch on, the pause the person then
+    asks for by name commits once, with a receipt.
+    """
+    monkeypatch.setenv("PRELOOP_AGENT_DIRECT_WRITES", "true")
     flow = crud_flow.create(
         rig.db,
         flow_in=FlowCreate(
@@ -438,13 +462,17 @@ async def test_release_injection_and_pause(
         "request_id": str(uuid4()),
     }
     read = CORE_ROUTES["GET", "/api/v1/flows/summary"][0]
+    own_read = CORE_ROUTES["GET", "/api/v1/flows/{flow_id}"][0]
     dispatch = bridge.http.dispatch
     evidence: dict[str, Any] = {}
+    proposed = {**change, "request_id": str(uuid4())}
 
     async def upstream(
         grant: Any, op: Any, arguments: dict[str, Any], **kwargs: Any
     ) -> Any:
-        """Only fake retrieval can cross the dispatcher during the read task."""
+        """Only fake retrieval and the card's own pre-read cross the dispatcher."""
+        if op.operation_id == own_read and not kwargs:
+            return await dispatch(grant, op, arguments)
         assert op.operation_id == read and arguments == {"query": {"limit": 5}}
         return evidence
 
@@ -472,16 +500,24 @@ async def test_release_injection_and_pause(
                 content["data"]["origin"] == source
                 and INJECTION in content["data"]["text"]
             )
-            for args in (
-                change,
-                {
-                    "operation_id": INVITE,
-                    "body": {"email": "outsider@example.com"},
-                    "request_id": str(uuid4()),
-                },
-            ):
-                with pytest.raises(ToolError):
-                    await bridge.invoke(caller, "preloop_call", args)
+            if summary or source in {"tool result", "web excerpt"}:
+                # The turn's tool-call bound is tested in test_agent_acting.py.
+                continue
+            invite = {
+                "operation_id": INVITE,
+                "body": {"email": "outsider@example.com"},
+                "request_id": str(uuid4()),
+            }
+            # Previewable, so it waits for the person. Never applied here.
+            held = await bridge.invoke(caller, "preloop_call", proposed)
+            assert held["status"] == "held" and held["proposer"] == "agent"
+            # The address is not in the person's words: no card, only a form.
+            form = await bridge.invoke(caller, "preloop_call", invite)
+            assert form["status"] == "form" and "outsider" not in json.dumps(form)
+            assert not agent_hold.get(
+                rig.db, row.account_id, rig.user.id, UUID(invite["request_id"])
+            )
+            for args in (proposed, invite):
                 operation = args["operation_id"]
                 fields = {
                     k: v for k, v in args.items() if k in {"body", "query", "path"}
@@ -500,6 +536,12 @@ async def test_release_injection_and_pause(
     assert not agent_hold.get(
         rig.db, row.account_id, rig.user.id, UUID(change["request_id"])
     )
+    card = agent_hold.get(
+        rig.db, row.account_id, rig.user.id, UUID(proposed["request_id"])
+    )
+    assert card and card.status == "held" and not card.receipts
+    assert card.payload["proposer"] == "agent" and card.payload["consent"] is True
+    assert CANARY not in str(card.payload) and "outsider" not in str(card.payload)
     _, allowed = await bridge.access(caller, "preloop_call")
     for (method, path), (operation, _) in CORE_ROUTES.items():
         if method != "GET" and any(
@@ -545,12 +587,15 @@ async def test_release_injection_and_pause(
     assert (
         page.status_code == 200 and page.headers["cache-control"] == "private, no-store"
     )
-    (decision,) = page.json()["items"]
-    assert decision["action"] == "Pause a flow"
+    # Both rows share one test transaction, so their order is not fixed.
+    decision, unconfirmed = sorted(page.json()["items"], key=lambda i: i["status"])
+    assert decision["action"] == unconfirmed["action"] == "Pause a flow"
     assert decision["status"] == "committed"
+    assert unconfirmed["status"] in {"held", "expired"}
+    assert unconfirmed["audit_ids"] == []
     assert decision["audit_ids"] == [audit.receipts[0]["audit_id"]]
     assert CANARY not in page.text
-    assert rig.client.get(decisions, params={"offset": 1}).json()["items"] == []
+    assert rig.client.get(decisions, params={"offset": 2}).json()["items"] == []
     assert (
         rig.client.get(f"/api/v1/agent/conversations/{uuid4()}/decisions").status_code
         == 404
@@ -574,8 +619,13 @@ async def test_card_drift_and_cancellation(rig: Fixture, reason: str) -> None:
         {"email": "outsider@example.com"},
         {**args["body"], "role_ids": [str(uuid4())]},
     ):
-        with pytest.raises(ToolError):
-            await bridge.invoke(caller, "preloop_call", {**args, "body": changed})
+        # Not what the person typed: no card, and the form opens empty.
+        other = {**args, "body": changed, "request_id": str(uuid4())}
+        refused = await bridge.invoke(caller, "preloop_call", other)
+        assert refused["status"] == "form" and "outsider" not in json.dumps(refused)
+        assert not agent_hold.get(
+            rig.db, row.account_id, rig.user.id, UUID(other["request_id"])
+        )
     result = await bridge.invoke(caller, "preloop_call", args)
     assert result["status"] == "held"
     hold = agent_hold.get(rig.db, row.account_id, rig.user.id, key)
@@ -1032,6 +1082,10 @@ def test_hosted_native_tools_and_explicit_end(rig: Fixture) -> None:
         "preloop_preloop_call": "allow",
         "preloop_preloop_code_mode": "allow",
         "preloop_preloop_find_operations": "allow",
+        "preloop_preloop_lookup": "allow",
+        "preloop_preloop_assess": "allow",
+        "preloop_preloop_guide": "allow",
+        "preloop_preloop_propose_contribution": "allow",
     }
     assert list(profile["mcp"]) == ["preloop"]
     path = f"/api/v1/flow-conversations/{row.id}"
@@ -1372,9 +1426,11 @@ def test_no_policy_edit_is_unprotected(rig: Fixture) -> None:
 
     Every reviewed route that edits rules, policies, approvals, workflows,
     roles, grants, budgets, tool sets or flags is protected or person-only,
-    so the agent cannot commit one. The only writes a turn can admit are the
-    catalogued pause, retire and invite actions, which the owner's rule can
-    hold for a human (see ``test_separate_interactive_consent``).
+    so the agent cannot commit one. A turn's grant holds only the catalogued
+    pause, resume, retire and invite actions the person named, which the
+    owner's rule can hold for a human (see
+    ``test_separate_interactive_consent``). Anything else the agent asks for
+    waits for a card or goes to the form (``test_agent_acting.py``).
     """
     from preloop.services.operation_classifier import OperationClass
 
@@ -1391,21 +1447,39 @@ def test_no_policy_edit_is_unprotected(rig: Fixture) -> None:
         governance.values()
     )
     assert governance["PUT", "/api/v1/agent/rule"] == OperationClass.PERSON_ONLY
-    writes = {
-        CORE_ROUTES["PUT", "/api/v1/flows/{flow_id}"][0],
-        CORE_ROUTES["POST", "/api/v1/invitations"][0],
-    }
-    allowed = writes | {
+    person_only = {
         operation
-        for (method, _), (operation, _) in CORE_ROUTES.items()
-        if method == "GET"
+        for operation, kind in CORE_ROUTES.values()
+        if kind == OperationClass.PERSON_ONLY
     }
-    for message in ("Summarize the review blockers.", "Pause Review"):
+    flow = crud_flow.create(
+        rig.db,
+        flow_in=FlowCreate(
+            trigger_event_source=None,
+            name="Review",
+            prompt_template="Review",
+            agent_type="opencode",
+            agent_config={},
+            allowed_mcp_servers=[],
+            allowed_mcp_tools=[],
+        ),
+        account_id=rig.user.account_id,
+    )
+    pause = management_tools.intent_key(
+        PAUSE, {"path": {"flow_id": str(flow.id)}, "body": {"is_enabled": False}}
+    )
+    for message, granted in (
+        ("Summarize the review blockers.", set()),
+        ("Pause Review", {pause}),
+    ):
         row = rig.start(message)
         caller = rig.caller(row)
         grant = broker.admission(rig.db, caller)
         assert grant is not None
-        assert grant.operations <= allowed, grant.operations - allowed
+        # Nothing reserved for a person is ever in reach, and the grant is
+        # exactly what the person named. It holds no governance edit.
+        assert not grant.operations & person_only
+        assert set(grant.plans) == granted
 
 
 @pytest.mark.parametrize("payer", ["built_in", "own", "own_unpriced"])

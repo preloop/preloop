@@ -9,6 +9,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- New console, Preloop agent: the agent can now read what your role lets you
+  read, and ask for any change you are allowed to make. Text written by other
+  people or outside systems is labelled as outside content, secrets are masked
+  by value as well as by field name, and other people's session transcripts,
+  raw logs, exports and credentials are never sent to it. A change waits for a
+  review card that says whether you asked for it or the agent proposed it, and
+  what the agent had read. A change that needs an address, a person, an amount
+  or a credential you did not type opens as a form for you to fill in. Changes
+  reserved for a person are listed with their form and stay refused. Deleting
+  anything, deactivating a person and editing a flow beyond its name,
+  description, schedule and on/off state are made in the console. What another
+  person typed to an agent, a session or a run is not sent to it, nor are
+  session titles, aliases, search matches and other people's notes.
+- Preloop agent: a turn stops at 30 tool calls, 12 model requests and 3 review
+  cards, and a person at 200 changes a day. The panel shows money spent apart
+  from money reserved by requests in progress, labels amounts on your own
+  model as an estimate, and says when a request was refused because of a
+  reservation. A card can still be approved after the daily amount is used up.
+- Preloop agent: each person starts with $1.00 a day on a built-in model
+  until an account admin sets an amount. The account's own model gets no
+  starting amount. `PRELOOP_AGENT_DIRECT_WRITES=true` lets a pause or resume the
+  person named run without a card (off by default).
+  `PRELOOP_AGENT_REQUEST_READING=off` turns off the model reading of the
+  request.
+- Preloop agent: it can take you to a page or form of the New console and fill
+  in part of it. Filled values are marked "Filled by Preloop agent" until you
+  change them. Secrets and server addresses stay empty, an invited address or a
+  budget amount is filled only when you typed it, and nothing is saved until you
+  save the form. Steps are shown one at a time and marked done from the server's
+  own records. The conversation is still there after you connect GitHub and
+  come back.
+- Preloop agent: ask whether Preloop can do something and it answers with a card
+  that says fully, partly or not found, what is missing in your setup and where
+  to go next. The server writes the card after checking the shipped capability
+  list, documentation and API operations.
+- Preloop agent: when Preloop does not do what you need, it can draft a public
+  issue. You review the exact title and text, secrets and private addresses are
+  blocked, and names from your account stay out unless you allow each one. You
+  then post it on GitHub yourself: Preloop opens GitHub's form and sends nothing.
+  Open issue titles are read every six hours to find duplicates.
+  `PRELOOP_AGENT_PUBLIC_ISSUES=false` turns that off, and with it the offer to
+  draft an issue.
+- Preloop agent: it opens with next steps for your account, such as the first
+  rule for agents that have none or a limit for spend that has none, each with
+  the page where you do it. A vague request such as "Pause a flow" gets the
+  flows you can pause and a question, not a refusal. Proposing a missing feature
+  is now something the conversation leads to after a check, not a button.
 - Every iOS alert says `mutable-content: 1`, so the app can hide the text of
   alerts for accounts the phone is not signed in to. Behind a push proxy, the
   proxy's own server has to run this version.
@@ -428,6 +475,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- New console, findings of a full walk through every page:
+  - A tab that was open during a deploy opens the page you asked for with the new
+    version, instead of "This page could not load". When something is typed and not
+    sent, it leaves the reload to you. The Helm chart can also keep the previous
+    version's files available (`console.previousImage`).
+  - Inbox: an expired call offers a blank rule for its tool. A vote is shown apart
+    from the outcome, and says when it came after the deadline. A worker's question
+    names who reads the answer, above the answer. **Mark as handled for everyone**
+    says whom it affects. Requests, problems and discoveries are counted apart.
+  - A run that hit a limit names the same limit in Inbox, Runs, the flow and the
+    run. CI failure runs name the project, branch and job. A run's effort, short
+    reference and model routing receipt are above its timeline.
+  - Spend and sessions: refused requests no longer count as missing a price, a reply
+    covered by a subscription says so, and tables keep their place while amounts
+    load. A budget whose agent or model is gone says so instead of linking to an
+    error.
+  - Models, extensions, devices and delivery reports say what each count covers:
+    failing or acknowledged, on devices or only reported, known or reporting, and
+    how many repositories a failed week was for.
+  - Delivery on Home names and links each output. An agent's recent cases read as in
+    the Inbox, with **Auto-approved** where nobody looked.
+  - Approval routes that share a name show who is asked, where and for how long.
+  - Tables show whole triggers, devices and owners. Audit filters have room for
+    their values. **More** opens beside its button. Setup and rule forms use one
+    kind of dropdown, and **Connection setup** is on the Tools page.
+  - Phone: agents show when they were seen and their cost, sessions open on the
+    conversation, and Home shows the whole name of the live task.
 - The Preloop agent answers again on the built-in model. A model request that
   fails or loses its client no longer holds the person's daily amount for the
   rest of the day. A request holds what it can cost itself instead of the

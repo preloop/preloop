@@ -32,8 +32,10 @@ from preloop.schemas.delivery_report import (
 )
 from preloop.services.delivery_report import compute_summary
 from preloop.services.delivery_report_failure import (
+    FAILURE_STATUSES,
     failure_reason,
     report_document,
+    targeted_repositories,
 )
 from preloop.services.delivery_report_proposals import needs_confirmation
 from preloop.services.flow_pr_binding import normalize_pr_url
@@ -133,6 +135,11 @@ def report_row(execution: Any) -> DeliveryReportRow:
             {"from": window.get("from"), "to": window.get("to")}
         ),
         projects=report_projects(report),
+        targeted_repositories=(
+            targeted_repositories(getattr(execution, "error_message", None))
+            if str(execution.status) in FAILURE_STATUSES
+            else None
+        ),
         shipped=_int(summary.get("shipped")),
         closed=_int(summary.get("closed")),
         closed_unverified=_int(summary.get("closed_unverified")),

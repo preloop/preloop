@@ -67,6 +67,7 @@ export function sessionCostLabel(row: SessionRow): CostLabel {
       amount: row.estimated_cost,
       requests: row.request_count,
       unpriced: row.unpriced_requests,
+      failed: row.failed_requests,
       covered: row.subscription,
     },
     format,

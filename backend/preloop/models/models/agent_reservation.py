@@ -24,7 +24,8 @@ class AgentReservation(Base):
     )
     owner_user_id: Mapped[UUID]
     conversation_id: Mapped[UUID]
-    execution_id: Mapped[UUID]
+    # Absent for the request that reads a message before its run exists.
+    execution_id: Mapped[UUID | None]
     flow_id: Mapped[UUID]
     day: Mapped[date]
     maximum: Mapped[Decimal] = mapped_column(Numeric(24, 12))

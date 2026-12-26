@@ -1,3 +1,4 @@
+import { selectArrowStyles } from '../styles/page-frame';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { toolSetRequest, type ToolSet } from '../services/tool-sets';
@@ -18,6 +19,7 @@ export class ToolSetBinding extends LitElement {
       border: 1px solid var(--sl-input-border-color);
       border-radius: 4px;
       padding: 4px;
+      ${selectArrowStyles}
     }
     [role='alert'] {
       display: block;

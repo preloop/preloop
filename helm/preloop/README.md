@@ -518,6 +518,7 @@ Resources are configured per-component to allow fine-grained control:
 | `api.resources.requests.memory`   | API server memory request          | `256Mi`       |
 | `api.resources.limits.cpu`        | API server CPU limit               | `1`           |
 | `api.resources.limits.memory`     | API server memory limit            | `1Gi`         |
+| `console.previousImage` | Image of the console release being replaced; keeps its hashed files available to tabs opened before the upgrade | `""` |
 | `console.resources.requests.cpu` | Frontend (nginx) CPU request       | `50m`         |
 | `console.resources.requests.memory` | Frontend memory request         | `64Mi`        |
 | `console.resources.limits.cpu`   | Frontend CPU limit                 | `200m`        |

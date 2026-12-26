@@ -583,6 +583,83 @@ describe('Agents and connections directories', () => {
     session.cache.dispose();
     await waitUntil(() => !root.querySelector('copilot-activity-panel'));
   });
+  it('reads the whole device and owner of an agent in the table', async () => {
+    api = mockApi({
+      profile: spendProfile,
+      routes: [
+        page(
+          agents,
+          rows.map((row, i) => ({
+            ...row,
+            owner: 'Jane Doe-Example of Engineering',
+            device: `MacBook-Pro-of-Jane-Doe-in-the-example-office-${i}`,
+          }))
+        ),
+        { path: summary, body: { types: [], definitions: 3 } },
+      ],
+    });
+    await loadShoelaceTokens();
+    await setViewport({ width: 1200, height: 844 });
+    try {
+      const root = await inventory();
+      await waitUntil(() => list(root).querySelector('.data small'));
+      const cell = [
+        ...list(root).querySelectorAll('.data td.fact:has(> small)'),
+      ].find((f) => f.textContent!.includes('MacBook'))!;
+      for (const part of [cell, ...cell.querySelectorAll('span, small')])
+        expect(part.scrollWidth, part.className).to.be.at.most(
+          Math.max(part.clientWidth, cell.clientWidth) + 1
+        );
+      expect(
+        getComputedStyle(cell.querySelector('small')!).whiteSpace
+      ).to.equal('normal');
+    } finally {
+      await setViewport({ width: 800, height: 600 });
+    }
+  });
+  it('says on a phone when an agent was seen and what it cost, and gives the list the screen', async () => {
+    const now = new Date(Date.now() - 5 * 60000).toISOString();
+    api = mockApi({
+      profile: spendProfile,
+      routes: [
+        page(
+          agents,
+          rows.map((row) => ({
+            ...row,
+            seen: now,
+            agent: {
+              activity_status: 'idle',
+              estimated_cost: 12.3,
+              cost_unpriced_requests: 0,
+              total_requests: 4,
+            },
+          }))
+        ),
+        { path: summary, body: { types: [], definitions: 3 } },
+      ],
+    });
+    await loadShoelaceTokens();
+    await setViewport({ width: 390, height: 844 });
+    try {
+      const root = await inventory();
+      await waitUntil(() => root.querySelector('.notice:not(.placeholder)'));
+      const line = list(root).querySelector('.data [data-recency]')!;
+      expect(line.checkVisibility()).to.equal(true);
+      expect(line.textContent!.replace(/\s+/g, ' ')).to.match(
+        /Seen 5 ?m.* · \$12\.30/
+      );
+      const notice = root.querySelector<HTMLElement>('.notice')!;
+      const scroller = list(root).querySelector('tbody')!;
+      expect(notice.checkVisibility()).to.equal(true);
+      scroller.scrollTop = 200;
+      await waitUntil(() => !notice.checkVisibility());
+      expect(scroller.scrollTop).to.be.greaterThan(0);
+      scroller.scrollTop = 0;
+      await waitUntil(() => notice.checkVisibility());
+    } finally {
+      await setViewport({ width: 1280, height: 800 });
+    }
+  });
   it('keeps headings on one line and places phone sort and state inside Filters', async () => {
     api = mockApi({
       routes: [page(agents, rows), { path: summary, body: {} }],
@@ -612,8 +689,8 @@ describe('Agents and connections directories', () => {
       // The card says whose agent it is and where it runs.
       const whose = list(root).querySelector('.data .compact-summary')!;
       expect(whose.checkVisibility()).to.equal(true);
-      expect(whose.textContent!.replace(/\s+/g, ' ').trim()).to.equal(
-        'Unassigned · Unknown device'
+      expect(whose.textContent!.replace(/\s+/g, ' ').trim()).to.match(
+        /^Unassigned · Unknown device ?Seen /
       );
       button(root, 'Filters').click();
       await waitUntil(() => !!root.querySelector('[aria-label="Sort by"]'));

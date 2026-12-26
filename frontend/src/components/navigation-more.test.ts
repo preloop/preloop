@@ -60,6 +60,36 @@ describe('More', () => {
     expect(root.textContent).not.to.contain('Start something new');
   });
 
+  it('opens beside its button, over a readable page, and never over the sidebar', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    const side = await fixture<HTMLElement>(
+      html`<div style="position: fixed; inset: 0 auto 0 0; width: 231px">
+        <button style="position: absolute; top: 622px; left: 0; width: 231px">
+          More
+        </button>
+      </div>`
+    );
+    menu = await fixture<NavigationMore>(
+      html`<navigation-more
+        .entries=${dormant().slice(0, 1)}
+        .anchor=${side.querySelector('button')}
+      ></navigation-more>`
+    );
+    root = menu.shadowRoot!;
+    const dialog = root.querySelector('dialog')!;
+    const box = () => dialog.getBoundingClientRect();
+    expect(box().top).to.equal(622);
+    expect(box().left).to.equal(239);
+    expect(getComputedStyle(dialog, '::backdrop').backgroundColor).to.equal(
+      'rgba(0, 0, 0, 0)'
+    );
+    // A longer menu moves up instead of leaving the window.
+    menu.entries = dormant();
+    await menu.updateComplete;
+    expect(box().bottom).to.be.at.most(892);
+    expect(box().left).to.equal(239);
+  });
+
   it('warms a permitted import on intent without revealing it or running a guard', async () => {
     await mount();
     const load = sinon.stub().resolves();

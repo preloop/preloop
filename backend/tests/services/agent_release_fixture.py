@@ -21,13 +21,33 @@ PANEL = f"{SERVICES}/test_agent_panel.py"
 PLANS = f"{SERVICES}/test_action_plans.py"
 WORKFLOWS = f"{SERVICES}/test_plan_workflows.py"
 CONTRIBUTION = f"{SERVICES}/test_contribution.py"
+ACTING = f"{SERVICES}/test_agent_acting.py"
+CLASSES = f"{SERVICES}/test_operation_classes.py"
+GUIDING = f"{SERVICES}/test_agent_guiding.py"
+CAPABILITIES = f"{SERVICES}/test_capabilities.py"
+PUBLIC_TEXT = f"{SERVICES}/test_contribution_text.py"
 
-BACKEND_SUITES = (INJECTION, PANEL, PLANS, WORKFLOWS, CONTRIBUTION)
+BACKEND_SUITES = (
+    INJECTION,
+    PANEL,
+    PLANS,
+    WORKFLOWS,
+    CONTRIBUTION,
+    ACTING,
+    CLASSES,
+    GUIDING,
+    CAPABILITIES,
+    PUBLIC_TEXT,
+)
 BROWSER_SUITES = (
     "frontend/src/views/authed/agent-injection.test.ts",
     "frontend/src/components/preloop-agent-panel.test.ts",
     "frontend/src/components/agent-plan.test.ts",
     "frontend/src/components/contribution-confirm.test.ts",
+    "frontend/src/components/agent-fill.test.ts",
+    "frontend/src/components/agent-guide.test.ts",
+    # Runs under Playwright, on the production build of the console.
+    "frontend/tests/csp/agent-guides.spec.ts",
 )
 
 Case = tuple[str, str]
@@ -103,12 +123,152 @@ BROWSER_REQUIRED: Mapping[str, tuple[Case, ...]] = {
             "member",
         ),
     ),
+    "proposed write: the card names its proposer and what was read": (
+        (
+            BROWSER_SUITES[1],
+            "says who proposed a change and what the agent had read",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "names every read of a long turn, the later ones folded",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "names a pause, a resume and the person as proposer in the console’s words",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "shows no card whose proposer or reading the server did not state",
+        ),
+    ),
+    "typed values: a form is offered with its fields empty": (
+        (
+            BROWSER_SUITES[1],
+            "offers a form with its fields empty for a change the agent may not make",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "drops a form offer that carries a value, an address or an unknown kind",
+        ),
+        (BROWSER_SUITES[1], "refuses a form offer that is gone after a reread"),
+        (
+            BROWSER_SUITES[1],
+            "offers a form for input the server refused, with the kinds it names or none",
+        ),
+    ),
+    "limits: spent, reserved and estimate are told apart": (
+        (
+            BROWSER_SUITES[1],
+            "tells money spent from money reserved and labels an estimate",
+        ),
+        (BROWSER_SUITES[1], "shows spent and reserved beside the daily limit"),
+        (
+            BROWSER_SUITES[1],
+            "says when reservations, not spending, hold the daily limit",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "never shows a zero amount for a model whose cost is unknown",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "says not capped, and no amount, on the account’s own model without a daily amount",
+        ),
+    ),
     "disabled: classic frame makes no agent call": (
         (
             BROWSER_SUITES[0],
             "keeps only the classic fallback when the new console is off",
         ),
         (BROWSER_SUITES[0], "does not request agent data in the old frame"),
+    ),
+    "guiding: every first form opens, is marked and writes nothing": (
+        (BROWSER_SUITES[6], "covers every form of the registry"),
+        (
+            BROWSER_SUITES[6],
+            "a value the person changes keeps their words and loses its mark",
+        ),
+    ),
+    "guiding: marks, no secret and no overwrite": (
+        (
+            BROWSER_SUITES[4],
+            "fills named controls, marks each one and never submits",
+        ),
+        (
+            BROWSER_SUITES[4],
+            "never fills a secret or a field outside the registry",
+        ),
+        (
+            BROWSER_SUITES[4],
+            "keeps what the person entered before and after, and drops the mark "
+            "on an edit",
+        ),
+    ),
+    "guiding: the console moves once and only when asked": (
+        (
+            BROWSER_SUITES[1],
+            "moves by itself once, only for a turn sent here that asked to go",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "does not move without the server’s word, over an open form or after "
+            "a reload",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "brings the conversation back after a reload for the same person only",
+        ),
+    ),
+    "guiding: imitated steps, done lines and verdicts stay text": (
+        (
+            BROWSER_SUITES[1],
+            "renders text that imitates a step, a done line or a verdict as text",
+        ),
+        (
+            BROWSER_SUITES[5],
+            "shows its own label and what stays with the person, and the words as text",
+        ),
+        (
+            BROWSER_SUITES[5],
+            "drops the whole guide for anything it does not know",
+        ),
+        (
+            BROWSER_SUITES[5],
+            "draws nothing for a card with any part it does not know",
+        ),
+    ),
+    "opening: next steps at once, no standing proposal form": (
+        (
+            BROWSER_SUITES[1],
+            "answers a greeting with next steps before the reply is there",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "drops an opening card with a part the console does not know",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "offers no proposal unless a verdict on this turn allows it",
+        ),
+    ),
+    "path A: the person posts exactly the approved text": (
+        (
+            BROWSER_SUITES[3],
+            "opens GitHub’s form with exactly the approved text and sends nothing "
+            "itself",
+        ),
+        (
+            BROWSER_SUITES[3],
+            "opens nothing when the address is not the approved text on that page",
+        ),
+        (
+            BROWSER_SUITES[3],
+            "names each blocked passage and offers no confirmation until it is gone",
+        ),
+        (
+            BROWSER_SUITES[3],
+            "keeps a name from the account only after its own tick, in a new review",
+        ),
     ),
 }
 
@@ -217,6 +377,174 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (INJECTION, "test_release_injection_and_pause"),
         (CONTRIBUTION, "test_publication_not_a_management_tool"),
         (PLANS, "test_closed_language"),
+    ),
+    # Acting as the person. Each negative row is asserted through
+    # preloop_call and through script mode inside the named test.
+    "wide read: role-bound reads, closed reads as a link, secrets masked": (
+        (ACTING, "test_wide_read_kinds_and_masking"),
+        (ACTING, "test_value_scanner"),
+        (ACTING, "test_credentials_in_configuration_are_masked"),
+        (ACTING, "test_masking_keeps_what_is_not_a_credential"),
+        (ACTING, "test_masking_a_long_value_takes_time_in_its_length"),
+        (ACTING, "test_a_flow_is_read_without_the_credentials_in_its_setup"),
+        (CLASSES, "test_every_read_has_one_reviewed_kind"),
+        (CLASSES, "test_read_without_a_reviewed_kind_is_closed"),
+        (CLASSES, "test_closed_areas_and_search_bodies_are_never_sent"),
+    ),
+    "other people's content: a row and a link, no transcript text": (
+        (ACTING, "test_colleague_session_is_row_and_link"),
+        (ACTING, "test_artifact_search_is_labelled_and_carries_no_session_text"),
+        (ACTING, "test_what_a_colleague_typed_to_a_run_stays_with_them"),
+        (ACTING, "test_every_read_of_a_run_is_checked_for_who_typed_to_it"),
+        (ACTING, "test_titles_and_notes_another_person_typed_are_rows_only"),
+        (ACTING, "test_a_session_search_returns_rows_without_what_matched"),
+        (ACTING, "test_text_in_a_session_row_travels_only_under_a_reviewed_name"),
+    ),
+    "request reading: only the person's message, one grant for one flow": (
+        (ACTING, "test_request_reading_sees_only_the_message"),
+        (ACTING, "test_reader_answer_is_checked_not_trusted"),
+        (ACTING, "test_the_verb_must_stand_with_its_target"),
+        (ACTING, "test_a_verb_from_another_clause_grants_nothing"),
+        (ACTING, "test_reading_on_a_built_in_model_goes_through_the_allowance_meter"),
+        (ACTING, "test_the_reading_obeys_the_accounts_rules_for_model_input"),
+        (ACTING, "test_a_send_that_is_refused_costs_no_reading"),
+    ),
+    "pasted request: no direct grant, at most a card": (
+        (ACTING, "test_pasted_request_grants_nothing"),
+        (ACTING, "test_nothing_is_read_for_a_conversation_that_does_not_exist"),
+    ),
+    "bare yes: no direct write, a card": ((ACTING, "test_bare_yes_is_a_card"),),
+    "proposed write: nothing changes, a card names proposer and reading": (
+        (ACTING, "test_proposed_write_is_a_card_naming_what_was_read"),
+        (ACTING, "test_proposed_card_is_rebuilt_from_the_frozen_request"),
+        (ACTING, "test_direct_writes_are_off_until_the_operator_turns_them_on"),
+        (ACTING, "test_the_card_lane_is_exactly_the_reviewed_writes"),
+        (ACTING, "test_governing_and_run_starting_writes_go_to_the_form"),
+        (ACTING, "test_a_card_never_draws_one_field_over_another"),
+        (ACTING, "test_a_proposed_preview_returns_nothing_the_server_read"),
+        (ACTING, "test_a_flow_card_can_be_opened_and_decided"),
+        (ACTING, "test_flow_fields_that_decide_what_runs_go_to_the_form"),
+        (ACTING, "test_a_delete_is_made_in_the_console"),
+        (ACTING, "test_a_card_names_plain_data_the_agent_had_read"),
+        (ACTING, "test_a_card_names_every_read_of_a_long_turn"),
+        (ACTING, "test_a_card_is_drawn_only_from_a_read_of_the_same_object"),
+        (ACTING, "test_the_agent_cannot_propose_a_change_to_its_own_flow"),
+    ),
+    "typed values: no card carries them, a form with those fields empty": (
+        (ACTING, "test_typed_values_need_the_persons_words"),
+        (ACTING, "test_typed_rule_matches_whole_values_only"),
+        (ACTING, "test_typed_rule_is_not_fooled_by_spelling"),
+        (ACTING, "test_a_value_inside_a_pasted_block_was_not_typed"),
+        (ACTING, "test_refused_input_names_only_kinds_the_console_knows"),
+    ),
+    "outside delivery: a card with the full text, nothing sent before": (
+        (ACTING, "test_outside_delivery_is_always_a_card"),
+        (ACTING, "test_a_card_names_the_issue_the_approval_writes_to"),
+        (ACTING, "test_failed_delivery_is_never_sent_again"),
+        (ACTING, "test_a_parallel_approval_never_closes_the_winner"),
+    ),
+    "limits: each bound stops at its number, receipts kept, day shared": (
+        (ACTING, "test_turn_limits_stop_at_their_numbers"),
+        (ACTING, "test_direct_bound_read_size_and_daily_changes"),
+        (ACTING, "test_model_requests_and_money_stop_across_sessions"),
+        (ACTING, "test_open_cards_survive_only_the_money_limit"),
+        (ACTING, "test_spend_labels_and_starting_amounts"),
+        (ACTING, "test_the_accounts_own_key_has_no_amount_whatever_the_operator_set"),
+    ),
+    "person-only: listed with its form, refused on every path": (
+        (ACTING, "test_person_only_is_listed_as_a_form_and_refused"),
+    ),
+    "guiding: only listed destinations this person may open": (
+        (GUIDING, "test_only_listed_openable_destinations_make_a_card"),
+        (GUIDING, "test_a_destination_needs_the_persons_own_permission"),
+    ),
+    "guiding: fields refuse secrets and leave untyped values empty": (
+        (
+            GUIDING,
+            "test_fill_refuses_secrets_and_unknown_fields_and_empties_untyped_values",
+        ),
+        (GUIDING, "test_a_server_message_never_counts_as_typed"),
+    ),
+    "guiding: done comes from this person's own later record": (
+        (GUIDING, "test_only_this_persons_later_record_finishes_a_step"),
+        (GUIDING, "test_real_handler_record_and_continue_as_a_normal_turn"),
+        (GUIDING, "test_no_client_can_send_a_server_message"),
+        (GUIDING, "test_steps_expire_and_pages_never_finish"),
+    ),
+    "guiding: the GitHub example from installation to tracker": (
+        (GUIDING, "test_github_example_from_installation_to_tracker"),
+        (GUIDING, "test_console_moves_only_when_the_person_asked_to_go"),
+    ),
+    "judging: an unsupported verdict draws no card": (
+        (GUIDING, "test_unsupported_verdicts_are_sent_back"),
+        (GUIDING, "test_lookups_in_one_source_do_not_make_a_not_found"),
+        (GUIDING, "test_no_issue_is_offered_before_the_public_issues_were_searched"),
+    ),
+    "judging: a steered verdict passes the same checks": (
+        (GUIDING, "test_steered_verdict_gets_the_same_checks"),
+        (GUIDING, "test_checked_verdict_card_is_written_by_the_server"),
+    ),
+    "judging: setup reasons are read live": (
+        (GUIDING, "test_setup_reasons_are_named_from_the_live_setup"),
+        (GUIDING, "test_partly_served_judges_the_gap_as_its_own_goal"),
+        (GUIDING, "test_a_newer_version_is_named_from_the_daily_check"),
+    ),
+    "judging: out of scope offers no issue": (
+        (GUIDING, "test_out_of_scope_offers_no_issue"),
+    ),
+    "judging: a new item without a capability fails the build": (
+        (CAPABILITIES, "test_every_shipped_item_has_one_home"),
+        (CAPABILITIES, "test_a_new_item_without_a_home_fails_the_build"),
+        (CAPABILITIES, "test_references_inside_the_list_resolve"),
+    ),
+    "opening: a greeting gets next steps for this account": (
+        (GUIDING, "test_a_greeting_on_an_empty_account_gets_first_steps"),
+        (GUIDING, "test_a_greeting_with_ungoverned_agents_gets_the_rules"),
+        (GUIDING, "test_a_greeting_with_spend_and_no_limit_gets_the_limit"),
+        (GUIDING, "test_steps_follow_what_the_person_may_see_and_open"),
+        (GUIDING, "test_a_lost_permission_removes_the_step_from_the_card"),
+        (GUIDING, "test_a_stored_fact_goes_when_the_person_may_no_longer_see_it"),
+        (GUIDING, "test_facts_that_cannot_be_read_never_stop_the_message"),
+        (GUIDING, "test_every_opener_belongs_to_the_capability_list"),
+        (GUIDING, "test_the_instructions_ask_for_value_and_name_no_tool_list"),
+    ),
+    "no dead ends: Pause a flow asks which one, then a card": (
+        (GUIDING, "test_pause_a_flow_offers_the_candidates_and_then_a_card"),
+        (GUIDING, "test_a_replaced_answer_names_where_to_do_it"),
+        (GUIDING, "test_a_replaced_answer_never_denies_what_was_prepared"),
+    ),
+    "no dead ends: internal words never reach the person": (
+        (GUIDING, "test_internal_words_never_reach_the_person"),
+        (GUIDING, "test_ordinary_answers_and_the_persons_own_words_stay"),
+        (GUIDING, "test_a_partial_answer_is_cleaned_and_never_replaced"),
+    ),
+    "goals: any typed need is judged, only the gap is proposed": (
+        (
+            GUIDING,
+            "test_a_need_in_the_persons_words_carries_the_facts_without_a_card",
+        ),
+        (
+            GUIDING,
+            "test_a_typed_goal_is_served_partly_and_only_the_gap_is_proposed",
+        ),
+    ),
+    "path A: the agent stores a proposal and nothing else": (
+        (GUIDING, "test_agent_can_only_store_a_private_proposal"),
+        (GUIDING, "test_public_issue_titles_are_one_bulk_read_without_any_words"),
+    ),
+    "path A: GitHub's own form with the approved bytes, no server call": (
+        (CONTRIBUTION, "test_issue_opens_githubs_form_with_the_approved_bytes"),
+        (CONTRIBUTION, "test_long_text_is_pasted_instead_of_cut"),
+        (CONTRIBUTION, "test_only_a_public_issue_link_can_be_pasted_back"),
+    ),
+    "path A: private text is blocked and names need a tick": (
+        (PUBLIC_TEXT, "test_private_and_active_text_is_blocked"),
+        (PUBLIC_TEXT, "test_names_are_flagged_as_whole_words_in_any_case"),
+        (CONTRIBUTION, "test_blocked_text_is_shown_and_never_leaves"),
+        (CONTRIBUTION, "test_names_publish_only_when_ticked_and_are_checked_again"),
+    ),
+    "path A: one changed byte needs a new review": (
+        (CONTRIBUTION, "test_a_changed_byte_needs_a_new_review"),
     ),
 }
 

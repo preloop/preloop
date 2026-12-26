@@ -158,6 +158,16 @@ export function approvalRuleAction(
   };
 }
 
+/** The way on from a call that can no longer seed a rule. */
+export const RULE_FOR_TOOL = 'Write a rule for this tool';
+
+/** A blank rule for the tool of a held call. The server resolves the tool. */
+export function ruleForToolHref(requestId: string): string {
+  return consoleHref(
+    `/console/rule-editor?tool_of=${encodeURIComponent(requestId)}`
+  );
+}
+
 /** Link only calls whose stored payload contains the original arguments. */
 export function approvalRuleHref(
   request: ApprovalRequest,

@@ -45,7 +45,7 @@ from preloop.models.crud import (
     price_gap,
     server_request,
 )
-from preloop.models.crud.approval_request import crud_approval_request
+from preloop.models.crud.approval_request import crud_approval_request, seeds_rule
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 from preloop.models.crud.budget import (
     budget_basis,
@@ -581,6 +581,37 @@ def _approvals_query(
     return query, mine, expired
 
 
+def waiting_decisions(
+    db: Session, user: models.User, access: InboxAccess, *, limit: int
+) -> int | None:
+    """Count the approvals and questions only this person can move, bounded.
+
+    Args:
+        db: Session to read with.
+        user: The person whose decisions are counted.
+        access: Their rights, resolved by the caller.
+        limit: Counting stops here.
+
+    Returns:
+        The count, or None when they may not see approvals at all.
+    """
+    found = _approvals_query(
+        db,
+        user,
+        access,
+        state=WAITING,
+        kind=None,
+        search=None,
+        since=None,
+        now=datetime.now(UTC),
+    )
+    if found is None:
+        return None
+    query, mine, _ = found
+    rows = query.with_entities(models.ApprovalRequest.id).filter(mine.isnot(True))
+    return len(rows.limit(limit).all())
+
+
 def _requesters(
     db: Session, user: models.User, rows: Sequence[models.ApprovalRequest]
 ) -> dict[UUID, str]:
@@ -871,6 +902,7 @@ def _approval_entry(
         ],
         "my_vote": None if mine is None else _approval_vote(mine),
         "status": status,
+        "seeds_rule": seeds_rule(row, now),
         "asked_locally_on_expiry": rule_context.get("asked_locally_on_expiry") is True,
         # Names the agent only for a prompt Claude Code raised itself, so the
         # row can link to the setting that decides about such prompts.
@@ -1574,7 +1606,7 @@ def _limit_entries(
         user_id=user.id,
     )
     entries = []
-    for policy, scope, spent, status, _ in rows:
+    for policy, scope, spent, status, *_ in rows:
         kind = BudgetPeriod(policy.period)
         start = get_period_start(now, kind)
         period = kind.value

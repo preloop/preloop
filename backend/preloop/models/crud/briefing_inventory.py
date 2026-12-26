@@ -20,7 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import lazyload
 
 from preloop.models import models
-from preloop.models.crud import tool_inventory
+from preloop.models.crud import discovery_progress, discovery_rule, tool_inventory
 from preloop.models.crud.api_usage import missing_price_condition
 from preloop.models.crud.briefing_traffic import (
     ERRORS,
@@ -177,15 +177,32 @@ def _base(read: Read, tab: str) -> Any:
             user.membership_kind == "direct",
         )
     device = models.DiscoveryDevice
-    return select(
-        device.id.cast(String).label("id"),
-        func.coalesce(func.nullif(device.label, ""), device.hostname, "Device").label(
-            "name"
-        ),
-        device.reported_at.label("last_seen"),
-        device.workstation_fingerprint.label("_device"),
-        device.reported_by_user_id.label("_reporter"),
-    ).where(device.account_id == read.account)
+    # Every machine the Devices page lists, also one that never sent a report.
+    fp = discovery_progress.known_machines(
+        read.db, read.user, roster=discovery_rule.can_view_roster(read.db, read.user)
+    ).c.fp
+    return (
+        select(
+            func.coalesce(device.id.cast(String), "machine-" + func.md5(fp)).label(
+                "id"
+            ),
+            func.coalesce(
+                func.nullif(device.label, ""),
+                device.hostname,
+                "Machine " + func.left(fp, 8),
+            ).label("name"),
+            device.reported_at.label("last_seen"),
+            fp.label("_device"),
+            device.reported_by_user_id.label("_reporter"),
+        )
+        .select_from(fp.table)
+        .outerjoin(
+            device,
+            and_(
+                device.account_id == read.account, device.workstation_fingerprint == fp
+            ),
+        )
+    )
 
 
 def allowed_sorts(rights: set[str], tab: str) -> list[str]:
@@ -224,6 +241,18 @@ def counts(read: Read) -> Result:
         "first": first,
         "sorts": {t: allowed_sorts(read.rights, t) for t in totals},
     }
+    if totals.get("devices"):
+        # The total counts every known machine; this says how many are heard of.
+        try:
+            with read.db.begin_nested():
+                result.details["reported"] = {
+                    "machines": discovery_progress.reporting_machines(
+                        read.db, read.account
+                    ),
+                    "days": discovery_progress.WINDOW_DAYS,
+                }
+        except SQLAlchemyError:
+            result.coverage["reported"] = "unavailable"
     if first:
         result.visible = True
         result.headline = totals[first]

@@ -17,6 +17,7 @@ from preloop.models import models
 from preloop.models.crud import action_plan, crud_flow, crud_user
 from preloop.plugins.account_hooks import VISIBLE_FLOW, filter_viewable
 from preloop.schemas.invitation import InvitationCreate
+from preloop.services import agent_reads
 from preloop.services import management_tools as bridge
 from preloop.services import plan_workflows
 from preloop.services.agent_holds import digest
@@ -436,5 +437,7 @@ async def preview(
 
     await bridge.run_db_async(store)
     if len(json.dumps(changes).encode()) <= 60000:
-        result["changes"] = changes
+        # The model sees names with any secret-shaped value masked. The
+        # stored plan and the person's review keep the exact values.
+        result["changes"] = agent_reads.scan(changes)
     return result

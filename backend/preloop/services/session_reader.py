@@ -223,6 +223,7 @@ def _project(
         unpriced_requests=(
             facts.get("requests", 0) - facts.get("priced", 0) if scope.costs else None
         ),
+        failed_requests=facts.get("failed", 0) if scope.costs else None,
         subscription=facts.get("subscription") if scope.costs else None,
         can_continue=row.admitted,
         control=_control(row, facts, scope),
@@ -416,6 +417,7 @@ def resolve_with_usage(
         usage = SessionUsageTotals(
             requests=row.request_count,
             priced=fact.get("priced", 0),
+            failed=fact.get("failed", 0),
             spend=row.estimated_cost,
             currency=fact.get("currency"),
             subscription=fact.get("subscription"),

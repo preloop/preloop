@@ -61,7 +61,7 @@ class FlowConversationMessage(Base):
             "conversation_id", "request_id", name="uq_conversation_request"
         ),
         CheckConstraint(
-            "input_source IN ('typed', 'voice')",
+            "input_source IN ('typed', 'voice', 'server')",
             name="ck_flow_conversation_message_input_source",
         ),
     )
@@ -78,6 +78,8 @@ class FlowConversationMessage(Base):
     )
     turn: Mapped[int] = mapped_column(Integer)
     agent_intent: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # Server-kept counters and read record of a Preloop agent turn.
+    agent_usage: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     input_source: Mapped[str] = mapped_column(
         String(8), default="typed", server_default="typed"
     )

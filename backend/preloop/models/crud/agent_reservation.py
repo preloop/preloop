@@ -18,6 +18,13 @@ from preloop.models import models
 #: (``AGENT_REQUEST_SECONDS`` plus one ``AGENT_UPSTREAM_SECONDS`` read).
 HOLD_SECONDS = 600
 
+SPENT = "This request would exceed your daily Preloop agent limit."
+# Nothing more was spent. Earlier requests still hold their worst case.
+RESERVED = (
+    "Requests still in progress are holding the rest of your daily Preloop "
+    "agent limit. Nothing more was spent. Try again when they finish."
+)
+
 
 class AgentDayFullError(ValueError):
     """What was spent today leaves no room for this request until midnight UTC."""
@@ -54,6 +61,69 @@ def charged(
 ) -> Decimal:
     """Return settled charges plus live holds for one UTC date."""
     return sum(day_totals(db, account_id, owner_id, now), Decimal(0))
+
+
+def _require_room(
+    policy: models.AgentSettings | None, maximum: Decimal, spent: Decimal, held: Decimal
+) -> None:
+    """Refuse an amount that does not fit, telling a hold from spend."""
+    if not policy or not policy.daily_usd or maximum + spent > policy.daily_usd:
+        raise AgentDayFullError(SPENT)
+    if maximum + spent + held > policy.daily_usd:
+        raise AgentDayHeldError(RESERVED)
+
+
+def reserve_reading(
+    db: Session,
+    *,
+    account_id: UUID,
+    owner_id: UUID,
+    flow_id: UUID,
+    conversation_id: UUID,
+    maximum: Decimal,
+    now: datetime | None = None,
+) -> UUID:
+    """Reserve the request that reads a message, before its run exists.
+
+    It is charged to the person's day like any other request. The caller has
+    already checked admission; the amount is checked again under the lock.
+
+    Raises:
+        AgentDayFullError: Today's spending leaves no room for the request.
+        AgentDayHeldError: Only live holds leave no room for it.
+        ValueError: The price is unusable or access changed.
+    """
+    if not maximum.is_finite() or maximum <= 0:
+        raise ValueError("Fix price before asking the Preloop agent.")
+    owner = db.scalar(
+        select(models.User.id)
+        .filter_by(account_id=account_id, id=owner_id, is_active=True)
+        .with_for_update()
+    )
+    if not owner:
+        raise ValueError("The conversation owner is no longer active.")
+    policy = db.scalar(
+        select(models.AgentSettings)
+        .filter_by(account_id=account_id, enabled=True, flow_id=flow_id)
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    )
+    instant = (now or datetime.now(UTC)).astimezone(UTC)
+    _require_room(policy, maximum, *day_totals(db, account_id, owner_id, instant))
+    entry = models.AgentReservation(
+        account_id=account_id,
+        owner_user_id=owner_id,
+        day=instant.date(),
+        conversation_id=conversation_id,
+        flow_id=flow_id,
+        execution_id=None,
+        maximum=maximum,
+    )
+    db.add(entry)
+    db.flush()
+    key = entry.id
+    db.commit()
+    return key
 
 
 def reserve(
@@ -113,10 +183,6 @@ def reserve(
         raise ValueError("This agent request is no longer authorized.")
     instant = (now or datetime.now(UTC)).astimezone(UTC)
     spent, held = day_totals(db, row.account_id, row.owner_user_id, instant)
-    if not policy or not policy.daily_usd or maximum + spent > policy.daily_usd:
-        raise AgentDayFullError(
-            "This request would exceed your daily Preloop agent limit."
-        )
     current = (
         db.scalar(
             select(models.AgentReservation).filter_by(
@@ -129,11 +195,7 @@ def reserve(
     if current:
         # The owner lock above serializes this with every other admission.
         held = max(Decimal(0), held - current.maximum)
-    if maximum + spent + held > policy.daily_usd:
-        raise AgentDayHeldError(
-            "Other Preloop agent requests in progress are holding the rest of "
-            "your daily limit."
-        )
+    _require_room(policy, maximum, spent, held)
     if current:
         current.maximum = max(current.maximum, maximum)
         db.commit()

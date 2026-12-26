@@ -83,6 +83,8 @@ interface Row extends BudgetPolicy {
   receipts: Receipt[];
   gaps: string[];
   version: string;
+  /** Missing on servers that do not say; the link is then offered. */
+  target_available?: boolean;
 }
 interface Choice {
   id: string;
@@ -1026,6 +1028,25 @@ export class BudgetsView extends LitElement {
     </div>`;
   }
 
+  /** Where the spend is, and the agent or model itself. */
+  private targetLinks(row: Row): TemplateResult {
+    return html`<a
+        href=${isEstimate(row) && row.scope === 'team' ? '/console/spend?group=person' : '/console/spend?group=' + ({ user: 'person', managed_agent: 'agent', ai_model: 'model' }[row.scope] ?? 'model') + (row.scope !== 'account' ? '&q=' + encodeURIComponent(row.name) : '')}
+        >Open Spend</a
+      >
+      ${row.subject_id && ['managed_agent', 'ai_model'].includes(row.subject_type) ? html`<a href=${'/console/' + (row.subject_type === 'ai_model' ? 'models/' : 'agents/') + encodeURIComponent(row.subject_id)}>Open ${scopes[row.subject_type]}</a>` : nothing}`;
+  }
+
+  /** The target is gone or closed to this person. The budget is still theirs. */
+  private lostTarget(row: Row): TemplateResult {
+    const what = (scopes[row.scope] ?? 'target').toLowerCase();
+    return html`<p>
+      This ${what} was removed, or you do not have access to it. The budget is
+      still in place.
+      ${this.readOnly ? nothing : 'You can change its limits or remove it.'}
+    </p>`;
+  }
+
   private detail(row: Row): TemplateResult {
     const forecast = budgetForecast({
       period: row.period,
@@ -1079,11 +1100,7 @@ export class BudgetsView extends LitElement {
         ${isEstimate(row) ? ESTIMATE_HELP : row.hard_limit_usd === null ? 'This budget only warns.' : 'Only new priced calls projected above the limit are refused.'}
         Other limits still apply.
       </p>
-      <a
-        href=${isEstimate(row) && row.scope === 'team' ? '/console/spend?group=person' : '/console/spend?group=' + ({ user: 'person', managed_agent: 'agent', ai_model: 'model' }[row.scope] ?? 'model') + (row.scope !== 'account' ? '&q=' + encodeURIComponent(row.name) : '')}
-        >Open Spend</a
-      >
-      ${row.subject_id && ['managed_agent', 'ai_model'].includes(row.subject_type) ? html`<a href=${'/console/' + (row.subject_type === 'ai_model' ? 'models/' : 'agents/') + encodeURIComponent(row.subject_id)}>Open ${scopes[row.subject_type]}</a>` : nothing}
+      ${row.target_available === false ? this.lostTarget(row) : this.targetLinks(row)}
       ${row.crossing ? html`<a href="/console/inbox?kind=limits">Check Inbox</a>` : html`<p>No confirmed crossing.</p>`}
       <h3>Delivery</h3>
       ${
@@ -1127,11 +1144,13 @@ export class BudgetsView extends LitElement {
     value: string,
     values: Record<string, string>,
     change: (value: string) => void,
-    disabled = false
+    disabled = false,
+    field?: string
   ): TemplateResult {
     return html`<label
       >${label}<select
         aria-label=${label}
+        data-agent-field=${field ?? nothing}
         ?disabled=${disabled}
         @change=${(e: Event) => change((e.target as HTMLSelectElement).value)}
       >
@@ -1157,10 +1176,12 @@ export class BudgetsView extends LitElement {
   private amount(
     label: string,
     value: string,
-    change: (v: string) => void
+    change: (v: string) => void,
+    field?: string
   ): TemplateResult {
     return html`<label
       >${label}<input
+        data-agent-field=${field ?? nothing}
         type="number"
         step="any"
         min="0"
@@ -1199,7 +1220,10 @@ export class BudgetsView extends LitElement {
     return html`<p>
         Choose what counts and when to warn. Existing work may finish.
       </p>
-      <fieldset ?disabled=${this.busy}>
+      <fieldset
+        ?disabled=${this.busy}
+        data-agent-form=${this.selected ? nothing : 'budget.set'}
+      >
         <div class="grid">
           ${this.pick(
             'Scope',
@@ -1214,7 +1238,8 @@ export class BudgetsView extends LitElement {
               else if (!allowsEstimate(scope)) this.count('metered');
               void this.subjects();
             },
-            locked
+            locked,
+            'applies_to'
           )}
           ${allowsEstimate(this.scope) && this.advanced ? this.pick('Counts', this.basis, counts, (v) => this.count(v as BudgetBasis), !!this.selected) : nothing}
           ${this.pick('Period', this.period, periods, (v) => (this.period = v), !!this.selected)}
@@ -1261,11 +1286,16 @@ export class BudgetsView extends LitElement {
           ${
             this.warnOnly
               ? nothing
-              : this.amount('Limit · USD', this.limit, (v) => {
-                  this.limit = v;
-                  if (!this.manualWarning) this.warn = warningSuggestion(v);
-                  this.confirmed = false;
-                })
+              : this.amount(
+                  'Limit · USD',
+                  this.limit,
+                  (v) => {
+                    this.limit = v;
+                    if (!this.manualWarning) this.warn = warningSuggestion(v);
+                    this.confirmed = false;
+                  },
+                  'limit_usd'
+                )
           }
           ${
             this.advance

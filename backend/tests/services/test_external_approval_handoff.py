@@ -12,6 +12,11 @@ from tests.services.test_proxied_tool_error_audit import _setup
 from preloop.services.dynamic_mcp_server import UserContext
 from uuid import uuid4
 
+# Imported before any test replaces the CRUD reads below. A module first
+# imported while a read is replaced keeps the replacement for the rest of the
+# session, and the tests that run after it then read a fake request.
+import preloop.services.approval_service  # noqa: F401
+
 URL = "https://consent.example.com/decide?request=a%2Fb&state=x%2By"
 REFERENCE = "request-example"
 RESULT = {"external_reference": REFERENCE, "grant_reference": "grant-example"}

@@ -99,6 +99,8 @@ class SessionUsageTotals:
     # What Preloop's own requests about the session cost, such as its summary.
     # The list of sessions leaves these out, so they are never in ``spend``.
     internal_spend: Optional[float] = None
+    # Requests that ended in an error, whatever they cost.
+    failed: int = 0
 
 
 def _uuid(value: Any) -> Optional[uuid.UUID]:
@@ -786,6 +788,7 @@ class CRUDWorkCase:
             Totals; zero requests when nothing was metered.
         """
         from ..models.api_usage import ApiUsage
+        from .api_usage import unpriced_execution_condition
         from .runtime_session import _exclude_internal_usage_condition
         from .session_collection import subscription_facts, subscription_values
 
@@ -799,16 +802,13 @@ class CRUDWorkCase:
         if not names:
             return SessionUsageTotals(0, 0, None, None)
         own = _exclude_internal_usage_condition()
-        requests, priced, covered, spend, currency, internal = (
+        requests, priced, failed, covered, spend, currency, internal = (
             db.query(
                 func.count(ApiUsage.id).filter(own),
                 func.count(ApiUsage.id).filter(
-                    own,
-                    or_(
-                        ApiUsage.estimated_cost.is_not(None),
-                        ApiUsage.cost_source == "subscription",
-                    ),
+                    own, unpriced_execution_condition().is_not(True)
                 ),
+                func.count(ApiUsage.id).filter(own, ApiUsage.status_code >= 400),
                 func.count(ApiUsage.id).filter(
                     own, ApiUsage.cost_source == "subscription"
                 ),
@@ -833,6 +833,7 @@ class CRUDWorkCase:
                 else None,
             ),
             float(internal) if internal else None,
+            int(failed or 0),
         )
 
     def agent_owner(self, db: Session, *, account_id: Any, agent_id: Any) -> Any:

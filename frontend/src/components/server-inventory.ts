@@ -1401,7 +1401,7 @@ export class ServerInventory extends LitElement {
             : nothing
         }
         ${this.list ? nothing : html`<sl-menu-item value="agent">Connect an agent</sl-menu-item>`}
-        <sl-menu-item value="setup">Connection setup</sl-menu-item>
+        ${this.list ? nothing : html`<sl-menu-item value="setup">Connection setup</sl-menu-item>`}
         <sl-menu-item value="advanced"
           >What you can call, bulk actions and usage</sl-menu-item
         >
@@ -2002,11 +2002,17 @@ export class ServerInventory extends LitElement {
               ${
                 this.list
                   ? html`<sl-button
-                      size="small"
-                      data-connect-agent
-                      @click=${() => this.toolsAction('agent')}
-                      >Connect an agent</sl-button
-                    >`
+                        size="small"
+                        data-connection-setup
+                        href=${root + '?setup=mcp'}
+                        >Connection setup</sl-button
+                      >
+                      <sl-button
+                        size="small"
+                        data-connect-agent
+                        @click=${() => this.toolsAction('agent')}
+                        >Connect an agent</sl-button
+                      >`
                   : nothing
               }
               ${row && !this.scanned ? this.presetAction(row) : nothing}

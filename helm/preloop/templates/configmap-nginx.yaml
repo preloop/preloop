@@ -310,8 +310,23 @@ data:
             {{- include "preloop.nginxSecurityHeaders" . | nindent 12 }}
             expires 1y;
             add_header Cache-Control "public, immutable";
+            {{- if .Values.console.previousImage }}
+            try_files $uri @previous_assets;
+            {{- else }}
+            try_files $uri =404;
+            {{- end }}
+        }
+        {{- if .Values.console.previousImage }}
+
+        # Hashed files of the build this one replaced, for tabs still open.
+        location @previous_assets {
+            {{- include "preloop.nginxSecurityHeaders" . | nindent 12 }}
+            root /usr/share/nginx/previous;
+            expires 1y;
+            add_header Cache-Control "public, immutable";
             try_files $uri =404;
         }
+        {{- end }}
 
         # Competitor comparison pages (/vs/<slug>): serve the build-time
         # prerendered HTML so crawlers and direct loads get the real page
