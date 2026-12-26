@@ -219,9 +219,11 @@ def read_request(
     the account and conversation locks are taken and never for a message
     that a fixed pattern already resolves, a repeated request, another
     person's conversation or an agent that is unavailable. Nothing is read,
-    and so nothing is charged, for a send the routes below would refuse:
-    every refusal they can know without a lock is checked here first. They
-    authorize the send again afterwards.
+    and so nothing is charged, for a send the routes below would refuse for
+    the conversation's state, its model or its limits: those are checked
+    here first, and the routes authorize the send again afterwards. Only a
+    checkpoint that has expired is found by the send alone, because looking
+    for it loads the checkpoint.
 
     Args:
         db: Session to read with.
@@ -266,6 +268,7 @@ def read_request(
         or existing.state not in {"waiting", "stopped"}
         or crud.find_request(db, existing.id, request_id) is not None
         or admission_notice(existing)
+        or _over_limit(db, existing)
     ):
         return None
     try:
@@ -282,6 +285,23 @@ def read_request(
         flow_id=state["flow_id"],
         conversation_id=conversation_id,
     )
+
+
+def _over_limit(db: Session, row: models.FlowConversation) -> bool:
+    """Whether the send would be refused for the conversation's limits.
+
+    Args:
+        db: Session to read with.
+        row: The conversation the message belongs to.
+
+    Returns:
+        True when its host is gone or its previous run has used up the
+        token, request, spend or wall-clock limit.
+    """
+    flow = crud_flow.get(
+        db, id=row.flow_id, account_id=row.account_id, include_builtin=True
+    )
+    return flow is None or budget_notice(db, row, flow) is not None
 
 
 def _usage(reading: dict[str, Any] | None) -> dict[str, Any] | None:

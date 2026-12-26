@@ -2785,29 +2785,62 @@ def test_the_reading_obeys_the_accounts_rules_for_model_input(
     assert len(seen) == 1 and desk.usage() == {"model_requests": 1}
 
 
+@pytest.mark.parametrize("refusal", ["model", "limit"])
 def test_a_send_that_is_refused_costs_no_reading(
-    desk: Desk, monkeypatch: pytest.MonkeyPatch
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, refusal: str
 ) -> None:
-    """Request reading: a send pinned to another model is refused before it."""
+    """Request reading: a send that will be refused is not read first.
+
+    Refused for a model other than the one the panel showed, and refused
+    because the conversation's previous run used up its wall-clock limit.
+    """
     _deployment_pays(desk)
     _flow(desk.rig)
     row = desk.open("Which of my flows are noisy?")
     threads.runtime_turn(
         desk.rig.db, row, turn=row.turns, answer="None.", finished=True, error=False
     )
+    shown = agent.eligibility(desk.rig.db, desk.rig.user)["model_id"]
+    body = {
+        "message": "Please pause the Review flow.",
+        "request_id": str(uuid4()),
+        "model_id": str(uuid4() if refusal == "model" else shown),
+    }
+    if refusal == "limit":
+        run = crud_flow_execution.get(desk.rig.db, id=row.execution_id)
+        started = datetime.now(UTC) - timedelta(hours=1)
+        crud_flow_execution.update(
+            desk.rig.db,
+            db_obj=run,
+            obj_in={"start_time": started, "end_time": started + timedelta(minutes=5)},
+        )
+        host = crud_flow.get(
+            desk.rig.db,
+            id=row.flow_id,
+            account_id=row.account_id,
+            include_builtin=True,
+        )
+        host.timeout_seconds = 60
+        desk.rig.db.flush()
     seen = _reader(
         monkeypatch, {"kind": "change", "changes": [_change("flow.pause", "Review")]}
     )
     before = ledger.day_totals(desk.rig.db, desk.rig.user.account_id, desk.rig.user.id)
+    usage = [
+        (item.turn, (item.agent_usage or {}).get("model_requests"))
+        for item in threads.messages(desk.rig.db, row.id)
+    ]
     refused = desk.rig.client.post(
-        f"/api/v1/agent/conversations/{row.id}/messages",
-        json={
-            "message": "Please pause the Review flow.",
-            "request_id": str(uuid4()),
-            "model_id": str(uuid4()),
-        },
+        f"/api/v1/agent/conversations/{row.id}/messages", json=body
     )
     assert refused.status_code in {403, 404, 409}, refused.text
+    if refusal == "limit":
+        assert refused.status_code == 409 and "wall-clock" in refused.text
     assert seen == []
     after = ledger.day_totals(desk.rig.db, desk.rig.user.account_id, desk.rig.user.id)
     assert after == before
+    # No turn was admitted, so no model request was counted either.
+    assert [
+        (item.turn, (item.agent_usage or {}).get("model_requests"))
+        for item in threads.messages(desk.rig.db, row.id)
+    ] == usage

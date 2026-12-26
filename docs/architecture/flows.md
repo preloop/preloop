@@ -1229,7 +1229,7 @@ What passes is the turn's grant, fixed before any reading starts. A long
 message, one with a quoted or code block, and a bare "yes" grant nothing.
 On a built-in model the call goes through the hosted meter or is not made.
 The call is made only for a message that will be sent: a turn that is refused
-for its model or its allowance is not read. When the account has rules for
+for its model, its allowance or the conversation's limits is not read. When the account has rules for
 what may be sent to a model, the same check runs on the call's input first,
 and the reading is skipped unless it passes unchanged. The call itself goes
 to the provider directly, not through the gateway.
