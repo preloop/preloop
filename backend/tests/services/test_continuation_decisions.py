@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,75 +23,13 @@ from preloop.services import continuation_workers as workers
 from preloop.services import session_grant
 from tests.continuation_helpers import (
     CALL,
+    Sent,
     agent,
     approval,
     session,
     spawn,
     utcnow,
 )
-
-
-class Sent:
-    """Records what a continuation would send, and refuses on request."""
-
-    def __init__(self, *refuse: str) -> None:
-        self.refuse = set(refuse)
-        self.calls: list[tuple[str, Any, str, dict[str, Any]]] = []
-
-    @property
-    def kinds(self) -> list[str]:
-        """What was sent, in order."""
-        return [call[0] for call in self.calls]
-
-    def text(self, kind: str) -> str:
-        """The text of the one message of a kind."""
-        [found] = [call[2] for call in self.calls if call[0] == kind]
-        return found
-
-    def delivery(
-        self,
-        db: Session,
-        *,
-        user: Any,
-        request: Any,
-        hold: Any,
-        metadata: Any = None,
-        compose: Any = None,
-    ) -> c.Delivery:
-        """Stand in for ``continuation.control_delivery``."""
-
-        def started(kind: str) -> Any:
-            def send(step: c.Step, text: str) -> tuple[str, bool, None, Any]:
-                extra = metadata(step) if metadata else {}
-                if compose is not None:
-                    text = compose(step, text, extra)
-                if kind in self.refuse:
-                    # As the prompt route does when it refuses.
-                    db.rollback()
-                    raise c.DeliveryError(f"The {kind} was refused")
-                if user is None:
-                    raise c.DeliveryError("Only a signed-in person can send a prompt.")
-                self.calls.append((kind, step, text, extra))
-                session_id = step.session_id if kind == "resume" else None
-                return f"cmd-{kind}", False, None, session_id
-
-            return send
-
-        def to_session(session_id: Any, text: str) -> tuple[str, bool, None]:
-            self.calls.append(("session", session_id, text, {}))
-            return "cmd-session", False, None
-
-        def keep(session_id: Any, text: str) -> tuple[str, datetime]:
-            self.calls.append(("keep", session_id, text, {}))
-            return "note-kept", datetime.now(UTC) + timedelta(hours=24)
-
-        return c.Delivery(
-            to_session=to_session,
-            resume=started("resume"),
-            start=started("start"),
-            hold=hold,
-            keep=keep,
-        )
 
 
 @pytest.fixture

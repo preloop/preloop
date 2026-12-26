@@ -1097,6 +1097,12 @@ def _approval_entry(
         "status": status,
         "reason": closed_reason(row),
         "dismissed_by": _dismisser(row, user, voters),
+        # What the decision did next (services/continuation.Receipt), once it
+        # is known. A claim that is still being carried out has no action.
+        "continuation": receipt
+        if isinstance(receipt := rule_context.get("continuation"), dict)
+        and receipt.get("action")
+        else None,
         "seeds_rule": seeds_rule(row, now),
         "asked_locally_on_expiry": rule_context.get("asked_locally_on_expiry") is True,
         # Names the agent only for a prompt Claude Code raised itself, so the

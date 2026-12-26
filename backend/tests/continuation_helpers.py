@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.services import session_grant
+from preloop.services import continuation, session_grant
 from preloop.utils.approval_origin import SESSION_GRANT_MARKER
 
 CALL = {"command": "git push origin main"}
@@ -169,3 +169,68 @@ def approval(
     db.add(row)
     db.flush()
     return row
+
+
+class Sent:
+    """Records what a continuation would send, and refuses on request."""
+
+    def __init__(self, *refuse: str) -> None:
+        self.refuse = set(refuse)
+        self.calls: list[tuple[str, Any, str, dict[str, Any]]] = []
+
+    @property
+    def kinds(self) -> list[str]:
+        """What was sent, in order."""
+        return [call[0] for call in self.calls]
+
+    def text(self, kind: str) -> str:
+        """The text of the one message of a kind."""
+        [found] = [call[2] for call in self.calls if call[0] == kind]
+        return found
+
+    def delivery(
+        self,
+        db: Session,
+        *,
+        user: Any,
+        request: Any,
+        hold: Any,
+        metadata: Any = None,
+        compose: Any = None,
+    ) -> continuation.Delivery:
+        """Stand in for ``continuation.control_delivery``."""
+
+        def started(kind: str) -> Any:
+            def send(step: continuation.Step, text: str) -> tuple[str, bool, None, Any]:
+                extra = metadata(step) if metadata else {}
+                if compose is not None:
+                    text = compose(step, text, extra)
+                if kind in self.refuse:
+                    # As the prompt route does when it refuses.
+                    db.rollback()
+                    raise continuation.DeliveryError(f"The {kind} was refused")
+                if user is None:
+                    raise continuation.DeliveryError(
+                        "Only a signed-in person can send a prompt."
+                    )
+                self.calls.append((kind, step, text, extra))
+                session_id = step.session_id if kind == "resume" else None
+                return f"cmd-{kind}", False, None, session_id
+
+            return send
+
+        def to_session(session_id: Any, text: str) -> tuple[str, bool, None]:
+            self.calls.append(("session", session_id, text, {}))
+            return "cmd-session", False, None
+
+        def keep(session_id: Any, text: str) -> tuple[str, datetime]:
+            self.calls.append(("keep", session_id, text, {}))
+            return "note-kept", datetime.now(UTC) + timedelta(hours=24)
+
+        return continuation.Delivery(
+            to_session=to_session,
+            resume=started("resume"),
+            start=started("start"),
+            hold=hold,
+            keep=keep,
+        )
