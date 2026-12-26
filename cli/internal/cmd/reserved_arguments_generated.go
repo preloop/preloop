@@ -16,6 +16,7 @@ var reservedArguments = map[string]bool{
 	"_preloop_upload_evidence":             true,
 	"_preloop_native_delivery_warning":     true,
 	"_preloop_native_park":                 true,
+	"_preloop_session_grant":               true,
 	"_preloop_native_result_candidates_v1": true,
 	"_preloop_sealed_args":                 true,
 	"_preloop_policy_held_args":            true,

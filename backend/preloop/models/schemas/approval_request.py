@@ -463,6 +463,14 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     answered_by: Optional[str] = None
     requester_name: Optional[str] = None
     server_name: Optional[str] = None
+    # What a decision does next, for the reader. Set on the single-request
+    # read of an open request; None on lists, and when a decision continues
+    # nothing by itself (a flow run). Shape: services/continuation.Plan.
+    if_decided: Optional[Dict[str, Any]] = None
+    # What the first decision did next: action, session_id, name, host,
+    # state (sent, queued, started, failed), reason. None when it continued
+    # nothing. A repeated decision returns this same receipt.
+    continuation: Optional[Dict[str, Any]] = None
     # Read from the row to derive ``delivery_stale``; never serialized.
     delivery_stale_at: Optional[datetime] = Field(None, exclude=True)
 
@@ -668,6 +676,21 @@ class ApprovalEventPublic(BaseModel):
         return self
 
 
+class ContinueWith(BaseModel):
+    """How a decision continues the work, when not by the item's default."""
+
+    action: Literal["reply", "prompt_parent", "resume", "start", "hold"] = Field(
+        ...,
+        description=(
+            "One of the actions the item lists in if_decided. 'hold' with no "
+            "session records the decision only: nothing is resumed or started."
+        ),
+    )
+    session_id: Optional[UUID] = Field(
+        None, description="The session that action names in if_decided, if any"
+    )
+
+
 class ApprovalDecision(BaseModel):
     """Schema for an approval decision or a question answer."""
 
@@ -708,6 +731,14 @@ class ApprovalDecision(BaseModel):
             "On /approve: also approve later calls of this tool by this agent, "
             "for the rest of this session ('session') or until revoked "
             "('always'). Default 'once' approves this call only."
+        ),
+    )
+    continue_with: Optional[ContinueWith] = Field(
+        None,
+        description=(
+            "How the decision continues the work. Omit it for the default the "
+            "item shows in if_decided. A value the item does not list is "
+            "refused with 422."
         ),
     )
 

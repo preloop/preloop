@@ -160,6 +160,11 @@ class InboxEntry:
     # ``requested`` is when it began.
     latest: datetime | None = None
     count: int = 0
+    # What a decision on this item does next, for the reader: the default
+    # action and its alternatives (services/continuation.Plan). None when a
+    # decision continues nothing by itself, and on every row that is not a
+    # waiting approval or question.
+    if_decided: dict[str, Any] | None = None
 
     def key(self, state: str) -> tuple[Any, ...]:
         """Return the stable order key for the tab this row belongs to."""
@@ -197,6 +202,7 @@ class InboxEntry:
             "case_id": self.case_id,
             "fingerprint": self.fingerprint,
             "state": self.state,
+            "if_decided": self.if_decided,
         }
 
 
@@ -2485,6 +2491,11 @@ def read_page(
 
         worker_inbox.mark_delivery(db, user, page)
         worker_inbox.add_last_step(db, user, page, search)
+        # After the delivery marks: the plan decides what an answer does.
+        from preloop.services import continuation, continuation_workers
+
+        continuation.mark_if_decided(db, user, page)
+        continuation_workers.mark_if_decided(db, user, page)
     more = len(candidates) > limit
     next_cursor = (
         binding + "." + encode_cursor(page[-1].key(state)) if more and page else None

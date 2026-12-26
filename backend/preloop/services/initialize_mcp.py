@@ -1083,6 +1083,9 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     # Parked: the run is suspended and will be resumed with
                     # the answer, so this must not read as "no answer".
                     "parked_for_human",
+                    # The wait ended, the question did not: it stays open and
+                    # its answer is delivered later.
+                    "question_open",
                 ):
                     payload["route"] = route_name
                     return ToolResult(

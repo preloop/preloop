@@ -1494,10 +1494,59 @@ class ApprovalService:
             await self._release_parked_executions(approval_request)
             if approval_request.tool_name == DESKTOP_CONTROL_TOOL:
                 await self._apply_desktop_control(approval_request)
-            if getattr(approval_request, "item_kind", None) is not None:
+            continued = await self._continue_after_decision(approval_request)
+            if (
+                getattr(approval_request, "item_kind", None) is not None
+                and not continued
+            ):
                 await self._deliver_item_answer(approval_request)
 
         return approval_request
+
+    async def _continue_after_decision(self, approval_request: ApprovalRequest) -> bool:
+        """Carry out what a person's decision does next. Never raises.
+
+        The decision is committed. A request that a person approved or
+        declined just now continues the work: the asker reads it, its session
+        is resumed, a new one starts, or the decision is kept. Automatic
+        decisions, expiry and cancellation (which is what Dismiss records)
+        continue nothing.
+
+        Args:
+            approval_request: The request, already terminal.
+
+        Returns:
+            True when the continuation plan took over delivery of the answer.
+        """
+        import anyio
+
+        from preloop.services import continuation
+
+        context = continuation.person_deciding()
+        if (
+            context is None
+            or not self.resolved_in_this_call
+            or approval_request.status not in ("approved", "declined")
+            or not continuation.continues(approval_request)
+        ):
+            return False
+        request_id, account_id = approval_request.id, approval_request.account_id
+        try:
+            receipt = await anyio.to_thread.run_sync(
+                continuation.continue_request, request_id, account_id
+            )
+        except Exception:  # noqa: BLE001 - the decision itself is committed
+            logger.error("Continuation of approval %s failed", request_id)
+            return False
+        if receipt is None:
+            return False
+        context.receipt = receipt
+        try:
+            await self.db.refresh(approval_request)
+            await self._end_read_transaction()
+        except Exception:  # noqa: BLE001 - the receipt is stored either way
+            logger.debug("Could not re-read approval %s", request_id)
+        return True
 
     @staticmethod
     def _item_decision_text(
@@ -2068,6 +2117,35 @@ class ApprovalService:
         result: Optional[Dict[str, Any]] = None,
         scope: str = "once",
     ) -> Optional[ApprovalRequest]:
+        """Approve a request as a person, and continue the work it held up.
+
+        See :meth:`_approve_request` for the decision itself. Only this entry
+        point and :meth:`decline_request` are a person's decision; what such a
+        decision does next is in ``services/continuation.py``.
+        """
+        from preloop.services.continuation import PersonDecides
+
+        with PersonDecides(user_id):
+            return await self._approve_request(
+                request_id,
+                comment,
+                user_id=user_id,
+                channel=channel,
+                structured_answer=structured_answer,
+                result=result,
+                scope=scope,
+            )
+
+    async def _approve_request(
+        self,
+        request_id: uuid.UUID,
+        comment: Optional[str] = None,
+        user_id: Optional[uuid.UUID] = None,
+        channel: Optional[str] = None,
+        structured_answer: Optional[dict] = None,
+        result: Optional[Dict[str, Any]] = None,
+        scope: str = "once",
+    ) -> Optional[ApprovalRequest]:
         """Approve an approval request.
 
         If quorum (approvals_required > 1) is configured, this records an approval vote
@@ -2271,6 +2349,26 @@ class ApprovalService:
             return approval_request
 
     async def decline_request(
+        self,
+        request_id: uuid.UUID,
+        comment: Optional[str] = None,
+        user_id: Optional[uuid.UUID] = None,
+        channel: Optional[str] = None,
+        result: Optional[Dict[str, Any]] = None,
+    ) -> Optional[ApprovalRequest]:
+        """Decline a request as a person, and continue the work it held up.
+
+        A decline is an answer: the agent receives it, exactly as an
+        approval. See :meth:`_decline_request` for the decision itself.
+        """
+        from preloop.services.continuation import PersonDecides
+
+        with PersonDecides(user_id):
+            return await self._decline_request(
+                request_id, comment, user_id=user_id, channel=channel, result=result
+            )
+
+    async def _decline_request(
         self,
         request_id: uuid.UUID,
         comment: Optional[str] = None,
@@ -3221,7 +3319,10 @@ class ApprovalService:
         a resume or make a one-shot grant unspendable.
         """
         from preloop.services.native_flow_park import NATIVE_PARK_MARKER
-        from preloop.utils.approval_origin import EXTERNAL_GRANT_MARKER
+        from preloop.utils.approval_origin import (
+            EXTERNAL_GRANT_MARKER,
+            SESSION_GRANT_MARKER,
+        )
 
         from preloop.services.sensitive_data.reference import (
             POLICY_HELD_ARGS_KEY,
@@ -3237,7 +3338,7 @@ class ApprovalService:
         control = {
             key: dict(value)
             for key, value in (tool_args.items() if isinstance(tool_args, dict) else ())
-            if key in (NATIVE_PARK_MARKER, EXTERNAL_GRANT_MARKER)
+            if key in (NATIVE_PARK_MARKER, EXTERNAL_GRANT_MARKER, SESSION_GRANT_MARKER)
             and isinstance(value, dict)
         }
         if control:

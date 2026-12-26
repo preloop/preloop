@@ -27319,13 +27319,17 @@ paths:
       description: 'Send the owner''s answer to the agent that can continue the work.
 
 
-        A running worker reads it itself. A worker that has exited is not resumed:
+        The item says in ``if_decided`` what the answer does: a running worker
 
-        the answer goes to the session that started it. It is delivered as a prompt,
+        reads it itself; else the session that started it takes it as a prompt;
 
-        also in the middle of a turn, and as an operator note only when no managed
+        else the worker''s own session is resumed, or a new one starts in its
 
-        agent can take a prompt for that session.'
+        directory; else the answer is kept as a note. ``continue_with`` picks one
+
+        of the listed alternatives. A repeated answer sends nothing and returns
+
+        the first receipt.'
       operationId: answer_worker_api_v1_console_inbox_workers__spawn_id__answer_post
       security:
       - bearerAuth: []
@@ -62993,7 +62997,6 @@ components:
           - type: number
             exclusiveMinimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,19}0*$)\d{0,10}\.\d{0,8}0*$)
           - type: 'null'
           title: Daily Usd
         tools:
@@ -64366,6 +64369,13 @@ components:
             agent, for the rest of this session (''session'') or until revoked (''always'').
             Default ''once'' approves this call only.'
           default: once
+        continue_with:
+          anyOf:
+          - $ref: '#/components/schemas/ContinueWith'
+          - type: 'null'
+          description: How the decision continues the work. Omit it for the default
+            the item shows in if_decided. A value the item does not list is refused
+            with 422.
       type: object
       title: ApprovalDecision
       description: Schema for an approval decision or a question answer.
@@ -65035,6 +65045,18 @@ components:
           - type: string
           - type: 'null'
           title: Server Name
+        if_decided:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: If Decided
+        continuation:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Continuation
         delivery_stale:
           type: boolean
           title: Delivery Stale
@@ -68037,6 +68059,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -68054,6 +68077,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -68089,6 +68113,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -68100,6 +68125,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -68182,6 +68208,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -68213,6 +68240,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -68229,6 +68257,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -68239,6 +68268,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -68249,6 +68279,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -68283,6 +68314,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -74892,6 +74924,31 @@ components:
       - allowed_recovery_modes
       - warnings
       title: ContinuationPreview
+    ContinueWith:
+      properties:
+        action:
+          type: string
+          enum:
+          - reply
+          - prompt_parent
+          - resume
+          - start
+          - hold
+          title: Action
+          description: 'One of the actions the item lists in if_decided. ''hold''
+            with no session records the decision only: nothing is resumed or started.'
+        session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Session Id
+          description: The session that action names in if_decided, if any
+      type: object
+      required:
+      - action
+      title: ContinueWith
+      description: How a decision continues the work, when not by the item's default.
     ContributionReview:
       properties:
         revision:
@@ -75101,13 +75158,11 @@ components:
         measured:
           anyOf:
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Measured
         reserved:
           anyOf:
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Reserved
         requests:
@@ -79796,20 +79851,24 @@ components:
           title: End
         q:
           type: string
+          maxLength: 500
           title: Q
           default: ''
         group_id:
           anyOf:
           - type: string
+            maxLength: 500
             minLength: 1
           - type: 'null'
           title: Group Id
         actor:
           type: string
+          maxLength: 500
           title: Actor
           default: ''
         agent:
           type: string
+          maxLength: 500
           title: Agent
           default: ''
         user_id:
@@ -79848,25 +79907,30 @@ components:
           default: false
         decision:
           type: string
+          maxLength: 500
           title: Decision
           default: ''
         decider:
           type: string
+          maxLength: 500
           title: Decider
           default: ''
         tool_name:
           type: string
+          maxLength: 500
           title: Tool Name
           default: ''
         tool:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 100
           title: Tool
         outcome:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 20
           title: Outcome
@@ -79880,6 +79944,7 @@ components:
         event_type:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 50
           title: Event Type
@@ -97494,7 +97559,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -97511,7 +97575,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -98362,7 +98425,6 @@ components:
         prices:
           additionalProperties:
             type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           propertyNames:
             enum:
             - monthly
@@ -98373,7 +98435,6 @@ components:
           additionalProperties:
             items:
               type: string
-              pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
             type: array
           propertyNames:
             enum:
@@ -98385,7 +98446,6 @@ components:
           additionalProperties:
             additionalProperties:
               type: string
-              pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
             propertyNames:
               enum:
               - monthly
@@ -100262,7 +100322,6 @@ components:
         amount:
           anyOf:
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           - type: 'null'
           title: Amount
         basis:
@@ -101355,7 +101414,6 @@ components:
         price_override:
           anyOf:
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Price Override
         price:
@@ -101439,7 +101497,6 @@ components:
         monthly_cost:
           anyOf:
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Monthly Cost
         monthly_cost_reason:
@@ -110710,7 +110767,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           - type: 'null'
           title: Price Amount
       additionalProperties: false
@@ -116280,7 +116336,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           - type: 'null'
           title: Price Amount
         price_basis:
@@ -116376,7 +116431,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           - type: 'null'
           title: Price Amount
         price_basis:
@@ -116735,7 +116789,6 @@ components:
         monthly:
           additionalProperties:
             type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           type: object
           title: Monthly
         parent:
@@ -120507,7 +120560,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;
@@ -122333,7 +122385,11 @@ components:
           type: string
           title: Item Id
         delivered_to:
-          $ref: '#/components/schemas/WorkerAnswerTarget'
+          anyOf:
+          - $ref: '#/components/schemas/WorkerAnswerTarget'
+          - type: 'null'
+          description: The session the answer went to. For a new session, the worker
+            it continues. Null when the answer was recorded only.
         delivery:
           type: string
           enum:
@@ -122356,6 +122412,13 @@ components:
           type: string
           title: State
           description: Delivery state of the note or prompt.
+        continuation:
+          additionalProperties: true
+          type: object
+          title: Continuation
+          description: 'What the answer did next: action (reply, prompt_parent, resume,
+            start, hold), session_id, name, host, state (sent, queued, started, failed),
+            reason, fallback_from, until. A repeated answer returns this same receipt.'
       type: object
       required:
       - item_id
@@ -122363,6 +122426,7 @@ components:
       - delivery
       - queued
       - state
+      - continuation
       title: WorkerAnswerReceipt
       description: Where an answer went and how it will be read.
     WorkerAnswerRequest:
@@ -122377,6 +122441,13 @@ components:
           format: uuid
           title: Outcome Id
           description: The declaration being answered (`evidence.outcome_id`).
+        continue_with:
+          anyOf:
+          - $ref: '#/components/schemas/ContinueWith'
+          - type: 'null'
+          description: How the answer continues the work. Omit it for the default
+            the item shows in if_decided. A value the item does not list is refused
+            with 422.
       type: object
       required:
       - answer

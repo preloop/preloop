@@ -537,7 +537,7 @@ def operator_still_authorized(db: Session, record: models.AgentControlCommand) -
     session = crud_runtime_session.get_account_session(
         db, account_id=str(account), runtime_session_id=target
     )
-    if session is None or is_ended_subagent(session):
+    if session is None or ended_subagent_refused(db, session):
         return False
     try:
         ensure_session_visible(db, user, target)
@@ -1075,6 +1075,49 @@ def is_ended_subagent(session: models.RuntimeSession) -> bool:
     )
 
 
+def resumable_worker(db: Session, session: Any) -> bool:
+    """Whether an ended child is a ``preloop spawn`` worker that can be resumed.
+
+    A worker started by ``preloop spawn`` is a process of its own, with its
+    own harness session id and start directory, so its sidecar can resume it
+    like any top-level session. A subagent that lives inside its parent's
+    process has an id shaped ``parent:agent`` or a role, and cannot.
+
+    Args:
+        db: Database session.
+        session: ``RuntimeSession`` row.
+
+    Returns:
+        True only for a spawn-backed session with a native id of its own.
+    """
+    if getattr(session, "subagent_role", None) or not getattr(session, "id", None):
+        return False
+    from preloop.models.crud import session_supervision
+    from preloop.services.agent_session_headers import harness_resume_id
+
+    native = harness_resume_id(
+        str(getattr(session, "session_source_type", "") or ""),
+        str(getattr(session, "session_source_id", "") or ""),
+        getattr(session, "runtime_principal_id", None),
+    )
+    if not native:
+        return False
+    return session_supervision.has_spawn(db, str(session.account_id), session.id)
+
+
+def ended_subagent_refused(db: Session, session: Any) -> bool:
+    """Whether an ended child must be continued through its parent.
+
+    Args:
+        db: Database session.
+        session: ``RuntimeSession`` row.
+
+    Returns:
+        True for an ended subagent that is not a resumable spawned worker.
+    """
+    return is_ended_subagent(session) and not resumable_worker(db, session)
+
+
 def resume_command(session: Any, agent: Any = None) -> Optional[str]:
     """Exact shell command when the launch directory and harness id are known."""
     directory = getattr(session, "start_directory", None)
@@ -1375,7 +1418,7 @@ def resolve_session_control_mode(
         control_heartbeat_is_fresh,
     )
 
-    if is_ended_subagent(session):
+    if ended_subagent_refused(db, session):
         return SessionControlMode("note", "session_ended", ENDED_SUBAGENT_REASON)
     if (
         session.session_source_type == RUNNER_SESSION_SOURCE_TYPE

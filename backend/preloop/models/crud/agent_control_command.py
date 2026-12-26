@@ -326,6 +326,31 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         }
         db.commit()
 
+    def readable_by(
+        self, db: Session, *, account_id: Union[uuid.UUID, str], command_id: str
+    ) -> Optional[AgentControlCommand]:
+        """Read a prompt or note that an account sent, also to a shared agent.
+
+        Args:
+            db: Database session.
+            account_id: The account that sent it.
+            command_id: Its envelope id.
+
+        Returns:
+            The record, or None when this account did not send it.
+        """
+        return db.scalars(
+            select(self.model)
+            .where(
+                or_(
+                    self.model.account_id == account_id,
+                    self.model.consuming_account_id == account_id,
+                ),
+                self.model.command_id == command_id,
+            )
+            .limit(1)
+        ).first()
+
     def get_by_command_id(
         self,
         db: Session,

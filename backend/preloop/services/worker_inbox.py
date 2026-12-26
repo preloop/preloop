@@ -129,6 +129,8 @@ class AnswerDelivery:
     agent_id: UUID | None = None
     #: Set when nothing can reach the session: why, and how to resume it.
     blocked: dict[str, str | None] | None = None
+    #: The control mode's reason code, for a caller that plans by it.
+    reason_code: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """The part a reader needs before and after sending."""
@@ -178,6 +180,7 @@ def answer_delivery(
                 queued=not command or decision.queued or busy,
                 reason=decision.reason,
                 agent_id=agent.id,
+                reason_code=decision.reason_code,
             )
     ended = session.ended_at is not None and not command
     # The codes for which a note still finds a hook of an open native session.
@@ -234,8 +237,11 @@ def _given_answer(
     """What the person typed, taken back out of the stored text."""
     if note is None:
         return None
+    from preloop.services.continuation import answer_in
+
     text = note.body or ((note.envelope or {}).get("payload") or {}).get("text") or ""
-    return text.removeprefix(_parent_preface(spawn, outcome)) or None
+    # A resumed or restarted worker reads more than the answer.
+    return answer_in(text) or text.removeprefix(_parent_preface(spawn, outcome)) or None
 
 
 def _lost(note: models.AgentControlCommand | None, now: datetime) -> str | None:
@@ -610,9 +616,14 @@ def answered_entries(
         parent = sessions.get(spawn.parent_session_id)
         evidence = _evidence(spawn, outcome, "needs_owner", parent)
         reader = sessions.get(answer.note.runtime_session_id) if answer.note else None
+        from preloop.services.continuation_workers import receipt_in
+
+        receipt = receipt_in(answer.fingerprint, outcome.id) or {}
         evidence.update(
             status="approved",
-            comment=_given_answer(spawn, outcome, answer.note),
+            comment=_given_answer(spawn, outcome, answer.note) or receipt.get("answer"),
+            # What the answer did next, as the answer route returned it.
+            continuation={k: v for k, v in receipt.items() if k != "answer"} or None,
             answered_by=people.get(answer.answered_by_id),
             answer_to=_reader(
                 "worker" if reader.id == spawn.runtime_session_id else "parent",

@@ -20,12 +20,16 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, Optional, Tuple, overload
+from typing import Any, Dict, Literal, Optional, Tuple, overload
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from preloop.utils.approval_origin import AGENT_TOOL_SOURCE, TOOL_ORIGIN_MARKER
+from preloop.utils.approval_origin import (
+    AGENT_TOOL_SOURCE,
+    SESSION_GRANT_MARKER,
+    TOOL_ORIGIN_MARKER,
+)
 from preloop.utils.reserved_arguments import argument_name_error
 from preloop.models import models
 from preloop.models.crud.approval_workflow import (
@@ -56,6 +60,7 @@ from preloop.services.approval_workflow_service import (
     AGENT_TOOL_APPROVALS_WORKFLOW_NAME,
     new_native_approval_workflow,
 )
+from preloop.services import session_grant
 from preloop.services.external_approval import agent_visible_comment
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_FLOWS,
@@ -1199,6 +1204,31 @@ async def request_agent_permission(
         ):
             return ("allow", "", None, False)
 
+        if (
+            flow_execution_id is None
+            and managed_agent_id is not None
+            and runtime_session_id is not None
+        ):
+            # A person approved this exact call after its caller had gone.
+            # Deny rules were applied above and the credential was checked
+            # before this function; the emergency stop is checked here, so
+            # all three win over the grant.
+            granted = await _spend_late_grant(
+                db,
+                account_id=account_id,
+                managed_agent_id=managed_agent_id,
+                runtime_session_id=runtime_session_id,
+                tool_name=tool_name,
+                tool_input=tool_input,
+            )
+            if granted:
+                return (
+                    "allow",
+                    f"Approved in Preloop (approval request {granted}); allowed once",
+                    granted,
+                    False,
+                )
+
         prompt_mode = CLAUDE_CODE_PROMPTS_ASK
         if claude_code_prompt and matched_require is None:
             prompt_mode = await claude_code_prompts_mode(
@@ -1325,6 +1355,16 @@ async def request_agent_permission(
                 )
                 if delivery_warning:
                     stamps[NATIVE_DELIVERY_WARNING] = delivery_warning
+            if (
+                flow_execution_id is None
+                and managed_agent_id is not None
+                and runtime_session_id is not None
+            ):
+                # The fingerprint of the exact call, so that an approval that
+                # comes after this hook has gone can allow it once.
+                stamps[SESSION_GRANT_MARKER] = session_grant.grant_marker(
+                    tool_name, tool_input
+                )
             if flow_execution_id is not None:
                 workflow_for_window = workflow
                 await db.run_sync(end_read_transaction)
@@ -1583,6 +1623,13 @@ async def request_agent_permission(
             status = req.status
             comment = agent_visible_comment(req)
         if status == "approved":
+            # This call is the approved call. Record that it took the
+            # approval, so the same approval cannot allow a second run.
+            await run_db_off_loop(
+                lambda: session_grant.taken_by_waiting_call(
+                    account_id=account_id, request_id=request_id
+                )
+            )
             return ("allow", comment or "", request_id, False)
         if status in ("declined", "cancelled"):
             return ("deny", comment or f"Approval {status}", request_id, False)
@@ -1590,6 +1637,50 @@ async def request_agent_permission(
             return ("deny", comment or "Approval expired", request_id, True)
 
     return ("deny", "Approval request timed out", request_id, True)
+
+
+async def _spend_late_grant(
+    db: Any,
+    *,
+    account_id: str,
+    managed_agent_id: Any,
+    runtime_session_id: Any,
+    tool_name: str,
+    tool_input: Dict[str, Any],
+) -> Optional[str]:
+    """Spend a late approval of exactly this call, unless tools are halted.
+
+    Args:
+        db: The hook's async session.
+        account_id: Owning account.
+        managed_agent_id: Agent that makes the call.
+        runtime_session_id: Session that makes the call.
+        tool_name: Native tool name.
+        tool_input: Tool arguments as the hook sent them.
+
+    Returns:
+        The approval request id spent, or None. None also when the halt
+        state cannot be read: a grant is never honoured on a guess.
+    """
+    from preloop.api.loop_safety import run_db_off_loop
+    from preloop.services.kill_switch import tools_halted_async
+
+    try:
+        if await tools_halted_async(db, account_id):
+            return None
+    except Exception:  # noqa: BLE001 - fail closed, the call asks again
+        logger.error("Halt state unreadable; a late grant was not considered")
+        return None
+    await db.run_sync(end_read_transaction)
+    return await run_db_off_loop(
+        lambda: session_grant.spend(
+            account_id=account_id,
+            managed_agent_id=managed_agent_id,
+            runtime_session_id=runtime_session_id,
+            tool_name=tool_name,
+            tool_input=tool_input,
+        )
+    )
 
 
 #: Reason given while an external call waits for its first approval.

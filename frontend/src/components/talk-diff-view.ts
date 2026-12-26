@@ -123,13 +123,13 @@ export class TalkDiffView extends LitElement {
         () =>
           html`<pre>
 ${file.lines.map(
-              (line) =>
-                html`<span class="line ${line.kind}" data-kind=${line.kind}
-                  ><span class="sign"
-                    >${line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}</span
-                  >${line.text}</span
-                >`
-            )}</pre>`
+  (line) =>
+    html`<span class="line ${line.kind}" data-kind=${line.kind}
+      ><span class="sign"
+        >${line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}</span
+      >${line.text}</span
+    >`
+)}</pre>`
       )}
     </div>`;
   }
