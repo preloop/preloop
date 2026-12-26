@@ -27,7 +27,10 @@ export function spendCopy(access: AgentAccess): string | null {
   // amount would read as "this cost nothing", so none is shown.
   if (access.estimate && spent === 0 && !held)
     return 'no cost recorded (estimate, billed by your provider).';
-  const parts = [`${formatUsd(spent)} spent`];
+  const total = Number(access.daily_usd ?? 0);
+  const of =
+    access.model_capped !== false && total > 0 ? ` of ${formatUsd(total)}` : '';
+  const parts = [`${formatUsd(spent)} spent${of}`];
   if (held)
     parts.push(`${formatUsd(reserved)} reserved for requests in progress`);
   const note = access.estimate ? ' (estimate, billed by your provider)' : '';
@@ -37,18 +40,19 @@ export function spendCopy(access: AgentAccess): string | null {
 const REVIEWS = 'Changes waiting for your review can still be approved.';
 
 function clock(when: Date): string {
-  return when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return when.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  });
 }
 
-/** Add the person's own time wherever the server names the reset in UTC. */
+/** Name the reset in the person's own time and zone. The server says it in UTC. */
 export function withLocalReset(text: string, now = new Date()): string {
   const reset = new Date(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)
   );
-  return text.replace(
-    /midnight UTC(?! \()/g,
-    `midnight UTC (${clock(reset)} your time)`
-  );
+  return text.replace(/midnight UTC/g, clock(reset));
 }
 
 /** Whether only the day's amount stands in the way of another answer. */

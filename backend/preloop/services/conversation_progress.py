@@ -24,6 +24,35 @@ USING = "Using a tool: "
 STARTING = "Starting the workspace"
 QUEUED = "Waiting for a free workspace. This account is at its limit of running work"
 
+
+def queued_label(
+    *, flow_runs: int = 0, conversations: int = 0, others: bool = False, closing: bool
+) -> str:
+    """Say what a waiting question waits for, without a time nobody can promise.
+
+    Args:
+        flow_runs: Runs in progress of flows this person may see.
+        conversations: Their own other conversations that hold a workspace.
+        others: Something they may not see also holds one.
+        closing: A workspace is stopping, so its place is about to be free.
+    """
+    if closing:
+        return "Another workspace is closing. Your question starts right after it"
+    parts = []
+    if flow_runs:
+        verb = "run is" if flow_runs == 1 else "runs are"
+        parts.append(f"{flow_runs} flow {verb} in progress")
+    if conversations:
+        verb = "is" if conversations == 1 else "are"
+        parts.append(f"{conversations} of your conversations {verb} open")
+    if others:
+        parts.append("other work is running in this account")
+    if not parts:
+        return QUEUED
+    said = " and ".join((", ".join(parts[:-1]), parts[-1])) if parts[1:] else parts[0]
+    return f"Waiting for a free workspace: {said}"
+
+
 #: Plain names for the tools of the built-in agent.
 TOOL_NAMES = {
     "preloop_find_operations": "find what Preloop can do",
@@ -67,6 +96,7 @@ def progress(
     message: models.FlowConversationMessage | None,
     *,
     queued: bool = False,
+    waiting_for: str = QUEUED,
     now: datetime | None = None,
 ) -> dict[str, Any] | None:
     """Project the open turn's current step for a client.
@@ -75,6 +105,7 @@ def progress(
         row: The conversation.
         message: Its latest turn.
         queued: The run waits because the account is at its running limit.
+        waiting_for: What it waits for, in the words of ``queued_label``.
         now: Current time, for tests.
 
     Returns:
@@ -89,7 +120,7 @@ def progress(
         return None
     phase, label = "thinking", THINKING
     if row.state == "starting":
-        phase, label = ("queued", QUEUED) if queued else ("starting", STARTING)
+        phase, label = ("queued", waiting_for) if queued else ("starting", STARTING)
     elif row.notice.startswith(PREFIX):
         step = row.notice.removeprefix(PREFIX).removesuffix(".")
         if step.startswith(USING):

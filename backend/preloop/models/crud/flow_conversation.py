@@ -701,6 +701,7 @@ TURN_FAILURES = {
         "This question took more steps than one turn allows. Ask again to go on "
         "from here, or ask for one part of it."
     ),
+    "no_answer": "The agent stopped before it had an answer. Ask again.",
     "model_unavailable": (
         "The model could not be reached. Ask again in a moment, or choose another "
         "model in Models."

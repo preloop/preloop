@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models import crud, models
-from preloop.models.crud import crud_flow, crud_flow_execution
+from preloop.models.crud import agent_slots, crud_flow, crud_flow_execution
 from preloop.models.db.session import get_db_session
 from preloop.models.schemas.flow_execution import FlowExecutionUpdate
 from preloop.services.flow_execution_dispatcher import (
@@ -620,6 +620,7 @@ async def claim_and_run_execution(
     """
     from preloop.services.execution_concurrency import (
         ACCOUNT_CAP_NAK_DELAY_SECONDS,
+        QUESTION_NAK_DELAY_SECONDS,
         QUEUED_REASON_ACCOUNT_CAP,
     )
 
@@ -652,17 +653,23 @@ async def claim_and_run_execution(
             # account_concurrency_cap is still on the row, nack anyway:
             # redelivery is safer than dropping still-PENDING work.
             if queued_reason == QUEUED_REASON_ACCOUNT_CAP:
+                delay = (
+                    QUESTION_NAK_DELAY_SECONDS
+                    if agent_slots.is_question(db, execution_id)
+                    else ACCOUNT_CAP_NAK_DELAY_SECONDS
+                )
                 logger.info(
                     "Execution %s held back by the account concurrency cap; "
                     "returning it to the stream for redelivery in %ss",
                     execution_id_str,
-                    ACCOUNT_CAP_NAK_DELAY_SECONDS,
+                    delay,
                 )
                 if nak is not None:
-                    await nak(ACCOUNT_CAP_NAK_DELAY_SECONDS)
+                    await nak(delay)
                 return {
                     "status": "account_cap_queued",
                     "execution_id": execution_id_str,
+                    "retry_seconds": delay,
                 }
             logger.info(
                 "Could not claim execution %s (already owned or not active); skipping",

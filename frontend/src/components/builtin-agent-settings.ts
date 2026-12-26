@@ -16,6 +16,7 @@ import {
   consoleDialogMotion,
 } from '../console-transition';
 import { askPreloopAgent } from './agent-ask';
+import { withLocalReset } from './agent-day';
 import {
   isNewConsole,
   getConsolePreferences,
@@ -665,7 +666,8 @@ export class BuiltinAgentSettings extends LitElement {
           count_only,
           cursor,
           limit,
-          include_snippet_text: false,
+          // The first words tell the rows apart. Only their writer has a row.
+          include_snippet_text: true,
         },
         'POST'
       );
@@ -1103,7 +1105,7 @@ export class BuiltinAgentSettings extends LitElement {
       case 'cost':
         return html`<section class="links">
           <h2>Your daily allowance</h2>
-          ${data.model_capped === false ? this.item('No cap', 'The account’s own key pays for its default model.') : this.item(data.remaining_usd === null ? 'No cap set' : formatUsd(Number(data.remaining_usd)) + ' left', 'Includes reserved requests. Resets at midnight UTC.')}
+          ${data.model_capped === false ? this.item('No cap', 'The account’s own key pays for its default model.') : this.item(data.remaining_usd === null ? 'No cap set' : formatUsd(Number(data.remaining_usd)) + ' left', withLocalReset('Includes reserved requests. Resets at midnight UTC.'))}
           ${data.can_cost ? html`<a href="/console/spend">Open Spend</a>` : nothing}
         </section>`;
       case 'extensions':
@@ -1338,7 +1340,7 @@ export class BuiltinAgentSettings extends LitElement {
       <header>
         ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
         ${this.error && !this.dialog?.open ? html`<div class="info" role="alert">${this.error} ${this.retryRead ? html`<sl-button @click=${this.load}>Retry</sl-button>` : nothing}</div>` : nothing}
-        ${data && !data.available ? html`<div class="info">${data.reason === 'no_model' ? setup : reasons[data.reason]} ${!data.model && data.can_choose_model && ['no_model', 'account_off'].includes(data.reason) ? html`<a href="/console/models">Open Models</a>` : nothing}</div>` : nothing}
+        ${data && !data.available ? html`<div class="info">${data.reason === 'no_model' ? setup : withLocalReset(reasons[data.reason] ?? '')} ${!data.model && data.can_choose_model && ['no_model', 'account_off'].includes(data.reason) ? html`<a href="/console/models">Open Models</a>` : nothing}</div>` : nothing}
         ${
           data && this.page === 'agent'
             ? html`<div class="facts">

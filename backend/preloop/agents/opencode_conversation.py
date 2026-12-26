@@ -57,12 +57,16 @@ REFUSALS = (
     ("budget", "budget"),
 )
 SESSION_TITLE = "Preloop agent"
+#: The name of the tool server in the OpenCode configuration.
+TOOL_SERVER = "preloop"
 SESSION_ID_FILE = Path("/tmp/preloop-cli-session-id")
 PLUGIN_PACKAGE = "@opencode-ai/plugin"
 # OpenCode accepts a request that arrives while it boots and never answers it.
 # A long client timeout turned that one lost request into the whole start-up.
 HEALTH_TIMEOUT_SECONDS = 0.5
 START_DEADLINE_SECONDS = 60.0
+# How long a turn after one that was cut short waits for each tool request.
+CONNECT_WAIT_SECONDS = 5.0
 # A changed answer or step is sent at most this often, and the stop request is
 # read at least once a second.
 SNAPSHOT_SECONDS = 0.3
@@ -120,6 +124,29 @@ def connect_tools(server_url: str) -> None:
         request(server_url + "/mcp")
     except (OSError, ValueError):
         return
+
+
+def reconnect_tools(server_url: str) -> bool:
+    """Make the live server read its tools again, before the next model request.
+
+    Tools are granted only while a turn is open, and the server keeps the list
+    it read first. A list read after a Stop is empty, so every later turn would
+    reach the model without tools and it would write its calls as text.
+
+    Returns:
+        Whether the server connected again, so the list belongs to this turn.
+    """
+    try:
+        for action in ("disconnect", "connect"):
+            request(
+                server_url + f"/mcp/{TOOL_SERVER}/{action}",
+                {},
+                timeout=CONNECT_WAIT_SECONDS,
+            )
+        status = request(server_url + "/mcp", timeout=CONNECT_WAIT_SECONDS) or {}
+    except (OSError, ValueError):
+        return False
+    return (status.get(TOOL_SERVER) or {}).get("status") == "connected"
 
 
 class TurnText:
@@ -309,8 +336,12 @@ def run_turn(
     turn: int,
     session_id: str,
     events: queue.Queue[dict[str, Any] | None],
-) -> str:
-    """Submit a turn to the existing server and durably publish answer snapshots."""
+) -> tuple[str, bool]:
+    """Submit a turn to the existing server and durably publish answer snapshots.
+
+    Returns:
+        The native session, and whether the turn came to its own end.
+    """
     command = [
         "opencode",
         "run",
@@ -457,7 +488,7 @@ def run_turn(
         raise OpenCodeRuntimeError("OpenCode did not finish the conversation turn")
     # Where a person waits, only the turn failed: the live server takes the next.
     print("PRELOOP_AGENT_SESSION opencode " + session_id, flush=True)
-    return session_id
+    return session_id, not (failed or interrupted)
 
 
 def main() -> int:
@@ -510,12 +541,14 @@ def main() -> int:
             title = {"title": SESSION_TITLE} if named else {}
             session_id = request(server_url + "/session", title)["id"]
         SESSION_ID_FILE.write_text(session_id)
+        connecting: threading.Thread | None = None
         if first_turn:
             # A waiting workspace must not do this: its tools are granted only
             # while a turn is open, and the server keeps the list it reads first.
-            threading.Thread(
+            connecting = threading.Thread(
                 target=connect_tools, args=(server_url,), daemon=True
-            ).start()
+            )
+            connecting.start()
         print("PRELOOP_AGENT_SESSION opencode " + session_id, flush=True)
         events: queue.Queue[dict[str, Any] | None] = queue.Queue()
         stream = urllib.request.urlopen(server_url + "/event", timeout=30)
@@ -523,14 +556,24 @@ def main() -> int:
 
         used = False
         unread = ""
+        # The last turn was cut short, so its tool list may have been read late.
+        stale_tools = False
 
         def submit(prompt: str, turn: int) -> None:
             """Submit through the existing OpenCode transport."""
-            nonlocal session_id, used, unread
+            nonlocal session_id, used, unread, stale_tools
             used = True
+            if stale_tools:
+                if connecting is not None:
+                    # Its answer must not arrive after the new list.
+                    connecting.join(CONNECT_WAIT_SECONDS)
+                stale_tools = not reconnect_tools(server_url)
             before = last_message_id(server_url, session_id)
             prompt = unread + prompt
-            session_id = run_turn(server_url, model, prompt, turn, session_id, events)
+            session_id, completed = run_turn(
+                server_url, model, prompt, turn, session_id, events
+            )
+            stale_tools = stale_tools or not completed
             # A turn stopped before the server stored it would take its words,
             # and the first one the agent's instructions, out of the session.
             kept = last_message_id(server_url, session_id) != before

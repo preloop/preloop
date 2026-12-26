@@ -2056,7 +2056,9 @@ class FlowTriggerService:
                 )
                 if result["status"] != "account_cap_queued":
                     return
-                await asyncio.sleep(ACCOUNT_CAP_NAK_DELAY_SECONDS)
+                await asyncio.sleep(
+                    result.get("retry_seconds", ACCOUNT_CAP_NAK_DELAY_SECONDS)
+                )
 
         async def dispatch() -> None:
             """Publish or start the local task on the application loop."""
