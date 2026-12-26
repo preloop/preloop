@@ -8,9 +8,7 @@ import {
   type WriteApproval,
   type WritePreview,
 } from '../../components/code-execution-review';
-import './code-flow-view';
-import { currentConsoleSession } from '../../console-session';
-import { hasPermission } from '../../permissions';
+import { canSaveCodeFlow } from './code-flow-view';
 import { fetchWithAuth } from '../../api';
 import { REST_API_PREFIX } from '../../api-path';
 import { Router } from '../../router';
@@ -455,7 +453,7 @@ export class CodeExecutionsView extends LitElement {
             call.tool_name &&
             call.schema_digest
         ) &&
-        hasPermission(currentConsoleSession()?.permissions, 'create_flows')
+        canSaveCodeFlow()
           ? keyed(
               run.execution_id,
               html`<code-flow-view

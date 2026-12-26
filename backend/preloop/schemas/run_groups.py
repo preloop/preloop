@@ -198,6 +198,7 @@ class FlowGroupMember(BaseModel):
 
     id: UUID
     name: str
+    agent_type: str
     is_enabled: bool
     is_preset: bool
     is_shared: bool

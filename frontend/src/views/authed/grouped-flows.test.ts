@@ -921,6 +921,61 @@ describe('Grouped Flows and retirement on the new console', () => {
     expect(next[next.length - 1].searchParams.get('cursor')).to.equal('50');
   });
 
+  it('opens reviewed versions and pins manual starts in grouped flows', async () => {
+    localStorage.setItem('preloop.console.flows.group', 'preset');
+    members = [
+      member(1, { agent_type: 'mcp_code' }),
+      member(2, { agent_type: 'mcp_code', trigger_event_source: 'schedule' }),
+      member(3, { agent_type: 'mcp_code', is_enabled: false }),
+    ];
+    const view = await mount();
+    const root = groupRoot(view);
+    await waitUntil(() => root.querySelector('button.toggle'));
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => root.querySelectorAll('.member').length === 3);
+    const rows = [...root.querySelectorAll('.member')];
+    for (const i of [1, 2, 0]) {
+      const row = rows[i];
+      expect(row.querySelector('a.name')!.getAttribute('href')).to.equal(
+        '/console/code-flows/flow-' + (i + 1)
+      );
+      row.querySelector<HTMLButtonElement>('.menu > button')!.click();
+      await groups(view)!.updateComplete;
+      const menu = [...row.querySelectorAll<HTMLElement>('[role=menuitem]')];
+      const labels = menu.map((item) => item.textContent!.trim());
+      expect(labels).not.to.include('Pause');
+      expect(labels).not.to.include('Resume');
+      if (i === 1) expect(labels).not.to.include('Run now');
+      if (i === 0) {
+        sinon.stub(Router, 'go');
+        menu[labels.indexOf('Run now')].click();
+        await waitUntil(() => posts.length === 1);
+        const request = fetchStub
+          .getCalls()
+          .find((call) =>
+            String(call.args[0]).endsWith('/flows/flow-1/trigger')
+          )!;
+        expect(new Headers(request.args[1].headers).get('If-Match')).to.equal(
+          '"3"'
+        );
+        expect(request.args[1].body).to.equal(undefined);
+      }
+    }
+  });
+
+  it('excludes pause and resume from a mixed flat Code Mode selection', async () => {
+    summaries = () => [summary(1, { agent_type: 'mcp_code' }), summary(2)];
+    const view = await mount();
+    await waitUntil(() => view.rows.length === 2);
+    view.selection.toggle('flow-1');
+    view.selection.toggle('flow-2');
+    await view.updateComplete;
+    const actions = view['bulkActions'].map((item) => item.id);
+    expect(actions).to.include('retire');
+    expect(actions).not.to.include('pause');
+    expect(actions).not.to.include('resume');
+  });
+
   it('keeps local actions and distinguishes unavailable history from zero', async () => {
     localStorage.setItem('preloop.console.flows.group', 'preset');
     unavailable = true;

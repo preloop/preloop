@@ -250,6 +250,8 @@ const FAILURES: ReadonlySet<WorkItemOutcome> = new Set([
 const REASONS: Record<string, string> = {
   no_permission: 'You do not have permission.',
   preset: 'Saved preset. Use it to create a flow.',
+  code_flow_review_required:
+    'Open the Code Mode flow to review activation or disable it.',
   shared_flow: 'Shared with this account. Only the owner can change it.',
   scope_changed: 'No longer matches the selection.',
   not_owner: 'Only its owner can change it.',

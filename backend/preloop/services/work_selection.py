@@ -261,6 +261,8 @@ def _flow_outcome(db: Session, flow: Any, action: str) -> Tuple[str, Optional[st
     # preset retired before this distinction was made.
     if flow.is_preset and action != "restore":
         return "blocked", "preset"
+    if action in ("pause", "resume") and flow.agent_type == "mcp_code":
+        return "blocked", "code_flow_review_required"
     retired = flow.retired_at is not None
     if action == "pause":
         if retired:

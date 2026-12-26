@@ -1103,6 +1103,8 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             reason.in_(("repair_runtime_failed", "turn_budget_exhausted")),
         )
         kind = case(
+            # Code Mode accepts new reviewed starts only, never replay.
+            (FlowExecution.agent_type == "mcp_code", "blocked"),
             (parked, "blocked"),
             (manual, "manual_repair"),
             (

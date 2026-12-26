@@ -87189,6 +87189,9 @@ components:
         name:
           type: string
           title: Name
+        agent_type:
+          type: string
+          title: Agent Type
         is_enabled:
           type: boolean
           title: Is Enabled
@@ -87238,6 +87241,7 @@ components:
       required:
       - id
       - name
+      - agent_type
       - is_enabled
       - is_preset
       - is_shared
