@@ -25,7 +25,14 @@ from preloop.services.agent_control_dispatch import (
     ended_subagent_refused,
     resumable_worker,
 )
-from tests.continuation_helpers import Sent, agent, approval, session, spawn
+from tests.continuation_helpers import (
+    Sent,
+    agent,
+    approval,
+    committed_owner,
+    session,
+    spawn,
+)
 
 
 @pytest.fixture
@@ -410,8 +417,6 @@ def test_two_reports_of_one_failure_at_once_start_one_new_session(
     db_engine: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two connections race for the follow-up; one starts the session."""
-    from preloop.models.crud import crud_account, crud_user
-
     monkeypatch.undo()  # this test uses real, separate connections
     factory = sessionmaker(bind=db_engine)
     monkeypatch.setattr(
@@ -441,21 +446,7 @@ def test_two_reports_of_one_failure_at_once_start_one_new_session(
 
     monkeypatch.setattr(c, "control_delivery", delivery)
     with factory() as db:
-        account = crud_account.create(
-            db, obj_in={"organization_name": "Race", "is_active": True}
-        )
-        user = crud_user.create(
-            db,
-            obj_in={
-                "account_id": account.id,
-                "email": f"{uuid.uuid4().hex}@example.com",
-                "username": f"race-{uuid.uuid4().hex}",
-                "is_active": True,
-                "email_verified": True,
-                "hashed_password": "x",
-                "user_source": "local",
-            },
-        )
+        user = committed_owner(db)
         owner = agent(db, user)
         asker = session(db, owner)
         row = approval(db, asker, owner)

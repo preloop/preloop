@@ -25,6 +25,40 @@ def utcnow() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def committed_owner(db: Session) -> models.User:
+    """An account and its owner, for tests that use separate connections.
+
+    The owner role matters where roles are enforced: without it nobody may
+    resume or start a session, and the decision is only kept.
+    """
+    from preloop.models.crud import (
+        crud_account,
+        crud_role,
+        crud_user,
+        crud_user_role,
+    )
+
+    account = crud_account.create(
+        db, obj_in={"organization_name": "Race", "is_active": True}
+    )
+    user = crud_user.create(
+        db,
+        obj_in={
+            "account_id": account.id,
+            "email": f"{uuid.uuid4().hex}@example.com",
+            "username": f"race-{uuid.uuid4().hex}",
+            "is_active": True,
+            "email_verified": True,
+            "hashed_password": "x",
+            "user_source": "local",
+        },
+    )
+    role = crud_role.get_by_name(db, name="owner")
+    if role:
+        crud_user_role.create(db, obj_in={"user_id": user.id, "role_id": role.id})
+    return user
+
+
 def agent(db: Session, user: models.User, **values: Any) -> models.ManagedAgent:
     """A Claude Code agent enrolled on ``example-host`` with a connected sidecar."""
     from preloop.models.crud import crud_managed_agent_enrollment
