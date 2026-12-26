@@ -467,20 +467,26 @@ def test_unfinished_hold_expires_and_can_still_settle(
     assert chat.totals() == (MEASURED + Decimal("0.001"), 0)
 
 
-def test_other_request_shapes_end_their_hold(chat: Chat) -> None:
+def test_other_request_shapes_end_their_hold(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Complete answers and unsupported adapters follow the same rule."""
     chat.provider.script = [503, 503, 503]
     assert chat.ask(stream=False, stream_options=None).is_server_error
     assert len(chat.holds()) == 3 and chat.totals() == (0, 0)
     assert all(body["max_tokens"] == 8192 for body in chat.provider.bodies)
     embedding = {"model": chat.body()["model"], "input": "Help me"}
-    chat.provider.script = [400]
-    refused = chat.fx.client.post(
-        "/openai/v1/embeddings",
-        json=embedding,
-        headers={"Authorization": f"Bearer {chat.token}"},
-    )
+    headers = {"Authorization": f"Bearer {chat.token}"}
+    chat.provider.script = [400, "hang"]
+    path = "/openai/v1/embeddings"
+    refused = chat.fx.client.post(path, json=embedding, headers=headers)
     assert refused.is_client_error and chat.totals() == (0, 0)
+    monkeypatch.setattr(budget, "AGENT_UPSTREAM_SECONDS", 0.3)
+    started = time.monotonic()
+    silent = chat.fx.client.post(path, json=embedding, headers=headers)
+    assert silent.is_server_error and time.monotonic() - started < 8
+    hold = chat.holds()[-1]
+    assert hold.measured == hold.maximum and chat.totals()[1] == 0
 
 
 def _report(chat: Chat, **fields: Any) -> None:

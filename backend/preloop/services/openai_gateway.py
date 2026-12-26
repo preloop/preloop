@@ -14924,8 +14924,10 @@ class OpenAIGatewayService:
             body.pop(key, None)
         if output_key:
             body[output_key] = needed[1]
-        if output_key == "max_tokens":
+        if output_key != "max_output_tokens":
+            # A native request takes its timeout beside its JSON body.
             body.update(self._agent_timeout())
+        if output_key == "max_tokens":
             supported = litellm.get_supported_openai_params(model=body.get("model", ""))
             if supported and not {"max_tokens", "max_completion_tokens"} & set(
                 supported
