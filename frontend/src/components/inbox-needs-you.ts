@@ -55,6 +55,8 @@ import {
 } from './inbox-decision';
 import './inbox-discovery';
 import { isWorkerRow } from './inbox-worker';
+import './inbox-dismiss';
+import { inboxClosed } from '../console-inbox-dismiss';
 import {
   dismissBody,
   dismissChoices,
@@ -261,7 +263,7 @@ type Page = {
 type HomeReader = ReturnType<typeof homeInboxReader>;
 type Badge = Pick<InboxCounts, 'waiting' | 'partial' | 'decisions'> &
   Partial<Pick<InboxCounts, 'by_kind'>>;
-type Slot = InboxRow | { height: number } | { settled: DecidedLine };
+type Slot = InboxRow | { height: number } | { line: DecidedLine };
 
 /** Confirmations kept on Home at once; the oldest line leaves first. */
 const SETTLED_LIMIT = 3;
@@ -1197,7 +1199,7 @@ export class InboxNeedsYou extends LitElement {
     slots.forEach((slot, i) => {
       if (!('id' in slot)) {
         // Nothing waits any more: only the confirmations are worth space.
-        if (next.length || 'settled' in slot) kept.push(slot);
+        if (next.length || 'line' in slot) kept.push(slot);
         return;
       }
       const fresh = next.find((item) => sameItem(slot, item));
@@ -1224,7 +1226,7 @@ export class InboxNeedsYou extends LitElement {
 
   /** Lines that say what this person decided here. */
   private get settled(): boolean {
-    return !!this.pending?.some((slot) => 'settled' in slot);
+    return !!this.pending?.some((slot) => 'line' in slot);
   }
 
   /** Something changed that the kept slots do not show yet. */
@@ -1299,11 +1301,11 @@ export class InboxNeedsYou extends LitElement {
       this.pending = this.pending?.map(swap);
     }
     this.pending = this.pending?.map((slot) =>
-      'settled' in slot && slot.settled.id === id
+      'line' in slot && slot.line.id === id
         ? {
-            settled: {
-              ...slot.settled,
-              text: settledText(slot.settled.text, news),
+            line: {
+              ...slot.line,
+              text: settledText(slot.line.text, news),
             },
           }
         : slot
@@ -1317,18 +1319,17 @@ export class InboxNeedsYou extends LitElement {
    */
   private onDecided(event: CustomEvent<InboxDecidedDetail>): void {
     this.deciding = false;
-    const { id, text, href, linkLabel } = event.detail;
+    const { id, text, href, linkLabel, undo } = event.detail;
     const article = this.renderRoot.querySelector<HTMLElement>(
       `article[data-id="${CSS.escape(id)}"]`
     );
     if (article?.matches(':focus-within')) this.focusSettled = id;
-    const line: Slot = { settled: { id, text, href, linkLabel } };
+    const line: Slot = { line: { id, text, href, linkLabel, undo } };
     const slots: Slot[] = (this.pending ?? this.rows).map((slot) =>
       'id' in slot && slot.id === id ? line : slot
     );
-    let extra =
-      slots.filter((slot) => 'settled' in slot).length - SETTLED_LIMIT;
-    this.pending = slots.filter((slot) => !('settled' in slot) || extra-- <= 0);
+    let extra = slots.filter((slot) => 'line' in slot).length - SETTLED_LIMIT;
+    this.pending = slots.filter((slot) => !('line' in slot) || extra-- <= 0);
     this.decided.add(id);
     this.pool = this.pool.filter((row) => row.id !== id);
     this.rows = this.rows.filter((row) => row.id !== id);
@@ -2154,6 +2155,44 @@ export class InboxNeedsYou extends LitElement {
     }
   }
 
+  /** Undo a dismissal made here: the row returns with the next read. */
+  private async takeBack(line: DecidedLine): Promise<void> {
+    const cache = this.cache;
+    if (!line.undo || this.busy.has(line.id)) return;
+    this.busy.add(line.id);
+    const drop = (slots: Slot[]): Slot[] =>
+      slots.filter((slot) => !('line' in slot && slot.line === line));
+    try {
+      await line.undo();
+      if (!this.live(cache)) return;
+      if (this.pending) this.pending = drop(this.pending);
+      this.decided.delete(line.id);
+      inboxClosed();
+    } catch {
+      if (!this.live(cache) || !this.pending) return;
+      this.pending = this.pending.map((slot) =>
+        'line' in slot && slot.line === line
+          ? {
+              line: {
+                ...line,
+                undo: undefined,
+                text: 'Could not undo this. Restore it in the Inbox, under Dismissed.',
+              },
+            }
+          : slot
+      );
+    } finally {
+      this.busy.delete(line.id);
+    }
+  }
+
+  /** Dismiss for everyone where it is allowed, then the personal control. */
+  private controls(row: InboxRow): unknown {
+    const own = this.own(row);
+    if (!row.can_dismiss) return own;
+    return html`<inbox-dismiss .row=${row}></inbox-dismiss>${own}`;
+  }
+
   /** The personal control on each row: Dismiss for notices, else Hide. */
   private own(row: InboxRow): unknown {
     // A price gap carries its own Dismiss for me.
@@ -2169,10 +2208,12 @@ export class InboxNeedsYou extends LitElement {
           slot="trigger"
           class="link own"
           type="button"
-          aria-label=${`Hide or dismiss: ${row.title}`}
+          aria-label=${`${row.can_dismiss ? 'More ways to hide' : 'Hide or dismiss'}: ${row.title}`}
         >
           <sl-icon name="eye-slash" aria-hidden="true"></sl-icon
-          ><span class="label">Hide or dismiss</span>
+          ><span class="label"
+            >${row.can_dismiss ? 'More' : 'Hide or dismiss'}</span
+          >
         </button>
         <sl-menu
           @sl-select=${(
@@ -2507,22 +2548,32 @@ export class InboxNeedsYou extends LitElement {
         ${repeat(
           routed || settled ? (this.pending ?? this.rows) : [],
           (row, i) =>
-            'id' in row
-              ? row.id
-              : 'settled' in row
-                ? `settled:${row.settled.id}`
-                : i,
+            'id' in row ? row.id : 'line' in row ? `settled:${row.line.id}` : i,
           (row) => {
-            if ('settled' in row)
+            if ('line' in row)
               return html`<article
                 class="settled"
-                data-settled=${row.settled.id}
+                data-settled=${row.line.id}
                 tabindex="-1"
               >
-                <span role="status">${row.settled.text}</span>
-                <a href=${row.settled.href}
-                  >${row.settled.linkLabel ?? 'Open case'}</a
-                >
+                <span role="status">${row.line.text}</span>
+                ${
+                  row.line.href
+                    ? html`<a href=${row.line.href}
+                        >${row.line.linkLabel ?? 'Open case'}</a
+                      >`
+                    : nothing
+                }${
+                  row.line.undo
+                    ? html`<button
+                        class="link"
+                        type="button"
+                        @click=${() => void this.takeBack(row.line)}
+                      >
+                        Undo
+                      </button>`
+                    : nothing
+                }
               </article>`;
             if (!('id' in row))
               return html`<article
@@ -2539,7 +2590,7 @@ export class InboxNeedsYou extends LitElement {
               !REQUEST_KINDS.has(row.kind) &&
               row.kind !== 'discoveries' &&
               !isWorkerRow(row);
-            const own = this.own(row);
+            const own = this.controls(row);
             const title = html`<p class="title" slot="title">
               <strong>${requestTitle(row)}</strong
               >${row.kind === 'approvals' && timeLeft(row.deadline) ? nothing : this.when(row)}${notice ? nothing : own}

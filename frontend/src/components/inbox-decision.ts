@@ -119,6 +119,10 @@ export interface ApprovalEvidence {
   runtime_session_id?: string | null;
   execution_id?: string | null;
   own?: boolean;
+  /** Why it ended without a decision: "dismissed" or "session_ended". */
+  reason?: string | null;
+  /** Who dismissed it, as far as this person may know. */
+  dismissed_by?: string | null;
   /** Somebody else decides it. This person may only read it. */
   for_others?: boolean;
   can_approve?: boolean;
@@ -138,18 +142,21 @@ export interface InboxDecidedDetail {
   approved: boolean;
   /** What was recorded, in one sentence, for the place the row leaves. */
   text: string;
-  /** The case, where the whole record stays. */
-  href: string;
+  /** The case, where the whole record stays. A notice has none. */
+  href?: string;
   /** What the link opens, when it is not a case. */
   linkLabel?: string;
+  /** Takes it back, where that is possible. */
+  undo?: () => Promise<void>;
 }
 
 /** A person's own decision, kept on the page as one line. */
 export interface DecidedLine {
   id: string;
   text: string;
-  href: string;
+  href?: string;
   linkLabel?: string;
+  undo?: () => Promise<void>;
 }
 
 /** Longest question or answer a confirmation repeats; the case has it all. */
@@ -171,12 +178,15 @@ export function decidedText(
   recorded?: string,
   title = '',
   didNotRun = false,
-  awaitingPoll = false
+  awaitingPoll = false,
+  /** Whether somebody still waited for the answer. */
+  heard = true
 ): string {
   if (question) {
     // Several questions can wait at once, so the line says which one.
     const asked = title.trim() ? ` “${clip(visibleLine(title.trim()))}”` : '';
-    if (!approved) return `Dismissed the question${asked}. The agent was told.`;
+    if (!approved)
+      return `Declined to answer${asked}. ${heard ? 'The agent was told.' : 'Nobody was waiting for it.'}`;
     const given = (answer?.answerText ?? answer?.selectedOption ?? '').trim();
     if (!given) return `Answered${asked}. The form was sent.`;
     return `Answered${asked}: ${clip(visibleLine(given))}`;
@@ -216,11 +226,17 @@ export function decidedBy(
         : 'Approved'
       : status === 'declined'
         ? question
-          ? 'Dismissed'
+          ? 'Declined'
           : 'Denied'
         : '';
   // A vote may be there without a decision: one more was needed, or it came
   // after the deadline. Then somebody did answer.
+  if (status === 'expired' && evidence.reason === 'session_ended')
+    return 'The session ended before anyone answered';
+  if (status === 'cancelled' && evidence.reason === 'dismissed')
+    return evidence.dismissed_by
+      ? `Dismissed by ${evidence.dismissed_by}`
+      : 'Dismissed without a decision';
   if (status === 'expired')
     return evidence.votes?.length
       ? 'Expired without a final decision'
@@ -294,7 +310,9 @@ export function decidedState(
 export function decisionChip(
   status: string,
   question = false,
-  evidence: LocalPromptFacts['rule_context'] = null,
+  evidence:
+    | (LocalPromptFacts['rule_context'] & { reason?: string | null })
+    | null = null,
   didNotRun = false,
   awaitingPoll = false
 ): unknown {
@@ -308,14 +326,14 @@ export function decisionChip(
     return html`<sl-badge class="chip" variant="warning" pill
       >${NOT_RUN_YET_LABEL}</sl-badge
     >`;
-  // A question is answered or dismissed; nobody approved anything.
+  // A question is answered or declined; nobody approved anything.
   if (question && status === 'approved')
     return html`<sl-badge class="chip" variant="success" pill
       >Answered</sl-badge
     >`;
   if (question && status === 'declined')
     return html`<sl-badge class="chip" variant="neutral" pill
-      >Dismissed</sl-badge
+      >Declined</sl-badge
     >`;
   switch (status) {
     case 'approved':
@@ -335,6 +353,10 @@ export function decisionChip(
         >${approvalOutcomeLabel({ status, rule_context: evidence })}</sl-badge
       >`;
     case 'cancelled':
+      if (evidence?.reason === 'dismissed')
+        return html`<sl-badge class="chip" variant="neutral" pill
+          >Dismissed</sl-badge
+        >`;
       return html`<sl-badge class="chip" variant="neutral" pill
         >Cancelled</sl-badge
       >`;
@@ -435,6 +457,16 @@ function expiredVoteLine(votes: Vote[], deadline: string | null): string {
     .join(' · ');
 }
 
+/** Said when nobody is left who could use the answer. Empty otherwise. */
+export function callerGone(row: InboxRow, evidence: ApprovalEvidence): string {
+  const question = row.kind === 'questions';
+  if (row.asker?.state === 'ended')
+    return question
+      ? 'The session that asked has ended'
+      : 'The session that asked has ended, so this call will not run';
+  return evidence.caller_stopped && !question ? STOPPED_WAITING : '';
+}
+
 /** The rule that held the call, by the name people gave it. */
 function heldBy(evidence: ApprovalEvidence): string {
   return visibleText(
@@ -492,8 +524,9 @@ export function requestLine(row: InboxRow): string {
   const title = requestTitle(row);
   const who = askedBy(evidence);
   const parts: string[] = names(title, who) ? [] : [who];
-  const stopped = row.state === 'waiting' && !!evidence.caller_stopped;
-  if (stopped) parts.unshift(STOPPED_WAITING);
+  const gone = row.state === 'waiting' ? callerGone(row, evidence) : '';
+  const stopped = !!gone;
+  if (gone) parts.unshift(gone);
   if (row.kind === 'approvals') {
     const tool = inboxToolLabel(evidence);
     if (!names(title, tool)) parts.push(tool);
@@ -634,7 +667,7 @@ function lostText(
   const mine = question
     ? approved
       ? 'Your answer'
-      : 'Your Dismiss'
+      : 'Your Decline to answer'
     : approved
       ? 'Your Approve'
       : 'Your Deny';
@@ -1114,7 +1147,8 @@ export class InboxDecision extends LitElement {
           result?.status,
           this.row?.title,
           this.idle,
-          this.later
+          this.later,
+          row.asker == null || row.asker.state === 'waiting'
         );
         this.said = text;
         // Before the counts settle: the last row must not leave the page
@@ -1208,8 +1242,9 @@ export class InboxDecision extends LitElement {
         : evidence.awaiting_poll
           ? 'Approve lets this call run once, when the agent asks again.'
           : 'Approve lets this call run once.';
-    if (evidence.caller_stopped)
-      return `${STOPPED_WAITING}. Approve or Deny only records your decision. If the agent tries again, it asks again.`;
+    const gone = this.row ? callerGone(this.row, evidence) : '';
+    if (gone)
+      return `${gone}. Approve or Deny only records your decision. If the agent tries again, it asks again.`;
     const denying = 'Deny stops it and tells the agent.';
     const left = inWords(this.row?.deadline ?? null);
     const fallback = left
@@ -1448,6 +1483,8 @@ export class InboxDecision extends LitElement {
   private renderQuestion(evidence: ApprovalEvidence): unknown {
     return html`<question-answer-panel
       compact
+      decline-elsewhere
+      ?question-shown=${(evidence.question ?? '').trim() === (this.row?.title ?? '').trim()}
       .question=${evidence.question ?? ''}
       .options=${evidence.options ?? []}
       .allowFreeText=${evidence.allow_free_text ?? true}
@@ -1458,6 +1495,29 @@ export class InboxDecision extends LitElement {
         this.decide(true, event.detail)}
       @question-dismiss=${() => this.decide(false)}
     ></question-answer-panel>`;
+  }
+
+  /** Declining is an answer. Dismiss, on the row, is none. */
+  private renderDecline(): unknown {
+    return html`<sl-dropdown placement="bottom-end">
+      <button
+        slot="trigger"
+        type="button"
+        class="link-button more"
+        aria-label=${`More for ${visibleLine(this.row?.title ?? 'this question')}`}
+      >
+        More<sl-icon name="chevron-down" aria-hidden="true"></sl-icon>
+      </button>
+      <sl-menu
+        @sl-select=${(event: CustomEvent<{ item: { value: string } }>) => {
+          if (event.detail.item.value === 'decline') void this.decide(false);
+        }}
+      >
+        <sl-menu-item value="decline" ?disabled=${this.busy !== null}
+          >Decline to answer</sl-menu-item
+        >
+      </sl-menu>
+    </sl-dropdown>`;
   }
 
   /** Deny with a reason: open what is left out, and ask for it. */
@@ -1663,6 +1723,7 @@ export class InboxDecision extends LitElement {
                         href=${`/console/approvals/${encodeURIComponent(evidence.request_id)}`}
                         >Open case</a
                       >
+                      ${this.renderDecline()}
                     </div>`
                 : this.closed
                   ? html`<div class="actions">
