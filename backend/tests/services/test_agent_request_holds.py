@@ -857,6 +857,61 @@ def test_follow_up_the_day_cannot_fund_is_refused_before_it_is_admitted(
     assert chat.fx.state()["available"]
 
 
+def test_long_first_message_the_day_cannot_fund_starts_nothing(chat: Chat) -> None:
+    """The words count toward the first request, before a workspace starts."""
+    db = chat.fx.db
+    text = "x" * 60_000
+    assert chat.ask().status_code == 200
+    (hold,) = chat.holds()
+    opening = budget.opening_agent_cost(chat.model)
+    needed = budget.opening_agent_cost(chat.model, message=text)
+    hold.measured = 1 - (opening + needed) / 2
+    db.commit()
+    assert chat.fx.state()["available"]
+    rows = db.scalar(select(func.count(models.FlowConversation.id)))
+
+    def start(message: str) -> Any:
+        return chat.fx.client.post(
+            "/api/v1/agent/conversations",
+            json={
+                "request_id": str(uuid4()),
+                "model_id": str(chat.model.id),
+                "message": message,
+            },
+        )
+
+    refused = start(text)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"] == flow_conversation.TURN_FAILURES["daily_cap"]
+    # Neither a conversation nor a reading of the message was paid for.
+    assert db.scalar(select(func.count(models.FlowConversation.id))) == rows
+    assert len(chat.holds()) == 1
+    assert start("Help me").status_code == 200
+
+
+def test_conversation_keeps_its_size_after_midnight(chat: Chat) -> None:
+    """The earlier turns are sent again on the next day as well."""
+    db = chat.fx.db
+    chat.provider.details = {"prompt_tokens": 20_000}
+    assert chat.ask("x" * 60_000).status_code == 200
+    assert chat.ask().status_code == 200
+    _report(chat, answer="Hello", error=False)
+    hold, today = chat.holds()
+    yesterday = datetime.now(UTC) - timedelta(days=1)
+    hold.day, hold.created_at = yesterday.date(), yesterday
+    row = db.get(models.FlowConversation, chat.row.id)
+    row.created_at = yesterday
+    opening = budget.opening_agent_cost(chat.model)
+    # Another conversation of the same person spent this today.
+    today.conversation_id = uuid4()
+    today.measured = 1 - (hold.maximum + opening) / 2
+    db.commit()
+    assert chat.fx.state()["available"]
+    refused = _say(chat)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"] == flow_conversation.TURN_FAILURES["daily_cap"]
+
+
 def test_turn_in_line_is_refused_once_the_day_is_full(chat: Chat) -> None:
     """Nobody waits for a workspace that could only refuse them."""
     db = chat.fx.db

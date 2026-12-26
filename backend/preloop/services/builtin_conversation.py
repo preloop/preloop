@@ -178,7 +178,9 @@ def _model_problem(db: Session, user: models.User, model: models.AIModel) -> str
     return None
 
 
-def _opening_cost(db: Session, user: models.User, model: models.AIModel) -> Decimal:
+def _opening_cost(
+    db: Session, user: models.User, model: models.AIModel, message: str = ""
+) -> Decimal:
     """The most the first request of a conversation can cost on this model."""
     from preloop.services.model_gateway_budget_enforcer import opening_agent_cost
     from preloop.services.pricing_overrides import resolve_pricing_override
@@ -191,7 +193,9 @@ def _opening_cost(db: Session, user: models.User, model: models.AIModel) -> Deci
             ai_model=model,
             requested_alias=effective_gateway_alias(model),
         )
-    return opening_agent_cost(model, dict(override) if override else None)
+    return opening_agent_cost(
+        model, dict(override) if override else None, message=message
+    )
 
 
 def _status(problem: str | None) -> str:
@@ -665,33 +669,59 @@ def reachable(state: dict[str, Any]) -> bool:
 
 
 def _short_of(
-    db: Session, row: models.FlowConversation, state: dict[str, Any]
+    db: Session,
+    user: models.User,
+    row: models.FlowConversation | None,
+    state: dict[str, Any],
+    text: str,
 ) -> str | None:
-    """Name what stands in the way of this conversation's next request.
+    """Name what stands in the way of the request that carries this message.
 
     A request sends the whole conversation, so the next one is bounded by at
-    least as much as the last one. Checking that before Send spares a person
-    the wait for a workspace that could only refuse them.
+    least as much as the last one and the new words. Checking that before Send
+    spares a person the wait for a workspace that could only refuse them.
     """
     if state["remaining_usd"] is None or not state["model_capped"]:
         return None
-    needed = agent_reservation.last_maximum(db, row)
-    if needed is None or needed <= state["remaining_usd"]:
+    model = crud_ai_model.get(db, id=state["model_id"])
+    if model is None:
+        return None
+    needed = _opening_cost(db, user, model, text)
+    last = agent_reservation.last_maximum(db, row) if row and row.turns else None
+    if last is not None:
+        needed = max(needed, last + needed - _opening_cost(db, user, model))
+    if needed <= state["remaining_usd"]:
         return None
     fits = state["spent_usd"] + needed <= state["daily_usd"]
     return "daily_held" if fits else "daily_cap"
 
 
-def has_room(db: Session, row: models.FlowConversation, state: dict[str, Any]) -> bool:
-    """Whether the day can still hold the next request of this conversation."""
-    return _short_of(db, row, state) is None
+def has_room(
+    db: Session,
+    user: models.User,
+    row: models.FlowConversation | None,
+    state: dict[str, Any],
+    text: str,
+) -> bool:
+    """Whether the day can hold the first request for this message."""
+    return _short_of(db, user, row, state, text) is None
 
 
 def require_room(
-    db: Session, row: models.FlowConversation, state: dict[str, Any]
+    db: Session, user: models.User, row: models.FlowConversation | None, text: str
 ) -> None:
-    """Refuse a message at once when the day cannot hold its first request."""
-    if reason := _short_of(db, row, state):
+    """Refuse a message at once when the day cannot hold its first request.
+
+    Args:
+        db: Database session.
+        user: The person who sends it.
+        row: Its conversation, or None for a new one.
+        text: The message.
+
+    Raises:
+        HTTPException: The day has no room for it.
+    """
+    if reason := _short_of(db, user, row, eligibility(db, user), text):
         raise HTTPException(403, flow_conversation.TURN_FAILURES[reason])
 
 

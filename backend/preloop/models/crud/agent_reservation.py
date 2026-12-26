@@ -253,17 +253,23 @@ def settle(
 
 
 def last_maximum(db: Session, thread: models.FlowConversation) -> Decimal | None:
-    """Return what the latest request of a conversation was bounded by today."""
+    """Return what the latest request of a conversation was bounded by.
+
+    The days since it started bound the read. A conversation that goes on
+    after midnight still sends its earlier turns.
+    """
     ledger = models.AgentReservation
     return db.scalar(
         select(ledger.maximum)
         .filter_by(
             account_id=thread.account_id,
             owner_user_id=thread.owner_user_id,
-            day=datetime.now(UTC).date(),
             conversation_id=thread.id,
         )
-        .where(ledger.execution_id.is_not(None))
+        .where(
+            ledger.day >= thread.created_at.date(),
+            ledger.execution_id.is_not(None),
+        )
         .order_by(ledger.created_at.desc())
         .limit(1)
     )

@@ -364,6 +364,27 @@ describe('Preloop agent panel', () => {
       ).to.contain('your time');
     });
 
+    it('never shows an older amount over a newer one', async () => {
+      const el = await opened();
+      let late!: (answer: Response) => void;
+      let first = true;
+      route = (call) => {
+        if (!call.url.endsWith('/agent/eligibility') || !first) return null;
+        first = false;
+        return new Promise<Response>((resolve) => (late = resolve));
+      };
+      void el.show();
+      await waitUntil(() => !!late, 'the slow read began');
+      state = fullDay();
+      // A write lets the next read start on its own.
+      invalidateApiCaches();
+      void el.show();
+      await waitUntil(() => el.access?.available === false, 'newer answer');
+      late(json(access()));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(el.access?.available).to.equal(false);
+    });
+
     it('does not take an answer from before the refusal for the new one', async () => {
       const el = await opened('And the next one?');
       let late!: (answer: Response) => void;

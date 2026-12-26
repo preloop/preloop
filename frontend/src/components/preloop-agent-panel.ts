@@ -954,6 +954,9 @@ export class PreloopAgentPanel extends LitElement {
   private preparedAt = 0;
   private preparing: Promise<void> | null = null;
   private accessRead: Promise<void> = Promise.resolve();
+  /** The latest read that began, and the one that is shown. */
+  private accessReads = 0;
+  private accessShown = 0;
   private dayTimer: number | null = null;
   /** The workspace offered with a request, kept while it is retried. */
   private requestWorkspace: string | null = null;
@@ -1910,6 +1913,7 @@ export class PreloopAgentPanel extends LitElement {
     // Equal reads share one request: do not join one from before the change.
     if (again) await this.accessRead;
     if (generation !== this.generation) return;
+    const read = ++this.accessReads;
     try {
       const [access, profile] = await Promise.all([
         recordRead<AgentAccess>('/agent/eligibility'),
@@ -1917,7 +1921,9 @@ export class PreloopAgentPanel extends LitElement {
           ? Promise.resolve(null)
           : getUserProfile().catch(() => null),
       ]);
-      if (generation !== this.generation) return;
+      // A write in between lets two reads overlap: the newer answer stays.
+      if (generation !== this.generation || read < this.accessShown) return;
+      this.accessShown = read;
       if (
         [
           'instance_off',
@@ -1951,7 +1957,7 @@ export class PreloopAgentPanel extends LitElement {
         )?.focus();
       }
     } catch (error) {
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || read < this.accessShown) return;
       this.watchDay();
       const status = (error as { status?: number }).status;
       if ([401, 403, 404].includes(status ?? 0)) {

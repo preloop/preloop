@@ -963,10 +963,18 @@ def agent_request_bound(model: Any, payload: dict[str, Any]) -> tuple[int, int]:
     return agent_input_bound(payload, inputs), agent_output_limit(payload, outputs)
 
 
-def opening_agent_cost(model: Any, override: dict[str, Any] | None = None) -> Decimal:
-    """Bound the first request of a conversation, before its body exists."""
+def opening_agent_cost(
+    model: Any, override: dict[str, Any] | None = None, *, message: str = ""
+) -> Decimal:
+    """Bound the first request of a conversation, before its body exists.
+
+    Args:
+        model: The model that will answer.
+        override: The account's own price for it, if any.
+        message: The person's words, once they are known.
+    """
     return maximum_agent_cost(
-        model, {"instructions": " " * AGENT_OPENING_BYTES}, override
+        model, {"instructions": " " * AGENT_OPENING_BYTES + message}, override
     )
 
 

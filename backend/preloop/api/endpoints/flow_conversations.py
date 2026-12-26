@@ -286,9 +286,11 @@ def read_request(
             and not crud.restartable(existing)
             and admission_notice(existing)
         )
-        or not agent.has_room(db, existing, state)
         or _over_limit(db, existing)
     ):
+        return None
+    if not agent.has_room(db, user, existing, state, text):
+        # The send is refused for the day's amount. It costs no reading.
         return None
     try:
         if agent.fixed_intent(db, user, text):
@@ -482,6 +484,7 @@ def _claim(
             )
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
+    agent.require_room(db, user, None, body.message)
     crud.claim_warm(
         db,
         row,
@@ -593,6 +596,9 @@ def _start(
                 409, "This request ID was already used for a different first message."
             )
         return response(db, existing, user=current_user)
+    if session:
+        # Before a workspace starts for a message the day cannot pay for.
+        agent.require_room(db, current_user, None, body.message)
     try:
         row = crud.create(
             db,
@@ -814,7 +820,7 @@ def _send(
         raise HTTPException(409, notice)
     if private:
         # Before anything waits in line for an answer the day cannot pay for.
-        agent.require_room(db, row, agent.eligibility(db, current_user))
+        agent.require_room(db, current_user, row, body.message)
     if not (session and flow.builtin_agent and agent.everyone()):
         try:
             from_thread.run(

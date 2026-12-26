@@ -1223,8 +1223,8 @@ A failed or refused turn never ends a conversation with this agent. The answers
 stay, the workspace waits for the next message when it still runs, and otherwise
 the next message starts a new one. If the saved session cannot be restored, the
 new workspace gets the last turns as text, marked as data. Send refuses at once
-when the day cannot hold the conversation's next request, which costs at least
-as much as its last one. When a turn ends and the day is spent, the owner's turns
+when the day cannot hold the request that carries the message: at least the fixed
+opening and the new words, and in a conversation the bound of its last request too. When a turn ends and the day is spent, the owner's turns
 that still wait for a slot are refused then, not after the wait.
 
 While the reason is `daily_cap`, the panel keeps the conversation, the pages and
