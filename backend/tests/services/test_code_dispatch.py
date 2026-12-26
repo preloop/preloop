@@ -477,3 +477,22 @@ async def test_promoted_dispatch(
             ("linked", {"issue": 1}),
             ("linked", {"issue": 17}),
         ]
+
+
+def test_write_only_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from preloop.services.mcp_code_gateway import routes
+
+    account, server = str(uuid4()), str(uuid4())
+    monkeypatch.setenv(
+        "PRELOOP_CODE_WRITES",
+        json.dumps({account: {server: {"close_issue": "version"}}}),
+    )
+    monkeypatch.delenv("PRELOOP_CODE_READS", raising=False)
+    expected = {(server, "close_issue"): "versioned:version"}
+    assert routes(account) == expected
+    monkeypatch.setenv(
+        "PRELOOP_CODE_READS", json.dumps({"other": {"builtin": ["get_issue"]}})
+    )
+    assert routes(account) == expected
+    monkeypatch.setenv("PRELOOP_CODE_READS", json.dumps({account: []}))
+    assert not routes(account)

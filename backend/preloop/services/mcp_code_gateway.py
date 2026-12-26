@@ -66,7 +66,7 @@ def routes(account: str) -> dict[tuple[str | None, str], str]:
     """Resolve the operator-reviewed set of mutually shareable reads per tenant."""
     try:
         scopes = json.loads(os.getenv("PRELOOP_CODE_READS", "{}"))
-        servers = scopes.get(str(account)) if isinstance(scopes, dict) else None
+        servers = scopes.get(str(account), {}) if isinstance(scopes, dict) else None
         if not isinstance(servers, dict):
             return {}
         effects = {}
@@ -376,8 +376,15 @@ async def execute(
             "invalid_call": "invalid_input",
         }.get(exc.code, "tool_failed")
     except asyncio.CancelledError:
+        if policy.strict or policy.reason:
+            usage.update(policy.usage)
         await asyncio.shield(
-            trace.finish("cancelled", usage, model_allowed=policy.model_allowed())
+            trace.finish(
+                "cancelled",
+                usage,
+                policy_reason=policy.reason,
+                model_allowed=policy.model_allowed(),
+            )
         )
         raise
     except Exception:
