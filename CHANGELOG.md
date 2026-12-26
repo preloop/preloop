@@ -428,6 +428,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- New console, findings of a full walk through every page:
+  - A tab that was open during a deploy opens the page you asked for with the new
+    version, instead of "This page could not load". It asks first when something
+    is typed. The Helm chart can also serve the previous version's files from a
+    volume (`frontend.previousAssets`).
+  - Inbox: an expired call offers a blank rule for its tool. A vote is shown apart
+    from the outcome, and says when it came after the deadline. A worker's question
+    names who reads the answer, above the answer. **Mark as handled for everyone**
+    says whom it affects. Requests, problems and discoveries are counted apart.
+  - A run that hit a limit names the same limit in Inbox, Runs, the flow and the
+    run. CI failure runs name the project, branch and job. A run's effort, short
+    reference and model routing receipt are above its timeline.
+  - Spend and sessions: refused requests no longer count as missing a price, a reply
+    covered by a subscription says so, and tables keep their place while amounts
+    load. A budget whose agent or model is gone says so instead of linking to an
+    error.
+  - Models, extensions, devices and delivery reports say what each count covers:
+    failing or acknowledged, on devices or only reported, known or reporting, and
+    how many repositories a failed week was for.
+  - Delivery on Home names and links each output. An agent's recent cases read as in
+    the Inbox, with **Auto-approved** where nobody looked.
+  - Approval routes that share a name show who is asked, where and for how long.
+  - Tables show whole triggers, devices and owners. Audit filters have room for
+    their values. **More** opens beside its button. Setup and rule forms use one
+    kind of dropdown, and **Connection setup** is on the Tools page.
+  - Phone: agents show when they were seen and their cost, sessions open on the
+    conversation, and Home shows the whole name of the live task.
 - Activity on Home answers quickly for an account with a very large audit log,
   for every period, filter, agent and further page. Each of these used to read
   every event of the period first. The upgrade builds two indexes on the audit
