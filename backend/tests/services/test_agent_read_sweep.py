@@ -28,6 +28,7 @@ from preloop.models import models
 from preloop.models.crud import (
     crud_agent_control_command,
     crud_api_usage,
+    crud_approval_event,
     crud_approval_workflow,
     crud_flow_execution,
     crud_managed_agent,
@@ -65,6 +66,7 @@ TYPED = (
     "question",
     "answer",
     "comment",
+    "vote",
     "excerpt",
     "note",
 )
@@ -325,6 +327,20 @@ def _seed(desk: Desk, user: models.User, tag: str, flow: models.Flow) -> Member:
         ],
     )
     db.add_all([held, asked])
+    db.flush()
+    # The same answer as the timeline of the request records it. The broker
+    # dispatches no read of that timeline today, so the marker only has to
+    # stay away: the owner's side is tested on the read itself.
+    crud_approval_event.record(
+        db,
+        approval_request_id=asked.id,
+        account_id=account,
+        event_type="vote_received",
+        detail="Approved",
+        comment=mark("vote"),
+        actor_id=user.id,
+        commit=False,
+    )
     entry = models.AuditLog(
         account_id=account,
         user_id=user.id,

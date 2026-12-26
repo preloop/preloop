@@ -36,6 +36,7 @@ from preloop.models.crud import (
     agent_hold,
     crud_account_halt,
     crud_api_key,
+    crud_approval_workflow,
     crud_flow,
     crud_flow_execution,
     crud_issue,
@@ -51,6 +52,7 @@ from preloop.models.crud import agent_reservation as ledger
 from preloop.models.crud import flow_conversation as threads
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
+from preloop.models.schemas.tool_configuration import ApprovalWorkflowCreate
 from preloop.schemas.gateway_usage import (
     AccountRuntimeSessionListResponse,
     RuntimeSessionSummary,
@@ -2007,6 +2009,8 @@ MODEL_SESSIONS = _op("GET", "ai-models/{model_id}/runtime-sessions")
 CONVERSATIONS = _op("GET", "flow-conversations")
 AGENT = _op("GET", "agents/{agent_id}")
 APPROVALS = _op("GET", "approval-requests")
+APPROVAL = _op("GET", "approval-requests/{request_id}")
+HISTORY = _op("GET", "approval-requests/{request_id}/history")
 USAGE_SUMMARY = _op("GET", "account/gateway-usage/summary")
 MODEL_SUMMARY = _op("GET", "ai-models/{model_id}/summary")
 COST_SUMMARY = _op("GET", "cost/summary")
@@ -2514,6 +2518,108 @@ def test_a_row_that_names_a_session_is_a_session_row_on_every_read() -> None:
         table.operations[APPROVALS], ReadKind.CONTENT, {}, [request(mine)], None, own
     )
     assert f"answer {mine}" not in json.dumps(nobody)
+
+
+def _asked(db: Session, session: Any) -> models.ApprovalRequest:
+    """Store a question one session asked, with the vote that answered it."""
+    workflow = crud_approval_workflow.create(
+        db,
+        obj_in=ApprovalWorkflowCreate(
+            name=f"Ask {uuid4().hex[:8]}", approval_type="manual"
+        ),
+        account_id=str(session.account_id),
+    )
+    db.flush()
+    row = models.ApprovalRequest(
+        account_id=session.account_id,
+        approval_workflow_id=workflow.id,
+        requested_at=datetime.now(UTC).replace(tzinfo=None),
+        runtime_session_id=session.id,
+        execution_id=f"call-{uuid4().hex[:8]}",
+        tool_name="ask_user",
+        tool_args={"question": "Which one?"},
+        status="approved",
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+@pytest.mark.asyncio
+async def test_the_history_of_a_request_follows_the_session_it_came_from(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An event names no session: its request does, and the stored row is asked."""
+    db, me = desk.rig.db, desk.rig.user
+    desk.open("What happened to my question?")
+    colleague = _colleague(desk)
+    _, mine = _session(me, db)
+    _, theirs = _session(colleague, db)
+    table = _table()
+    history, single = table.operations[HISTORY], table.operations[APPROVAL]
+    assert desk.caller
+    grant, _ = await desk.bridge.access(desk.caller, "preloop_call")
+
+    async def events(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        """The timeline as its handler returns it."""
+        return [
+            {
+                "id": str(uuid4()),
+                "event_type": "vote_received",
+                "detail": "Approved by jane@example.com (1/1)",
+                "comment": TRANSCRIPT,
+                "actor_email": "jane@example.com",
+            }
+        ]
+
+    monkeypatch.setattr(desk.bridge.http, "dispatch", events)
+
+    async def read(request: models.ApprovalRequest, user: UUID) -> dict[str, Any]:
+        """Read one request's timeline through the bridge as ``user``."""
+        arguments = {"path": {"request_id": str(request.id)}}
+        shown = await desk.bridge._read_operation(
+            replace(grant, user_id=user), history, arguments
+        )
+        return shown["outside_content"]["data"][0]
+
+    kept = {"event_type", "detail", "actor_email", "id"}
+    for request, owner, other in (
+        (_asked(db, mine), me.id, colleague.id),
+        (_asked(db, theirs), colleague.id, me.id),
+    ):
+        assert (await read(request, owner))["comment"] == TRANSCRIPT
+        assert set(await read(request, other)) == kept
+    # A request that came from no session is nobody's.
+    loose = _asked(db, SimpleNamespace(id=None, account_id=me.account_id))
+    assert set(await read(loose, me.id)) == kept
+    # Another account's request names no session here.
+    assert agent_reads.request_session(db, uuid4(), loose.id) is None
+    assert agent_reads.request_session(db, uuid4(), _asked(db, mine).id) is None
+    # Only a read of one approval request is about the request in its path.
+    arguments = {"path": {"request_id": str(loose.id)}}
+    assert agent_reads.request_named(table.operations[APPROVALS], arguments) is None
+    assert agent_reads.request_named(history, {"path": {"request_id": "x"}}) is None
+    # On the request itself a tool's argument called comment is the agent's
+    # word, not the approver's, and stays readable for every member.
+    row = {
+        "id": str(loose.id),
+        "runtime_session_id": str(theirs.id),
+        "tool_args": {"comment": "from the agent", "question": "Which one?"},
+        "approver_comment": TRANSCRIPT,
+    }
+    shown = agent_reads.present(
+        single, ReadKind.CONTENT, arguments, row, me.id, frozenset(), str(theirs.id)
+    )["outside_content"]["data"]
+    assert shown == {
+        "id": str(loose.id),
+        "runtime_session_id": str(theirs.id),
+        "tool_args": {"comment": "from the agent"},
+    }
+    # Any other read keeps a field called comment.
+    other_read = agent_reads.present(
+        table.operations[NOTICES], ReadKind.PLAIN, {}, {"comment": "kept"}, me.id
+    )
+    assert other_read["data"] == {"comment": "kept"}
 
 
 @pytest.mark.asyncio

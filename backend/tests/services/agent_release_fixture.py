@@ -407,6 +407,10 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (ACTING, "test_a_row_that_names_a_session_is_a_session_row_on_every_read"),
         (ACTING, "test_a_session_list_takes_no_search_from_the_agent"),
         (ACTING, "test_the_sessions_a_note_can_reach_are_rows"),
+        (
+            ACTING,
+            "test_the_history_of_a_request_follows_the_session_it_came_from",
+        ),
         (SWEEP, "test_every_open_read_keeps_a_members_text_with_that_member"),
     ),
     "request reading: only the person's message, one grant for one flow": (

@@ -31,6 +31,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from preloop.models.crud import (
+    crud_approval_request,
     crud_flow_execution,
     crud_runtime_session,
     flow_conversation,
@@ -320,6 +321,12 @@ TITLE_FIELDS = frozenset(
 ANSWER_FIELDS = frozenset(
     {"structured_answer", "approver_comment", "question", "question_items"}
 )
+# Reads of one approval request. Every row of the reply belongs to the session
+# the request came from, whether or not the row names it: an event of the
+# request's history does not.
+_REQUEST_READS = "/api/v1/approval-requests/{request_id}"
+# What the approver typed, as an event of that history calls it.
+EVENT_ANSWERS = frozenset({"comment"})
 # Never sent on any read: the opening prompt and the summary of a session,
 # and the text of a member's request that a content rule matched.
 WITHHELD = frozenset({"first_prompt", "session_summary", "last_excerpt"})
@@ -803,6 +810,38 @@ def owned(
     return frozenset(mine)
 
 
+def request_named(op: Operation, arguments: dict[str, Any]) -> UUID | None:
+    """Name the approval request a read is about, from its path.
+
+    Args:
+        op: The reviewed read.
+        arguments: The validated path and query.
+
+    Returns:
+        The request id for a read of one approval request, else ``None``.
+    """
+    if not op.template.startswith(_REQUEST_READS):
+        return None
+    found = _session_id((arguments.get("path") or {}).get("request_id"))
+    return UUID(found) if found else None
+
+
+def request_session(db: Session, account: UUID, request: UUID) -> str | None:
+    """Find the session an approval request came from, from the stored row.
+
+    Args:
+        db: Database session.
+        account: The account the read was made in.
+        request: The approval request named in the path.
+
+    Returns:
+        The session id in the spelling ``owned`` uses. ``None`` when the
+        request is not in this account or came from no session.
+    """
+    row = crud_approval_request.get(db, request, account_id=str(account))
+    return _session_id(row.runtime_session_id) if row else None
+
+
 def _private(
     value: Any,
     user: UUID | None,
@@ -812,6 +851,7 @@ def _private(
     own: frozenset[str] | None = frozenset(),
     mine: bool | None = None,
     words: bool = False,
+    events: bool = False,
 ) -> Any:
     """Remove what another person typed to an agent, at every depth.
 
@@ -830,6 +870,8 @@ def _private(
             person. ``None`` when no row around it names a session.
         words: Inside the arguments an agent passed to a tool. They name no
             session and carry no session row.
+        events: A read of one approval request, where an event's ``comment``
+            is what the approver typed.
 
     Returns:
         A copy without that text. A run embedded in any reply loses what
@@ -838,7 +880,14 @@ def _private(
     if isinstance(value, list):
         return [
             _private(
-                child, user, rows=rows, notes=notes, own=own, mine=mine, words=words
+                child,
+                user,
+                rows=rows,
+                notes=notes,
+                own=own,
+                mine=mine,
+                words=words,
+                events=events,
             )
             for child in value
         ]
@@ -871,7 +920,9 @@ def _private(
     for key, child in value.items():
         if key in hidden or (rows and key in TRANSCRIPT_FIELDS):
             continue
-        if mine is not True and key in ANSWER_FIELDS:
+        if mine is not True and (
+            key in ANSWER_FIELDS or (events and not words and key in EVENT_ANSWERS)
+        ):
             continue
         if not words:
             if key in WITHHELD:
@@ -901,6 +952,7 @@ def _private(
             own=own,
             mine=mine,
             words=below,
+            events=events,
         )
     return result
 
@@ -925,6 +977,7 @@ def present(
     data: Any,
     user: UUID | None = None,
     own: frozenset[str] = frozenset(),
+    about: str | None = None,
 ) -> dict[str, Any]:
     """Shape one dispatched read result for the model.
 
@@ -937,6 +990,8 @@ def present(
             reply counts as their own.
         own: The sessions and conversations named in ``data`` that the
             server found to be this person's (``owned``).
+        about: The session the approval request in the path came from
+            (``request_session``), for a read of one approval request.
 
     Returns:
         The masked result. Content is wrapped and names its source. Plain
@@ -951,6 +1006,10 @@ def present(
             notes=op.operation_id in NOTES,
             # A read that is open only to its owner was proved theirs whole.
             own=None if op.operation_id in OWN_ONLY and user is not None else own,
+            # Every row of a read of one approval request is the row of the
+            # session the request came from.
+            mine=(user is not None and about in own) if about else None,
+            events=op.template.startswith(_REQUEST_READS),
         ),
         servers=op.template.startswith(_SERVER_READS),
     )

@@ -1213,7 +1213,10 @@ agent's sessions, the session a held call came from) is a session row, and
 any row that names a session by id is that session's row: usage by session,
 an approval request, an audit entry. Its title or subject travels only for
 the person's own session, and so do the question an agent asked its person
-and the answer and comment the person typed. Tool arguments, an agent's
+and the answer and comment the person typed. A read of one approval request
+is about the session the request came from, found from the stored request
+named in the path, so an event of its history, which names no session,
+carries its comment only for that session's owner. Tool arguments, an agent's
 reasoning, a request's summary and audit details are content for every
 member, with credentials masked. The text a content rule matched is never
 sent.

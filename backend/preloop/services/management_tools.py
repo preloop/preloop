@@ -690,16 +690,30 @@ class ManagementBridge:
             return agent_reads.closed(op, arguments, refused)
         data = await self.http.dispatch(grant, op, arguments)
 
-        # Whose each session named in the reply is, from the stored owner.
+        # Whose each session named in the reply is, from the stored owner. A
+        # read of one approval request is about the session it came from.
         named = agent_reads.named_sessions(op, data)
+        request = agent_reads.request_named(op, arguments)
         own: frozenset[str] = frozenset()
-        if named:
+        about: str | None = None
+        if named or request:
 
-            def owned(db: Session) -> frozenset[str]:
-                return agent_reads.owned(db, grant.account_id, grant.user_id, named)
+            def owned(db: Session) -> tuple[frozenset[str], str | None]:
+                session = (
+                    agent_reads.request_session(db, grant.account_id, request)
+                    if request
+                    else None
+                )
+                asked = named | {session} if session else named
+                return (
+                    agent_reads.owned(db, grant.account_id, grant.user_id, asked),
+                    session,
+                )
 
-            own = await run_db_async(owned)
-        result = agent_reads.present(op, kind, arguments, data, grant.user_id, own)
+            own, about = await run_db_async(owned)
+        result = agent_reads.present(
+            op, kind, arguments, data, grant.user_id, own, about
+        )
         size = len(json.dumps(result).encode())
         if size > agent_reads.MAX_RESULT_BYTES:
             raise ToolError("Narrow the request or use the console.")
