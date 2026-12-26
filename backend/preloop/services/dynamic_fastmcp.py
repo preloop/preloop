@@ -67,6 +67,7 @@ from preloop.services.mcp_catalogue import (
     catalogue_store,
     declares_param_headers,
 )
+from preloop.services.mcp_code_catalog import CodeCatalog
 from preloop.services.mcp_discovery import (
     CallTool,
     SearchTools,
@@ -2850,7 +2851,12 @@ class DynamicFastMCP(FastMCP):
 
         except Exception as e:
             logger.error(f"Error loading proxied tools: {type(e).__name__}")
-            if discovery or surface is not None or self._restricted_protocol():
+            if (
+                discovery
+                or getattr(user_context, "code_mode", False) is True
+                or surface is not None
+                or self._restricted_protocol()
+            ):
                 return []
             # Continue with just default tools
 
@@ -3001,7 +3007,12 @@ class DynamicFastMCP(FastMCP):
             logger.error(
                 f"Error filtering tools through subject governance: {type(e).__name__}"
             )
-            if discovery or surface is not None or self._restricted_protocol():
+            if (
+                discovery
+                or getattr(user_context, "code_mode", False) is True
+                or surface is not None
+                or self._restricted_protocol()
+            ):
                 return []
 
         if self._restricted_protocol() and not any(
@@ -3559,6 +3570,27 @@ async def proxied_tool_wrapper({params_str}):
                 continue
             mapped[target] = value
         return mapped
+
+    async def _code_catalog(
+        self, effects: dict[tuple[str | None, str], str]
+    ) -> CodeCatalog:
+        """Rebuild the caller's full filtered catalog before each Code Mode RPC."""
+        caller = self._get_current_user_context()
+        if (
+            caller is None
+            or caller.code_mode is not True
+            or not self._api_key_scope_allowed("mcp:read")
+            or _invocation_catalogue.get() is not None
+        ):
+            raise PermissionError("Code Mode unavailable")
+        caller.mcp_tools_cache = None
+        caller.mcp_catalogue_use = None
+        caller.mcp_proxy_server_names = None
+        caller.mcp_proxied_tools = None
+        visible = list(await super().list_tools(run_middleware=True))
+        return CodeCatalog.build(
+            caller, visible, builtin_server=BUILTIN_SERVER_NAME, effects=effects
+        )
 
     async def _invocation_tools(self, name: str) -> list[Tool]:
         """Get canonical tools for dispatch, including on the discovery endpoint."""

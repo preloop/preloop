@@ -188,6 +188,7 @@ class UserContext:
         self.tool_set_unavailable = False
         self.prefix_builtin_tools = False
         self.discovery_mode = False
+        self.code_mode = False
         self.user_id = user_id
         self.account_id = account_id
         self.username = username
