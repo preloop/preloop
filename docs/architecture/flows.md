@@ -1224,7 +1224,7 @@ stay, the workspace waits for the next message when it still runs, and otherwise
 the next message starts a new one. If the saved session cannot be restored, the
 new workspace gets the last turns as text, marked as data. Send refuses at once
 when the day cannot hold the request that carries the message: at least the fixed
-opening and the new words, and in a conversation the bound of its last request too. When a turn ends and the day is spent, the owner's turns
+opening and the new words, and in a conversation also its last request and answer. When a turn ends and the day is spent, the owner's turns
 that still wait for a slot are refused then, not after the wait.
 
 While the reason is `daily_cap`, the panel keeps the conversation, the pages and

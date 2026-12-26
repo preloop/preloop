@@ -678,7 +678,7 @@ def _short_of(
     """Name what stands in the way of the request that carries this message.
 
     A request sends the whole conversation, so the next one is bounded by at
-    least as much as the last one and the new words. Checking that before Send
+    least as much as the last one, its answer and the new words. Checking that before Send
     spares a person the wait for a workspace that could only refuse them.
     """
     if state["remaining_usd"] is None or not state["model_capped"]:
@@ -688,8 +688,11 @@ def _short_of(
         return None
     needed = _opening_cost(db, user, model, text)
     last = agent_reservation.last_maximum(db, row) if row and row.turns else None
-    if last is not None:
-        needed = max(needed, last + needed - _opening_cost(db, user, model))
+    if row and last is not None:
+        turn = flow_conversation.messages(db, row.id, after=row.turns - 1, limit=1)
+        added = "".join(message.answer for message in turn) + text
+        more = _opening_cost(db, user, model, added) - _opening_cost(db, user, model)
+        needed = max(needed, last + more)
     if needed <= state["remaining_usd"]:
         return None
     fits = state["spent_usd"] + needed <= state["daily_usd"]

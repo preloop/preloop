@@ -889,6 +889,27 @@ def test_long_first_message_the_day_cannot_fund_starts_nothing(chat: Chat) -> No
     assert start("Help me").status_code == 200
 
 
+def test_long_answer_counts_toward_the_next_request(chat: Chat) -> None:
+    """The next request sends the last answer back."""
+    db = chat.fx.db
+    answer = "y" * 40_000
+    chat.provider.details = {"prompt_tokens": 20_000}
+    assert chat.ask("x" * 60_000).status_code == 200
+    _report(chat, answer=answer, error=False)
+    (hold,) = chat.holds()
+    opening = budget.opening_agent_cost(chat.model)
+    more = budget.opening_agent_cost(chat.model, message=answer) - opening
+    # Room for the last request again, but not with its answer.
+    hold.measured = 1 - hold.maximum - more / 2
+    db.commit()
+    refused = _say(chat)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"] == flow_conversation.TURN_FAILURES["daily_cap"]
+    hold.measured = 1 - hold.maximum - more * 2
+    db.commit()
+    assert _say(chat).status_code == 200
+
+
 def test_conversation_keeps_its_size_after_midnight(chat: Chat) -> None:
     """The earlier turns are sent again on the next day as well."""
     db = chat.fx.db
