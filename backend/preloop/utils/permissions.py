@@ -203,26 +203,39 @@ def _with_authorizer(func, permission_name: str):
     return authorized_sync
 
 
-def _require_human_permission(permission_name: str):
+def _is_managed_agent(actor: object) -> bool:
+    """Whether the caller signed in with an agent's own managed credential."""
+    from preloop.models.crud.managed_agent_auth import ManagedAgentPrincipal
+
+    return isinstance(actor, ManagedAgentPrincipal)
+
+
+def _require_human_permission(
+    permission_name: str, *, agents_use_selection: bool = False
+):
     """Return a decorator that preserves sync/async behavior.
 
     Without the RBAC plugin the endpoint is only wrapped for the account
     authorizer (H4). With it, RBAC runs first as the ceiling, then the
-    authorizer, then the endpoint.
+    authorizer, then the endpoint. ``agents_use_selection`` leaves out the
+    RBAC step for a managed agent; see :func:`require_permission`.
     """
 
     def decorator(func):
+        authorized = _with_authorizer(func, permission_name)
         if _plugin_require_permission is None:
-            return _with_authorizer(func, permission_name)
+            return authorized
 
-        plugin_wrapped = _plugin_require_permission(permission_name)(
-            _with_authorizer(func, permission_name)
-        )
+        plugin_wrapped = _plugin_require_permission(permission_name)(authorized)
 
         if asyncio.iscoroutinefunction(func):
 
             @functools.wraps(func)
             async def async_wrapper(*args, **kwargs):
+                if agents_use_selection and _is_managed_agent(
+                    kwargs.get("current_user")
+                ):
+                    return await authorized(*args, **kwargs)
                 if _rbac_checks_enabled():
                     _ensure_permission_dependencies(**kwargs)
                 return await plugin_wrapped(*args, **kwargs)
@@ -231,6 +244,8 @@ def _require_human_permission(permission_name: str):
 
         @functools.wraps(func)
         def sync_wrapper(*args, **kwargs):
+            if agents_use_selection and _is_managed_agent(kwargs.get("current_user")):
+                return authorized(*args, **kwargs)
             if _rbac_checks_enabled():
                 _ensure_permission_dependencies(**kwargs)
             result = plugin_wrapped(*args, **kwargs)
@@ -244,13 +259,26 @@ def _require_human_permission(permission_name: str):
 
 
 def require_permission(
-    permission_name: str, *, ci_action: CiAction | None = None
+    permission_name: str,
+    *,
+    ci_action: CiAction | None = None,
+    agents_use_selection: bool = False,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Check human permissions or an explicit independent machine operation.
 
     Restricted actors never enter the human plugin/owner path. Unmarked
     handlers deny machines even with RBAC disabled or an extension permitting
     everything. A marked handler still needs fresh core and EE machine checks.
+
+    Args:
+        permission_name: The permission a person needs.
+        ci_action: The operation a restricted CI principal may perform here.
+        agents_use_selection: Do not ask a managed agent's own credential for
+            a role. An agent is not a member, so it can never hold one, and it
+            never inherits its creator's. Set this only on checks behind the
+            MCP tool dispatcher, which has already applied the agent's tool
+            selection and approval rules. The account authorizer still runs.
+            Every other caller, including a person's API key, needs the role.
     """
     from sqlalchemy.orm import Session
 
@@ -291,7 +319,9 @@ def require_permission(
                 entered.get()[0] = True
                 return func(*args, **kwargs)
 
-        human_handler = _require_human_permission(permission_name)(enter_handler)
+        human_handler = _require_human_permission(
+            permission_name, agents_use_selection=agents_use_selection
+        )(enter_handler)
 
         def record_refusal(args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
             if entered.get()[0] or func.__name__ != "search_runtime_sessions":
@@ -446,6 +476,7 @@ def ensure_permission_in_oss(
     permission_name: str,
     *,
     server_id: UUID | None = None,
+    agents_use_selection: bool = False,
 ) -> None:
     """Check ``permission_name`` on paths the decorator does not cover.
 
@@ -453,6 +484,8 @@ def ensure_permission_in_oss(
     permission. Core applies no access control between users of the same
     account, so every member passes. The role checks below run only when the
     plugin is installed with its permission checks disabled.
+    ``agents_use_selection`` has the same meaning as on
+    :func:`require_permission`.
 
     Raises:
         HTTPException: 403 when the user does not hold the permission.
@@ -462,6 +495,8 @@ def ensure_permission_in_oss(
     if _plugin_require_permission is not None and _rbac_checks_enabled():
         return
     if members_have_full_access():
+        return
+    if agents_use_selection and _is_managed_agent(current_user):
         return
     if getattr(current_user, "is_superuser", False):
         return
