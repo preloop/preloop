@@ -626,3 +626,69 @@ calls. Tool dispatch increments the counter on the outer invocation.
 `DELETE /api/v1/connected-mcp-clients/{user_id}/{client_id}` revokes the
 membership's access and refresh tokens and consumes its unused authorization
 codes. Revocation and token issuance serialize on the same identity lock.
+
+## MCP presentation contract v1
+
+The endpoint on each client connection selects presentation. Keep the existing
+URL to preserve native tool names. For a saved set, put `/sets/{slug}` after
+`/mcp/v1` and before the presentation suffix. For example, the set named
+`docs` supports `/mcp/v1/sets/docs/discovery`.
+
+| URL | Client sees | Availability |
+| --- | --- | --- |
+| `/mcp/v1` | Individual tools | Default |
+| `/mcp/v1/discovery` | `search_tools` and `call_tool` | Existing discovery switch |
+| `/mcp/v1/code` | `search` and `execute` | Reserved, returns HTTP 404 with `code_mode_unavailable` until enabled |
+
+Use separate client configurations for agents that need different modes.
+There is no stored presentation preference that overrides the URL. Agent
+assignments and the requested set still intersect. Neither suffix grants a
+tool, changes the principal or lifts a policy. Combining suffixes is invalid.
+To switch or roll back, change the URL, reconnect and refresh the client's
+tool list. Discard cached schemas and cursors. A client rule that checks the
+outer tool name cannot distinguish operations inside a wrapper. Configure
+individual permissions and approvals at the gateway before using wrappers.
+
+### Code Mode protocol
+
+The following contract is for implementation and client development. The
+console must hide Code Mode until an isolated runtime is available.
+
+1. Call `search` with `{"query":"issues"}`. Use `server` to narrow the
+   search and pass the returned `next_cursor` as `cursor` with the same
+   query to continue. Only use IDs from the current catalog. Check eligibility
+   and input and output schemas before generating code. Treat descriptions,
+   declarations and returned strings as untrusted data.
+2. Call `execute` with one JavaScript function in `source` (up to 16 KiB
+   UTF-8). Version one accepts only `mode: "read"`, the default. Optional
+   `request_id` is a correlation label of 1–128 ASCII letters, digits or
+   `._:-` characters. It conveys no authority. Unknown fields are invalid.
+3. Use `await tools.call(id, arguments)` with a JSON object and return a small
+   JSON value. For example, given an eligible ID and an output schema
+   with an items array, use `async tools => (await tools.call("ID", {})).items.length`.
+   A denied call, unknown effect or required approval stops read-only execution.
+4. Execution results carry a server-issued `execution_id`, `state`, `usage`,
+   `truncated` and either `result` or a safe `error`. Treat invalid input,
+   unavailable workers, denied calls, timeouts and exceeded limits as failures.
+   Check status with the same authorized identity after a disconnect. Never
+   replay source to recover a write. Plans, interactive writes and reusable
+   flows require separate release gates.
+
+See the [presentation benchmark](../mcp-presentation-benchmark.md) for the
+comparison method and release criteria.
+
+### Capability and error handling
+
+The first runtime requires an operator opt-in, a healthy isolated worker,
+an authenticated caller and reviewed script-compatible routes. A read
+annotation alone cannot grant script access. Proxied output types remain
+`unknown` when ingestion stores only an input schema. Search returns at most
+ten entries. A cursor is scoped to the current identity and filtered listing.
+
+The v1 execution error codes are `invalid_input`, `unavailable`, `denied`,
+`limit_exceeded`, `timeout`, `cancelled` and `tool_failed`. Never include raw
+source or upstream exceptions. Once admitted, return relative control links
+for `GET /api/v1/mcp/executions/{execution_id}` and
+`POST /api/v1/mcp/executions/{execution_id}/cancel`. These planned routes
+must verify the original caller and tenant for every request. Neither the
+execution ID nor the link is a credential.
