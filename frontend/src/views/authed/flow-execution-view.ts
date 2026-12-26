@@ -6242,6 +6242,17 @@ ${execution.resolved_input_prompt}</pre>
     ></a>`;
   }
 
+  private codeTimeline(execution: FlowExecution) {
+    const revision = execution.trigger_event_details?._code_flow_revision;
+    if (!Number.isSafeInteger(revision) || revision <= 0) return nothing;
+    return html`<sl-button
+      size="small"
+      slot="main-column"
+      href=${'/console/code-executions/' + encodeURIComponent(execution.id)}
+      >Review Code Mode calls</sl-button
+    >`;
+  }
+
   render() {
     if (
       isNewConsole() &&
@@ -6374,6 +6385,7 @@ ${execution.resolved_input_prompt}</pre>
               </div>`
             : this.renderResumeLine(execution, { asDescriptionSlot: true })
         }
+        ${this.codeTimeline(execution)}
         ${execution.trigger_event_details?._conversation_id ? html`<sl-button slot="main-column" href=${`/console/flow-conversations/${execution.trigger_event_details._conversation_id}/talk`}>Open conversation</sl-button>` : nothing}
         ${this.renderHeaderActions(execution)}
       </view-header>
@@ -7367,6 +7379,7 @@ ${text}</pre>`;
                 : nothing
             }
             ${recoverable && failed && canRetry ? this.renderRecoveryButton(execution, false) : nothing}
+            ${this.codeTimeline(execution)}
             <sl-button size="small" @click=${copyLink}>Copy link</sl-button>
             ${
               execution.trigger_event_details?._conversation_id

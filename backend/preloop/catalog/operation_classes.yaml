@@ -2185,3 +2185,13 @@
   cancel_execution_api_v1_mcp_executions__execution_id__cancel_post
 - H POST /api/v1/mcp/executions/{execution_id}/decision
   decide_execution_api_v1_mcp_executions__execution_id__decision_post
+- H POST /api/v1/mcp/code-flows/from/{execution_id}
+  save_code_flow_api_v1_mcp_code_flows_from__execution_id__post
+- R GET /api/v1/mcp/code-flows/{flow_id}
+  preview_code_flow_api_v1_mcp_code_flows__flow_id__get closed
+- H POST /api/v1/mcp/code-flows/{flow_id}/draft
+  draft_code_flow_api_v1_mcp_code_flows__flow_id__draft_post
+- H POST /api/v1/mcp/code-flows/{flow_id}/activate
+  activate_code_flow_api_v1_mcp_code_flows__flow_id__activate_post
+- H POST /api/v1/mcp/code-flows/{flow_id}/disable
+  disable_code_flow_api_v1_mcp_code_flows__flow_id__disable_post

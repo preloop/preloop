@@ -36,6 +36,21 @@ describe('flowExecutionActions', () => {
     }
   });
 
+  it('omits retry and run again for Code Mode in both list and detail', () => {
+    for (const binding of [
+      { agent_type: 'mcp_code' },
+      { trigger_event_details: { _code_flow_revision: 3 } },
+    ]) {
+      for (const status of ['RUNNING', 'FAILED', 'SUCCEEDED']) {
+        const run = { id: 'e1', status, ...binding };
+        expect(canRetryExecution(run)).to.be.false;
+        expect(actionIds(flowExecutionActions(run, ctx))).to.deep.equal(
+          status === 'RUNNING' ? ['open', 'cancel'] : ['open']
+        );
+      }
+    }
+  });
+
   it('offers Retry run on a failed run, and no cancel', () => {
     for (const status of [
       'FAILED',

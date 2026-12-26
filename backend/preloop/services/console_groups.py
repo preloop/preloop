@@ -499,6 +499,7 @@ def flow_member(entry: FlowEntry) -> Dict[str, Any]:
     return {
         "id": flow.id,
         "name": flow.name,
+        "agent_type": flow.agent_type,
         "is_enabled": bool(flow.is_enabled),
         "is_preset": bool(flow.is_preset),
         "is_shared": entry.shared,

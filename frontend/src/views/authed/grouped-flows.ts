@@ -14,6 +14,7 @@ import { statusBadge, type StatusTone } from '../../utils/status-badge';
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import { flowDetailUrl, manualStartAllowed } from '../../actions/flow-actions';
 import { ApiError, triggerFlowExecution, updateFlow } from '../../api';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import {
@@ -668,7 +669,15 @@ export class ConsoleFlowGroups extends LitElement {
       run: (trigger) => this.openDialog(action, trigger),
     });
     if (this.retiredScope) return [act('restore')];
-    const actions = [act('pause'), act('resume'), act('retire')];
+    const codeSelected =
+      this.selection.mode === 'ids' &&
+      this.members?.rows.some(
+        (flow) =>
+          flow.agent_type === 'mcp_code' && this.selection.ids.has(flow.id)
+      );
+    const actions = codeSelected
+      ? [act('retire')]
+      : [act('pause'), act('resume'), act('retire')];
     if (this.filters.status?.includes('retired')) actions.push(act('restore'));
     return actions;
   }
@@ -724,8 +733,25 @@ export class ConsoleFlowGroups extends LitElement {
   }
 
   private async run(flow: FlowItem): Promise<void> {
+    if (
+      !manualStartAllowed(flow) ||
+      !flow.is_enabled ||
+      this.pending.has(flow.id)
+    )
+      return;
+    const code = flow.agent_type === 'mcp_code';
+    if (code && flow.config_revision == null) {
+      Router.go(flowDetailUrl(flow));
+      return;
+    }
+    this.pending = new Map(this.pending).set(flow.id, 'Starting…');
     try {
-      const execution = await triggerFlowExecution(flow.id);
+      const execution = code
+        ? await triggerFlowExecution(flow.id, undefined, {
+            noReplay: true,
+            revision: flow.config_revision!,
+          })
+        : await triggerFlowExecution(flow.id);
       Router.go(
         '/console/flows/executions/' + encodeURIComponent(execution.id)
       );
@@ -734,11 +760,15 @@ export class ConsoleFlowGroups extends LitElement {
         error instanceof Error && error.message
           ? error.message
           : 'Could not start the flow. Try again.';
+    } finally {
+      const next = new Map(this.pending);
+      next.delete(flow.id);
+      this.pending = next;
     }
   }
 
   private flowMenu(flow: FlowItem): MenuItem[] {
-    const href = '/console/flows/' + encodeURIComponent(flow.id);
+    const href = flowDetailUrl(flow);
     const items: MenuItem[] = [{ label: 'Open flow', href }];
     const state = stateOf(flow);
     const busy = this.pending.has(flow.id);
@@ -751,20 +781,27 @@ export class ConsoleFlowGroups extends LitElement {
         });
       return items;
     }
-    if (state !== 'Retired' && this.can('execute_flows'))
+    if (
+      state !== 'Retired' &&
+      this.can('execute_flows') &&
+      manualStartAllowed(flow)
+    )
       items.push({
         label: 'Run now',
         disabled: busy || state === 'Paused',
         run: () => void this.run(flow),
       });
     if (this.can('edit_flows')) {
-      if (state === 'Enabled' || state === 'Draft')
+      if (
+        flow.agent_type !== 'mcp_code' &&
+        (state === 'Enabled' || state === 'Draft')
+      )
         items.push({
           label: 'Pause',
           disabled: busy,
           run: () => void this.rowChange(flow, 'pause'),
         });
-      if (state === 'Paused')
+      if (flow.agent_type !== 'mcp_code' && state === 'Paused')
         items.push({
           label: 'Resume',
           disabled: busy,
@@ -813,7 +850,7 @@ export class ConsoleFlowGroups extends LitElement {
 
   private renderFlow(flow: FlowItem, group: FlowGroup, index: number): unknown {
     const groupKey = group.key;
-    const href = '/console/flows/' + encodeURIComponent(flow.id);
+    const href = flowDetailUrl(flow);
     const state = stateOf(flow);
     const pending = this.pending.get(flow.id);
     const checked = this.selection.has(flow.id, groupKey);
@@ -852,7 +889,9 @@ export class ConsoleFlowGroups extends LitElement {
           href=${href}
           @click=${(event: MouseEvent) => this.rememberLink(event, flow)}
           @pointerenter=${() =>
-            void consoleRouteLoaders['flow-view']().catch(() => undefined)}
+            void consoleRouteLoaders[
+              flow.agent_type === 'mcp_code' ? 'code-flow-view' : 'flow-view'
+            ]().catch(() => undefined)}
           >${flow.name}</a
         >
         <span class="meta"

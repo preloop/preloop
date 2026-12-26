@@ -153,6 +153,7 @@ from .copilot_import import CopilotImportConnection, CopilotUserMapping
 from .anthropic_import import AnthropicImportConnection, AnthropicUserMapping
 from .tool_configuration import ToolConfiguration, ApprovalWorkflow
 from .mcp_code_execution import MCPCodeExecution
+from .mcp_code_flow import MCPCodeFlowVersion
 from .mcp_server import MCPServer
 from .mcp_tool import MCPTool
 from .agent_control_attachment import AgentControlAttachment
@@ -499,6 +500,7 @@ __all__ = [
     "ToolConfiguration",
     "ApprovalWorkflow",
     "MCPCodeExecution",
+    "MCPCodeFlowVersion",
     "MCPServer",
     "MCPTool",
     "ApprovalBypass",

@@ -277,6 +277,7 @@ export interface FlowGroup {
 }
 
 export interface FlowItem {
+  agent_type?: string;
   id: string;
   name: string;
   is_enabled: boolean;

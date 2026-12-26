@@ -2881,9 +2881,8 @@ class DynamicFastMCP(FastMCP):
         # A builtin tool is exposed only if:
         #   - an explicit ToolConfiguration row enables it, or
         #   - no config row exists AND its metadata does not default-disable it.
-        # Flow executions are exempt: they carry an explicit allow-list
-        # (allowed_flow_tools) that opts into exactly the tools the flow
-        # needs, so account-level disables must not break preset flows.
+        # Ordinary preset flows opt in via their explicit allow-list. A promoted
+        # script must still have its current account grants at each use.
         # A proxied tool can have the same spelling as an opt-in builtin.
         builtin_ids = {id(tool) for tool in filtered_tools}
         available_tools = [
@@ -2893,7 +2892,11 @@ class DynamicFastMCP(FastMCP):
             or t.name not in MANAGEMENT_NAMES
             or builtin_enabled_map.get(t.name) is True
         ]
-        if user_context.allowed_flow_tools is None or surface is not None:
+        if (
+            user_context.allowed_flow_tools is None
+            or surface is not None
+            or getattr(user_context, "code_mode", False) is True
+        ):
             subject_context = {
                 **oauth_subject(user_context),
                 "api_key_id": user_context.api_key_id,
@@ -4010,16 +4013,18 @@ async def proxied_tool_wrapper({params_str}):
 
                 # ── Enforce builtin tool enable/disable at call time ──────
                 # Mirrors the list_tools filter: a disabled builtin tool must
-                # not be invocable by name either. Flow executions are exempt
-                # because their explicit allow-list (allowed_flow_tools) is
-                # enforced separately via the list_tools access check below.
+                # not be invocable by name either. Only ordinary preset flows
+                # may opt in through an explicit allow-list alone.
                 builtin_call_meta = next(
                     (t for t in BUILTIN_TOOLS if t["name"] == name), None
                 )
                 if (
                     builtin_call_meta is not None
                     and not is_proxied
-                    and user_context.allowed_flow_tools is None
+                    and (
+                        user_context.allowed_flow_tools is None
+                        or getattr(user_context, "code_mode", False) is True
+                    )
                 ):
                     alias_enabled_by_policy = False
                     if (

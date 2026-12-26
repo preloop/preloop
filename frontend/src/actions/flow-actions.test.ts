@@ -10,6 +10,40 @@ const ctx = {
 };
 
 describe('flowActions', () => {
+  it('routes Code Mode changes through version review', () => {
+    for (const enabled of [true, false]) {
+      const actions = flowActions(
+        { id: 'code-1', agent_type: 'mcp_code', is_enabled: enabled },
+        ctx
+      );
+      expect(actions.find((action) => action.id === 'open')?.href).to.equal(
+        '/console/code-flows/code-1'
+      );
+      expect(actions.find((action) => action.id === 'edit')?.href).to.equal(
+        '/console/code-flows/code-1?edit=true'
+      );
+      expect(actionIds(actions)).not.to.include('resume');
+      expect(actionIds(actions)).not.to.include('pause');
+    }
+  });
+
+  it('only offers manual starts on enabled manual Code Mode flows', () => {
+    for (const trigger of ['schedule', 'manual', undefined]) {
+      const actions = flowActions(
+        {
+          id: 'code-1',
+          agent_type: 'mcp_code',
+          is_enabled: true,
+          trigger_event_source: trigger,
+        },
+        ctx
+      );
+      expect(
+        actions.find((action) => action.id === 'run-now')?.disabled
+      ).to.equal(trigger !== 'manual');
+    }
+  });
+
   it('offers Run now on an enabled flow', () => {
     const actions = flowActions({ id: 'f1', is_enabled: true }, ctx);
     expect(actionIds(actions)).to.deep.equal([

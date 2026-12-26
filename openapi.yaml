@@ -15708,6 +15708,259 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/mcp/code-flows/from/{execution_id}:
+    post:
+      tags:
+      - MCP Code Mode
+      summary: Save Code Flow
+      description: Save only the exact successful script, without prior grants or
+        results.
+      operationId: save_code_flow_api_v1_mcp_code_flows_from__execution_id__post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Preview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp/code-flows/{flow_id}:
+    get:
+      tags:
+      - MCP Code Mode
+      summary: Preview Code Flow
+      description: Read the latest or a historical version without executing anything.
+      operationId: preview_code_flow_api_v1_mcp_code_flows__flow_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      - name: version
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Version
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Preview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp/code-flows/{flow_id}/draft:
+    post:
+      tags:
+      - MCP Code Mode
+      summary: Draft Code Flow
+      description: Pause and append a new definition, including when restoring history.
+      operationId: draft_code_flow_api_v1_mcp_code_flows__flow_id__draft_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Preview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp/code-flows/{flow_id}/activate:
+    post:
+      tags:
+      - MCP Code Mode
+      summary: Activate Code Flow
+      description: Review the latest immutable version. Writes still need fresh approval.
+      operationId: activate_code_flow_api_v1_mcp_code_flows__flow_id__activate_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Activation'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Preview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp/code-flows/{flow_id}/disable:
+    post:
+      tags:
+      - MCP Code Mode
+      summary: Disable Code Flow
+      description: Revoke this activation. Enabling again needs another explicit review.
+      operationId: disable_code_flow_api_v1_mcp_code_flows__flow_id__disable_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Revision'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Preview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/mcp-servers/reviewed/create:
     post:
       tags:
@@ -60104,6 +60357,22 @@ components:
       - what_this_allows
       title: ActionPreview
       description: A consequence template for authorized values and policy samples.
+    Activation:
+      properties:
+        revision:
+          type: integer
+          minimum: 1.0
+          title: Revision
+        digest:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Digest
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      - digest
+      title: Activation
     ActiveHold:
       properties:
         flow_id:
@@ -79601,6 +79870,50 @@ components:
       - schema_revision
       title: DraftCall
       description: A custom call cannot replace the verified subject or the draft.
+    DraftRequest:
+      properties:
+        inputs:
+          additionalProperties:
+            anyOf:
+            - type: string
+            - type: integer
+            - type: number
+            - type: boolean
+            - type: 'null'
+          type: object
+          title: Inputs
+        schedule_config:
+          anyOf:
+          - oneOf:
+            - $ref: '#/components/schemas/CronSchedule'
+            - $ref: '#/components/schemas/IntervalSchedule'
+            - $ref: '#/components/schemas/DailySchedule'
+            - $ref: '#/components/schemas/WeeklySchedule'
+            discriminator:
+              propertyName: type
+              mapping:
+                cron: '#/components/schemas/CronSchedule'
+                daily: '#/components/schemas/DailySchedule'
+                interval: '#/components/schemas/IntervalSchedule'
+                weekly: '#/components/schemas/WeeklySchedule'
+          - type: 'null'
+          title: Schedule Config
+        revision:
+          type: integer
+          minimum: 1.0
+          title: Revision
+        version:
+          type: integer
+          minimum: 1.0
+          title: Version
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      - version
+      title: DraftRequest
+      description: Copy the selected version with a new set of parameters, always
+        disabled.
     DraftRule:
       properties:
         tool:
@@ -85749,6 +86062,9 @@ components:
         name:
           type: string
           title: Name
+        agent_type:
+          type: string
+          title: Agent Type
         is_enabled:
           type: boolean
           title: Is Enabled
@@ -85798,6 +86114,7 @@ components:
       required:
       - id
       - name
+      - agent_type
       - is_enabled
       - is_preset
       - is_shared
@@ -86688,6 +87005,11 @@ components:
           anyOf:
           - $ref: '#/components/schemas/FlowModelHealth'
           - type: 'null'
+        revision:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Revision
         agent_type:
           type: string
           title: Agent Type
@@ -100995,6 +101317,121 @@ components:
       - samples
       title: PresetPreview
       description: Execution identity and sample effects, without downstream writes.
+    Preview:
+      properties:
+        inputs:
+          additionalProperties:
+            anyOf:
+            - type: string
+            - type: integer
+            - type: number
+            - type: boolean
+            - type: 'null'
+          type: object
+          title: Inputs
+        schedule_config:
+          anyOf:
+          - oneOf:
+            - $ref: '#/components/schemas/CronSchedule'
+            - $ref: '#/components/schemas/IntervalSchedule'
+            - $ref: '#/components/schemas/DailySchedule'
+            - $ref: '#/components/schemas/WeeklySchedule'
+            discriminator:
+              propertyName: type
+              mapping:
+                cron: '#/components/schemas/CronSchedule'
+                daily: '#/components/schemas/DailySchedule'
+                interval: '#/components/schemas/IntervalSchedule'
+                weekly: '#/components/schemas/WeeklySchedule'
+          - type: 'null'
+          title: Schedule Config
+        owner_id:
+          type: string
+          format: uuid
+          title: Owner Id
+        source:
+          type: string
+          title: Source
+        source_digest:
+          type: string
+          title: Source Digest
+        mode:
+          type: string
+          enum:
+          - read
+          - interactive
+          - plan
+          title: Mode
+        limits:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Limits
+        schemas:
+          additionalProperties:
+            type: string
+          type: object
+          title: Schemas
+        effects:
+          additionalProperties:
+            type: string
+          type: object
+          title: Effects
+        servers:
+          additionalProperties:
+            anyOf:
+            - type: string
+            - type: 'null'
+          type: object
+          title: Servers
+        tools:
+          additionalProperties:
+            type: string
+          type: object
+          title: Tools
+        flow_id:
+          type: string
+          format: uuid
+          title: Flow Id
+        name:
+          type: string
+          title: Name
+        revision:
+          type: integer
+          title: Revision
+        version:
+          type: integer
+          title: Version
+        latest_version:
+          type: integer
+          title: Latest Version
+        is_enabled:
+          type: boolean
+          title: Is Enabled
+        digest:
+          type: string
+          title: Digest
+      additionalProperties: false
+      type: object
+      required:
+      - owner_id
+      - source
+      - source_digest
+      - mode
+      - limits
+      - schemas
+      - effects
+      - servers
+      - tools
+      - flow_id
+      - name
+      - revision
+      - version
+      - latest_version
+      - is_enabled
+      - digest
+      title: Preview
+      description: An owner-only version for comparison, never a worker invocation.
     PreviewRequest:
       properties:
         tool_id:
@@ -106207,6 +106644,17 @@ components:
       - latency
       - cost
       title: ReviewerWindow
+    Revision:
+      properties:
+        revision:
+          type: integer
+          minimum: 1.0
+          title: Revision
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      title: Revision
     RollbackRequest:
       properties:
         preview_only:
@@ -111185,6 +111633,52 @@ components:
       - samples
       title: SamplesView
       description: At most five example calls in the shared order.
+    SaveRequest:
+      properties:
+        inputs:
+          additionalProperties:
+            anyOf:
+            - type: string
+            - type: integer
+            - type: number
+            - type: boolean
+            - type: 'null'
+          type: object
+          title: Inputs
+        schedule_config:
+          anyOf:
+          - oneOf:
+            - $ref: '#/components/schemas/CronSchedule'
+            - $ref: '#/components/schemas/IntervalSchedule'
+            - $ref: '#/components/schemas/DailySchedule'
+            - $ref: '#/components/schemas/WeeklySchedule'
+            discriminator:
+              propertyName: type
+              mapping:
+                cron: '#/components/schemas/CronSchedule'
+                daily: '#/components/schemas/DailySchedule'
+                interval: '#/components/schemas/IntervalSchedule'
+                weekly: '#/components/schemas/WeeklySchedule'
+          - type: 'null'
+          title: Schedule Config
+        name:
+          type: string
+          maxLength: 120
+          minLength: 1
+          title: Name
+        source:
+          type: string
+          maxLength: 16384
+          minLength: 1
+          title: Source
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - source
+      title: SaveRequest
+      description: Provide the original source because the gateway only retained its
+        digest.
     SaveSuggestedRulesRequest:
       properties:
         rules:

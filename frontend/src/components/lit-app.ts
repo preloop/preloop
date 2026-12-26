@@ -384,6 +384,7 @@ export function consoleChildRoutes(): Route[] {
       },
     },
     { path: 'audit', component: 'audit-view' },
+    { path: 'code-flows/:id', component: 'code-flow-view' },
     { path: 'code-executions', component: 'code-executions-view' },
     { path: 'code-executions/:id', component: 'code-executions-view' },
     { path: 'attention', component: 'attention-view' },

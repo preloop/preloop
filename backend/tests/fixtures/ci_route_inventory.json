@@ -1157,5 +1157,10 @@
   "GET /api/v1/mcp/executions/availability": "deny",
   "GET /api/v1/mcp/executions/{execution_id}": "deny",
   "POST /api/v1/mcp/executions/{execution_id}/cancel": "deny",
-  "POST /api/v1/mcp/executions/{execution_id}/decision": "deny"
+  "POST /api/v1/mcp/executions/{execution_id}/decision": "deny",
+  "POST /api/v1/mcp/code-flows/from/{execution_id}": "deny",
+  "GET /api/v1/mcp/code-flows/{flow_id}": "deny",
+  "POST /api/v1/mcp/code-flows/{flow_id}/draft": "deny",
+  "POST /api/v1/mcp/code-flows/{flow_id}/activate": "deny",
+  "POST /api/v1/mcp/code-flows/{flow_id}/disable": "deny"
 }

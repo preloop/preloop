@@ -1840,6 +1840,7 @@ class FlowTriggerService:
         authorization_context: AuthorizationContext | None = None,
         ci_review_binding: Optional[Dict[str, Any]] = None,
         apply_webhook_concurrency: bool = False,
+        scheduled_code_revision: int | None = None,
     ) -> Any:
         """Create (or reuse) a PENDING execution and hand it to a worker or local task.
 
@@ -1862,6 +1863,19 @@ class FlowTriggerService:
             is_triage_flow,
             reserve_triage_execution,
         )
+
+        if getattr(flow, "agent_type", None) == "mcp_code" and (
+            (event_data or {}).get("_code_flow_revision") != flow.config_revision
+            or (
+                precreated_execution is None
+                and (
+                    flow.trigger_event_source != "schedule"
+                    or scheduled_code_revision != flow.config_revision
+                )
+            )
+            or event_data.get("source") != flow.trigger_event_source
+        ):
+            raise PermissionError("Code flow admission changed.")
 
         from preloop.services import builtin_conversation as agent
 
@@ -3556,7 +3570,9 @@ class FlowTriggerService:
                 execution.id,
             )
 
-    async def run_scheduled_tick(self, flow_id: uuid.UUID | str) -> str:
+    async def run_scheduled_tick(
+        self, flow_id: uuid.UUID | str, *, expected_code_revision: int | None = None
+    ) -> str:
         """
         Handle one tick of a schedule (cron) trigger for a flow.
 
@@ -3567,6 +3583,8 @@ class FlowTriggerService:
 
         Args:
             flow_id: The ID of the schedule-triggered flow.
+            expected_code_revision: Reviewed revision bound by the scheduler.
+                Required only for Code Mode jobs.
 
         Returns:
             One of "triggered", "skipped_overlap", "skipped_precheck",
@@ -3591,6 +3609,29 @@ class FlowTriggerService:
             logger.info(
                 f"Scheduled tick suppressed for disabled flow '{flow.name}' ({flow.id})"
             )
+            return "suppressed_disabled"
+
+        code_revision = None
+        if getattr(flow, "agent_type", None) == "mcp_code":
+            # Never reinterpret a pre-upgrade tick or a queued tick from a
+            # different review, even when both versions use the same cron.
+            if (
+                type(expected_code_revision) is not int
+                or expected_code_revision != flow.config_revision
+            ):
+                return "suppressed_disabled"
+
+            from preloop.services.mcp_code_flow_runtime import admit
+
+            try:
+                code_revision = await run_db_off_loop(
+                    lambda: admit(self.db, flow), session=self.db
+                )
+            except PermissionError:
+                return "suppressed_disabled"
+            if code_revision != expected_code_revision:
+                return "suppressed_disabled"
+        elif expected_code_revision is not None:
             return "suppressed_disabled"
 
         if flows_halted(self.db, flow.account_id):
@@ -3700,6 +3741,8 @@ class FlowTriggerService:
             "account_id": str(flow.account_id) if flow.account_id else None,
             "payload": payload,
         }
+        if code_revision is not None:
+            event_data["_code_flow_revision"] = code_revision
         # Pre-check (#2541): after enabled, kill switch and overlap, before the
         # execution exists, so a skipped tick reaches no model routing, no
         # worker claim, no runner lease and no owner consent.
@@ -3712,6 +3755,7 @@ class FlowTriggerService:
             flow=flow,
             event_data=event_data,
             nats_client=nats_client,
+            scheduled_code_revision=code_revision,
         )
         logger.info(f"Scheduled execution initiated for flow '{flow.name}' ({flow.id})")
         return "triggered"
@@ -3926,6 +3970,30 @@ class FlowTriggerService:
         if not flow:
             raise ValueError(f"Flow {flow_id} not found")
         reject_retired_flow(flow)
+
+        if getattr(flow, "agent_type", None) == "mcp_code":
+            from preloop.services.mcp_code_flow_runtime import admit
+
+            owner_id = getattr(getattr(authorization_context, "user", None), "id", None)
+            if (
+                owner_id is None
+                or flow.trigger_event_source != "manual"
+                or trigger_event_data
+                or retry_of_execution_id
+                or source_execution_id
+                or conversation_id
+                or parent_execution_id
+                or root_execution_id
+                or batch_id
+                or webhook_revision is not None
+            ):
+                raise PermissionError(
+                    "Start a reviewed manual code flow without overrides."
+                )
+            revision = await run_db_off_loop(
+                lambda: admit(self.db, flow, owner_id=owner_id), session=self.db
+            )
+            trigger_event_data = {"source": "manual", "_code_flow_revision": revision}
 
         from preloop.services import builtin_conversation as agent
 
@@ -4358,6 +4426,8 @@ class FlowTriggerService:
         flow = crud_flow.get(self.db, id=str(flow_id))
         if not flow:
             raise ValueError(f"Flow {flow_id} not found")
+        if getattr(flow, "agent_type", None) == "mcp_code":
+            raise PermissionError("Code flows cannot run in an agent matrix.")
         reject_retired_flow(flow)
 
         from preloop.services.issue_triage_controller import (

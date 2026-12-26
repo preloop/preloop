@@ -202,7 +202,9 @@ async def _exchange(
     budget: int = _MAX_CALLS,
 ) -> object:
     assert process.stdin and process.stdout
-    payload: dict[str, object] = {"source": source}
+    from preloop.services.mcp_code_pins import inputs
+
+    payload: dict[str, object] = {"source": source, "inputs": inputs()}
     for index in range(budget + 1):
         handle = secrets.token_hex(16)
         packet = _encode({"v": 1, "handle": handle, **payload}, _MAX_REPLY)

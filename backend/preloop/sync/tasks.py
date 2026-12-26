@@ -332,7 +332,9 @@ async def process_webhook_event(
         db.close()
 
 
-async def run_scheduled_flow(flow_id: str) -> None:
+async def run_scheduled_flow(
+    flow_id: str, *, expected_code_revision: int | None = None
+) -> None:
     """
     Handle one tick of a schedule (cron) flow trigger.
 
@@ -347,7 +349,9 @@ async def run_scheduled_flow(flow_id: str) -> None:
         from preloop.services.flow_trigger_service import FlowTriggerService
 
         trigger_service = FlowTriggerService(db)
-        outcome = await trigger_service.run_scheduled_tick(flow_id)
+        outcome = await trigger_service.run_scheduled_tick(
+            flow_id, expected_code_revision=expected_code_revision
+        )
         logger.info("Scheduled tick for flow %s -> %s", flow_id, outcome)
     finally:
         db.close()

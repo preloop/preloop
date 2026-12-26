@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Operators can opt into [MCP Code Mode](docs/mcp-code-worker.md) for
+  isolated scripts with per-call authorization and reviewed writes.
+  A separate opt-in lets owners save successful scripts as versioned manual
+  or scheduled flows. Native MCP remains the default.
+
 - New console, Preloop agent: the agent can now read what your role lets you
   read, and ask for any change you are allowed to make. Text written by other
   people or outside systems is labelled as outside content, secrets are masked
