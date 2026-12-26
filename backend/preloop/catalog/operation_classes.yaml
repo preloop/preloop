@@ -1436,7 +1436,7 @@
 - W PATCH /api/v1/outcomes/definitions/{definition_id}
   update_outcome_definition_api_v1_outcomes_definitions__definition_id__patch
 - R GET /api/v1/outcomes/definitions/draft
-  draft_outcome_definition_api_v1_outcomes_definitions_draft_get plain
+  draft_outcome_definition_api_v1_outcomes_definitions_draft_get content
 - R GET /api/v1/overview/bootstrap
   overview_bootstrap_api_v1_overview_bootstrap_get plain
 - R GET /api/v1/overview/pulse

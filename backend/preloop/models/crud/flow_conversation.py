@@ -1,6 +1,6 @@
 """Conversation transactions serialize admission across clients and workers."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -100,6 +100,34 @@ def get(
     if lock:
         query = query.populate_existing().with_for_update()
     return query.first()
+
+
+def owned(
+    db: Session, account_id: UUID, owner_id: UUID, conversation_ids: Sequence[UUID]
+) -> set[UUID]:
+    """Tell which of these conversations were started by one person.
+
+    Args:
+        db: Database session.
+        account_id: Account the conversations must belong to.
+        owner_id: The person.
+        conversation_ids: Candidate ids. Ids of anything else match nothing.
+
+    Returns:
+        The ids among the candidates whose stored owner is this person.
+    """
+    if not conversation_ids:
+        return set()
+    thread = models.FlowConversation
+    return set(
+        db.scalars(
+            select(thread.id).where(
+                thread.id.in_(conversation_ids),
+                thread.account_id == account_id,
+                thread.owner_user_id == owner_id,
+            )
+        )
+    )
 
 
 def list_conversations(

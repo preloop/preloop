@@ -1234,8 +1234,33 @@ Other people's session transcripts are closed for everyone, an admin
 included. Session lists travel as rows: ids, times, states and the names
 of shared objects such as the agent and the flow. Text travels only under a
 reviewed field name (`ROW_TEXT`), so a field added to a row later is closed
-until it is reviewed. Text taken from a transcript, what a search of session
-content matched, titles, aliases and terminal labels do not travel. Another
+until it is reviewed. Text taken from a transcript (the opening prompt, the
+summary, what a search of session content matched) does not travel for
+anyone. What a session is called (its title, alias and terminal labels)
+travels only when the session is the person's own.
+
+The same holds on every other read. A session embedded in another reply (an
+agent's sessions, the session a held call came from) is a session row, and
+any row that names a session by id is that session's row: usage by session,
+an approval request, an audit entry. Its title or subject travels only for
+the person's own session, and so do the question an agent asked its person
+and the answer and comment the person typed. A read of one approval request
+is about the session the request came from, found from the stored request
+named in the path, so an event of its history, which names no session,
+carries its comment only for that session's owner. Tool arguments, an agent's
+reasoning, a request's summary and audit details are content for every
+member, with credentials masked. The text a content rule matched is never
+sent.
+
+Whose a session is comes from stored owner ids, looked up on the server for
+each reply: a session belongs to the owner of the agent it ran as, a hosted
+conversation to the person who started it. Nothing a row says about itself
+is asked, and a session without a stored owner is nobody's. A read of session
+rows takes paging, state, kind and time arguments and ids from the agent; a
+search or any other free-text argument is refused before the handler runs,
+because the number of rows a search returns is itself an answer.
+
+Another
 person's operator note travels as its id, state, target and times. A private agent conversation is content only
 for its owner. The same holds for what a person typed to start, continue or
 steer a run: every read of a run that came from a conversation is closed
@@ -1250,7 +1275,8 @@ credential are masked in snake or camel case. Known token shapes, private key
 blocks, long random strings, the sign-in part and query values of a web
 address, and a value assigned to a credential name in free text are replaced
 wherever they appear (`services/agent_reads.py`). A delivery address inside a
-notification channel's configuration is masked. The scan is by shape and
+notification channel's configuration is masked, and the address of a tool
+server keeps its host and loses its path, which can carry a key. The scan is by shape and
 name: a secret written as ordinary words in free text is not recognised. The
 account's current policy document and the original arguments of an approval
 request are closed.
@@ -1305,7 +1331,9 @@ On a built-in model the call goes through the hosted meter or is not made.
 The call is made only for a message that will be sent: a turn that is refused
 for its model, its allowance or the conversation's limits is not read. When the account has rules for
 what may be sent to a model, the same check runs on the call's input first,
-and the reading is skipped unless it passes unchanged. The call itself goes
+and the reading is skipped unless it passes unchanged. No classifier runs for
+this call, so an enabled rule that names one skips the reading whatever the
+rule does when its classifier is unavailable. The call itself goes
 to the provider directly, not through the gateway.
 
 One turn is bounded at 30 tool calls, 12 model requests, 200 KB of read

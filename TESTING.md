@@ -65,7 +65,8 @@ PYTHONPATH="$PWD/backend" .venv/bin/pytest -q \
   backend/tests/services/test_operation_classes.py \
   backend/tests/services/test_agent_guiding.py \
   backend/tests/services/test_capabilities.py \
-  backend/tests/services/test_contribution_text.py
+  backend/tests/services/test_contribution_text.py \
+  backend/tests/services/test_agent_read_sweep.py
 (cd frontend && ./node_modules/.bin/web-test-runner \
   src/views/authed/agent-injection.test.ts \
   src/components/preloop-agent-panel.test.ts \

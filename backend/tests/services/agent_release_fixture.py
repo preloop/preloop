@@ -26,6 +26,7 @@ CLASSES = f"{SERVICES}/test_operation_classes.py"
 GUIDING = f"{SERVICES}/test_agent_guiding.py"
 CAPABILITIES = f"{SERVICES}/test_capabilities.py"
 PUBLIC_TEXT = f"{SERVICES}/test_contribution_text.py"
+SWEEP = f"{SERVICES}/test_agent_read_sweep.py"
 
 BACKEND_SUITES = (
     INJECTION,
@@ -38,6 +39,7 @@ BACKEND_SUITES = (
     GUIDING,
     CAPABILITIES,
     PUBLIC_TEXT,
+    SWEEP,
 )
 BROWSER_SUITES = (
     "frontend/src/views/authed/agent-injection.test.ts",
@@ -387,6 +389,8 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (ACTING, "test_masking_keeps_what_is_not_a_credential"),
         (ACTING, "test_masking_a_long_value_takes_time_in_its_length"),
         (ACTING, "test_a_flow_is_read_without_the_credentials_in_its_setup"),
+        (ACTING, "test_a_tool_server_address_keeps_its_host_only"),
+        (ACTING, "test_every_container_of_secrets_is_masked_whole"),
         (CLASSES, "test_every_read_has_one_reviewed_kind"),
         (CLASSES, "test_read_without_a_reviewed_kind_is_closed"),
         (CLASSES, "test_closed_areas_and_search_bodies_are_never_sent"),
@@ -399,6 +403,15 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (ACTING, "test_titles_and_notes_another_person_typed_are_rows_only"),
         (ACTING, "test_a_session_search_returns_rows_without_what_matched"),
         (ACTING, "test_text_in_a_session_row_travels_only_under_a_reviewed_name"),
+        (ACTING, "test_whose_a_session_is_comes_from_its_stored_owner"),
+        (ACTING, "test_a_row_that_names_a_session_is_a_session_row_on_every_read"),
+        (ACTING, "test_a_session_list_takes_no_search_from_the_agent"),
+        (ACTING, "test_the_sessions_a_note_can_reach_are_rows"),
+        (
+            ACTING,
+            "test_the_history_of_a_request_follows_the_session_it_came_from",
+        ),
+        (SWEEP, "test_every_open_read_keeps_a_members_text_with_that_member"),
     ),
     "request reading: only the person's message, one grant for one flow": (
         (ACTING, "test_request_reading_sees_only_the_message"),
@@ -408,6 +421,7 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (ACTING, "test_reading_on_a_built_in_model_goes_through_the_allowance_meter"),
         (ACTING, "test_the_reading_obeys_the_accounts_rules_for_model_input"),
         (ACTING, "test_a_send_that_is_refused_costs_no_reading"),
+        (ACTING, "test_a_rule_that_needs_a_classifier_stops_the_reading"),
     ),
     "pasted request: no direct grant, at most a card": (
         (ACTING, "test_pasted_request_grants_nothing"),
@@ -420,6 +434,10 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (ACTING, "test_direct_writes_are_off_until_the_operator_turns_them_on"),
         (ACTING, "test_the_card_lane_is_exactly_the_reviewed_writes"),
         (ACTING, "test_governing_and_run_starting_writes_go_to_the_form"),
+        (
+            ACTING,
+            "test_a_query_the_read_of_the_object_does_not_take_goes_to_the_form",
+        ),
         (ACTING, "test_a_card_never_draws_one_field_over_another"),
         (ACTING, "test_a_proposed_preview_returns_nothing_the_server_read"),
         (ACTING, "test_a_flow_card_can_be_opened_and_decided"),
