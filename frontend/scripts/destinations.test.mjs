@@ -58,3 +58,34 @@ test('no destination accepts a secret, and each form says when it is done', asyn
     assert.equal(!!spec.form, !!spec.never, id);
   }
 });
+
+/** The file whose button saves, for each form that names its last button. */
+const SAVES = {
+  'draft.tracker.connect': 'components/add-tracker-modal.ts',
+  'draft.person.invite': 'components/invite-person.ts',
+  'draft.review.setup': 'components/review-setup.ts',
+  'draft.flow.create': 'components/flow-creation.ts',
+  'draft.model.add': 'components/add-model.ts',
+  'draft.agent.add': 'components/add-agent.ts',
+  'draft.key.issue': 'components/issue-key.ts',
+  'draft.budget.set': 'views/authed/budgets-view.ts',
+  'draft.budget.edit': 'views/authed/budgets-view.ts',
+  'draft.rule.create': 'components/write-rule.ts',
+};
+
+test('the named last button is one its form really has', async () => {
+  const named = Object.entries(await readDestinations()).filter(
+    ([, spec]) => spec.last
+  );
+  assert.deepEqual(named.map(([id]) => id).sort(), Object.keys(SAVES).sort());
+  for (const [id, spec] of named) {
+    assert.ok(spec.next, id);
+    const source = readFileSync(
+      new URL(`../src/${SAVES[id]}`, import.meta.url),
+      'utf8'
+    );
+    // The rule editor counts: "Save rule" or "Save 3 rules".
+    const wanted = id === 'draft.rule.create' ? "'Save '" : spec.last;
+    assert.ok(source.includes(wanted), `${id}: ${spec.last}`);
+  }
+});

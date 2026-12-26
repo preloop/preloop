@@ -22,7 +22,8 @@ import {
   type DestinationField,
   type DestinationSpec,
 } from '../services/console-destinations';
-import { openForm } from './agent-fill';
+import { conditionText, readCondition } from '../utils/agent-condition';
+import { mounted, openForm } from './agent-fill';
 
 /** Window event: the panel asks the shell to open a checked suggestion. */
 export const SUGGESTION_OPEN_EVENT = 'preloop-agent-open';
@@ -74,9 +75,25 @@ export function fits(field: DestinationField, value: unknown): value is string {
       return /^\d{1,9}(?:\.\d{1,2})?$/u.test(value);
     case 'page':
       return /^[a-z0-9][a-z0-9/_-]*$/iu.test(value) && !value.includes('//');
+    case 'condition':
+      return readCondition(value) !== null;
     default:
       return true;
   }
+}
+
+/** A value in the words the form uses for it. */
+export function shownValue(field: DestinationField, value: string): string {
+  if (field.type === 'condition') return conditionText(value);
+  return field.choices?.[value] ?? value;
+}
+
+/** A tool is known by its source and its name, everything else by a UUID. */
+function validId(field: DestinationField, id: string): boolean {
+  return field.pick?.kind === 'tool'
+    ? id.length <= 400 &&
+        /^[0-9a-z-]{1,40}\/[^\s\u0000-\u001f\u007f]+$/iu.test(id)
+    : UUID.test(id);
 }
 
 /** The values, if each one is a field of this destination and fits it. */
@@ -112,7 +129,7 @@ export function checkChosen(
       !spec.fields[name].pick ||
       values[name] === undefined ||
       typeof id !== 'string' ||
-      !UUID.test(id)
+      !validId(spec.fields[name], id)
     )
       return null;
     chosen[name] = id;
@@ -313,6 +330,76 @@ export function formInProgress(
   return false;
 }
 
+/** The open dialogs outside the panel, the one on top last. */
+function openDialogs(root: Document | ShadowRoot = document): HTMLElement[] {
+  const found: HTMLElement[] = [];
+  for (const element of root.querySelectorAll<HTMLElement>('*')) {
+    if (element.localName === 'preloop-agent-panel') continue;
+    if (
+      element.localName === 'sl-dialog' &&
+      (element as HTMLElement & { open?: boolean }).open
+    )
+      found.push(element);
+    if (element.shadowRoot) found.push(...openDialogs(element.shadowRoot));
+  }
+  return found;
+}
+
+/**
+ * Close what is open the way its own close button does, after the person
+ * chose to replace it. A form that asks before it lets entries go still asks.
+ * A form page has nothing to close: leaving it is the navigation itself.
+ *
+ * @returns False when something stayed open.
+ */
+export async function leaveForms(): Promise<boolean> {
+  for (let left = openDialogs(); left.length;) {
+    const top = left[left.length - 1];
+    const close = top.shadowRoot?.querySelector<HTMLElement>(
+      '[part~="close-button"]'
+    );
+    if (!close) return false;
+    close.click();
+    const before = left.length;
+    const fewer = await mounted(() => {
+      const now = openDialogs();
+      return now.length < before ? { now } : null;
+    }, 2000);
+    if (!fewer) return false;
+    left = fewer.now;
+  }
+  return true;
+}
+
+/** Words that ask for a page and nothing else, in the agent's own grammar. */
+const GO =
+  /^(?:please )?(?:(?:can|could) you )?(?:please )?(?:open|go to|show(?: me)?|take me to|navigate to|bring up)(?: (?:the|my|our))? (.+?)(?: (?:page|screen|form))?(?: please)?[.!?]*$/iu;
+
+/**
+ * The page or form a message asks to open, by the name the console gives it.
+ * It needs neither the server nor a model, so it works on a used-up day too.
+ */
+export function pageAsked(text: string): AgentSuggestion | null {
+  const wanted = GO.exec(text.trim().replace(/\s+/gu, ' '))?.[1].toLowerCase();
+  if (!wanted) return null;
+  const named = Object.entries(DESTINATIONS).find(([, raw]) => {
+    const spec: DestinationSpec = raw;
+    return (
+      spec.label.toLowerCase() === wanted &&
+      !Object.values(spec.fields).some((field) => field.required) &&
+      !Object.values(spec.fields).some((field) => field.type === 'page')
+    );
+  });
+  return named
+    ? {
+        id: crypto.randomUUID().replace(/-/gu, ''),
+        destination: named[0] as Destination,
+        draft: {},
+        revision: 'asked-here',
+      }
+    : null;
+}
+
 // ---------------------------------------------------------------------------
 // The one-shot draft handoff to a form that mounts after navigation
 
@@ -461,7 +548,7 @@ export class AgentSuggestionCard extends LitElement {
               ${entries.map(
                 ([field, value]) =>
                   html`<dt>${spec.fields[field].label}</dt>
-                    <dd>${spec.fields[field].choices?.[value] ?? value}</dd>`
+                    <dd>${shownValue(spec.fields[field], value)}</dd>`
               )}
             </dl>`
           : nothing

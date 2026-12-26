@@ -1829,9 +1829,43 @@ describe('Preloop agent panel', () => {
       document.body.append(dialog);
       await press(el);
       expect(opens).to.have.length(0);
-      expect(el.shadowRoot!.textContent).to.contain(
-        'Finish or close the open form first.'
-      );
+      const choice = () =>
+        q<HTMLElement>(el, '[data-testid=agent-blocked-offer]');
+      expect(choice()!.textContent).to.contain('Another form is still open');
+      expect(choice()!.textContent).to.contain('“Set up review” did not open');
+      q<HTMLElement>(el, '[data-testid=agent-keep-form]')!.click();
+      await el.updateComplete;
+      expect(choice()).to.equal(null);
+      expect(dialog.open).to.equal(true);
+      expect(opens).to.have.length(0);
+    });
+
+    it('replaces the open form only when the person says so and it may close', async () => {
+      const el = await withCard();
+      const dialog = document.createElement('sl-dialog') as HTMLElement & {
+        open?: boolean;
+      };
+      dialog.setAttribute('data-test-dialog', '');
+      dialog.open = true;
+      document.body.append(dialog);
+      let asks = true;
+      dialog.addEventListener('sl-request-close', (event) => {
+        // A form with entries asks first, and stays when the person says no.
+        if (asks) event.preventDefault();
+      });
+      await press(el);
+      const replace = () =>
+        q<HTMLElement>(el, '[data-testid=agent-replace-form]');
+      replace()!.click();
+      await waitUntil(() => !replace());
+      await waitUntil(() => replace(), 'still open', { timeout: 4000 });
+      expect(dialog.open).to.equal(true);
+      expect(opens).to.have.length(0);
+      asks = false;
+      replace()!.click();
+      await waitUntil(() => opens.length === 1);
+      expect(dialog.open).to.equal(false);
+      expect(q(el, '[data-testid=agent-blocked-offer]')).to.equal(null);
     });
 
     it('says plainly when the shell refuses it', async () => {
@@ -2035,18 +2069,169 @@ describe('Preloop agent panel', () => {
         dialog.setAttribute('data-test-dialog', '');
         dialog.open = true;
         document.body.append(dialog);
-        snapshot = guided([step({ move: true })], { revision: 'steps-2' });
+        snapshot = guided(
+          [step({ move: true })],
+          { revision: 'steps-2' },
+          { revision: 'r2' }
+        );
         const box = q<HTMLTextAreaElement>(el, 'textarea')!;
         box.value = 'Open trackers';
         box.dispatchEvent(new Event('input'));
         await el.send();
         await el.refresh();
         expect(opens).to.have.length(0);
+        // Nobody pressed anything: the screen still says why nothing opened.
+        await waitUntil(() => q(el, '[data-testid=agent-blocked-offer]'));
         dialog.remove();
         const again = await reload(el);
         await waitUntil(() => again.events !== null);
         await again.refresh();
         expect(opens).to.have.length(0);
+      });
+
+      /** The form of a step, with a stored value where the draft has its own. */
+      const trackerForm = (stored = ''): HTMLFormElement => {
+        const node = document.createElement('form');
+        node.dataset.agentForm = 'tracker.connect';
+        node.setAttribute('data-test-dialog', '');
+        const input = document.createElement('input');
+        input.dataset.agentField = 'name';
+        input.toggleAttribute('data-agent-default', true);
+        input.value = stored;
+        node.append(input);
+        document.body.append(node);
+        return node;
+      };
+
+      it('puts a step into its own form when that is the one already open', async () => {
+        await setViewport({ width: 1440, height: 900 });
+        const dialog = document.createElement('sl-dialog') as HTMLElement & {
+          open?: boolean;
+        };
+        dialog.setAttribute('data-test-dialog', '');
+        dialog.open = true;
+        dialog.append(trackerForm());
+        document.body.append(dialog);
+        try {
+          snapshot = guided([step({ opens: true })]);
+          const el = await withCard();
+          await waitUntil(() => opens.length === 1, 'opened without a press');
+          expect(q(el, '[data-testid=agent-blocked-offer]')).to.equal(null);
+        } finally {
+          await setViewport({ width: 1280, height: 900 });
+        }
+      });
+
+      it('shows the proposed values again after a reload, not the stored ones', async () => {
+        snapshot = guided([step()]);
+        const el = await withCard();
+        const before = trackerForm();
+        inStep(el, 'agent-step-open')!.click();
+        await waitUntil(() => opens.length === 1);
+        await waitUntil(() =>
+          sessionStorage.getItem('preloop-agent-thread')?.includes(FIRST)
+        );
+        // An id is kept in this tab, never a value.
+        expect(sessionStorage.getItem('preloop-agent-thread')).not.to.contain(
+          'Support'
+        );
+        before.remove();
+        const after = trackerForm('Stored name');
+        await reload(el);
+        await waitUntil(
+          () => after.querySelector('input')!.value === 'Support'
+        );
+        expect(after.textContent).to.contain('Filled by Preloop agent');
+      });
+
+      it('says so when a reload lost the form', async () => {
+        snapshot = guided([step()]);
+        const el = await withCard();
+        const before = trackerForm();
+        inStep(el, 'agent-step-open')!.click();
+        await waitUntil(() => opens.length === 1);
+        await waitUntil(() =>
+          sessionStorage.getItem('preloop-agent-thread')?.includes(FIRST)
+        );
+        before.remove();
+        const again = await reload(el);
+        await waitUntil(() => again.events !== null);
+        await again.show();
+        await waitUntil(
+          () =>
+            again.shadowRoot!.textContent!.includes(
+              'The form closed when the page reloaded.'
+            ),
+          'said',
+          { timeout: 12000 }
+        );
+      }).timeout(15000);
+
+      it('knows when the person closed the form', async () => {
+        snapshot = guided([step()]);
+        const el = await withCard();
+        const form = trackerForm();
+        inStep(el, 'agent-step-open')!.click();
+        await waitUntil(() => opens.length === 1);
+        await waitUntil(() => !el.open);
+        await el.show();
+        expect(inStep(el, 'agent-step-closed')).to.not.exist;
+        form.remove();
+        await waitUntil(() => inStep(el, 'agent-step-closed'));
+        expect(inStep(el, 'agent-step-open')!.textContent).to.contain(
+          'Open Add tracker'
+        );
+        expect(sessionStorage.getItem('preloop-agent-thread')).not.to.contain(
+          FIRST
+        );
+      });
+
+      it('names the button that saves and how many steps the form has', async () => {
+        snapshot = guided([step()]);
+        const el = await withCard();
+        expect(
+          inStep(el, 'agent-step-card')!.textContent!.replace(/\s+/g, ' ')
+        ).to.contain(
+          'Nothing is saved until you press “Connect tracker” in the last of 4 steps.'
+        );
+      });
+
+      it('names the page that did not load', async () => {
+        answer = 'failed';
+        snapshot = guided([step()]);
+        const el = await withCard();
+        const broken = document.createElement('route-load-error');
+        broken.setAttribute('data-test-dialog', '');
+        document.body.append(broken);
+        inStep(el, 'agent-step-open')!.click();
+        await waitUntil(() =>
+          el.shadowRoot!.textContent!.includes(
+            'This page did not load. Reload it to go on with this draft.'
+          )
+        );
+        expect(sessionStorage.getItem('preloop-agent-thread')).to.contain(
+          FIRST
+        );
+      });
+
+      it('opens a page by its name on a used-up day, without a message', async () => {
+        const el = await opened('Open Budgets');
+        state = fullDay();
+        await (
+          el as unknown as { loadAccess: () => Promise<void> }
+        ).loadAccess();
+        await el.updateComplete;
+        const sent = writes().length;
+        const button = q<HTMLElement & { disabled: boolean }>(
+          el,
+          '[data-testid=agent-send]'
+        )!;
+        expect(button.disabled).to.equal(false);
+        button.click();
+        await waitUntil(() => opens.length === 1);
+        expect(opens[0].suggestion.destination).to.equal('page.budgets');
+        await waitUntil(() => el.draft === '');
+        expect(writes()).to.have.length(sent);
       });
 
       it('renders text that imitates a step, a done line or a verdict as text', async () => {

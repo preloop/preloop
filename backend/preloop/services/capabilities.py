@@ -43,6 +43,8 @@ class Capability(BaseModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9-]*$")
     title: str = Field(max_length=80)
     summary: str = Field(max_length=200)
+    # What it does and does not do, where the summary leaves two readings.
+    exactly: str | None = Field(default=None, max_length=300)
     since: str = Field(pattern=r"^\d+\.\d+\.\d+$")
     words: tuple[str, ...] = ()
     needs: Needs | None = None
@@ -113,6 +115,16 @@ def catalogue() -> Catalogue:
 def capabilities() -> Mapping[str, Capability]:
     """Index the capabilities by id."""
     return {item.id: item for item in catalogue().capabilities}
+
+
+@cache
+def settled() -> tuple[str, ...]:
+    """List what the product does exactly, once for each capability."""
+    return tuple(
+        f"{item.title}: {item.exactly}"
+        for item in catalogue().capabilities
+        if item.exactly
+    )
 
 
 @cache

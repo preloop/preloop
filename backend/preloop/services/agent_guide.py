@@ -24,6 +24,7 @@ from preloop.services.agent_reads import scan_text
 from preloop.services.agent_setup import Setup
 from preloop.services.console_destinations import (
     DestinationField,
+    condition,
     problem,
     registry,
 )
@@ -34,6 +35,8 @@ MAX_SENTENCE = 300
 TTL = timedelta(minutes=30)
 # Fixed text of a turn the person starts after the last step.
 CONTINUE = "The steps are finished. Continue."
+# What a rule draft without a condition says about itself, on the form.
+NO_CONDITION = "a condition"
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,40 @@ EVENTS: dict[str, Event] = {
 def _typed_kind(field: DestinationField) -> str:
     """Name the kind of value a typed-only field takes, as the card says it."""
     return MONEY_KIND if field.type == "amount" else EMAIL_KIND
+
+
+def _typed_numbers(
+    field: DestinationField, value: str, typed: agent_plans.Typed
+) -> bool:
+    """Whether every number a condition compares with was typed by the person."""
+    found = condition(field, value)
+    return found is None or all(
+        typed.number(number) for number in re.findall(r"\d+(?:\.\d+)?", found.value)
+    )
+
+
+def _described(row: models.AgentGuideStep) -> dict[str, Any]:
+    """Tell the agent what one step shows, without any value it sent."""
+    spec = registry()[row.destination]
+    told: dict[str, Any] = {
+        "destination": row.destination,
+        "opens": spec.label,
+        "filled": sorted(name for name in row.fields if name != agent_choices.CHOSEN),
+        "left_empty": list(row.withheld),
+        "left_for_the_person": spec.never,
+    }
+    if spec.next:
+        told["next_button"] = spec.next
+        told["saves_with"] = spec.last
+    if spec.steps:
+        told["steps_in_the_form"] = spec.steps
+    if row.destination == agent_choices.RULE:
+        told["covers"] = (
+            "only calls that match the condition"
+            if "condition" in row.fields
+            else "every call to the tool. Say so in your answer"
+        )
+    return told
 
 
 def _checked(
@@ -134,10 +171,16 @@ def _checked(
             said = typed.number(value) if field.type == "amount" else typed.has(value)
             # One field, one kind, also where an address names a person.
             kinds = [_typed_kind(field)] if kinds or not said else []
+        elif field.type == "condition" and not _typed_numbers(field, value, typed):
+            # The person sets where a limit is, not the agent.
+            kinds.append(MONEY_KIND)
         if kinds:
             withheld.extend(kind for kind in kinds if kind not in withheld)
         else:
             fields[name] = value
+    if destination == agent_choices.RULE and "condition" not in fields:
+        # A rule for every call always says so, whatever the agent sent.
+        fields.setdefault("not_covered", NO_CONDITION)
     if made.chosen:
         fields[agent_choices.CHOSEN] = made.chosen
     return {
@@ -188,23 +231,14 @@ def propose(
     advance(db, conversation_id)
     return {
         "status": "shown",
-        "steps": [
-            {
-                "destination": row.destination,
-                "opens": registry()[row.destination].label,
-                "filled": sorted(
-                    name for name in row.fields if name != agent_choices.CHOSEN
-                ),
-                "left_empty": list(row.withheld),
-                "left_for_the_person": registry()[row.destination].never,
-            }
-            for row in rows
-        ],
+        "steps": [_described(row) for row in rows],
         "note": (
             "The first form opens beside your answer, or from the card's button, "
             "with these values in it. Do not say that it is open or that you "
             "opened or filled it: the card says so. Name the one thing the "
-            "person still decides or types there. Nothing was submitted. The "
+            "person still decides or types there. Name a button only as "
+            "next_button or saves_with has it. The person may have closed the "
+            "form since. Nothing was submitted. The "
             "server says when a step is done, so do not say it yourself."
         ),
     }

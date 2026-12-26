@@ -478,15 +478,17 @@ export class RulePicker extends LitElement {
   @state() private query = '';
   private list?: Directory<Tool & Destination>;
   private timer?: number;
-  /** Choose the one tool with exactly this name, or wait for the list. */
-  fillFromAgent(value: string): boolean {
+  /** Choose the tool with this id, or the one with exactly this name. */
+  fillFromAgent(value: string, id?: string): boolean {
+    // The page can open with it chosen. Choosing again would drop a condition.
+    if (id && this.selected === id) return true;
     const p = this.list?.pager;
     if (!p?.ready || p.loading) return false;
     const found = p.rows.filter(
       (row) =>
         !row.unavailable &&
         row.ready !== false &&
-        (row.id === value || row.name === value)
+        (id ? row.id === id : row.id === value || row.name === value)
     );
     if (found.length === 1) {
       this.dispatchEvent(new CustomEvent('choose', { detail: found[0] }));

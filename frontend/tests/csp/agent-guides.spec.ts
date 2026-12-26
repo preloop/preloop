@@ -10,7 +10,10 @@
  */
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { fileURLToPath } from 'url';
-import { DESTINATIONS } from '../../src/services/console-destinations';
+import {
+  DESTINATIONS,
+  type DestinationSpec,
+} from '../../src/services/console-destinations';
 import { enforcedPolicy, startConsoleServer } from './csp-server';
 import { sweepApi } from './sweep-api';
 
@@ -459,6 +462,20 @@ for (const { destination, fields, shown, press, chosen, replies } of FORMS) {
       ).toHaveText(MARK);
       expect.soft(await value(page, name, field), field).toContain(wanted);
     }
+    // The answer and the card name the buttons this form really has.
+    const spec = DESTINATIONS[
+      destination as keyof typeof DESTINATIONS
+    ] as DestinationSpec;
+    if (spec.next)
+      await expect
+        .soft(
+          page.getByRole('button', { name: spec.next, exact: true }).first()
+        )
+        .toBeVisible();
+    if (spec.steps)
+      await expect
+        .soft(page.getByText(new RegExp(`of ${spec.steps}\\b`)).first())
+        .toBeVisible();
     // Long enough for a form that would save or check by itself.
     await page.waitForTimeout(400);
     expect(world.writes).toEqual([]);
@@ -581,3 +598,188 @@ for (const [size, name] of [
       });
     await close();
   });
+
+const TOOL = {
+  id: '70000000-0000-4000-8000-000000000001/update_ticket',
+  source: 'mcp',
+  source_name: 'Tickets',
+  name: 'update_ticket',
+  revision: 'one',
+  fields: { state: 'string', priority: 'integer' },
+  adapters: [],
+  unavailable: false,
+};
+const TOOLS = {
+  '/api/v1/console/rules/detail': { tool: TOOL, rules: [] },
+  '/api/v1/console/rules/directory': {
+    items: [TOOL],
+    nextCursor: null,
+    total: 1,
+    matched: 1,
+  },
+};
+const BUDGETS = {
+  '/api/v1/budget/page': { items: [BUDGET], next_cursor: null },
+  '/api/v1/budget/count': { matched: 1, total: 1 },
+};
+const PROPOSED = step(
+  1,
+  'draft.budget.edit',
+  { budget: 'Account, monthly', limit_usd: '50', warn_usd: '40' },
+  { chosen: { budget: BUDGET.id } }
+);
+
+const shot = async (page: Page, name: string): Promise<void> => {
+  if (process.env.AGENT_SHOTS)
+    await page.screenshot({ path: `${process.env.AGENT_SHOTS}/${name}.png` });
+};
+
+/**
+ * What was written. The rule editor asks for the ready-made rules of a tool's
+ * server with a POST that stores nothing, with or without the agent.
+ */
+const saved = (world: World): string[] =>
+  world.writes.filter((write) => !write.endsWith('/rule-suggestions'));
+
+test('a rule opens with its tool and its condition', async ({ browser }) => {
+  const { page, world, close } = await open(
+    browser,
+    conversation([
+      step(
+        1,
+        'draft.rule.create',
+        { tool: TOOL.name, condition: 'state == closed' },
+        { chosen: { tool: TOOL.id } }
+      ),
+    ]),
+    WIDE,
+    TOOLS
+  );
+  await expect(page.getByTestId('agent-step-card')).toContainText(
+    'state is closed'
+  );
+  await page.getByTestId('agent-step-open').click();
+  const rule = form(page, 'rule.create');
+  // When, Field, Comparison and Value.
+  const when = rule.locator('[data-agent-field="condition"]');
+  const condition = () =>
+    when
+      .locator('select, input')
+      .evaluateAll((all) =>
+        all.map((item) => (item as HTMLInputElement).value)
+      );
+  await expect.poll(condition).toEqual(['field', 'state', '==', 'closed']);
+  await expect(
+    rule.locator('[data-agent-field="tool"] select').first()
+  ).toHaveValue(TOOL.id);
+  await expect(page.getByTestId('rule-draft-gap')).toBeHidden();
+  await shot(page, 'rule-condition');
+  // The proposed draft is there again after a reload.
+  await page.reload();
+  await expect.poll(condition).toEqual(['field', 'state', '==', 'closed']);
+  expect(saved(world)).toEqual([]);
+  await close();
+});
+
+test('a rule without a condition says what it leaves out', async ({
+  browser,
+}) => {
+  const { page, close } = await open(
+    browser,
+    conversation([
+      step(
+        1,
+        'draft.rule.create',
+        { tool: TOOL.name, not_covered: 'only landline numbers' },
+        { chosen: { tool: TOOL.id } }
+      ),
+    ]),
+    WIDE,
+    TOOLS
+  );
+  await page.getByTestId('agent-step-open').click();
+  await expect(page.getByTestId('rule-draft-gap')).toHaveText(
+    'This draft covers every call to this tool. Not in it: only landline numbers.'
+  );
+  await shot(page, 'rule-gap');
+  await close();
+});
+
+test('a reload shows the proposed amounts, not the stored ones', async ({
+  browser,
+}) => {
+  const { page, world, close } = await open(
+    browser,
+    conversation([PROPOSED]),
+    WIDE,
+    BUDGETS
+  );
+  await page.getByTestId('agent-step-open').click();
+  await expect
+    .poll(() => value(page, 'budget.edit', 'limit_usd'))
+    .toContain('50');
+  await page.reload();
+  const budget = form(page, 'budget.edit');
+  await expect(budget.locator('[data-agent-filled="limit_usd"]')).toHaveText(
+    MARK
+  );
+  expect(await value(page, 'budget.edit', 'limit_usd')).toBe('50');
+  expect(await value(page, 'budget.edit', 'warn_usd')).toBe('40');
+  await shot(page, 'budget-reload');
+  expect(saved(world)).toEqual([]);
+  await close();
+});
+
+test('another open form is kept or replaced, and a closed one is known', async ({
+  browser,
+}) => {
+  const { page, world, close } = await open(
+    browser,
+    conversation([
+      step(
+        1,
+        'draft.rule.create',
+        { tool: TOOL.name },
+        { chosen: { tool: TOOL.id } }
+      ),
+    ]),
+    WIDE,
+    TOOLS
+  );
+  await page.getByTestId('agent-step-open').click();
+  await expect(form(page, 'rule.create')).toBeAttached();
+  // The next answer is about another form.
+  world.events = conversation(
+    [step(2, 'draft.tracker.connect', { name: 'Support' }, { position: 1 })],
+    { revision: 'events-2' }
+  );
+  await expect(page.getByTestId('agent-step-card')).toContainText(
+    'Add tracker',
+    { timeout: 12_000 }
+  );
+  await page.getByTestId('agent-step-open').click();
+  const blocked = page.getByTestId('agent-blocked-offer');
+  await expect(blocked).toContainText('Another form is still open');
+  await shot(page, 'blocked');
+  await page.getByTestId('agent-keep-form').click();
+  await expect(blocked).toHaveCount(0);
+  await expect(form(page, 'rule.create')).toBeAttached();
+  await page.getByTestId('agent-step-open').click();
+  await page.getByTestId('agent-replace-form').click();
+  await expect(form(page, 'tracker.connect')).toBeAttached();
+  await expect(form(page, 'rule.create')).toHaveCount(0);
+  await expect
+    .poll(() => value(page, 'tracker.connect', 'name'))
+    .toBe('Support');
+  await page
+    .locator('sl-dialog[open]')
+    .getByRole('button', { name: 'Close', exact: true })
+    .first()
+    .click();
+  await expect(page.getByTestId('agent-step-closed')).toContainText(
+    'You closed this form.'
+  );
+  await shot(page, 'closed');
+  expect(saved(world)).toEqual([]);
+  await close();
+});

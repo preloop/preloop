@@ -14,7 +14,7 @@ import './what-this-allows';
 import './cost-days';
 import { replaceListFilters } from '../utils/list-filter-url';
 import { currentConsoleSession } from '../console-session';
-import { takeDraft } from './agent-suggestion';
+import { offerDraft, takeDraft } from './agent-suggestion';
 import { REVIEW_PERMISSIONS } from '../views/authed/flows-route';
 /**
  * Set up review: hosted pull request reviews in four steps (#3260).
@@ -583,6 +583,7 @@ export class ReviewSetup extends LitElement {
   @state() private query = '';
   /** Why a draft from the Preloop agent was not applied. */
   @state() private draftNote = '';
+  private offered: Record<string, string> | null = null;
   @state() private confirmed = false;
   @state() private coverage:
     (ReviewCoverage & { privacy: PresetPrivacy }) | null = null;
@@ -794,6 +795,7 @@ export class ReviewSetup extends LitElement {
         saved.projects?.length ||
         saved.flows?.length
       );
+      this.offered = inProgress ? offered : null;
       this.draftNote =
         offered && inProgress
           ? 'Your review setup in progress was kept. The suggested values were not applied.'
@@ -958,6 +960,19 @@ export class ReviewSetup extends LitElement {
       if (generation === this.pageGeneration) this.paging = false;
     }
   }
+
+  /**
+   * Replace the setup in progress with the values the agent suggested. The
+   * address still names the tracker and the repository.
+   */
+  private useDraft = (): void => {
+    const { offered } = this;
+    const scope = currentConsoleSession()?.cache;
+    if (!offered || !scope) return;
+    sessionStorage.removeItem(this.key);
+    offerDraft('review.setup', scope, offered);
+    void this.load();
+  };
 
   /** Switch to the tracker with this id, unless that drops a choice made here. */
   private fillTracker = (_name: string, id?: string): boolean => {
@@ -1491,7 +1506,24 @@ export class ReviewSetup extends LitElement {
         </div>
         <span class="meta">No agent install. No unrelated setup prompts.</span>
       </div>
-      ${this.draftNote ? html`<p class="meta" role="status" data-testid="review-draft-note">${this.draftNote}</p>` : nothing}
+      ${
+        this.draftNote
+          ? html`<div
+              class="meta"
+              role="status"
+              data-testid="review-draft-note"
+            >
+              <p>${this.draftNote}</p>
+              <sl-button
+                size="small"
+                data-testid="review-use-draft"
+                @click=${this.useDraft}
+              >
+                Use the suggested values
+              </sl-button>
+            </div>`
+          : nothing
+      }
       <label class="field"
         >Tracker
         <select

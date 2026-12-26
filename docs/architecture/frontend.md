@@ -346,8 +346,8 @@ left for the person); and Set up review with the repository search and the
 trigger filled in (no repository, tracker or model is selected). Opening needs
 a press. The panel rereads the conversation and requires the same suggestion
 for the same access revision, the shell rereads navigation and the Add
-catalogue, an open dialog or form page is never replaced, and the draft is
-handed over once, in the same session scope. Navigation adds a history entry,
+catalogue, an open dialog or form page is replaced only when the person chooses
+it in the panel, and the draft is handed over once, in the same session scope. Navigation adds a history entry,
 so Back returns. Opening writes nothing; the form's own Save, Send or Enable
 and every approval gate stay as they were. Other Add forms, model and server
 drafts, and suggestions from the reply itself are not supported. Set up

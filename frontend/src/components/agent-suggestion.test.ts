@@ -11,8 +11,11 @@ import {
   takeDraft,
   type AgentSuggestion,
   hrefFor,
+  pageAsked,
+  shownValue,
 } from './agent-suggestion';
 import './agent-suggestion';
+import { operatorWords } from '../utils/rule-page-draft';
 import sinon from 'sinon';
 
 const ID = 'a'.repeat(32);
@@ -198,5 +201,49 @@ describe('Agent suggestions', () => {
     expect(card.shadowRoot!.activeElement).to.equal(button);
     button.click();
     expect(opened.calledOnce).to.equal(true);
+  });
+
+  it('takes a rule with its tool and one condition the editor knows', () => {
+    const tool = '30000000-0000-4000-8000-000000000001/update_ticket';
+    const rule = (draft: object, chosen: object = { tool }) =>
+      checkSuggestion(raw({ destination: 'draft.rule.create', draft, chosen }));
+    const good = rule({ tool: 'update_ticket', condition: 'state == closed' })!;
+    expect(hrefFor(good)).to.equal(
+      '/console/rules/edit?tool=' + encodeURIComponent(tool)
+    );
+    const { fields } = DESTINATIONS['draft.rule.create'];
+    expect(shownValue(fields.condition, 'state == closed')).to.equal(
+      'state is closed'
+    );
+    expect(shownValue(fields.condition, 'note empty')).to.equal(
+      'note is empty'
+    );
+    for (const condition of ['every call', 'state like closed', 'true', 'a =='])
+      expect(rule({ tool: 'update_ticket', condition }), condition).to.equal(
+        null
+      );
+    for (const id of ['update_ticket', '../x', tool + '\n', 'a b/c'])
+      expect(rule({ tool: 'update_ticket' }, { tool: id }), id).to.equal(null);
+    // The server's list and the editor's words are the same.
+    expect(fields.condition.choices).to.deep.equal(operatorWords);
+  });
+
+  it('reads the name of a page or a form in words that only ask to open it', () => {
+    for (const [text, destination] of [
+      ['Open Budgets', 'page.budgets'],
+      ['please go to the audit log.', 'page.audit'],
+      ['Show me my Inbox', 'page.inbox'],
+      ['Can you open the Rules page please?', 'page.rules'],
+      ['open New flow', 'draft.flow.create'],
+    ])
+      expect(pageAsked(text)?.destination, text).to.equal(destination);
+    for (const text of [
+      'Budgets',
+      'Open Budgets and set 50 dollars',
+      'Open the pod bay doors',
+      'Open Edit a budget',
+      'Open Documentation page',
+    ])
+      expect(pageAsked(text), text).to.equal(null);
   });
 });

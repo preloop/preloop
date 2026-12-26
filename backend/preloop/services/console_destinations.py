@@ -10,15 +10,22 @@ import re
 from collections.abc import Callable, Mapping
 from functools import cache
 from importlib.resources import files
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NamedTuple
 
 import yaml
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, WithJsonSchema
 
-FieldType = Literal["text", "multiline", "choice", "email", "amount", "page"]
+FieldType = Literal[
+    "text", "multiline", "choice", "email", "amount", "page", "condition"
+]
 # The lists a field may choose an existing object from (``agent_choices``).
-PickKind = Literal["preset", "tracker", "repository", "budget"]
+PickKind = Literal["preset", "tracker", "repository", "budget", "tool"]
 _AMOUNT = re.compile(r"\d{1,9}(?:\.\d{1,2})?")
+# "state == closed", "amount > 50" or "note empty": one argument, compared.
+_CONDITION = re.compile(
+    r"(?:args\.)?(?P<argument>[A-Za-z_][\w-]*)\s+"
+    r"(?:(?P<empty>empty)|(?P<comparison>\S+)\s+(?P<value>\S.*))"
+)
 _EMAIL = re.compile(r"[^\s@<>,;\"']{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 
 
@@ -49,6 +56,11 @@ class DestinationSpec(BaseModel):
     action: str | None = None
     # What the agent never fills, in the words of the card.
     never: str | None = None
+    # The button that leads on when the form opens, and the one that saves.
+    next: str | None = None
+    last: str | None = None
+    # How many steps the form counts, when it counts them.
+    steps: int | None = None
     # The server record that means the person finished here.
     done: str | None = None
     fields: dict[str, DestinationField]
@@ -94,6 +106,33 @@ def opens(
     )
 
 
+class Condition(NamedTuple):
+    """One comparison of one argument, as the rule editor takes it."""
+
+    argument: str
+    comparison: str
+    value: str
+
+    def text(self) -> str:
+        """Write it the one way the console reads it."""
+        return " ".join(part for part in self if part)
+
+
+def condition(field: DestinationField, text: str) -> Condition | None:
+    """Read a condition, or None when it is not one the editor can take."""
+    found = _CONDITION.fullmatch(text.strip())
+    if found is None:
+        return None
+    if found["empty"]:
+        return Condition(found["argument"], "empty", "")
+    value = found["value"].strip()
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    if found["comparison"] not in field.choices or not value:
+        return None
+    return Condition(found["argument"], found["comparison"], value)
+
+
 def problem(field: DestinationField, value: str) -> str | None:
     """Say why a value does not fit a field, without repeating the value."""
     if not value.strip():
@@ -108,6 +147,11 @@ def problem(field: DestinationField, value: str) -> str | None:
         return "must be a plain amount"
     if field.type == "email" and not _EMAIL.fullmatch(value):
         return "must be one email address"
+    if field.type == "condition" and condition(field, value) is None:
+        return (
+            "must be one argument of the tool, a comparison and a value, like "
+            f"state == closed. Comparisons: {', '.join(field.choices)}"
+        )
     if field.type == "page":
         from preloop.services.capabilities import pages
 
@@ -118,4 +162,7 @@ def problem(field: DestinationField, value: str) -> str | None:
 
 def shown(field: DestinationField, value: str) -> str:
     """Return a value as the person reads it on the card."""
+    if field.type == "condition" and (found := condition(field, value)):
+        words = found._replace(comparison=field.choices[found.comparison])
+        return words.text()
     return field.choices.get(value, value)

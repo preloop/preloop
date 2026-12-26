@@ -551,6 +551,30 @@ describe('Hosted review setup', () => {
       ).to.contain('Your review setup in progress was kept.');
     });
 
+    it('replaces a setup in progress when the person asks for it', async () => {
+      sessionStorage.setItem(
+        'review-setup:account:member:member',
+        JSON.stringify({ tracker: 'tracker', projects: ['other'], step: 0 })
+      );
+      offerDraft('review.setup', cache, { repository: 'example/api' });
+      history.replaceState(
+        null,
+        '',
+        '/console/flows/new?setup=reviews&trackerId=tracker&project=repo'
+      );
+      const root = await setup();
+      const use = root.querySelector<HTMLElement>(
+        '[data-testid="review-use-draft"]'
+      )!;
+      expect(projects(root).querySelector('input')?.checked).to.equal(false);
+      use.click();
+      await waitUntil(() => projects(root)?.querySelector('input')?.checked);
+      expect(root.querySelector('[data-testid="review-draft-note"]')).to.equal(
+        null
+      );
+      expect(enables).to.have.length(0);
+    });
+
     it('ignores a draft offered in another session scope', async () => {
       offerDraft('review.setup', {}, { repository: 'example/api' });
       const root = await setup();
