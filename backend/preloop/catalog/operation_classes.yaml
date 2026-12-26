@@ -2177,3 +2177,9 @@
   apply_scoped_api_v1_scoped_rules_apply_post
 - H DELETE /api/v1/scoped-rules/clients/{rule_id}
   delete_client_rule_api_v1_scoped_rules_clients__rule_id__delete
+- R GET /api/v1/mcp/executions/availability
+  availability_api_v1_mcp_executions_availability_get plain
+- R GET /api/v1/mcp/executions/{execution_id}
+  get_execution_api_v1_mcp_executions__execution_id__get closed
+- H POST /api/v1/mcp/executions/{execution_id}/cancel
+  cancel_execution_api_v1_mcp_executions__execution_id__cancel_post
