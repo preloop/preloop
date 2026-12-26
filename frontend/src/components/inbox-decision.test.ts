@@ -1683,7 +1683,14 @@ describe('inbox-decision', () => {
       expect(trigger.getAttribute('aria-label')).to.equal(
         'Change what happens next'
       );
+      const ticked = (): boolean[] =>
+        Array.from(
+          el.shadowRoot!.querySelectorAll('[data-ways] sl-menu-item')
+        ).map((item) => item.hasAttribute('checked'));
+      // The menu ticks what the buttons do now: first the default.
+      expect(ticked()).to.deep.equal([true, false, false]);
       await pick(el, 1);
+      expect(ticked()).to.deep.equal([false, true, false]);
       // Nothing is sent by picking: the buttons say what a press will do.
       expect(posts.length).to.equal(0);
       expect(labels(el)).to.deep.equal([

@@ -8,6 +8,7 @@ import {
   receiptIsNews,
   receiptLine,
   receiptOf,
+  sameWay,
   wayLabel,
   waysOf,
   type ContinuationReceipt,
@@ -162,6 +163,50 @@ describe('what a decision does next', () => {
     expect(planLine(bare, waysOf(bare)[0])).to.equal(
       'The session that asked has ended and is resumed.'
     );
+  });
+
+  it('says the machine once when the name of the session already has it', () => {
+    // An agent is named after its machine by default, and a session
+    // without a name of its own is called by its agent.
+    const started = plan({
+      action: 'start',
+      session_id: null,
+      name: 'Example agent on example-host',
+      reason: 'A new session starts in the same directory.',
+      alternatives: [],
+    });
+    expect(planLine(started, waysOf(started)[0])).to.equal(
+      'Example agent on example-host · A new session starts in the same directory.'
+    );
+    expect(
+      planSummary(
+        plan({
+          action: 'prompt_parent',
+          name: 'Example agent on Example-Host',
+        }),
+        'answer'
+      )
+    ).to.equal('Your answer goes to Example agent on Example-Host');
+    expect(
+      receiptLine(receipt({ name: 'Example agent on example-host' }))
+    ).to.equal('Resumed Example agent on example-host');
+    // A name that only contains the machine's name still gets it.
+    expect(receiptLine(receipt({ name: 'example-host cleanup' }))).to.equal(
+      'Resumed example-host cleanup on example-host'
+    );
+  });
+
+  it('tells the chosen way from the others by what it does', () => {
+    const [preset, start, record] = waysOf(plan());
+    const again = waysOf(plan());
+    expect(sameWay(preset, again[0])).to.equal(true);
+    expect(sameWay(start, again[1])).to.equal(true);
+    expect(sameWay(record, again[2])).to.equal(true);
+    expect(sameWay(preset, again[1])).to.equal(false);
+    expect(sameWay(preset, null)).to.equal(false);
+    // The default kept for a later session is not "Record only".
+    const kept = waysOf(plan({ action: 'hold', alternatives: [] }));
+    expect(sameWay(kept[0], kept[1])).to.equal(false);
   });
 
   it('says on a closed row what a decision does, and nothing while the agent waits', () => {

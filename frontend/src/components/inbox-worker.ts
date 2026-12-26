@@ -27,6 +27,7 @@ import {
   planSummary,
   receiptLine,
   receiptOf,
+  sameWay,
   wayLabel,
   waysOf,
   type ContinuationReceipt,
@@ -309,18 +310,7 @@ export class InboxWorker extends LitElement {
     const plan = this.plan;
     if (!plan) return null;
     const ways = waysOf(plan);
-    const picked = this.way;
-    return (
-      (picked &&
-        ways.find(
-          (way) =>
-            way.action === picked.action &&
-            way.session_id === picked.session_id &&
-            way.recordOnly === picked.recordOnly &&
-            way.preset === picked.preset
-        )) ||
-      ways[0]
-    );
+    return ways.find((way) => sameWay(way, this.way)) ?? ways[0];
   }
 
   /** What was recorded, in one or two sentences, for the place the row leaves. */
@@ -597,7 +587,7 @@ export class InboxWorker extends LitElement {
             html`<sl-menu-item
               type="checkbox"
               value=${String(index)}
-              ?checked=${way === chosen}
+              ?checked=${sameWay(way, chosen)}
               >${wayLabel(way)}</sl-menu-item
             >`
         )}

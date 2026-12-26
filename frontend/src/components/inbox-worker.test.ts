@@ -485,7 +485,14 @@ describe('inbox-worker', () => {
       expect(
         $(el, '[data-ways] [slot="trigger"]')!.getAttribute('aria-label')
       ).to.equal('Change what happens next');
+      const ticked = (): boolean[] =>
+        Array.from(
+          el.shadowRoot!.querySelectorAll('[data-ways] sl-menu-item')
+        ).map((item) => item.hasAttribute('checked'));
+      // The menu ticks what the button does now: first the default.
+      expect(ticked()).to.deep.equal([true, false, false]);
       await pick(el, 1);
+      expect(ticked()).to.deep.equal([false, true, false]);
       expect(label(el)).to.equal('Send and start a new session');
       expect(next(el)).to.equal(
         'Starts a new session of Example agent in the same directory.'

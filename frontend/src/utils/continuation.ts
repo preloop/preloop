@@ -147,11 +147,34 @@ export function continueWith(way: Way | null | undefined): ContinueWith | null {
   return { action: way.action, session_id: way.session_id };
 }
 
-/** A session by the name people gave it, and its machine. */
+/**
+ * Whether two ways are the same entry of the menu. Each reading of a plan
+ * builds its ways anew, so they are told apart by what they do.
+ */
+export function sameWay(
+  one: Way | null | undefined,
+  other: Way | null | undefined
+): boolean {
+  return (
+    !!one &&
+    !!other &&
+    one.action === other.action &&
+    one.session_id === other.session_id &&
+    one.recordOnly === other.recordOnly &&
+    one.preset === other.preset
+  );
+}
+
+/**
+ * A session by the name people gave it, and its machine. An agent is named
+ * after its machine by default, so a name that ends in it says it already.
+ */
 function who(name: string | null, host: string | null, fallback = ''): string {
   const named = name ? visibleLine(name) : fallback;
   if (!host) return named;
-  return named ? `${named} on ${visibleLine(host)}` : `on ${visibleLine(host)}`;
+  const on = `on ${visibleLine(host)}`;
+  if (named.toLowerCase().endsWith(` ${on.toLowerCase()}`)) return named;
+  return named ? `${named} ${on}` : on;
 }
 
 /** The entry of a way in the menu. */
