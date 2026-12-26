@@ -1116,6 +1116,8 @@ allowance reservation as well as the per-person daily reservation. Admission doe
 not read the account allowance: the metering service offers no such read, and the
 gateway's metered reservation decides each request (402 when neither the allowance
 nor any prepaid credit can cover it, 429 while it is held by calls in progress).
+Where the metering service does not cover an account, the daily hold alone bounds
+the request, at the operator's tariff.
 Eligibility reports `model_source` (`built_in` or `own`) so the panel can say
 before a send whether a turn uses the built-in model or the account's own
 provider. The panel identifies the payer even when the hosted catalog cannot
@@ -1178,10 +1180,39 @@ still win; a missing version is then installed as before.
 Each turn binds the authenticated owner, thread, worker attempt and permitted
 effects before retrieval. The broker keeps the owner's encrypted session outside
 the harness until the turn finishes. A held request requires a fresh human
-session and revalidation of the original request. When the deployment pays, the
-gateway reserves a maximum per request against the owner's UTC day and releases
-unused credit only on measured usage. Emergency stop, disabling the agent and loss of access invalidate
-pending work. Recovery requires a new request.
+session and revalidation of the original request. Emergency stop, disabling the
+agent and loss of access invalidate pending work. Recovery requires a new request.
+
+When the deployment pays, the gateway holds the most each request can cost
+against the owner's UTC day before it sends the request:
+
+- **Input** is bounded by the bytes of the request body plus a fixed allowance for
+  the provider's chat template, because a token covers at least one byte. Media,
+  stored context and unknown fields are not bounded by the body, so they take the
+  model's whole input limit.
+- **Output** is limited to 8,192 tokens, or less if the request or the model says
+  so. The gateway sends that limit upstream.
+
+A hold ends with its request. A measured answer is charged at its measured cost.
+A request that was never sent, or that the provider refused, costs nothing. If the
+provider may have generated text and nobody can confirm how much, the hold's own
+bound is charged, and the gateway does not repeat that request by itself. A gateway
+that stops cannot settle its holds; they stop counting ten minutes after they were
+made, which is longer than any agent request can run. A restarted gateway needs no
+cleanup, and a late measurement still counts.
+
+Eligibility reports settled charges (`spent_usd`) and holds (`reserved_usd`)
+separately. The reason is `daily_cap` as soon as the rest of the day cannot hold
+one opening request. `cap_resets_at` is set when only a new day helps. It is null
+when requests in progress hold the rest, or when the limit is lower than the price
+of one request.
+
+The workspace driver limits model retries for this agent. It ends the turn when
+the gateway asks for a long wait, after three refused attempts, or when a request
+fails after a minute without progress. It reports a reason code (`daily_cap`,
+`daily_held`, `allowance`, `budget`, `request_limit` or `model_unavailable`), and
+the server owns the text the person reads. A run that fails without reporting is shown as failed
+from its execution status. Other conversations keep the harness's own retries.
 
 #### What the agent may read and change
 

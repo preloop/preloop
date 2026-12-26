@@ -41,7 +41,7 @@ from preloop.services import (
     console_destinations,
 )
 from preloop.services import builtin_conversation as agent
-from preloop.services import conversation_progress
+from preloop.services import conversation_progress, flow_conversations
 from preloop.services.contribution_status import current_status
 from preloop.services.execution_concurrency import QUEUED_REASON_ACCOUNT_CAP
 from preloop.utils.permissions import user_holds_permission
@@ -587,7 +587,17 @@ def conversation_events(
         and not turns[-1].answer
         and crud_flow_execution.conversation_start_failed(db, thread)
     )
-    if failed_start:
+    # The same holds for a run that failed later and could not report it.
+    failure = (
+        "The agent could not start this turn."
+        if failed_start
+        else flow_conversations.failed_run(db, thread)
+    )
+    if (
+        failure
+        and messages
+        and messages[-1].status in {"pending", "working", flow_conversation.STOPPING}
+    ):
         messages[-1].status = "failed"
     if messages:
         messages[-1].suggestion = _suggestion(db, current_user, state, messages[-1])
@@ -672,15 +682,13 @@ def conversation_events(
         else None,
         conversation_id=thread.id,
         session_id=f"thread-{thread.id}",
-        state="failed" if failed_start else thread.state,
-        notice="The agent could not start this turn."
-        if failed_start
-        else thread.notice,
+        state="failed" if failure else thread.state,
+        notice=failure or thread.notice,
         turns=thread.turns,
         max_turns=thread.max_turns,
-        idle_deadline=None if failed_start else thread.idle_deadline,
+        idle_deadline=None if failure else thread.idle_deadline,
         pending_turn=any(m.status in {"pending", "stopping"} for m in messages),
-        progress=None if failed_start else _progress(db, thread, turns),
+        progress=None if failure else _progress(db, thread, turns),
         messages=messages,
         holds=holds,
         forms=forms,

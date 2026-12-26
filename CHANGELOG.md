@@ -524,6 +524,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     kind of dropdown, and **Connection setup** is on the Tools page.
   - Phone: agents show when they were seen and their cost, sessions open on the
     conversation, and Home shows the whole name of the live task.
+- The Preloop agent answers again on the built-in model. A model request that
+  fails or loses its client no longer holds the person's daily amount for the
+  rest of the day. A request holds what it can cost itself instead of the
+  model's largest possible request, and its answer is limited to 8,192 tokens.
+- When the model refuses or cannot be reached, the agent's turn ends within
+  seconds and says why and what to do next. The panel reports a used-up day
+  before Send, with the time it resets.
 - Activity on Home answers quickly for an account with a very large audit log,
   for every period, filter, agent and further page. Each of these used to read
   every event of the period first. The upgrade builds two indexes on the audit

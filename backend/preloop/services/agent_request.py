@@ -240,6 +240,7 @@ def _complete(
         _get_configured_pricing,
     )
     from preloop.services.pricing_overrides import resolve_pricing_override
+    from preloop.services.upstream_errors import provider_refused
     from preloop.services.model_runtime_resolver import effective_gateway_alias
 
     call = {"max_tokens": MAX_OUTPUT_TOKENS}
@@ -258,7 +259,12 @@ def _complete(
     if hosted and (meter is None or not meter.applies(model)):
         return False, None
     try:
-        maximum = Decimal(0) if own_key else maximum_agent_cost(model, call, override)
+        # The messages bound the input, and the call sends this output limit.
+        maximum = (
+            Decimal(0)
+            if own_key
+            else maximum_agent_cost(model, {**call, "messages": messages}, override)
+        )
         creds = resolve_model_call_credentials(model, db=db)
         kwargs = build_aux_kwargs(
             model,
@@ -298,6 +304,14 @@ def _complete(
         return False, None
     measured: Decimal | None = None
     text: str | None = None
+    sent = False
+
+    def send() -> Any:
+        """Call the provider, noting that it may charge from here on."""
+        nonlocal sent
+        sent = True
+        return _provider(model, kwargs)
+
     try:
         if hosted:
             reservation = meter.prepare(
@@ -308,9 +322,7 @@ def _complete(
                 owns_session=False,
             )
             identifier = getattr(reservation, "identifier", None)
-            response = reservation.invoke(
-                lambda: _provider(model, kwargs), stream=False
-            )
+            response = reservation.invoke(send, stream=False)
             if isinstance(identifier, UUID):
                 measured = agent_reservation.hosted_actual(
                     db,
@@ -318,7 +330,7 @@ def _complete(
                     reservation_id=identifier,
                 )
         else:
-            response = _provider(model, kwargs)
+            response = send()
             usage = getattr(response, "usage", None)
             pricing = override or _get_configured_pricing(model)
             if usage is not None and pricing:
@@ -332,11 +344,16 @@ def _complete(
                     measured = Decimal(str(estimate))
         content = response.choices[0].message.content
         text = content if isinstance(content, str) else None
-    except Exception:  # noqa: BLE001 - a failed reading grants nothing
+    except Exception as exc:  # noqa: BLE001 - a failed reading grants nothing
         logger.info("Request reading failed; the turn runs without a grant")
         db.rollback()
-    # Unknown usage stays reserved at its worst case, as for any request.
-    agent_reservation.settle(db, key, measured)
+        # A provider that refused the request generated nothing.
+        sent = sent and not provider_refused(exc)
+    # The hold ends here on every path. Nothing is charged for a request that
+    # was not sent. Usage nobody can confirm is charged at the worst case.
+    if measured is None and not sent:
+        measured = Decimal(0)
+    agent_reservation.settle(db, key, measured, unknown=measured is None)
     return True, text
 
 

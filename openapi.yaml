@@ -110925,6 +110925,18 @@ components:
           type: boolean
           title: Interrupted
           default: false
+        reason:
+          anyOf:
+          - type: string
+            enum:
+            - daily_cap
+            - daily_held
+            - allowance
+            - budget
+            - request_limit
+            - model_unavailable
+          - type: 'null'
+          title: Reason
         activity:
           anyOf:
           - type: string

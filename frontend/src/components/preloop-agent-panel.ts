@@ -122,6 +122,8 @@ export interface AgentAccess {
   reserved_usd?: number | string | null;
   /** Why the day's limit refuses: money spent, or only reservations. */
   limit_cause?: 'spent' | 'reserved' | null;
+  /** When a used-up day resets. Null when midnight is not the answer. */
+  cap_resets_at?: string | null;
   /** Amounts are an estimate at the configured price of the own model. */
   estimate?: boolean;
 }
@@ -366,6 +368,45 @@ export function fallbackCopy(access: AgentAccess): string | null {
   return `The account’s default model cannot be used here${why}.`;
 }
 
+const REVIEWS = 'Changes waiting for your review can still be approved.';
+
+/** Say what fills the day, when that ends and what works until then. */
+function dailyCapCopy(access: AgentAccess): {
+  title: string;
+  body: string;
+  action?: { label: string; href: string };
+} {
+  if (access.limit_cause === 'reserved' || access.cap_resets_at === null)
+    return access.limit_cause === 'reserved'
+      ? {
+          // A reservation is not money spent.
+          title: 'Requests in progress are holding your daily limit.',
+          body: `Nothing more was spent. ${spendCopy(access) ?? ''} Try again when they finish. ${REVIEWS}`,
+        }
+      : {
+          title: 'The daily limit is lower than the price of one request.',
+          body: 'An account admin can raise it in the agent settings.',
+        };
+  const time = access.cap_resets_at
+    ? ` (${new Date(access.cap_resets_at).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      })} your time)`
+    : '';
+  const own = access.model_source === 'built_in' && access.can_choose_model;
+  return {
+    title:
+      access.model_source === 'built_in'
+        ? 'Today’s amount for the built-in model is used up.'
+        : 'You’ve reached your daily limit.',
+    body:
+      `It resets at midnight UTC${time}.` +
+      (own ? ' To continue now, set the account’s own model in Models.' : '') +
+      ` ${REVIEWS}`,
+    action: own ? { label: 'Open Models', href: '/console/models' } : undefined,
+  };
+}
+
 /** Why the agent cannot answer, in the words the person sees. */
 export function unavailableCopy(access: AgentAccess): {
   title: string;
@@ -379,16 +420,7 @@ export function unavailableCopy(access: AgentAccess): {
         body: 'Your installation administrator can enable it.',
       };
     case 'daily_cap':
-      // A reservation is not money spent: say which one refused.
-      return access.limit_cause === 'reserved'
-        ? {
-            title: 'Requests in progress are holding your daily limit.',
-            body: `Nothing more was spent. ${spendCopy(access) ?? ''} Try again when they finish. Changes waiting for your review can still be approved.`,
-          }
-        : {
-            title: 'You’ve reached your daily limit.',
-            body: 'It resets at midnight UTC. Changes waiting for your review can still be approved.',
-          };
+      return dailyCapCopy(access);
     case 'no_model':
       return {
         title: 'No usable default model.',

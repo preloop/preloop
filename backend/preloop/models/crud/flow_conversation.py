@@ -638,6 +638,38 @@ def _apply(row: models.FlowConversation, changes: dict[str, object]) -> None:
         setattr(row, key, value)
 
 
+#: What a person reads when a model request is refused or cannot be made, by the
+#: code the runtime reports. The runtime sends the code, never the words.
+TURN_FAILURES = {
+    "daily_cap": (
+        "Today's amount for the Preloop agent is used up. It resets at midnight "
+        "UTC. To continue now, use a model with your own API key in Models and "
+        "start a new conversation."
+    ),
+    "daily_held": (
+        "Other requests in progress are using the rest of today's amount for the "
+        "Preloop agent. Start a new conversation in a few minutes."
+    ),
+    "allowance": (
+        "The account allowance and any prepaid credit cannot cover this turn. To "
+        "continue, add credit or set your own model in Models, then start a new "
+        "conversation."
+    ),
+    "budget": (
+        "A budget on this account stopped this turn. An account admin can review "
+        "it in Budgets."
+    ),
+    "request_limit": (
+        "This turn reached its limit of model requests. Start a new conversation "
+        "and ask for a smaller step."
+    ),
+    "model_unavailable": (
+        "The model could not be reached. Start a new conversation to try again, "
+        "or choose another model in Models."
+    ),
+}
+
+
 def fail_dispatch(db: Session, row: models.FlowConversation, notice: str) -> None:
     """Keep the admitted turn and any committed execution visible after refusal."""
     db.query(models.FlowConversationMessage).filter_by(
@@ -752,13 +784,28 @@ def runtime_turn(
     finished: bool,
     error: bool,
     interrupted: bool = False,
+    reason: str | None = None,
     activity: Activity | None = None,
     tool: str | None = None,
     replaced: bool = False,
 ) -> None:
     """Persist a retryable answer snapshot and release the input gate.
 
-    ``replaced`` records that the server wrote this answer, not the model.
+    Args:
+        db: Database session.
+        row: The conversation, locked by the caller.
+        turn: The turn this snapshot belongs to.
+        answer: The answer so far.
+        finished: The turn is over.
+        error: The turn failed.
+        interrupted: The person ended the conversation during the turn.
+        reason: Why it failed, a key of ``TURN_FAILURES``, when that is known.
+        activity: The step the runtime reports.
+        tool: The tool it uses at that step.
+        replaced: The server wrote this answer, not the model.
+
+    Raises:
+        ValueError: The turn is not the active one, or cannot be interrupted.
     """
     message = (
         db.query(models.FlowConversationMessage)
@@ -792,8 +839,11 @@ def runtime_turn(
         row.broker_session = None
     if error:
         row.state = "failed"
-        row.notice = "The agent could not finish this turn. Start a new conversation."
-        row.stop_reason = "failed"
+        row.notice = TURN_FAILURES.get(
+            reason or "",
+            "The agent could not finish this turn. Start a new conversation.",
+        )
+        row.stop_reason = reason if reason in TURN_FAILURES else "failed"
     elif finished:
         if row.turns >= row.max_turns or row.end_requested:
             row.end_requested = True

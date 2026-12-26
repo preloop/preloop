@@ -23,11 +23,13 @@ once the catalog learns the model. A volume backstop for unpriced traffic is
 deliberately not part of this change.
 """
 
+import json
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import ROUND_UP, Decimal, InvalidOperation
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple
+from unicodedata import normalize
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -756,8 +758,218 @@ def pays_for_own_model(model: Any, account_id: Any) -> bool:
     )
 
 
+#: The most an agent reply may generate, reasoning included. The gateway sends
+#: this limit upstream, so the provider enforces it.
+AGENT_MAX_OUTPUT_TOKENS = 8192
+#: Longest wait for the provider's next byte, and the longest life of one
+#: request. Together they stay below the ledger's ``HOLD_SECONDS``.
+AGENT_UPSTREAM_SECONDS = 90
+AGENT_REQUEST_SECONDS = 420
+#: Fixed text a provider's chat template can add around a request.
+AGENT_FRAMING_TOKENS = 4096
+#: Body of a first turn: the pinned client's prompt and tools plus the message.
+AGENT_OPENING_BYTES = 16384
+
+_OUTPUT_LIMIT_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+#: Request fields whose whole effect on the prompt is their own text.
+_TEXT_REQUEST_KEYS = frozenset(
+    {
+        *_OUTPUT_LIMIT_KEYS,
+        "best_of",
+        "enable_thinking",
+        "extra_body",
+        "frequency_penalty",
+        "include",
+        "input",
+        "instructions",
+        "messages",
+        "metadata",
+        "model",
+        "n",
+        "parallel_tool_calls",
+        "presence_penalty",
+        "prompt_cache_key",
+        "prompt_cache_retention",
+        "reasoning",
+        "reasoning_effort",
+        "response_format",
+        "safety_identifier",
+        "seed",
+        "service_tier",
+        "stop",
+        "store",
+        "stream",
+        "stream_options",
+        "system",
+        "temperature",
+        "text",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_p",
+        "truncation",
+        "user",
+        "verbosity",
+    }
+)
+#: Gateway transport options, which never become prompt text.
+_TRANSPORT_KEYS = frozenset(
+    {
+        "api_base",
+        "api_key",
+        "api_version",
+        "aws_access_key_id",
+        "aws_region_name",
+        "aws_secret_access_key",
+        "aws_session_token",
+        "azure_ad_token_provider",
+        "drop_params",
+        "extra_headers",
+        "logger_fn",
+        "max_retries",
+        "num_retries",
+        "ssl_verify",
+        "timeout",
+    }
+)
+#: Unicode normalization a tokenizer can apply. None is always the longest.
+_FORMS: tuple[Literal["NFC", "NFD", "NFKC", "NFKD"], ...] = (
+    "NFC",
+    "NFD",
+    "NFKC",
+    "NFKD",
+)
+#: Content whose tokens are bounded by its text. Media is not.
+_TEXT_CONTENT_TYPES = frozenset(
+    {
+        "custom_tool_call",
+        "custom_tool_call_output",
+        "function_call",
+        "function_call_output",
+        "input_text",
+        "message",
+        "output_text",
+        "reasoning",
+        "reasoning_text",
+        "refusal",
+        "summary_text",
+        "text",
+        "thinking",
+        "tool_result",
+        "tool_use",
+    }
+)
+#: Fields that carry media even where a part does not name its type.
+_MEDIA_KEYS = frozenset(
+    {"audio", "file", "file_id", "image", "image_url", "images", "input_audio", "video"}
+)
+
+
+def _only_text(value: Any) -> bool:
+    """Whether every typed part of a message list is plain text."""
+    if isinstance(value, list):
+        return all(_only_text(item) for item in value)
+    if not isinstance(value, dict):
+        return True
+    if value.get("type", "text") not in _TEXT_CONTENT_TYPES or _MEDIA_KEYS & set(value):
+        return False
+    return all(_only_text(value.get(key)) for key in ("content", "output", "summary"))
+
+
+def agent_input_bound(payload: dict[str, Any], window: int) -> int:
+    """Return a number of input tokens this request cannot exceed.
+
+    A text token covers at least one byte of its text, so a body has no more
+    tokens than bytes. A provider can normalize the text first, which makes some
+    scripts longer, so the longest standard form counts.
+    ``AGENT_FRAMING_TOKENS`` covers the template around it. This is a bound,
+    not an estimate. A request with media, stored context or an unknown field
+    is not bounded by its body and gets the whole window, which a provider
+    never exceeds.
+
+    Args:
+        payload: The request body, or the options it is sent with.
+        window: The model's input limit in tokens.
+
+    Returns:
+        The bound, never above ``window``.
+    """
+    body = {key: value for key, value in payload.items() if key not in _TRANSPORT_KEYS}
+    if set(body) - _TEXT_REQUEST_KEYS or not all(
+        _only_text(body.get(key)) for key in ("messages", "input", "system")
+    ):
+        return window
+    text = json.dumps(body, default=str, ensure_ascii=False) if body else ""
+    forms = [text] if text.isascii() else [normalize(form, text) for form in _FORMS]
+    size = max(len(form.encode("utf-8", "surrogatepass")) for form in forms)
+    return min(window, size + AGENT_FRAMING_TOKENS)
+
+
+def agent_output_limit(payload: dict[str, Any], model_limit: int) -> int:
+    """Return the output limit an agent request is sent with.
+
+    Args:
+        payload: The request body, or the options it is sent with.
+        model_limit: The most the model can generate.
+
+    Returns:
+        The smallest of the requested, the agent's and the model's limit.
+
+    Raises:
+        ValueError: A requested limit is not a positive whole number.
+    """
+    limits = [AGENT_MAX_OUTPUT_TOKENS, model_limit]
+    for key in _OUTPUT_LIMIT_KEYS:
+        value = payload.get(key)
+        if value is None:
+            continue
+        if type(value) is not int or value <= 0:
+            raise ValueError(_AGENT_PRICE_REFUSAL)
+        limits.append(value)
+    return min(limits)
+
+
+def _agent_model_limits(model: Any) -> tuple[int, int]:
+    """Return the model's input and output limits, verified by its operator."""
+    from preloop.services.model_context_limits import resolve_model_context_limits
+
+    if uses_agent_hosted_tariff(model):
+        config = model.meta_data.get("hosted_metering")
+        config = config if isinstance(config, dict) else {}
+        inputs, outputs = (
+            config.get("max_input_tokens"),
+            config.get("max_output_tokens"),
+        )
+    else:
+        limits = resolve_model_context_limits(
+            model_identifier=model.model_identifier,
+            provider_name=model.provider_name,
+            model_parameters=model.model_parameters,
+        )
+        inputs, outputs = limits.context_window, limits.max_output_tokens
+    # ``type`` because a boolean is an int to ``isinstance``.
+    if type(inputs) is not int or type(outputs) is not int:
+        raise ValueError(_AGENT_PRICE_REFUSAL)
+    if inputs <= 0 or outputs <= 0:
+        raise ValueError(_AGENT_PRICE_REFUSAL)
+    return inputs, outputs
+
+
+def agent_request_bound(model: Any, payload: dict[str, Any]) -> tuple[int, int]:
+    """Return the most input and output tokens this one request can use."""
+    inputs, outputs = _agent_model_limits(model)
+    return agent_input_bound(payload, inputs), agent_output_limit(payload, outputs)
+
+
+def opening_agent_cost(model: Any, override: dict[str, Any] | None = None) -> Decimal:
+    """Bound the first request of a conversation, before its body exists."""
+    return maximum_agent_cost(
+        model, {"instructions": " " * AGENT_OPENING_BYTES}, override
+    )
+
+
 def _hosted_agent_maximum(model: Any, payload: dict[str, Any]) -> Decimal:
-    """Price the full verified text bounds with the ledger's USD precision."""
+    """Price this request's bounds with the ledger's USD precision."""
     from urllib.parse import urlsplit
 
     from preloop.models.crud.hosted_spend import money
@@ -805,17 +1017,9 @@ def _hosted_agent_maximum(model: Any, payload: dict[str, Any]) -> Decimal:
     ):
         raise ValueError(refusal)
 
-    inputs = config.get("max_input_tokens")
-    outputs = config.get("max_output_tokens")
-    if any(type(n) is not int or n <= 0 for n in (inputs, outputs)):
-        raise ValueError(refusal)
     if any(type(payload.get(key, 1)) is not int for key in ("n", "best_of")):
         raise ValueError(refusal)
-    for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
-        if key in payload and (
-            type(payload[key]) is not int or not 0 < payload[key] <= outputs
-        ):
-            raise ValueError(refusal)
+    inputs, outputs = agent_request_bound(model, payload)
 
     try:
         # The ledger rounds each rate before multiplication and the sum after.
@@ -828,16 +1032,28 @@ def _hosted_agent_maximum(model: Any, payload: dict[str, Any]) -> Decimal:
     return maximum
 
 
+def agent_tariff_rates(model: Any) -> dict[str, float]:
+    """Return the operator's hosted tariff in the shape of a configured price."""
+    from preloop.services.hosted_reservation_recovery import tariff_for
+
+    tariff = tariff_for(model)
+    return {
+        "input_price_per_1k": float(tariff["input_usd_per_million"] / 1000),
+        "output_price_per_1k": float(tariff["output_usd_per_million"] / 1000),
+        "request_price": float(tariff["request_usd"]),
+    }
+
+
 def maximum_agent_cost(
     model: Any, payload: dict[str, Any], override: dict[str, Any] | None = None
 ) -> Decimal:
-    """Bound a text request using the full context and the larger cache tariff.
+    """Bound this request using its own size and the larger cache tariff.
 
-    The ordinary gateway's token estimate is insufficient for a hard cap.
+    The ordinary gateway's token estimate is insufficient for a hard cap: see
+    ``agent_input_bound`` for the input and ``agent_output_limit`` for the output.
     Unknown, floating and incomplete tariffs fail closed. Only operator rates
     with both input and output covered qualify for this additional budget.
     """
-    from preloop.services.model_context_limits import resolve_model_context_limits
     from preloop.services.model_pricing import _get_configured_pricing
 
     refusal = _AGENT_PRICE_REFUSAL
@@ -847,6 +1063,13 @@ def maximum_agent_cost(
         or payload.get("modalities")
         or payload.get("audio")
         or payload.get("web_search_options")
+        or payload.get("service_tier") not in (None, "auto", "default")
+        # A tool the provider runs has its own price.
+        or any(
+            not isinstance(tool, dict)
+            or tool.get("type", "function") not in {"function", "custom"}
+            for tool in payload.get("tools") or []
+        )
     ):
         raise ValueError(refusal)
     if uses_agent_hosted_tariff(model):
@@ -857,13 +1080,7 @@ def maximum_agent_cost(
     if model.account_id is None:
         override = None
     rates = override or _get_configured_pricing(model) or {}
-    limits = resolve_model_context_limits(
-        model_identifier=model.model_identifier,
-        provider_name=model.provider_name,
-        model_parameters=model.model_parameters,
-    )
-    if not limits.context_window or not limits.max_output_tokens:
-        raise ValueError(refusal)
+    inputs, outputs = agent_request_bound(model, payload)
 
     def rate(key: str, fallback: Any = None) -> Decimal:
         """Reject missing, negative and non-finite prices."""
@@ -883,8 +1100,7 @@ def maximum_agent_cost(
         rate("cache_creation_input_price_per_1k", price),
     )
     total = (
-        limits.context_window * highest
-        + limits.max_output_tokens * rate("output_price_per_1k", flat)
+        inputs * highest + outputs * rate("output_price_per_1k", flat)
     ) / 1000 + rate("request_price", 0)
     if not 0 < total < 10**12:
         raise ValueError(refusal)
@@ -892,7 +1108,13 @@ def maximum_agent_cost(
 
 
 def reserve_agent_request(
-    db: Session, auth: ModelGatewayAuthContext, model: Any, payload: dict[str, Any]
+    db: Session,
+    auth: ModelGatewayAuthContext,
+    model: Any,
+    payload: dict[str, Any],
+    *,
+    extend: uuid.UUID | None = None,
+    repeat: bool = False,
 ) -> uuid.UUID | None:
     """Pin admission to this owner's live attempt and reserve what Preloop pays.
 
@@ -905,6 +1127,8 @@ def reserve_agent_request(
         auth: Authenticated gateway principal.
         model: The model the request resolved to.
         payload: The gateway request body.
+        extend: A reservation not dispatched yet, to raise for a larger body.
+        repeat: The gateway tries a request again that it already counted.
 
     Returns:
         The reservation, or None for other traffic and for a model on the
@@ -959,8 +1183,9 @@ def reserve_agent_request(
 
         # One message from the person funds a bounded number of requests,
         # counting the one that read it. The turn stops at that number,
-        # whoever pays: this bound is not about money.
-        if not flow_conversation.count_turn(
+        # whoever pays: this bound is not about money. Another attempt at the
+        # same request does not count again.
+        if not (extend or repeat) and not flow_conversation.count_turn(
             db, row.id, row.turns, "model_requests", limit=LIMITS.model_requests
         ):
             raise ValueError(
@@ -970,7 +1195,18 @@ def reserve_agent_request(
         if maximum is None:
             # The account's own key pays: nothing is reserved or capped.
             return None
-        return agent_reservation.reserve(db, row, maximum)
+        return agent_reservation.reserve(db, row, maximum, extend=extend)
+    except agent_reservation.AgentDayFullError as exc:
+        now = datetime.now(timezone.utc)
+        midnight = datetime.combine(
+            now.date() + timedelta(days=1), datetime.min.time(), timezone.utc
+        )
+        raise budget_denial_error(
+            "openai", None, str(exc), int((midnight - now).total_seconds()) + 1
+        ) from exc
+    except agent_reservation.AgentDayHeldError as exc:
+        # A sibling request ends soon; this one is worth another try.
+        raise budget_denial_error("openai", None, str(exc), 5) from exc
     except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
         message = (
             str(exc)

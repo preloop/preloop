@@ -3216,6 +3216,30 @@ describe('who pays for a turn', () => {
     expect(member.body).to.not.contain('not the reason');
   });
 
+  it('says what fills the day, when it resets and what works until then', () => {
+    const day = { available: false, reason: 'daily_cap' };
+    const spent = unavailableCopy(
+      access({
+        ...day,
+        model_source: 'built_in',
+        can_choose_model: true,
+        cap_resets_at: '2026-01-02T00:00:00+00:00',
+      })
+    );
+    expect(spent.title).to.contain('built-in model is used up');
+    expect(spent.body).to.contain('resets at midnight UTC (');
+    expect(spent.action?.href).to.equal('/console/models');
+    const member = unavailableCopy(
+      access({ ...day, model_source: 'built_in', can_choose_model: false })
+    );
+    expect(member.body).to.equal(
+      'It resets at midnight UTC. Changes waiting for your review can still be approved.'
+    );
+    expect(member.action).to.equal(undefined);
+    const low = unavailableCopy(access({ ...day, cap_resets_at: null }));
+    expect(low.title).to.contain('lower than the price of one request');
+  });
+
   it('no longer treats an allowance reason as a known state', () => {
     const copy = unavailableCopy(
       access({ available: false, reason: 'allowance' })

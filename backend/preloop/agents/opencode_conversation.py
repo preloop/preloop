@@ -7,6 +7,7 @@ server. Control-plane messages and answers use an execution-scoped capability.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import queue
@@ -40,6 +41,21 @@ else:  # Standalone copy inside the hosted container.
 
 FINISHED = {"stop", "end_turn"}
 RESULT_WAIT_SECONDS = 10.0
+# OpenCode repeats a refused model request without end and waits as long as the
+# answer's Retry-After says. A person is waiting, so stop well before that.
+MODEL_ATTEMPTS = 3
+MODEL_WAIT_SECONDS = 20.0
+MODEL_RETRY_SECONDS = 60.0
+#: Words of the gateway's own refusals, and the code this driver reports.
+REFUSALS = (
+    ("exceed your daily preloop agent limit", "daily_cap"),
+    ("rest of your daily preloop agent limit", "daily_held"),
+    ("limit of model requests", "request_limit"),
+    ("cannot verify", "model_unavailable"),
+    ("allowance", "allowance"),
+    ("credit", "allowance"),
+    ("budget", "budget"),
+)
 SESSION_ID_FILE = Path("/tmp/preloop-cli-session-id")
 PLUGIN_PACKAGE = "@opencode-ai/plugin"
 # OpenCode accepts a request that arrives while it boots and never answers it.
@@ -169,6 +185,66 @@ class TurnText:
         return "\n".join(self.parts.values())
 
 
+def progressed(event: dict[str, Any], session_id: str) -> bool:
+    """Whether this event shows that the model answered or a tool ran.
+
+    The start of a model request is not progress, so a request that is silent
+    or fails keeps the time it began to wait.
+    """
+    properties = event.get("properties") or {}
+    part = properties.get("part") or {}
+    if session_id != (properties.get("sessionID") or part.get("sessionID")):
+        return False
+    return event.get("type") == "message.part.delta" or (
+        event.get("type") == "message.part.updated"
+        and part.get("type") in {"text", "reasoning", "tool", "step-finish"}
+    )
+
+
+def refusal(event: dict[str, Any], session_id: str, waited: float) -> str | None:
+    """Say why the model request of this turn cannot succeed soon.
+
+    Args:
+        event: One event of the server's feed.
+        session_id: The turn's session. Child sessions report their own.
+        waited: Seconds since the turn was submitted or last made progress.
+
+    Returns:
+        A reason code, or None while the turn can still finish.
+    """
+    properties = event.get("properties") or {}
+    if properties.get("sessionID") != session_id:
+        return None
+    if event.get("type") == "session.status":
+        status = properties.get("status") or {}
+        if status.get("type") != "retry":
+            return None
+        wait = float(status.get("next") or 0) / 1000 - time.time()
+        if (
+            int(status.get("attempt") or 0) < MODEL_ATTEMPTS
+            and wait <= MODEL_WAIT_SECONDS
+            and waited < MODEL_RETRY_SECONDS
+        ):
+            return None
+        message = status.get("message")
+    elif event.get("type") == "session.error":
+        error = properties.get("error") or {}
+        if error.get("name") != "APIError":
+            return None
+        data = error.get("data") or {}
+        code = data.get("statusCode")
+        if code == 402:
+            return "allowance"
+        if code and code != 429 and code < 500:
+            # The model was reached and refused this request itself.
+            return None
+        message = data.get("message")
+    else:
+        return None
+    words = str(message).lower()
+    return next((code for text, code in REFUSALS if text in words), "model_unavailable")
+
+
 def last_message_id(server_url: str, session_id: str) -> str:
     """Mark where the session ends, so a turn is judged only by newer messages."""
     messages = request(server_url + f"/session/{session_id}/message?limit=1") or []
@@ -269,6 +345,9 @@ def run_turn(
         threading.Thread(target=drain, args=(process, lines), daemon=True).start()
         answer = ""
         interrupted = False
+        reason: str | None = None
+        waiting_since = time.monotonic()
+        bounded = os.environ.get("PRELOOP_CONVERSATION_BOUNDED") == "1"
         last_poll = last_sent = 0.0
         sent: tuple[str, str, str | None] | None = None
         while True:
@@ -278,6 +357,16 @@ def run_turn(
                     process.terminate()
                     raise OpenCodeRuntimeError("OpenCode event stream disconnected")
                 streamed.accept(event)
+                if progressed(event, session_id):
+                    waiting_since = time.monotonic()
+                if bounded and reason is None:
+                    waited = time.monotonic() - waiting_since
+                    reason = refusal(event, session_id, waited)
+            if reason is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    request(server_url + f"/session/{session_id}/abort", {})
+                process.terminate()
+                break
             answer = streamed.text or "\n".join(final_parts.values())
             now = time.monotonic()
             snapshot = (answer, streamed.activity, streamed.tool)
@@ -334,7 +423,9 @@ def run_turn(
                 print(text, flush=True)
         code = process.wait(timeout=30)
     failed = False
-    if not interrupted:
+    if reason is not None:
+        failed = True
+    elif not interrupted:
         completed = False
         if session_id:
             stored, completed = finished_turn(server_url, session_id, previous)
@@ -343,6 +434,13 @@ def run_turn(
                     print(text, flush=True)
             final_parts = stored or final_parts
         failed = code != 0 or not completed
+        while failed and bounded and reason is None and not events.empty():
+            # The client can exit before its last event was read above.
+            reason = refusal(
+                events.get_nowait() or {},
+                session_id,
+                time.monotonic() - waiting_since,
+            )
     answer = "\n".join(final_parts.values()) or streamed.text
     control(
         {
@@ -351,6 +449,7 @@ def run_turn(
             "finished": True,
             "error": failed,
             "interrupted": interrupted,
+            **({"reason": reason} if reason else {}),
         }
     )
     if failed:

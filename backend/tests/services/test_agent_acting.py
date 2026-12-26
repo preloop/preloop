@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 from fastmcp.exceptions import ToolError
 from preloop.api.endpoints import (
@@ -1433,8 +1434,8 @@ def test_reading_on_a_built_in_model_goes_through_the_allowance_meter(
     assert ledger.day_totals(
         desk.rig.db, desk.rig.user.account_id, desk.rig.user.id
     ) == (0, 0)
-    # With the meter the allowance pays, and the day keeps its worst case
-    # until the meter confirms a charge.
+    # With the meter the allowance pays. No charge is confirmed here, so the
+    # day is charged the worst case and nothing stays reserved.
     meter = Meter()
     services["hosted_spend"] = meter
     desk.say("Please resume the Review flow.")
@@ -1443,7 +1444,63 @@ def test_reading_on_a_built_in_model_goes_through_the_allowance_meter(
     assert desk.usage() == {"model_requests": 1}
     assert ledger.day_totals(
         desk.rig.db, desk.rig.user.account_id, desk.rig.user.id
-    ) == (0, Decimal("0.05"))
+    ) == (Decimal("0.05"), 0)
+
+
+@pytest.mark.parametrize(
+    ("ending", "free"),
+    [("refused", True), ("unsent", True), ("lost", False), ("unmeasured", False)],
+)
+def test_the_reading_ends_its_hold_however_it_ends(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, ending: str, free: bool
+) -> None:
+    """No reading leaves an amount reserved, and an unknown one is not free."""
+    from preloop.plugins import get_plugin_manager
+    from preloop.services import model_gateway_budget_enforcer as enforcer
+
+    _flow(desk.rig)
+    seen = _reader(monkeypatch, {"kind": "question", "changes": []})
+    request = httpx.Request("POST", "https://model.example.com/v1/chat/completions")
+
+    def provider(model: Any, kwargs: dict[str, Any]) -> Any:
+        """End the request the way this case describes."""
+        seen.append(kwargs)
+        if ending == "refused":
+            answer = httpx.Response(429, request=request)
+            raise httpx.HTTPStatusError("refused", request=request, response=answer)
+        if ending == "lost":
+            raise httpx.ReadTimeout("no answer", request=request)
+        message = SimpleNamespace(content="{}")
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    class Refusing(Meter):
+        """A meter whose allowance cannot cover the call."""
+
+        def prepare(self, db: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("allowance")
+
+    bounded: list[dict[str, Any]] = []
+
+    def bound(model: Any, payload: dict[str, Any], *rest: Any) -> Decimal:
+        """Record what the bound was computed from."""
+        bounded.append(payload)
+        return Decimal("0.05")
+
+    monkeypatch.setattr(agent_request, "_provider", provider)
+    monkeypatch.setattr(enforcer, "uses_agent_hosted_tariff", lambda model: True)
+    monkeypatch.setattr(enforcer, "maximum_agent_cost", bound)
+    meter = Refusing() if ending == "unsent" else Meter()
+    monkeypatch.setattr(
+        get_plugin_manager(), "get_service", {"hosted_spend": meter}.get
+    )
+    desk.open("How many flows do I have?")
+    assert len(seen) == (0 if ending == "unsent" else 1)
+    # The message is part of the bound, with the output limit that is sent.
+    assert bounded[0]["messages"] == agent_request.prompt("How many flows do I have?")
+    assert bounded[0]["max_tokens"] == agent_request.MAX_OUTPUT_TOKENS
+    assert ledger.day_totals(
+        desk.rig.db, desk.rig.user.account_id, desk.rig.user.id
+    ) == (Decimal(0) if free else Decimal("0.05"), 0)
 
 
 @pytest.mark.parametrize(

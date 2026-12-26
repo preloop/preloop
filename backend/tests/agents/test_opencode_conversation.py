@@ -2,6 +2,7 @@
 
 import json
 import queue
+import time
 import subprocess
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -471,24 +472,29 @@ def submit(
     events: list[dict[str, Any]] | None = None,
     code: int = 0,
     before: list[dict[str, Any]] | None = None,
+    feed: list[dict[str, Any]] | None = None,
+    late: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Run one turn whose client prints ``events`` and then exits.
 
     ``stored`` is what each read of the session messages returns. The last
-    entry repeats. Returns the published result and the number of reads.
+    entry repeats. ``feed`` is what the server's event stream says during the
+    turn, and ``late`` what it says as the client exits. Returns the published result and
+    the number of reads.
     """
     process = MagicMock()
     process.__enter__.return_value = process
     process.stdin = StringIO()
     printed = [{"type": "step_start", "part": {}}] if events is None else events
     process.stdout = StringIO("".join(json.dumps(item) + "\n" for item in printed))
-    process.wait.return_value = code
     clock = iter(range(1000))
     reads = 0
 
     def request(url: str, body: Any = None) -> list[dict[str, Any]]:
         """Serve the session's messages."""
         nonlocal reads
+        if url.endswith("/session/ses_example/abort"):
+            return []
         if url.endswith("/session/ses_example/message?limit=1"):
             return (OLD if before is None else before)[-1:]
         assert url.endswith("/session/ses_example/message")
@@ -498,8 +504,23 @@ def submit(
     monkeypatch.setattr(driver, "request", request)
     monkeypatch.setattr(driver.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(driver.time, "monotonic", lambda: float(next(clock)))
+    stream: queue.Queue[dict[str, Any] | None] = queue.Queue()
+
+    def start(*args: Any, **kwargs: Any) -> MagicMock:
+        """Open the feed with the turn: older events are discarded."""
+        for item in feed or []:
+            stream.put(item)
+        return process
+
+    def leave(**kwargs: Any) -> int:
+        """Exit, with events the loop above did not see."""
+        for item in late or []:
+            stream.put(item)
+        return code
+
+    process.wait.side_effect = leave
     with (
-        patch.object(driver.subprocess, "Popen", return_value=process),
+        patch.object(driver.subprocess, "Popen", side_effect=start),
         patch.object(driver, "control", return_value={"stop": False}) as control,
     ):
         try:
@@ -509,7 +530,7 @@ def submit(
                 "Continue",
                 2,
                 "ses_example",
-                queue.Queue(),
+                stream,
             )
         except driver.OpenCodeRuntimeError:
             assert control.call_args.args[0]["error"] is True
@@ -596,3 +617,123 @@ def test_a_failed_client_fails_the_turn(monkeypatch: pytest.MonkeyPatch) -> None
     stored = [*OLD, ASK, message(4, text="Amber", finish="stop")]
     result, _ = submit(monkeypatch, [stored], code=1)
     assert result["error"] is True
+
+
+def retrying(message: str, *, attempt: int = 1, wait: float = 2) -> dict[str, Any]:
+    """The event of a model request the client will repeat."""
+    status = {
+        "type": "retry",
+        "attempt": attempt,
+        "message": message,
+        "next": (time.time() + wait) * 1000,
+    }
+    properties = {"sessionID": "ses_example", "status": status}
+    return {"type": "session.status", "properties": properties}
+
+
+def failed(code: int, message: str = "Synthetic") -> dict[str, Any]:
+    """The event of a model request the client gave up."""
+    error = {"name": "APIError", "data": {"message": message, "statusCode": code}}
+    properties = {"sessionID": "ses_example", "error": error}
+    return {"type": "session.error", "properties": properties}
+
+
+FULL = "This request would exceed your daily Preloop agent limit."
+HELD = (
+    "Requests still in progress are holding the rest of your daily Preloop "
+    "agent limit. Nothing more was spent. Try again when they finish."
+)
+
+
+@pytest.mark.parametrize(
+    ("event", "waited", "reason"),
+    [
+        (retrying(FULL, wait=3600), 0, "daily_cap"),
+        (retrying(HELD, wait=5), 0, None),
+        (
+            retrying("This turn reached its limit of model requests.", attempt=3),
+            10,
+            "request_limit",
+        ),
+        (retrying(HELD, attempt=3, wait=5), 10, "daily_held"),
+        (retrying("Budget limit reached", wait=3600), 0, "budget"),
+        (retrying("Upstream unavailable"), 0, None),
+        (retrying("Upstream unavailable", attempt=3), 6, "model_unavailable"),
+        (retrying("Upstream timed out"), 90, "model_unavailable"),
+        (failed(402), 0, "allowance"),
+        (failed(503), 0, "model_unavailable"),
+        (failed(400), 0, None),
+        ({"type": "session.idle", "properties": {"sessionID": "ses_example"}}, 0, None),
+    ],
+)
+def test_refusal_names_why_the_model_cannot_answer(
+    event: dict[str, Any], waited: float, reason: str | None
+) -> None:
+    """Only a wait nobody should sit through ends the turn."""
+    assert driver.refusal(event, "ses_example", waited) == reason
+    assert driver.refusal(event, "ses_child", waited) is None
+
+
+def test_refused_turn_ends_without_waiting_for_the_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The person hears the reason. Other conversations keep their retries."""
+    stored = [*OLD, ASK, message(4, text="Amber", finish="stop")]
+    feed = [retrying(FULL, wait=3600)]
+    result, _ = submit(monkeypatch, [stored], feed=feed)
+    assert result["error"] is False and "reason" not in result
+    monkeypatch.setenv("PRELOOP_CONVERSATION_BOUNDED", "1")
+    result, reads = submit(monkeypatch, [stored], feed=feed)
+    assert result["error"] is True and result["finished"] is True
+    assert (result["reason"], reads) == ("daily_cap", 0)
+
+
+def part_event(kind: str) -> dict[str, Any]:
+    """The event of one part of the turn's session."""
+    part = {"id": "prt_example", "type": kind, "messageID": "msg_4"}
+    properties = {"sessionID": "ses_example", "part": part}
+    return {"type": "message.part.updated", "properties": properties}
+
+
+@pytest.mark.parametrize("kind", ["text", "reasoning", "tool", "step-finish"])
+def test_long_turn_that_made_progress_keeps_its_retries(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The limit is on waiting for the model, not on working for a long time."""
+    stored = [*OLD, ASK, message(4, text="Amber", finish="stop")]
+    monkeypatch.setenv("PRELOOP_CONVERSATION_BOUNDED", "1")
+    # Every event takes a second on this clock.
+    monkeypatch.setattr(driver, "MODEL_RETRY_SECONDS", 5)
+    silent = [part_event("step-start")] * 10
+    once = retrying("Upstream unavailable")
+    result, _ = submit(monkeypatch, [stored], feed=[*silent, once])
+    assert result["reason"] == "model_unavailable"
+    result, _ = submit(monkeypatch, [stored], feed=[*silent, part_event(kind), once])
+    assert result["error"] is False and "reason" not in result
+
+
+def test_last_event_of_a_failed_client_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client can exit before its error reaches the loop."""
+    monkeypatch.setenv("PRELOOP_CONVERSATION_BOUNDED", "1")
+    broken = message(4, error={"name": "APIError"})
+    result, _ = submit(monkeypatch, [[*OLD, ASK, broken]], late=[failed(402)])
+    assert result["reason"] == "allowance"
+
+
+def test_reasons_match_the_server() -> None:
+    """The driver is a standalone file, so nothing else ties the two together."""
+    from inspect import getsource
+    from typing import get_args
+
+    from preloop.models.crud import agent_reservation, flow_conversation
+    from preloop.schemas.flow_conversation import RuntimeTurnUpdate
+
+    annotation = RuntimeTurnUpdate.model_fields["reason"].annotation
+    accepted = {code for part in get_args(annotation) for code in get_args(part)}
+    assert accepted == set(flow_conversation.TURN_FAILURES)
+    assert {code for _, code in driver.REFUSALS} <= accepted
+    ledger = "".join(getsource(agent_reservation).replace('"', "").split())
+    for text in (FULL, HELD):
+        assert "".join(text.split()) in ledger
