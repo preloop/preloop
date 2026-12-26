@@ -1027,7 +1027,9 @@ describe('PolicyGenerateDialog', () => {
       if (url.endsWith('/policies/generate')) {
         const request = JSON.parse(String(init.body));
         expect(request.include_current_config).to.equal(true);
-        expect(request.prompt).to.contain('Do not draft argument conditions');
+        expect(request.prompt).not.to.contain(
+          'Do not draft argument conditions'
+        );
         return Response.json({
           yaml,
           changes: [
@@ -1065,6 +1067,171 @@ describe('PolicyGenerateDialog', () => {
     await dialog._generate();
     expect(dialog._error).to.equal('');
     expect(dialog._generatedYaml).to.equal(yaml);
+  });
+
+  it('saves a complete scoped inspection pair only after verifying examples and authority', async () => {
+    const rules = [
+      { new: true, expression: 'code.writes', action: 'require_approval' },
+      { new: true, expression: 'code.read_only', action: 'allow' },
+    ];
+    const yaml =
+      'version: "1.0"\ntools: ' +
+      JSON.stringify([
+        { name: 'edge_execute', source: 'Edge', conditions: rules },
+      ]);
+    const changes = [
+      {
+        server: 'Edge',
+        server_label: 'Edge',
+        tool: 'edge_execute',
+        sentences: ['Review writes', 'Allow reads'],
+        rules,
+      },
+    ];
+    const checks = [
+      {
+        label: 'read',
+        before: 'allow',
+        outcome: 'allow',
+        outcome_text: 'runs',
+        expected: 'allow',
+        ok: true,
+      },
+    ];
+    let approved = false;
+    let uploaded = '';
+    let payload: any;
+    fetchStub.callsFake(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/policies/generate')) {
+        payload = JSON.parse(String(init.body));
+        return Response.json({
+          yaml,
+          changes,
+          unchanged_elsewhere: true,
+          checks: approved ? checks : [],
+        });
+      }
+      if (url.endsWith('/policies/upload')) {
+        uploaded = await ((init.body as FormData).get('file') as File).text();
+        return Response.json({ success: true });
+      }
+      return Response.json({ summary: 'Two decisions' });
+    });
+    let allowed = true;
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog
+        .verifyEditor=${async () => allowed}
+        scopeServer="Edge"
+        scopeTool="edge_execute"
+        .currentYaml=${'version: "1.0"'}
+        .freeFormCode=${true}
+      ></policy-generate-dialog>`
+    );
+    const author = el as any;
+    el.shadowRoot!.querySelector<HTMLElement>('[data-describe-tool]')!.click();
+    await el.updateComplete;
+    expect(el.open).to.be.true;
+    author._prompt = 'Allow reads and review writes';
+    await author._generate();
+    expect(payload).to.deep.equal({
+      prompt: author._prompt,
+      scope_mcp_server_name: 'Edge',
+      scope_tool_name: 'edge_execute',
+      include_current_config: true,
+    });
+    expect(author._error).to.include('verified examples');
+    expect(author._generatedYaml).to.equal('');
+    approved = true;
+    changes[0].tool = 'other';
+    await author._generate();
+    expect(author._error).to.include('tool alone');
+    changes[0].tool = 'edge_execute';
+    await author._generate();
+    expect(author._generatedYaml).to.equal(yaml);
+    await el.updateComplete;
+    const review = el.shadowRoot!.querySelector(
+      '[data-testid=generate-result]'
+    )!;
+    expect(review.textContent).to.contain('Review writes');
+    expect(review.textContent).not.to.contain('code.writes');
+    expect(
+      el.shadowRoot!.querySelector('[data-testid=generate-rules]')!.textContent
+    ).to.contain('code.writes');
+    allowed = false;
+    await author._applyPolicy();
+    expect(uploaded).to.equal('');
+    expect(el.open).to.be.false;
+    await el.updateComplete;
+    await waitUntil(() => !author._hiding);
+    allowed = true;
+    el.open = true;
+    await el.updateComplete;
+    author._prompt = 'Allow reads and review writes';
+    await author._generate();
+    await author._applyPolicy();
+    expect(uploaded).to.equal(yaml);
+  });
+
+  it('shows verified SQL examples before the conditions on a general draft', async () => {
+    const rules = ['!sql.strict_read_only', 'sql.strict_read_only'].map(
+      (expression, i) => ({
+        new: true,
+        expression,
+        action: i ? 'allow' : 'require_approval',
+      })
+    );
+    const checks = [
+      {
+        label: 'Count orders',
+        before: 'allow',
+        outcome: 'allow',
+        outcome_text: 'runs',
+        expected: 'allow',
+        ok: true,
+      },
+    ];
+    const yaml =
+      'tools: ' +
+      JSON.stringify([
+        { name: 'execute_sql', source: 'Reports', conditions: rules },
+      ]);
+    fetchStub.callsFake(async (url: string) =>
+      url.endsWith('/policies/generate')
+        ? Response.json({
+            yaml,
+            changes: [
+              {
+                server: 'Reports',
+                server_label: 'Reports',
+                tool: 'execute_sql',
+                rules,
+                sentences: [],
+              },
+            ],
+            checks,
+          })
+        : Response.json({ summary: 'Two decisions' })
+    );
+    const dialog = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog
+        .open=${true}
+        .currentYaml=${'version: "1.0"'}
+      ></policy-generate-dialog>`
+    );
+    const author = dialog as any;
+    author._prompt = 'Review any SQL that is not a trusted read on Reports';
+    await author._generate();
+    await dialog.updateComplete;
+    const review = dialog.shadowRoot!.querySelector(
+      '[data-testid=generate-result]'
+    )!;
+    expect(
+      review.querySelectorAll('[data-testid=generated-scope]')
+    ).to.have.length(2);
+    expect(review.textContent).to.contain('Count orders');
+    expect(review.textContent!.indexOf('Count orders')).to.be.lessThan(
+      review.textContent!.indexOf('sql.strict_read_only')
+    );
   });
 
   // Close resets state

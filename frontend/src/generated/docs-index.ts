@@ -1152,6 +1152,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Starter Policy for an MCP Server',
       'Web UI Usage',
       'Write a rule for a tool',
+      'Describe rules for an executor',
       'Describe a policy change',
       'Suggested rules when a server is added',
       'API Endpoints',

@@ -509,3 +509,142 @@ class TestReviewRegressions:
         assert [(p.kind, p.argument) for p in problems] == [
             ("unknown_argument", "stripe_context.foo")
         ]
+
+
+BATCH = (
+    'size(args.tools) > 0 && args.tools.all(t, t.tool_slug == "SLACK_SEND_MESSAGE" '
+    '&& t.arguments.channel in ["C_SUPPORT"])'
+)
+
+
+def _batch_inventory() -> ToolInventory:
+    """A synthetic structured batch tool with declared item fields."""
+    server = InventoryServer("Composio", "https://example.org", None, None)
+    item = {
+        "type": "object",
+        "properties": {
+            "tool_slug": {"type": "string"},
+            "arguments": {
+                "type": "object",
+                "properties": {"channel": {"type": "string"}},
+            },
+        },
+    }
+    server.tools["batch"] = InventoryTool(
+        "batch",
+        "batch",
+        "Send actions",
+        {"type": "object", "properties": {"tools": {"type": "array", "items": item}}},
+    )
+    return ToolInventory(servers={"Composio": server})
+
+
+def _batch_document(expression: str) -> PolicyDocument:
+    from preloop.services.policy.loader import load_policy_from_string
+
+    content = (
+        REFUND_RULE_YAML.replace("stripe_api_write", "batch")
+        .replace("source: stripe", "source: Composio")
+        .replace(REFUND_CONDITION, expression)
+    )
+    doc, result = load_policy_from_string(
+        'version: "1.0"\nmetadata:\n  name: batch\n' + WORKFLOWS + content
+    )
+    assert doc is not None, result.errors
+    return doc
+
+
+def test_batch_prompt_and_reference_validation() -> None:
+    from preloop.services.policy_references import unlisted_argument_warnings
+    from preloop.services.server_rule_suggestions import DraftRule, rule_problem
+
+    inventory = _batch_inventory()
+    block = render_inventory_block(inventory)
+    assert '"channel": {"type": "string"}' in block
+    draft = _batch_document(BATCH)
+    assert not find_reference_problems(draft, None, inventory)
+    assert not unlisted_argument_warnings(draft, None, inventory)
+    rule = DraftRule(tool="batch", expression=BATCH, action="allow")
+    assert rule_problem(rule, inventory.servers["Composio"], inventory) is None
+
+
+@pytest.mark.parametrize(
+    ("expr", "bad"),
+    [
+        (BATCH.replace("t.tool_slug", "t.slug"), "tools[].slug"),
+        (
+            BATCH.replace("t.arguments.channel", "t.arguments.name"),
+            "tools[].arguments.name",
+        ),
+        ('args.tools.exists(t, t.arguments["name"] == "A")', "tools[].arguments.name"),
+        ('args.tools.all(args, args.tool_slug.bad == "A")', "tools[].tool_slug.bad"),
+        ('args.tools.all(t, t.tool_slug == "A") && args.slug == "A"', "slug"),
+    ],
+)
+def test_batch_rejects_unknown_item_paths(expr: str, bad: str) -> None:
+    problems = find_reference_problems(_batch_document(expr), None, _batch_inventory())
+    assert [problem.argument for problem in problems] == [bad]
+
+
+def test_batch_warns_about_unknown_fields_in_free_form_arguments() -> None:
+    from preloop.services.policy_references import unlisted_argument_warnings
+
+    inventory = _batch_inventory()
+    schema = inventory.servers["Composio"].tools["batch"].input_schema
+    item = schema["properties"]["tools"]["items"]
+    item["properties"]["arguments"] = {"type": "object"}
+    doc = _batch_document(BATCH)
+    assert not find_reference_problems(doc, None, inventory)
+    [warning] = unlisted_argument_warnings(doc, None, inventory)
+    assert "tools[].arguments.channel" in warning
+
+
+def test_inventory_uses_account_wide_settings_for_the_exposed_route() -> None:
+    """One scoped lookup distinguishes identical executors on different servers."""
+    from types import SimpleNamespace
+    from preloop.services.policy_references import build_tool_inventory
+
+    account, db = str(uuid.uuid4()), MagicMock()
+    server = SimpleNamespace(
+        id=uuid.uuid4(), name="Provider", url="https://example.org", tool_prefix="work"
+    )
+    tools = [
+        SimpleNamespace(
+            mcp_server_id=server.id, name=name, description="", input_schema={}
+        )
+        for name in ("execute", "query")
+    ]
+    configs = [
+        SimpleNamespace(
+            mcp_server_id=server.id,
+            tool_name="work_execute",
+            custom_config={"code_inspection": "fetch"},
+        ),
+        SimpleNamespace(
+            mcp_server_id=server.id,
+            tool_name="work_query",
+            custom_config={"sql_inspection": {"argument": "statement"}},
+        ),
+        SimpleNamespace(
+            mcp_server_id=uuid.uuid4(),
+            tool_name="work_execute",
+            custom_config={"code_inspection": "other"},
+        ),
+    ]
+    module = "preloop.services.policy_references"
+    with (
+        patch(f"{module}.crud_mcp_server.get_active_by_account", return_value=[server]),
+        patch(f"{module}.crud_mcp_tool.get_by_servers_for_account", return_value=tools),
+        patch(
+            f"{module}.crud_tool_configuration.get_multi_by_account",
+            return_value=configs,
+        ) as lookup,
+    ):
+        inventory = build_tool_inventory(db, account)
+    lookup.assert_called_once_with(
+        db, account_id=account, limit=None, account_wide_only=True
+    )
+    by_name = inventory.servers["Provider"].tools
+    assert by_name["work_execute"].inspection_setting == "fetch"
+    assert by_name["work_execute"].sql_setting is None
+    assert by_name["work_query"].sql_setting == {"argument": "statement"}

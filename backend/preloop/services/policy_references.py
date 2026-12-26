@@ -14,6 +14,7 @@ Three jobs:
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from dataclasses import dataclass, field
@@ -28,7 +29,7 @@ from preloop.services.tool_access_intent import (
     class_action,
     classify_tool,
 )
-from preloop.models.crud import crud_mcp_server, crud_mcp_tool
+from preloop.models.crud import crud_mcp_server, crud_mcp_tool, crud_tool_configuration
 from preloop.services.mcp_catalog import (
     CatalogAmount,
     CatalogExample,
@@ -245,6 +246,18 @@ def build_tool_inventory(
     for tool in tools:
         by_server.setdefault(str(tool.mcp_server_id), []).append(tool)
 
+    settings = (
+        {
+            (str(config.mcp_server_id), config.tool_name): config.custom_config
+            for config in crud_tool_configuration.get_multi_by_account(
+                db, account_id=account_id, limit=None, account_wide_only=True
+            )
+            if config.mcp_server_id is not None
+            and isinstance(config.custom_config, dict)
+        }
+        if by_server
+        else {}
+    )
     inventory = ToolInventory()
     for server in servers:
         server_tools = by_server.get(str(server.id), [])
@@ -259,12 +272,15 @@ def build_tool_inventory(
             if shadowed and not include_shadowed:
                 continue
             exposed = exposed_tool_name(server.tool_prefix, tool.name)
+            config = settings.get((str(server.id), exposed), {})
             entry.tools[exposed] = InventoryTool(
                 name=exposed,
                 upstream_name=tool.name,
                 description=(tool.description or "").strip(),
                 input_schema=tool.input_schema or {},
                 annotations=getattr(tool, "annotations", None),
+                inspection_setting=config.get("code_inspection"),
+                sql_setting=config.get("sql_inspection"),
                 shadowed=shadowed,
             )
         inventory.servers[server.name] = entry
@@ -283,7 +299,10 @@ def _compact_schema(schema: Dict[str, Any], depth: int = 0) -> Dict[str, Any]:
     if isinstance(description, str) and description:
         out["description"] = description.strip().splitlines()[0][:160]
     properties = schema.get("properties")
-    if isinstance(properties, dict) and depth < 3:
+    # Include array elements and their nested arguments within a bounded depth.
+    if depth < 4 and isinstance(schema.get("items"), dict):
+        out["items"] = _compact_schema(schema["items"], depth + 1)
+    if isinstance(properties, dict) and depth < 4:
         out["properties"] = {
             name: _compact_schema(child, depth + 1)
             for name, child in properties.items()
@@ -355,37 +374,133 @@ def render_inventory_block(
     )
 
 
-def _schema_has_path(schema: Dict[str, Any], path: Sequence[str]) -> bool:
+def _schema_has_path(
+    schema: Dict[str, Any], path: Sequence[str], *, listed: bool = False
+) -> bool:
     """True when ``path`` can exist under ``schema``.
 
     A schema that does not list properties (a free-form object such as
-    ``parameters``) accepts any path below it.
+    ``parameters``) accepts any path below it unless explicitly listed keys are required.
     """
     node: Any = schema
     for part in path:
         if not isinstance(node, dict):
             return False
+        if part == "[]":
+            if node.get("type") != "array" and "items" not in node:
+                return False
+            if listed and "items" not in node:
+                return False
+            node = node.get("items", {})
+            continue
         properties = node.get("properties")
         if isinstance(properties, dict) and properties:
             if part in properties:
                 node = properties[part]
                 continue
-            return bool(node.get("additionalProperties"))
+            return not listed and bool(node.get("additionalProperties"))
         # No listed properties: only an object (or a schema that says
         # nothing about its type) can hold keys. A string cannot.
+        if listed or node.get("additionalProperties") is False:
+            return False
         node_type = node.get("type")
         return node_type in (None, "object") or bool(node.get("additionalProperties"))
     return True
 
 
+def _unwrap(node: Any) -> Any:
+    """Strip CEL grammar wrappers around one identifier, literal or member."""
+    while len(node.children) == 1 and hasattr(node.children[0], "data"):
+        node = node.children[0]
+    return node
+
+
+def _member_path(node: Any, bindings: dict[str, str]) -> str | None:
+    """Resolve a CEL member chain relative to the root or a bound array item."""
+    parts = []
+    node = _unwrap(node)
+    while node.data in {"member_dot", "member_index"}:
+        receiver, key = node.children
+        if node.data == "member_index":
+            index = _unwrap(key)
+            if index.data != "literal":
+                return None
+            try:
+                key = ast.literal_eval(str(index.children[0]))
+            except (ValueError, SyntaxError):
+                return None
+            if isinstance(key, int):
+                key = "[]"
+            elif not isinstance(key, str):
+                return None
+        parts.append(str(key))
+        node = _unwrap(receiver)
+    if node.data not in {"ident", "dot_ident"}:
+        return None
+    name = str(node.children[0])
+    base = (
+        bindings.get(name) if node.data == "ident" else ("" if name == "args" else None)
+    )
+    if base is None:
+        return None
+    return ".".join([base, *reversed(parts)]).lstrip(".")
+
+
+def _condition_paths(expression: str) -> list[str]:
+    """Track lexical macro variables without counting CEL methods as arguments."""
+    import celpy
+    from preloop.services.cel_programs import compile_cel_program
+
+    try:
+        tree = compile_cel_program(expression).ast
+    except (celpy.CELParseError, RecursionError):
+        # Legacy simple expressions can have a non-CEL grammar.
+        return list(dict.fromkeys(_ARG_PATH_RE.findall(expression or "")))
+
+    paths: dict[str, None] = {}
+    stack: list[tuple[Any, dict[str, str]]] = [(tree, {"args": ""})]
+    while stack:
+        node, bindings = stack.pop()
+        node = _unwrap(node)
+        if node.data in {"member_dot", "member_index"}:
+            path = _member_path(node, bindings)
+            if path:
+                paths[path] = None
+                continue
+        if node.data == "member_dot_arg" and len(node.children) == 3:
+            receiver, method, args = node.children
+            if (
+                method in {"all", "exists", "exists_one", "filter", "map"}
+                and args.children
+            ):
+                variable = _unwrap(args.children[0])
+                if variable.data == "ident":
+                    scope = bindings.copy()
+                    name = str(variable.children[0])
+                    parent = _member_path(receiver, bindings)
+                    if parent:
+                        scope[name] = parent + ".[]"
+                        paths[scope[name]] = None
+                    else:
+                        scope.pop(name, None)
+                        stack.append((receiver, bindings))
+                    stack.extend(
+                        (child, scope) for child in reversed(args.children[1:])
+                    )
+                    continue
+        stack.extend(
+            (child, bindings)
+            for child in reversed(node.children)
+            if hasattr(child, "data")
+        )
+    return list(paths)
+
+
 def condition_arguments(expression: str) -> List[str]:
-    """Return the ``args.`` paths a condition reads, in order, once each."""
-    seen: List[str] = []
-    for match in _ARG_PATH_RE.finditer(expression or ""):
-        path = match.group(1)
-        if path not in seen:
-            seen.append(path)
-    return seen
+    """Return argument paths up to the first array, preserving type-probe samples."""
+    return list(
+        dict.fromkeys(p.split(".[]", 1)[0] for p in _condition_paths(expression))
+    )
 
 
 def _source(tool: ToolDefinition) -> str:
@@ -504,8 +619,9 @@ def find_reference_problems(
             )
             continue
         for condition in tool.conditions or []:
-            for path in condition_arguments(condition.expression):
+            for path in _condition_paths(condition.expression):
                 if not _schema_has_path(found.input_schema, path.split(".")):
+                    path = path.replace(".[]", "[]")
                     problems.append(
                         ReferenceProblem(
                             kind="unknown_argument",
@@ -516,17 +632,6 @@ def find_reference_problems(
                         )
                     )
     return problems
-
-
-def _listed_path(schema: Dict[str, Any], path: Sequence[str]) -> bool:
-    """True when every part of ``path`` is a property the schema lists."""
-    node: Any = schema
-    for part in path:
-        properties = node.get("properties") if isinstance(node, dict) else None
-        if not isinstance(properties, dict) or part not in properties:
-            return False
-        node = properties[part]
-    return True
 
 
 def unlisted_argument_warnings(
@@ -551,11 +656,13 @@ def unlisted_argument_warnings(
         known = {a.argument for a in server.amounts_for(tool.name)} if server else set()
         unlisted = sorted(
             {
-                path
+                path.replace(".[]", "[]")
                 for condition in tool.conditions or []
-                for path in condition_arguments(condition.expression)
+                for path in _condition_paths(condition.expression)
                 if path not in known
-                and not _listed_path(found.input_schema, path.split("."))
+                and not _schema_has_path(
+                    found.input_schema, path.split("."), listed=True
+                )
             }
         )
         if unlisted:

@@ -1324,3 +1324,97 @@ def test_revision_checks_model_selection_and_explicit_allows(
     }
     assert all(rule["write_warning"] for rule in explicit["rules"])
     assert "create_refund" not in (explicit["reads_line"] or "")
+
+
+def test_read_write_split_uses_only_active_inspectors(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """Preview and save class rules on a server with several execution formats."""
+    from preloop.models.crud.tool_configuration import (
+        get_or_create_tool_configuration_sync,
+    )
+
+    def tool(name: str, argument: str) -> dict[str, Any]:
+        return {
+            "name": name,
+            "description": name,
+            "input_schema": {
+                "type": "object",
+                "required": [argument],
+                "properties": {argument: {"type": "string"}},
+            },
+        }
+
+    server = _server(
+        db_session,
+        test_user,
+        url="https://mcp.cloudflare.com/mcp",
+        model=False,
+        tools=[
+            tool("execute", "code"),
+            tool("run_code", "script"),
+            {**tool("run_script", "source"), "annotations": {"readOnlyHint": True}},
+            tool("execute_sql", "query"),
+            {**tool("list_invoices", "filter"), "annotations": {"readOnlyHint": True}},
+        ],
+    )
+    server.tool_prefix = "demo"
+    get_or_create_tool_configuration_sync(
+        db_session,
+        values={
+            "account_id": test_user.account_id,
+            "tool_source": "mcp",
+            "mcp_server_id": server.id,
+            "tool_name": "demo_run_code",
+            "upstream_name": "run_code",
+            "custom_config": {"code_inspection": "fetch"},
+        },
+    )
+    db_session.commit()
+    with patch(ASK, side_effect=AssertionError("unexpected model call")):
+        data = _suggest(
+            client, server, instruction="Allow reads, require approval for writes."
+        )
+
+    rules = data["rules"]
+    assert not data["dropped"]
+    assert "Keep both rules" in data["origin_line"]
+    assert all(r["ticked"] and not r["enable_fetch_inspection"] for r in rules)
+    assert len({r["id"] for r in rules}) == len(rules) == 8
+    for name in ("demo_execute", "demo_run_code", "demo_execute_sql"):
+        pair = [r for r in rules if r["tool"] == name]
+        assert [r["action"] for r in pair] == ["require_approval", "allow"]
+        assert all(name in r["sentence"] for r in pair)
+        checks = [c["matches"][0] for c in data["checks"] if c["tool"] == name]
+        assert [m["rule"] for m in checks] == [pair[i]["id"] for i in (1, 0, 0, 0)]
+    # The console saves only these fields of each selected suggestion.
+    selected = [
+        {k: r[k] for k in ("tool", "expression", "action", "description")}
+        for r in rules
+    ]
+    saved = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save",
+        json={"rules": selected},
+    )
+    assert saved.status_code == 200, saved.text
+    for name, args, expected in [
+        ("execute", {"code": 'cloudflare.request({path:"/zones"})'}, "allow"),
+        ("execute", {"code": "fetch(url, options)"}, "require_approval"),
+        ("run_code", {"script": 'fetch("/demo")'}, "allow"),
+        ("run_code", {"script": 'fetch("/demo",{method:"POST"})'}, "require_approval"),
+        ("run_script", {"source": 'fetch("/demo")'}, "require_approval"),
+        ("execute_sql", {"query": "SELECT count(*) FROM orders"}, "allow"),
+        ("execute_sql", {"query": "SELECT custom_report()"}, "require_approval"),
+        ("list_invoices", {"filter": "all"}, "allow"),
+    ]:
+        decision = evaluate_policy(
+            db_session,
+            tool_name=f"demo_{name}",
+            tool_args=args,
+            account_id=test_user.account_id,
+            tool_source="mcp",
+            mcp_server_id=server.id,
+            upstream_name=name,
+            record=False,
+        )
+        assert decision.action == expected, name

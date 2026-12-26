@@ -30,7 +30,6 @@ import {
   reviewModelRule,
   reviewToolRule,
 } from '../utils/rule-review';
-import { CODE_RULE_GUIDANCE } from '../utils/rule-words';
 import {
   unifiedYamlDiff,
   yamlDocumentsEqual,
@@ -192,6 +191,8 @@ export class PolicyGenerateDialog extends LitElement {
   /** Tool the request starts from, the name agents see. Needs scopeServer. */
   @property({ type: String }) scopeTool = '';
   @property({ type: Boolean }) freeFormCode = false;
+  /** A direct editor can review a complete policy draft instead of one rule. */
+  @property({ attribute: false }) verifyEditor?: () => Promise<boolean>;
   /** The account's approval routes, to say where an approval goes. */
   @property({ attribute: false }) workflows: WorkflowLike[] = [];
 
@@ -253,6 +254,7 @@ export class PolicyGenerateDialog extends LitElement {
       this.scopeServer,
       this.scopeTool,
       this.freeFormCode,
+      this.verifyEditor,
       this.workflows,
     ];
   }
@@ -531,6 +533,23 @@ export class PolicyGenerateDialog extends LitElement {
         margin-top: 1rem;
       }
 
+      .result:focus {
+        outline-offset: 4px;
+      }
+      .result .checks {
+        padding: 0.75rem;
+        border-radius: 0.5rem;
+        background: var(--sl-color-neutral-50);
+        margin-bottom: 0.75rem;
+      }
+      .checks li {
+        align-items: flex-start;
+        overflow-wrap: anywhere;
+      }
+      .check-outcome {
+        flex-shrink: 0;
+        max-width: 48%;
+      }
       .result h4 {
         margin: 0 0 0.5rem;
         font-size: var(--console-text-card-title, 15px);
@@ -640,6 +659,19 @@ export class PolicyGenerateDialog extends LitElement {
 
   render() {
     return html`
+      ${
+        this.verifyEditor && this.scopeServer && this.scopeTool
+          ? html`<sl-button
+              size="small"
+              data-describe-tool
+              aria-haspopup="dialog"
+              @click=${() => {
+                this.open = true;
+              }}
+              >Describe rules for this tool</sl-button
+            >`
+          : ''
+      }
       <sl-dialog
         label=${this.scopeTool ? 'Write a rule for this tool' : this.scopeServer ? 'Describe a rule' : 'Describe a change'}
         ?open=${this.open && !this._hiding}
@@ -649,7 +681,7 @@ export class PolicyGenerateDialog extends LitElement {
         @sl-after-hide=${this._handleAfterHide}
       >
         <p class="description ${this.freeFormCode ? 'code-guidance' : ''}">
-          ${this.proposalOnly ? 'Describe a tool and who the rule applies to. Include “for my user only” for a personal rule. Confirm the caller and conditions before sending the proposal for review.' : this.freeFormCode ? CODE_RULE_GUIDANCE : 'Describe what should happen when a tool is called. You can review the proposed rule before saving.'}
+          ${this.proposalOnly ? 'Describe a tool and who the rule applies to. Include “for my user only” for a personal rule. Confirm the caller and conditions before sending the proposal for review.' : this.freeFormCode ? 'Describe which calls may run and which need approval. For free-form code, review how the inspector handled the examples before saving.' : 'Describe what should happen when a tool is called. You can review the proposed rule before saving.'}
         </p>
         ${
           this.scopeServer
@@ -658,6 +690,7 @@ export class PolicyGenerateDialog extends LitElement {
                 ${
                   this.scopeTool ? html`<code>${this.scopeTool}</code> on ` : ''
                 }<code>${this.scopeServer}</code>
+                ${this.verifyEditor ? ' · All callers. Saving applies the complete reviewed draft. Edits in the single-rule form are excluded.' : ''}
               </p>`
             : ''
         }
@@ -836,20 +869,28 @@ export class PolicyGenerateDialog extends LitElement {
                   data-testid="generate-result"
                 >
                   <h4>What this will do</h4>
-                  ${toolMatchPreview(this._matches)} ${this._renderPlainWords()}
+                  ${toolMatchPreview(this._matches)} ${this._renderChecks()}
+                  ${this._renderPlainWords()}
                   ${this._changes.flatMap((change) =>
+                    this.verifyEditor &&
+                    this._checks.length &&
+                    change.sentences?.length &&
                     change.rules
                       .filter((rule) => rule.new)
-                      .map(
-                        (rule) =>
-                          html`<p
-                            class="scope-review"
-                            data-testid="generated-scope"
-                          >
-                            ${reviewToolRule(rule.action, change.tool, change.server_label, rule.expression, rule.approval_workflow)}
-                            ${rule.expression && rule.expression.trim() !== 'true' ? html`<code>${rule.expression}</code>` : ''}
-                          </p>`
-                      )
+                      .every((rule) => !isEveryCall(rule.expression))
+                      ? []
+                      : change.rules
+                          .filter((rule) => rule.new)
+                          .map(
+                            (rule) =>
+                              html`<p
+                                class="scope-review"
+                                data-testid="generated-scope"
+                              >
+                                ${reviewToolRule(rule.action, change.tool, change.server_label, rule.expression, rule.approval_workflow)}
+                                ${rule.expression && rule.expression.trim() !== 'true' ? html`<code>${rule.expression}</code>` : ''}
+                              </p>`
+                          )
                   )}
                   ${this._modelChanges.map(
                     (rule) =>
@@ -860,7 +901,7 @@ export class PolicyGenerateDialog extends LitElement {
                         ${rule.conditions.map((condition, i) => html`<p>${reviewModelRule(rule, i)}<code>${condition.expression}</code></p>`)}
                       </div>`
                   )}
-                  ${this._renderApprovalDestination()} ${this._renderChecks()}
+                  ${this._renderApprovalDestination()}
                   ${
                     this._needsScopeConfirmation || this._confirmEvery
                       ? html` <sl-checkbox
@@ -1255,9 +1296,7 @@ export class PolicyGenerateDialog extends LitElement {
     const body = audit
       ? { start_date: this._startDate || null, end_date: this._endDate || null }
       : {
-          prompt: this.freeFormCode
-            ? `${this._prompt}\nThis tool runs free-form code. Do not draft argument conditions to infer what the code does.`
-            : this._prompt,
+          prompt: this._prompt,
           include_current_config: this.scopeTool ? true : this._includeContext,
           scope_mcp_server_name: this.scopeServer || undefined,
           scope_tool_name: (this.scopeServer && this.scopeTool) || undefined,
@@ -1320,6 +1359,11 @@ export class PolicyGenerateDialog extends LitElement {
     if (!revision) this._startProgress();
 
     try {
+      if (this.verifyEditor) {
+        const verified = await this.verifyEditor();
+        if (!this._isCurrent(review)) return;
+        if (!verified) return this._handleClose();
+      }
       const result = revision ?? (await this._requestPolicy(review.signal));
       if (!this._isCurrent(review)) return;
       if (result.already) {
@@ -1330,16 +1374,49 @@ export class PolicyGenerateDialog extends LitElement {
         return;
       }
       if (
+        this.verifyEditor &&
+        (!result.unchanged_elsewhere ||
+          !result.changes?.length ||
+          result.changes.some(
+            (c) => c.server !== this.scopeServer || c.tool !== this.scopeTool
+          ))
+      ) {
+        throw new Error(
+          'The draft could not be verified for this tool alone. Review your selection and try again.'
+        );
+      }
+      const conditions =
+        result.changes?.flatMap((change) =>
+          change.rules
+            .filter(
+              (rule) =>
+                rule.new &&
+                rule.expression?.trim() &&
+                !isEveryCall(rule.expression)
+            )
+            .map((rule) => rule.expression)
+        ) ?? [];
+      const inspected = /(?:^|[^.\w])(?:code|sql)\s*\./;
+      if (
         this.freeFormCode &&
-        result.changes?.some((change) =>
-          change.rules.some(
-            (rule) => rule.new && !['', 'true'].includes(rule.expression.trim())
-          )
+        conditions.some(
+          (expression) =>
+            !inspected.test(expression) || /\bargs\b/.test(expression)
         )
       ) {
-        this._error =
-          'The draft tried to match the contents of the code. Choose whether every call should require approval or every call should be allowed.';
-        return;
+        throw new Error(
+          'The draft tried to match the contents of the code. Use an inspection preset or require approval for every call.'
+        );
+      }
+      if (
+        (conditions.some((expression) => inspected.test(expression)) ||
+          (this.verifyEditor && conditions.length > 1)) &&
+        (!result.checks?.length ||
+          result.checks.some((c) => !c.ok || c.outcome !== c.expected))
+      ) {
+        throw new Error(
+          'The draft needs verified examples before it can be saved.'
+        );
       }
       if (!result.yaml?.trim())
         throw new Error('No policy file was generated. Try again.');
@@ -1423,6 +1500,11 @@ export class PolicyGenerateDialog extends LitElement {
     this._saving = true;
     this._error = '';
     try {
+      if (this.verifyEditor) {
+        const verified = await this.verifyEditor();
+        if (!this._isCurrent(review)) return;
+        if (!verified) return this._handleClose();
+      }
       const response = await fetchWithAuth(
         REST_API_PREFIX + '/policies/upload',
         {

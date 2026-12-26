@@ -7,6 +7,7 @@ import { canonicalRulesAddress } from '../../components/rule-navigation';
 import { pageTitle } from '../../utils/page-title';
 import '../../components/builtin-agent-settings';
 import '../../components/write-rule';
+import '../../components/policy-generate-dialog';
 import {
   approvalChoice,
   approvalLabels,
@@ -212,6 +213,7 @@ export class ToolRulePage extends LitElement {
   private scoped = false;
   private canScope = false;
   private canInspect = false;
+  private canDescribe = false;
   private canScopeAgent = false;
   private identity = '';
   private review?: EditorSession;
@@ -662,6 +664,7 @@ export class ToolRulePage extends LitElement {
       );
       const canRead = hasPermission(profile.permissions, 'view_policies');
       const readTools = hasPermission(profile.permissions, 'view_tools');
+      this.canDescribe = this.canScope && canRead && readTools;
       const proposals = features?.features?.rbac === true && canRead;
       const managePolicies = hasPermission(
         profile.permissions,
@@ -2543,10 +2546,19 @@ ${visibleText(typeof value === 'string' ? value : JSON.stringify(value, null, 2)
       }`;
   }
 
+  private verifyAuthor = async (): Promise<boolean> =>
+    (await this.verified(this.loadVersion)) &&
+    this.canDescribe &&
+    !this.scoped &&
+    !this.draft.caller &&
+    !this.proposing &&
+    !this.saving;
+
   private when(): TemplateResult {
     if (this.model) return this.modelWhen();
     const d = this.draft;
     const code = this.tools.find((t) => t.free_form_code);
+    const tool = this.tools[0];
     const available = (Object.keys(modes) as Mode[])
       .filter(
         (mode) =>
@@ -2561,7 +2573,34 @@ ${visibleText(typeof value === 'string' ? value : JSON.stringify(value, null, 2)
           mode === 'every' ||
           (mode === 'call' && this.pinned)
       );
-    return html`<div class="options">
+    return html`${
+        this.canDescribe &&
+        !this.proposing &&
+        !this.scoped &&
+        !this.editing &&
+        !d.caller &&
+        !this.intent &&
+        !this.pinned &&
+        !this.busy &&
+        !this.saving &&
+        this.tools.length === 1 &&
+        tool.source === 'mcp' &&
+        tool.source_name &&
+        tool.source_id
+          ? html`<policy-generate-dialog
+              .scopeServer=${tool.source_name}
+              .scopeTool=${tool.name}
+              .freeFormCode=${!!code}
+              .workflows=${this.workflows}
+              .verifyEditor=${this.verifyAuthor}
+              @policy-saved=${() => {
+                this.clearDraft();
+                Router.go(this.back);
+              }}
+            ></policy-generate-dialog>`
+          : nothing
+      }
+      <div class="options">
         ${available.map(
           (mode) =>
             html`<button

@@ -36,6 +36,12 @@ from preloop.services.model_credentials import (
     check_reasoning_model_empty_content,
     resolve_model_call_credentials,
 )
+from preloop.services.inspection_author import (
+    SPLIT,
+    InspectionDraft,
+    compile_inspection,
+    is_executor,
+)
 from preloop.services.policy import export_current_policy
 from preloop.services.policy.loader import invalid_default_settings
 from preloop.services.policy.schema import (
@@ -61,6 +67,8 @@ from preloop.services.rule_draft_review import (
 )
 from preloop.services.rule_edit import (
     SCOPED_SYSTEM_PROMPT,
+    ExampleCheck,
+    _decide,
     EditScope,
     Proposal,
     ProposedRule,
@@ -333,7 +341,7 @@ class PolicyGenerationService:
         A scoped request comes back finished; the whole-document author's
         output still needs :meth:`finish_prompt` on the request's thread.
         """
-        grounded = self._class_edit(plan)
+        grounded = self._grounded_edit(plan)
         if grounded is not None:
             return grounded
         if plan.scope is not None and plan.current is not None:
@@ -347,9 +355,8 @@ class PolicyGenerationService:
             )
         }
 
-    @staticmethod
-    def _class_edit(plan: PromptPlan) -> dict[str, Any] | None:
-        """Expand unconditional class instructions against the scoped inventory."""
+    def _grounded_edit(self, plan: PromptPlan) -> dict[str, Any] | None:
+        """Expand class requests and scoped inspection intents into checked edits."""
         if not plan.inventory.servers:
             return None
         base = (
@@ -373,10 +380,24 @@ class PolicyGenerationService:
             if not server:
                 return None
         actions = class_actions(plan.prompt, server.name if server else "")
-        if not actions:
+        single = (
+            plan.scope.tools[0] if plan.scope and len(plan.scope.tools) == 1 else None
+        )
+        if not actions and not single:
             return None
+
+        def complete(instruction: str) -> str:
+            return self._complete(
+                plan.model,
+                [
+                    {"role": "system", "content": instruction},
+                    {"role": "user", "content": plan.prompt},
+                ],
+            )
+
         scope = EditScope(server=server)
-        rules = []
+        inspected: dict[tuple[str, str], InspectionDraft] = {}
+        rules: list[ProposedRule] = []
         current = {tool_key(t): t for t in base.tools or []}
         entries = [server] if server else plan.inventory.servers.values()
         for entry in entries:
@@ -385,7 +406,24 @@ class PolicyGenerationService:
                 key = (entry.name.lower(), tool.name)
                 if plan.scope_tool_name and tool.name != plan.scope_tool_name:
                     continue
+                if not actions and key != single:
+                    continue
                 action = decisions[tool.name]
+                if not actions or actions == SPLIT:
+                    try:
+                        draft = compile_inspection(entry, tool, plan.prompt, complete)
+                    except RuleEditError as exc:
+                        raise PolicyNotExpressibleError(str(exc)) from exc
+                    if draft:
+                        # Keep all existing protections, including unconditional holds.
+                        scope.tools.append(key)
+                        inspected[key] = draft
+                        rules.extend(draft.rules)
+                        continue
+                    if not actions:
+                        return None
+                    if is_executor(tool):
+                        action = "require_approval"
                 old = current.get(key)
                 if not action:
                     continue
@@ -406,6 +444,8 @@ class PolicyGenerationService:
                     )
                 )
         if not rules:
+            if not actions:
+                return None
             raise PolicyGenerationError("No tools match the requested access class.")
         try:
             result = assemble(base, scope, Proposal(rules, {}))
@@ -416,6 +456,39 @@ class PolicyGenerationService:
             for target in result.document.tools or []:
                 if tool_key(target) in disabled:
                     target.enabled = False
+        checks = []
+        changes = describe_edit(result, plan.inventory)
+        if inspected:
+            problems = find_reference_problems(result.document, base, plan.inventory)
+            if problems:
+                raise PolicyReferenceError(problems)
+            for key, draft in inspected.items():
+                for label, args, expected in draft.samples:
+                    check = ExampleCheck(
+                        f"{key[1]} · {label}",
+                        _decide(base, key, args, plan.inventory),
+                        _decide(result.document, key, args, plan.inventory),
+                        expected,
+                        True,
+                    )
+                    if not check.ok:
+                        raise PolicyNotExpressibleError(
+                            f"{check.label} would {check.after} instead of {check.expected}. Review existing rules and inspection settings."
+                        )
+                    checks.append(check.as_dict())
+            for change in changes:
+                key = (change["server"].lower(), change["tool"])
+                if key in inspected:
+                    summaries = {
+                        r.condition.expression: r.condition.description
+                        for r in inspected[key].rules
+                    }
+                    for rule in change["rules"]:
+                        if rule["new"]:
+                            rule["summary"] = summaries[rule["expression"]]
+                    change["sentences"] = [
+                        r["summary"] for r in change["rules"] if r["new"]
+                    ]
         return {
             "yaml": yaml.safe_dump(
                 result.document.model_dump(
@@ -424,10 +497,15 @@ class PolicyGenerationService:
                 sort_keys=False,
             ),
             "_target_servers": [entry.name for entry in entries],
-            "changes": describe_edit(result, plan.inventory),
+            "_inspected": frozenset(inspected),
+            "checks": checks,
+            "changes": changes,
             "warnings": result.repairs,
             "unchanged_elsewhere": plan.include_current_config,
-            "already": describe_concerned(base, scope, plan.inventory)
+            "already": (
+                describe_concerned(base, scope, plan.inventory)
+                or ["The rules are already present."]
+            )
             if result.unchanged
             else None,
         }
@@ -450,6 +528,8 @@ class PolicyGenerationService:
         targets = list(result.pop("_target_servers", [scoped] if scoped else []))
         targets.extend(server for server, _ in requested)
 
+        inspected = result.pop("_inspected", frozenset())
+
         def preview(text: str) -> list[dict[str, Any]]:
             """Use identical coverage and write warnings for either draft."""
             matches = self.tool_matches(
@@ -458,6 +538,7 @@ class PolicyGenerationService:
                 plan.current if plan.include_current_config else None,
                 plan.prompt,
                 target_servers=targets,
+                inspected=inspected,
             )
             # A scoped editor can revise a generated Hold or Deny to Allow.
             # Keep this evidence separate from warnings about the original action.
@@ -477,7 +558,7 @@ class PolicyGenerationService:
         notices, edits = review_decisions(requested, result, plan.inventory)
         if notices:
             result["deviations"] = notices
-        if edits:
+        if edits and not inspected:
             document = PolicyDocument.model_validate(yaml.safe_load(result["yaml"]))
             apply_decisions(document, edits, plan.inventory, plan.current)
             text = yaml.safe_dump(
@@ -518,6 +599,7 @@ class PolicyGenerationService:
         prompt: str,
         *,
         target_servers: Sequence[str] = (),
+        inspected: frozenset[tuple[str, str]] = frozenset(),
     ) -> list[dict[str, Any]]:
         """Preview all tools on each target, including dormant and unchanged rules.
 
@@ -555,12 +637,20 @@ class PolicyGenerationService:
             key = (source.lower(), name)
             entry = after.get(key) or before.get(key)
             access = tool.access if tool else classify_tool(name)
-            if new:
+            if new and key not in inspected:
+                if conditional and tool and is_executor(tool):
+                    raise PolicyNotExpressibleError(
+                        "Select the executor and use an active inspection profile. Raw program conditions cannot verify the operation."
+                    )
                 actions = class_actions(prompt, source)
                 if actions and server and tool:
                     if source not in expected:
                         expected[source] = server.class_decisions(actions)
-                    incompatible = action != expected[source][name]
+                    incompatible = action != (
+                        "require_approval"
+                        if actions == SPLIT and is_executor(tool)
+                        else expected[source][name]
+                    )
                 elif actions:
                     incompatible = action != class_action(actions, access.kind)
                 else:

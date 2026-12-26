@@ -891,6 +891,7 @@ describe('Shared rule page', () => {
     const page = await mount(url);
     const root = page.shadowRoot!;
     expect(!!root.querySelector('code-rule-presets')).to.be.false;
+    expect(root.querySelector('policy-generate-dialog')).to.be.null;
     expect(root.textContent).not.to.contain('inspection preset');
     enter(page, url + '&step=decision');
     await waitUntil(() => !!root.querySelector('button.allow'));
@@ -1955,6 +1956,10 @@ describe('Shared rule page', () => {
       status: 503,
     });
     const page = await mount(url);
+    const author = page.shadowRoot!.querySelector('policy-generate-dialog')!;
+    expect(author.scopeServer).to.equal(tool.source_name);
+    expect(author.scopeTool).to.equal(tool.name);
+    expect(author.freeFormCode).to.be.true;
     const presets = page.shadowRoot!.querySelector('code-rule-presets')!;
     await waitUntil(
       () => !!presets.shadowRoot!.querySelector('[role="alert"]')

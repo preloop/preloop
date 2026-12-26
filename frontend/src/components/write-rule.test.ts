@@ -265,6 +265,31 @@ describe('Write a rule · inspection and account settings', () => {
     confirm()!.click();
   }
 
+  it('opens the complete policy editor for a single tool and closes it on caller selection', async () => {
+    script = true;
+    const node = await mount('?source=reports&tool=reports%2Fexecute');
+    const dialog = () =>
+      node.shadowRoot!.querySelector('policy-generate-dialog');
+    await waitUntil(() => !!dialog());
+    const author = dialog()!;
+    expect(author.scopeServer).to.equal('Reports');
+    expect(author.scopeTool).to.equal('reports_execute');
+    expect(author.freeFormCode).to.be.true;
+    author
+      .shadowRoot!.querySelector<HTMLElement>('[data-describe-tool]')!
+      .click();
+    expect(author.open).to.be.true;
+    node.shadowRoot!.querySelector('rule-caller')!.dispatchEvent(
+      new CustomEvent('caller-change', {
+        detail: { kind: 'member', id: 'user-1', label: 'Member' },
+      })
+    );
+    await node.updateComplete;
+    expect(dialog()).to.be.null;
+    expect(author.open).to.be.false;
+    expect(changes()).to.be.empty;
+  });
+
   it('uses the original executor for previews and confirms all saved decisions in order', async () => {
     script = true;
     session.permissions = [...(session.permissions ?? []), 'manage_account'];
