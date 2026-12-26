@@ -1,3 +1,4 @@
+import { selectArrowStyles } from '../styles/page-frame';
 import {
   estimated,
   subtotal,
@@ -479,6 +480,9 @@ export class ReviewSetup extends LitElement {
         width: 100%;
         min-width: 0;
         box-sizing: border-box;
+      }
+      select {
+        ${selectArrowStyles}
       }
       ul {
         list-style: none;
@@ -2333,6 +2337,7 @@ export class ReviewCostCard extends LitElement {
         background: transparent;
         border: 1px solid var(--console-hairline);
         border-radius: var(--sl-border-radius-medium);
+        ${selectArrowStyles}
       }
       @media (max-width: 767px), (pointer: coarse) {
         .range select {

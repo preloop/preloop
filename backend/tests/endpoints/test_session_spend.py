@@ -450,6 +450,39 @@ def test_thread_price_coverage(
     assert client.post(QUERY, json={}).json()["total"] == 0
 
 
+def test_a_refused_request_is_not_missing_a_price(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A refusal used no tokens, so the session agrees with Gateway traffic."""
+    thread, run, _ = _pair(db_session, test_user)
+    _, single = _agent(db_session, test_user)
+    for where in (
+        {"flow_execution_id": str(run.id)},
+        {"runtime_session_id": str(single.id)},
+    ):
+        for status, tokens in ((403, 0), (403, None), (200, 12)):
+            crud.crud_api_usage.log_gateway_request(
+                db_session,
+                account_id=str(test_user.account_id),
+                user_id=str(test_user.id),
+                endpoint="/example",
+                method="POST",
+                duration=0.1,
+                status_code=status,
+                model_alias="example",
+                total_tokens=tokens,
+                estimated_cost=None,
+                **where,
+            )
+    rows = {r["id"]: r for r in client.post(QUERY, json={}).json()["items"]}
+    for name in (f"thread-{thread.id}", str(single.id)):
+        case = client.get(CASE + name).json()["cost"]
+        for view in (case, *(row for id, row in rows.items() if id == name)):
+            assert view["unpriced_requests"] == 1
+            assert view["failed_requests"] == 2
+    assert str(single.id) in rows
+
+
 def test_cost_cursor_rechecks_current_scope(
     client: TestClient,
     db_session: Session,

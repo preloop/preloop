@@ -313,7 +313,13 @@ def test_subscriptions_endpoint_lists_rows_and_provider_notes(
     assert notes["anthropic"]["subscriptions"] == 1
     assert notes["cursor"]["tracked"] is False
     assert "no API" in notes["cursor"]["note"]
-    assert notes["github-copilot"]["tracked"] is False
+    copilot = notes["github-copilot"]
+    assert copilot["tracked"] is False
+    # The note names the import and links to it, not to a page of one console.
+    assert copilot["href"] == "/console/spend/imports"
+    assert copilot["href_label"] == "Connect the Copilot import"
+    assert "Cost page" not in copilot["note"]
+    assert notes["cursor"]["href"] is None
 
 
 def test_codex_relative_reset_does_not_defeat_throttle() -> None:

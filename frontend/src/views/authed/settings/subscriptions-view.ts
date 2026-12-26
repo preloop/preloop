@@ -735,6 +735,12 @@ export class SubscriptionsView extends LitElement {
       );
   }
 
+  private noteLink(note: SubscriptionProviderNote): unknown {
+    return note.href
+      ? html`<a href=${note.href}>${note.href_label ?? 'Open'}</a>`
+      : nothing;
+  }
+
   private renderProviderNotes(providers: SubscriptionProviderNote[]) {
     return html`
       <sl-card class="provider-notes">
@@ -755,7 +761,7 @@ export class SubscriptionsView extends LitElement {
                       >`
                 }
               </dt>
-              <dd class="muted">${p.note}</dd>
+              <dd class="muted">${p.note} ${this.noteLink(p)}</dd>
             `
           )}
         </dl>
@@ -973,7 +979,8 @@ export class SubscriptionsView extends LitElement {
               html`<dt>${p.label}</dt>
                 <dd class="muted">
                   ${p.tracked ? 'Identity and plan come from sign-in or the provider profile.' : 'Enter identity and plan by hand.'}
-                  ${p.note} Prices come from the dated catalog or your entries.
+                  ${p.note} ${this.noteLink(p)} Prices come from the dated
+                  catalog or your entries.
                 </dd>`
           )}
         </dl>

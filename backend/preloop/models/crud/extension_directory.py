@@ -249,7 +249,10 @@ def _definitions(
                 ),
             )
         )
-    if q.state == "waiting":
+    if q.state in ("waiting", "waiting_on_devices", "waiting_reported"):
+        if q.state != "waiting":
+            only_reported = q.state == "waiting_reported"
+            filters.append(c.evidence_only.is_(only_reported))
         filters.extend(
             [
                 c.effective_state.in_(EXTENSION_VERDICT_STATES["needs_decision"]),

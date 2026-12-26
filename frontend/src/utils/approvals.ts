@@ -350,6 +350,13 @@ export function approvalStatusVariant(
   }
 }
 
+/** How a request was approved when no person looked at it. */
+export function automaticApproval(reason: string): string {
+  if (reason === 'timeout') return 'Approved at the deadline, nobody answered';
+  if (reason === 'bypass') return 'Approved by a bypass, nobody looked at it';
+  return 'Approved by a setting, nobody looked at it';
+}
+
 /** An unanswered request whose agent asked again at its own prompt. */
 export const LOCAL_PROMPT_LABELS = {
   ran: 'Allowed in the terminal',

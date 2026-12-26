@@ -21,7 +21,8 @@ export function dismissChoices(
   row: InboxRow
 ): ReadonlyArray<readonly [DismissReason, string]> {
   // One finished run: it cannot be expected, snoozed or happen again.
-  if (row.evidence.source === 'worker') return [['fixed', 'Mark as handled']];
+  if (row.evidence.source === 'worker')
+    return [['fixed', 'Mark as handled for everyone']];
   return [
     [
       'expected',

@@ -21,7 +21,7 @@ import {
   formatEstimatedCost,
   formatTokenCount,
 } from '../utils/execution-presentation';
-import { renderFailureCategoryChip } from '../utils/failure-category';
+import { renderFailureCategoryChip, runCause } from '../utils/failure-category';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
@@ -396,7 +396,7 @@ export class PreloopExecutionTree extends LitElement {
                 >${executionStatusLabel(node.status)}</sl-badge
               >`
         }
-        ${renderFailureCategoryChip(node.failure_category)}
+        ${renderFailureCategoryChip(runCause(node))}
         <span class="times">
           ${formatLocalTime(node.start_time)}${duration ? ` · ${duration}` : ''}
         </span>

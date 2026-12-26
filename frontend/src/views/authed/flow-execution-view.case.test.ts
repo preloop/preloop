@@ -587,6 +587,38 @@ describe('FlowExecutionView in the new console', () => {
     expect(tree.closest('details')).to.equal(null);
   });
 
+  it('names the limit that stopped the run as Runs does, and keeps the refusal under Output', async () => {
+    const message =
+      'Execution budget exceeded: execution turn ceiling reached: 40 turns used of 40 allowed (limit agent_config.limits.max_turns=40)';
+    stubFetch(
+      execution({
+        error_message: message,
+        failure_category: 'budget_exceeded',
+        failure_cause: 'limit_turns',
+        stop_limit: {
+          key: 'limit_turns',
+          label: 'Turn limit reached',
+          setting: 'max_iterations',
+          allowed: 40,
+          instance_default: false,
+        },
+      }),
+      runCase()
+    );
+    const { view, frame } = await mount();
+    expect(text(frame.shadowRoot)).to.contain(
+      'Turn limit reached. The run stopped at its own turn limit of 40 turns (model calls) per run.'
+    );
+    expect(text(frame.shadowRoot)).not.to.contain('budget exceeded');
+    // The timeline names the same cause; the refusal's own words are in Output.
+    expect(text(view.shadowRoot)).not.to.contain('budget exceeded');
+    (view as unknown as { selectCaseTab(tab: string): void }).selectCaseTab(
+      'output'
+    );
+    await view.updateComplete;
+    expect(text(view.shadowRoot)).to.contain(message);
+  });
+
   it('does not repeat an error the Result step already holds', async () => {
     stubFetch(
       execution({
@@ -676,6 +708,38 @@ describe('FlowExecutionView in the new console', () => {
     );
     expect(result).to.include('It recorded no final message.');
     expect(result).not.to.include('turn.started');
+  });
+
+  it('shows effort, reference and routing receipt above the timeline, once', async () => {
+    stubFetch(
+      execution({
+        effective_requests: [
+          { model: 'model-a', reasoning_effort: 'high', request_count: 3 },
+        ],
+      }),
+      runCase()
+    );
+    const { view } = await mount();
+    const root = view.shadowRoot!;
+    const line = root.querySelector('[data-testid="run-reference"]')!;
+    expect(text(line)).to.contain('Effort sent High');
+    expect(line.querySelector('.strip-code')!.textContent).to.equal('exec-1');
+    expect(line.querySelector('sl-copy-button')!.value).to.equal('exec-1');
+    expect(line.querySelector('execution-routing-receipt')).to.have.property(
+      'executionId',
+      'exec-1'
+    );
+    const stream = root.querySelector('.case-run-details')!;
+    expect(
+      line.compareDocumentPosition(stream) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.be.greaterThan(0);
+    expect(root.querySelectorAll('execution-routing-receipt')).to.have.length(
+      1
+    );
+    expect(
+      root.querySelectorAll('[data-testid="strip-effort"]')
+    ).to.have.length(1);
+    expect(root.querySelectorAll('.strip-code')).to.have.length(1);
   });
 
   it('opens the timeline and details without a recovery request or any write', async () => {

@@ -1243,7 +1243,9 @@ export class AuditView extends AuthedElement {
         >
       </view-header>
       <div class="records-page">
-        <div class="record-grid">
+        <div
+          class="record-grid ${this.moreFilters || this.range === 'custom' ? 'filtering' : ''}"
+        >
           <div>
             ${this.renderSelected()}
             ${
@@ -1346,6 +1348,7 @@ export class AuditView extends AuthedElement {
                         ${['agent', 'actor', 'decider', 'conversation_id'].map((k) => html`<label>${humaniseAction(k)}<input .value=${this.extra[k] ?? ''} @change=${(e: Event) => this.changeRecord(k, (e.target as HTMLInputElement).value)} /></label>`)}
                         <label
                           >Decision<select
+                            class="page-select"
                             .value=${this.extra.decision || ''}
                             @change=${(e: Event) => this.changeRecord('decision', (e.target as HTMLSelectElement).value)}
                           >
@@ -1355,6 +1358,7 @@ export class AuditView extends AuthedElement {
                         >
                         <label
                           >Sort by<select
+                            class="page-select"
                             .value=${this.extra.order || ''}
                             @change=${(e: Event) => this.changeRecord('order', (e.target as HTMLSelectElement).value)}
                           >
@@ -4152,6 +4156,23 @@ export class AuditView extends AuthedElement {
         align-items: center;
         gap: 0.5rem;
         margin-bottom: 1rem;
+      }
+      /* The pane beside the guidance is narrower than the classic page, so
+         a field wraps before its value is cut. */
+      .records-page .filter-bar {
+        grid-template-columns: repeat(
+          auto-fit,
+          minmax(min(100%, 9.25rem), 1fr)
+        );
+        align-items: end;
+      }
+      .records-page .record-fields {
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+      }
+      /* While filters are open the results need the width; the guidance waits
+         below them. */
+      .records-page .record-grid.filtering {
+        grid-template-columns: minmax(0, 1fr);
       }
       .filter-bar sl-input,
       .filter-bar sl-select {

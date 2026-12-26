@@ -614,7 +614,7 @@ describe('ApprovalView in the new console', () => {
       const { frame } = await mount();
       expect(frame.querySelector('[href*="from_approval"]')).not.to.exist;
       expect(text(frame.querySelector('[slot="side"]'))).to.include(
-        'Create a rule in Tools instead'
+        'so no rule can be made from it'
       );
     });
   }

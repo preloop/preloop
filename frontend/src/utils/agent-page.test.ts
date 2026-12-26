@@ -6,6 +6,7 @@ import {
   allSessionsHref,
   caseApprover,
   caseDecision,
+  caseDetail,
   caseSentence,
   readAgentRange,
 } from './agent-page';
@@ -107,6 +108,59 @@ describe('agent page addresses and words', () => {
     );
   });
 
+  it('names a case as the Inbox names it', () => {
+    const said = row({
+      tool_name: 'Monitor',
+      server_name: null,
+      summary: 'Allow Monitor with cwd /work/example, timeout 300000?',
+      arguments: {
+        command: 'tail -f build.log',
+        description: 'Watch the build',
+      },
+    });
+    expect(caseSentence(said, 'Example Agent')).to.equal(
+      '“Watch the build”, says Example Agent · Monitor: tail -f build.log'
+    );
+    expect(caseDetail(said, 'Example Agent')).to.equal('');
+
+    // Without the agent's words the arguments follow the tool, not lead.
+    const bare = row({ ...said, arguments: {} });
+    expect(caseSentence(bare, 'Example Agent')).to.equal(
+      'Example Agent asked to run Monitor'
+    );
+    expect(caseDetail(bare, 'Example Agent')).to.equal(
+      'cwd /work/example, timeout 300000'
+    );
+    const paid = row({
+      tool_name: 'create_refund',
+      server_name: null,
+      summary: 'Allow create_refund with amount 80.00 (sent as 8000 cents)?',
+    });
+    expect(caseSentence(paid, 'Example Agent')).to.contain(
+      'with amount 80.00 (sent as 8000 cents)'
+    );
+  });
+
+  it('says in the badge that nobody looked at an approval', () => {
+    const auto = row({
+      decided_by_rule: true,
+      auto_approved_reason: 'native_tool_approvals_off',
+    });
+    expect(caseDecision(auto)).to.deep.equal({
+      label: 'Auto-approved',
+      tone: '',
+    });
+    expect(caseApprover(auto)).to.equal(
+      'Approved by a setting, nobody looked at it'
+    );
+    expect(
+      caseApprover(row({ decided_by_rule: true, decided_by_ai: true }))
+    ).to.equal('Approved by the AI approver');
+    expect(caseDecision(row({ ...auto, did_not_run: true })).label).to.equal(
+      'Approved, did not run'
+    );
+  });
+
   it('words cases with the outcome and who decided', () => {
     expect(caseDecision(row()).label).to.equal('Approved');
     expect(caseDecision(row({ did_not_run: true }))).to.deep.equal({
@@ -134,7 +188,7 @@ describe('agent page addresses and words', () => {
       caseDecision(row({ status: 'expired', local_prompt: 'ran' })).label
     ).to.equal('Allowed in the terminal');
     expect(caseSentence(row(), 'Example Agent')).to.equal(
-      'Example Agent called read_customer on billing.'
+      'Example Agent asked to run read_customer on billing.'
     );
     expect(
       caseSentence(row({ summary: 'Read a customer record' }), 'X')

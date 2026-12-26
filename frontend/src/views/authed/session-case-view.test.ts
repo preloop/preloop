@@ -410,7 +410,6 @@ describe('session-case-view', () => {
       { source: 'runner_session' },
     ],
     ['once it ended', '?mode=live', null, { state: 'ended' }],
-    ['where the reader has its own toolbar', '?mode=replay', null, {}],
   ] as [string, string, string[] | null, Partial<SessionRow>][]) {
     it(`offers no second way to end a session ${why}`, async () => {
       summary = () => json(row(overrides));
@@ -420,6 +419,18 @@ describe('session-case-view', () => {
         expect(Boolean(shadow(el, `[data-testid="${id}"]`))).to.equal(false);
     });
   }
+
+  for (const search of ['?mode=replay', '?mode=live&replay=timeline'])
+    it(`keeps ending a session in More, not beside the timeline, at ${search}`, async () => {
+      const el = await mount(search, null);
+      await waitUntil(() =>
+        Boolean(shadow(el, '[data-testid="case-end-session"]'))
+      );
+      const reader = () =>
+        el.shadowRoot!.querySelector('preloop-session-observer')!;
+      await waitUntil(() => reader());
+      expect(reader().features?.endSession).to.equal(false);
+    });
 
   it('says why a session could not be ended', async () => {
     extra = (url, init) =>
@@ -902,6 +913,11 @@ describe('session-case-view', () => {
     expect(frame.condensed).to.equal(false);
     await setViewport({ width: 390, height: 844 });
     await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
+    // The latest reply is on the first screen, before anybody scrolls.
+    expect(frame.condensed).to.equal(true);
+    frame.dispatchEvent(new CustomEvent('case-expand'));
+    await el.updateComplete;
+    expect(frame.condensed).to.equal(false);
     // A pressed button must not move before the click lands.
     shadow(el, '[data-testid="open-requests"]')!.focus();
     await el.updateComplete;
@@ -912,6 +928,22 @@ describe('session-case-view', () => {
     frame.dispatchEvent(new CustomEvent('case-expand'));
     await el.updateComplete;
     expect(frame.condensed).to.equal(false);
+  });
+
+  it('arrives on a phone with the task, the state and the way to the rest', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const el = await mount();
+    const root = frame(el)!.shadowRoot!;
+    await waitUntil(() => root.querySelector('.details-toggle'));
+    const visible = (selector: string) =>
+      root.querySelector(selector)?.checkVisibility() ?? false;
+    expect(visible('h1')).to.equal(true);
+    expect(visible('.facts sl-badge')).to.equal(true);
+    expect(visible('.details-toggle')).to.equal(true);
+    expect(visible('.page-tabs')).to.equal(true);
+    expect(visible('.page-crumb')).to.equal(false);
+    root.querySelector<HTMLElement>('.details-toggle')!.click();
+    await waitUntil(() => visible('.page-crumb'));
   });
 
   it('folds the subagents away with the header on a phone', async () => {
@@ -925,6 +957,8 @@ describe('session-case-view', () => {
       target.dispatchEvent(
         new WheelEvent('wheel', { bubbles: true, composed: true })
       );
+    shadow(el, 'work-case')!.dispatchEvent(new CustomEvent('case-expand'));
+    await el.updateComplete;
     // Scrolling the list itself keeps it open.
     move(list);
     await el.updateComplete;
@@ -1251,6 +1285,20 @@ describe('session-case-view', () => {
     const unpriced = sessionFacts(cached, { ...cost, visible: true });
     expect(unpriced).not.to.include('$12.34 est.');
     expect(unpriced).to.include('Price unknown');
+    // A refused request used no tokens, so no price is missing.
+    const refused = {
+      ...cost,
+      visible: true,
+      requests: 3,
+      unpriced_requests: 0,
+      failed_requests: 3,
+    };
+    expect(sessionFacts(cached, refused)).to.include(
+      'No cost, every request failed'
+    );
+    expect(costText(refused)).to.equal(
+      'No cost, every request failed · 3 model requests'
+    );
   });
 
   it('names covered use that has no cost of its own', () => {
@@ -2540,6 +2588,9 @@ describe('session-case-view', () => {
           ? json({ items: [], total: 0 })
           : null;
       const el = await mount('?window=1&mode=live');
+      // More waits behind Details while the phone header is compact.
+      frame(el)!.dispatchEvent(new CustomEvent('case-expand'));
+      await el.updateComplete;
       const more = shadow(el, '[data-testid=case-more]')!;
       const base = shadow(more, '[part=base]')!.getBoundingClientRect();
       const label = shadow(more, '[part=label]')!.getBoundingClientRect();

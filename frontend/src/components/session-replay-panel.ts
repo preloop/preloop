@@ -89,6 +89,7 @@ import {
   type ArtifactKindGroup,
 } from '../utils/session-artifacts';
 import { getExampleSessionOptimization } from '../api';
+import { selectArrowStyles } from '../styles/page-frame';
 import './preloop-gateway-event';
 import './session-optimization-panel';
 import {
@@ -888,8 +889,9 @@ export class SessionReplayPanel extends LitElement {
         color: var(--sl-color-neutral-800);
         font: inherit;
         height: 30px;
-        padding: 0 4px;
-        width: 54px;
+        padding: 0 8px;
+        width: 72px;
+        ${selectArrowStyles}
       }
 
       .reverse-button::part(base) {
@@ -945,6 +947,11 @@ export class SessionReplayPanel extends LitElement {
         top: 20px;
         transform: translateX(-50%);
         white-space: nowrap;
+      }
+
+      .timeline-datetime-label[hidden],
+      .optimize-range-label[hidden] {
+        display: none;
       }
 
       /* End labels sit inside the track so they never collide. */
@@ -1212,7 +1219,8 @@ export class SessionReplayPanel extends LitElement {
         color: var(--sl-color-neutral-800);
         font: inherit;
         height: 30px;
-        padding: 0 4px;
+        padding: 0 8px;
+        ${selectArrowStyles}
       }
 
       /* Whole-session cost picture: a quiet dashboard strip, not a banner. Muted
@@ -1741,14 +1749,52 @@ export class SessionReplayPanel extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.timelineObserver?.observe(this);
     this.addEventListener(
       'optimization-inspect-events',
       this.handleOptimizationInspectEvents
     );
   }
 
+  /** The bar can change width without a render, such as a turned phone. */
+  private readonly timelineObserver =
+    typeof ResizeObserver === 'undefined'
+      ? null
+      : new ResizeObserver(() => this.fitTimelineLabels());
+
+  /**
+   * Keep only the times that have room. The first and last always stay; a
+   * phone shows just those, and elsewhere a middle time that would touch a
+   * neighbour is left out. Every time is still on its marker.
+   */
+  private fitTimelineLabels(): void {
+    for (const bar of this.renderRoot.querySelectorAll<HTMLElement>(
+      '.timeline-markers, .optimize-range-markers'
+    )) {
+      const labels = [
+        ...bar.querySelectorAll<HTMLElement>(
+          '.timeline-datetime-label, .optimize-range-label'
+        ),
+      ];
+      if (labels.length < 3 || !bar.clientWidth) continue;
+      const phone = window.matchMedia('(max-width: 767px)').matches;
+      const middle = labels.slice(1, -1);
+      for (const label of middle) label.hidden = phone;
+      if (phone) continue;
+      const gap = 12;
+      const end = labels[labels.length - 1].getBoundingClientRect().left - gap;
+      let from = labels[0].getBoundingClientRect().right + gap;
+      for (const label of middle) {
+        const box = label.getBoundingClientRect();
+        if (box.left < from || box.right > end) label.hidden = true;
+        else from = box.right + gap;
+      }
+    }
+  }
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.timelineObserver?.disconnect();
     clearTimeout(this.chatCopiedTimer);
     this.removeEventListener(
       'optimization-inspect-events',
@@ -1860,6 +1906,7 @@ export class SessionReplayPanel extends LitElement {
 
   updated(changed: Map<string | number | symbol, unknown>): void {
     this.announceReplayable();
+    this.fitTimelineLabels();
     if (changed.has('availableModels') && !this.optimizeModelId) {
       // Preselect the account default so the optimization model dropdown shows
       // a concrete selection instead of an empty/first-option state.

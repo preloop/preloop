@@ -3892,6 +3892,41 @@ describe('AgentDetailView', () => {
     expect(body.approval_workflow_id).to.equal('wf-1');
   });
 
+  it('tells approval routes that share a name apart', async () => {
+    const element = await fixture<AgentDetailView>(
+      html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
+    );
+    await waitUntil(() => (element as any).agent !== null);
+    (element as any).activeTab = 'tools';
+    await waitUntil(() => (element as any).editorContextReady);
+    (element as any).approvalWorkflows = [
+      { id: 'wf-1', name: 'Payments', timeout_seconds: 600 },
+      { id: 'wf-2', name: 'Payments', timeout_seconds: 600 },
+    ];
+    (element as any).routeFacts = new Map([
+      [
+        'wf-2',
+        {
+          id: 'wf-2',
+          reviewers: 'Jane Doe',
+          channel: 'Inbox and Webhook',
+          unanswered: 'Refuse',
+          timeout: 600,
+        },
+      ],
+    ]);
+    await element.updateComplete;
+    const labels = [
+      ...element.shadowRoot!.querySelectorAll(
+        '#agent-approval-workflow-select sl-option'
+      ),
+    ].map((option) => option.textContent!.replace(/\s+/g, ' ').trim());
+    expect(labels.slice(1)).to.deep.equal([
+      'Payments · The console · Refuse after 10 min',
+      'Payments · Jane Doe · Inbox and Webhook · Refuse after 10 min',
+    ]);
+  });
+
   it('lets the user switch native tool approvals off', async () => {
     const element = await fixture<AgentDetailView>(
       html`<agent-detail-view agentId="agent-1"></agent-detail-view>`

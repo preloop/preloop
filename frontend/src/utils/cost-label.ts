@@ -24,6 +24,8 @@ export interface CostFacts {
   requests: number | null | undefined;
   /** Requests without a price; null when the server could not check. */
   unpriced: number | null | undefined;
+  /** Requests that ended in an error; missing when the server did not say. */
+  failed?: number | null;
   /** Null: nothing was covered. Undefined: the server did not say. */
   covered?: CoveredUse | null;
 }
@@ -112,6 +114,15 @@ export function costLabel(
       text: 'Covered by subscription',
       note: list,
       title: coveredTitle,
+    };
+  // A refused request used no tokens: it has no price, and misses none.
+  if (amount === null && facts.requests && facts.failed === facts.requests)
+    return {
+      kind: 'billed',
+      text: 'No cost',
+      note:
+        facts.requests === 1 ? 'the request failed' : 'every request failed',
+      title: `${count(facts.requests)} failed and used no tokens.`,
     };
   if (amount === null)
     return { kind: 'unknown', text: '—', note: '', title: 'No cost recorded' };

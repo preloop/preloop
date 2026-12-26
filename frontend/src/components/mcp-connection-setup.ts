@@ -1,3 +1,4 @@
+import { selectArrowStyles } from '../styles/page-frame';
 import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -160,6 +161,7 @@ export class McpConnectionSetup extends LitElement {
       border: 1px solid var(--sl-input-border-color);
       border-radius: var(--sl-input-border-radius-medium);
       font: inherit;
+      ${selectArrowStyles}
     }
     pre {
       min-width: 0;
@@ -736,6 +738,17 @@ export class McpConnectionSetup extends LitElement {
   }
 
   private renderScope(tools: ToolWithRules[], sets: ToolSet[]) {
+    // A bookmark names the service before its inventory has loaded.
+    const chosen = !!this.serverId || !!this.pending;
+    const openSets = html`<a
+      href=${this.toolSetsHref || '#mcp-setup-tool-sets'}
+      @click=${(event: Event) => {
+        if (this.toolSetsHref) return;
+        event.preventDefault();
+        this.send('setup-open-tool-sets');
+      }}
+      >Open Tool sets</a
+    >`;
     const noHints = tools.filter(
       (tool) => tool.read_only_hint !== true && !tool.code_inspection
     ).length;
@@ -757,12 +770,14 @@ export class McpConnectionSetup extends LitElement {
         }
         <p role="status">
           ${
-            tools.length
-              ? `${tools.length} enabled ${tools.length === 1 ? 'tool' : 'tools'} discovered. Strict read-only excludes ${noHints} without an explicit read-only hint.`
-              : 'No enabled tools found for the selected service.'
+            !chosen
+              ? 'Choose a service in step 1. Its tools and saved tool sets then show here.'
+              : tools.length
+                ? `${tools.length} enabled ${tools.length === 1 ? 'tool' : 'tools'} discovered. Strict read-only excludes ${noHints} without an explicit read-only hint.`
+                : 'No enabled tools found for the selected service.'
           }
         </p>
-        <p>
+        <p ?hidden=${!chosen}>
           Read-only hints come from the provider. A tool that runs code or
           accepts opaque instructions may perform many operations inside a
           single call. Keep it out of the set or require approval for the entire
@@ -770,45 +785,39 @@ export class McpConnectionSetup extends LitElement {
         </p>
         ${
           this.setStatus === 'ready' && !this.pending
-            ? html`<p>
-                  In Tool sets, select individual tools when creating the set.
-                  ${
-                    this.toolSetsHref
-                      ? html`Choose <strong>Strict read-only</strong> or
-                          <strong>Writes need approval</strong>.`
-                      : html`Choose <strong>Read-only</strong> or set
-                          <strong>Require approval</strong> on tools that can
-                          make changes.`
-                  }
-                  Approval requires a working approval route. Assign the set to
-                  the caller to restrict access across endpoints.
-                </p>
-                <a
-                  href=${this.toolSetsHref || '#mcp-setup-tool-sets'}
-                  @click=${(event: Event) => {
-                    if (this.toolSetsHref) return;
-                    event.preventDefault();
-                    this.send('setup-open-tool-sets');
-                  }}
-                  >Open Tool sets</a
-                >
-                <label>
-                  Saved tool set for this client
-                  <select
-                    .value=${sets.some((row) => row.id === this.selectionId && row.slug === this.slug) ? this.slug : ''}
-                    @change=${(event: Event) => {
-                      this.slug = (event.target as HTMLSelectElement).value;
-                      this.selectionId =
-                        sets.find((row) => row.slug === this.slug)?.id ?? '';
-                      this.clients = null;
-                      this.clientError = false;
-                    }}
-                  >
-                    <option value="">Choose a scoped set</option>
-                    ${sets.map((set) => html`<option value=${set.slug} .selected=${set.slug === this.slug && set.id === this.selectionId}>${set.name}</option>`)}
-                  </select>
-                </label>
-                ${sets.length ? nothing : html`<p>No enabled set with individual tools for this service. ${this.toolSetsHref ? html`After saving, select <strong>Continue connection setup</strong>.` : 'Refresh setup status after saving changes.'}</p>`}`
+            ? !chosen
+              ? openSets
+              : html`<p>
+                    In Tool sets, select individual tools when creating the set.
+                    ${
+                      this.toolSetsHref
+                        ? html`Choose <strong>Strict read-only</strong> or
+                            <strong>Writes need approval</strong>.`
+                        : html`Choose <strong>Read-only</strong> or set
+                            <strong>Require approval</strong> on tools that can
+                            make changes.`
+                    }
+                    Approval requires a working approval route. Assign the set
+                    to the caller to restrict access across endpoints.
+                  </p>
+                  ${openSets}
+                  <label>
+                    Saved tool set for this client
+                    <select
+                      .value=${sets.some((row) => row.id === this.selectionId && row.slug === this.slug) ? this.slug : ''}
+                      @change=${(event: Event) => {
+                        this.slug = (event.target as HTMLSelectElement).value;
+                        this.selectionId =
+                          sets.find((row) => row.slug === this.slug)?.id ?? '';
+                        this.clients = null;
+                        this.clientError = false;
+                      }}
+                    >
+                      <option value="">Choose a scoped set</option>
+                      ${sets.map((set) => html`<option value=${set.slug} .selected=${set.slug === this.slug && set.id === this.selectionId}>${set.name}</option>`)}
+                    </select>
+                  </label>
+                  ${sets.length ? nothing : html`<p>No enabled set with individual tools for this service. ${this.toolSetsHref ? html`After saving, select <strong>Continue connection setup</strong>.` : 'Refresh setup status after saving changes.'}</p>`}`
             : html`<p role="status">
                 ${
                   this.assignmentBlocker ||

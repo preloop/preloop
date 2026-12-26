@@ -318,6 +318,7 @@ BITBUCKET_EVENT_MAP: Dict[str, str] = {
 # Mirrors frontend/src/constants/tracker-event-types.ts so the subject rendered
 # in the console reads the same as the event picker used to configure the flow.
 EVENT_TYPE_LABELS: Dict[str, str] = {
+    "ci_failure": "CI Failure",
     "issue_opened": "Issue Opened",
     "issue_updated": "Issue Updated",
     "issue_closed": "Issue Closed",
@@ -964,6 +965,8 @@ def extract_trigger_subject(event_data: Dict[str, Any]) -> Optional[Dict[str, An
         parts = _bitbucket_dc_subject(payload)
     elif source == "azure_devops":
         parts = _azure_devops_subject(payload)
+    elif source == "webhook":
+        parts = _webhook_subject(payload)
     else:
         parts = {}
 
@@ -987,7 +990,12 @@ def extract_trigger_subject(event_data: Dict[str, Any]) -> Optional[Dict[str, An
     )
     segments = [
         segment
-        for segment in (identifier, parts.get("event"), parts.get("commit"))
+        for segment in (
+            identifier,
+            parts.get("event"),
+            parts.get("job"),
+            parts.get("commit"),
+        )
         if segment
     ]
     if not segments:
@@ -998,6 +1006,40 @@ def extract_trigger_subject(event_data: Dict[str, Any]) -> Optional[Dict[str, An
         parts["ci"] = ci["label"]
         if ci.get("url"):
             parts["ci_url"] = ci["url"]
+    return parts
+
+
+def _webhook_subject(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract subject parts from the facts a CI failure event carries.
+
+    A flow webhook accepts any body, so only plain strings under the names the
+    CI events use are read. Without them the subject is the event label.
+    """
+
+    def text(*names: str) -> Optional[str]:
+        for name in names:
+            value = payload.get(name)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:200]
+        return None
+
+    parts: Dict[str, Any] = {
+        "repo": text("repository_slug", "head_repository", "repository"),
+        "reference": _branch_from_ref(text("branch", "ref")),
+        "commit": _short_sha(text("commit", "sha")),
+        "url": text("run_url"),
+    }
+    jobs = payload.get("jobs")
+    names = [
+        job["name"].strip()[:80]
+        for job in (jobs if isinstance(jobs, list) else [])
+        if isinstance(job, dict)
+        and isinstance(job.get("name"), str)
+        and job["name"].strip()
+    ]
+    if names:
+        more = f" and {len(names) - 1} more" if len(names) > 1 else ""
+        parts["job"] = names[0] + more
     return parts
 
 

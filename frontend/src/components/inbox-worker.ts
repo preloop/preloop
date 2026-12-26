@@ -16,6 +16,7 @@ import { consoleHref } from '../console-route-aliases';
 import { hasPermission, type UserPermissions } from '../permissions';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
+import { shortSessionId } from '../utils/note-session';
 import { pullRequestLink } from '../utils/pull-request-link';
 import type { InboxDecidedDetail } from './inbox-decision';
 import type { NoticeDismissDetail } from './inbox-notice';
@@ -45,7 +46,11 @@ export interface WorkerEvidence {
   answer_to?: {
     kind: 'worker' | 'parent';
     session_id: string;
+    /** The alias, else the title, which is often the first prompt. */
     name?: string | null;
+    alias?: string | null;
+    /** The managed agent that runs the session. */
+    agent?: string | null;
   } | null;
   can_answer?: boolean;
   answer_blocked?: {
@@ -92,15 +97,18 @@ function reading(mode: 'prompt' | 'note', queued: boolean): string {
 
 /**
  * The reader of an answer. The worker goes by its alias, as in the title of
- * the row: its session is often named after the task.
+ * the row. A parent goes by its alias or agent and a short session reference:
+ * its title is often the first prompt, which reads as an instruction.
  */
 function readerName(
   evidence: WorkerEvidence,
   target: WorkerEvidence['answer_to'] = evidence.answer_to
 ): string {
-  return target?.kind === 'worker'
-    ? `worker ${evidence.worker}`
-    : target?.name || 'the session that started it';
+  if (target?.kind === 'worker') return `worker ${evidence.worker}`;
+  if (!target) return 'the session that started it';
+  const who = [target.alias, target.agent].filter(Boolean).join(', ');
+  const session = `session ${shortSessionId(target.session_id)}`;
+  return `its parent, ${who ? `${who}, ` : ''}${session}`;
 }
 
 function refusal(error: unknown): string {
@@ -181,6 +189,9 @@ export class InboxWorker extends LitElement {
         gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
         align-items: center;
       }
+      .scope {
+        margin: 0;
+      }
       :host([compact]) p {
         margin-bottom: var(--sl-spacing-x-small);
       }
@@ -214,6 +225,11 @@ export class InboxWorker extends LitElement {
           display: inline-flex;
           align-items: center;
           min-height: 44px;
+        }
+        /* Part of a sentence: it wraps with it, and stays easy to press. */
+        #reader a {
+          display: inline;
+          padding-block: 12px;
         }
       }
     `,
@@ -315,12 +331,16 @@ export class InboxWorker extends LitElement {
       this.permissions !== undefined &&
       hasPermission(this.permissions, 'manage_agents')
       ? html`<sl-button
-          size="small"
-          data-handled
-          ?disabled=${this.busy}
-          @click=${() => this.handled()}
-          >Mark as handled</sl-button
-        >`
+            size="small"
+            data-handled
+            ?disabled=${this.busy}
+            @click=${() => this.handled()}
+            >Mark as handled for everyone</sl-button
+          >
+          <p class="note scope" data-scope>
+            Takes it off the Inbox of everyone in this account. You can undo it
+            here, or restore it later under Dismissed.
+          </p>`
       : nothing;
   }
 
@@ -355,16 +375,27 @@ export class InboxWorker extends LitElement {
   }
 
   /** Where the answer will go, said before anything is typed. */
-  private destination(evidence: WorkerEvidence): string {
-    const name = readerName(evidence);
+  private destination(evidence: WorkerEvidence): unknown {
+    const to = evidence.answer_to;
+    const name = to
+      ? html`<a
+          data-link="reader"
+          title=${to.name ?? nothing}
+          href=${consoleHref(`/console/runtime-sessions/${encodeURIComponent(to.session_id)}`)}
+          >${readerName(evidence)}</a
+        >`
+      : readerName(evidence);
     const way = evidence.answer_delivery;
     const where =
       evidence.answer_to?.kind === 'worker'
         ? evidence.running
-          ? `Your answer goes to ${name}, which is still running.`
-          : `Your answer goes to ${name} and resumes it.`
-        : `This worker has ended. Your answer goes to ${name}, which can start it again.`;
-    return way ? `${where} ${reading(way.mode, way.queued)}` : where;
+          ? html`Your answer goes to ${name}, which is still running.`
+          : html`Your answer goes to ${name} and resumes it.`
+        : html`This worker has ended. Your answer goes to ${name}, which can
+          start it again.`;
+    return html`<p class="note" id="reader">
+      ${where} ${way ? reading(way.mode, way.queued) : nothing}
+    </p>`;
   }
 
   private renderAnswer(evidence: WorkerEvidence): unknown {
@@ -380,13 +411,12 @@ export class InboxWorker extends LitElement {
       }
       ${
         evidence.can_answer
-          ? html`<sl-textarea
+          ? html`${this.destination(evidence)}<sl-textarea
                 size="small"
                 rows="2"
                 resize="auto"
                 label="Answer"
                 maxlength=${ANSWER_LIMIT}
-                help-text=${this.destination(evidence)}
                 .value=${this.draft}
                 ?disabled=${this.busy}
                 @sl-input=${(event: Event) => {
@@ -431,7 +461,7 @@ export class InboxWorker extends LitElement {
               >`
             : nothing
         }
-        ${this.handledButton()}${this.links(evidence)}
+        ${this.links(evidence)}${this.handledButton()}
       </div>`;
   }
 
@@ -525,7 +555,7 @@ export class InboxWorker extends LitElement {
         )}
       </dl>
       <div class="actions">
-        ${this.handledButton()}${this.links(evidence)}
+        ${this.links(evidence)}${this.handledButton()}
       </div>`;
   }
 

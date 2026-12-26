@@ -719,6 +719,9 @@ class BudgetRow(BudgetPolicyResponse):
     receipts: list[BudgetReceipt]
     gaps: list[str]
     version: str
+    # False when this person cannot open the agent or model the budget is for:
+    # removed, in another account, or outside their permissions.
+    target_available: bool
 
 
 class BudgetWindow(BaseModel):
@@ -795,8 +798,16 @@ def page_budgets(
                 )
             }
         )
+    opens = {
+        kind: user_holds_permission(db, current_user, permission)
+        for kind, permission in (
+            ("managed_agent", "view_agents"),
+            ("ai_model", "view_ai_models"),
+        )
+        if any(row[0].subject_type == kind for row in rows)
+    }
     items = []
-    for policy, name, amount, state, scope, _ in rows:
+    for policy, name, amount, state, scope, found, _ in rows:
         details = _policy_response_fields(policy)
         if not manager:
             details.notification_user_ids = details.notification_team_ids = (
@@ -835,6 +846,7 @@ def page_budgets(
                 receipts=receipts,
                 gaps=[r.recipient for r in entries if r.kind == "unpriced"],
                 version=_version(policy),
+                target_available=found and opens.get(policy.subject_type, True),
             )
         )
     return BudgetWindow(items=items, next_cursor=after)

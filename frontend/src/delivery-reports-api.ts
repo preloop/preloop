@@ -22,6 +22,8 @@ export interface DeliveryReportRow {
   ended_at: string | null;
   window: { from: string | null; to: string | null };
   projects: string[];
+  /** How many repositories a failed setup was for, when its error says so. */
+  targeted_repositories?: number | null;
   shipped: number;
   closed: number;
   closed_unverified: number;

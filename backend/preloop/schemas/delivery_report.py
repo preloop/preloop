@@ -30,6 +30,13 @@ class DeliveryReportRow(BaseModel):
     ended_at: Optional[datetime] = None
     window: DeliveryReportWindow
     projects: List[str] = Field(default_factory=list)
+    targeted_repositories: Optional[int] = Field(
+        default=None,
+        description=(
+            "Repositories a failed run was set up for, where its setup error"
+            " says so. Null when the count is unknown."
+        ),
+    )
     shipped: int = 0
     closed: int = 0
     closed_unverified: int = 0

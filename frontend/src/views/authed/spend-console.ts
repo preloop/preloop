@@ -221,7 +221,10 @@ export function datesLabel(dates: SpendDates): string {
   return names[0] === names[1] ? names[0] : names.join(' to ');
 }
 
-/** `1–50 of 348 people`, or `36 agents · 1–38 of 38 rows`; the count arrives on its own and may lag. */
+/**
+ * `1–50 of 348 people`, or `36 agents · 1–38 of 38 rows`. The count arrives on
+ * its own and may lag; until then nothing says how many rows are agents.
+ */
 export function rangeLabel(
   offset: number,
   shown: number,
@@ -234,7 +237,7 @@ export function rangeLabel(
   if (!shown)
     return total === null ? '' : `0 of ${total.toLocaleString()} ${plural}`;
   const span = `${offset + 1}–${offset + shown}`;
-  if (total === null) return `${span} ${plural}`;
+  if (total === null) return `Rows ${span}`;
   // "No agent" and "Flow runs" are rows, not agents.
   return named === total
     ? `${span} of ${total.toLocaleString()} ${plural}`
@@ -373,6 +376,16 @@ export async function warmSpend({
 
 /** Which amounts the chart shows, remembered on this device. */
 const CHART_KEY = 'preloop.spend.chart';
+/** `width:height` the chart card last had here, so it can keep its place. */
+const CHART_ROOM_KEY = 'preloop.spend.chart-room';
+
+/** The height the card had at this width, or null when it was never drawn. */
+function chartRoom(width: number): number | null {
+  const [w, height] = (localStorage.getItem(CHART_ROOM_KEY) ?? '')
+    .split(':')
+    .map(Number);
+  return w === width && height > 0 && height < 2000 ? height : null;
+}
 
 @customElement('spend-console')
 export class SpendConsole extends LitElement {
@@ -435,6 +448,16 @@ export class SpendConsole extends LitElement {
         font-size: var(--console-stat-value);
         font-weight: 600;
         font-variant-numeric: tabular-nums;
+      }
+      /* The figures arrive above the chart: hold their room, not an empty end. */
+      .chart-card.pending {
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        min-height: 32.375rem;
+      }
+      .chart-card.pending .headline {
+        flex: 1;
       }
       .headline .covered {
         flex-basis: 100%;
@@ -749,6 +772,9 @@ export class SpendConsole extends LitElement {
           min-height: var(--hit, 2.75rem);
           align-items: center;
         }
+        .chart-card.pending {
+          min-height: 55rem;
+        }
         .headline {
           margin-bottom: var(--sl-spacing-small);
         }
@@ -840,6 +866,8 @@ export class SpendConsole extends LitElement {
 
   @state() private series: Region<SpendSeries> = { status: 'loading' };
   @state() private covered?: CoveredUse | null;
+  /** The list price could not be read, which is not the same as none. */
+  @state() private coveredFailed = false;
   private coveredKey = '';
   @state() private attention: Region<SpendAttention> = { status: 'loading' };
   @state() private groups: Region<SpendGroups> = { status: 'loading' };
@@ -883,7 +911,26 @@ export class SpendConsole extends LitElement {
     this.repriceError = '';
     this.repriceBusy = false;
   }
+  /** Remember how tall the chart card is, and hold that much before it loads. */
+  private keepChartRoom(): void {
+    const card = this.renderRoot.querySelector<HTMLElement>('.chart-card');
+    if (!card) return;
+    if (!this.series.value) {
+      const room = chartRoom(card.offsetWidth);
+      if (room) card.style.minHeight = `${room}px`;
+      return;
+    }
+    card.style.minHeight = '';
+    // Opened amounts are this visit's choice, not the card's usual height.
+    if (card.offsetHeight && !card.querySelector('details.amounts[open]'))
+      localStorage.setItem(
+        CHART_ROOM_KEY,
+        `${card.offsetWidth}:${card.offsetHeight}`
+      );
+  }
+
   protected updated(changed: Map<PropertyKey, unknown>): void {
+    this.keepChartRoom();
     if (changed.has('canManageBudgets') && this.repriceOpen) {
       if (!this.canManageBudgets) {
         this.clearReview();
@@ -1007,14 +1054,16 @@ export class SpendConsole extends LitElement {
     if (this.coveredKey === key) return;
     this.coveredKey = key;
     this.covered = undefined;
+    this.coveredFailed = false;
     if (!series.volume?.subscription_requests) return;
     this.cached(
       'spend.covered',
       this.periodFilters(),
       (signal) => getCoveredUse(series.window, signal),
       (region) => {
-        if (this.coveredKey === key && region.value !== undefined)
-          this.covered = region.value;
+        if (this.coveredKey !== key) return;
+        this.coveredFailed = region.status === 'error';
+        if (region.value !== undefined) this.covered = region.value;
       },
       undefined
     );
@@ -1526,7 +1575,7 @@ export class SpendConsole extends LitElement {
         ${head}${this.renderError(region, () => this.loadSeries())}
       </section>`;
     return html`<section
-      class="card"
+      class="card chart-card ${value ? '' : 'pending'}"
       aria-label="Spend over time"
       aria-busy=${region.value === undefined && region.status === 'loading' ? 'true' : 'false'}
     >
@@ -1566,7 +1615,14 @@ export class SpendConsole extends LitElement {
     const figures = (requests: number, tokens: number): string =>
       `${formatCount(requests)} ${requests === 1 ? 'request' : 'requests'}, ${formatCount(tokens)} tokens`;
     const covered = volume.subscription_requests;
-    const list = this.covered ? listPriceText(this.covered) : '';
+    // The list price is a read of its own. Say so instead of adding it later.
+    const list = this.covered
+      ? listPriceText(this.covered)
+      : this.coveredFailed
+        ? 'list price not available'
+        : this.covered === undefined
+          ? 'list price loading…'
+          : '';
     return html`<span
         class="meta"
         title=${`${volume.requests.toLocaleString()} requests, ${volume.tokens.toLocaleString()} tokens`}
@@ -1934,7 +1990,7 @@ export class SpendConsole extends LitElement {
               >
               <div class="pager" aria-live="polite">
                 <span
-                  >${rangeLabel(offset, shown, this.count, info.plural, info.label.toLowerCase())}
+                  >${this.groups.value ? rangeLabel(offset, shown, this.count, info.plural, info.label.toLowerCase()) : this.groups.status === 'error' ? nothing : `Loading ${info.plural}…`}
                   ${this.countFailed ? html`Count unavailable. <button @click=${() => this.loadCount(this.groupGeneration)}>Retry</button>` : nothing}</span
                 >
                 <button

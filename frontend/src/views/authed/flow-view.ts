@@ -20,7 +20,9 @@ import {
 import { openTalkWindow } from '../../utils/talk-window';
 import { failureStreak } from '../../utils/failure-streak';
 import {
+  failureCategoryChipLabel,
   failureCategoryLabel,
+  runCause,
   failureCategoryTooltip,
 } from '../../utils/failure-category';
 import { REST_API_PREFIX } from '../../api-path';
@@ -3671,7 +3673,7 @@ export class FlowView extends LitElement {
                           class="case-time"
                           title=${formatLocalDateTime(exec.start_time)}
                           ><span
-                            >${exec.status === 'FAILED' && failureCategoryLabel(exec.failure_category) ? html`<span data-testid="case-cause">${failureCategoryLabel(exec.failure_category)}</span> · ` : nothing}${formatRelativeTime(exec.start_time)}${executionDurationText(exec) ? html` · ${executionDurationText(exec)}` : nothing}</span
+                            >${exec.status === 'FAILED' && runCause(exec) ? html`<span data-testid="case-cause">${failureCategoryChipLabel(runCause(exec))}</span> · ` : nothing}${formatRelativeTime(exec.start_time)}${executionDurationText(exec) ? html` · ${executionDurationText(exec)}` : nothing}</span
                           >${
                             !this.permissionsKnown && exec.status !== 'SKIPPED'
                               ? html`<span class="case-cost" aria-hidden="true"

@@ -70,6 +70,14 @@ function plural(count: number, one: string, many: string): string {
   return count.toLocaleString() + ' ' + (count === 1 ? one : many);
 }
 
+/** One name for "Claude Code", "Claude code" and "claude_code ". */
+function plainName(name: string | null | undefined): string {
+  return (name ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, ' ');
+}
+
 /** "Example member · Claude Code · Agent sign-in", or what is missing. */
 export function askedByText(data: SessionCase['asked_by']): string {
   if (data.missing) return 'Not recorded for this session.';
@@ -77,7 +85,7 @@ export function askedByText(data: SessionCase['asked_by']): string {
   if (data.person) parts.push(data.person);
   else if (data.person_hidden) parts.push('A member outside your view');
   if (data.connection) parts.push(data.connection);
-  if (data.sign_in && data.sign_in !== data.connection)
+  if (data.sign_in && plainName(data.sign_in) !== plainName(data.connection))
     parts.push(data.sign_in);
   return parts.join(' · ');
 }
@@ -100,7 +108,12 @@ export function rulesText(rules: SessionCase['rules']): string {
 export function costText(cost: SessionCase['cost']): string {
   if (!cost.visible) return 'Spend needs permission to view cost.';
   if (!cost.metered) return 'Not metered: no model requests were recorded.';
-  const requests = plural(cost.requests, 'model request', 'model requests');
+  const failed = cost.failed_requests ?? 0;
+  const requests =
+    plural(cost.requests, 'model request', 'model requests') +
+    (failed && failed < cost.requests
+      ? ` · ${failed.toLocaleString()} failed`
+      : '');
   if (cost.currency === 'MIXED') return requests + ' · Multiple currencies';
   // List prices are in USD, and covered use has no currency of its own.
   const covered = !!cost.subscription?.request_count;
@@ -113,13 +126,13 @@ export function costText(cost: SessionCase['cost']): string {
       amount: cost.estimated_cost,
       requests: cost.requests,
       unpriced: cost.unpriced_requests,
+      failed: cost.failed_requests,
       covered: cost.subscription,
     },
     format,
     format
   );
-  if (label.kind === 'unknown')
-    return requests + ' · No price is known for them.';
+  if (label.kind === 'unknown') return requests + ' · No cost was recorded.';
   return [label.text + (label.note ? ', ' + label.note : ''), requests].join(
     ' · '
   );

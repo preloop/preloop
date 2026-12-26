@@ -12,6 +12,7 @@ import type { ResourceAction } from '../components/resource-actions';
 import { RUNNING_STATUSES } from '../utils/execution';
 import {
   failureCategoryLabel,
+  runCause,
   failureCategoryTooltip,
 } from '../utils/failure-category';
 import { defineActions, type ActionContext } from './registry';
@@ -126,6 +127,8 @@ export interface RetryConfirmOptions {
   model_name?: string | null;
   /** The failed run's stored category, to warn when a retry cannot help. */
   failure_category?: string | null;
+  /** Names the exact limit when one stopped the run. */
+  failure_cause?: string | null;
 }
 
 /**
@@ -154,10 +157,11 @@ export function retryConfirmDetail(options: RetryConfirmOptions): string {
   const base = `The retry will run with ${harness} using ${model}, re-resolved from the current flow definition.`;
   const category = (options.failure_category || '').trim().toLowerCase();
   if (!NON_TRANSIENT_FAILURE_CATEGORIES.has(category)) return base;
+  const cause = runCause(options);
   return `${base} This run failed with "${failureCategoryLabel(
-    category
+    cause
   )}", which a retry repeats until the cause is fixed: ${failureCategoryTooltip(
-    category
+    cause
   )}`;
 }
 

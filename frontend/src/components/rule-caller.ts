@@ -1,3 +1,4 @@
+import { selectArrowStyles } from '../styles/page-frame';
 import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { listConnectedMcpClients, type ApprovalBehavior } from '../api';
@@ -47,6 +48,7 @@ export class RuleCaller extends LitElement {
       color: var(--sl-input-color);
       border: 1px solid var(--sl-input-border-color);
       border-radius: var(--sl-border-radius-medium);
+      ${selectArrowStyles}
     }
     small {
       display: block;

@@ -527,7 +527,7 @@ describe('Needs you and the Inbox badge', () => {
       [...failure.querySelectorAll('sl-menu-item')].map((i) =>
         i.textContent!.trim()
       )
-    ).to.deep.equal(['Hide from Home', 'Mark as handled']);
+    ).to.deep.equal(['Hide from Home', 'Mark as handled for everyone']);
     const worker = question.querySelector('inbox-worker')!.shadowRoot!;
     worker.querySelector<HTMLElement>('[data-open]')!.click();
     await waitUntil(() => worker.querySelector('sl-textarea'));
@@ -543,7 +543,9 @@ describe('Needs you and the Inbox badge', () => {
     worker.querySelector<HTMLElement>('[data-send]')!.click();
     await waitUntil(() => root.querySelector('.settled'));
     const settled = root.querySelector('.settled')!;
-    expect(settled.textContent).to.contain('Answer sent to Release conductor.');
+    expect(settled.textContent).to.contain(
+      'Answer sent to its parent, session parent-s.'
+    );
     expect(settled.querySelector('a')!.textContent).to.equal('Open session');
   });
 

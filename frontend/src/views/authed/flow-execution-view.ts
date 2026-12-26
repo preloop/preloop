@@ -47,7 +47,7 @@ import {
 } from '../../controllers/follow-latest';
 import { formatUsd } from '../../utils/money';
 import { errorHeadline } from '../../utils/attention';
-import { plainFailure } from '../../utils/failure-category';
+import { plainFailure, runCause } from '../../utils/failure-category';
 import { verdictChip } from '../../utils/delivery-report';
 import { isSafeSubjectUrl } from '../../utils/execution-subject';
 import { isUuid } from '../../utils/records-format';
@@ -189,7 +189,7 @@ import '@shoelace-style/shoelace/dist/components/details/details.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import '../../components/run-repair';
-import type { RunLimit } from '../../utils/run-limit';
+import { limitCauseLine, type RunLimit } from '../../utils/run-limit';
 import {
   BILLING_NOT_RECORDED,
   billingAttribution,
@@ -270,6 +270,7 @@ interface FlowExecution {
    * on servers that do not derive it yet.
    */
   failure_category?: string | null;
+  failure_cause?: string | null;
   /**
    * The captured result.json checked against the flow result schema (#868).
    * Null when the flow sets no schema.
@@ -712,6 +713,19 @@ export class FlowExecutionView extends LitElement {
       }
       .case-run-details {
         margin-top: 16px;
+      }
+      .run-reference {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 4px 24px;
+        margin-bottom: 12px;
+      }
+      /* Closed it is a word in the line; open it takes the width it needs. */
+      .run-reference execution-routing-receipt {
+        flex: 0 1 auto;
+        min-width: 0;
+        margin: 0;
       }
       .case-run-details > summary {
         cursor: pointer;
@@ -2748,6 +2762,7 @@ export class FlowExecutionView extends LitElement {
           'error_message',
           'end_time',
           'failure_category',
+          'failure_cause',
           'result_schema_validation',
           'agent_session_reference',
           'runner',
@@ -3742,6 +3757,8 @@ export class FlowExecutionView extends LitElement {
       return '';
     }
     const category = execution.failure_category || '';
+    const limited = limitCauseLine(execution.stop_limit);
+    if (limited) return limited;
     const message = execution.error_message;
     // The controller's timeout diagnosis includes the call and what to change.
     if (
@@ -4471,7 +4488,9 @@ export class FlowExecutionView extends LitElement {
           statusLabel: executionStatusLabel(execution.status),
           statusVariant: executionStatusVariant(execution.status),
           statusDetail: firstErrorLine(
-            automaticStopReason(execution) || execution.error_message
+            automaticStopReason(execution) ||
+              limitCauseLine(execution.stop_limit) ||
+              execution.error_message
           ),
         });
       }
@@ -5624,7 +5643,40 @@ ${execution.resolved_input_prompt}</pre>
    * model, what it cost and where to find the session. Values are the
    * loudest thing in the row; the labels stay in the meta register.
    */
-  private renderSummaryStrip(execution: FlowExecution) {
+  /** The short reference a person quotes, with the whole id to copy. */
+  private renderExecutionStripItem(execution: FlowExecution): unknown {
+    return html`<div class="strip-item">
+      <span class="strip-label">Execution</span>
+      <span class="strip-value">
+        <code class="strip-code" title=${execution.id}
+          >${shortenIdentifier(execution.id)}</code
+        >
+        <sl-copy-button value=${execution.id} copy-label="Copy execution id"
+          ><sl-icon
+            slot="copy-icon"
+            name="copy"
+            label="Copy execution id"
+          ></sl-icon
+        ></sl-copy-button>
+      </span>
+    </div>`;
+  }
+
+  /**
+   * What this run was asked for and how it was routed, above its timeline.
+   * The closed details below then leave the two facts out.
+   */
+  private renderRunReference(execution: FlowExecution): unknown {
+    return html`<div class="run-reference" data-testid="run-reference">
+      ${this.renderEffortSentStripItem(execution)}
+      ${this.renderExecutionStripItem(execution)}
+      <execution-routing-receipt
+        .executionId=${execution.id}
+      ></execution-routing-receipt>
+    </div>`;
+  }
+
+  private renderSummaryStrip(execution: FlowExecution, above = false) {
     const toolEntries = this.getToolActivityEntries();
     const failures = toolEntries.filter(
       (entry) =>
@@ -5767,7 +5819,7 @@ ${execution.resolved_input_prompt}</pre>
             ? html`<div class="strip-item">
                 <span class="strip-label">Failure</span>
                 <span class="strip-value" data-testid="strip-failure-category"
-                  >${renderFailureCategoryChip(execution.failure_category, {
+                  >${renderFailureCategoryChip(runCause(execution), {
                     retryDoubtful: this.hasClientErrorGatewayEvent(),
                   })}</span
                 >
@@ -5780,7 +5832,7 @@ ${execution.resolved_input_prompt}</pre>
             >${renderExecutionModel(this.getExecutionModelSource(execution))}</span
           >
         </div>
-        ${this.renderEffortSentStripItem(execution)}
+        ${above ? '' : this.renderEffortSentStripItem(execution)}
         ${this.renderUpstreamStripItem(execution)}
         ${
           this.showCost
@@ -5871,21 +5923,7 @@ ${execution.resolved_input_prompt}</pre>
             }
           </span>
         </div>
-        <div class="strip-item">
-          <span class="strip-label">Execution</span>
-          <span class="strip-value">
-            <code class="strip-code" title=${execution.id}
-              >${shortenIdentifier(execution.id)}</code
-            >
-            <sl-copy-button value=${execution.id} copy-label="Copy execution id"
-              ><sl-icon
-                slot="copy-icon"
-                name="copy"
-                label="Copy execution id"
-              ></sl-icon
-            ></sl-copy-button>
-          </span>
-        </div>
+        ${above ? '' : this.renderExecutionStripItem(execution)}
       </div>
     `;
   }
@@ -7021,7 +7059,10 @@ ${execution.resolved_input_prompt}</pre>
    */
   private renderRunOutcome(execution: FlowExecution, errorLine: string) {
     const message =
-      automaticStopReason(execution) || isWaitingForRunnerOwner(execution)
+      automaticStopReason(execution) ||
+      isWaitingForRunnerOwner(execution) ||
+      // The step names the limit; the refusal's own words stay under Output.
+      limitCauseLine(execution.stop_limit)
         ? ''
         : (execution.error_message ?? '').trim();
     // The step already opens with the error's first line.
@@ -7224,7 +7265,8 @@ ${text}</pre>`;
         case 'input':
           return this.renderInputPanel(execution);
         default:
-          return html`${this.renderWaitingLine(execution)}
+          return html`${this.renderRunReference(execution)}
+            ${this.renderWaitingLine(execution)}
             <preloop-execution-tree
               .flowId=${execution.flow_id}
               .usageRevision=${this.usageRevision}
@@ -7237,14 +7279,11 @@ ${text}</pre>`;
             ${this.renderTimelinePanel(running)}
             <details class="case-run-details">
               <summary>${this.runDetailsLabel()}</summary>
-              ${this.renderSummaryStrip(execution)}
+              ${this.renderSummaryStrip(execution, true)}
               ${this.renderContinuationNavigation(execution)}
               <preloop-execution-continuation
                 .execution=${execution}
               ></preloop-execution-continuation>
-              <execution-routing-receipt
-                .executionId=${execution.id}
-              ></execution-routing-receipt>
               ${this.renderHostSessions()}
               ${
                 ['FAILED', 'SUCCEEDED'].includes(execution.status) ||

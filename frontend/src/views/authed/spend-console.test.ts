@@ -400,6 +400,95 @@ describe('spend-console', () => {
     expect(calls('/cost/spend/groups')).to.have.length(1);
   });
 
+  it('names what is pending instead of counting nothing', async () => {
+    const rows = Promise.withResolvers<Response>();
+    routes['/cost/spend/groups'] = () => rows.promise;
+    routes['/cost/spend/groups/count'] = () =>
+      json({ dimension: 'person', count: 10, named: 8 });
+    const element = await fixture<SpendConsole>(
+      html`<spend-console></spend-console>`
+    );
+    await waitUntil(() => element['count'] !== null);
+    await element.updateComplete;
+    expect(text(element)).to.contain('Loading people…');
+    expect(text(element)).to.not.contain('0 of');
+    rows.resolve(json(groups(10)));
+    await waitUntil(() => text(element).includes('8 people · 1–10 of 10 rows'));
+    expect(text(element)).to.not.contain('Loading people…');
+  });
+
+  it('holds the room the chart card had, so the groups do not move', async () => {
+    const answer = Promise.withResolvers<Response>();
+    const first = await mount();
+    await waitUntil(() => first.shadowRoot!.querySelector('.headline .total'));
+    const card = (el: SpendConsole) =>
+      el.shadowRoot!.querySelector<HTMLElement>('.chart-card')!;
+    const height = card(first).offsetHeight;
+    first.remove();
+    cache = new ConsoleReadCache({
+      person: 'self',
+      effectivePerson: 'self',
+      scope: 'scope',
+      accessRevision: '2',
+      account: 'account',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    routes['/cost/spend/series'] = () => answer.promise;
+    const again = await mount();
+    expect(again.shadowRoot!.querySelector('.headline .total')).to.equal(null);
+    expect(card(again).offsetHeight).to.equal(height);
+    answer.resolve(json(series()));
+    await waitUntil(() => again.shadowRoot!.querySelector('.headline .total'));
+    expect(card(again).offsetHeight).to.equal(height);
+  });
+
+  it('marks the list price of covered use until it is read', async () => {
+    const price = Promise.withResolvers<Response>();
+    routes['/cost/spend/series'] = () =>
+      json({
+        ...series(),
+        volume: {
+          requests: 100,
+          tokens: 5000,
+          subscription_requests: 80,
+          subscription_tokens: 4000,
+        },
+      });
+    routes['/cost/summary'] = () => price.promise;
+    const element = await mount();
+    const covered = (): string =>
+      element.shadowRoot!.querySelector('[data-testid="covered-use"]')
+        ?.textContent ?? '';
+    await waitUntil(() => covered().includes('list price loading…'));
+    price.resolve(
+      json({
+        subscription_usage: {
+          request_count: 80,
+          covered_requests: 80,
+          api_equivalent_cost: 12.5,
+        },
+      })
+    );
+    await waitUntil(() => covered().includes('about $12.50 at list price'));
+    expect(covered()).to.not.contain('loading');
+  });
+
+  it('says so when the list price could not be read', async () => {
+    routes['/cost/spend/series'] = () =>
+      json({
+        ...series(),
+        volume: {
+          requests: 100,
+          tokens: 5000,
+          subscription_requests: 80,
+          subscription_tokens: 4000,
+        },
+      });
+    routes['/cost/summary'] = () => json({}, 504);
+    const element = await mount();
+    await waitUntil(() => text(element).includes('list price not available'));
+  });
+
   it('reads series, notice, groups and count independently', async () => {
     await mount();
     for (const path of [
@@ -1338,7 +1427,7 @@ describe('spend-console helpers', () => {
 
   it('writes the visible range with a lagging count', () => {
     expect(rangeLabel(0, 50, 348, 'people')).to.equal('1–50 of 348 people');
-    expect(rangeLabel(50, 50, null, 'people')).to.equal('51–100 people');
+    expect(rangeLabel(50, 50, null, 'people')).to.equal('Rows 51–100');
     expect(rangeLabel(0, 0, 0, 'people')).to.equal('0 of 0 people');
     expect(rangeLabel(0, 4, { count: 4, named: 2 }, 'agents')).to.equal(
       '2 agents · 1–4 of 4 rows'

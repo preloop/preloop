@@ -2349,9 +2349,13 @@ def get_account_managed_agent(
 def _require_managed_agent_view(
     db: Session, current_user: UserModel, *, account_id: str, agent_id: str
 ) -> dict[str, Any]:
-    """Use the same raw summary fields as the agent inventory H4 check."""
+    """Use the same raw summary fields as the agent inventory H4 check.
+
+    Who may see the agent does not depend on what it used, so no usage is
+    summed here: every read of the agent page passes this check.
+    """
     summary = crud_managed_agent.get_summary_for_account(
-        db, account_id=account_id, agent_id=agent_id
+        db, account_id=account_id, agent_id=agent_id, include_usage=False
     )
     if summary is None or not filter_viewable(
         db, current_user, VISIBLE_MANAGED_AGENT, [summary]
@@ -2389,11 +2393,29 @@ class AgentRecentCase(BaseModel):
     approver: Optional[str] = None
     approver_hidden: bool = False
     decided_by_rule: bool = False
+    #: Set when no person decided: a setting, a bypass or the deadline did.
+    auto_approved_reason: Optional[str] = None
+    decided_by_ai: bool = False
+    #: The command and the agent's own words for it, which name a case as the
+    #: Inbox names it. Other arguments stay in the summary.
+    arguments: dict[str, Any] = Field(default_factory=dict)
     # Why it was denied, when the person who decided said so.
     denial_reason: Optional[str] = None
     requested_at: datetime
     resolved_at: Optional[datetime] = None
     href: str
+
+
+def _case_title_arguments(arguments: Any) -> dict[str, Any]:
+    """The command of a case and what the agent said it is for, if both exist."""
+    from preloop.services.sensitive_data.reference import strip_sealed_original
+
+    if not isinstance(arguments, dict):
+        return {}
+    visible, _sealed = strip_sealed_original(arguments)
+    if not visible.get("command") or not isinstance(visible.get("description"), str):
+        return {}
+    return {key: visible[key] for key in ("command", "description")}
 
 
 class AgentActivityResponse(BaseModel):
@@ -2625,6 +2647,9 @@ def read_agent_activity(
                 approver=name,
                 approver_hidden=decisive is not None and person is None,
                 decided_by_rule=bool(row.decided_by_ai or row.auto_approved_reason),
+                auto_approved_reason=row.auto_approved_reason,
+                decided_by_ai=bool(row.decided_by_ai),
+                arguments=_case_title_arguments(row.tool_args),
                 denial_reason=(row.approver_comment or "").strip() or None
                 if str(row.status) == "declined"
                 else None,

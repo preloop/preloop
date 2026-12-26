@@ -28,6 +28,7 @@ from preloop.models import models
 from preloop.schemas.session_reader import SessionQuery
 
 from .agent_settings import private_sources
+from .api_usage import unpriced_execution_condition
 from .console_search import matches_word, normalize_query, normalized
 from .runtime_session import CRUDRuntimeSession, _exclude_internal_usage_condition
 from .runtime_session_activity import (
@@ -547,6 +548,8 @@ def _metered(
         Usage.model_alias,
         Usage.estimated_cost,
         Usage.cost_source,
+        Usage.status_code,
+        unpriced_execution_condition().label("unpriced"),
         currency,
     )
     criteria = (
@@ -1106,14 +1109,13 @@ def page_facts(
             receipts.target,
             receipts.model_alias,
             func.count().over(partition_by=receipts.target).label("requests"),
-            # A covered request has no price of its own and misses none.
+            # The rule of Gateway traffic and Spend: a covered request and one
+            # that used no tokens, such as a refused one, miss no price.
             func.count()
-            .filter(
-                or_(
-                    receipts.estimated_cost.is_not(None),
-                    receipts.cost_source == "subscription",
-                )
-            )
+            .filter(receipts.unpriced.is_not(True))
+            .over(partition_by=receipts.target),
+            func.count()
+            .filter(receipts.status_code >= 400)
             .over(partition_by=receipts.target),
             func.count()
             .filter(receipts.cost_source == "subscription")
@@ -1129,12 +1131,15 @@ def page_facts(
         .order_by(receipts.target, receipts.timestamp.desc(), receipts.id.desc())
     )
     values = _covered_values(db, scope, rows) if scope.costs else {}
-    for key, model, requests, priced, covered, low, high, cost in db.execute(latest):
+    for key, model, requests, priced, failed, covered, low, high, cost in db.execute(
+        latest
+    ):
         facts[key].update(
             subscription=subscription_facts(covered, values.get(key)),
             model=model,
             requests=requests,
             priced=priced,
+            failed=failed,
             currency=low if low == high else "MIXED",
             cost=cost if low == high else None,
         )

@@ -41,6 +41,30 @@ class NoteApprovalLimitError(ValueError):
     """The sender already has enough live approvals queued for this target."""
 
 
+def seeds_rule(row: ApprovalRequest, now: datetime | None = None) -> bool:
+    """Whether a rule can still be drafted from this call.
+
+    The one check behind the Inbox row, the approval page and the rule editor.
+    A call nobody answered in time has no decision a rule could repeat, so its
+    tool gets a blank rule instead.
+
+    Args:
+        row: The held call.
+        now: The instant to judge the deadline at.
+
+    Returns:
+        True for a decided call, and for a waiting one before its deadline.
+    """
+    if row.status != "pending":
+        return row.status in ("approved", "declined", "denied")
+    if row.expires_at is None:
+        return True
+    expires = row.expires_at
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return expires > (now or datetime.now(timezone.utc))
+
+
 def ensure_note_approval_capacity(
     db: Session,
     *,

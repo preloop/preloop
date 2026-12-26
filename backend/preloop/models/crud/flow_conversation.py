@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
 
 from preloop.models import models
+from preloop.models.crud.api_usage import unpriced_execution_condition
 from preloop.schemas.flow_conversation import InteractiveSettings
 
 
@@ -665,9 +666,14 @@ def turn_window(
             func.min(unit).over(partition_by=i.id).label("low"),
             func.max(unit).over(partition_by=i.id).label("high"),
             func.count()
-            .filter(usage.estimated_cost.is_(None))
+            .filter(unpriced_execution_condition())
             .over(partition_by=i.id)
             .label("unpriced"),
+            func.count()
+            .filter(usage.cost_source == "subscription")
+            .over(partition_by=i.id)
+            .label("covered"),
+            func.count().over(partition_by=i.id).label("requests"),
         )
         .select_from(intervals)
         .join(usage, usage.flow_execution_id == i.execution_id)
@@ -701,6 +707,8 @@ def turn_window(
         )
         if costs and metric:
             turn.unpriced_requests = metric.unpriced
+            turn.covered_requests = metric.covered
+            turn.request_count = metric.requests
             turn.currency = (
                 (metric.low or "USD") if metric.low == metric.high else "MIXED"
             )

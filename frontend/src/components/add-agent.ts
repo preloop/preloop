@@ -1,3 +1,4 @@
+import { routeChoiceLabel } from '../utils/approval-route-choice';
 import { approvalRouteLabel } from '../utils/approval-route-label';
 /**
  * Add an agent: a production identity with its own key and a small explicit
@@ -1539,7 +1540,7 @@ export class AddAgent extends LitElement {
                         value=${flow.id}
                         ?selected=${flow.id === this.workflowId}
                       >
-                        ${approvalRouteLabel(flow.name)}
+                        ${routeChoiceLabel(flow, this.workflows)}
                       </option>`
                   )}
                 </select>

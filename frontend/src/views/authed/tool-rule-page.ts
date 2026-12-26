@@ -1,5 +1,6 @@
 import { visibleLine, visibleText } from '../../utils/visible-text';
 import { disclose } from '../../console-motion';
+import { routeChoiceLabel } from '../../utils/approval-route-choice';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { setBuiltinPrefix, toolLabel } from '../../utils/tool-label';
 import { canonicalRulesAddress } from '../../components/rule-navigation';
@@ -2746,7 +2747,7 @@ ${visibleText(typeof value === 'string' ? value : JSON.stringify(value, null, 2)
                 >
                   <option value="">Choose a route</option>
                   ${d.caller?.kind === 'member' ? html`<option value="member" ?selected=${this.memberDecides}>${memberDestination}</option>` : nothing}
-                  ${this.workflows.map((w) => html`<option value=${w.id} ?selected=${w.id === d.workflow}>${approvalRouteLabel(w.name)}</option>`)}
+                  ${this.workflows.map((w) => html`<option value=${w.id} ?selected=${w.id === d.workflow}>${routeChoiceLabel(w, this.workflows)}</option>`)}
                 </select></label
               >
               ${this.memberDecides ? html`<p class="help">Sent to this member’s Inbox and personal notifications according to their preferences.</p>` : nothing}

@@ -244,6 +244,8 @@ export class ModelDirectory extends LitElement {
   private replacement = '';
   private session = currentConsoleSession();
   private pager?: ConsolePager<ModelRow>;
+  /** The last complete rows, on screen until the next selection is read. */
+  private held?: { rows: ModelRow[]; count?: ModelCount };
   private markerRead?: AbortController;
   private dismissalRead?: Promise<AttentionDismissal[]>;
   private dismissals: AttentionDismissal[] = [];
@@ -454,7 +456,13 @@ export class ModelDirectory extends LitElement {
     if (!this.can('view_ai_models')) return;
     if (this.review) this.close();
     this.selection.clear();
-    this.pager?.disconnect();
+    const shown = this.pager;
+    if (shown?.ready && !shown.partial && !shown.pageFailed)
+      this.held = {
+        rows: [...shown.rows],
+        count: shown.count as ModelCount | undefined,
+      };
+    shown?.disconnect();
     this.resetMarkers();
     const cache = this.session!.cache;
     const filters = { ...this.filters, group: String(this.providers) };
@@ -590,7 +598,12 @@ export class ModelDirectory extends LitElement {
   }
   private dismissChoices(row: ModelRow): unknown {
     if (!this.can('manage_agents')) return nothing;
-    const failure = this.failureState(row);
+    // Nothing failed since the answer: there is nothing left to answer.
+    const known = this.failureState(row);
+    const failure =
+      known && row.health === 'Acknowledged'
+        ? withFailuresSinceMarker(known, 0)
+        : known;
     const unpriced = this.unpricedState(row);
     const choice = (
       state: { itemId: string; fingerprint: string },
@@ -1308,7 +1321,8 @@ export class ModelDirectory extends LitElement {
         ? failure?.marked
           ? 'Acknowledged'
           : 'Failing'
-        : (this.providers ? row.unpriced > 0 : withoutPrice(row))
+        : row.health !== 'Acknowledged' &&
+            (this.providers ? row.unpriced > 0 : withoutPrice(row))
           ? 'Unpriced'
           : row.health;
     const chip =
@@ -1565,6 +1579,16 @@ export class ModelDirectory extends LitElement {
     return html`<div class="figures" role="group" aria-label="Model figures">
       <span><b>${count.total.toLocaleString()}</b> configured</span>
       ${filter('health', 'Failing', count.health.Failing || 0, 'failing')}
+      ${
+        count.health.Acknowledged || this.filters.health === 'Acknowledged'
+          ? filter(
+              'health',
+              'Acknowledged',
+              count.health.Acknowledged || 0,
+              'acknowledged'
+            )
+          : nothing
+      }
       ${filter('unpriced', 'true', count.unpriced, 'without a price')}
       ${
         count.unpriced_use
@@ -1648,7 +1672,7 @@ export class ModelDirectory extends LitElement {
           .sort=${this.sort}
           @sort-change=${(e: CustomEvent<string>) => this.change('sort', e.detail)}
         >
-          ${this.picker('health', 'All states', ['Healthy', 'Failing', 'Pending', 'Unknown'])}
+          ${this.picker('health', 'All states', ['Healthy', 'Failing', 'Acknowledged', 'Pending', 'Unknown'])}
           ${this.additionalFilters(count)}
           ${this.embedded ? nothing : pinControl(this.providers ? 'providers' : 'models', { ...this.filters, q: undefined, range: this.range, sort: this.sort })}
           ${this.options()}
@@ -1706,7 +1730,9 @@ export class ModelDirectory extends LitElement {
         You cannot view models here. <a href="/console">Go Home</a>
       </p>`;
     const pager = this.pager;
-    const count = pager.count as ModelCount | undefined;
+    if (pager.ready || pager.pageFailed) this.held = undefined;
+    const held = this.held;
+    const count = (pager.count ?? held?.count) as ModelCount | undefined;
     const showCost = this.costAccess === 'allowed';
     const hideOrder = this.byCost && !showCost;
     const label = this.providers ? 'Providers' : 'Models';
@@ -1799,12 +1825,14 @@ export class ModelDirectory extends LitElement {
               pager,
               html`<console-windowed-list
                 records
+                class=${held ? 'held' : ''}
+                aria-busy=${String(!!held)}
                 ?compact=${this.dense}
                 .columns=${!this.providers && this.cards && !this.embedded ? [] : this.listColumns()}
                 .label=${label}
-                .rows=${hideOrder ? [] : pager.rows}
-                .present=${(r: ModelRow) => this.row(r, pager.rows)}
-                .loading=${(!pager.ready || hideOrder) && !pager.pageFailed && !pager.countFailed}
+                .rows=${hideOrder ? [] : (held?.rows ?? pager.rows)}
+                .present=${(r: ModelRow) => this.row(r, held?.rows ?? pager.rows)}
+                .loading=${((!pager.ready && !held) || hideOrder) && !pager.pageFailed && !pager.countFailed}
                 .fetching=${pager.loading}
                 .more=${pager.hasMore}
                 .sort=${this.sort}
@@ -1855,6 +1883,10 @@ export class ModelDirectory extends LitElement {
       }
       :host {
         container-type: inline-size;
+      }
+      /* Rows of the earlier selection, until the new one is read. */
+      .held {
+        opacity: 0.55;
       }
       console-windowed-list {
         --model-details: block;

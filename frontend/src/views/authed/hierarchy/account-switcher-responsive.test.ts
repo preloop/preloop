@@ -86,6 +86,18 @@ describe('account and scope (new frame)', () => {
   const levels = (el: AccountSwitcher) =>
     items(el).map((i) => i.querySelectorAll('.rail').length);
 
+  it('shows an account name of ordinary length whole on a phone', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const { el } = await render([
+      m('acc-root', 'Example Engineering'),
+      m('b', 'Other account'),
+    ]);
+    const name = el.shadowRoot!.querySelector<HTMLElement>('.trigger-name')!;
+    expect(name.textContent).to.equal('Example Engineering');
+    expect(name.scrollWidth).to.be.at.most(name.clientWidth);
+    expect(name.getBoundingClientRect().width).to.be.below(390 - 200);
+  });
+
   it('shows a single account and New account', async () => {
     const { el } = await render([m('acc-root', 'Root')]);
     expect(el.hasAttribute('new-frame')).to.equal(true);
@@ -356,7 +368,8 @@ describe('account and scope (new frame)', () => {
         expect(button.getBoundingClientRect().height).to.be.at.least(44);
       }
       const box = name.getBoundingClientRect();
-      expect(box.width).to.be.at.most(width * 0.3);
+      // On a phone the icon, Add and the picture need about 200 px.
+      expect(box.width).to.be.at.most(width < 768 ? width - 200 : width * 0.3);
       expect(name.scrollWidth).to.be.greaterThan(name.clientWidth);
       expect(getComputedStyle(name).whiteSpace).to.equal('nowrap');
     });

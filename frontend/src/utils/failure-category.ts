@@ -275,6 +275,37 @@ const LIMIT_CAUSE_LABELS: Record<string, string> = {
   provider_rate_limit: 'provider rate limit',
 };
 
+/** What each limit means, for the chip's tooltip. */
+const LIMIT_CAUSE_TOOLTIPS: Record<string, string> = {
+  limit_turns:
+    'The run used every model call it was allowed. Raise "Maximum model calls per run" on the flow, or shorten the task.',
+  limit_tokens:
+    'The run used every token it was allowed. Raise "Maximum tokens per run" on the flow, or shorten the task.',
+  limit_spend:
+    'The run spent all it was allowed. Raise "Spend limit per run" on the flow, or use a cheaper model.',
+  limit_hosted:
+    'The limit for hosted models was reached. Use your own key or another model, or wait until it resets.',
+  limit_unpriced:
+    'A budget applies and the model has no price, so the request was refused. Set a price for the model.',
+  limit_budget:
+    'A budget was reached. Runs start again when it is raised or its period ends.',
+  limit_unknown:
+    'A limit stopped this run, and the run did not record which one. Its last calls may show it.',
+  provider_rate_limit:
+    'The model provider refused calls because of its own rate limit. The same run may work later.',
+};
+
+/**
+ * The cause every list and page names. The server refines the stored
+ * category by the limit its refusal states; an older one sends no cause.
+ */
+export function runCause(run: {
+  failure_cause?: string | null;
+  failure_category?: string | null;
+}): string | null {
+  return run.failure_cause || run.failure_category || null;
+}
+
 function normalize(value: string | null | undefined): string {
   return (value || '').trim().toLowerCase();
 }
@@ -327,6 +358,7 @@ export function failureCategoryTooltip(
   }
   const known = FAILURE_CATEGORY_META[key];
   if (known) return known.tooltip;
+  if (LIMIT_CAUSE_TOOLTIPS[key]) return LIMIT_CAUSE_TOOLTIPS[key];
   return `This run failed with the category ${failureCategoryLabel(
     key
   )}, which this console does not have a description for yet.`;

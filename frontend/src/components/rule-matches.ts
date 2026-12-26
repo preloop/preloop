@@ -1,3 +1,4 @@
+import { selectArrowStyles } from '../styles/page-frame';
 import { approvalRouteLabel } from '../utils/approval-route-label';
 import { toolLabel } from '../utils/tool-label';
 import { LitElement, html, nothing, css, type PropertyValues } from 'lit';
@@ -271,6 +272,9 @@ export const ruleStyles = [
       width: 100%;
       min-width: 0;
       min-height: var(--target);
+    }
+    select {
+      ${selectArrowStyles}
     }
     textarea {
       resize: vertical;
