@@ -59,6 +59,22 @@ const REVIEWER = {
   webhook_config: { supersede_on_update: true },
 };
 
+/** An account budget with a warning at 80 and a limit of 100. */
+const BUDGET = {
+  id: '60000000-0000-4000-8000-000000000001',
+  name: 'Account',
+  scope: 'account',
+  state: 'Active',
+  period: 'monthly',
+  current_spend_usd: 2,
+  soft_limit_usd: 80,
+  hard_limit_usd: 100,
+  subject_type: 'account',
+  version: '1',
+  receipts: [],
+  gaps: [],
+};
+
 /** Small lists in the shapes the pages under these forms read. */
 const EMPTY: Record<string, unknown> = {
   '/work/trackers': { items: [], matched: 0, nextCursor: null },
@@ -351,6 +367,9 @@ const FORMS: {
   shown?: Values;
   /** What the person presses first, where a later step holds the field. */
   press?: string;
+  /** Ids of existing objects, and what the server says about them. */
+  chosen?: Values;
+  replies?: Record<string, unknown>;
 }[] = [
   {
     destination: 'draft.tracker.connect',
@@ -391,6 +410,16 @@ const FORMS: {
     destination: 'draft.budget.set',
     fields: { applies_to: 'account', limit_usd: '25' },
   },
+  {
+    destination: 'draft.budget.edit',
+    fields: { budget: 'Account, monthly', limit_usd: '50', warn_usd: '40' },
+    shown: { limit_usd: '50', warn_usd: '40' },
+    chosen: { budget: BUDGET.id },
+    replies: {
+      '/api/v1/budget/page': { items: [BUDGET], next_cursor: null },
+      '/api/v1/budget/count': { matched: 1, total: 1 },
+    },
+  },
   { destination: 'draft.rule.create', fields: { description: 'Ask first' } },
   { destination: 'draft.chat.connect', fields: { provider: 'slack' } },
 ];
@@ -405,13 +434,15 @@ test('covers every form of the registry', () => {
   );
 });
 
-for (const { destination, fields, shown, press } of FORMS) {
+for (const { destination, fields, shown, press, chosen, replies } of FORMS) {
   test(`opens ${destination} from a step, marks what it filled and writes nothing`, async ({
     browser,
   }) => {
     const { page, world, close } = await open(
       browser,
-      conversation([step(1, destination, fields)])
+      conversation([step(1, destination, fields, chosen ? { chosen } : {})]),
+      WIDE,
+      replies
     );
     const id = DESTINATIONS[destination as keyof typeof DESTINATIONS].form!;
     const name = id === 'github.connect' ? 'tracker.connect' : id;
@@ -536,7 +567,9 @@ for (const [size, name] of [
     await expect(
       form(page, 'tracker.connect').getByLabel('Name', { exact: true })
     ).toHaveValue('Support');
-    await expect(form(page, 'tracker.connect')).toContainText('example-org / web');
+    await expect(form(page, 'tracker.connect')).toContainText(
+      'example-org / web'
+    );
     // The form claims the installation the person just made on GitHub, as it
     // does without the agent. No tracker was added for them.
     expect(world.writes).toEqual([
