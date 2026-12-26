@@ -636,6 +636,58 @@ describe('inbox-worker', () => {
       expect(label(el)).to.equal('Send and resume');
     });
 
+    it('sends nothing on a plan the server refused until the row was read again', async () => {
+      const fetch = answers(
+        { detail: 'This item does not offer that way of continuing.' },
+        422
+      );
+      const reads = sinon.spy();
+      window.addEventListener('preloop-inbox-changed', reads);
+      try {
+        const el = await mount(planned());
+        await pick(el, 1);
+        await type(el, 'main');
+        $(el, '[data-send]')!.click();
+        await waitUntil(() => $(el, '[role="alert"]'));
+        // The plan on screen is the one that was refused: the Inbox is read
+        // again, and until then the default of that plan cannot be sent.
+        expect(reads.called).to.equal(true);
+        const sends = () =>
+          fetch
+            .getCalls()
+            .filter((call) => String(call.args[0]).includes('/answer')).length;
+        expect(sends()).to.equal(1);
+        expect(
+          $<HTMLElement & { disabled: boolean }>(el, '[data-send]')!.disabled
+        ).to.equal(true);
+        $(el, '[data-send]')!.click();
+        await el.updateComplete;
+        expect(sends()).to.equal(1);
+
+        // The row as the server has it now: a new session, nothing to resume.
+        fetch.restore();
+        const again = answers(answered({ continuation: receipt() }));
+        el.row = planned({
+          action: 'start',
+          session_id: null,
+          name: 'Example agent',
+          reason: 'A new session starts in the same directory.',
+          alternatives: [
+            { action: 'hold', session_id: null, name: 'Record only' },
+          ],
+        });
+        await el.updateComplete;
+        expect(label(el)).to.equal('Send and start a new session');
+        expect(
+          $<HTMLElement & { disabled: boolean }>(el, '[data-send]')!.disabled
+        ).to.equal(false);
+        await send(el);
+        expect(sentBody(again)).to.not.have.property('continue_with');
+      } finally {
+        window.removeEventListener('preloop-inbox-changed', reads);
+      }
+    });
+
     it('says in Decided what the answer did next', async () => {
       const el = await mount(
         workerRow(

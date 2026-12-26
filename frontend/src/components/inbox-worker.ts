@@ -15,8 +15,13 @@ import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import { answerWorkerQuestion, type WorkerAnswerReceipt } from '../api';
-import { pendingDecision, type InboxRow } from '../console-inbox-item';
+import {
+  INBOX_CHANGED_EVENT,
+  pendingDecision,
+  type InboxRow,
+} from '../console-inbox-item';
 import { consoleHref } from '../console-route-aliases';
+import { currentConsoleSession } from '../console-session';
 import { hasPermission, type UserPermissions } from '../permissions';
 import consoleStyles from '../styles/console-styles.css?inline';
 import {
@@ -171,6 +176,11 @@ export class InboxWorker extends LitElement {
   @state() private outdated = false;
   /** The way of continuing picked from the menu. None means the default. */
   @state() private way: Way | null = null;
+  /**
+   * The server refused the plan on screen. Its default is not sent either:
+   * Send waits until the row was read again.
+   */
+  @state() private stalePlan = false;
   private asked?: string | null;
 
   static styles = [
@@ -284,6 +294,8 @@ export class InboxWorker extends LitElement {
 
   protected willUpdate(changed: PropertyValues<this>): void {
     if (!changed.has('row')) return;
+    // The row as the server has it now, with its plan.
+    this.stalePlan = false;
     if (changed.get('row')?.id !== this.row?.id) this.way = null;
     const asked = this.evidence?.outcome_id;
     // A draft for one question must not go out as the answer to the next. It is
@@ -352,24 +364,43 @@ export class InboxWorker extends LitElement {
   private async send(): Promise<void> {
     const { row, evidence } = this;
     const answer = this.draft.trim();
-    if (!row || !evidence?.outcome_id || !answer || this.busy || this.outdated)
+    if (
+      !row ||
+      !evidence?.outcome_id ||
+      !answer ||
+      this.busy ||
+      this.outdated ||
+      this.stalePlan
+    )
       return;
     this.busy = true;
     this.error = '';
     const settle = pendingDecision();
     let receipt: WorkerAnswerReceipt;
+    const picked = continueWith(this.chosen);
     try {
       receipt = await answerWorkerQuestion(
         evidence.spawn_id,
         evidence.outcome_id,
         answer,
-        continueWith(this.chosen)
+        picked
       );
     } catch (error) {
       settle(true);
       this.error = refusal(error);
-      // The item no longer offers the picked way: back to its default.
-      if ((error as { status?: number }).status === 422) this.way = null;
+      if ((error as { status?: number }).status === 422) {
+        // The item no longer offers the picked way. What it offers now is
+        // not on screen yet, so nothing goes out before it was read again.
+        this.way = null;
+        if (picked) {
+          this.stalePlan = true;
+          currentConsoleSession()?.cache.invalidate(
+            'console.inbox',
+            'console.home.inbox'
+          );
+          window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+        }
+      }
       return;
     } finally {
       this.busy = false;
@@ -546,7 +577,7 @@ export class InboxWorker extends LitElement {
                   variant="primary"
                   data-send
                   ?loading=${this.busy}
-                  ?disabled=${this.busy || this.outdated || !this.draft.trim()}
+                  ?disabled=${this.busy || this.outdated || this.stalePlan || !this.draft.trim()}
                   @click=${() => void this.send()}
                   >${this.chosen ? effectLabel('Send', this.chosen, 'Send answer') : 'Send answer'}</sl-button
                 >${this.renderWays()}`

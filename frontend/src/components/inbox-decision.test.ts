@@ -1780,6 +1780,43 @@ describe('inbox-decision', () => {
       expect(refusedDecisions()).to.deep.equal([]);
     });
 
+    it('decides nothing on a plan the server refused until the row was read again', async () => {
+      const el = await mount(planned());
+      await pick(el, 1);
+      answer = async () =>
+        json(
+          { detail: 'This item does not offer that way of continuing.' },
+          422
+        );
+      button(el, 'Approve and start a new session').click();
+      await waitUntil(() => el.shadowRoot!.querySelector('[role="alert"]'));
+      // The buttons now show the default of the plan that was refused. It
+      // is not sent before the item was read again.
+      expect(posts.length).to.equal(1);
+      expect(buttons(el).every((b) => b.disabled)).to.equal(true);
+      await el.decide(true);
+      expect(posts.length).to.equal(1);
+
+      answer = async () => json({ id: 'req-1', status: 'approved' });
+      el.row = planned({
+        action: 'start',
+        session_id: null,
+        name: 'Example agent',
+        reason: 'A new session starts in the same directory.',
+        alternatives: [
+          { action: 'hold', session_id: null, name: 'Record only' },
+        ],
+      });
+      await el.updateComplete;
+      expect(labels(el)).to.deep.equal([
+        'Deny and start a new session',
+        'Approve and start a new session',
+      ]);
+      button(el, 'Approve and start a new session').click();
+      await waitUntil(() => posts.length === 2);
+      expect(posts[1].body).to.not.have.property('continue_with');
+    });
+
     for (const [name, sent, said] of [
       [
         'a resume',

@@ -851,11 +851,23 @@ export class InboxDecision extends LitElement {
   @state() private reviewed = false;
   /** The way of continuing picked from the menu. None means the default. */
   @state() private way: Way | null = null;
+  /**
+   * The server refused the plan on screen. Its default is not sent either:
+   * the buttons wait until the row was read again.
+   */
+  @state() private stalePlan = false;
 
   private releaseScope?: () => void;
 
+  /** Nothing can be pressed: a decision is on its way, or the plan is stale. */
+  private get held(): boolean {
+    return this.busy !== null || this.stalePlan;
+  }
+
   protected willUpdate(changed: Map<string, unknown>): void {
     const before = changed.get('row') as InboxRow | undefined;
+    // The row as the server has it now, with its plan.
+    if (changed.has('row')) this.stalePlan = false;
     if (changed.has('row') && before?.id !== this.row?.id) {
       this.reviewed = false;
       this.way = null;
@@ -1167,6 +1179,7 @@ export class InboxDecision extends LitElement {
       !this.isConnected ||
       !evidence ||
       this.busy ||
+      this.stalePlan ||
       !this.row?.eligible ||
       this.reviewOnly ||
       this.row.state !== 'waiting' ||
@@ -1324,8 +1337,10 @@ export class InboxDecision extends LitElement {
       }
       settle(true);
       if (picked && (error as { status?: number }).status === 422 && here) {
-        // The item no longer offers that way. Read it again before deciding.
+        // The item no longer offers that way. What it offers now is not on
+        // screen yet, so nothing is decided before it was read again.
         this.way = null;
+        this.stalePlan = true;
         this.message =
           'What happens next changed. Check the line under the buttons, then decide again.';
         currentConsoleSession()?.cache.invalidate(
@@ -1694,7 +1709,7 @@ export class InboxDecision extends LitElement {
               caret
               title=${label}
               aria-label=${label}
-              ?disabled=${this.busy !== null}
+              ?disabled=${this.held}
             ></sl-button>`
       }
       <sl-menu
@@ -1742,7 +1757,7 @@ export class InboxDecision extends LitElement {
           if (event.detail.item.value === 'decline') void this.decide(false);
         }}
       >
-        <sl-menu-item value="decline" ?disabled=${this.busy !== null}
+        <sl-menu-item value="decline" ?disabled=${this.held}
           >Decline to answer</sl-menu-item
         >
       </sl-menu>
@@ -1840,7 +1855,7 @@ export class InboxDecision extends LitElement {
           size="small"
           variant="success"
           ?loading=${this.busy === 'approve'}
-          ?disabled=${this.busy !== null || evidence.can_approve === false}
+          ?disabled=${this.held || evidence.can_approve === false}
           @click=${() => this.decide(true)}
           >${chosen ? effectLabel('Approve', chosen) : 'Approve'}</sl-button
         >`;
@@ -1852,7 +1867,7 @@ export class InboxDecision extends LitElement {
             ?data-decide=${this.compact || this.bar}
             size="small"
             ?loading=${this.busy === 'deny'}
-            ?disabled=${this.busy !== null}
+            ?disabled=${this.held}
             @click=${() => this.decide(false)}
             >${chosen ? effectLabel('Deny', chosen) : 'Deny'}</sl-button
           >`;
@@ -1863,7 +1878,7 @@ export class InboxDecision extends LitElement {
         ? html`<sl-button
             data-deny-reason
             size="small"
-            ?disabled=${this.busy !== null}
+            ?disabled=${this.held}
             @click=${() => void this.askReason()}
             ><sl-icon name="chat-left-text" label="Deny with a reason"></sl-icon
           ></sl-button>`
