@@ -1145,6 +1145,7 @@ async def require_approval(
                             api_key_id=caller.api_key_id,
                             digest=question_digest,
                             until=datetime.utcnow() + QUESTION_OPEN_WINDOW,
+                            runtime_session_id=caller.runtime_session_id,
                         )
                     approval_request = (
                         reasked

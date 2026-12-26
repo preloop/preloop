@@ -83,6 +83,8 @@ REQUEST_KEY = "continues_request_id"
 QUESTION_KEY = "continues_worker_id"
 #: Set on the one new session that replaces a resume that failed.
 FALLBACK_KEY = "continuation_fallback"
+#: Set on a failed prompt once its one follow-up is claimed.
+FOLLOW_UP_KEY = "continuation_follow_up"
 
 RECORD_ONLY = "Record only"
 RECORD_ONLY_REASON = "Recorded. Nothing was started."
@@ -126,6 +128,8 @@ class Target:
     resume_blocked: str | None = None
     #: Why no session can be started for it; None when one can.
     start_blocked: str | None = None
+    #: Why this person's decision is not sent to the open session.
+    reach_blocked: str | None = None
 
 
 @dataclass(frozen=True)
@@ -357,7 +361,9 @@ def decide(facts: Facts) -> Plan:
         # The last resort that was refused explains a held decision best.
         blocked = asker.start_blocked or asker.resume_blocked
     elif not asker.reachable and not facts.waiting:
-        blocked = "The session is open, but Preloop cannot reach it."
+        blocked = (
+            asker.reach_blocked or "The session is open, but Preloop cannot reach it."
+        )
     if (
         facts.kind == "worker"
         and parent is not None
@@ -388,6 +394,56 @@ def decide(facts: Facts) -> Plan:
 # ---------------------------------------------------------------------------
 
 
+def signed_in_person(user: Any) -> Any:
+    """The person a route authenticated, when they could also open Talk.
+
+    A chat button or chat command acts with a short token bound to the one
+    decision route, and an agent, a flow or a session acts with a key of its
+    own. Neither can send a prompt in Talk, so neither resumes or starts a
+    session by deciding.
+
+    Args:
+        user: The principal a route authenticated, or None.
+
+    Returns:
+        The user, or None when no signed-in person stands behind the call.
+    """
+    from preloop.api.managed_credentials import is_runtime_key
+
+    if user is None or not getattr(user, "is_active", False):
+        return None
+    flags = getattr(user, "__dict__", {})
+    if flags.get("_auth_bound_channel_action"):
+        return None
+    if is_runtime_key(flags.get("_auth_api_key")):
+        return None
+    return user
+
+
+def prompt_blocker(db: Session, user: Any) -> str | None:
+    """Why this person's decision may not be sent to a session as a prompt.
+
+    A decision that reaches a session that stopped waiting starts a turn
+    there, with the person's words in it. That is sending a prompt, so it
+    takes the permission and the kind of sign-in that Talk takes. Without
+    them the decision is kept, as before.
+
+    Args:
+        db: Database session.
+        user: The person who decides, or None for a decision without one.
+
+    Returns:
+        The reason, or None when they may.
+    """
+    from preloop.utils.permissions import user_holds_permission
+
+    if signed_in_person(user) is None:
+        return "Only a person signed in to Preloop can send it to the session."
+    if not user_holds_permission(db, user, "control_managed_agent"):
+        return "You may not send prompts to agents."
+    return None
+
+
 def start_blocker(db: Session, agent: Any, user: Any, session_id: Any) -> str | None:
     """Why this person may not start or resume a session of this agent.
 
@@ -416,6 +472,9 @@ def start_blocker(db: Session, agent: Any, user: Any, session_id: Any) -> str | 
         return "Only a signed-in person can start a session."
     if is_managed_execution_credential(user):
         return "Only a person can start a session."
+    if signed_in_person(user) is None:
+        # A chat button, a chat command or a key of an agent or a session.
+        return "Only a person signed in to Preloop can start a session."
     if str(agent.account_id) != str(user.account_id):
         return "The agent belongs to another account."
     if not user_holds_permission(db, user, "control_managed_agent"):
@@ -545,19 +604,30 @@ def target_for(
     )
     if not is_ended:
         way = worker_inbox.answer_delivery(db, account_id, session)
-        prompts = way.mode == "prompt" and way.blocked is None
+        refused = None if for_anybody else prompt_blocker(db, user)
+        prompts = way.mode == "prompt" and way.blocked is None and refused is None
         offline = way.reason_code == "control_offline"
         return replace(
             base,
-            reachable=way.blocked is None,
+            reachable=way.blocked is None and refused is None,
             prompts_now=prompts and not offline,
             prompts_later=prompts and offline,
             resume_blocked="The session has not ended.",
             start_blocked="The session has not ended.",
+            reach_blocked=refused,
         )
     if agent is None:
         none = "No managed agent runs this session, so Preloop cannot start it."
         return replace(base, resume_blocked=none, start_blocked=none)
+    if spawn is None:
+        # A parent can be a worker itself: the machine rule is its own too.
+        from preloop.models.crud import session_supervision
+
+        spawn = session_supervision.latest_spawns(db, account_id, [session.id]).get(
+            session.id
+        )
+        if spawn is not None:
+            base = replace(base, host=short_hostname(spawn.host) or base.host)
     person = None if for_anybody else start_blocker(db, agent, user, session.id)
     shared = person or host_blocker(spawn, agent)
     kind = str(agent.agent_kind or agent.session_source_type or "").lower()
@@ -614,19 +684,43 @@ def quoted(text: Any, size: int = QUOTE_LIMIT) -> str:
     return line if len(line) <= size else line[: size - 1].rstrip() + "…"
 
 
-def person_line(comment: str | None, *, label: str = "comment") -> str:
+#: Said instead of a comment that the approval route keeps from agents.
+HIDDEN_COMMENT_WORDS = (
+    "This approval route does not share comments with agents, so none is given here."
+)
+
+
+def person_line(
+    comment: str | None,
+    *,
+    label: str = "comment",
+    typed: bool = True,
+    hidden: bool = False,
+) -> str:
     """The person's words, or the plain statement that there were none.
 
     Args:
-        comment: What the person typed, if anything.
-        label: What their words are: a comment or an answer.
+        comment: The text recorded with the decision, if any.
+        label: What the words are: a comment or an answer.
+        typed: The signed-in person typed exactly this text. False for text
+            Preloop wrote (a form summary, "Done", a chat marker) and for a
+            decision that came without a signed-in person.
+        hidden: The approval route keeps comments from agents.
 
     Returns:
-        One line that never invents words for the person.
+        One line that never invents words for the person, and never calls
+        text their own words that they did not type.
     """
+    if hidden:
+        return HIDDEN_COMMENT_WORDS
     words = (comment or "").strip()
     if not words:
         return f"The person left no {label}."
+    if not typed:
+        return (
+            f"The {label} as Preloop recorded it, not typed by the person as "
+            f"free text: {words}"
+        )
     if label == "answer":
         return ANSWER_MARK + words
     return f"The person's {label}, in their own words: {words}"
@@ -691,6 +785,8 @@ def approval_words(
     comment: str | None,
     granted: bool,
     task: str | None = None,
+    typed: bool = True,
+    hidden: bool = False,
 ) -> Words:
     """What an agent reads about a decided native call or question.
 
@@ -698,9 +794,11 @@ def approval_words(
         request: The decided approval request.
         user: The person who decided.
         approved: The decision.
-        comment: The person's words, if any.
+        comment: The text recorded with the decision, if any.
         granted: The approval allows the exact call once in this session.
         task: The task of the worker that asked, when a supervisor named one.
+        typed: The signed-in person typed exactly that text.
+        hidden: The approval route keeps comments from agents.
 
     Returns:
         The text for each way of continuing.
@@ -716,9 +814,14 @@ def approval_words(
             f'"{asked}" (question {request.id}).'
         )
         if approved:
-            outcome = f"{who} answered. " + person_line(comment, label="answer")
+            # The answer is what was asked for: no route keeps it back.
+            outcome = f"{who} answered. " + person_line(
+                comment, label="answer", typed=typed
+            )
         else:
-            outcome = f"{who} declined to answer. " + person_line(comment)
+            outcome = f"{who} declined to answer. " + person_line(
+                comment, typed=typed, hidden=hidden
+            )
         closing = "Continue the work with this."
     else:
         subject = (
@@ -728,7 +831,7 @@ def approval_words(
         )
         outcome = (
             f"{who} approved it. " if approved else f"{who} declined it. "
-        ) + person_line(comment)
+        ) + person_line(comment, typed=typed, hidden=hidden)
         if not approved:
             closing = "The call did not run. Do not run it. Continue without it."
         elif granted:
@@ -789,7 +892,9 @@ def answer_in(text: str) -> str | None:
     Returns:
         The answer, or None when the text is not such a prompt.
     """
-    _, mark, rest = text.partition(ANSWER_MARK)
+    # Text an agent wrote is quoted on one line, so only the real answer can
+    # follow a paragraph break. A question that spells the mark out is not it.
+    _, mark, rest = text.partition("\n\n" + ANSWER_MARK)
     if not mark:
         return None
     return rest.partition(REPORT_MARK)[0].strip() or None
@@ -1082,6 +1187,10 @@ def control_delivery(
         from preloop.models.crud import session_supervision
         from preloop.services import worker_inbox
 
+        # Checked again here: the plan is advice, this is the send.
+        refused = prompt_blocker(db, user)
+        if refused is not None:
+            raise DeliveryError(refused)
         rows = session_supervision.sessions_by_id(db, account_id, [session_id])
         if not rows:
             raise DeliveryError("The session is gone.")
@@ -1158,6 +1267,8 @@ class DecisionContext:
     user_id: Any = None
     choice: dict[str, Any] | None = None
     request: Any = None
+    #: The comment or answer exactly as the person typed it, if they did.
+    typed: str | None = None
     #: Depth of the person's decision being handled; 0 outside one.
     deciding: int = 0
     #: The receipt of the continuation this decision carried out.
@@ -1224,6 +1335,25 @@ def continues(request: Any) -> bool:
     return (
         not is_flow_run(request)
         and getattr(request, "runtime_session_id", None) is not None
+    )
+
+
+def decided_automatically(request: Any) -> bool:
+    """Whether nobody decided this request: a timeout, a bypass or a model.
+
+    Such a decision can be recorded while a person's click is being handled
+    (the click came after the deadline). It is not theirs, so it continues
+    nothing and no prompt names them.
+
+    Args:
+        request: The decided approval request.
+
+    Returns:
+        True for an automatic approval and for a decision by an AI review.
+    """
+    return bool(
+        getattr(request, "auto_approved_reason", None)
+        or getattr(request, "decided_by_ai", False)
     )
 
 
@@ -1403,7 +1533,11 @@ def person_deciding() -> DecisionContext | None:
 
 @contextmanager
 def decided_by(
-    user: Any, *, choice: dict[str, Any] | None = None, request: Any = None
+    user: Any,
+    *,
+    choice: dict[str, Any] | None = None,
+    request: Any = None,
+    typed: str | None = None,
 ) -> Iterator[DecisionContext]:
     """Name the person behind the decision a route is about to record.
 
@@ -1411,12 +1545,17 @@ def decided_by(
         user: The signed-in person, as the route authenticated them.
         choice: Their ``continue_with``, or None for the default.
         request: The HTTP request.
+        typed: The comment or answer text as they typed it, if they did.
 
     Yields:
         The context; ``receipt`` is set once the decision continued the work.
     """
     context = DecisionContext(
-        user=user, user_id=getattr(user, "id", None), choice=choice, request=request
+        user=user,
+        user_id=getattr(user, "id", None),
+        choice=choice,
+        request=request,
+        typed=typed,
     )
     token = decision_context.set(context)
     try:
@@ -1445,11 +1584,36 @@ def check_choice(db: Session, request: Any, user: Any, choice: dict[str, Any]) -
     plan.choose(choice)
 
 
-def in_flight(request: Any) -> bool:
-    """Whether the first decision is still carrying its continuation out."""
+#: How long a claim without a receipt counts as still being carried out.
+CLAIM_WINDOW = timedelta(minutes=2)
+
+
+def in_flight(request: Any, now: datetime | None = None) -> bool:
+    """Whether the first decision is still carrying its continuation out.
+
+    A claim that a crash left behind stays on the request, and nothing is
+    sent for it again: the decision stands and continues nothing. It stops
+    counting as in flight after a short while, so a repeat does not wait
+    for a receipt that will never be written.
+
+    Args:
+        request: The decided approval request.
+        now: The current time, for tests.
+
+    Returns:
+        True while a claim younger than ``CLAIM_WINDOW`` has no receipt.
+    """
     context = getattr(request, "rule_context", None)
     claim = context.get(RECEIPT_KEY) if isinstance(context, dict) else None
-    return isinstance(claim, dict) and claim.get("state") == "sending"
+    if not isinstance(claim, dict) or claim.get("state") != "sending":
+        return False
+    try:
+        since = datetime.fromisoformat(str(claim.get("at")))
+    except ValueError:
+        return False
+    if since.tzinfo is None:
+        since = since.replace(tzinfo=UTC)
+    return (now or datetime.now(UTC)) - since < CLAIM_WINDOW
 
 
 class _NoRequest:
@@ -1468,7 +1632,13 @@ def client_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     Returns:
         It without the keys that tie a prompt to a decision.
     """
-    server_only = (TICKET_KEY, REQUEST_KEY, QUESTION_KEY, FALLBACK_KEY)
+    server_only = (
+        TICKET_KEY,
+        REQUEST_KEY,
+        QUESTION_KEY,
+        FALLBACK_KEY,
+        FOLLOW_UP_KEY,
+    )
     return {key: value for key, value in metadata.items() if key not in server_only}
 
 
@@ -1582,13 +1752,14 @@ def continue_request(request_id: UUID, account_id: Any) -> dict[str, Any] | None
             request is None
             or request.status not in ("approved", "declined")
             or not continues(request)
+            or decided_automatically(request)
         ):
             return None
         # Only a person a route authenticated and named can resume or start
         # a session. A decision from a chat button, a one-time link or a
         # batch carries no such person: it reaches a waiting caller or is
         # kept, and starts nothing.
-        user = context.user
+        user = signed_in_person(context.user)
         if user is not None and str(user.account_id) != str(request.account_id):
             user = None
         if not crud_approval_request.claim_continuation(
@@ -1648,13 +1819,19 @@ def _continue_claimed(
         spawn = session_supervision.latest_spawns(
             db, str(request.account_id), [facts.asker.session_id]
         ).get(facts.asker.session_id)
+    from preloop.services.external_approval import hide_agent_comment
+
+    recorded = (request.approver_comment or "").strip()
+    typed = (context.typed or "").strip() if user is not None else ""
     words = approval_words(
         request,
         user=user,
         approved=approved,
-        comment=request.approver_comment,
+        comment=recorded,
         granted=granted_until is not None,
         task=getattr(spawn, "task", None),
+        typed=bool(typed) and typed == recorded,
+        hidden=hide_agent_comment(request),
     )
 
     def hold(kept: Step) -> tuple[str | None, datetime | None]:

@@ -1102,7 +1102,18 @@ def resumable_worker(db: Session, session: Any) -> bool:
     )
     if not native:
         return False
-    return session_supervision.has_spawn(db, str(session.account_id), session.id)
+    account_id = str(session.account_id)
+    spawn = session_supervision.latest_spawns(db, account_id, [session.id]).get(
+        session.id
+    )
+    if spawn is None:
+        return False
+    # Never on another machine: the worker's directory means nothing there.
+    # This holds for a prompt from Talk as for a decision in the Inbox.
+    from preloop.services.continuation import host_blocker
+
+    agent = session_managed_agent(db, account_id=account_id, session=session)
+    return agent is None or host_blocker(spawn, agent) is None
 
 
 def ended_subagent_refused(db: Session, session: Any) -> bool:

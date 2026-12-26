@@ -68,10 +68,21 @@ def decide(
     row: models.ApprovalRequest,
     user: Any,
     choice: dict[str, Any] | None = None,
+    *,
+    typed: str | None = "",
 ) -> dict[str, Any] | None:
-    """Continue a decided request as its decision route would."""
+    """Continue a decided request as its decision route would.
+
+    ``typed`` is the comment as the person typed it: by default the recorded
+    comment, as when the route stored their words unchanged. None stands for
+    a recorded text they did not type.
+    """
     db.commit()
-    with c.decided_by(user, choice=choice), c.PersonDecides(getattr(user, "id", None)):
+    words = row.approver_comment if typed == "" else typed
+    with (
+        c.decided_by(user, choice=choice, typed=words),
+        c.PersonDecides(getattr(user, "id", None)),
+    ):
         receipt = c.continue_request(row.id, row.account_id)
     db.expire_all()
     return receipt

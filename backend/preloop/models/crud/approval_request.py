@@ -2144,11 +2144,15 @@ async def ask_again(
     api_key_id: Any,
     digest: str,
     until: datetime,
+    runtime_session_id: Any = None,
 ) -> Optional[models.ApprovalRequest]:
     """Find the open question an agent is asking again, and count the repeat.
 
     The same question from the same agent, while one is open, is one item.
-    A caller waits on it again, so the mark of an ended wait is cleared.
+    A caller waits on it again, so the mark of an ended wait is cleared. When
+    another session of the agent asks, the question becomes that session's:
+    it is the one that waits for the answer now, and an answer must not also
+    resume the session that asked first.
 
     Args:
         db: Async session.
@@ -2157,6 +2161,7 @@ async def ask_again(
         api_key_id: Its credential, which stands for the agent without one.
         digest: Digest of the question as asked.
         until: New expiry of the open question, naive UTC.
+        runtime_session_id: The session that asks now, if it has one.
 
     Returns:
         The open question with its count raised, or None when there is none.
@@ -2191,6 +2196,8 @@ async def ask_again(
     context[ASKED_COUNT] = (count if isinstance(count, int) and count > 0 else 1) + 1
     context.pop(WAIT_ENDED_AT, None)
     request.rule_context = context
+    if runtime_session_id is not None:
+        request.runtime_session_id = runtime_session_id
     if request.expires_at is None or request.expires_at < until:
         request.expires_at = until
     await db.commit()

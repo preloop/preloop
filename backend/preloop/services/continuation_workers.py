@@ -536,6 +536,13 @@ def retry_failed_resume(
         spawn_id = metadata.get(QUESTION_KEY)
         if not (request_id or spawn_id) or command.created_by_user_id is None:
             return
+        # Claimed before anything is sent: a failure reported twice, or by
+        # two connections, starts one new session.
+        if not crud_agent_control_command.claim_follow_up(
+            db, record_id=command.id, key=plan_rules.FOLLOW_UP_KEY
+        ):
+            return
+        db.refresh(command)
         owner_account = command.consuming_account_id or command.account_id
         user = crud_user.get(
             db, id=command.created_by_user_id, account_id=str(owner_account)

@@ -1535,6 +1535,8 @@ class ApprovalService:
             or not self.resolved_in_this_call
             or approval_request.status not in ("approved", "declined")
             or not continuation.continues(approval_request)
+            # A timeout that fell due under this person's click is not theirs.
+            or continuation.decided_automatically(approval_request)
         ):
             return False
         request_id, account_id = approval_request.id, approval_request.account_id
