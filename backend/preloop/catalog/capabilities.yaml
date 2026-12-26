@@ -349,9 +349,10 @@ capabilities:
   title: Limit what agents may spend
   summary: Set a limit for the account, an agent or a model, with a warning before
     it is reached.
-  exactly: A budget can cover the account, one agent, one API key or one model, for
-    an hour, a day, a week, a month, a year or all time. The warning never stops a call.
-    The limit refuses new priced calls above it.
+  exactly: A budget can cover the account, an agent, an API key or a model, for an
+    hour up to a year or all time. One for a person needs advanced administration.
+    One for a team only warns, on estimated spend. A warning never stops a call. The
+    limit refuses new priced calls above it.
   since: 0.9.0
   words: [budget, cap, spending limit, stop spending, cost limit]
   setup: budgets

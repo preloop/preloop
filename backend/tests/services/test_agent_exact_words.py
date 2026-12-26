@@ -303,6 +303,15 @@ def test_settled_facts_are_in_the_first_message(desk: Desk) -> None:  # noqa: F8
     assert reports and "email" in reports.lower() and "Teams" in reports
 
 
+def test_the_settled_budget_fact_names_every_scope_and_who_only_warns() -> None:
+    """A scope the budget editor offers is never denied by the fact."""
+    said = capabilities.capabilities()["budgets"].exactly
+    assert said
+    for scope in ("account", "agent", "API key", "model", "person", "team"):
+        assert scope in said
+    assert "team only warns" in said
+
+
 @pytest.mark.parametrize(
     "said",
     [
