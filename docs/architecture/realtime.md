@@ -30,6 +30,20 @@ needs a new topic.
 
 > **Preloop Cloud and Preloop Enterprise** add role-based access control (RBAC) and approval routes with quorum, escalations and AI gates. Contact sales@preloop.ai for more information.
 
+## Slow WebSocket clients
+
+After shared visibility checks, the NATS callback queues JSON broadcasts in
+order for each matching connection. Each socket has one writer that rechecks
+routing and recipient permissions before sending. Disconnecting discards its
+queued frames. The limit per socket is 128 frames or 4 MiB of encoded JSON,
+including the current frame. Overflow or a delivery taking over 10 seconds
+closes that socket with code 1013. Clients should reconnect with backoff and
+refresh state from history where available.
+
+For operations taking at least 100 ms, logs report shared visibility time
+separately from queue wait, recipient authorization and socket write time.
+Each log is limited to one sample per minute per manager.
+
 ## Execution log persistence
 
 Account events and gateway execution events are encoded before submission to a
