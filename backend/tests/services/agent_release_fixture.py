@@ -383,6 +383,8 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (ACTING, "test_what_a_colleague_typed_to_a_run_stays_with_them"),
         (ACTING, "test_every_read_of_a_run_is_checked_for_who_typed_to_it"),
         (ACTING, "test_titles_and_notes_another_person_typed_are_rows_only"),
+        (ACTING, "test_a_session_search_returns_rows_without_what_matched"),
+        (ACTING, "test_text_in_a_session_row_travels_only_under_a_reviewed_name"),
     ),
     "request reading: only the person's message, one grant for one flow": (
         (ACTING, "test_request_reading_sees_only_the_message"),

@@ -126,6 +126,11 @@ TRANSCRIPT_FIELDS = frozenset(
         "messages",
         "preview",
         "snippet",
+        "snippets",
+        # What a search of session content matched, by session.
+        "matching_snippets",
+        "matching_turns",
+        "content_search",
     }
 )
 
@@ -265,8 +270,82 @@ ROW_ONLY: frozenset[str] = frozenset(
         "operator-notes/session-targets",
     )
 )
-# Named from a session's first prompt.
-TITLE_FIELDS = frozenset({"title", "display_title", "session_title"})
+# Named from a session's first prompt, or by the person who runs it: the
+# title, the alias, and what the terminal shows for it.
+TITLE_FIELDS = frozenset(
+    {
+        "title",
+        "display_title",
+        "session_title",
+        "alias",
+        "terminal_title",
+        "pane_label",
+        "tab_label",
+        "workspace_label",
+    }
+)
+# Text a session row may carry: states, kinds, sources and the names of
+# shared objects. A row field that is not listed here travels without its
+# text, so a field added to a row later is closed until someone reviews it.
+ROW_TEXT = frozenset(
+    {
+        "activity_status",
+        "agent_kind",
+        "agent_name",
+        "availability",
+        "blocked_reason",
+        "content_type",
+        "control_offline_reason",
+        "currency",
+        "cwd",
+        "flow_name",
+        "kind",
+        "latest_model_alias",
+        "latest_note_author_auth_method",
+        "latest_note_author_display",
+        "latest_provider_name",
+        "managed_agent_name",
+        "mimeType",
+        "mode",
+        "model",
+        "model_alias",
+        "multiplexer",
+        "name",
+        "next_cursor",
+        "notice",
+        "offline_reason",
+        "origin",
+        "producer",
+        "provider_name",
+        "query",
+        "resume_command",
+        "runtime_principal_name",
+        "runtime_principal_type",
+        "search_warning",
+        "session_reference",
+        "session_source_type",
+        "sha256",
+        "source",
+        "start_directory",
+        "state",
+        "status",
+        "subagent_role",
+        "supervision_state",
+        "text_status",
+        "tool_name",
+        "turn_state",
+        "type",
+        "uri",
+        "usage_source",
+        "version",
+    }
+)
+# A value that is an id or a time whatever its field is called.
+_ROW_VALUE = re.compile(
+    r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+    r"|\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?"
+    r"(?:Z|[+-]\d{2}:?\d{2})?)?"
+)
 # Notes a person typed to steer a session. Text only for whoever wrote it.
 NOTES: frozenset[str] = frozenset(
     _route("GET", path) for path in ("operator-notes", "operator-notes/{note_id}")
@@ -512,6 +591,16 @@ def closed(op: Operation, arguments: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _row_field(key: str) -> bool:
+    """Whether a session row may carry text under this field name."""
+    return (
+        key in ROW_TEXT
+        or key in TITLE_FIELDS
+        or key == "id"
+        or key.endswith(("_id", "_href", "_at"))
+    )
+
+
 def _mine(row: Mapping[str, Any], user: UUID | None) -> bool:
     """Whether a row itself says it belongs to this person."""
     return user is not None and str(row.get("owner_user_id")) == str(user)
@@ -524,7 +613,8 @@ def _private(value: Any, user: UUID | None, *, rows: bool, notes: bool) -> Any:
         value: The handler's JSON reply.
         user: The person the agent works for.
         rows: A list of session rows. Text derived from a transcript goes
-            for everyone, and a title unless the row is this person's.
+            for everyone, and a title unless the row is this person's. Any
+            other text travels only under a reviewed field name.
         notes: A read of notes. A note keeps its text only for its author.
 
     Returns:
@@ -554,6 +644,17 @@ def _private(value: Any, user: UUID | None, *, rows: bool, notes: bool) -> Any:
             continue
         if not mine and (key == "session_title" or (rows and key in TITLE_FIELDS)):
             continue
+        if rows and not _row_field(str(key)):
+            # An unreviewed field keeps its numbers, flags and what is
+            # nested in it. Its own text does not travel.
+            if isinstance(child, str) and not _ROW_VALUE.fullmatch(child):
+                continue
+            if isinstance(child, list):
+                child = [
+                    item
+                    for item in child
+                    if not isinstance(item, str) or _ROW_VALUE.fullmatch(item)
+                ]
         result[key] = _private(child, user, rows=rows, notes=notes)
     return result
 

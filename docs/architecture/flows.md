@@ -1142,9 +1142,12 @@ Every read that reached a handler is recorded for the turn, plain or content,
 so a later review card can name it.
 
 Other people's session transcripts are closed for everyone, an admin
-included. Session lists travel as rows without any text taken from a
-transcript and without titles, and another person's operator note travels as
-its id, state, target and times. A private agent conversation is content only
+included. Session lists travel as rows: ids, times, states and the names
+of shared objects such as the agent and the flow. Text travels only under a
+reviewed field name (`ROW_TEXT`), so a field added to a row later is closed
+until it is reviewed. Text taken from a transcript, what a search of session
+content matched, titles, aliases and terminal labels do not travel. Another
+person's operator note travels as its id, state, target and times. A private agent conversation is content only
 for its owner. The same holds for what a person typed to start, continue or
 steer a run: every read of a run that came from a conversation is closed
 unless the caller owns that conversation, and a run that a person started or
