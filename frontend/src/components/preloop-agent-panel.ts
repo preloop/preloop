@@ -2872,10 +2872,10 @@ export class PreloopAgentPanel extends LitElement {
       role="status"
       data-testid="agent-blocked-offer"
     >
-      <p class="words">
-        Another form is still open, so “${offer.label}” did not open. Replacing
-        the open form drops what is not saved in it.
-      </p>
+      <p
+        class="words"
+        .textContent=${`Another form is still open, so “${offer.label}” did not open. Replacing the open form drops what is not saved in it.`}
+      ></p>
       <div class="continue">
         <sl-button
           size="small"
