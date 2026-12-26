@@ -1033,6 +1033,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270308_agent_acts_as_person",
         # Two new tables and one more allowed source of a message.
         "20270309_agent_guides",
+        "20270310_mcp_code_execution",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name
