@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
-import anyio
 from fastapi import (
     APIRouter,
     BackgroundTasks,
