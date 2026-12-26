@@ -90,7 +90,9 @@ def archived_world(db_session: Session) -> SimpleNamespace:
         session_id=session.id,
         executions=executions,
         requests=requests,
-        user=SimpleNamespace(id=uuid4(), account_id=account.id, username="example"),
+        user=SimpleNamespace(
+            id=uuid4(), account_id=account.id, username="example", is_active=True
+        ),
     )
     db_session.expunge_all()
     return world
