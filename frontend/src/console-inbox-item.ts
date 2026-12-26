@@ -18,6 +18,7 @@ import {
   readPolicyPreview,
 } from './console-inbox-policy';
 import type { CursorSource } from './console-paging';
+import type { IfDecided } from './utils/continuation';
 
 export type InboxKind =
   | 'access'
@@ -114,6 +115,11 @@ export interface InboxRow {
   settled?: { reason: string; text: string } | null;
   /** Whether this person may close it without deciding. */
   can_dismiss?: boolean;
+  /**
+   * What a decision does next and the other ways it offers. Missing on a
+   * server without continuation plans: the row then reads as it did before.
+   */
+  if_decided?: IfDecided | null;
 }
 
 /** The process or session behind a row, and since when. */

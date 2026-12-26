@@ -79,6 +79,10 @@ export class QuestionAnswerPanel extends LitElement {
   @property({ type: Boolean, reflect: true })
   compact = false;
 
+  /** The words on the send button, when sending does more than answer. */
+  @property({ type: String, attribute: 'send-label' })
+  sendLabel = 'Send answer';
+
   @state()
   private answerText = '';
 
@@ -270,7 +274,7 @@ export class QuestionAnswerPanel extends LitElement {
           @click=${this.emitForm}
         >
           <sl-icon slot="prefix" name="send"></sl-icon>
-          Send answer
+          ${this.sendLabel}
         </sl-button>
       </div>
     `;
@@ -346,7 +350,7 @@ export class QuestionAnswerPanel extends LitElement {
                       @click=${this.emitFreeText}
                     >
                       <sl-icon slot="prefix" name="send"></sl-icon>
-                      Send answer
+                      ${this.sendLabel}
                     </sl-button>
                   </div>
                 </div>

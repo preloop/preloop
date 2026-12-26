@@ -56,9 +56,10 @@ import {
   dismissSummary,
   isRequestRow,
 } from '../../console-inbox-dismiss';
-import { heldCallNews, settledText } from '../../utils/approvals';
+import { heldCallNews } from '../../utils/approvals';
 import {
   decidedLine,
+  lineAfterNews,
   decidedState,
   decidedTitle,
   decisionChip,
@@ -73,6 +74,12 @@ import {
 } from '../../components/inbox-decision';
 import '../../components/inbox-discovery';
 import { isWorkerRow } from '../../components/inbox-worker';
+import {
+  planOf,
+  planSummary,
+  receiptLine,
+  receiptOf,
+} from '../../utils/continuation';
 import '../../components/extension-bulk-review';
 import {
   route,
@@ -287,6 +294,20 @@ function canDecideByKey(row: InboxRow): boolean {
 /** The second line: for a request, what its title leaves out. */
 function rowDetail(row: InboxRow): string {
   if (row.state === 'decided' && row.evidence.agent) return decidedLine(row);
+  if (row.state === 'decided' && isWorkerRow(row)) {
+    // An answered worker question: where the answer went, then what it did.
+    const receipt = receiptOf(row.evidence.continuation);
+    if (receipt)
+      return [requestLine(row), receiptLine(receipt)]
+        .filter(Boolean)
+        .join(' · ');
+  }
+  if (row.state === 'waiting' && isWorkerRow(row)) {
+    // What an answer does, before the row is opened.
+    const plan = planOf(row);
+    const next = plan ? planSummary(plan, 'answer') : '';
+    if (next) return [next, requestLine(row)].filter(Boolean).join(' · ');
+  }
   return row.kind === 'approvals' || row.kind === 'questions'
     ? requestLine(row)
     : row.detail;
@@ -2178,14 +2199,14 @@ export class InboxView extends LitElement {
     if (shown) this.redrawOpened();
     if (this.decided.some((line) => line.id === id))
       this.decided = this.decided.map((line) =>
-        line.id === id ? { ...line, text: settledText(line.text, news) } : line
+        line.id === id ? { ...line, text: lineAfterNews(line, news) } : line
       );
   }
 
   /** Say what was decided once the row itself has left the list. */
   private keepLine(
     detail?: Pick<InboxDecidedDetail, 'id' | 'text'> &
-      Pick<ResultLine, 'href' | 'linkLabel' | 'undo'>
+      Pick<ResultLine, 'href' | 'linkLabel' | 'undo' | 'receipt'>
   ): void {
     const rows = this.pager?.rows ?? [];
     const at = detail ? rows.findIndex((row) => row.id === detail.id) : -1;
@@ -2205,6 +2226,7 @@ export class InboxView extends LitElement {
         href: detail.href,
         linkLabel: detail.linkLabel,
         undo: detail.undo,
+        receipt: detail.receipt,
         after,
         height,
       },

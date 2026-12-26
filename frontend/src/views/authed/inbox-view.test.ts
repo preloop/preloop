@@ -196,6 +196,68 @@ describe('Inbox, the routed queue', () => {
       );
     });
 
+    it('says on the closed row what an answer does next, and what it did (#3597)', async () => {
+      const planned = workerRow(
+        {},
+        {
+          if_decided: {
+            action: 'resume',
+            session_id: 'worker-session',
+            name: 'docs-1',
+            host: 'example-host',
+            reason: 'The session that asked has ended and is resumed.',
+            until: null,
+            alternatives: [
+              { action: 'hold', session_id: null, name: 'Record only' },
+            ],
+          },
+        }
+      );
+      pages = () => json({ items: [planned, broken], next_cursor: null });
+      const view = await mount();
+      await ready(view);
+      expect(
+        article(view, 'worker:spawn-1')!.querySelector('.detail')!.textContent
+      ).to.contain(
+        'Your answer resumes docs-1 on example-host · Which branch? · Refresh docs'
+      );
+      // A failure asked nothing, and a row without a plan reads as before.
+      expect(
+        article(view, 'worker:spawn-2')!.querySelector('.detail')!.textContent
+      ).to.contain('No disk space. · Refresh docs');
+
+      const answered = workerRow(
+        {
+          comment: 'Use main',
+          continuation: {
+            action: 'start',
+            session_id: null,
+            name: 'Example agent',
+            host: 'example-host',
+            state: 'started',
+            reason: null,
+            fallback_from: ['resume'],
+            until: null,
+            command_id: 'command-1',
+          },
+        },
+        {
+          state: 'decided',
+          decided_at: new Date().toISOString(),
+          detail: 'Use main · docs-1',
+        }
+      );
+      pages = () => json({ items: [answered], next_cursor: null });
+      const earlier = await mount('/console/inbox', '?state=decided');
+      await ready(earlier);
+      expect(
+        article(earlier, 'worker:spawn-1')!.querySelector('.detail')!
+          .textContent
+      ).to.contain(
+        'Use main · docs-1 · Could not resume, started a new session on example-host instead'
+      );
+    });
+
     it('opens the linked worker and marks its failure as handled with Undo', async () => {
       let items = [question, broken];
       pages = () => json({ items, next_cursor: null });

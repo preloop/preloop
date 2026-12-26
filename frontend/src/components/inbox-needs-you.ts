@@ -39,7 +39,7 @@ import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { Router } from '../router';
 import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
-import { heldCallNews, settledText } from '../utils/approvals';
+import { heldCallNews } from '../utils/approvals';
 import { formatCount } from '../utils/count-format';
 import { onLiveReturn } from '../utils/live-return';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
@@ -50,6 +50,7 @@ import {
   hasMoreMenu,
   requestTitle,
   timeLeft,
+  lineAfterNews,
   type DecidedLine,
   type InboxDecidedDetail,
 } from './inbox-decision';
@@ -1305,7 +1306,7 @@ export class InboxNeedsYou extends LitElement {
         ? {
             line: {
               ...slot.line,
-              text: settledText(slot.line.text, news),
+              text: lineAfterNews(slot.line, news),
             },
           }
         : slot
@@ -1319,12 +1320,12 @@ export class InboxNeedsYou extends LitElement {
    */
   private onDecided(event: CustomEvent<InboxDecidedDetail>): void {
     this.deciding = false;
-    const { id, text, href, linkLabel, undo } = event.detail;
+    const { id, text, href, linkLabel, undo, receipt } = event.detail;
     const article = this.renderRoot.querySelector<HTMLElement>(
       `article[data-id="${CSS.escape(id)}"]`
     );
     if (article?.matches(':focus-within')) this.focusSettled = id;
-    const line: Slot = { line: { id, text, href, linkLabel, undo } };
+    const line: Slot = { line: { id, text, href, linkLabel, undo, receipt } };
     const slots: Slot[] = (this.pending ?? this.rows).map((slot) =>
       'id' in slot && slot.id === id ? line : slot
     );
