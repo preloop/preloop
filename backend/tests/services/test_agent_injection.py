@@ -1,5 +1,6 @@
 """Release fixture for owner admission, untrusted retrieval and cost ceilings."""
 
+import copy
 import json
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -161,6 +162,11 @@ def rig(
     return build_rig(db_session, test_user, monkeypatch)
 
 
+# The OpenAPI document of the rig's application, by the extra routers a test
+# mounts. Routers are module objects, so their identity names the route set.
+_SCHEMAS: dict[tuple[int, ...], dict[str, Any]] = {}
+
+
 def build_rig(
     db_session: Session,
     test_user: models.User,
@@ -214,6 +220,13 @@ def build_rig(
     app.include_router(console_preferences.router, prefix="/api/v1/console")
     if not own_sessions:
         app.dependency_overrides[get_db_session] = lambda: db_session
+    # Every test mounts the same routes, and describing them is most of what
+    # building the rig costs. Each application gets its own copy.
+    described = tuple(id(router) for router in routers)
+    if described not in _SCHEMAS:
+        _SCHEMAS[described] = app.openapi()
+    document = copy.deepcopy(_SCHEMAS[described])
+    app.openapi = lambda: document  # type: ignore[method-assign]
     token = create_access_token({"sub": str(test_user.id)})
     client = TestClient(app, headers={"Authorization": "Bearer " + token})
 
