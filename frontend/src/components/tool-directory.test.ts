@@ -410,6 +410,36 @@ describe('Console server inventory', () => {
     ).to.equal(true);
   });
 
+  it('opens the executor simulator from Test a call and binds the upstream route', async () => {
+    session.permissions = [...(session.permissions ?? []), 'manage_account'];
+    await start('?server=s0');
+    await waitUntil(() => !!list(host())?.rows.length);
+    host()
+      .querySelector('tool-directory-list')!
+      .dispatchEvent(
+        new CustomEvent('test-call', {
+          bubbles: true,
+          composed: true,
+          detail: {
+            ...tools[0],
+            name: 'docs_execute',
+            upstream_name: 'execute',
+            code_executor: true,
+            inspection_profile: 'cloudflare',
+            shared: false,
+          },
+        })
+      );
+    const preview = () =>
+      host().querySelector('code-protection-preview') as any;
+    await waitUntil(() => !!preview());
+    expect(preview().toolId).to.equal('s0/execute');
+    expect(preview().profile).to.equal('cloudflare');
+    expect(preview().expanded).to.equal(true);
+    expect(host().querySelector('effective-access-preview')).to.equal(null);
+    expect(writes).to.be.empty;
+  });
+
   it('checks current rule grants after the server tool confirmation', async () => {
     await start('?server=s0');
     await waitUntil(() => !!list(host())?.rows.length);

@@ -927,3 +927,68 @@ def test_inventory_names_the_route_both_ways(
     # A page of servers has no routes, and a count has no rows.
     assert "approval_route_id" not in client.get(INVENTORY).json()["items"][0]
     assert "items" not in client.get(INVENTORY, params={"count": True}).json()
+
+
+def test_executor_inspection_in_inventory_and_rule_editor(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Both entry points bind the inspector to the server and original name."""
+    from preloop.models.crud import console_preference
+
+    console_preference.update(
+        db_session,
+        test_user,
+        revision=console_preference.get(db_session, test_user).revision,
+        changes={"new_console": True},
+    )
+    server = crud_mcp_server.create(
+        db_session,
+        obj_in=dict(
+            name="Example API",
+            account_id=test_user.account_id,
+            tool_prefix="edge",
+            url="https://mcp.cloudflare.com/mcp?private=withheld",
+            status="active",
+        ),
+    )
+    crud_mcp_tool.replace_inventory(
+        db_session,
+        server_id=server.id,
+        tools=[
+            dict(name=f"aaa_{i}", input_schema={}, discovered_at="2026-01-01")
+            for i in range(6)
+        ]
+        + [
+            dict(
+                name="execute",
+                input_schema={
+                    "type": "object",
+                    "required": ["code"],
+                    "properties": {"code": {"type": "string"}},
+                },
+                discovered_at="2026-01-01",
+            )
+        ],
+    )
+    db_session.commit()
+    params = {"tools": True, "server_id": str(server.id), "limit": 5}
+    ordinary = client.get(INVENTORY, params=params).json()["items"]
+    assert len(ordinary) == 5 and not any(item["code_executor"] for item in ordinary)
+    row = client.get(INVENTORY, params={**params, "sort": "executors"}).json()["items"][
+        0
+    ]
+    detail = client.get(f"{INVENTORY}/{row['id']}").json()
+    assert detail["inspection_profile"] == "cloudflare"
+    assert detail["name"] == "edge_execute"
+    editor = client.get(
+        "/api/v1/console/rules/detail",
+        params={"source": str(server.id), "tool": "edge_execute"},
+    ).json()
+    assert editor["tool"]["inspection_profile"] == "cloudflare"
+    assert editor["tool"]["id"] == f"{server.id}/execute"
+    picker = client.get(
+        "/api/v1/console/rules/directory", params={"kind": "tools", "q": "edge_execute"}
+    ).json()
+    assert row["inspection_profile"] == "cloudflare"
+    assert picker["items"][0]["inspection_profile"] == "cloudflare"
+    assert "private=withheld" not in str([row, detail, editor, picker])

@@ -47,6 +47,7 @@ export function workflowUsage(count: number | null): string {
 }
 
 export interface Tool {
+  inspection_profile?: 'cloudflare' | 'fetch' | 'unsupported' | null;
   id: string;
   name: string;
   revision: string;

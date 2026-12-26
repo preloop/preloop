@@ -5,6 +5,8 @@ import {
   hasPermission,
   type UserPermissions,
 } from '../permissions';
+import { canReviewToolRule } from '../utils/rule-authority';
+import { isUpstreamExecutor } from '../utils/upstream-executor';
 import { openRuleEditor } from '../utils/rule-motion';
 import { LitElement, html, css, nothing } from 'lit';
 import { ruleActionMeta } from '../utils/rule-actions';
@@ -516,6 +518,14 @@ export class ToolsEditorComponent extends LitElement {
     }
     .connection p {
       margin: 0.45rem 0;
+      overflow-wrap: anywhere;
+    }
+    .executor-review {
+      margin-top: var(--sl-spacing-medium);
+      padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+      border-inline-start: 3px solid var(--sl-color-primary-500);
+      background: var(--console-hover-tint);
+      font-size: var(--sl-font-size-small);
       overflow-wrap: anywhere;
     }
     .connection .facts {
@@ -1196,6 +1206,60 @@ export class ToolsEditorComponent extends LitElement {
             : 'Status unavailable';
   }
 
+  /** Coverage describes what can be inspected, never what the policy grants. */
+  private _renderExecutorReview(group: ToolGroup, readOnly: boolean) {
+    const server = group.server;
+    if (
+      this.mode !== 'global' ||
+      readOnly ||
+      server?.status !== 'active' ||
+      (server.auth_type === 'oauth' &&
+        server.connection_state !== 'connected') ||
+      !canReviewToolRule(this.permissions) ||
+      !this.can('view_tools') ||
+      !this.can('view_policies')
+    )
+      return nothing;
+    const executors = group.tools.filter(
+      (tool) =>
+        tool.is_enabled &&
+        !tool.missing_tool &&
+        !tool.shadowed &&
+        toolIsAvailable(tool) &&
+        isUpstreamExecutor(tool)
+    );
+    if (!executors.length) return nothing;
+    const button = html`<sl-button
+      data-protect-executor
+      size="small"
+      aria-label=${'Protect scripts on ' + server.name}
+      @click=${() => this.dispatchEvent(new CustomEvent('protect-executor', { detail: server.id }))}
+      >Protect scripts</sl-button
+    >`;
+    if (this.serverDirectory) return button;
+    return html`<div class="executor-review" data-executor-coverage>
+      <strong>Script execution</strong>
+      ${executors.map(
+        (tool) =>
+          html`<p>
+            <code>${tool.name}</code> ·
+            ${
+              tool.inspection_profile === 'cloudflare' ||
+              tool.inspection_profile === 'fetch' ||
+              (tool.inspection_profile === undefined && tool.code_inspection)
+                ? 'Preloop can identify supported requests in the source before forwarding it.'
+                : 'Preloop cannot identify requests with the current settings. Require approval or block the call.'
+            }
+          </p>`
+      )}
+      <p>
+        One decision covers the whole script. The provider runs it. Search has
+        separate rules.
+      </p>
+      ${button}
+    </div>`;
+  }
+
   private _renderConnection(group: ToolGroup, readOnly: boolean) {
     const server = group.server;
     if (!server) return nothing;
@@ -1279,6 +1343,7 @@ export class ToolsEditorComponent extends LitElement {
               >
             `
       }
+      ${this._renderExecutorReview(group, readOnly)}
     </section>`;
   }
 
@@ -1807,6 +1872,7 @@ export class ToolsEditorComponent extends LitElement {
                 })
               : this._noRulesSummary(group, readOnly)
           }
+          ${this._renderExecutorReview(group, readOnly)}
         </div>
         <button
           type="button"

@@ -49,6 +49,7 @@ describe('Write a rule · inspection and account settings', () => {
   let failed: boolean;
   let mismatch: boolean;
   let offered: CodePreset[];
+  let script = false;
   let ordered: CodePreset['rules'];
   let unavailable: boolean;
   let release: () => void;
@@ -93,6 +94,7 @@ describe('Write a rule · inspection and account settings', () => {
     localStorage.setItem('accessToken', 'test');
     calls = [];
     savedCaller = undefined;
+    script = false;
     offered = presets;
     ordered = [];
     unavailable = false;
@@ -155,7 +157,18 @@ describe('Write a rule · inspection and account settings', () => {
       if (path.endsWith('/detail')) {
         await detailPending;
         return Response.json({
-          tool: ordered.length ? { ...tool, revision: 'two' } : tool,
+          tool: script
+            ? {
+                ...tool,
+                id: 'reports/execute',
+                name: 'reports_execute',
+                fields: { code: 'string' },
+                inspection_profile: 'cloudflare',
+                revision: ordered.length ? 'two' : 'one',
+              }
+            : ordered.length
+              ? { ...tool, revision: 'two' }
+              : tool,
           rules: savedCaller
             ? [
                 {
@@ -251,6 +264,51 @@ describe('Write a rule · inspection and account settings', () => {
     await waitUntil(confirm);
     confirm()!.click();
   }
+
+  it('uses the original executor for previews and confirms all saved decisions in order', async () => {
+    script = true;
+    session.permissions = [...(session.permissions ?? []), 'manage_account'];
+    const name = 'reports_execute';
+    offered = [
+      {
+        name: 'Deny deletes, approve other writes',
+        tool: name,
+        checks: [],
+        rules: [
+          'code.requests.exists(r, r.method == "DELETE")',
+          'code.writes',
+          'code.read_only',
+        ].map((expression, i) => ({
+          id: 'code-' + i,
+          tool: name,
+          expression,
+          action: i === 0 ? 'deny' : i === 1 ? 'require_approval' : 'allow',
+          sentence: 'Example',
+          ticked: true,
+        })),
+      },
+    ];
+    const node = await mount('?source=reports&tool=reports%2Fexecute');
+    const panel = () =>
+      node.shadowRoot!.querySelector('code-rule-presets')?.shadowRoot;
+    await waitUntil(() => !!panel()?.querySelector('summary'));
+    const preview = node.shadowRoot!.querySelector(
+      'code-protection-preview'
+    ) as any;
+    expect(preview.toolId).to.equal('reports/execute');
+    expect(preview.profile).to.equal('cloudflare');
+    expect(panel()!.querySelector('summary')!.textContent).to.contain(
+      'Code inspection'
+    );
+    expect(changes()).to.be.empty;
+    panel()!.querySelector('summary')!.click();
+    panel()!.querySelector('sl-button')!.click();
+    await waitUntil(() => !!panel()?.querySelector('[role=status]'));
+    expect(ordered).to.deep.equal(offered[0].rules);
+    expect(
+      node.shadowRoot!.querySelector('code-protection-preview')
+    ).not.to.equal(preview);
+  });
 
   it('changes nothing for the account until the change is confirmed', async () => {
     const node = await mount('?source=reports&tool=reports_run_query');

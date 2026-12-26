@@ -44,6 +44,7 @@ export interface ToolRoute {
   coverage: 'with_rules' | 'no_rules' | 'disabled' | 'unknown';
   read_hint: boolean | null;
   code_executor?: boolean;
+  inspection_profile?: 'cloudflare' | 'fetch' | 'unsupported' | null;
   is_enabled: boolean;
   shadowed: boolean;
   approval: boolean;
