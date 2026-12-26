@@ -1036,6 +1036,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270310_mcp_code_execution",
         "20270311_mcp_code_reviews",
         "20270312_mcp_code_policy",
+        "20270313_mcp_code_flows",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

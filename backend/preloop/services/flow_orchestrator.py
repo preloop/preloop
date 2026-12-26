@@ -2556,6 +2556,15 @@ class FlowExecutionOrchestrator:
             flow_agent_type=self.flow.agent_type,
             flow_ai_model_id=self.flow.ai_model_id,
         )
+        if self.flow.agent_type == "mcp_code" or self.agent_type == "mcp_code":
+            if (
+                self.flow.agent_type != self.agent_type
+                or effective_ai_model_id
+                or MATRIX_OVERRIDES_KEY in (self.trigger_event_data or {})
+            ):
+                raise PermissionError(
+                    "Code flows cannot use model or matrix overrides."
+                )
         if matrix_overrides:
             logger.info(
                 "Matrix overrides for execution (batch %s, cell %s): "
@@ -13334,9 +13343,27 @@ class FlowExecutionOrchestrator:
             # Backport flows (issue #961) run no agent: the control plane
             # cherry-picks the merged change and opens the pull requests, so
             # a conflict can never be "resolved" by a model.
-            backport_plan = self._resolve_backport_plan()
-            report_run = self._plan_delivery_report_run()
-            if (
+            code_flow = self.flow.agent_type == "mcp_code"
+            backport_plan = None if code_flow else self._resolve_backport_plan()
+            report_run = None if code_flow else self._plan_delivery_report_run()
+            if code_flow:
+                from preloop.services.mcp_code_flow_runtime import run_code_flow
+
+                if self.runtime_session is None:
+                    raise PermissionError("Code flow runtime is unavailable.")
+                await self._update_execution_log(
+                    status="RUNNING",
+                    resolved_input_prompt="Reviewed Code Mode execution",
+                    model_output_summary=f"Owner review /console/code-executions/{self.execution_log.id}",
+                )
+                agent_result = await run_code_flow(
+                    self.db,
+                    self.flow,
+                    self.execution_log,
+                    self._orchestrator_worker_id,
+                    self.runtime_session.id,
+                )
+            elif (
                 backport_plan is None
                 and report_run is not None
                 and not report_run.calls_model

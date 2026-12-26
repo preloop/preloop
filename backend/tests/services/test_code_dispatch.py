@@ -18,6 +18,8 @@ from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.initialize_mcp import initialize_mcp_with_tools
 from preloop.services.mcp_client_pool import UpstreamToolContent
 
+_real_context = dynamic_fastmcp_http.get_current_user_context
+
 
 @pytest.fixture
 def two_servers(
@@ -323,3 +325,155 @@ async def test_reviewed_changes(
         duplicate = await client.call_tool_mcp("execute", payload)
         assert json.loads(duplicate.content[0].text)["duplicate"]
         assert effects == [{"issue": 42, "version": 2}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.getenv("PRELOOP_TEST_MCP_WORKER") != "1", reason="Local Docker")
+@pytest.mark.parametrize(
+    ("write", "scheduled"),
+    [(False, False), (True, False), pytest.param(False, True, id="scheduled")],
+)
+async def test_promoted_dispatch(
+    write: bool,
+    scheduled: bool,
+    two_servers: tuple[Any, UserContext, AsyncMock, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    approval_db_engine: Engine,
+) -> None:
+    """Promote a completed workflow, activate and run with a fresh execution key."""
+    from preloop.api.endpoints import mcp_code_flows as api
+    from preloop.services import (
+        flow_execution_dispatcher as dispatcher,
+        flow_trigger_service as triggers,
+    )
+    from preloop.services.flow_execution_runner import claim_and_run_execution
+    from preloop.services import mcp_code_flow_runtime as runtime
+
+    monkeypatch.setenv("PRELOOP_CODE_FLOWS", "1")
+    gateway, caller, upstream, allowed = two_servers
+    owner = UserContext(caller.user_id, caller.account_id, "member")
+    if write:
+        caller.api_key_id = str(uuid4())
+        monkeypatch.setenv(
+            "PRELOOP_CODE_WRITES",
+            json.dumps({caller.account_id: {allowed[0]: {"close_issue": "version"}}}),
+        )
+
+    async def perform(name: str, args: dict, **kw: Any) -> UpstreamToolContent:
+        if write:
+            assert kw["reviewed_write"] and await kw["before_dispatch"]()
+        return UpstreamToolContent([], structured_content={"items": [42]})
+
+    async def approve(task: asyncio.Task[Any], key: UUID, issue: int) -> None:
+        async with asyncio.timeout(18):
+            while write and not task.done():
+                view = await mcp_code_trace.status(owner, key)
+                if view and view.approval:
+                    assert upstream.call_tool.await_count == (0 if issue == 1 else 1)
+                    assert view.approval.calls[0]["arguments"] == {
+                        "issue": issue,
+                        "version": 2,
+                    }
+                    await mcp_code_trace.decide(owner, key, view.approval.digest, True)
+                    return
+                await asyncio.sleep(0.05)
+
+    upstream.call_tool.side_effect = perform
+    async with Client(gateway) as client:
+        found = await client.call_tool_mcp(
+            "search", {"query": "close_issue" if write else "linked"}
+        )
+        key = json.loads(found.content[0].text)["tools"][0]["id"]
+        source = f'async (tools, inputs) => tools.call("{key}", {{issue: inputs.issue ?? 1}})'
+        if write:
+            source = f'async (tools, inputs) => {{await tools.propose("{key}", {{issue: inputs.issue ?? 1, version:2}}); return true}}'
+        original = uuid4()
+        task = asyncio.create_task(
+            client.call_tool_mcp(
+                "execute",
+                {
+                    "source": source,
+                    "request_id": str(original),
+                    "mode": "plan" if write else "read",
+                },
+            )
+        )
+        await approve(task, original, 1)
+        reply = await task
+        assert json.loads(reply.content[0].text)["state"] == "completed"
+    monkeypatch.setattr(dynamic_fastmcp_http, "get_current_user_context", _real_context)
+    with Session(approval_db_engine) as db:
+        user = crud.crud_user.get(db, id=UUID(caller.user_id))
+        assert user
+        draft = api.save_code_flow(
+            execution_id=original,
+            body=api.SaveRequest(
+                name="Report",
+                source=source,
+                inputs={"issue": 17},
+                schedule_config={"type": "cron", "expr": "0 8 * * *", "timezone": "UTC"}
+                if scheduled
+                else None,
+            ),
+            db=db,
+            current_user=user,
+        )
+        assert not draft.is_enabled
+        active = api.activate_code_flow(
+            flow_id=draft.flow_id,
+            body=api.Activation(revision=draft.revision, digest=draft.digest),
+            db=db,
+            current_user=user,
+        )
+        flow = crud.crud_flow.get(db, id=active.flow_id, account_id=user.account_id)
+        assert flow and runtime.admit(db, flow, owner_id=user.id) == active.revision
+        bus = AsyncMock()
+        monkeypatch.setattr(triggers, "get_nats_client", AsyncMock(return_value=bus))
+        monkeypatch.setattr(dispatcher, "flow_execution_worker_enabled", lambda: True)
+        handoff = AsyncMock()
+        monkeypatch.setattr(dispatcher, "dispatch_execute", handoff)
+        if scheduled:
+            tick = triggers.FlowTriggerService(db).run_scheduled_tick
+            for revision in (None, draft.revision):
+                assert (
+                    await tick(flow.id, expected_code_revision=revision)
+                    == "suppressed_disabled"
+                )
+            handoff.assert_not_awaited()
+            assert (
+                await tick(flow.id, expected_code_revision=active.revision)
+                == "triggered"
+            )
+            receipt = {"id": str(handoff.await_args.args[0])}
+        else:
+            receipt = await triggers.FlowTriggerService(db).trigger_flow(
+                flow_id=flow.id,
+                authorization_context=triggers.AuthorizationContext(
+                    account_id=user.account_id, db=db, user=user
+                ),
+                validate_manual_payload=True,
+                evaluate_precheck=True,
+            )
+        handoff.assert_awaited_once()
+        run = asyncio.create_task(
+            claim_and_run_execution(receipt["id"], nats_client=bus)
+        )
+        await approve(run, UUID(receipt["id"]), 17)
+        result = await run
+        execution = crud.crud_flow_execution.get(
+            db, id=UUID(receipt["id"]), account_id=user.account_id, refresh=True
+        )
+        assert execution.status == "SUCCEEDED", (
+            result,
+            execution.error_message,
+            execution.model_output_summary,
+        )
+        if write:
+            assert [x.args for x in upstream.call_tool.await_args_list] == [
+                ("close_issue", {"issue": i, "version": 2}) for i in (1, 17)
+            ]
+            return
+        assert [x.args for x in upstream.call_tool.await_args_list] == [
+            ("linked", {"issue": 1}),
+            ("linked", {"issue": 17}),
+        ]

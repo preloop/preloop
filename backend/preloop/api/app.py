@@ -1163,6 +1163,7 @@ def _register_control_plane_routes(
         issues,
         kill_switch,
         mcp_code_executions,
+        mcp_code_flows,
         mcp_servers,
         upstream_connections,
         notification_preferences,
@@ -1425,6 +1426,7 @@ def _register_control_plane_routes(
 
     app.include_router(connected_mcp_clients.router, prefix="/api/v1")
     app.include_router(mcp_code_executions.router, prefix="/api/v1")
+    app.include_router(mcp_code_flows.router, prefix="/api/v1")
     app.include_router(
         mcp_servers.router,
         prefix="/api/v1",
