@@ -1,4 +1,5 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { invalidateApiCaches } from '../../api';
 import {
   mockApi,
   signInForTest,
@@ -44,6 +45,11 @@ const finding: GovernanceFinding = {
   created_at: '2026-10-12T07:01:00Z',
 };
 const BASE = '/api/v1/governance-review';
+
+// Each case's mock API must supply its own profile and feature flags.
+beforeEach(() => {
+  invalidateApiCaches();
+});
 
 describe('Governance findings', () => {
   let api: MockApi;
@@ -378,6 +384,7 @@ describe('Governance findings', () => {
       ],
     });
     const el = await mount('finding-1');
+    expect(api.callsTo('/api/v1/auth/users/me')).to.have.length(1);
     expect(el.shadowRoot!.querySelector('[data-dismiss]')).to.equal(null);
     expect(el.shadowRoot!.textContent).not.to.contain('Spend est.');
     expect(el.shadowRoot!.textContent).not.to.contain('$0.012');
