@@ -151,7 +151,9 @@ has three effects:
 - When the worker was started with `--task`, an earlier question of that task
   leaves the Inbox, because the task has a newer run.
 - The parent session, if it is still open, gets a note that the worker runs
-  again and why, so that it does not start the task a second time.
+  again and why, so that it does not start the task a second time. The note is
+  written once the prompt that continues the worker was accepted. A prompt that
+  is refused leaves no record and no note.
 
 No supervisor process watches a continued worker. Its record ends when the turn
 that the answer started ends. If the worker did not report by then, it shows as

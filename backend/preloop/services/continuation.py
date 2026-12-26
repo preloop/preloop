@@ -1110,6 +1110,7 @@ def control_delivery(
     hold: Callable[[Step], tuple[str | None, datetime | None]],
     metadata: Callable[[Step], dict[str, Any]] | None = None,
     compose: Callable[[Step, str, dict[str, Any]], str] | None = None,
+    continued: ContinuedWorker | None = None,
 ) -> Delivery:
     """Send through Agent Control, as a person at the console would.
 
@@ -1125,6 +1126,9 @@ def control_delivery(
         metadata: Extra command metadata for a resumed or started session.
         compose: Rewrites the text of a resumed or started session once that
             metadata is known (a continued worker is told how to report).
+        continued: The records ``metadata`` wrote for a worker that runs
+            again. Each is taken back when its prompt is refused, and its
+            parent is told once the prompt was accepted.
 
     Returns:
         The delivery.
@@ -1238,7 +1242,18 @@ def control_delivery(
             )
         )
         message._server_metadata = extra
-        sent = prompt(step.agent_id, message)
+        try:
+            sent = prompt(step.agent_id, message)
+        except Exception:
+            if continued is not None:
+                # The prompt route can commit on its way to a refusal: the
+                # audit of an owner's consent does. A rollback alone would
+                # then leave the record of a worker that got no command.
+                db.rollback()
+                continued.refused(extra)
+            raise
+        if continued is not None:
+            continued.accepted(extra)
         queued = sent.delivery == "queued"
         reason = sent.delivery_message or sent.control_offline_reason
         session_id = sent.target_session_id or sent.runtime_session_id
@@ -1326,6 +1341,26 @@ def is_flow_run(request: Any) -> bool:
     return bool(getattr(request, "execution_id", None))
 
 
+def only_recorded(request: Any) -> bool:
+    """Whether the asking agent said that the answer is only to be recorded.
+
+    A human item declares how its work goes on (``continuation.mode``). With
+    ``record`` the agent does not wait for the answer and no later session is
+    owed it, so a person's answer must not prompt, resume or start anything.
+
+    Args:
+        request: The approval request.
+
+    Returns:
+        True for a human item in ``record`` mode.
+    """
+    if getattr(request, "item_kind", None) is None:
+        return False
+    from preloop.services import human_items
+
+    return (human_items.continuation_of(request).get("mode") or "waiting") == "record"
+
+
 def continues(request: Any) -> bool:
     """Whether a decision on this request can continue anything at all.
 
@@ -1334,11 +1369,13 @@ def continues(request: Any) -> bool:
 
     Returns:
         False for a flow run (a parked run resumes as before, a finished run
-        is not restarted) and for a request without a session.
+        is not restarted), for a request without a session, and for a human
+        item that its agent only wants recorded.
     """
     return (
         not is_flow_run(request)
         and getattr(request, "runtime_session_id", None) is not None
+        and not only_recorded(request)
     )
 
 
@@ -1646,38 +1683,107 @@ def client_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in metadata.items() if key not in server_only}
 
 
-def continue_worker(
-    db: Session, spawn: Any, step: Step, *, summary: str
-) -> tuple[Any, dict[str, Any]]:
-    """Record the new invocation of a worker that is resumed or restarted.
+class ContinuedWorker:
+    """The new records of a worker that a decision resumes or starts again.
 
     A finalized invocation takes no further result. The worker therefore
     reports on a record of its own, under the same parent and task, which
-    also closes its earlier question. The parent is told, so that it does
-    not start the task a second time.
+    also closes its earlier question. That record is written before the
+    prompt is sent, because the prompt names it and the command carries its
+    ticket. Two things follow from the order:
 
-    Args:
-        db: Database session.
-        spawn: The invocation that asked and ended.
-        step: The resume or start that continues it.
-        summary: What the parent reads about why the worker runs again.
-
-    Returns:
-        The new invocation and the command metadata that names it.
+    * A prompt that is refused takes its record back. The prompt route can
+      commit before it refuses, so a rollback is not enough.
+    * The parent is told that the worker runs again only once the prompt was
+      accepted, so that it is never told about a run that did not start.
     """
-    from preloop.models.crud import session_supervision
 
-    fresh, ticket = session_supervision.continue_spawn(
-        db,
-        spawn,
-        runtime_session_id=spawn.runtime_session_id if step.action == RESUME else None,
-    )
-    if spawn.parent_session_id is not None:
-        _tell_parent(db, spawn, fresh, summary)
-    return fresh, {TICKET_KEY: ticket}
+    def __init__(self, db: Session, spawn: Any) -> None:
+        """Remember whose records these are.
+
+        Args:
+            db: Database session of the delivery.
+            spawn: The invocation that asked and ended.
+        """
+        self._db = db
+        self._spawn = spawn
+        self._account_id = spawn.account_id
+        self._parent_session_id = spawn.parent_session_id
+        self._alias = spawn.alias
+        #: Ticket -> the new record's id, and what the parent reads about it.
+        self._staged: dict[str, tuple[Any, str]] = {}
+
+    def stage(self, step: Step, *, summary: str) -> dict[str, Any]:
+        """Write the record for one resume or start, before its prompt.
+
+        Args:
+            step: The resume or start that continues the worker.
+            summary: What the parent reads about why the worker runs again.
+
+        Returns:
+            The command metadata that names the record.
+        """
+        from preloop.models.crud import session_supervision
+
+        fresh, ticket = session_supervision.continue_spawn(
+            self._db,
+            self._spawn,
+            runtime_session_id=(
+                self._spawn.runtime_session_id if step.action == RESUME else None
+            ),
+        )
+        self._staged[ticket] = (fresh.id, summary)
+        return {TICKET_KEY: ticket}
+
+    def report_as(self, extra: dict[str, Any]) -> Any:
+        """The id the worker reports on, for the command with ``extra``."""
+        staged = self._staged.get(str(extra.get(TICKET_KEY)))
+        return staged[0] if staged else None
+
+    def accepted(self, extra: dict[str, Any]) -> None:
+        """Tell the parent about the run whose prompt was accepted."""
+        staged = self._staged.get(str(extra.get(TICKET_KEY)))
+        if staged is None or self._parent_session_id is None:
+            return
+        _tell_parent(
+            self._db,
+            account_id=self._account_id,
+            parent_session_id=self._parent_session_id,
+            alias=self._alias,
+            fresh_id=staged[0],
+            summary=staged[1],
+        )
+
+    def refused(self, extra: dict[str, Any]) -> None:
+        """Take back the record of a prompt that was refused. Never raises.
+
+        The session has been rolled back. The record is still there when the
+        prompt route committed before it refused, and is removed for good.
+        """
+        from preloop.models.crud import session_supervision
+
+        ticket = str(extra.get(TICKET_KEY) or "")
+        if self._staged.pop(ticket, None) is None:
+            return
+        try:
+            session_supervision.finish_continued(
+                self._db, self._account_id, ticket, failed=True, started=False
+            )
+            self._db.commit()
+        except Exception:  # noqa: BLE001 - the refusal is what the caller reads
+            self._db.rollback()
+            logger.error("Could not remove the record of a refused worker prompt")
 
 
-def _tell_parent(db: Session, spawn: Any, fresh: Any, summary: str) -> None:
+def _tell_parent(
+    db: Session,
+    *,
+    account_id: Any,
+    parent_session_id: Any,
+    alias: Any,
+    fresh_id: Any,
+    summary: str,
+) -> None:
     """Leave a note for the parent of a worker that runs again. Never raises."""
     from preloop.models.crud import crud_agent_control_command, crud_runtime_session
     from preloop.services import operator_notes
@@ -1685,8 +1791,8 @@ def _tell_parent(db: Session, spawn: Any, fresh: Any, summary: str) -> None:
     try:
         parent = crud_runtime_session.get_account_session(
             db,
-            account_id=str(spawn.account_id),
-            runtime_session_id=str(spawn.parent_session_id),
+            account_id=str(account_id),
+            runtime_session_id=str(parent_session_id),
         )
         if parent is None or parent.ended_at is not None:
             return
@@ -1694,14 +1800,14 @@ def _tell_parent(db: Session, spawn: Any, fresh: Any, summary: str) -> None:
         expires = now + timedelta(seconds=operator_notes.DEFAULT_NOTE_TTL_SECONDS)
         note_id = operator_notes.new_note_id()
         body = (
-            f"[preloop] Subsession {spawn.alias} runs again ({fresh.id}). {summary} "
+            f"[preloop] Subsession {alias} runs again ({fresh_id}). {summary} "
             "Do not start this task a second time; its result will be reported "
             "here."
         )[: operator_notes.MAX_NOTE_BODY_CHARS]
         author = "Preloop session supervision"
         crud_agent_control_command.create_note(
             db,
-            account_id=spawn.account_id,
+            account_id=account_id,
             managed_agent_id=None,
             runtime_session_id=parent.id,
             note_id=note_id,
@@ -1725,7 +1831,7 @@ def _tell_parent(db: Session, spawn: Any, fresh: Any, summary: str) -> None:
             commit=False,
         )
     except Exception:  # noqa: BLE001 - the worker continues either way
-        logger.error("Could not tell the parent that worker %s runs again", spawn.id)
+        logger.error("Could not tell the parent that worker %s runs again", fresh_id)
 
 
 def continue_request(request_id: UUID, account_id: Any) -> dict[str, Any] | None:
@@ -1855,27 +1961,30 @@ def _continue_claimed(
             return said[: -len(waits)] + RECORDED_WORDS, None
         return RECORDED_WORDS, None
 
-    reports: dict[str, Any] = {}
+    again = (
+        ContinuedWorker(db, spawn)
+        if spawn is not None and spawn.finalized_at is not None
+        else None
+    )
 
     def metadata(chosen: Step) -> dict[str, Any]:
         extra: dict[str, Any] = {REQUEST_KEY: str(request.id)}
-        if spawn is not None and spawn.finalized_at is not None:
+        if again is not None:
             verb = "resumed" if chosen.action == RESUME else "started again"
-            fresh, named = continue_worker(
-                db,
-                spawn,
-                chosen,
-                summary=(
-                    f"It was {verb} after {decider_name(user)} "
-                    f"{'approved' if approved else 'declined'} a request it made."
-                ),
+            extra.update(
+                again.stage(
+                    chosen,
+                    summary=(
+                        f"It was {verb} after {decider_name(user)} "
+                        f"{'approved' if approved else 'declined'} a request "
+                        "it made."
+                    ),
+                )
             )
-            reports[named[TICKET_KEY]] = fresh.id
-            extra.update(named)
         return extra
 
     def compose(chosen: Step, text: str, extra: dict[str, Any]) -> str:
-        report_as = reports.get(str(extra.get(TICKET_KEY)))
+        report_as = again.report_as(extra) if again is not None else None
         return text + report_line(report_as) if report_as else text
 
     delivery = control_delivery(
@@ -1885,6 +1994,7 @@ def _continue_claimed(
         hold=hold,
         metadata=metadata,
         compose=compose,
+        continued=again,
     )
     hold_step = _hold(facts, None)
     receipt = carry_out(

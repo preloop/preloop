@@ -197,8 +197,15 @@ class Sent:
         hold: Any,
         metadata: Any = None,
         compose: Any = None,
+        continued: Any = None,
     ) -> continuation.Delivery:
         """Stand in for ``continuation.control_delivery``."""
+
+        def refused(extra: dict[str, Any], reason: str) -> Any:
+            if continued is not None:
+                db.rollback()
+                continued.refused(extra)
+            return continuation.DeliveryError(reason)
 
         def started(kind: str) -> Any:
             def send(step: continuation.Step, text: str) -> tuple[str, bool, None, Any]:
@@ -208,11 +215,11 @@ class Sent:
                 if kind in self.refuse:
                     # As the prompt route does when it refuses.
                     db.rollback()
-                    raise continuation.DeliveryError(f"The {kind} was refused")
+                    raise refused(extra, f"The {kind} was refused")
                 if user is None:
-                    raise continuation.DeliveryError(
-                        "Only a signed-in person can send a prompt."
-                    )
+                    raise refused(extra, "Only a signed-in person can send a prompt.")
+                if continued is not None:
+                    continued.accepted(extra)
                 self.calls.append((kind, step, text, extra))
                 session_id = step.session_id if kind == "resume" else None
                 return f"cmd-{kind}", False, None, session_id

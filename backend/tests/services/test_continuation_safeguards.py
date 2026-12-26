@@ -513,3 +513,144 @@ def test_a_claim_left_by_a_crash_stops_counting_as_in_flight() -> None:
     assert not c.in_flight(SimpleNamespace(rule_context={c.RECEIPT_KEY: {}}), now)
     assert not c.in_flight(SimpleNamespace(rule_context=None), now)
     assert c.stored_receipt(claimed(now)) is None
+
+
+# --- A prompt that was refused leaves nothing behind -------------------------
+
+
+def _as_a_route_does(call: Any) -> Any:
+    """Run on a worker thread of an event loop, where a decision route runs."""
+    import anyio
+
+    async def main() -> Any:
+        return await anyio.to_thread.run_sync(call)
+
+    return anyio.run(main)
+
+
+def _worker_asked(
+    db: Session, owner: models.ManagedAgent
+) -> tuple[models.RuntimeSession, models.SessionSpawn, models.ApprovalRequest]:
+    """An ended worker under an open parent, and the call it left."""
+    parent = session(db, owner, ended_at=None)
+    worker = session(db, owner, parent_session_id=parent.id)
+    first = spawn(db, worker)
+    return parent, first, approval(db, worker, owner)
+
+
+def _notes_for(db: Session, parent: models.RuntimeSession) -> list[Any]:
+    return (
+        db.query(models.AgentControlCommand)
+        .filter_by(runtime_session_id=parent.id, kind="note")
+        .all()
+    )
+
+
+def test_a_refused_prompt_leaves_no_record_and_no_word_to_the_parent(
+    db_session: Session,
+    test_user: models.User,
+    owner: models.ManagedAgent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The prompt route can commit before it refuses: its consent audit does.
+
+    Whatever was written for a worker that then got no command would stay:
+    a record that hides the earlier question, and a note that tells the
+    parent the worker runs again.
+    """
+    from fastapi import HTTPException
+
+    from preloop.api.endpoints import agent_control
+
+    async def refuses(*, db: Session, **_: Any) -> None:
+        db.commit()
+        raise HTTPException(409, "The agent is busy.")
+
+    monkeypatch.setattr(agent_control, "_route_managed_agent_prompt", refuses)
+    parent, first, row = _worker_asked(db_session, owner)
+
+    receipt = _as_a_route_does(lambda: decide(db_session, row, test_user))
+
+    assert receipt is not None and receipt["action"] == "hold"
+    assert receipt["fallback_from"] == ["resume", "start"]
+    continued = (
+        db_session.query(models.SessionSpawn)
+        .filter_by(continued_from_id=first.id)
+        .all()
+    )
+    assert continued == [], "neither the resume nor the start left a record"
+    assert _notes_for(db_session, parent) == []
+
+
+def test_the_parent_is_told_once_the_prompt_was_accepted(
+    db_session: Session,
+    test_user: models.User,
+    owner: models.ManagedAgent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One record and one note, for the prompt that went out."""
+    from preloop.api.endpoints import agent_control
+
+    seen: list[int] = []
+
+    async def accepts(*, db: Session, request: Any, **_: Any) -> Any:
+        # Nothing was said to the parent before the route took the prompt.
+        seen.append(len(_notes_for(db, parent)))
+        db.commit()
+        return SimpleNamespace(
+            delivery="sent",
+            delivery_message=None,
+            control_offline_reason=None,
+            target_session_id=request.target_session_id,
+            runtime_session_id=request.target_session_id,
+            command_id="cmd-1",
+        )
+
+    monkeypatch.setattr(agent_control, "_route_managed_agent_prompt", accepts)
+    parent, first, row = _worker_asked(db_session, owner)
+
+    receipt = _as_a_route_does(lambda: decide(db_session, row, test_user))
+
+    assert receipt is not None and receipt["action"] == "resume"
+    assert seen == [0]
+    [fresh] = (
+        db_session.query(models.SessionSpawn)
+        .filter_by(continued_from_id=first.id)
+        .all()
+    )
+    [note] = _notes_for(db_session, parent)
+    assert f"runs again ({fresh.id})" in note.body
+
+
+# --- An item its agent only wants recorded -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("mode", "continued"), [("record", False), ("resume", True), (None, True)]
+)
+def test_an_item_that_is_only_recorded_resumes_and_starts_nothing(
+    db_session: Session,
+    test_user: models.User,
+    owner: models.ManagedAgent,
+    asker: models.RuntimeSession,
+    sent: Sent,
+    mode: str | None,
+    continued: bool,
+) -> None:
+    """``continuation.mode: record`` means the agent does not wait for it."""
+    row = approval(db_session, asker, owner)
+    row.tool_name = "ask_user"
+    row.item_kind = "decide"
+    row.tool_args = {
+        "question": "Ship it?",
+        **({"continuation": {"mode": mode, "brief": "then tag it"}} if mode else {}),
+    }
+    db_session.flush()
+
+    assert c.continues(row) is continued
+    facts = c.facts_for_request(db_session, row, test_user, decided=True)
+    assert (facts is not None) is continued
+    receipt = decide(db_session, row, test_user)
+    assert (receipt is not None) is continued
+    if not continued:
+        assert sent.calls == []

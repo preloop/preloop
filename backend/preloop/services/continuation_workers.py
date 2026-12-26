@@ -339,25 +339,22 @@ def answer_question(
         raise NobodyLeftError()
     plan = plan_rules.decide(facts)
     step = plan.choose(choice)
-    reports: dict[str, Any] = {}
+    again = plan_rules.ContinuedWorker(db, spawn)
 
     def metadata(chosen: Step) -> dict[str, Any]:
         verb = "resumed" if chosen.action == RESUME else "started again"
-        fresh, named = plan_rules.continue_worker(
-            db,
-            spawn,
+        named = again.stage(
             chosen,
             summary=(
                 f"It was {verb} after {plan_rules.decider_name(user)} answered "
                 "its question."
             ),
         )
-        reports[named[TICKET_KEY]] = fresh.id
         return {QUESTION_KEY: str(spawn.id), **named}
 
     def compose(chosen: Step, text: str, extra: dict[str, Any]) -> str:
         words = plan_rules.worker_words(
-            spawn, outcome, answer, report_as=reports.get(str(extra.get(TICKET_KEY)))
+            spawn, outcome, answer, report_as=again.report_as(extra)
         )
         return words.resume if chosen.action == RESUME else words.start
 
@@ -368,6 +365,7 @@ def answer_question(
         hold=lambda kept: (None, None),
         metadata=metadata,
         compose=compose,
+        continued=again,
     )
     words = plan_rules.worker_words(spawn, outcome, answer)
     kept: dict[str, str] = {}
@@ -613,23 +611,25 @@ def _start_again(
     if start is None:
         return None
     text = str((command.envelope.get("payload") or {}).get("text") or "")
-    reports: dict[str, Any] = {}
+    again = (
+        plan_rules.ContinuedWorker(db, spawn)
+        if spawn is not None and spawn.finalized_at is not None
+        else None
+    )
 
     def metadata(chosen: Step) -> dict[str, Any]:
         named: dict[str, Any] = {FALLBACK_KEY: RESUME, **extra}
-        if spawn is not None and spawn.finalized_at is not None:
-            fresh, ticket = plan_rules.continue_worker(
-                db,
-                spawn,
-                chosen,
-                summary="It could not be resumed, so a new session continues it.",
+        if again is not None:
+            named.update(
+                again.stage(
+                    chosen,
+                    summary="It could not be resumed, so a new session continues it.",
+                )
             )
-            reports[ticket[TICKET_KEY]] = fresh.id
-            named.update(ticket)
         return named
 
     def compose(chosen: Step, body: str, named: dict[str, Any]) -> str:
-        report_as = reports.get(str(named.get(TICKET_KEY)))
+        report_as = again.report_as(named) if again is not None else None
         body = body.partition(plan_rules.REPORT_MARK)[0]
         return body + (plan_rules.report_line(report_as) if report_as else "")
 
@@ -640,6 +640,7 @@ def _start_again(
         hold=lambda kept: (None, None),
         metadata=metadata,
         compose=compose,
+        continued=again,
     )
     try:
         sent, queued, reason, _ = delivery.start(

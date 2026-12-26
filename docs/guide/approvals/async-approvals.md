@@ -331,6 +331,10 @@ Flow runs keep their own rules. A parked run resumes with the decision as
 before, and a finished run is not started again by a late answer. Their items
 carry no `if_decided`.
 
+The same holds for an item whose agent asked only for a record of the answer
+(`continuation.mode` is `record`). The agent does not wait for it, so the
+answer is stored and nothing is sent, resumed or started.
+
 When a session ends, Preloop closes the native calls its permission hook left
 waiting, with the reason that the session ended. A call stays open only while a
 decision could still resume the session or start a new one in its place.

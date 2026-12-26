@@ -252,6 +252,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with an agent's own key or a chat command never resumes or starts a session.
   Sending a decision to an open session needs the permission to send prompts to
   agents.
+- An item whose agent asked only for a record of the answer
+  (`continuation.mode: record`) carries no `if_decided`, and its answer
+  resumes or starts nothing.
 - The session that continues is told which words the person typed, which ones
   Preloop recorded for them, and when the approval route hides the comment.
 - A continued Codex worker runs in the sandbox of the Agent Control plugin
