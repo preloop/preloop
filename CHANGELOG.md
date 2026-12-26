@@ -20,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reserved for a person are listed with their form and stay refused. Deleting
   anything, deactivating a person and editing a flow beyond its name,
   description, schedule and on/off state are made in the console. What another
-  person typed to an agent, a session or a run is not sent to it, nor are the
-  titles of other people's sessions and notes.
+  person typed to an agent, a session or a run is not sent to it, nor are
+  session titles, aliases, search matches and other people's notes.
 - Preloop agent: a turn stops at 30 tool calls, 12 model requests and 3 review
   cards, and a person at 200 changes a day. The panel shows money spent apart
   from money reserved by requests in progress, labels amounts on your own

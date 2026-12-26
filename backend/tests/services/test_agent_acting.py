@@ -49,6 +49,10 @@ from preloop.models.crud import agent_reservation as ledger
 from preloop.models.crud import flow_conversation as threads
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
+from preloop.schemas.gateway_usage import (
+    AccountRuntimeSessionListResponse,
+    RuntimeSessionSummary,
+)
 from preloop.services import (
     agent_guard,
     agent_holds,
@@ -1992,6 +1996,8 @@ UPDATE_ISSUE = _op("PUT", "issues/{issue_id}")
 DELETE_FLOW = _op("DELETE", "flows/{flow_id}")
 NOTES = _op("GET", "operator-notes")
 AGENT_SESSIONS = _op("GET", "agent-sessions")
+RUNTIME_SESSIONS = _op("GET", "runtime-sessions")
+MODEL_SESSIONS = _op("GET", "ai-models/{model_id}/runtime-sessions")
 CONVERSATIONS = _op("GET", "flow-conversations")
 # Made-up values, built from parts so that none is a literal that looks
 # like a credential.
@@ -2232,6 +2238,126 @@ def test_titles_and_notes_another_person_typed_are_rows_only() -> None:
         table.operations[NOTES], ReadKind.CONTENT, {}, [note(me, "my own note")]
     )
     assert "my own note" not in json.dumps(nobody)
+
+
+def test_a_session_search_returns_rows_without_what_matched() -> None:
+    """A search of sessions names the sessions, never the text it found."""
+    me, session = uuid4(), str(uuid4())
+    row = RuntimeSessionSummary.model_validate(
+        {
+            "id": session,
+            "session_source_type": "cli",
+            "session_source_id": "source-1",
+            "title": TRANSCRIPT,
+            "alias": TRANSCRIPT,
+            "first_prompt": TRANSCRIPT,
+            "summary": TRANSCRIPT,
+            "started_at": "2026-01-01T00:00:00Z",
+            "agent_name": "Example agent",
+            "flow_name": "Review",
+            "activity_status": "idle",
+            "token_usage": {},
+            "terminal_location": {
+                "multiplexer": "herdr",
+                "workspace_id": "w1",
+                "tab_id": "t1",
+                "pane_id": "p1",
+                "pane_label": TRANSCRIPT,
+                "tab_label": TRANSCRIPT,
+                "workspace_label": TRANSCRIPT,
+                "terminal_title": TRANSCRIPT,
+                "state": "idle",
+                "device_id": "device-1",
+                "observed_at": "2026-01-01T00:00:00Z",
+            },
+        }
+    )
+    reply = AccountRuntimeSessionListResponse(
+        period_start=datetime(2026, 1, 1, tzinfo=UTC),
+        period_end=datetime(2026, 1, 2, tzinfo=UTC),
+        query="letter",
+        items=[row],
+        related_sessions=[row],
+        matching_snippets={session: TRANSCRIPT},
+        matching_turns={session: "turn-" + TRANSCRIPT},
+        content_search={
+            "results": [
+                {
+                    "runtime_session_id": session,
+                    "snippets": [{"text": TRANSCRIPT, "source_kind": "tool_call"}],
+                }
+            ]
+        },
+    ).model_dump(mode="json")
+    assert json.dumps(reply).count(TRANSCRIPT) > 10
+    table = _table()
+    for operation in (RUNTIME_SESSIONS, MODEL_SESSIONS):
+        shown = agent_reads.present(
+            table.operations[operation],
+            ReadKind.PLAIN,
+            {"query": {"query": "letter"}},
+            reply,
+            me,
+        )
+        assert TRANSCRIPT not in json.dumps(shown)
+        data = shown["data"]
+        for gone in ("matching_snippets", "matching_turns", "content_search"):
+            assert gone not in data
+        (item,) = data["items"]
+        # The row itself still travels: which session, whose agent, its state.
+        assert item["id"] == session and item["agent_name"] == "Example agent"
+        assert item["flow_name"] == "Review" and item["activity_status"] == "idle"
+        assert item["started_at"].startswith("2026-01-01")
+        assert item["terminal_location"]["pane_id"] == "p1"
+        assert shown["open_in_console"].startswith("/console/")
+
+
+def test_text_in_a_session_row_travels_only_under_a_reviewed_name() -> None:
+    """A field added to a session row later is closed until it is reviewed."""
+    me, session = uuid4(), str(uuid4())
+    table = _table()
+    shown = agent_reads.present(
+        table.operations[AGENT_SESSIONS],
+        ReadKind.PLAIN,
+        {},
+        {
+            "items": [
+                {
+                    "runtime_session_id": session,
+                    "status": "idle",
+                    "agent_name": "Example agent",
+                    "started_at": "2026-01-01T00:00:00Z",
+                    "tool_call_count": 3,
+                    "is_active_now": True,
+                    "latest_goal": TRANSCRIPT,
+                    "highlights": [TRANSCRIPT, session, 4],
+                    "by_session": {session: TRANSCRIPT},
+                    "counts": {"plans": 2},
+                    "nested": {"status": "ended", "words": TRANSCRIPT},
+                }
+            ]
+        },
+        me,
+    )
+    assert shown["data"]["items"] == [
+        {
+            "runtime_session_id": session,
+            "status": "idle",
+            "agent_name": "Example agent",
+            "started_at": "2026-01-01T00:00:00Z",
+            "tool_call_count": 3,
+            "is_active_now": True,
+            "highlights": [session, 4],
+            "by_session": {},
+            "counts": {"plans": 2},
+            "nested": {"status": "ended"},
+        }
+    ]
+    # Only session rows are held to the list. Other data keeps its fields.
+    users = agent_reads.present(
+        table.operations[USERS], ReadKind.PLAIN, {}, [{"latest_goal": "Ship it"}], me
+    )
+    assert users["data"] == [{"latest_goal": "Ship it"}]
 
 
 @pytest.mark.asyncio
