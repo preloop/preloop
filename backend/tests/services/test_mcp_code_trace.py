@@ -1,7 +1,9 @@
-"""Read-only execution storage and controls with isolated short-lived sessions."""
+"""Execution storage and controls with isolated short-lived sessions."""
 
+import asyncio
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
+from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
 import pytest
@@ -19,6 +21,7 @@ from preloop.services import db_executor
 from preloop.services import mcp_code_trace as traces
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.mcp_code_catalog import CodeEntry
+from preloop.services.mcp_code_changes import FrozenCall
 
 
 def _identity_dependency(other: UserContext) -> Callable[[], UserContext]:
@@ -198,3 +201,247 @@ async def test_machine_and_unavailable_store(
     with pytest.raises(traces.TraceUnavailableError) as failure:
         await trace.claim(None)
     assert "private" not in str(failure.value)
+
+
+def _write() -> FrozenCall:
+    return FrozenCall(
+        id="stable",
+        name="close",
+        server="Issues",
+        server_id=str(uuid4()),
+        upstream="close_issue",
+        arguments={"id": "private-target", "version": 1},
+        version_field="version",
+        schema_digest="schema",
+    )
+
+
+@pytest.mark.asyncio
+async def test_bound_plan_and_uncertain_receipt(owner: UserContext) -> None:
+    human = UserContext(owner.user_id, owner.account_id, "console")
+    request = uuid4()
+    trace = await traces.begin(owner, "source", {}, str(request), mode="plan")
+    calls = [_write() for _ in range(13)]
+    digest = await trace.propose(calls)
+    assert await trace.decision() == "pending"
+    status = await traces.status(owner, request)
+    assert status and status.approval is None
+    assert "private-target" not in status.model_dump_json()
+    assert await traces.decide(owner, request, digest, True) is None
+    with pytest.raises(traces.TraceConflictError):
+        await traces.decide(human, request, "forged", True)
+    with pytest.raises(traces.TraceConflictError):
+        await trace.claim_write(calls[0], index=0, digest=digest)
+    approved = await traces.decide(human, request, digest, True)
+    assert (
+        approved
+        and approved.approval
+        and approved.approval.calls == [c.preview() for c in calls]
+    )
+    assert await trace.decision() == "approved"
+    with pytest.raises(traces.TraceConflictError):
+        await traces.decide(human, request, digest, True)
+    with pytest.raises(traces.TraceConflictError):
+        await trace.claim_write(calls[1], index=1, digest=digest)
+    for change in (
+        {"schema_digest": "new"},
+        {"arguments": {"id": "private-target", "version": True}},
+    ):
+        with pytest.raises(traces.TraceConflictError):
+            await trace.claim_write(
+                calls[0].model_copy(update=change), index=0, digest=digest
+            )
+    for i, call in enumerate(calls):
+        child = await trace.claim_write(call, index=i, digest=digest)
+        if i < 12:
+            await trace.record(child, audit_id=child)
+        else:
+            await trace.record(child, "tool_failed", uncertain=True)
+    assert await trace.finish("tool_failed", {}) == "unknown"
+    replay = await traces.begin(owner, "source", {}, str(request), mode="plan")
+    assert replay.duplicate and replay.duplicate.state == "unknown"
+    assert [c.state for c in replay.duplicate.children] == ["completed"] * 12 + [
+        "unknown"
+    ]
+    result = await traces.status(human, request)
+    assert result and [c.preview for c in result.children] == [
+        c.preview() for c in calls
+    ]
+    with pytest.raises(traces.TraceConflictError):
+        await traces.begin(owner, "changed", {}, str(request), mode="plan")
+    owner.runtime_session_id = str(uuid4())
+    with pytest.raises(traces.TraceConflictError):
+        await traces.begin(owner, "source", {}, str(request), mode="plan")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["pending", "claimed", "recorded"])
+async def test_lost_worker_and_retired_request(owner: UserContext, stage: str) -> None:
+    human = UserContext(owner.user_id, owner.account_id, "console")
+    request = uuid4()
+    trace = await traces.begin(owner, "source", {}, str(request), mode="interactive")
+    call = _write()
+    digest = await trace.propose([call])
+    if stage != "pending":
+        await traces.decide(human, request, digest, True)
+        child = await trace.claim_write(call, index=0, digest=digest)
+        if stage == "recorded":
+            await trace.record(child)
+
+    def age(db: Session) -> None:
+        row = storage.get(
+            db, account_id=trace.account_id, execution_id=request, lock=True
+        )
+        assert row
+        row.started_at = datetime.now(UTC) - timedelta(
+            days=31 if row.finished_at else 1
+        )
+        storage.save(db)
+
+    await db_executor.run_db_async(age)
+    stale = await traces.status(human, request)
+    assert stale and stale.state == ("unknown" if stage == "claimed" else "expired")
+    assert (
+        stale.children[0].state
+        == {"pending": "skipped", "claimed": "unknown", "recorded": "completed"}[stage]
+    )
+    with pytest.raises(traces.TraceConflictError):
+        await traces.decide(human, request, digest, True)
+    await db_executor.run_db_async(age)
+    await traces.begin(owner, "prune", {})
+    assert await traces.status(human, request) is None
+    with pytest.raises(traces.TraceConflictError):
+        await traces.begin(owner, "source", {}, str(request), mode="interactive")
+
+
+@pytest.mark.asyncio
+async def test_concurrent_admission_and_claim(
+    owner: UserContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Separate connections are required to exercise real transactional locking.
+    with TemporaryDirectory(dir=".") as directory:
+        engine = create_engine(f"sqlite:///{directory}/db")
+        models.MCPCodeExecution.__table__.create(engine)
+
+        def sessions() -> Iterator[Session]:
+            yield Session(engine)
+
+        monkeypatch.setattr(db_executor, "get_db_session", sessions)
+        request = uuid4()
+        human = UserContext(owner.user_id, owner.account_id, "console")
+        results = await asyncio.gather(
+            *(
+                traces.begin(owner, "source", {}, str(request), mode="interactive")
+                for _ in range(2)
+            )
+        )
+        (trace,) = [result for result in results if result.duplicate is None]
+        call = _write()
+        digest = await trace.propose([call])
+        await traces.decide(human, request, digest, True)
+        claims = await asyncio.gather(
+            *(trace.claim_write(call, index=0, digest=digest) for _ in range(2)),
+            return_exceptions=True,
+        )
+        assert sum(isinstance(c, traces.TraceConflictError) for c in claims) == 1
+        (child,) = [c for c in claims if isinstance(c, str)]
+        await traces.status(human, request, cancel=True)
+        await trace.record(child)
+        with pytest.raises(traces.TraceCancelledError):
+            await trace.propose([call])
+        assert await trace.finish(None, {}) == "cancelled"
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_timely_decision_survives_late_poll_and_preflight(
+    owner: UserContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    human = UserContext(owner.user_id, owner.account_id, "console")
+    request = uuid4()
+    trace = await traces.begin(owner, "source", {}, str(request), mode="plan")
+    calls = [_write(), _write()]
+    digest = await trace.propose(calls)
+    monkeypatch.setattr(traces, "datetime", _ReviewClock)
+    monkeypatch.setattr(_ReviewClock, "seconds", 59)
+    approved = await traces.decide(human, request, digest, True)
+    assert approved and approved.approval
+    monkeypatch.setattr(_ReviewClock, "seconds", 65)
+    assert await trace.decision() == "approved"
+    status = await traces.status(human, request)
+    assert status and status.state == "running" and status.approval == approved.approval
+    child = await trace.claim_write(calls[0], index=0, digest=digest)
+    await trace.record(child)
+    monkeypatch.setattr(_ReviewClock, "seconds", 101)
+    assert await trace.decision() == "expired"
+    with pytest.raises(traces.TraceExpiredError):
+        await trace.claim_write(calls[1], index=1, digest=digest)
+    assert await trace.finish("expired", {}) == "expired"
+    status = await traces.status(human, request)
+    assert status and [c.state for c in status.children] == ["completed", "skipped"]
+
+
+@pytest.mark.asyncio
+async def test_late_decision_rejected_before_workflow_deadline(
+    owner: UserContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    human = UserContext(owner.user_id, owner.account_id, "console")
+    request = uuid4()
+    trace = await traces.begin(owner, "source", {}, str(request), mode="interactive")
+    digest = await trace.propose([_write()])
+    monkeypatch.setattr(traces, "datetime", _ReviewClock)
+    monkeypatch.setattr(_ReviewClock, "seconds", 61)
+    assert await trace.decision() == "expired"
+    with pytest.raises(traces.TraceConflictError):
+        await traces.decide(human, request, digest, True)
+    result = await traces.status(human, request)
+    assert result and result.state == "expired"
+
+
+class _ReviewClock(datetime):
+    seconds = 0
+
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> "_ReviewClock":
+        return super().now(tz) + timedelta(seconds=cls.seconds)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_hold_closed_before_claim(owner: UserContext, cancel: bool) -> None:
+    human = UserContext(owner.user_id, owner.account_id, "console")
+    request = uuid4()
+    trace = await traces.begin(owner, "source", {}, str(request), mode="interactive")
+    call = _write()
+    digest = await trace.propose([call])
+    if cancel:
+        result = await traces.status(human, request, cancel=True)
+    else:
+        result = await traces.decide(human, request, digest, False)
+    assert result and result.state == ("cancelled" if cancel else "failed")
+    assert await trace.decision() == ("cancelled" if cancel else "denied")
+    with pytest.raises(traces.TraceConflictError):
+        await traces.decide(human, request, digest, True)
+    assert await trace.finish("denied", {}) == result.state
+
+
+@pytest.mark.asyncio
+async def test_oauth_rotation_for_receipts_only(owner: UserContext) -> None:
+    caller = UserContext(
+        owner.user_id, owner.account_id, "test", oauth_client_id="application"
+    )
+    caller.oauth_token_id = uuid4()
+    caller.requester_session_digest = "first"
+    key = uuid4()
+    await traces.begin(caller, "script", {}, str(key), mode="plan")
+    caller.oauth_token_id = uuid4()
+    caller.requester_session_digest = "second"
+    assert await traces.status(caller, key)
+    assert (await traces.begin(caller, "script", {}, str(key), mode="plan")).duplicate
+    caller.oauth_client_id = "other"
+    assert await traces.status(caller, key, cancel=True) is None
+    with pytest.raises(traces.TraceConflictError):
+        await traces.begin(caller, "script", {}, str(key), mode="plan")
+    caller.oauth_client_id = "application"
+    cancelled = await traces.status(caller, key, cancel=True)
+    assert cancelled and cancelled.cancel_requested

@@ -2187,3 +2187,5 @@
   get_execution_api_v1_mcp_executions__execution_id__get closed
 - H POST /api/v1/mcp/executions/{execution_id}/cancel
   cancel_execution_api_v1_mcp_executions__execution_id__cancel_post
+- H POST /api/v1/mcp/executions/{execution_id}/decision
+  decide_execution_api_v1_mcp_executions__execution_id__decision_post

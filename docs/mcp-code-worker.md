@@ -124,6 +124,57 @@ To follow a running request, send a fresh UUIDv4 as `request_id`. Open
 authenticated status and cancellation endpoints are available even after
 the worker is disabled. Cancellation stops new claims. Already claimed calls
 may complete. The timeline stores a digest and ordered operation metadata for
-30 days. The execution store omits source, arguments and results. Individual
+30 days. Read receipts omit source, arguments and results. Individual
 tool audits still follow the installation's ordinary retention and redaction
 policy. See [measurements and limitations](mcp-presentation-benchmark.md).
+
+## Enable reviewed changes
+
+Writes are disabled by default. A write-only tenant can omit the read map. Start with a test tenant. Configure
+`PRELOOP_CODE_WRITES` as a JSON map of account to server to upstream
+operation to required version field. For example,
+
+```json
+{
+  "550e8400-e29b-41d4-a716-446655440000": {
+    "550e8400-e29b-41d4-a716-446655440001": {"close_issue": "version"}
+  }
+}
+```
+
+Only allow operations that atomically reject stale versions, declare the
+version field, accept non-secret JSON arguments and can be reviewed from
+the exact proposed arguments. The gateway cannot verify the server's
+implementation. Never configure a write as a read. Exclude general-purpose
+executors, payments and tools needing a second approval route. Existing
+policy remains authoritative. Each mutation workflow is confined to one
+upstream. Use an agent API key or OAuth client with a human owner.
+
+1. Generate a fresh canonical UUIDv4 as `request_id`. Keep it for recovery.
+   Open the console execution URL with this ID. Send `execute` with that ID,
+   the source and an explicit mode. Reads remain the default.
+2. In `plan` mode, call `await tools.propose(id, args)` for each concrete
+   change. Proposals return no tool result. Return a JSON value from the
+   function. The worker exits before the signed-in owner can approve the
+   ordered plan. The gateway preflights all rows, then rechecks each at apply.
+3. For dependent writes choose `interactive`. Each `await tools.call(id, args)`
+   for a write pauses until the owner decides. Only an approved operation
+   can supply the next result. The console sends the current digest and
+   decision to `POST /api/v1/mcp/executions/{execution_id}/decision`.
+4. Each decision has up to 60 seconds. Once approved, revalidation and
+   dispatch can use the remaining workflow time. The whole workflow has 100 seconds
+   and 32 operations including reads. The worker slot stays reserved during
+   review. Disconnecting does not signal cancellation. Cancel explicitly.
+   Process loss ends the live continuation. Poll status to reconcile it.
+5. A refreshed OAuth token for the same owner and client can retrieve or
+   cancel a receipt. Live calls still verify the original credential.
+   The same request ID and inputs return a receipt. Conflicting requests
+   fail. Never retry an unknown write with a different ID. Inspect the
+   destination and reconcile the affected rows using their correlation IDs.
+   Earlier effects can remain after a denial, cancellation or failure.
+   There is no distributed rollback.
+
+The receipt store seals concrete review arguments using the deployment's
+existing encryption configuration. It retains a reservation for retired
+mutation IDs after stripping review content. Keep the encryption key stable
+across replicas. Disable both operator variables to retire the feature.

@@ -15658,6 +15658,56 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/mcp/executions/{execution_id}/decision:
+    post:
+      tags:
+      - MCP Code Mode
+      summary: Decide Execution
+      description: Only a signed-in human owner can release or reject the frozen calls.
+      operationId: decide_execution_api_v1_mcp_executions__execution_id__decision_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/preloop__api__endpoints__mcp_code_executions__Decision'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionStatus'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/mcp-servers/reviewed/create:
     post:
       tags:
@@ -40536,7 +40586,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Decision'
+              $ref: '#/components/schemas/preloop__api__endpoints__flow_reviews__Decision'
       responses:
         '200':
           description: Successful Response
@@ -64280,6 +64330,36 @@ components:
       - changed_fields
       title: ApplyPresetResponse
       description: Result of applying a preset to an existing flow.
+    Approval:
+      properties:
+        digest:
+          type: string
+          title: Digest
+        actor:
+          type: string
+          title: Actor
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+        state:
+          type: string
+          title: State
+        calls:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Calls
+      type: object
+      required:
+      - digest
+      - actor
+      - expires_at
+      - state
+      - calls
+      title: Approval
+      description: Human-only review projection.
     ApprovalAgentSummary:
       properties:
         id:
@@ -70984,6 +71064,12 @@ components:
           - type: number
           - type: 'null'
           title: Cost
+        preview:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Preview
       type: object
       required:
       - id
@@ -76867,26 +76953,6 @@ components:
       type: object
       title: DashboardTelemetryResponse
       description: Aggregate high-level metrics for the global dashboard control plane.
-    Decision:
-      properties:
-        decision:
-          type: string
-          enum:
-          - accept
-          - reject
-          title: Decision
-        note:
-          type: string
-          maxLength: 2000
-          minLength: 1
-          title: Note
-      additionalProperties: false
-      type: object
-      required:
-      - decision
-      - note
-      title: Decision
-      description: The decision binds the note to the immutable digest in the route.
     DecisionEntry:
       properties:
         kind:
@@ -81011,6 +81077,10 @@ components:
             $ref: '#/components/schemas/ChildReceipt'
           type: array
           title: Children
+        approval:
+          anyOf:
+          - $ref: '#/components/schemas/Approval'
+          - type: 'null'
       type: object
       required:
       - execution_id
@@ -123710,6 +123780,43 @@ components:
       - item_id
       title: ZeroPriceModel
       description: One model covered by an answer that accepted several at $0.
+    preloop__api__endpoints__flow_reviews__Decision:
+      properties:
+        decision:
+          type: string
+          enum:
+          - accept
+          - reject
+          title: Decision
+        note:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Note
+      additionalProperties: false
+      type: object
+      required:
+      - decision
+      - note
+      title: Decision
+      description: The decision binds the note to the immutable digest in the route.
+    preloop__api__endpoints__mcp_code_executions__Decision:
+      properties:
+        digest:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Digest
+        approve:
+          type: boolean
+          title: Approve
+      additionalProperties: false
+      type: object
+      required:
+      - digest
+      - approve
+      title: Decision
+      description: Vote on the exact proposal currently shown in the console.
     preloop__models__schemas__flow__ReviewIntegrity:
       properties:
         result_bindings:

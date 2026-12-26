@@ -1,4 +1,4 @@
-"""Read-only Code Mode receipts. Never store source, arguments or output."""
+"""Code Mode receipts. Seal concrete write requests and never store source or output."""
 
 from datetime import datetime
 from typing import Any
@@ -6,6 +6,8 @@ from uuid import UUID
 
 from sqlalchemy import JSON, DateTime, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column
+
+from preloop.models.db.encrypted_types import EncryptedText
 
 from .base import Base
 
@@ -24,7 +26,8 @@ class MCPCodeExecution(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cancel_requested: Mapped[bool]
-    state: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(24))
+    reviews: Mapped[str | None] = mapped_column(EncryptedText())
     error: Mapped[str | None] = mapped_column(String(32))
     limits: Mapped[dict[str, int]] = mapped_column(JSON)
     usage: Mapped[dict[str, int]] = mapped_column(JSON)

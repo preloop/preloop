@@ -1158,5 +1158,6 @@
   "POST /api/v1/console/inbox/workers/{spawn_id}/answer": "deny",
   "GET /api/v1/mcp/executions/availability": "deny",
   "GET /api/v1/mcp/executions/{execution_id}": "deny",
-  "POST /api/v1/mcp/executions/{execution_id}/cancel": "deny"
+  "POST /api/v1/mcp/executions/{execution_id}/cancel": "deny",
+  "POST /api/v1/mcp/executions/{execution_id}/decision": "deny"
 }

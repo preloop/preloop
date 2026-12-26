@@ -12,6 +12,8 @@ const bootstrap = `
   'use strict';
   let pending = [], result, failed = false;
   const tools = Object.freeze({
+    propose: (id, args) => new Promise(resolve =>
+      pending.push({id: 'propose:' + id, args, resolve: () => resolve(undefined)})),
     call: (id, args) => new Promise(resolve => pending.push({id, args, resolve})),
   });
   async function start(fn) {

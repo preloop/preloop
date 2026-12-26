@@ -1,5 +1,6 @@
 """Gateway integration with real route selection and two offline MCP servers."""
 
+import asyncio
 import json
 import os
 from unittest.mock import AsyncMock
@@ -18,12 +19,12 @@ from preloop.services.initialize_mcp import initialize_mcp_with_tools
 from preloop.services.mcp_client_pool import UpstreamToolContent
 
 
-@pytest.mark.asyncio
-async def test_two_server_join(
+@pytest.fixture
+def two_servers(
     approval_db_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
-) -> None:
+) -> tuple[Any, UserContext, AsyncMock, list[str]]:
     """Check policy, correlation IDs and exact ordered upstream effects."""
 
     def cleanup() -> None:
@@ -72,7 +73,20 @@ async def test_two_server_join(
                             else {},
                         },
                         "discovered_at": "2026-01-01",
-                    }
+                    },
+                    {
+                        "name": "close_issue",
+                        "description": "Close one versioned issue",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {
+                                "version": {"type": "integer"},
+                                "issue": {"type": "integer"},
+                            },
+                            "required": ["version", "issue"],
+                        },
+                        "discovered_at": "2026-01-01",
+                    },
                 ],
             )
         db.commit()
@@ -86,6 +100,15 @@ async def test_two_server_join(
     pool = AsyncMock()
     monkeypatch.setattr(dynamic_fastmcp, "get_mcp_client_pool", lambda: pool)
     upstream = pool.get_client.return_value
+    return gateway, caller, upstream, list(allowed)
+
+
+@pytest.mark.asyncio
+async def test_two_server_join(
+    two_servers: tuple[Any, UserContext, AsyncMock, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway, caller, upstream, allowed = two_servers
     upstream.call_tool.side_effect = [
         UpstreamToolContent([], structured_content={"items": items})
         for items in ([1, 2], [], [321])
@@ -186,3 +209,85 @@ async def test_selector(monkeypatch: pytest.MonkeyPatch) -> None:
         )
         assert app.await_args.args[0]["preloop.tool_set_slug"] == slug
         assert app.await_args.args[0]["preloop.code_mode"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["plan", "interactive"])
+@pytest.mark.skipif(
+    os.environ.get("PRELOOP_TEST_MCP_WORKER") != "1",
+    reason="Requires pinned Docker worker",
+)
+async def test_reviewed_changes(
+    two_servers: tuple[Any, UserContext, AsyncMock, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    """Observe a real hold, approve it and prove a retry only returns a receipt."""
+    gateway, caller, upstream, allowed = two_servers
+    owner = UserContext(caller.user_id, caller.account_id, "member")
+    caller.api_key_id = str(uuid4())
+    monkeypatch.setenv(
+        "PRELOOP_CODE_WRITES",
+        json.dumps({caller.account_id: {allowed[0]: {"close_issue": "version"}}}),
+    )
+    effects = []
+
+    async def close(name: str, args: dict, **kw: Any) -> UpstreamToolContent:
+        assert name == "close_issue" and kw["reviewed_write"]
+        assert await kw["before_dispatch"]()
+        effects.append(args)
+        return UpstreamToolContent([], structured_content={"revision": 3})
+
+    upstream.call_tool.side_effect = close
+    execution_id = uuid4()
+    async with Client(gateway) as client:
+        found = await client.call_tool_mcp("search", {"query": "close_issue"})
+        entry = next(
+            t
+            for t in json.loads(found.content[0].text)["tools"]
+            if t["effect"] == "write"
+        )
+        method = "propose" if mode == "plan" else "call"
+        source = f"""async t => {{ const r = await t.{method}("{entry["id"]}",{{issue:42,version:2}}); return r?.revision ?? 0; }}"""
+        payload = {"mode": mode, "request_id": str(execution_id), "source": source}
+        task = asyncio.create_task(client.call_tool_mcp("execute", payload))
+        async with asyncio.timeout(18):
+            while not task.done():
+                view = await mcp_code_trace.status(owner, execution_id)
+                if view and view.approval:
+                    assert not effects
+                    assert view.approval.calls[0]["arguments"] == {
+                        "issue": 42,
+                        "version": 2,
+                    }
+                    await mcp_code_trace.decide(
+                        owner, execution_id, view.approval.digest, True
+                    )
+                    break
+                await asyncio.sleep(0.1)
+            result = await task
+        response = json.loads(result.content[0].text)
+        assert response["state"] == "completed", response
+        assert response["result"] == (0 if mode == "plan" else 3)
+        duplicate = await client.call_tool_mcp("execute", payload)
+        assert json.loads(duplicate.content[0].text)["duplicate"]
+        assert effects == [{"issue": 42, "version": 2}]
+
+
+def test_write_only_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from preloop.services.mcp_code_gateway import routes
+
+    account, server = str(uuid4()), str(uuid4())
+    monkeypatch.setenv(
+        "PRELOOP_CODE_WRITES",
+        json.dumps({account: {server: {"close_issue": "version"}}}),
+    )
+    monkeypatch.delenv("PRELOOP_CODE_READS", raising=False)
+    expected = {(server, "close_issue"): "versioned:version"}
+    assert routes(account) == expected
+    monkeypatch.setenv(
+        "PRELOOP_CODE_READS", json.dumps({"other": {"builtin": ["get_issue"]}})
+    )
+    assert routes(account) == expected
+    monkeypatch.setenv("PRELOOP_CODE_READS", json.dumps({account: []}))
+    assert not routes(account)

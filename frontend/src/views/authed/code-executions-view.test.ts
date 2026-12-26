@@ -40,6 +40,48 @@ const run = {
   ],
 };
 
+const digest = 'b'.repeat(64);
+
+function held(count: number, mode = 'plan') {
+  const calls = Array.from({ length: count }, (_, i) => ({
+    name: 'close_issue',
+    id: 'tool-1',
+    server: 'Issue tracker',
+    server_id: 'server-1',
+    effect: 'write',
+    arguments: {
+      target: 'ISSUE-' + (i + 1),
+      state: 'closed',
+      version: i,
+      note: '[redacted]',
+    },
+    version_field: 'version',
+  }));
+  return {
+    ...run,
+    mode,
+    state: 'awaiting_approval',
+    approval: {
+      digest,
+      actor: 'Agent 1',
+      calls,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      state: 'pending',
+    },
+    children: calls.map((preview, i) => ({
+      sequence: i + 1,
+      started_at,
+      tool_name: preview.name,
+      preview,
+      state: 'planned',
+      policy: 'pending',
+      approval_id: digest,
+      latency_ms: null,
+      cost: null,
+    })),
+  };
+}
+
 describe('Code Mode execution timeline', () => {
   beforeEach(() => localStorage.setItem('accessToken', 'test'));
   afterEach(() => {
@@ -158,5 +200,167 @@ describe('Code Mode execution timeline', () => {
       'denied'
     );
     expect(root.querySelector('sl-button[variant=danger]')).not.to.exist;
+  });
+  it('previews all 27 changes in order and submits only the reviewed digest once', async () => {
+    const plan = held(27);
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.onFirstCall().resolves(Response.json(plan));
+    fetch.onSecondCall().resolves(
+      Response.json({
+        ...plan,
+        state: 'completed',
+        approval: { ...plan.approval, state: 'approved' },
+        children: plan.children.map((item) => ({
+          ...item,
+          state: 'completed',
+          audit_id: 'audit-' + item.sequence,
+        })),
+      })
+    );
+    const el = await view();
+    const root = el.shadowRoot!;
+    el.onAfterEnter({ params: { id } });
+    await waitUntil(() => !!root.querySelector('.review'));
+    const rows = root.querySelectorAll('ol[aria-label="Proposed changes"] li');
+    expect(rows.length).to.equal(27);
+    rows.forEach((row, i) => {
+      expect(row.textContent).to.include('"ISSUE-' + (i + 1) + '"');
+      expect(row.textContent).to.include('required version');
+    });
+    expect(root.textContent).to.include('27 ×');
+    expect(root.textContent).to.include('Issue tracker');
+    expect(root.textContent).to.include('Agent 1');
+    expect(root.textContent).to.include('[redacted]');
+    expect(root.querySelector('a[href^="/console/approvals/"]')).not.to.exist;
+    expect(el.scrollWidth).to.be.at.most(el.clientWidth);
+    expect(fetch.calledOnce).to.be.true;
+    const approve = root.querySelector(
+      '.review sl-button[variant=primary]'
+    ) as HTMLElement;
+    approve.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(
+      () => root.querySelectorAll('a[href^="/console/audit"]').length === 27
+    );
+    expect(fetch.calledTwice).to.be.true;
+    const [url, options] = fetch.secondCall.args;
+    expect(String(url)).to.equal(path + '/decision');
+    expect(options?.method).to.equal('POST');
+    expect(JSON.parse(String(options?.body))).to.deep.equal({
+      digest,
+      approve: true,
+    });
+    expect(root.activeElement).to.equal(root.querySelector('[role=status]'));
+    expect(root.querySelector('.review')).not.to.exist;
+  });
+
+  it('shows earlier effects, declines the next write, and blocks duplicate clicks', async () => {
+    const interactive = held(1, 'interactive');
+    const previous = {
+      ...interactive.children[0],
+      state: 'completed',
+      approval_id: 'c'.repeat(64),
+      audit_id: 'create-event',
+      preview: { ...interactive.approval.calls[0], name: 'create_issue' },
+    };
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.onFirstCall().resolves(
+      Response.json({
+        ...interactive,
+        children: [previous, { ...interactive.children[0], sequence: 2 }],
+      })
+    );
+    fetch.onSecondCall().resolves(
+      Response.json({
+        ...interactive,
+        children: [previous],
+        state: 'partial',
+        approval: { ...interactive.approval, state: 'denied' },
+      })
+    );
+    const el = await view();
+    const root = el.shadowRoot!;
+    el.onAfterEnter({ params: { id } });
+    await waitUntil(() => !!root.querySelector('.review'));
+    const review = root.querySelector('.review')!;
+    expect(review.textContent).to.include('Already completed');
+    expect(review.textContent).to.include('create_issue');
+    expect(review.textContent).to.include('close_issue');
+    const deny = review.querySelector('sl-button')!;
+    deny.click();
+    deny.click();
+    await waitUntil(() => !root.querySelector('.review'));
+    expect(fetch.calledTwice).to.be.true;
+    expect(JSON.parse(String(fetch.secondCall.args[1]?.body))).to.deep.equal({
+      digest,
+      approve: false,
+    });
+    expect(root.querySelector('a[href="/console/audit?event=create-event"]')).to
+      .exist;
+    expect(root.textContent).to.include('denied');
+  });
+
+  it('withdraws expired and empty plans without posting any decision', async () => {
+    const stale = held(1);
+    stale.approval.expires_at = started_at;
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.onFirstCall().resolves(Response.json(stale));
+    fetch
+      .onSecondCall()
+      .resolves(
+        Response.json({ ...held(0), state: 'completed', approval: null })
+      );
+    const el = await view();
+    const root = el.shadowRoot!;
+    el.onAfterEnter({ params: { id } });
+    await waitUntil(() => root.textContent!.includes('approval expired'));
+    expect(root.querySelector('.review sl-button')).not.to.exist;
+    el.onAfterEnter({ params: { id } });
+    await waitUntil(() =>
+      root.textContent!.includes('No changes in this plan')
+    );
+    expect(root.querySelector('.review')).not.to.exist;
+    expect(fetch.getCalls().every((call) => call.args[1]?.method === 'GET')).to
+      .be.true;
+  });
+
+  it('clears stale approval controls after a rejected decision without replaying it', async () => {
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.onFirstCall().resolves(Response.json(held(1)));
+    fetch
+      .onSecondCall()
+      .resolves(new Response('private conflict', { status: 409 }));
+    const el = await view();
+    const root = el.shadowRoot!;
+    el.onAfterEnter({ params: { id } });
+    await waitUntil(() => !!root.querySelector('.review'));
+    root
+      .querySelector('.review sl-button[variant=primary]')!
+      .dispatchEvent(new MouseEvent('click'));
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(fetch.calledTwice).to.be.true;
+    expect(root.querySelector('.review')).not.to.exist;
+    expect(root.textContent).not.to.include('private conflict');
+  });
+
+  it('updates live interactive executions until the next concrete review and expires in place', async () => {
+    const fetch = sinon.stub(window, 'fetch');
+    fetch
+      .onFirstCall()
+      .resolves(Response.json({ ...run, mode: 'interactive' }));
+    fetch.onSecondCall().resolves(Response.json(held(1, 'interactive')));
+    const el = await view();
+    const root = el.shadowRoot!;
+    const clock = sinon.useFakeTimers({
+      now: Date.now(),
+      toFake: ['setTimeout', 'clearTimeout', 'Date'],
+    });
+    el.onAfterEnter({ params: { id } });
+    await clock.tickAsync(3100);
+    expect(root.querySelector('.review sl-button')).to.exist;
+    await clock.tickAsync(61_000);
+    expect(root.textContent).to.include('approval expired');
+    expect(root.querySelector('.review sl-button')).not.to.exist;
+    expect(fetch.calledTwice).to.be.true;
   });
 });
