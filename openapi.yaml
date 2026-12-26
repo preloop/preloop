@@ -98430,21 +98430,6 @@ components:
       - object_id
       title: PanelChange
       description: One linked sentence per changed object, from the audit receipt.
-    PanelEvents:
-      properties:
-        conversation_id:
-          type: string
-          format: uuid
-          title: Conversation Id
-        session_id:
-          type: string
-          title: Session Id
-        state:
-          type: string
-          title: State
-        notice:
-          type: string
-          title: Notice
     PanelEndable:
       properties:
         conversation_id:
@@ -98468,6 +98453,21 @@ components:
       - state
       title: PanelEndable
       description: The person's own conversation that they can end to free a workspace.
+    PanelEvents:
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+          title: Conversation Id
+        session_id:
+          type: string
+          title: Session Id
+        state:
+          type: string
+          title: State
+        notice:
+          type: string
+          title: Notice
         turns:
           type: integer
           title: Turns
@@ -98890,6 +98890,10 @@ components:
         elapsed_seconds:
           type: integer
           title: Elapsed Seconds
+        oldest:
+          anyOf:
+          - $ref: '#/components/schemas/PanelEndable'
+          - type: 'null'
       type: object
       required:
       - phase
@@ -98905,10 +98909,6 @@ components:
           format: uuid
           title: Id
         destination:
-        oldest:
-          anyOf:
-          - $ref: '#/components/schemas/PanelEndable'
-          - type: 'null'
           type: string
           enum:
           - draft.agent.add
