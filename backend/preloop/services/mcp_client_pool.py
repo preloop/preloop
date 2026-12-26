@@ -838,6 +838,7 @@ class MCPClient:
         correlation_id: Optional[str] = None,
         before_dispatch: Callable[[], Awaitable[bool]] | None = None,
         read_only: bool = False,
+        reviewed_write: bool = False,
     ) -> UpstreamToolContent:
         """Call a tool on the MCP server.
 
@@ -848,6 +849,7 @@ class MCPClient:
                 as ``X-Preloop-Correlation-Id`` on every request of the session
             before_dispatch: Revalidate authorization before each dispatch.
             read_only: A rule verified these specific arguments as read-only.
+            reviewed_write: Never retry a reviewed mutation, even on a read hint.
 
         Returns:
             Content blocks, carrying the upstream ``is_error`` and
@@ -862,7 +864,7 @@ class MCPClient:
         result = None
         for attempt in range(2):
             dispatched = False
-            safe = read_only
+            safe = read_only and not reviewed_write
             try:
                 async with self._session_context(
                     sse_read_timeout=60.0, correlation_id=correlation_id
@@ -884,14 +886,29 @@ class MCPClient:
                     ):
                         tool = await self._advertised_tool(session, tool_name)
                         hints = tool.annotations
-                        safe = read_only or bool(
-                            hints
+                        safe = safe or bool(
+                            not reviewed_write
+                            and hints
                             and hints.read_only_hint is True
                             and hints.destructive_hint is not True
                         )
                     if attempt and not safe:
                         raise MCPConnectionChangedError(
                             "The tool is no longer advertised as read-only."
+                        )
+                    # Member OAuth credentials can rotate while opening a session.
+                    # A reviewed write pins the revision used to build this handle.
+                    if (
+                        reviewed_write
+                        and self.oauth_server_id is not None
+                        and self.connection_id is not None
+                        and (
+                            self.connection_version is None
+                            or self.oauth_version != self.connection_version
+                        )
+                    ):
+                        raise MCPConnectionChangedError(
+                            "Reviewed MCP connection changed before dispatch"
                         )
                     if before_dispatch is not None and not await before_dispatch():
                         raise MCPConnectionChangedError(
