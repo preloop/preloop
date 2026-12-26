@@ -85,6 +85,17 @@ class InventoryTool:
         return hint if isinstance(hint, bool) else None
 
     @property
+    def is_executor(self) -> bool:
+        """A single tool may perform both reads and writes, regardless of hints."""
+        from preloop.services.code_call_profiles import EXECUTOR_NAMES
+        from preloop.services.sql_inspection import SQL_TOOLS
+
+        return (
+            self.upstream_name in EXECUTOR_NAMES | SQL_TOOLS
+            or self.sql_setting is not None
+        )
+
+    @property
     def access(self) -> ToolAccess:
         """Classify the operation independently of the server prefix."""
         return classify_tool(self.upstream_name, self.annotations)
@@ -114,17 +125,29 @@ class InventoryServer:
         preset = actions == {"read": "allow", "write": "require_approval"} and any(
             tool.read_only_hint is not None for tool in self.tools.values()
         )
-        if preset:
-            return {
-                name: "allow"
-                if tool.read_only_hint is True and tool.access.kind == "read"
-                else "require_approval"
-                for name, tool in self.tools.items()
-            }
-        return {
-            name: class_action(actions, tool.access.kind)
-            for name, tool in self.tools.items()
-        }
+
+        def decision(tool: InventoryTool) -> Action | None:
+            if tool.is_executor:
+                # A partial class grant must never turn into an every-call grant.
+                # A supported inspection pair can refine this conservative default.
+                if actions.get("read") == actions.get("write"):
+                    return actions.get("read")
+                if "deny" in actions.values():
+                    return "deny"
+                return (
+                    "require_approval"
+                    if "require_approval" in actions.values()
+                    else None
+                )
+            if preset:
+                return (
+                    "allow"
+                    if tool.read_only_hint is True and tool.access.kind == "read"
+                    else "require_approval"
+                )
+            return class_action(actions, tool.access.kind)
+
+        return {name: decision(tool) for name, tool in self.tools.items()}
 
     def hints_for(self, tool_name: str) -> List[CatalogHint]:
         """Catalog hints that apply to an exposed tool name."""

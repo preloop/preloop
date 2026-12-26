@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from preloop.services.code_call_profiles import EXECUTOR_NAMES, resolve_profile
+from preloop.services.code_call_profiles import resolve_profile
 from preloop.services.policy.schema import ConditionAction, ConditionType, ToolCondition
 from preloop.services.policy_references import InventoryServer, InventoryTool
 from preloop.services.rule_edit import ProposedRule, RuleEditError
@@ -24,13 +24,6 @@ class InspectionDraft:
 
     rules: list[ProposedRule]
     samples: list[Sample]
-
-
-def is_executor(tool: InventoryTool) -> bool:
-    """Do not trust read hints or source-text predicates for executor routes."""
-    return (
-        tool.upstream_name in EXECUTOR_NAMES | SQL_TOOLS or tool.sql_setting is not None
-    )
 
 
 def capability(server: InventoryServer, tool: InventoryTool) -> tuple[str, str] | None:
@@ -99,7 +92,7 @@ def compile_inspection(
     server: InventoryServer,
     tool: InventoryTool,
     prompt: str,
-    complete: Callable[[str], str],
+    complete: Callable[[str], str] | None,
 ) -> InspectionDraft | None:
     """Translate a scoped request without accepting model-authored predicates."""
     route = capability(server, tool)
@@ -107,14 +100,42 @@ def compile_inspection(
         return None
     kind, arg = route
     actions = class_actions(prompt, server.name)
-    if actions == SPLIT and kind in ("sql", "fetch", "cloudflare"):
+    text = " ".join(prompt.lower().split()).strip(".! ")
+    if complete is None:
+        # Multi-tool class expansion never calls a model per executor.
+        if actions != SPLIT or kind not in ("sql", "fetch", "cloudflare"):
+            return None
         answer: dict[str, Any] = {"intent": "strict_sql" if kind == "sql" else "reads"}
-    elif actions or re.fullmatch(
-        r"(?:please )?(?:require approval for|deny|allow|block) (?:every|all) (?:calls?|requests?)\.?",
-        " ".join(prompt.lower().split()),
+    elif re.fullmatch(
+        r"(?:please )?(?:(?:require|ask for|request) (?:human )?(?:approval|review) (?:for|on|before)|review|hold) "
+        r"(?:every|each|all|any) (?:calls?|requests?|operations?|invocations?)(?: (?:on|of|to) this tool)?",
+        text,
+    ):
+        rule = ProposedRule(
+            tool.name,
+            server.name,
+            ToolCondition(
+                expression="true",
+                action=ConditionAction.REQUIRE_APPROVAL,
+                description="Require approval for every call",
+                condition_type=ConditionType.SIMPLE,
+            ),
+        )
+        return InspectionDraft(
+            [rule],
+            [("Every call", {arg: [] if kind == "composio" else "example"}, ASK)],
+        )
+    elif re.fullmatch(
+        r"(?:please )?(?:deny|allow|block) (?:every|all) (?:calls?|requests?)", text
     ):
         return None
     else:
+        if not re.search(r"\b(?:allow|permit|let)\b", text) or re.search(
+            r"\b(?:never|do not|don't|cannot|must not) (?:allow|permit|let)\b", text
+        ):
+            raise RuleEditError(
+                "Specify what may run without approval, or require approval for every call."
+            )
         answer = _intent(kind, complete)
     intent = answer.get("intent")
     samples: list[Sample] = []

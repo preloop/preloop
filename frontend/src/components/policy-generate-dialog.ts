@@ -13,6 +13,7 @@ import { LitElement, html, css, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
   fetchWithAuth,
+  getApprovalWorkflows,
   extractErrorMessage,
   type GeneratedPolicy,
   PolicyReferenceError,
@@ -195,6 +196,7 @@ export class PolicyGenerateDialog extends LitElement {
   @property({ attribute: false }) verifyEditor?: () => Promise<boolean>;
   /** The account's approval routes, to say where an approval goes. */
   @property({ attribute: false }) workflows: WorkflowLike[] = [];
+  private _reviewRoutes: WorkflowLike[] = [];
 
   @state() private _prompt = '';
   @state() private _includeContext = true;
@@ -1087,13 +1089,30 @@ export class PolicyGenerateDialog extends LitElement {
       )
     );
     if (asks.length === 0) return null;
-    return workflowForRule(this.workflows, asks[0].approval_workflow);
+    const routes = this.workflows.length ? this.workflows : this._reviewRoutes;
+    const name = asks[0].approval_workflow;
+    if (
+      this.verifyEditor &&
+      name &&
+      !routes.some((route) => route.name === name)
+    )
+      return null;
+    return workflowForRule(routes, name);
   }
 
   /** Who approves and where, with the way to add Slack when it is missing. */
   private _renderApprovalDestination() {
     const workflow = this._approvalWorkflow;
-    if (!workflow) return '';
+    if (!workflow)
+      return this.verifyEditor &&
+        this._changes.some((c) =>
+          c.rules.some((r) => r.new && r.action === 'require_approval')
+        )
+        ? html`<p class="destination">
+            Could not confirm the approval destination. Check Approval routes
+            before saving.
+          </p>`
+        : '';
     return html`<p class="destination" data-testid="generate-destination">
       ${approvalDestinationSentence(workflow)}
       ${
@@ -1430,6 +1449,23 @@ export class PolicyGenerateDialog extends LitElement {
         ? ''
         : await this._loadDiffSummary(result.yaml, review.signal);
       if (!this._isCurrent(review)) return;
+      // The new editor loads its routes on demand. Keep this read tied to
+      // the same identity and review lifetime as the policy diff.
+      this._reviewRoutes = [];
+      if (
+        this.verifyEditor &&
+        !this.workflows.length &&
+        result.changes?.some((c) =>
+          c.rules.some((r) => r.new && r.action === 'require_approval')
+        )
+      ) {
+        const routes = await getApprovalWorkflows(
+          'no-store',
+          review.signal
+        ).catch(() => []);
+        if (!this._isCurrent(review)) return;
+        this._reviewRoutes = Array.isArray(routes) ? routes : [];
+      }
       this._publishPreview(result);
       this._checks = result.checks || [];
       this._unchangedElsewhere = Boolean(result.unchanged_elsewhere);

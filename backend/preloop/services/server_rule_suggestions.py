@@ -36,14 +36,13 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.route_fields import RouteFields
 from preloop.services.code_call_profiles import (
-    EXECUTOR_NAMES,
     InspectionProfile,
     inspection_root,
     inspect_arguments,
     code_argument,
     resolve_profile,
 )
-from preloop.services.sql_inspection import SQL_TOOLS, SqlProfile, sql_profile
+from preloop.services.sql_inspection import SqlProfile, sql_profile
 from preloop.services.code_call_inspection import Profile
 from preloop.services.mcp_catalog import CatalogServer
 from preloop.services.mcp_tool_discovery import takes_free_form_code
@@ -986,13 +985,6 @@ class RuleSuggestionService:
         for name, action in plan.server.class_decisions(actions).items():
             if name in inspected:
                 continue
-            tool = plan.server.tools[name]
-            if split and (
-                tool.upstream_name in EXECUTOR_NAMES
-                or tool.upstream_name in SQL_TOOLS
-                or tool.sql_setting is not None
-            ):
-                action = "require_approval"
             if action:
                 candidates.append(
                     self._suggested(plan, DraftRule(tool=name, action=action), True)

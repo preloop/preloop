@@ -40,7 +40,6 @@ from preloop.services.inspection_author import (
     SPLIT,
     InspectionDraft,
     compile_inspection,
-    is_executor,
 )
 from preloop.services.policy import export_current_policy
 from preloop.services.policy.loader import invalid_default_settings
@@ -411,7 +410,9 @@ class PolicyGenerationService:
                 action = decisions[tool.name]
                 if not actions or actions == SPLIT:
                     try:
-                        draft = compile_inspection(entry, tool, plan.prompt, complete)
+                        draft = compile_inspection(
+                            entry, tool, plan.prompt, None if actions else complete
+                        )
                     except RuleEditError as exc:
                         raise PolicyNotExpressibleError(str(exc)) from exc
                     if draft:
@@ -422,8 +423,7 @@ class PolicyGenerationService:
                         continue
                     if not actions:
                         return None
-                    if is_executor(tool):
-                        action = "require_approval"
+
                 old = current.get(key)
                 if not action:
                     continue
@@ -638,7 +638,7 @@ class PolicyGenerationService:
             entry = after.get(key) or before.get(key)
             access = tool.access if tool else classify_tool(name)
             if new and key not in inspected:
-                if conditional and tool and is_executor(tool):
+                if conditional and tool and tool.is_executor:
                     raise PolicyNotExpressibleError(
                         "Select the executor and use an active inspection profile. Raw program conditions cannot verify the operation."
                     )
@@ -646,11 +646,7 @@ class PolicyGenerationService:
                 if actions and server and tool:
                     if source not in expected:
                         expected[source] = server.class_decisions(actions)
-                    incompatible = action != (
-                        "require_approval"
-                        if actions == SPLIT and is_executor(tool)
-                        else expected[source][name]
-                    )
+                    incompatible = action != expected[source][name]
                 elif actions:
                     incompatible = action != class_action(actions, access.kind)
                 else:

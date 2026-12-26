@@ -1372,6 +1372,8 @@ def test_read_write_split_uses_only_active_inspectors(
     )
     db_session.commit()
     with patch(ASK, side_effect=AssertionError("unexpected model call")):
+        reads = _suggest(client, server, instruction="Allow reads.")
+        assert [rule["tool"] for rule in reads["rules"]] == ["demo_list_invoices"]
         data = _suggest(
             client, server, instruction="Allow reads, require approval for writes."
         )

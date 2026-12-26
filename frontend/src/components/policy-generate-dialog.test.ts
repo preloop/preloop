@@ -1102,6 +1102,15 @@ describe('PolicyGenerateDialog', () => {
     let uploaded = '';
     let payload: any;
     fetchStub.callsFake(async (url: string, init: RequestInit) => {
+      if (url.includes('/approval-routes?'))
+        return Response.json([
+          {
+            id: 'platform',
+            name: 'Platform team',
+            is_default: true,
+            notification_channels: ['slack'],
+          },
+        ]);
       if (url.endsWith('/policies/generate')) {
         payload = JSON.parse(String(init.body));
         return Response.json({
@@ -1153,6 +1162,11 @@ describe('PolicyGenerateDialog', () => {
       '[data-testid=generate-result]'
     )!;
     expect(review.textContent).to.contain('Review writes');
+    expect(
+      review.querySelector('[data-testid=generate-destination]')?.textContent
+    )
+      .to.include('Platform team')
+      .and.include('Slack');
     expect(review.textContent).not.to.contain('code.writes');
     expect(
       el.shadowRoot!.querySelector('[data-testid=generate-rules]')!.textContent

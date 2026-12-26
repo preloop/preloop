@@ -384,3 +384,90 @@ def test_server_prompt_mixes_ordinary_and_inspected_tools() -> None:
     assert _decide(policy, ("edge", "edge_execute"), read, inventory) == ALLOW
     assert _decide(policy, ("edge", "edge_run_script"), read, inventory) == ASK
     assert _decide(policy, ("edge", "edge_list_items"), {}, inventory) == ALLOW
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Ask for approval for every call.",
+        "Require approval for every call on this tool.",
+        "Review every operation.",
+    ],
+)
+def test_review_all_never_introduces_exceptions(prompt: str) -> None:
+    """Every-call approval is deterministic and covers reads as well as writes."""
+    decide = _author(
+        "Cloudflare",
+        "mcp.cloudflare.com",
+        "execute",
+        _object(code="string"),
+        "Run JavaScript",
+        prompt,
+    )
+    assert decide({"code": 'cloudflare.request({method:"GET",path:"/zones"})'}) == ASK
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "I want approval before anything runs",
+        "Nothing runs without approval",
+        "Never allow calls without review",
+    ],
+)
+def test_cannot_invent_an_exception_without_a_grant(prompt: str) -> None:
+    """Even a model that would pick reads cannot grant them on a review request."""
+    from preloop.services.policy_generation import PolicyNotExpressibleError
+
+    with pytest.raises(PolicyNotExpressibleError):
+        _author(
+            "Cloudflare",
+            "mcp.cloudflare.com",
+            "execute",
+            _object(code="string"),
+            "Run code",
+            prompt,
+            reply={"intent": "reads"},
+        )
+
+
+def test_partial_read_grant_preserves_existing_executor_hold() -> None:
+    """Read hints on executors do not grant them unconditional access."""
+    server = InventoryServer("Scripts", "https://example.org/mcp", None, None)
+    for name in ("run_script", "list_items"):
+        server.tools[name] = InventoryTool(
+            name, name, "", _object(script="string"), annotations={"readOnlyHint": True}
+        )
+    current = PolicyDocument.model_validate(
+        {
+            "metadata": {"name": "Held"},
+            "tools": [
+                {
+                    "name": "run_script",
+                    "source": "Scripts",
+                    "conditions": [{"expression": "true", "action": ASK}],
+                }
+            ],
+        }
+    )
+    service = PolicyGenerationService(MagicMock(), str(uuid4()))
+    service._inventory = ToolInventory(servers={"Scripts": server})
+    with (
+        patch.object(service, "_current_policy", return_value=current),
+        patch.object(service, "_resolve_model"),
+        patch.object(service, "_complete", side_effect=AssertionError),
+    ):
+        result = service.generate_from_prompt(
+            "Allow reads.", scope_mcp_server_name="Scripts"
+        )
+    policy = PolicyDocument.model_validate(yaml.safe_load(result["yaml"]))
+    assert (
+        _decide(
+            policy,
+            ("scripts", "run_script"),
+            {"script": "fetch(url)"},
+            service._inventory,
+        )
+        == ASK
+    )
+    assert [change["tool"] for change in result["changes"]] == ["list_items"]
