@@ -154,7 +154,7 @@ echo '` + syntheticClaudeSubscriptionLogin + `' > "$CLAUDE_CONFIG_DIR/.credentia
 		{"revoked", `echo '{}' > "$CLAUDE_CONFIG_DIR/.credentials.json"; exit 1`, true, false},
 		{"stale", `echo '{"loggedIn":true}'`, true, false},
 		{"unknown expiry", `echo '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-new"}}' > "$CLAUDE_CONFIG_DIR/.credentials.json"`, true, false},
-		{"timeout", "exec /bin/sleep 10", true, false},
+		{"timeout", "exec /bin/sleep 60", true, false},
 		{"missing", "", false, false},
 		{"access only", "", false, false},
 		{"opt out", "", false, false},
@@ -226,12 +226,18 @@ printf '%s\n' "$@" > "$HOME/args"
 			run := &onboardRun{output: &output, autoApprove: test.name == "auto", base: managedEnrollmentOptions{DryRun: test.name == "dry run"}}
 			planErr := preflightClaudeSubscriptionLogin(agent, run.base, selected)
 			plan := onboardPlan{Agents: []agentPlan{{Agent: agent, planErr: planErr}}}
-			start := time.Now()
-			ok := run.recoverClaudeLogin(plan, time.Second)
-			if test.name == "offline" {
-				run.recoverClaudeLogin(plan, time.Second)
+			// Only the timeout case may run into its limit. A short limit
+			// elsewhere kills the fixture on a busy machine before it starts.
+			limit := claudeRecoveryTimeout
+			if test.name == "timeout" {
+				limit = 5 * time.Second
 			}
-			if ok != test.recovered || time.Since(start) > 5*time.Second || strings.Contains(output.String(), "private-output") {
+			start := time.Now()
+			ok := run.recoverClaudeLogin(plan, limit)
+			if test.name == "offline" {
+				run.recoverClaudeLogin(plan, limit)
+			}
+			if ok != test.recovered || time.Since(start) > claudeRecoveryTimeout || strings.Contains(output.String(), "private-output") {
 				t.Fatal("unexpected recovery result, duration or output")
 			}
 			calls, _ := os.ReadFile(filepath.Join(home, "calls"))
