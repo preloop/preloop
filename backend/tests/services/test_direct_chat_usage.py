@@ -201,10 +201,12 @@ def test_only_observe_matching_installation_default() -> None:
     for other in (
         replace(model, is_default=False),
         replace(model, account_id=UUID(int=1)),
-        replace(
-            model, metadata_json='{"gateway":{"enabled":true},"hosted_metering":null}'
-        ),
     ):
         assert gateway._start_agent_chat(other, budget) is None
     proof = gateway._start_agent_chat(model, budget)
     assert proof is not None and proof.override_id == "override"
+    # A hosted tariff has its own rates, so it needs no override.
+    tariff = replace(
+        model, metadata_json='{"gateway":{"enabled":true},"hosted_metering":{}}'
+    )
+    assert gateway._start_agent_chat(tariff, None) is not None

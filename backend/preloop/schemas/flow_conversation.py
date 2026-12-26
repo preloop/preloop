@@ -75,3 +75,7 @@ class RuntimeTurnUpdate(BaseModel):
     finished: bool = False
     error: bool = False
     interrupted: bool = False
+    reason: (
+        Literal["daily_cap", "daily_held", "allowance", "budget", "model_unavailable"]
+        | None
+    ) = None

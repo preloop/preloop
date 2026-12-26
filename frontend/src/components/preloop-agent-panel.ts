@@ -90,6 +90,10 @@ export interface AgentAccess {
   model_fallback_reason?: string | null;
   daily_usd: number | string | null;
   remaining_usd: number | string | null;
+  /** Requests in progress. They are not spent yet. */
+  held_usd?: number | string | null;
+  /** When a used-up day resets. Null when waiting for midnight is not the answer. */
+  cap_resets_at?: string | null;
 }
 
 export interface AgentMessage {
@@ -247,6 +251,41 @@ export function fallbackCopy(access: AgentAccess): string | null {
   return `The account’s default model cannot be used here${why}.`;
 }
 
+/** Say what fills the day, when that ends and what works until then. */
+function dailyCapCopy(access: AgentAccess): {
+  title: string;
+  body: string;
+  action?: { label: string; href: string };
+} {
+  if (access.cap_resets_at === null)
+    return Number(access.held_usd) > 0
+      ? {
+          title: 'Requests in progress are using the rest of today’s amount.',
+          body: 'Try again in a few minutes.',
+        }
+      : {
+          title: 'The daily limit is lower than the price of one request.',
+          body: 'An account admin can raise it in the agent settings.',
+        };
+  const time = access.cap_resets_at
+    ? ` (${new Date(access.cap_resets_at).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      })} your time)`
+    : '';
+  const own = access.model_source === 'built_in' && access.can_choose_model;
+  return {
+    title:
+      access.model_source === 'built_in'
+        ? 'Today’s amount for the built-in model is used up.'
+        : 'You’ve reached your daily limit.',
+    body:
+      `It resets at midnight UTC${time}.` +
+      (own ? ' To continue now, set the account’s own model in Models.' : ''),
+    action: own ? { label: 'Open Models', href: '/console/models' } : undefined,
+  };
+}
+
 /** Why the agent cannot answer, in the words the person sees. */
 export function unavailableCopy(access: AgentAccess): {
   title: string;
@@ -260,10 +299,7 @@ export function unavailableCopy(access: AgentAccess): {
         body: 'Your installation administrator can enable it.',
       };
     case 'daily_cap':
-      return {
-        title: 'You’ve reached your daily limit.',
-        body: 'It resets at midnight UTC.',
-      };
+      return dailyCapCopy(access);
     case 'no_model':
       return {
         title: 'No usable default model.',

@@ -75,6 +75,7 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     )
     gateway._begin_request_accounting()
     gateway._agent_reservation = HOLD
+    gateway._agent_dispatched = True
     override = Mock(
         return_value=models.ModelPriceOverride(
             id=UUID(int=8),
@@ -98,6 +99,13 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(openai_gateway, "ModelGatewayEventEmitter", Mock())
     monkeypatch.setattr(otel_export, "emit_gateway_usage", Mock())
     return SimpleNamespace(gateway=gateway, log=log, settle=settle, override=override)
+
+
+def _assert_charged_bound(recorder: SimpleNamespace) -> None:
+    """A sent request without confirmed usage ends once, at its own bound."""
+    recorder.settle.assert_called_once_with(
+        recorder.gateway.db, HOLD, Decimal(0), unknown=True
+    )
 
 
 @pytest.mark.parametrize(
@@ -148,7 +156,7 @@ def test_generic_system_override(
     assert fact["estimated_cost"] == (0.0012 if outputs else 0.001)
     assert fact["cost_source"] == "override"
     if personal is None:
-        recorder.settle.assert_not_called()
+        _assert_charged_bound(recorder)
     else:
         recorder.settle.assert_called_once_with(gateway.db, HOLD, personal)
 
@@ -190,13 +198,13 @@ def test_adapter_usage_before_defaults(
     )
     assert recorder.log.call_args.kwargs["cost_source"] == "override"
     if personal is None:
-        recorder.settle.assert_not_called()
+        _assert_charged_bound(recorder)
     else:
         recorder.settle.assert_called_once_with(gateway.db, HOLD, personal)
 
 
 @pytest.mark.parametrize("outputs", [0, 20])
-def test_chat_stream_keeps_unconfirmed_maximum(
+def test_chat_stream_charges_unconfirmed_maximum(
     recorder: SimpleNamespace,
     model: models.AIModel,
     monkeypatch: pytest.MonkeyPatch,
@@ -218,6 +226,7 @@ def test_chat_stream_keeps_unconfirmed_maximum(
     def admit(*args: object, **kwargs: object) -> None:
         """Supply a synthetic hold after request accounting resets."""
         gateway._agent_reservation = HOLD
+        gateway._agent_dispatched = True
 
     monkeypatch.setattr(gateway, "_check_budget", admit)
     chunks = iter(
@@ -239,7 +248,7 @@ def test_chat_stream_keeps_unconfirmed_maximum(
     fact = recorder.log.call_args.kwargs
     assert fact["estimated_cost"] == (0.0012 if outputs else 0.001)
     assert fact["cost_source"] == "override"
-    recorder.settle.assert_not_called()
+    _assert_charged_bound(recorder)
 
 
 @pytest.mark.parametrize("status", ["completed", "incomplete", "failed"])
@@ -278,7 +287,7 @@ def test_native_generic_usage(
     if status == "completed":
         recorder.settle.assert_called_once_with(gateway.db, HOLD, Decimal("0.03"))
     else:
-        recorder.settle.assert_not_called()
+        _assert_charged_bound(recorder)
 
 
 @pytest.mark.parametrize("close_at_terminal", [True, False])
@@ -475,6 +484,7 @@ def _prepare_direct_chat(
         ai_model: Any, payload: dict[str, Any], **kwargs: Any
     ) -> budget.BudgetCheckResult:
         gateway._agent_reservation = HOLD
+        gateway._agent_bound = (4096, 1024)
         preflight = budget.ModelGatewayBudgetService(gateway.db, gateway.auth_context)
         return preflight.preflight_check(ai_model, payload)
 
@@ -524,21 +534,21 @@ def test_direct_chat_settlement(
         assert any("é" in event for event in delivered)
         assert raw.sent_stream_usage and not raw.chunks
         recorder.log.assert_not_called()
-    recorder.settle.assert_not_called()
+        recorder.settle.assert_not_called()
     gateway.flush_deferred_stream_record()
     gateway.flush_deferred_stream_record()
     recorder.log.assert_called_once()
     fact = recorder.log.call_args.kwargs
     if case == "partial":
         assert (fact["status_code"], fact["usage_source"]) == (499, "partial")
-        recorder.settle.assert_not_called()
+        _assert_charged_bound(recorder)
         return
     assert recorder.override.call_count == 2
     assert fact["status_code"] == 200 and fact["usage_source"] == "provider"
     assert fact["cost_source"] == "override"
     assert fact["estimated_cost"] == (0.001 if case in ("missing", "zero") else 0.0012)
     if case in ("missing", "coerced", "incomplete"):
-        recorder.settle.assert_not_called()
+        _assert_charged_bound(recorder)
     else:
         amount = Decimal("0.026" if case == "zero" else "0.034")
         assert recorder.settle.call_count == 1, "missing measured settlement"

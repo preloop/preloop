@@ -127,4 +127,5 @@ def stream_generate_content(
         media_type="text/event-stream",
         headers=runtime_session_response_headers(service) or None,
         on_complete=service.flush_deferred_stream_record,
+        max_seconds=service.agent_seconds_left(),
     )

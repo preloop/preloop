@@ -110003,6 +110003,17 @@ components:
           type: boolean
           title: Interrupted
           default: false
+        reason:
+          anyOf:
+          - type: string
+            enum:
+            - daily_cap
+            - daily_held
+            - allowance
+            - budget
+            - model_unavailable
+          - type: 'null'
+          title: Reason
       type: object
       required:
       - turn

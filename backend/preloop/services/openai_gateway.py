@@ -222,6 +222,7 @@ from preloop.services.upstream_errors import (
     is_gateway_translation_error,
     is_retryable_passthrough_rejection,
     is_retryable_upstream_failure,
+    provider_refused,
 )
 from preloop.services.gateway_error_alerts import (
     enqueue_gateway_5xx_alert,
@@ -1504,6 +1505,7 @@ def gateway_database_scope(operation: Callable[..., Any]) -> Callable[..., Any]:
     def scoped(self: OpenAIGatewayService, *args: Any, **kwargs: Any) -> Any:
         self._live_request_id = None
         masker = None
+        streaming = False
         try:
             from preloop.models.crud.execution_credentials import for_execution
 
@@ -1518,6 +1520,8 @@ def gateway_database_scope(operation: Callable[..., Any]) -> Callable[..., Any]:
                 args = masker.mask(args)
                 kwargs = masker.mask(kwargs)
             result = operation(self, *args, **kwargs)
+            # An open stream still uses its agent hold and ends it itself.
+            streaming = hasattr(result, "__next__")
             self.release_db_for_wait()
             return result
         except ModelGatewayAPIError as exc:
@@ -1527,6 +1531,8 @@ def gateway_database_scope(operation: Callable[..., Any]) -> Callable[..., Any]:
                 exc.args = masker.mask(exc.args)
             raise
         finally:
+            if not streaming:
+                self._end_agent_hold()
             self._close_owned_db()
 
     return scoped
@@ -1578,6 +1584,14 @@ class OpenAIGatewayService:
     _owns_db_session: bool = False
     _claude_setup_token: bool = False
     _claude_copied_expiry_ms: Optional[int] = None
+    # The agent hold this service last settled, what the open one covers in
+    # input and output tokens, whether its request may have reached the
+    # provider, and when that request must be over (monotonic seconds).
+    _agent_reservation: Optional[uuid.UUID] = None
+    _agent_ended: Optional[uuid.UUID] = None
+    _agent_bound: tuple[int, int] = (0, 0)
+    _agent_dispatched: bool = False
+    _agent_deadline: Optional[float] = None
     # Service instances are scoped to one HTTP request, including its stream.
     _live_request_id: Optional[str] = None
     # Usage ``meta_data`` attribution set by the Anthropic router:
@@ -1842,6 +1856,10 @@ class OpenAIGatewayService:
         # keeps it request-scoped under the same discipline as the retry count.
         self._gateway_request_id = uuid.uuid4().hex
         self._agent_reservation: uuid.UUID | None = None
+        self._agent_ended: uuid.UUID | None = None
+        self._agent_bound = (0, 0)
+        self._agent_dispatched = False
+        self._agent_deadline: float | None = None
         self._model_denial: Optional[ModelDenial] = None
         self._agent_hosted_id: uuid.UUID | None = None
         self._agent_reported_tokens: tuple[int, int] | None = None
@@ -4231,15 +4249,21 @@ class OpenAIGatewayService:
             self._agent_reservation is None
             or self._agent_hosted_id is not None
             or not self._gateway_request_id
-            or not isinstance(budget, BudgetCheckResult)
-            or not budget.pricing_override_id
         ):
+            return None
+        from preloop.services.model_gateway_budget_enforcer import (
+            uses_agent_hosted_tariff,
+        )
+
+        override = (
+            budget.pricing_override_id
+            if isinstance(budget, BudgetCheckResult)
+            else None
+        )
+        if not override and not uses_agent_hosted_tariff(model):
             return None
         try:
             from preloop.services.built_in_models import is_available_built_in_model
-            from preloop.services.model_gateway_budget_enforcer import (
-                uses_agent_hosted_tariff,
-            )
 
             if (
                 type(self.upstream_backend) is LiteLLMModelGatewayBackend
@@ -4253,14 +4277,13 @@ class OpenAIGatewayService:
                 in OPENAI_COMPATIBLE_PROVIDERS | {"openai"}
                 and not is_openrouter_model(model)
                 and is_available_built_in_model(model)
-                and not uses_agent_hosted_tariff(model)
             ):
                 self._agent_chat = DirectChatUsage(
                     model,
                     self._agent_reservation,
                     self.auth_context.account_id,
                     self._gateway_request_id,
-                    budget.pricing_override_id,
+                    override or "",
                 )
         except Exception:
             # Optional evidence must never prevent dispatch.
@@ -7226,6 +7249,7 @@ class OpenAIGatewayService:
         from preloop.services.hosted_spend_guard import guard_unmetered_hosted_call
 
         guard_unmetered_hosted_call(ai_model, account_id=self.auth_context.account_id)
+        self._refuse_unbounded_agent_call()
         self._codex_transport_meta = {"transport": "http"}
         # Resolved while the DB phase is still open (account override).
         self._codex_ws_override_source = None
@@ -8863,6 +8887,7 @@ class OpenAIGatewayService:
         from preloop.services.hosted_spend_guard import guard_unmetered_hosted_call
 
         guard_unmetered_hosted_call(ai_model, account_id=self.auth_context.account_id)
+        self._refuse_unbounded_agent_call()
         self.release_db_for_wait()
 
         def _attempt() -> Dict[str, Any]:
@@ -8935,6 +8960,7 @@ class OpenAIGatewayService:
         from preloop.services.hosted_spend_guard import guard_unmetered_hosted_call
 
         guard_unmetered_hosted_call(ai_model, account_id=self.auth_context.account_id)
+        self._refuse_unbounded_agent_call()
         self.release_db_for_wait()
         client = _anthropic_passthrough_http_client()
 
@@ -9451,6 +9477,7 @@ class OpenAIGatewayService:
                 self.error_type = error_type
                 self.body = parsed
                 self.response = httpx.Response(status_code, headers=headers)
+                self.provider_answered = True
                 super().__init__(message)
 
         return _PassthroughUpstreamError()
@@ -9459,6 +9486,8 @@ class OpenAIGatewayService:
         self, ai_model: GatewayModel, status_code: int
     ) -> None:
         """Remember that this upstream has no Responses endpoint."""
+        # Nothing was generated, so the chat fallback can use the same hold.
+        self._agent_dispatched = False
         mark_responses_api_absent(capability_cache_key(ai_model))
         logger.info(
             "Upstream has no Responses endpoint (HTTP %s at host %s); "
@@ -9490,10 +9519,12 @@ class OpenAIGatewayService:
         self.release_db_for_wait(ai_model)
 
         def _perform() -> Optional[Dict[str, Any]]:
+            self._agent_dispatched = True
             response = _openai_passthrough_http_client(ai_model).post(
                 url,
                 headers=headers,
                 json=body,
+                **self._agent_timeout(),
             )
             try:
                 self._capture_rate_limit_headers(response.headers)
@@ -9528,7 +9559,7 @@ class OpenAIGatewayService:
         def _attempt() -> Any:
             from preloop.plugins import get_plugin_manager
 
-            self._reserve_agent_retry(ai_model, payload)
+            self._prepare_agent_attempt(ai_model, body, "max_output_tokens")
             self.release_db_for_wait(ai_model)
             meter = get_plugin_manager().get_service("hosted_spend")
             call = (
@@ -9584,7 +9615,9 @@ class OpenAIGatewayService:
                 url,
                 headers=headers,
                 json=body,
+                **self._agent_timeout(),
             )
+            self._agent_dispatched = True
             response = client.send(request, stream=True)
             self._capture_rate_limit_headers(response.headers)
             if response.status_code < 400:
@@ -9621,7 +9654,7 @@ class OpenAIGatewayService:
         def _attempt() -> Any:
             from preloop.plugins import get_plugin_manager
 
-            self._reserve_agent_retry(ai_model, payload)
+            self._prepare_agent_attempt(ai_model, body, "max_output_tokens")
             self.release_db_for_wait(ai_model)
             meter = get_plugin_manager().get_service("hosted_spend")
             call = (
@@ -10528,11 +10561,18 @@ class OpenAIGatewayService:
                 return result
             except Exception as exc:
                 last_exc = exc
+                uncertain = self._agent_dispatched and not provider_refused(exc)
+                if self._agent_dispatched:
+                    # This attempt is over; another one books its own hold.
+                    self._end_agent_hold(exc)
                 # Retrying inference cannot repair a failed credential refresh.
                 # Preserve the refresh error instead of resending the rejected token.
                 if (
                     isinstance(exc.__cause__, CredentialRefreshError)
                     or attempt >= max_attempts - 1
+                    # The day already paid for this answer. Only the person or
+                    # their client may ask for another.
+                    or uncertain
                     or not is_retryable_upstream_failure(exc)
                 ):
                     self._last_upstream_retry_count += attempt
@@ -10667,6 +10707,7 @@ class OpenAIGatewayService:
                     code="runner_offline",
                     message="Runner is offline or was deleted",
                 )
+            self._refuse_unbounded_agent_call()
             parameters = dict(getattr(ai_model, "model_parameters", None) or {})
             # A request cap overrides every model-default spelling of the cap.
             token_keys = ("max_completion_tokens", "max_output_tokens", "max_tokens")
@@ -10745,6 +10786,7 @@ class OpenAIGatewayService:
                 with chat.observing():
                     chat.dispatch(call_kwargs)
             if dispatches is not None:
+                self._agent_dispatched = True
                 return review_privacy.checked_completion(
                     self.upstream_backend.completion,
                     ai_model,
@@ -10756,12 +10798,13 @@ class OpenAIGatewayService:
             def _call(remaining: Optional[float]) -> Any:
                 if remaining is not None:
                     call_kwargs["timeout"] = remaining
+                self._agent_dispatched = True
                 return self.upstream_backend.completion(**call_kwargs)
 
             return self._within_deadline(_call, provider)
 
         def _invoke() -> Any:
-            self._reserve_agent_retry(ai_model, payload)
+            self._prepare_agent_attempt(ai_model, kwargs, "max_tokens")
             self.release_db_for_wait(ai_model)
             from preloop.plugins import get_plugin_manager
 
@@ -10924,10 +10967,11 @@ class OpenAIGatewayService:
             call_kwargs = dict(kwargs)
             if isinstance(self.upstream_backend, LiteLLMModelGatewayBackend):
                 call_kwargs["logger_fn"] = self._observe_litellm_call
+            self._agent_dispatched = True
             return self.upstream_backend.embedding(**call_kwargs)
 
         def _invoke() -> Any:
-            self._reserve_agent_retry(ai_model, payload)
+            self._prepare_agent_attempt(ai_model, kwargs, None)
             self.release_db_for_wait(ai_model)
             from preloop.plugins import get_plugin_manager
 
@@ -12822,8 +12866,12 @@ class OpenAIGatewayService:
         """Write a stashed stream usage row. Safe to call more than once."""
         fn = self._deferred_stream_record
         self._deferred_stream_record = None
-        if fn is not None:
-            fn()
+        try:
+            if fn is not None:
+                fn()
+        finally:
+            # The response is over, however it ended.
+            self._end_agent_hold()
 
     def _finish_stream_generator(
         self,
@@ -13781,6 +13829,11 @@ class OpenAIGatewayService:
         )
         observed_at = usage_row.timestamp
         if getattr(self, "_agent_reservation", None) is not None:
+            from preloop.services.model_gateway_budget_enforcer import (
+                uses_agent_hosted_tariff,
+            )
+
+            tariff = uses_agent_hosted_tariff(ai_model)
             measured = (
                 not usage_estimated
                 and status_code == 200
@@ -13792,7 +13845,11 @@ class OpenAIGatewayService:
                 )
             )
             agent_cost = estimated_cost if measured else None
-            if measured and ai_model.account_id is None and pricing_override:
+            if (
+                measured
+                and ai_model.account_id is None
+                and (tariff or pricing_override)
+            ):
                 # Only the usage row takes the caller's override. The daily
                 # hold uses the operator price that bounded this request.
                 upstream = upstream_response or {}
@@ -13807,7 +13864,10 @@ class OpenAIGatewayService:
                     agent_chat=agent_chat
                     if agent_chat is not None
                     and not upstream_retries
-                    and agent_chat.override_id == pricing_override.get("id")
+                    and (
+                        tariff
+                        or agent_chat.override_id == (pricing_override or {}).get("id")
+                    )
                     else None,
                     prompt_tokens=prompt_tokens,
                     completion_tokens=completion_tokens,
@@ -14800,19 +14860,140 @@ class OpenAIGatewayService:
                 cause=exc.first_cause.to_dict() if exc.first_cause else None,
             ) from exc
 
-    def _reserve_agent_retry(
-        self, model: GatewayModel, payload: dict[str, Any]
-    ) -> None:
-        """A retry or native fallback cannot reuse a dispatched daily hold."""
-        if getattr(self, "_agent_hosted_id", None) is None:
-            return
-        from preloop.services.model_gateway_budget_enforcer import reserve_agent_request
+    def _agent_hold_open(self) -> bool:
+        """Whether a hold of this request still has to be settled."""
+        return self._agent_reservation not in (None, self._agent_ended)
 
-        key = reserve_agent_request(self.db, self.auth_context, model, payload)
+    def _reserve_agent_hold(
+        self,
+        model: GatewayModel,
+        payload: dict[str, Any],
+        *,
+        extend: uuid.UUID | None = None,
+    ) -> None:
+        """Book what this request can cost, and start its deadline."""
+        from preloop.services import model_gateway_budget_enforcer as budget
+
+        key = budget.reserve_agent_request(
+            self.db,
+            self.auth_context,
+            model,
+            payload,
+            **({"extend": extend} if extend else {}),
+        )
         if key is None:
-            raise budget_denial_error("openai", None, "Cannot verify the agent budget.")
+            if self._agent_reservation is not None:
+                raise budget_denial_error(
+                    "openai", None, "Cannot verify the agent budget."
+                )
+            return
         self._agent_reservation = key
+        self._agent_dispatched = False
         self._agent_hosted_id = None
+        self._agent_bound = budget.agent_request_bound(model, payload)
+        if extend is None:
+            self._agent_deadline = time.monotonic() + budget.AGENT_REQUEST_SECONDS
+
+    def _prepare_agent_attempt(
+        self, model: GatewayModel, body: dict[str, Any], output_key: str | None
+    ) -> None:
+        """Bound one physical attempt before it is metered and sent.
+
+        The admitted body can still change on its way out, so the bound is
+        checked again on ``body``, the one that is sent. A retry cannot reuse
+        the hold of an attempt that is already settled.
+
+        Args:
+            model: The resolved model.
+            body: The outbound request, updated in place.
+            output_key: The field this protocol names its output limit with,
+                or None when it generates nothing.
+
+        Raises:
+            BudgetDenialError: The attempt cannot be bounded or does not fit.
+        """
+        if self._agent_reservation is None:
+            return
+        from preloop.services import model_gateway_budget_enforcer as budget
+
+        try:
+            needed = budget.agent_request_bound(model, body)
+        except ValueError as exc:
+            raise budget_denial_error("openai", None, str(exc)) from exc
+        for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+            body.pop(key, None)
+        if output_key:
+            body[output_key] = needed[1]
+        if output_key == "max_tokens":
+            body.update(self._agent_timeout())
+            supported = litellm.get_supported_openai_params(model=body.get("model", ""))
+            if supported and not {"max_tokens", "max_completion_tokens"} & set(
+                supported
+            ):
+                # The adapter would drop the limit this hold relies on.
+                raise budget_denial_error("openai", None, budget._AGENT_PRICE_REFUSAL)
+        if self._agent_dispatched:
+            self._end_agent_hold()
+        if not self._agent_hold_open():
+            self._reserve_agent_hold(model, body)
+        elif any(
+            need > held for need, held in zip(needed, self._agent_bound, strict=True)
+        ):
+            self._reserve_agent_hold(model, body, extend=self._agent_reservation)
+
+    def _agent_timeout(self) -> dict[str, Any]:
+        """Transport options that keep an agent request inside its deadline."""
+        if self._agent_reservation is None:
+            return {}
+        from preloop.services.model_gateway_budget_enforcer import (
+            AGENT_UPSTREAM_SECONDS,
+        )
+
+        return {"timeout": float(AGENT_UPSTREAM_SECONDS)}
+
+    def agent_seconds_left(self) -> float | None:
+        """Time left for this agent request, or None for any other request."""
+        if self._agent_deadline is None:
+            return None
+        return max(0.0, self._agent_deadline - time.monotonic())
+
+    def _refuse_unbounded_agent_call(self) -> None:
+        """Refuse adapters that send neither the hold's limit nor its deadline."""
+        if self._agent_hold_open():
+            raise budget_denial_error("openai", None, "Cannot verify the agent budget.")
+
+    def _end_agent_hold(self, failure: BaseException | None = None) -> None:
+        """Settle a hold whose request is over and has no confirmed charge.
+
+        Nothing is charged for a request that was never sent or that the
+        provider refused. Otherwise the provider may have generated text, and
+        only the hold's bound is certain not to be low. Never raises: a hold
+        that cannot be written stops counting after its short lifetime.
+
+        Args:
+            failure: What ended the attempt, if it failed.
+        """
+        key = self._agent_reservation
+        if key is None or key == self._agent_ended:
+            return
+        from decimal import Decimal
+
+        from preloop.models.crud import agent_reservation
+
+        sent = self._agent_dispatched and not provider_refused(failure)
+        for final in (False, True):
+            try:
+                agent_reservation.settle(self.db, key, Decimal(0), unknown=sent)
+                break
+            except Exception as exc:
+                # The request can have left a failed transaction behind.
+                self._rollback_activity_recording(
+                    exc, context="agent hold settlement", skipped=final
+                )
+                if final:
+                    return
+        self._agent_ended = key
+        self._agent_dispatched = False
 
     def _bind_agent_hosted_call(self, model: GatewayModel, call: Any) -> None:
         """Bind an agent hold only to the meter's own physical reservation."""
@@ -14822,7 +15003,9 @@ class OpenAIGatewayService:
             uses_agent_hosted_tariff,
         )
 
-        if not uses_agent_hosted_tariff(model):
+        if not uses_agent_hosted_tariff(model) or call is None:
+            # The deployment does not meter this account's hosted calls. The
+            # daily hold still bounds the request, at the operator's tariff.
             return
         identifier = getattr(call, "identifier", None)
         if not isinstance(identifier, uuid.UUID):
@@ -14833,6 +15016,9 @@ class OpenAIGatewayService:
                 terminal=True,
             )
         self._agent_hosted_id = identifier
+        if self._agent_chat is not None:
+            # The hosted charge is the measurement.
+            self._agent_chat.invalidate()
 
     @staticmethod
     def _agent_token_pair(usage: Any) -> tuple[int, int] | None:
@@ -14861,13 +15047,17 @@ class OpenAIGatewayService:
         completion_tokens: int,
         total_tokens: int,
     ) -> float | None:
-        """Price only confirmed counters using the request's configured rates."""
+        """Price only confirmed counters using the rates that bounded the request."""
         from preloop.services.model_gateway_budget_enforcer import (
+            agent_tariff_rates,
             uses_agent_hosted_tariff,
         )
 
-        if uses_agent_hosted_tariff(model):
-            return None
+        pricing = (
+            agent_tariff_rates(model)
+            if uses_agent_hosted_tariff(model)
+            else _get_configured_pricing(model) or {}
+        )
         usage = upstream.get("usage")
         # A rebuilt chunk alone can contain defaults or tokenizer estimates.
         if agent_chat is not None:
@@ -14885,9 +15075,7 @@ class OpenAIGatewayService:
                     and endpoint_kind in ("chat_completions_stream", "responses_stream")
                     and type(prompt_tokens) is int
                     and type(completion_tokens) is int
-                    and agent_chat.matches(
-                        upstream, _get_configured_pricing(model) or {}, total_tokens
-                    )
+                    and agent_chat.matches(upstream, pricing, total_tokens)
                 )
             if not confirmed:
                 return None
@@ -14908,7 +15096,7 @@ class OpenAIGatewayService:
         ):
             return None
         return _estimate_cost_from_pricing(
-            _get_configured_pricing(model) or {},
+            pricing,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
@@ -14918,16 +15106,18 @@ class OpenAIGatewayService:
     def _settle_agent_request(
         self, model: GatewayModel, estimate: float | None
     ) -> None:
-        """Only a committed hosted charge can replace a verified daily maximum."""
+        """Settle at the committed hosted charge, else at the measured cost.
+
+        Without either, the request ends like one that failed: see
+        ``_end_agent_hold``.
+        """
         from decimal import Decimal
 
         from preloop.models.crud import agent_reservation
         from preloop.plugins.account_hooks import billing_account_id
-        from preloop.services.model_gateway_budget_enforcer import (
-            uses_agent_hosted_tariff,
-        )
 
-        if self._agent_reservation is None:
+        key = self._agent_reservation
+        if key is None or key == self._agent_ended:
             return
         hosted_id = getattr(self, "_agent_hosted_id", None)
         if hosted_id is not None:
@@ -14936,12 +15126,13 @@ class OpenAIGatewayService:
                 account_id=billing_account_id(self.db, self.auth_context.account_id),
                 reservation_id=hosted_id,
             )
-        elif uses_agent_hosted_tariff(model):
-            return
         else:
             actual = Decimal(str(estimate)) if estimate is not None else None
-        if actual is not None:
-            agent_reservation.settle(self.db, self._agent_reservation, actual)
+        if actual is None or not actual.is_finite() or actual < 0:
+            self._end_agent_hold()
+            return
+        agent_reservation.settle(self.db, key, actual)
+        self._agent_ended = key
 
     def _check_request_budget(
         self,
@@ -15071,13 +15262,7 @@ class OpenAIGatewayService:
                     ai_model, payload.get("model"), result.model_decision
                 )
         if not result or not result.hard_limit_exceeded:
-            from preloop.services.model_gateway_budget_enforcer import (
-                reserve_agent_request,
-            )
-
-            self._agent_reservation = reserve_agent_request(
-                self.db, self.auth_context, ai_model, payload
-            )
+            self._reserve_agent_hold(ai_model, payload)
         return result
 
     def _check_context_failure(

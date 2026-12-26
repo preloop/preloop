@@ -54,6 +54,7 @@ class GatewayStreamingResponse(StreamingResponse):
         headers: Optional[Mapping[str, str]] = None,
         media_type: Optional[str] = None,
         background: Any = None,
+        max_seconds: Optional[float] = None,
     ) -> None:
         super().__init__(
             content,
@@ -63,6 +64,8 @@ class GatewayStreamingResponse(StreamingResponse):
             background=background,
         )
         self.on_complete = on_complete
+        # Ends a response its client reads too slowly or never finishes.
+        self.max_seconds = max_seconds
         self._gateway_content = content
         if not isinstance(content, AsyncIterable):
             self._gateway_content = iter(content)
@@ -114,7 +117,8 @@ class GatewayStreamingResponse(StreamingResponse):
     async def stream_response(self, send: Send) -> None:
         """Send the SSE body, then run deferred usage recording."""
         try:
-            await super().stream_response(send)
+            with anyio.move_on_after(self.max_seconds):
+                await super().stream_response(send)
         finally:
             callback = self.on_complete
             self.on_complete = None

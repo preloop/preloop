@@ -1,6 +1,7 @@
 """Owner-only admission shared by the console, controller, MCP and gateway."""
 
 import os
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
@@ -149,6 +150,22 @@ def _model_problem(db: Session, user: models.User, model: models.AIModel) -> str
     except ValueError:
         return "unpriced"
     return None
+
+
+def _opening_cost(db: Session, user: models.User, model: models.AIModel) -> Decimal:
+    """The most the first request of a conversation can cost on this model."""
+    from preloop.services.model_gateway_budget_enforcer import opening_agent_cost
+    from preloop.services.pricing_overrides import resolve_pricing_override
+
+    override = None
+    if model.account_id is not None:
+        override = resolve_pricing_override(
+            db,
+            account_id=user.account_id,
+            ai_model=model,
+            requested_alias=effective_gateway_alias(model),
+        )
+    return opening_agent_cost(model, dict(override) if override else None)
 
 
 def _status(problem: str | None) -> str:
@@ -359,11 +376,13 @@ def eligibility(
     from preloop.services.model_gateway_budget_enforcer import pays_for_own_model
 
     capped = model is None or not pays_for_own_model(model, user.account_id)
-    remaining = (
-        max(Decimal(0), cap - agent_reservation.charged(db, user.account_id, user.id))
-        if cap and capped
-        else None
-    )
+    now = datetime.now(UTC)
+    spent = held_cost = Decimal(0)
+    if cap and capped:
+        spent, held_cost = agent_reservation.day_totals(
+            db, user.account_id, user.id, now
+        )
+    remaining = max(Decimal(0), cap - spent - held_cost) if cap and capped else None
     tools = policy.tools if policy else list(TOOLS)
     from preloop.models.crud import tool_sets
 
@@ -408,6 +427,7 @@ def eligibility(
     needs_host = enabled and (not policy or not policy.flow_id)
     needs_model = bool(flow and flow.ai_model_id != model_id)
     reason = "available"
+    cap_resets_at = None
     if not flag:
         reason = "instance_off"
     elif not frame:
@@ -448,8 +468,17 @@ def eligibility(
         reason = "no_access"
     elif capped and not cap:
         reason = "cap_missing"
-    elif capped and not remaining:
+    elif (
+        cap
+        and remaining is not None
+        and remaining < (opening := _opening_cost(db, user, model))
+    ):
+        # Ask before Send whether the day can still hold one request.
         reason = "daily_cap"
+        if spent and cap - spent < opening <= cap:
+            cap_resets_at = datetime.combine(
+                now.date() + timedelta(days=1), time.min, UTC
+            )
     history = _readable_history(db, user, flow) if flag and member else None
     return dict(
         account=account.organization_name if account else "",
@@ -492,6 +521,12 @@ def eligibility(
         effective_tools=[name for name in effective if name in tools],
         daily_usd=cap if member else None,
         remaining_usd=remaining if member else None,
+        # Settled charges and requests still in progress, today in UTC.
+        spent_usd=spent if member and remaining is not None else None,
+        held_usd=held_cost if member and remaining is not None else None,
+        # Set when only a new day makes room. Without it, requests in progress
+        # hold the rest, or the limit is below the price of one request.
+        cap_resets_at=cap_resets_at,
         revision=digest(
             [
                 str(user.account_id),
@@ -550,12 +585,27 @@ def initial_policy(user: models.User, state: dict[str, Any]) -> models.AgentSett
     )
 
 
+def _unavailable(state: dict[str, Any]) -> HTTPException:
+    """Refuse a turn, in plain words when the day's amount is the reason."""
+    if state["reason"] != "daily_cap":
+        return HTTPException(403, "Preloop agent unavailable. " + state["reason"])
+    if state["cap_resets_at"]:
+        return HTTPException(403, flow_conversation.TURN_FAILURES["daily_cap"])
+    if state["held_usd"]:
+        return HTTPException(403, flow_conversation.TURN_FAILURES["daily_held"])
+    return HTTPException(
+        403,
+        "The daily limit is lower than the price of one request. An account "
+        "admin can raise it in the agent settings.",
+    )
+
+
 def start_host(db: Session, user: models.User, model_id: UUID) -> models.Flow:
     """Resolve the host under the account lock, materializing only on Send."""
     policy = agent_settings.get(db, user.account_id, lock=True)
     state = eligibility(db, user)
     if not state["available"]:
-        raise HTTPException(403, "Preloop agent unavailable. " + state["reason"])
+        raise _unavailable(state)
     if model_id != state["model_id"]:
         raise HTTPException(409, "The default model changed. Review it before sending.")
     if state["flow_id"]:
@@ -581,7 +631,7 @@ def require_admission(db: Session, user: models.User, flow_id: UUID) -> dict[str
     """Reject direct admission, including stale callers after an emergency."""
     state = eligibility(db, user)
     if not state["available"]:
-        raise HTTPException(403, "Preloop agent unavailable. " + state["reason"])
+        raise _unavailable(state)
     if state["flow_id"] != flow_id:
         raise HTTPException(409, "The default model changed. Start a new conversation.")
     return state

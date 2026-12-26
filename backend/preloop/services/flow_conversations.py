@@ -136,7 +136,11 @@ def _needs_execution(row: models.FlowConversation) -> bool:
     return (
         row.execution_id is not None
         and row.state not in {"ended", "stopped"}
-        and not (row.state == "failed" and row.stop_reason == "dispatch_failed")
+        # The turn already says why it failed; the run knows less.
+        and not (
+            row.state == "failed"
+            and row.stop_reason in {"dispatch_failed", *crud.TURN_FAILURES}
+        )
     )
 
 
@@ -147,6 +151,28 @@ def reconcile(db: Session, row: models.FlowConversation) -> None:
     execution = crud.current_execution(db, row)
     if execution and (changes := _transition(db, row, execution)):
         crud.save(db, row, **changes)
+
+
+def failed_run(db: Session, row: models.FlowConversation) -> str | None:
+    """Explain a run that failed without telling its conversation.
+
+    Reads one execution by its key and changes nothing, so a polled view can
+    use it.
+
+    Args:
+        db: Database session.
+        row: A conversation its owner is reading.
+
+    Returns:
+        The notice to show, or None while the run can still report itself.
+    """
+    if row.state not in {"starting", "working"} or row.end_requested:
+        return None
+    execution = crud.current_execution(db, row) if row.execution_id else None
+    if execution is None or execution.status == "SUCCEEDED":
+        return None
+    notice = _transition(db, row, execution).get("notice")
+    return str(notice) if notice else None
 
 
 def reconcile_page(db: Session, rows: list[models.FlowConversation]) -> None:
@@ -293,6 +319,7 @@ def runtime_environment(db: Session, context: dict[str, Any]) -> dict[str, str]:
     ):
         raise ValueError("Conversation runtime binding is no longer valid.")
     extra = {}
+    private: dict[str, str] = {}
     flow = crud_flow.get(db, id=row.flow_id)
     if flow and flow.builtin_agent is True:
         run = crud_flow_execution.get(
@@ -305,6 +332,7 @@ def runtime_environment(db: Session, context: dict[str, Any]) -> dict[str, str]:
         ):
             raise ValueError("Missing owner or runtime attempt.")
         extra["builtin_attempt"] = str(run.runtime_attempt_id)
+        private["PRELOOP_CONVERSATION_BOUNDED"] = "1"
     ttl = int(context.get("flow_timeout_seconds") or 86400) + 300
     token = jwt.encode(
         {
@@ -325,6 +353,8 @@ def runtime_environment(db: Session, context: dict[str, Any]) -> dict[str, str]:
         + f"/api/v1/flow-conversations/{row.id}/runtime",
         "PRELOOP_CONVERSATION_TOKEN": token,
         "PRELOOP_CONVERSATION_TURN": str(row.turns),
+        # A person waits for this agent, so its model retries are bounded.
+        **private,
     }
 
 

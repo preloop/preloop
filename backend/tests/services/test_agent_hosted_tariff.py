@@ -16,7 +16,10 @@ from preloop.services.gateway_execution import GatewayModelSnapshot
 from preloop.services.model_gateway_denials import BudgetDenialError
 
 CHEAP = {"price_per_1k": 0.000001}
-MAXIMUM = Decimal("0.0419600002")
+#: An empty body: the template allowance plus the model's own output limit.
+MAXIMUM = Decimal("0.0317200002")
+#: The same request when its body does not bound its input.
+WHOLE_WINDOW = Decimal("0.0419600002")
 
 
 @pytest.fixture
@@ -96,13 +99,17 @@ def test_tariff_only_default_and_scope(model: models.AIModel) -> None:
 
 
 def test_exact_verified_maximum(model: models.AIModel) -> None:
-    """Round each USD rate up first, then the total, using both verified bounds."""
+    """Round each USD rate up first, then the total, using the request's bounds."""
     assert budget.maximum_agent_cost(model, {}) == MAXIMUM
     model.meta_data["pricing"] = CHEAP
     model.model_parameters = {}
     snapshot = GatewayModelSnapshot.from_model(model)
     with patch("preloop.services.model_context_limits.catalog_limits") as catalog:
-        assert budget.maximum_agent_cost(snapshot, {"max_tokens": 7}, CHEAP) == MAXIMUM
+        limited = budget.maximum_agent_cost(snapshot, {"max_tokens": 7}, CHEAP)
+        # 17 bytes of JSON with the template allowance, and 7 output tokens.
+        assert limited == Decimal("0.0113525002")
+        unknown = budget.maximum_agent_cost(snapshot, {"stored": "id"}, CHEAP)
+        assert unknown == WHOLE_WINDOW
         catalog.assert_not_called()
     model.meta_data["hosted_metering"].update(
         input_usd_per_million=0, output_usd_per_million=0
@@ -165,12 +172,13 @@ def test_invalid_endpoint(model: models.AIModel, endpoint: str) -> None:
     "payload",
     [
         {"max_tokens": True},
-        {"max_output_tokens": 2049},
         {"max_completion_tokens": 0},
         {"best_of": 2},
         {"n": 2},
         {"n": True},
         {"audio": {"format": "wav"}},
+        {"service_tier": "priority"},
+        {"tools": [{"type": "web_search"}]},
     ],
 )
 def test_unsupported_request(model: models.AIModel, payload: dict[str, Any]) -> None:
@@ -236,7 +244,7 @@ def test_owner_reservation_and_daily_refusal(
         assert budget.reserve_agent_request(db, auth, model, {}) == reserve.return_value
         lookup.assert_called_once_with(db, row.account_id, row.execution_id)
         owner.assert_called_once_with(db, row, attempt_id=attempt)
-        reserve.assert_called_once_with(db, row, MAXIMUM)
+        reserve.assert_called_once_with(db, row, MAXIMUM, extend=None)
         override.assert_not_called()
         reserve.side_effect = ValueError("daily limit")
         with pytest.raises(BudgetDenialError, match="daily limit"):
@@ -265,6 +273,7 @@ def gateway() -> Any:
     )
     service._begin_request_accounting()
     service._agent_reservation = uuid4()
+    service._agent_bound = (8192, 2048)
     return service
 
 
@@ -313,10 +322,10 @@ def test_hosted_settlement_uses_confirmed_usd_only(
         settle.assert_called_once_with(gateway.db, gateway._agent_reservation, actual)
 
 
-def test_uncertain_attempt_keeps_its_own_hold(
+def test_uncertain_attempt_ends_at_its_own_bound(
     gateway: Any, model: models.AIModel
 ) -> None:
-    """No terminal measurement means no release, even if a retry succeeds."""
+    """A sent attempt without a measurement is charged its bound, then retried."""
     meter = Mock()
     meter.prepare.return_value.identifier = uuid4()
     first = gateway._agent_reservation
@@ -326,24 +335,29 @@ def test_uncertain_attempt_keeps_its_own_hold(
         patch.object(budget, "reserve_agent_request", return_value=uuid4()) as reserve,
     ):
         gateway.db.scalar.return_value = None
+        gateway._agent_dispatched = True
         gateway._settle_agent_request(model, 0.01)
-        settle.assert_not_called()
+        settle.assert_called_once_with(gateway.db, first, Decimal(0), unknown=True)
+        settle.reset_mock()
         meter.prepare.return_value.identifier = uuid4()
         prepare_attempt(gateway, model, meter)
-        reserve.assert_called_once_with(gateway.db, gateway.auth_context, model, {})
+        reserve.assert_called_once()
+        assert reserve.call_args.args[3]["max_tokens"] == 2048
         assert first != gateway._agent_reservation == reserve.return_value
         actual = Decimal("0.005")
         gateway.db.scalar.return_value = actual
         gateway._settle_agent_request(model, 0.0)
         settle.assert_called_once_with(gateway.db, reserve.return_value, actual)
+        gateway._settle_agent_request(model, 0.0)
+        settle.assert_called_once()
         reserve.side_effect = budget.budget_denial_error("openai", None, "daily limit")
         with pytest.raises(BudgetDenialError):
             prepare_attempt(gateway, model, meter)
         assert meter.prepare.call_count == 2
 
 
-def test_plan_and_unmetered_refusal(gateway: Any, model: models.AIModel) -> None:
-    """Keep the plan refusal and never fall through to unmetered dispatch."""
+def test_plan_and_invalid_meter_refusal(gateway: Any, model: models.AIModel) -> None:
+    """Keep the plan refusal and refuse a charge that cannot be identified."""
     from preloop.services.model_gateway_errors import ModelGatewayAPIError
 
     meter = Mock()
@@ -354,24 +368,35 @@ def test_plan_and_unmetered_refusal(gateway: Any, model: models.AIModel) -> None
         prepare_attempt(gateway, model, meter)
     assert error.value.status_code == 402
     meter.prepare.side_effect = None
-    meter.prepare.return_value = None
-    with pytest.raises(ModelGatewayAPIError):
-        prepare_attempt(gateway, model, meter)
     meter.prepare.return_value = SimpleNamespace(identifier="invalid")
     with pytest.raises(ModelGatewayAPIError):
         prepare_attempt(gateway, model, meter)
     gateway.upstream_backend.completion.assert_not_called()
     with patch.object(agent_reservation, "settle") as settle:
-        gateway._settle_agent_request(model, 0)
-        settle.assert_not_called()
+        gateway._settle_agent_request(model, None)
+        # Nothing was sent, so nothing is charged.
+        settle.assert_called_once_with(
+            gateway.db, gateway._agent_reservation, Decimal(0), unknown=False
+        )
+
+
+def test_declined_metering_keeps_the_daily_hold(
+    gateway: Any, model: models.AIModel
+) -> None:
+    """An account the meter does not cover is still bounded by its daily hold."""
+    gateway._bind_agent_hosted_call(model, None)
+    assert gateway._agent_hosted_id is None and gateway._agent_hold_open()
+    with patch.object(agent_reservation, "settle") as settle:
+        gateway._settle_agent_request(model, 0.0045)
+        settle.assert_called_once_with(
+            gateway.db, gateway._agent_reservation, Decimal("0.0045")
+        )
 
 
 def test_ordinary_agent_estimate(gateway: Any, model: models.AIModel) -> None:
     """An account model retains the existing measured usage path."""
     model.account_id = gateway.auth_context.account_id
     with patch.object(agent_reservation, "settle") as settle:
-        gateway._settle_agent_request(model, None)
-        settle.assert_not_called()
         gateway._settle_agent_request(model, 0.125)
         settle.assert_called_once_with(
             gateway.db, gateway._agent_reservation, Decimal("0.125")
@@ -385,9 +410,17 @@ def test_daily_limit_includes_outstanding_holds(
     """One unit over the remaining daily limit must refuse before any write."""
     db = Mock()
     policy = models.AgentSettings(daily_usd=Decimal("0.05"))
-    db.scalar.side_effect = [row.owner_user_id, policy, row.id, Decimal("0.0080399999")]
-    with pytest.raises(ValueError, match="daily"):
-        agent_reservation.reserve(db, row, budget.maximum_agent_cost(model, {}, CHEAP))
+    over = Decimal("0.0182799999")
+    for spent, held, refusal in (
+        (over, None, agent_reservation.AgentDayFullError),
+        (Decimal("0.01"), over - Decimal("0.01"), agent_reservation.AgentDayHeldError),
+    ):
+        db.scalar.side_effect = [row.owner_user_id, policy, row.id]
+        db.execute.return_value.one.return_value = (spent, held)
+        with pytest.raises(refusal, match="daily"):
+            agent_reservation.reserve(
+                db, row, budget.maximum_agent_cost(model, {}, CHEAP)
+            )
     db.add.assert_not_called()
     db.commit.assert_not_called()
 
