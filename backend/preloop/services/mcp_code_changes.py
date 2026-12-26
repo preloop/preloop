@@ -19,6 +19,7 @@ from preloop.utils.secret_scrubbing import scrub_secrets
 
 if TYPE_CHECKING:
     from preloop.services.mcp_code_trace import Trace
+    from preloop.services.mcp_code_policy import CodePolicy
 
 Resolve = Callable[[str, dict[str, Any]], Awaitable[tuple[CodeEntry, str | None]]]
 Dispatch = Callable[[CodeEntry, dict[str, Any], str], Awaitable[object]]
@@ -99,6 +100,7 @@ class Changes:
         resolve: Resolve,
         dispatch: Dispatch,
         max_calls: int = 32,
+        policy: CodePolicy | None = None,
     ) -> None:
         if mode not in {"interactive", "plan"}:
             raise PermissionError
@@ -107,6 +109,7 @@ class Changes:
         self._resolve = resolve
         self._dispatch = dispatch
         self._limit = max_calls
+        self._policy = policy
         self.calls = 0
         self._server: str | None = None
         self._plan: list[FrozenCall] = []
@@ -137,7 +140,9 @@ class Changes:
                 raise PermissionError
             if self._server is None:
                 self._server = entry.server_id
-            if self._server != entry.server_id:
+            if self._server != entry.server_id and not (
+                self._policy and self._policy.strict
+            ):
                 raise PermissionError
             if entry.effect == "read" and not proposal:
                 child = await self._trace.claim(entry)
@@ -170,6 +175,9 @@ class Changes:
     async def _review(self, calls: list[FrozenCall]) -> object:
         from preloop.services import mcp_code_trace as traces
 
+        # A later read can change which destinations may see earlier proposals.
+        if self._policy and self._policy.strict:
+            self._policy.check_batch([await self._revalidate(call) for call in calls])
         digest = await self._trace.propose(calls, ttl_seconds=_REVIEW_SECONDS)
         try:
             async with asyncio.timeout(_REVIEW_SECONDS):
@@ -187,8 +195,9 @@ class Changes:
         # A known denial anywhere blocks the whole batch. Never reuse
         # preflight results for dispatch because permissions can still change.
         if len(calls) > 1:
-            for call in calls:
-                await self._revalidate(call)
+            checked = [await self._revalidate(call) for call in calls]
+            if self._policy:
+                self._policy.check_batch(checked)
 
         result = None
         for index, call in enumerate(calls):

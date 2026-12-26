@@ -22,7 +22,9 @@ export interface WriteApproval {
 
 export const reviewStyles = css`
   .review {
-    border: 1px solid var(--sl-color-neutral-300);
+    background: var(--console-surface);
+    border: var(--console-card-border);
+    box-shadow: var(--console-card-shadow);
     border-radius: var(--sl-border-radius-large);
     padding: clamp(0.75rem, 3vw, 1.5rem);
     margin-block: 1rem;
@@ -42,25 +44,22 @@ export const reviewStyles = css`
   }
   .inputs {
     margin: 0.5rem 0 0;
-    background: var(--sl-color-neutral-50);
-    padding: 0.5rem 0.75rem;
-    border-radius: var(--sl-border-radius-medium);
+    font-size: var(--console-text-meta);
   }
   .inputs > div {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    grid-template-columns: min(42%, 12rem) minmax(0, 1fr);
     gap: 0.75rem;
     padding-block: 0.2rem;
   }
+  .inputs dt {
+    color: var(--console-help-color);
+  }
   .inputs dd {
     margin: 0;
-    white-space: pre-wrap;
   }
-  @media (max-width: 600px) {
-    .inputs > div {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 0;
-    }
+  .inputs bdi {
+    white-space: pre-wrap;
   }
 `;
 

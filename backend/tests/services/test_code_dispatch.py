@@ -217,10 +217,12 @@ async def test_selector(monkeypatch: pytest.MonkeyPatch) -> None:
     os.environ.get("PRELOOP_TEST_MCP_WORKER") != "1",
     reason="Requires pinned Docker worker",
 )
+@pytest.mark.parametrize("changed", [False, True])
 async def test_reviewed_changes(
     two_servers: tuple[Any, UserContext, AsyncMock, list[str]],
     monkeypatch: pytest.MonkeyPatch,
     mode: str,
+    changed: bool,
 ) -> None:
     """Observe a real hold, approve it and prove a retry only returns a receipt."""
     gateway, caller, upstream, allowed = two_servers
@@ -230,9 +232,36 @@ async def test_reviewed_changes(
         "PRELOOP_CODE_WRITES",
         json.dumps({caller.account_id: {allowed[0]: {"close_issue": "version"}}}),
     )
+    policy = {
+        "routes": {
+            allowed[1]: {"linked": {"source": "crm", "destination": "internal"}},
+            allowed[0]: {"close_issue": {"source": "report", "destination": "tracker"}},
+        },
+        "rules": {
+            "input": {
+                "internal": "allow",
+                "tracker": "allow",
+                "logs": "allow",
+                "errors": "allow",
+                "review": "allow",
+                "model": "allow",
+            },
+            "crm": {
+                "tracker": "approve",
+                "logs": "allow",
+                "errors": "allow",
+                "review": "allow",
+                "model": "allow",
+            },
+            "report": {"logs": "allow", "errors": "allow", "model": "allow"},
+        },
+    }
+    monkeypatch.setenv("PRELOOP_CODE_POLICY", json.dumps({caller.account_id: policy}))
     effects = []
 
     async def close(name: str, args: dict, **kw: Any) -> UpstreamToolContent:
+        if name == "linked":
+            return UpstreamToolContent([], structured_content={"issue": 41})
         assert name == "close_issue" and kw["reviewed_write"]
         assert await kw["before_dispatch"]()
         effects.append(args)
@@ -247,8 +276,10 @@ async def test_reviewed_changes(
             for t in json.loads(found.content[0].text)["tools"]
             if t["effect"] == "write"
         )
+        listed = await client.call_tool_mcp("search", {"query": "linked"})
+        read_id = json.loads(listed.content[0].text)["tools"][0]["id"]
         method = "propose" if mode == "plan" else "call"
-        source = f"""async t => {{ const r = await t.{method}("{entry["id"]}",{{issue:42,version:2}}); return r?.revision ?? 0; }}"""
+        source = f"""async t => {{ const data = await t.call("{read_id}",{{issue:1}}); const r = await t.{method}("{entry["id"]}",{{issue:data.issue+1,version:2}}); return r?.revision ?? 0; }}"""
         payload = {"mode": mode, "request_id": str(execution_id), "source": source}
         task = asyncio.create_task(client.call_tool_mcp("execute", payload))
         async with asyncio.timeout(18):
@@ -260,13 +291,33 @@ async def test_reviewed_changes(
                         "issue": 42,
                         "version": 2,
                     }
-                    await mcp_code_trace.decide(
-                        owner, execution_id, view.approval.digest, True
-                    )
+                    if changed:
+                        policy["rules"]["crm"]["tracker"] = "deny"
+                        monkeypatch.setenv(
+                            "PRELOOP_CODE_POLICY",
+                            json.dumps({caller.account_id: policy}),
+                        )
+                    if changed:
+                        hidden = await mcp_code_trace.status(owner, execution_id)
+                        assert hidden and not hidden.approval
+                        with pytest.raises(mcp_code_trace.TraceConflictError):
+                            await mcp_code_trace.decide(
+                                owner, execution_id, view.approval.digest, True
+                            )
+                    else:
+                        await mcp_code_trace.decide(
+                            owner, execution_id, view.approval.digest, True
+                        )
                     break
                 await asyncio.sleep(0.1)
             result = await task
         response = json.loads(result.content[0].text)
+        if changed:
+            assert response["state"] == "withheld" and "usage" not in response, response
+            assert not effects
+            assert upstream.call_tool.await_count == 1
+            return
+        assert response["usage"]["policy_approvals"] == 1
         assert response["state"] == "completed", response
         assert response["result"] == (0 if mode == "plan" else 3)
         duplicate = await client.call_tool_mcp("execute", payload)

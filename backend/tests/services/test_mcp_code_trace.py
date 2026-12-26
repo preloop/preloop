@@ -1,6 +1,7 @@
 """Execution storage and controls with isolated short-lived sessions."""
 
 import asyncio
+import json
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta, tzinfo
 from tempfile import TemporaryDirectory
@@ -22,6 +23,7 @@ from preloop.services import mcp_code_trace as traces
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.mcp_code_catalog import CodeEntry
 from preloop.services.mcp_code_changes import FrozenCall
+from preloop.services.mcp_code_policy import CodePolicy
 
 
 def _identity_dependency(other: UserContext) -> Callable[[], UserContext]:
@@ -397,3 +399,154 @@ async def test_hold_closed_before_claim(owner: UserContext, cancel: bool) -> Non
     with pytest.raises(traces.TraceConflictError):
         await traces.decide(human, request, digest, True)
     assert await trace.finish("denied", {}) == result.state
+
+
+def _strict(owner: UserContext, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setenv(
+        "PRELOOP_CODE_POLICY",
+        json.dumps(
+            {owner.account_id: {"routes": {}, "rules": {"input": {"model": "allow"}}}}
+        ),
+    )
+    policy = CodePolicy(owner.account_id)
+    assert policy.strict
+    return policy.policy_id
+
+
+def _withheld(status: traces.ExecutionStatus | None) -> None:
+    assert status and status.state == "withheld"
+    assert not status.children and not status.usage and not status.limits
+    assert status.approval is None and not status.source_digest
+    assert status.error is None and status.policy_reason is None
+    assert not status.cancel_requested and status.finished_at is None
+    assert status.started_at.timestamp() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_machine_disclosure(
+    owner: UserContext, monkeypatch: pytest.MonkeyPatch, allowed: bool
+) -> None:
+    policy_id = _strict(owner, monkeypatch)
+    request = uuid4()
+    trace = await traces.begin(
+        owner, "source", {"calls": 3}, str(request), policy_id=policy_id, withhold=True
+    )
+    child = await trace.claim(None)
+    await trace.record(child)
+    _withheld(await traces.status(owner, request))
+    await trace.finish(
+        None if allowed else "denied",
+        {"policy_bytes": 25},
+        policy_reason=None if allowed else "transfer_denied",
+        model_allowed=allowed,
+    )
+    human = UserContext(owner.user_id, owner.account_id, "console")
+    full = await traces.status(human, request)
+    assert full and full.usage["policy_bytes"] == 25 and full.children[0].id == child
+    machine = await traces.status(owner, request)
+    if allowed:
+        assert machine == full
+    else:
+        _withheld(machine)
+        duplicate = await traces.begin(
+            owner,
+            "source",
+            {"calls": 3},
+            str(request),
+            policy_id=policy_id,
+            withhold=True,
+        )
+        _withheld(duplicate.duplicate)
+    monkeypatch.delenv("PRELOOP_CODE_POLICY")
+    _withheld(await traces.status(owner, request))
+    duplicate = await traces.begin(
+        owner,
+        "source",
+        {"calls": 3},
+        str(request),
+        policy_id=CodePolicy(owner.account_id).policy_id,
+    )
+    _withheld(duplicate.duplicate)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["status", "decide", "poll", "approved"])
+async def test_review_policy_changed(
+    owner: UserContext, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    human = UserContext(owner.user_id, owner.account_id, "console")
+    policy_id = _strict(owner, monkeypatch)
+    request = uuid4()
+    trace = await traces.begin(
+        owner,
+        "source",
+        {},
+        str(request),
+        mode="interactive",
+        policy_id=policy_id,
+        withhold=True,
+    )
+    call = _write()
+    digest = await trace.propose([call])
+    preview = await traces.status(human, request)
+    assert preview and preview.approval and preview.approval.calls == [call.preview()]
+    if first == "approved":
+        await traces.decide(human, request, digest, True)
+    monkeypatch.delenv("PRELOOP_CODE_POLICY")
+    if first == "status":
+        status = await traces.status(human, request)
+        assert status and "private-target" not in status.model_dump_json()
+    elif first == "poll":
+        assert await trace.decision() == "denied"
+    elif first == "approved":
+        with pytest.raises(traces.TraceConflictError):
+            await trace.claim_write(call, index=0, digest=digest)
+    with pytest.raises(traces.TraceConflictError):
+        await traces.decide(human, request, digest, True)
+    _withheld(await traces.status(owner, request))
+    # A configuration rollback cannot revive a hold sealed under drift.
+    _strict(owner, monkeypatch)
+    assert await trace.decision() == "denied"
+    assert await trace.finish("denied", {}) == "failed"
+    status = await traces.status(human, request)
+    assert (
+        status and status.approval is None and status.policy_reason == "policy_changed"
+    )
+    assert status.children[0].state == "skipped" and status.children[0].preview is None
+    _withheld(await traces.status(owner, request))
+
+
+@pytest.mark.asyncio
+async def test_policy_change_during_dispatch(
+    owner: UserContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    human = UserContext(owner.user_id, owner.account_id, "console")
+    request = uuid4()
+    trace = await traces.begin(
+        owner,
+        "source",
+        {},
+        str(request),
+        mode="plan",
+        policy_id=_strict(owner, monkeypatch),
+        withhold=True,
+    )
+    calls = [_write(), _write()]
+    digest = await trace.propose(calls)
+    await traces.decide(human, request, digest, True)
+    child = await trace.claim_write(calls[0], index=0, digest=digest)
+    monkeypatch.delenv("PRELOOP_CODE_POLICY")
+    interim = await traces.status(human, request)
+    assert (
+        interim
+        and interim.approval is None
+        and interim.children[0].state == "dispatched"
+    )
+    await trace.record(child)
+    with pytest.raises(traces.TraceConflictError):
+        await trace.claim_write(calls[1], index=1, digest=digest)
+    result = await traces.status(human, request)
+    assert result and result.state == "partial"
+    assert [c.state for c in result.children] == ["completed", "skipped"]
+    _withheld(await traces.status(owner, request))

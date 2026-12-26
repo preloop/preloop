@@ -18,6 +18,7 @@ from preloop.models.crud import mcp_code_execution as storage
 from preloop.services.db_executor import run_db_async
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.mcp_code_catalog import CodeEntry
+from preloop.services.mcp_code_policy import CodePolicy
 
 if TYPE_CHECKING:
     from preloop.services.mcp_code_changes import FrozenCall
@@ -86,6 +87,7 @@ class ChildReceipt(BaseModel):
 
     id: str
     sequence: int
+    schema_digest: str | None = None
     tool_id: str | None
     tool_name: str | None
     server_id: str | None
@@ -116,6 +118,7 @@ class ExecutionStatus(BaseModel):
     finished_at: datetime | None
     children: list[ChildReceipt]
     approval: Approval | None = None
+    policy_reason: str | None = None
 
 
 def _identity(caller: UserContext) -> dict[str, str | None]:
@@ -156,9 +159,40 @@ def _human(caller: UserContext) -> bool:
     )
 
 
-def _project(row: models.MCPCodeExecution, caller: UserContext) -> ExecutionStatus:
+def _policy_changed(row: models.MCPCodeExecution) -> bool:
+    """An unbound, pre-migration trace is safe only under the legacy policy."""
+    if row.policy_reason == "policy_changed":
+        return True
+    current = CodePolicy(str(row.account_id))
+    if row.policy_id is None:
+        return current.strict or current.reason is not None
+    return current.policy_id != row.policy_id
+
+
+def _project(
+    row: models.MCPCodeExecution, caller: UserContext, *, duplicate: bool = False
+) -> ExecutionStatus:
+    # Duplicate execute responses go to the model even for a human JWT.
+    human = not duplicate and _human(caller)
+    changed = _policy_changed(row)
+    if not human and (changed or row.model_withheld):
+        return ExecutionStatus.model_validate(
+            {
+                "id": row.id,
+                "state": "withheld",
+                "mode": "withheld",
+                "source_digest": "",
+                "limits": {},
+                "usage": {},
+                "children": [],
+                "error": None,
+                "cancel_requested": False,
+                "started_at": datetime.fromtimestamp(0, UTC),
+                "finished_at": None,
+            }
+        )
     result = ExecutionStatus.model_validate(row)
-    if _human(caller) and row.reviews:
+    if human and not changed and row.reviews:
         reviews = _reviews(row)
         result.approval = Approval.model_validate(reviews[-1].model_dump())
         previews = {review.digest: iter(review.calls) for review in reviews}
@@ -244,6 +278,16 @@ def _recover(row: models.MCPCodeExecution) -> None:
     """Never infer success or replay a lost worker from its persisted plan."""
     if row.state not in _ACTIVE:
         return
+    if _policy_changed(row):
+        row.model_withheld = True
+        row.policy_reason = "policy_changed"
+        # Preserve the receipt of a call already in flight. A pending review,
+        # including one just approved, can be sealed without claiming any work.
+        if any(c["state"] == "planned" for c in row.children) and not any(
+            c["state"] == "dispatched" for c in row.children
+        ):
+            _complete(row, "denied")
+            return
     now = datetime.now(UTC)
     if now >= _deadline(row) or (
         row.reviews
@@ -276,6 +320,7 @@ class Trace:
         operation: Callable[[models.MCPCodeExecution], T],
         *,
         closing: bool = False,
+        recording: bool = False,
     ) -> T:
         def update(db: Session) -> T:
             row = storage.get(
@@ -287,6 +332,9 @@ class Trace:
             if row is None or self.duplicate is not None:
                 raise TraceUnavailableError
             _recover(row)
+            if row.policy_reason == "policy_changed" and not (closing or recording):
+                storage.save(db)
+                raise TraceConflictError
             if row.state not in _ACTIVE and not (closing and row.mode != "read"):
                 storage.save(db)
                 if row.state == "expired":
@@ -323,6 +371,7 @@ class Trace:
             receipt = ChildReceipt(
                 id=str(uuid4()),
                 sequence=len(row.children) + 1,
+                schema_digest=entry.schema_digest if entry else None,
                 tool_id=entry.id if entry else None,
                 tool_name=entry.public_name if entry else None,
                 server_id=entry.server_id if entry else None,
@@ -356,6 +405,7 @@ class Trace:
                 ChildReceipt(
                     id=str(uuid4()),
                     sequence=len(row.children) + i + 1,
+                    schema_digest=call.schema_digest,
                     tool_id=call.id,
                     tool_name=call.name,
                     server_id=call.server_id,
@@ -371,6 +421,7 @@ class Trace:
                         str(row.id),
                         row.identity,
                         row.source_digest,
+                        row.policy_id,
                         row.mode,
                         row.limits,
                         expiry.isoformat(),
@@ -406,10 +457,17 @@ class Trace:
 
         def poll(db: Session) -> str:
             row = storage.get(
-                db, account_id=self.account_id, execution_id=UUID(self.execution_id)
+                db,
+                account_id=self.account_id,
+                execution_id=UUID(self.execution_id),
+                lock=True,
             )
             if row is None or not row.reviews:
                 raise TraceUnavailableError
+            if _policy_changed(row):
+                _recover(row)
+                storage.save(db)
+                return "denied"
             if row.cancel_requested:
                 return "cancelled"
             review = _reviews(row)[-1]
@@ -499,15 +557,27 @@ class Trace:
                     return
             raise TraceUnavailableError
 
-        await self._change(receipt)
+        await self._change(receipt, recording=True)
 
-    async def finish(self, error: str | None, usage: dict[str, int]) -> str:
+    async def finish(
+        self,
+        error: str | None,
+        usage: dict[str, int],
+        *,
+        policy_reason: str | None = None,
+        model_allowed: bool = True,
+    ) -> str:
         """Seal a trace exactly once, respecting an earlier cancellation."""
 
         def close(row: models.MCPCodeExecution) -> str:
+            if not model_allowed:
+                row.model_withheld = True
             if row.state not in _ACTIVE:
                 # A concurrent status/decision can seal an expired, denied or cancelled hold.
                 return row.state
+            if row.policy_reason != "policy_changed":
+                row.policy_reason = policy_reason
+                row.model_withheld = not model_allowed
             row.usage = {**usage, "calls": len(row.children)}
             return _complete(row, error)
 
@@ -521,6 +591,8 @@ async def begin(
     request_id: str | None = None,
     *,
     mode: str = "read",
+    policy_id: str | None = None,
+    withhold: bool = False,
 ) -> Trace:
     """Persist only a digest of source before launching the worker."""
     if not caller.user_id and not (caller.api_key_id and caller.managed_agent_id):
@@ -545,6 +617,8 @@ async def begin(
         identity=_identity(caller),
         source_digest=sha256(source.encode()).hexdigest(),
         mode=mode,
+        policy_id=policy_id,
+        model_withheld=withhold,
         state="queued",
         started_at=datetime.now(UTC),
         limits=limits,
@@ -573,7 +647,7 @@ async def begin(
             raise TraceConflictError
         if not created:
             _recover(saved)
-            duplicate = _project(saved, caller)
+            duplicate = _project(saved, caller, duplicate=True)
             storage.save(db)
             return Trace(trace.account_id, trace.execution_id, duplicate)
         if saved.state != "queued" or saved.cancel_requested:

@@ -141,3 +141,24 @@ opt-in. Joins and filters used fewer replay tokens than all three baselines,
 but local p95 exceeded all three, and even targeted lookup took 1933 replay
 tokens compared with 205 deferred. Actual provider usage, accuracy, spend
 and end-to-end latency remain unknown. The release gates above remain open.
+
+## Policy-enabled smoke measurement
+
+With the reviewed-write declaration and account policy enabled, five runs
+per cell passed (20/20). Each fixture read used source `reports` and
+destination `internal`. Both `input` and `reports` could reach `internal`,
+`logs`, `errors` and `model`. No write was eligible. Use the same
+`--code-only --runs 5` replay with this fixture policy in
+`PRELOOP_CODE_POLICY`. The catalog was 487 tokens.
+
+| Task | Replay tokens | p50 ms | p95 ms |
+| --- | ---: | ---: | ---: |
+| Lookup | 2936 | 203.17 | 205.17 |
+| Join | 3135 | 214.01 | 220.49 |
+| Filter | 2930 | 217.53 | 224.28 |
+| Denied batch | 2918 | 214.59 | 235.80 |
+
+These observations include new wrapper descriptions and receipt counters.
+Changes in host load between trials preclude attributing the latency
+difference to policy. This is a functional smoke sample. Keep the opt-in
+and the original model and spend gates.
