@@ -176,6 +176,144 @@ Approver comments appear as `comment` entries in the event log. If declined, `st
 
 ---
 
+## What a decision does next
+
+A decision is worth taking only when something can use it. When a person
+approves, declines or answers, Preloop continues the work that was waiting.
+This applies to native tool approvals of a session, to `ask_user` questions and
+to the questions of supervised workers. The Inbox item says what will happen
+before the person decides.
+
+### The five actions
+
+The first action that applies is the default. The others are offered as
+alternatives.
+
+| Order | `action` | When it applies |
+|---|---|---|
+| 1 | `reply` | The session that asked is still waiting or running. It reads the decision itself. |
+| 2 | `prompt_parent` | A worker asked, and the session that started it can take a prompt now without anybody typing. |
+| 3 | `resume` | The session that asked has ended, has its own harness session id and a recorded start directory, and its agent's Agent Control plugin runs on the same machine. |
+| 4 | `start` | The session cannot be resumed, but its agent can start a new session in the same directory. The first prompt holds the task, the question or call, and the decision. |
+| 5 | `hold` | Nothing can start now. The decision is kept, and the item says for whom and until when. |
+
+Approve and decline both continue the work, with or without a comment. A
+declined call is not run: the session is told so and goes on without it. Only
+**Dismiss** continues nothing. A dismissed, expired or cancelled request never
+resumes or starts a session.
+
+Text that an agent wrote is quoted in the prompt as agent text. The person's
+comment or answer is kept apart from it. When the person left no comment, the
+prompt says that there was none.
+
+### See and choose what happens
+
+An open item carries the plan as `if_decided`. It is on the waiting rows of
+`GET /api/v1/console/inbox` for a reader who may decide them, and on
+`GET /api/v1/approval-requests/{id}` while the request is pending:
+
+```json
+{
+  "action": "resume",
+  "session_id": "5b0c6c0e-0000-4000-8000-000000000001",
+  "name": "docs",
+  "host": "example-host",
+  "reason": "The session that asked has ended and is resumed.",
+  "until": null,
+  "alternatives": [
+    {"action": "start", "session_id": null, "name": "Example agent"},
+    {"action": "hold", "session_id": null, "name": "Record only"}
+  ]
+}
+```
+
+The last alternative is always **Record only**. To choose an alternative, send
+`continue_with` with the decision:
+
+```http
+POST /api/v1/approval-requests/{id}/approve
+{"comment": "Use the staging branch", "continue_with": {"action": "start"}}
+```
+
+`continue_with` takes an `action` and, where the item names one, a
+`session_id`. Without it the default is used, so a one-tap Approve or Decline
+does what the item showed. `{"action": "hold"}` means record only: the decision
+is stored and nothing is sent, queued, resumed or started. A value the item does
+not list is refused with HTTP 422. `/approve`, `/decline` and `/decide` all
+accept it.
+
+### The receipt
+
+The response of a decision carries a `continuation` receipt, and so does every
+later read of the request:
+
+| Field | Meaning |
+|---|---|
+| `action` | What was done: one of the five actions |
+| `session_id`, `name`, `host` | The session and machine it was done for, when there is one |
+| `state` | `sent`, `queued` (it waits for a machine, a turn or a later session), `started` or `failed` |
+| `reason` | Why, in words a person can read |
+| `fallback_from` | The actions that were tried first and failed |
+| `until` | For `hold`: when the kept decision stops waiting |
+
+A resume that fails, for example because the harness no longer knows the
+session, is replaced once by `start`. If no session can start either, the
+receipt becomes `hold` and names both failed actions in `fallback_from`. The
+decision itself stays as the person took it.
+
+A request is continued exactly once. It is claimed before anything is sent. A
+repeat, a retry or a second person gets HTTP 400 with `detail` and, when the
+first decision continued the work, the first receipt under `continuation`.
+Nothing is sent again.
+
+### A late approval allows one call
+
+A native tool call is held by the permission hook of its session. When the
+approval comes after that hook has gone, the call cannot run by itself. The
+approval then allows the exact call that was shown, once:
+
+- the same tool with the same arguments,
+- from the same agent and the same session,
+- within one hour of the decision.
+
+A call with changed arguments asks again. So does a second use, a call after the
+hour, and a call from another session. A new session that replaces the ended one
+(`start`) asks again as well, because the approval was for the earlier session.
+An emergency stop, a rule that now denies the call and a revoked agent
+credential all win over the approval: they are checked first.
+
+Choosing **Record only** stores the approval without allowing the call. A
+declined call is never allowed later.
+
+### Who may resume or start a session
+
+A decision resumes or starts a session only for a signed-in person who could
+already start a session of that agent: they hold the permission to send prompts
+to agents, may see the agent and the session, and are the agent's owner or the
+owner allows others to start its sessions (`others_may_start_sessions`).
+Resuming goes through the same check. When the person may not, their decision is
+still recorded, `if_decided` is `hold`, and its `reason` says why.
+
+Decisions taken with a chat button, a one-time link or a batch decision never
+resume or start a session. A caller that is still waiting reads such a decision
+as before. Otherwise it is kept, and a late approval of a native call still
+allows that exact call once in its own session.
+
+Nothing crosses an account, and a worker is only resumed or restarted on the
+machine it ran on. See [Spawning workers](../spawning-workers.md#answer-a-workers-question).
+
+### Flow runs and ended sessions
+
+Flow runs keep their own rules. A parked run resumes with the decision as
+before, and a finished run is not started again by a late answer. Their items
+carry no `if_decided`.
+
+When a session ends, Preloop closes the native calls its permission hook left
+waiting, with the reason that the session ended. A call stays open only while a
+decision could still resume the session or start a new one in its place.
+
+---
+
 ## Client Configuration
 
 Because the tool call returns immediately in async mode, **no client timeout increase is needed**. The agent polls at its own pace.
@@ -206,6 +344,11 @@ Called by the agent to poll approval status.
 | `POST /approval/{id}/approve?token={token}` | Public token-based approve (the webhook `decision.approve_url`) |
 | `POST /approval/{id}/decline?token={token}` | Public token-based decline (the webhook `decision.decline_url`) |
 | `POST /approval/{id}/decide?token={token}` | Public token-based decision (`{"action": "approve"\|"decline"}`) |
+
+The three authenticated decision routes also take the optional `continue_with`
+and return the `continuation` receipt. The token-based routes record the
+decision and never resume or start a session. See
+[What a decision does next](#what-a-decision-does-next).
 
 ---
 

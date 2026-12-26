@@ -121,6 +121,34 @@ when `allow_free_text` is true) in the mobile and watch apps; the chosen option
 or typed text is returned to the agent. Answers flow through the same audit
 trail as approvals.
 
+**The question outlives the wait:** for a caller that is not a flow run, how
+long the call waits and how long the question stays open are separate. When the
+wait ends before anybody answered, the tool returns that the question is still
+open instead of an expiry:
+
+```json
+{
+  "status": "question_open",
+  "request_id": "0a6f6a36-0000-4000-8000-000000000002",
+  "open_until": "2030-01-08T12:00:00Z",
+  "message": "Nobody has answered yet. The question is still open ..."
+}
+```
+
+- The question stays answerable for 7 days and then expires.
+- The agent should not ask again or guess. When a person answers, the answer
+  is delivered to the session that asked, or to the session that continues its
+  work. See [What a decision does next](../approvals/async-approvals.md#what-a-decision-does-next).
+  The agent can also read it with `get_approval_status(request_id)`.
+- The same question from the same agent while one is open does not add a second
+  item. The open question is updated: the repeat is counted, the new call
+  waits on it, and its 7 days start again.
+- A caller that disconnects while it waits no longer loses the answer. The
+  question stays open and its answer is delivered the same way.
+- The tool's arguments are unchanged. A flow run keeps its own rules: it parks
+  on the question and resumes with the answer. A question on a route that
+  decides by itself at the timeout also keeps that deadline.
+
 **When to use:**
 
 - The agent needs a decision *between options*, not just allow/deny

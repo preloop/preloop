@@ -555,7 +555,9 @@ preloop sessions complete --state clean --summary "Release checks reviewed" --pr
 ```
 
 Use `--state needs_owner --question "..."` for a decision or `--state failed`
-with a summary for a failure. The parent receives a note on exit. Wait returns
+with a summary for a failure. The parent receives a note on exit. A worker
+that Preloop resumed or started again after a person answered its question
+reports with `--session <id>`, using the id its prompt names. Wait returns
 0 when all selected children exit, 2 when it finds a child needing attention,
 and 124 on timeout. `--no-supervise` passes the parent and alias to the child
 without starting a supervisor. Against a server without supervision (the

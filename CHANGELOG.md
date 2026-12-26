@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Inbox: a decision continues the work (#3597). An open approval, question or
+  worker question says what your decision will do: the session that asked reads
+  it, the session that started a worker takes it as a prompt, the session that
+  asked is resumed, a new session starts in the same directory, or the decision
+  is kept and the item says for whom and until when. Approve and decline both
+  continue, with or without a comment. Only Dismiss does not. A resume that
+  fails is replaced once by a new session, and then the decision is kept.
+- API: Inbox items and `GET /api/v1/approval-requests/{id}` carry the plan as
+  `if_decided`. The approve, decline and decide routes and
+  `POST /api/v1/console/inbox/workers/{spawn_id}/answer` take an optional
+  `continue_with: {action, session_id}` and return a `continuation` receipt
+  with the action, the session, the state (`sent`, `queued`, `started` or
+  `failed`), the reason and what was tried first. `{"action": "hold"}` records
+  the decision only. A choice the item does not list is refused with 422.
+- A late approval of a native tool call allows that exact call once: the same
+  tool and arguments, agent and session, within one hour. Changed arguments
+  ask again. An emergency stop, a rule that now denies the call and a revoked
+  agent win over it.
+- A worker that an answer resumes or starts again gets a new record under the
+  same parent and task and is told how to report on it. The parent session is
+  told that the worker runs again.
+
 - New console, Preloop agent: the agent can now read what your role lets you
   read, and ask for any change you are allowed to make. Text written by other
   people or outside systems is labelled as outside content, secrets are masked
@@ -192,6 +214,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agent's response.
 
 ### Changed
+
+- A decision is continued exactly once (#3597). A repeated decision on an
+  approval request still returns 400, now with the first `continuation`
+  receipt. A repeated answer to a worker's question returns 200 with the first
+  receipt instead of 409, and sends nothing.
+- A decision resumes or starts a session only for a signed-in person who may
+  already start sessions of that agent, on the machine the session ran on.
+  Chat buttons, one-time links and batch decisions never resume or start one.
+  Flow runs keep their own rules.
+- A worker that `preloop spawn` started in its own process can be resumed after
+  it ended. A subagent that ran inside its parent's process still cannot.
+- An answer to a worker's question is always taken. Where it used to be refused
+  because no session could read it, it is now kept as a note and the row says
+  so. `evidence.can_answer` and `evidence.answer_delivery` follow the plan.
+- An `ask_user` question outside a flow run outlives the wait of the call. When
+  the wait ends, the tool returns `question_open` with the request id. The
+  question stays answerable for 7 days. The same question from the same agent
+  while one is open updates the open one and counts the repeat. The tool's
+  arguments are unchanged.
+- When a session ends, a native call it left waiting stays open while a
+  decision could still resume the session or start a new one in its place.
 
 - Models on the New console marks the account default with a chip, offers
   **Remove default** with a review of what follows it and Undo, and has a
@@ -474,6 +517,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exports them as metrics when OTLP export is on.
 
 ### Fixed
+
+- An answer to a waiting question is no longer lost when the caller
+  disconnects (#3597). The question stays open and its answer is delivered to
+  the session that asked or to the one that continues its work.
 
 - New console, findings of a full walk through every page:
   - A tab that was open during a deploy opens the page you asked for with the new
