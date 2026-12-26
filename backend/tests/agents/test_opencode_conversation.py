@@ -276,12 +276,12 @@ def test_a_stopped_turn_keeps_the_runtime_and_the_instructions(
 
     def run_turn(
         url: str, model: str, text: str, turn: int, session: str, events: Any
-    ) -> str:
+    ) -> tuple[str, bool]:
         """Store every turn but, in one case, the stopped first one."""
         said.append(text)
         if stored or turn > 1:
             log.append(f"msg_{turn}")
-        return session
+        return session, turn > 1
 
     monkeypatch.setattr(driver, "run_turn", run_turn)
     monkeypatch.setattr(driver, "last_message_id", lambda *args: log[-1] if log else "")
@@ -296,6 +296,35 @@ def test_a_stopped_turn_keeps_the_runtime_and_the_instructions(
     first = "Instructions. First question"
     second = "Second" if stored else f"{first}\n\nSecond"
     assert said == [first, second, "Third"]
+
+
+@pytest.mark.parametrize(
+    ("replies", "connected"),
+    [
+        ([{}, {}, {"preloop": {"status": "connected"}}], True),
+        ([{}, {}, {"preloop": {"status": "failed"}}], False),
+        ([{}, {}, None], False),
+        ([OSError()], False),
+    ],
+)
+def test_reconnecting_reads_the_tools_again(
+    monkeypatch: pytest.MonkeyPatch, replies: list[Any], connected: bool
+) -> None:
+    """Only a server that says it is connected has read a new list."""
+    asked: list[str] = []
+    left = iter(replies)
+
+    def request(url: str, *args: Any, **kwargs: Any) -> Any:
+        asked.append(url)
+        reply = next(left)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(driver, "request", request)
+    assert driver.reconnect_tools("http://example.com") is connected
+    paths = ["/mcp/preloop/disconnect", "/mcp/preloop/connect", "/mcp"]
+    assert asked == ["http://example.com" + path for path in paths[: len(replies)]]
 
 
 @pytest.mark.parametrize("bounded", [True, False])
@@ -320,7 +349,7 @@ def test_only_a_bounded_session_is_named_by_the_driver(
         return {"id": "ses_example"}
 
     monkeypatch.setattr(driver, "request", request)
-    monkeypatch.setattr(driver, "run_turn", lambda *args: "ses_example")
+    monkeypatch.setattr(driver, "run_turn", lambda *args: ("ses_example", True))
     monkeypatch.setattr(driver, "last_message_id", lambda *args: "")
     monkeypatch.setattr(driver, "connect_tools", MagicMock())
     monkeypatch.setattr(
@@ -358,7 +387,8 @@ def test_stop_aborts_the_request_and_reports_an_interrupted_turn(
     monkeypatch.setattr(driver, "control", control)
     with patch.object(driver.subprocess, "Popen", return_value=process):
         events: queue.Queue[dict[str, Any] | None] = queue.Queue()
-        assert driver.run_turn("http://x", "m", "Hi", 2, "ses_a", events) == "ses_a"
+        ended = driver.run_turn("http://x", "m", "Hi", 2, "ses_a", events)
+    assert ended == ("ses_a", False)
     assert "abort" in calls and process.terminate.called
     assert posted[-1]["interrupted"] is True
     assert (posted[-1]["finished"], posted[-1]["error"]) == (True, False)
@@ -806,7 +836,8 @@ def test_reasons_match_the_server() -> None:
 
     annotation = RuntimeTurnUpdate.model_fields["reason"].annotation
     accepted = {code for part in get_args(annotation) for code in get_args(part)}
-    assert accepted == set(flow_conversation.TURN_FAILURES)
+    # The server alone decides that an answer was none.
+    assert accepted == set(flow_conversation.TURN_FAILURES) - {"no_answer"}
     assert {code for _, code in driver.REFUSALS} <= accepted
     ledger = "".join(getsource(agent_reservation).replace('"', "").split())
     for text in (FULL, HELD):

@@ -172,6 +172,12 @@ export interface AgentProgress {
   /** This turn also waits for a workspace to start. */
   cold: boolean;
   elapsed_seconds: number;
+  /** The person's own conversation they can end while this turn has no slot. */
+  oldest?: {
+    conversation_id: string;
+    title: string;
+    state: 'answered' | 'answering' | 'review';
+  } | null;
 }
 
 export interface AgentHold {
@@ -974,6 +980,8 @@ export class PreloopAgentPanel extends LitElement {
   /** Messages sent while a turn is open. Each becomes the next prompt. */
   @state() private queue: { text: string; source: InputSource }[] = [];
   @state() private stopping = false;
+  /** Another conversation is being ended to free its workspace. */
+  @state() private freeing = false;
   @state() private lostReads = 0;
   /** The clock of the open turn; it ticks only while one is open. */
   @state() private clock = 0;
@@ -1007,8 +1015,9 @@ export class PreloopAgentPanel extends LitElement {
       }
       .working {
         display: flex;
+        flex-wrap: wrap;
         align-items: flex-start;
-        gap: 12px;
+        gap: 0 12px;
       }
       .working > div {
         flex: 1;
@@ -1016,6 +1025,10 @@ export class PreloopAgentPanel extends LitElement {
       }
       .working > .link {
         margin-top: 8px;
+      }
+      .working > .free {
+        flex-basis: 100%;
+        text-align: left;
       }
       .progress {
         display: flex;
@@ -1417,11 +1430,12 @@ export class PreloopAgentPanel extends LitElement {
     if (progress)
       return {
         label: progress.label,
-        why: !progress.cold
-          ? ''
-          : (last(events?.messages)?.turn ?? 1) > 1
-            ? 'The workspace had stopped, so it starts again first.'
-            : 'The first message takes longer, because a workspace starts for this conversation.',
+        why:
+          !progress.cold || progress.phase === 'queued'
+            ? ''
+            : (last(events?.messages)?.turn ?? 1) > 1
+              ? 'The workspace had stopped, so it starts again first.'
+              : 'The first message takes longer, because a workspace starts for this conversation.',
       };
     return { label: this.asked ? 'Sending' : 'Working', why: '' };
   }
@@ -1468,6 +1482,19 @@ export class PreloopAgentPanel extends LitElement {
             </button>`
           : nothing
       }
+      ${
+        canStop && this.events?.progress?.oldest
+          ? html`<button
+              class="link free"
+              type="button"
+              data-testid="agent-end-oldest"
+              ?disabled=${this.freeing}
+              @click=${() => void this.endOldest()}
+            >
+              End the oldest conversation
+            </button>`
+          : nothing
+      }
     </div>`;
   }
 
@@ -1492,6 +1519,44 @@ export class PreloopAgentPanel extends LitElement {
     await this.refresh();
     this.stopping = false;
     this.input?.focus();
+  }
+
+  /** End another conversation of this person, so this turn gets its slot. */
+  private async endOldest(): Promise<void> {
+    const oldest = this.events?.progress?.oldest;
+    const { generation } = this;
+    if (!oldest || this.freeing) return;
+    const ok = await confirmDialog({
+      title: 'End the oldest conversation?',
+      message: oldest.title
+        ? `You asked: ${oldest.title}`
+        : 'You will need a new conversation to ask there again.',
+      detail: {
+        answered: 'It is answered. You can still read it, but not continue it.',
+        answering:
+          'Its answer is not finished and stops where it is. You can still read it, but not continue it.',
+        review:
+          'A change in it waits for your review and is cancelled. You can still read it, but not continue it.',
+      }[oldest.state],
+      confirmLabel: 'End conversation',
+      variant: 'danger',
+    });
+    if (!ok || generation !== this.generation) return;
+    this.freeing = true;
+    try {
+      await recordRead(
+        '/agent/conversations/' +
+          encodeURIComponent(oldest.conversation_id) +
+          '/end',
+        undefined,
+        {}
+      );
+    } catch {
+      if (generation === this.generation)
+        this.notice = 'Could not end that conversation. Try again.';
+    }
+    this.freeing = false;
+    if (generation === this.generation) await this.refresh();
   }
 
   /** What became of a turn that ended without a whole answer. */

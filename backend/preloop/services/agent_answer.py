@@ -11,11 +11,15 @@ form names it, and a rule draft that covers every call says so here too. When
 nothing useful remains, the server answers instead: with the things the
 person can choose from when they named none, or with the page where they can
 do it themselves. No model is called.
+
+A tool call that the model wrote out as text is no answer either. What stood
+before it is kept when it answers. Otherwise the turn fails, and the person can
+ask again.
 """
 
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy.orm import Session
 
@@ -32,6 +36,7 @@ from preloop.services import (
     agent_guide as guiding,
     agent_openers,
     agent_setup,
+    agent_tool_text,
     capabilities,
 )
 from preloop.services.agent_reads import scan_text
@@ -128,6 +133,7 @@ _ELSEWHERE = re.compile(
 )
 _SAVES = re.compile(r"\b(?:until|unless|nothing|saved?|not)\b", re.I)
 _EVERY = re.compile(r"\b(?:every|all|any)\s(?:\w+\s){0,2}calls?\b", re.I)
+PREPARED = "Here is what I have for you. You can go on from the card here."
 
 _LEAD = (
     r"(?:(?:please|hi|hey|hello)[\s,]+)*"
@@ -335,14 +341,6 @@ def _flows(
     )
 
 
-def _prepared(usage: dict[str, Any]) -> bool:
-    """Whether the turn has a card of its own, whatever the answer says."""
-    return bool(
-        agent_openers.shown(usage)
-        or any(usage.get(key) for key in ("cards", "direct", "forms", "verdicts"))
-    )
-
-
 def instead(
     db: Session, user: models.User, text: str, usage: dict[str, Any], guided: bool
 ) -> str:
@@ -351,8 +349,8 @@ def instead(
     It never says that something was or was not changed: only the server's
     own cards and receipts, drawn beside it, do.
     """
-    if guided or _prepared(usage):
-        return "Here is what I have for you. You can go on from the card here."
+    if agent_openers.shown(usage) or _prepared(usage, guided):
+        return PREPARED
     words = " ".join(text.split()).strip(" .!?")
     allowed = agent_setup.permission_check(db, user)
     if unnamed := _UNNAMED.fullmatch(words):
@@ -374,9 +372,26 @@ def instead(
     )
 
 
+class Checked(NamedTuple):
+    """What the person reads of one answer snapshot."""
+
+    text: str
+    #: The server wrote it in place of the model.
+    replaced: bool = False
+    #: The model only wrote out a tool call, so the turn has no answer.
+    unanswered: bool = False
+
+
+def _prepared(usage: dict[str, Any], guided: bool) -> bool:
+    """Whether the turn left a card or a change that stands beside the answer."""
+    return guided or any(
+        usage.get(key) for key in ("cards", "direct", "forms", "verdicts")
+    )
+
+
 def checked(
     db: Session, row: models.FlowConversation, *, turn: int, answer: str, finished: bool
-) -> tuple[str, bool]:
+) -> Checked:
     """Check one answer snapshot of the agent before it is stored.
 
     Args:
@@ -387,23 +402,37 @@ def checked(
         finished: Whether this is the whole answer.
 
     Returns:
-        What the person reads, and whether the server wrote it instead.
+        What the person reads, whether the server wrote it instead, and
+        whether the turn ended without any answer.
     """
     found = flow_conversation.messages(db, row.id, after=turn - 1, limit=1)
     if not answer.strip() or not found or found[0].turn != turn:
-        return answer, False
+        return Checked(answer)
     message = found[0]
     usage = message.agent_usage or {}
     steps = agent_guide.conversation_steps(db, row.id)
     guided = any(step.turn == turn for step in steps)
+    prepared = _prepared(usage, guided)
     words = " ".join(message.text.split()).strip(" .!?")
-    if _UNNAMED.fullmatch(words) and not guided and not _prepared(usage):
+    if _UNNAMED.fullmatch(words) and not prepared and not agent_openers.shown(usage):
         # The choices come from the account, the same way every time.
         if not finished:
-            return "", False
+            return Checked("")
         user = crud_user.get(db, id=row.owner_user_id)
         if user is not None:
-            return instead(db, user, message.text, usage, guided), True
+            return Checked(
+                instead(db, user, message.text, usage, guided), replaced=True
+            )
+    # Before the filters below: they would take the call apart line by line.
+    answer, called = agent_tool_text.without_calls(
+        answer, message.text, finished=finished
+    )
+    if called and finished:
+        answer = agent_tool_text.usable(answer)
+        if not answer:
+            if not prepared:
+                return Checked("", unanswered=True)
+            return Checked(PREPARED, replaced=True)
     brief = unnarrated(answer, finished)
     shown = grounded(brief)
     text, dropped = plain(shown, message.text)
@@ -416,10 +445,10 @@ def checked(
     # A short answer stands without its notes. Notes alone are no answer.
     dropped += brief != answer and not brief.strip()
     if not dropped:
-        return text, False
+        return Checked(text)
     if not finished or sum(char.isalpha() for char in text) >= _ENOUGH:
-        return text, False
+        return Checked(text)
     user = crud_user.get(db, id=row.owner_user_id)
     if user is None:
-        return text, False
-    return instead(db, user, message.text, usage, guided), True
+        return Checked(text)
+    return Checked(instead(db, user, message.text, usage, guided), replaced=True)

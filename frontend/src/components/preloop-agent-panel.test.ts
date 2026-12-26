@@ -1,4 +1,4 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { aTimeout, expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
 
@@ -165,6 +165,9 @@ function refuse(detail: string, status: number): Response {
   return json({ detail }, status);
 }
 
+/** The reset on the person's own clock, with the zone it is in. */
+const LOCAL_RESET = /It resets at \d{1,2}:\d{2}( [AP]M)? \S+?\./;
+
 interface Call {
   url: string;
   method: string;
@@ -283,7 +286,7 @@ describe('Preloop agent panel', () => {
       const card = q<HTMLElement>(el, '[data-testid="agent-unavailable"]')!;
       expect(card.textContent).to.contain('does not cover another answer');
       expect(card.textContent).not.to.contain('used up');
-      expect(card.textContent).to.match(/midnight UTC \(.+ your time\)/);
+      expect(card.textContent).to.match(LOCAL_RESET);
       expect(card.querySelector('a[href="/console/models"]')).to.exist;
       // The same answer is behind the title and the amount.
       expect(
@@ -327,8 +330,8 @@ describe('Preloop agent panel', () => {
       expect(page).to.contain('Pause Review').and.to.contain('$0.03 left');
       expect(page).not.to.contain('$4.96');
       // Said once, by the card, in the person's own time.
-      expect(page.match(/midnight UTC/g)).to.have.length(1);
-      expect(page).to.match(/resets at midnight UTC \(.+ your time\)/);
+      expect(page.match(/It resets at/g)).to.have.length(1);
+      expect(page).to.match(LOCAL_RESET).and.not.to.contain('UTC (');
       expect(q(el, '[data-testid="agent-forms"]')).to.exist;
       expect(disabled(el, 'agent-ask-again')).to.equal(true);
 
@@ -361,7 +364,7 @@ describe('Preloop agent panel', () => {
       expect(el.conversationId).to.equal(THREAD);
       expect(
         q<HTMLElement>(el, '[data-testid="agent-notice"]')!.textContent
-      ).to.contain('your time');
+      ).to.match(LOCAL_RESET);
     });
 
     it('never shows an older amount over a newer one', async () => {
@@ -1293,6 +1296,71 @@ describe('Preloop agent panel', () => {
       expect(el.shadowRoot!.textContent).not.to.contain('Waiting for you');
       accept(json({ id: THREAD }));
     });
+
+    for (const [oldest, detail] of [
+      ['answered', 'It is answered.'],
+      ['review', 'A change in it waits for your review and is cancelled.'],
+    ] as const)
+      it(`offers to end the oldest conversation, ${oldest}`, async () => {
+        const label =
+          'Waiting for a free workspace: 2 flow runs are in progress and 1 of your conversations is open';
+        const queued = {
+          phase: 'queued' as const,
+          label,
+          cold: true,
+          elapsed_seconds: 9,
+        };
+        const el = await opened();
+        el.conversationId = THREAD;
+        snapshot = events({
+          state: 'starting',
+          pending_turn: true,
+          revision: 'queued',
+          messages: [
+            { ...events().messages[0], answer: '', status: 'pending' },
+          ],
+          progress: {
+            ...queued,
+            oldest: {
+              conversation_id: 'other',
+              title: 'Which flows failed?',
+              state: oldest,
+            },
+          },
+        });
+        await el.refresh();
+        await el.updateComplete;
+        expect(words(el)).to.contain(label);
+        const ended = () => calls.filter((c) => c.url.endsWith('/end'));
+        const dialog = async (choice: 'cancel' | 'confirm') => {
+          button(el, 'agent-end-oldest')!.click();
+          const find = () =>
+            document
+              .querySelector('confirm-dialog')
+              ?.shadowRoot?.querySelector<HTMLElement>(
+                choice === 'confirm'
+                  ? '[data-testid="confirm-dialog-confirm"]'
+                  : 'sl-button:not([data-testid])'
+              );
+          const text = () =>
+            document.querySelector('confirm-dialog')?.shadowRoot?.textContent ??
+            '';
+          await waitUntil(() => find() && text().includes('Which flows'));
+          const said = text();
+          find()!.click();
+          return said;
+        };
+        expect(await dialog('cancel')).to.contain(detail);
+        await aTimeout(0);
+        expect(ended()).to.deep.equal([]);
+        snapshot = { ...snapshot, revision: 'freed', progress: queued };
+        await dialog('confirm');
+        await waitUntil(() => ended().length);
+        expect(ended()[0].url).to.contain('/agent/conversations/other/end');
+        // This question stays open, and nothing else is offered to end.
+        await waitUntil(() => !button(el, 'agent-end-oldest'));
+        expect(button(el, 'agent-stop')).to.exist;
+      });
 
     it('stops the reply and leaves the conversation open', async () => {
       const el = await busy();
@@ -2603,7 +2671,7 @@ describe('Preloop agent panel', () => {
     expect(
       q(el, '[data-testid=agent-spend]')!.textContent!.replace(/\s+/g, ' ')
     ).to.contain(
-      '$1.25 spent, $0.30 reserved for requests in progress (estimate, billed by your provider).'
+      '$1.25 spent of $5.00, $0.30 reserved for requests in progress (estimate, billed by your provider).'
     );
   });
 
@@ -3596,7 +3664,7 @@ describe('who pays for a turn', () => {
       })
     );
     expect(spent.title).to.contain('built-in model is used up');
-    expect(spent.body).to.contain('resets at midnight UTC (');
+    expect(spent.body).to.match(LOCAL_RESET);
     expect(spent.action?.href).to.equal('/console/models');
     const member = unavailableCopy(
       access({ ...day, model_source: 'built_in', can_choose_model: false })
@@ -3634,12 +3702,14 @@ describe('who pays for a turn', () => {
     expect(spendCopy(access())).to.equal(null);
     expect(
       spendCopy(access({ spent_usd: '0.25', reserved_usd: '0.30' }))
-    ).to.equal('$0.25 spent, $0.30 reserved for requests in progress.');
+    ).to.equal(
+      '$0.25 spent of $5.00, $0.30 reserved for requests in progress.'
+    );
     expect(
       spendCopy(
         access({ spent_usd: '1.25', reserved_usd: '0', estimate: true })
       )
-    ).to.equal('$1.25 spent (estimate, billed by your provider).');
+    ).to.equal('$1.25 spent of $5.00 (estimate, billed by your provider).');
   });
 
   it('never shows a zero amount for a model whose cost is unknown', () => {
@@ -3649,7 +3719,7 @@ describe('who pays for a turn', () => {
     ).to.equal('no cost recorded (estimate, billed by your provider).');
     // A built-in model that spent nothing did cost nothing.
     expect(spendCopy(access({ spent_usd: '0', reserved_usd: '0' }))).to.equal(
-      '$0.00 spent.'
+      '$0.00 spent of $5.00.'
     );
     // The account's own model with no daily amount.
     const open = access({
@@ -3707,7 +3777,7 @@ describe('who pays for a turn', () => {
     );
     expect(held.body).to.contain('Nothing more was spent.');
     expect(held.body).to.contain(
-      '$0.40 spent, $0.60 reserved for requests in progress.'
+      '$0.40 spent of $5.00, $0.60 reserved for requests in progress.'
     );
     const spent = unavailableCopy(
       access({
@@ -3718,7 +3788,7 @@ describe('who pays for a turn', () => {
       })
     );
     expect(spent.title).to.equal('You’ve reached your daily limit.');
-    expect(spent.body).to.match(/It resets at midnight UTC \(.+ your time\)\./);
+    expect(spent.body).to.match(LOCAL_RESET);
     // A card needs no model call, so it stays open under either cause.
     for (const copy of [held, spent])
       expect(copy.body).to.contain('can still be approved');

@@ -22,6 +22,7 @@ from preloop.models.crud import (
     action_plan,
     action_receipt,
     agent_hold,
+    agent_slots,
     contribution,
     crud_flow_execution,
     flow_conversation,
@@ -30,7 +31,12 @@ from preloop.models.crud import (
 from preloop.api.endpoints.access_requests import Reason, _status
 from preloop.api.endpoints.tool_sets import _translate_errors
 from preloop.models.db.session import get_db_session
-from preloop.plugins.account_hooks import AuthorizationContext, authorize
+from preloop.plugins.account_hooks import (
+    VISIBLE_FLOW,
+    AuthorizationContext,
+    authorize,
+    filter_viewable,
+)
 from preloop.services import (
     action_inverse,
     agent_choices,
@@ -202,6 +208,16 @@ class PanelChange(BaseModel):
     expires_at: datetime | None = None
 
 
+class PanelEndable(BaseModel):
+    """The person's own conversation that they can end to free a workspace."""
+
+    conversation_id: UUID
+    #: Their own first words in it.
+    title: str
+    #: What ending it interrupts, if anything.
+    state: Literal["answered", "answering", "review"]
+
+
 class PanelProgress(BaseModel):
     """What the open turn is doing, in fixed words the server owns."""
 
@@ -219,6 +235,8 @@ class PanelProgress(BaseModel):
     cold: bool
     #: Not part of ``revision``: a view counts on from the first one it reads.
     elapsed_seconds: int
+    #: Offered while the turn waits for a workspace.
+    oldest: PanelEndable | None = None
 
 
 class PanelEvents(BaseModel):
@@ -539,18 +557,58 @@ def _changes(
 
 def _progress(
     db: Session,
+    user: models.User,
     thread: models.FlowConversation,
     turns: list[models.FlowConversationMessage],
 ) -> PanelProgress | None:
-    """Read the open turn's step, and whether its run still waits for a slot."""
-    queued = False
+    """Read the open turn's step, and what its run waits for without a slot."""
+    queued, label, oldest = False, conversation_progress.QUEUED, None
     if thread.state == "starting":
         run = flow_conversation.current_execution(db, thread)
         queued = bool(run and run.queued_reason == QUEUED_REASON_ACCOUNT_CAP)
+    if queued:
+        label, oldest = _waiting_for(db, user, thread)
     step = conversation_progress.progress(
-        thread, turns[-1] if turns else None, queued=queued
+        thread, turns[-1] if turns else None, queued=queued, waiting_for=label
     )
-    return PanelProgress(**step) if step else None
+    if step is None:
+        return None
+    return PanelProgress(**step, oldest=oldest if step["phase"] == "queued" else None)
+
+
+def _waiting_for(
+    db: Session, user: models.User, thread: models.FlowConversation
+) -> tuple[str, PanelEndable | None]:
+    """Say what holds the workspaces, from what this person may see.
+
+    Flows they may not see and other people's conversations are only "other
+    work": no name, no number and no text of theirs.
+    """
+    wait = agent_slots.waiting_behind(db, thread)
+    seen = (
+        filter_viewable(db, user, VISIBLE_FLOW, wait.flows)
+        if agent_setup.permission_check(db, user)("view_flows")
+        else []
+    )
+    label = conversation_progress.queued_label(
+        flow_runs=len(seen),
+        conversations=len(wait.own),
+        others=wait.others or len(seen) < len(wait.flows),
+        closing=wait.closing,
+    )
+    if wait.closing or not wait.own:
+        return label, None
+    row = wait.own[0]
+    first = flow_conversation.messages(db, row.id, limit=1)
+    return label, PanelEndable(
+        conversation_id=row.id,
+        title=" ".join(first[0].text.split())[:80] if first else "",
+        state="review"
+        if row.id in wait.reviews
+        else "answered"
+        if row.state == "waiting"
+        else "answering",
+    )
 
 
 @router.get("/conversations/{conversation_id}/events")
@@ -711,7 +769,7 @@ def conversation_events(
         max_turns=thread.max_turns,
         idle_deadline=None if failure else thread.idle_deadline,
         pending_turn=any(m.status in {"pending", "stopping"} for m in messages),
-        progress=None if failure else _progress(db, thread, turns),
+        progress=None if failure else _progress(db, current_user, thread, turns),
         messages=messages,
         holds=holds,
         forms=forms,

@@ -98430,6 +98430,29 @@ components:
       - object_id
       title: PanelChange
       description: One linked sentence per changed object, from the audit receipt.
+    PanelEndable:
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+          title: Conversation Id
+        title:
+          type: string
+          title: Title
+        state:
+          type: string
+          enum:
+          - answered
+          - answering
+          - review
+          title: State
+      type: object
+      required:
+      - conversation_id
+      - title
+      - state
+      title: PanelEndable
+      description: The person's own conversation that they can end to free a workspace.
     PanelEvents:
       properties:
         conversation_id:
@@ -98867,6 +98890,10 @@ components:
         elapsed_seconds:
           type: integer
           title: Elapsed Seconds
+        oldest:
+          anyOf:
+          - $ref: '#/components/schemas/PanelEndable'
+          - type: 'null'
       type: object
       required:
       - phase

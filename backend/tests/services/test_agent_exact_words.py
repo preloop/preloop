@@ -259,6 +259,23 @@ def test_an_unnamed_pause_is_a_question_whatever_the_model_wrote(
     assert "Old import" not in read and "look up" not in read
 
 
+@pytest.mark.asyncio
+async def test_a_written_out_call_goes_before_buttons_are_named(
+    desk: Desk,  # noqa: F811
+) -> None:
+    """The markup check runs first, and what is left is still checked."""
+    call = '<tool_call>\n{"name": "x", "arguments": {}}\n</tool_call>'
+    _open(desk, "Set a budget for the account.")
+    await desk.tool(GUIDE, steps=[_step("draft.budget.set")])
+    read = _finish(desk, f"Type the amounts, then press Save.\n{call}")
+    assert read == "Type the amounts, then press Review."
+    desk.row = None
+    # A question the server answers itself does not depend on the model.
+    _flow(desk.rig, "Nightly triage")
+    _open(desk, "Pause a flow")
+    assert _finish(desk, call).startswith("Which flow do you want to pause?")
+
+
 @pytest.mark.parametrize(
     ("said", "finished", "read"),
     [
