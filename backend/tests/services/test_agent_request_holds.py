@@ -75,6 +75,16 @@ class Provider:
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def stop(self) -> None:
+        """Stop listening, so that the next connection is refused.
+
+        The accept loop ends first. On Linux a socket closed while a thread
+        still polls it accepts connections until that poll returns, and a
+        request sent on one of those is reset, which is not a refusal.
+        """
+        self.server.shutdown()
+        self.server.server_close()
+
     def serve(self, http: BaseHTTPRequestHandler) -> None:
         """Answer one request as the next step of the script says."""
         size = int(http.headers["content-length"])
@@ -197,8 +207,7 @@ def provider() -> Iterator[Provider]:
     server = Provider()
     yield server
     server.release.set()
-    server.server.shutdown()
-    server.server.server_close()
+    server.stop()
 
 
 @pytest.fixture
@@ -319,7 +328,7 @@ def test_every_provider_outcome_ends_the_hold(chat: Chat, name: str) -> None:
 
 def test_unreachable_provider_costs_nothing(chat: Chat) -> None:
     """No connection means no request, however often it is tried."""
-    chat.provider.server.server_close()
+    chat.provider.stop()
     assert chat.ask().is_server_error
     assert chat.holds() and chat.totals() == (0, 0)
 
