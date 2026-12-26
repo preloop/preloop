@@ -10561,8 +10561,9 @@ class OpenAIGatewayService:
                 return result
             except Exception as exc:
                 last_exc = exc
-                uncertain = self._agent_dispatched and not provider_refused(exc)
-                if self._agent_dispatched:
+                held = self._agent_hold_open() and self._agent_dispatched
+                uncertain = held and not provider_refused(exc)
+                if held:
                     # This attempt is over; another one books its own hold.
                     self._end_agent_hold(exc)
                 # Retrying inference cannot repair a failed credential refresh.
