@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Describe executor rules in English and review sample decisions for JavaScript,
+  SQL, PostHog discovery and Composio Slack batches before saving.
+
 - Administrators can test saved rules for an upstream MCP executor as a
   specific caller and review detected requests before sending a script.
 
