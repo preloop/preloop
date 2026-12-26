@@ -18,8 +18,6 @@ from dataclasses import dataclass
 from typing import Any, Optional
 from urllib import error as urllib_error
 
-import httpx
-
 # ---------------------------------------------------------------------------
 # Taxonomy (stored in ApiUsage.error_class; keep values stable).
 # ---------------------------------------------------------------------------
@@ -92,6 +90,9 @@ def provider_refused(exc: BaseException | None) -> bool:
     Returns:
         False for a timeout, a broken connection and anything unknown.
     """
+    # The shared error taxonomy is also imported by transport-free workers.
+    import httpx
+
     seen: set[int] = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))

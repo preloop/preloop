@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from types import SimpleNamespace
 from typing import Optional
 
@@ -24,6 +26,22 @@ from preloop.services.upstream_errors import (
     is_retryable_upstream_failure,
     is_terminal_error_class,
 )
+
+
+def test_importing_upstream_errors_does_not_load_httpx() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; import preloop.services.upstream_errors; "
+            'assert "httpx" not in sys.modules',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 class _FakeHTTPError(Exception):
