@@ -1279,6 +1279,77 @@ describe('Preloop agent panel', () => {
       expect(starts()).to.have.length(1);
     });
 
+    it('names the same workspace again when the answer to Send was lost', async () => {
+      let lost = true;
+      route = (call) => {
+        if (call.url.endsWith('/agent/workspace'))
+          return json({ workspace_id: FLOW });
+        if (!call.url.endsWith('/agent/conversations') || !lost) return null;
+        lost = false;
+        return refuse('Gateway timeout', 504);
+      };
+      const el = await opened();
+      await waitUntil(() => starts().length === 1);
+      el.draft = 'Protect my tools';
+      await el.send();
+      expect(el.draft).to.equal('Protect my tools');
+      await el.send();
+      const [first, again] = writes();
+      expect(again.body).to.deep.equal(first.body);
+      expect(again.body!.workspace_id).to.equal(FLOW);
+    });
+
+    it('frees the field on Send, so a second press sends nothing twice', async () => {
+      let answer: (response: Response) => void = () => undefined;
+      const el = await opened('Protect my tools');
+      await el.updateComplete;
+      route = (call) =>
+        call.url.endsWith('/agent/conversations')
+          ? new Promise<Response>((resolve) => (answer = resolve))
+          : null;
+      const sending = el.send();
+      expect(el.draft).to.equal('');
+      await el.send();
+      expect(q(el, '[data-testid="agent-queued"]')).to.equal(null);
+      await waitUntil(() => writes().length === 1);
+      el.draft = 'And one more thing';
+      answer(refuse('Too many conversations are running.', 409));
+      await sending;
+      // Refused words come back ahead of the ones written meanwhile.
+      expect(el.draft).to.equal('Protect my tools\n\nAnd one more thing');
+      expect(writes()).to.have.length(1);
+    });
+
+    it('sets words on their way aside when a new conversation starts', async () => {
+      const el = await opened('Protect my tools');
+      await el.updateComplete;
+      route = (call) =>
+        call.url.endsWith('/agent/conversations')
+          ? new Promise<Response>(() => undefined)
+          : null;
+      void el.send();
+      await waitUntil(() => writes().length === 1);
+      askPreloopAgent({ text: 'Something else', fresh: true });
+      await el.updateComplete;
+      expect(el.draft).to.equal('Something else');
+      expect(el.setAside.map((entry) => entry.text)).to.deep.equal([
+        'Protect my tools',
+      ]);
+    });
+
+    it('does not report equal words from before as sent', async () => {
+      const el = await opened('Help me');
+      await el.send();
+      state = access({ available: false });
+      await el.show();
+      await waitUntil(() => el.access?.available === false);
+      const settled = sinon.spy();
+      askPreloopAgent({ text: 'Help me', fresh: true, send: true, settled });
+      await waitUntil(() => settled.called);
+      expect(settled.firstCall.args).to.deep.equal([false]);
+      expect(writes()).to.have.length(1);
+    });
+
     it('sends without a workspace when none could start', async () => {
       route = (call) =>
         call.url.endsWith('/agent/workspace') ? refuse('Not now', 500) : null;

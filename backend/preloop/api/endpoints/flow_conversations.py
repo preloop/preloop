@@ -272,9 +272,9 @@ def read_request(
         or existing.flow_id != state["flow_id"]
         or existing.end_requested
         or existing.turns >= existing.max_turns
-        or existing.state not in ({"warm"} if starting else {"waiting", "stopped"})
+        or existing.state not in ({crud.WARM} if starting else {"waiting", "stopped"})
         or crud.find_request(db, existing.id, request_id) is not None
-        or admission_notice(existing)
+        or (not starting and admission_notice(existing))
         or _over_limit(db, existing)
     ):
         return None
@@ -422,17 +422,13 @@ def _first_conversation(db: Session, user: models.User, body: AgentStart) -> UUI
         The prepared workspace while it waits, or once it took this message.
         Otherwise the request ID, which names a new conversation.
     """
+    sent = crud.find_first_request(db, user.account_id, user.id, body.request_id)
+    if sent:
+        return sent[0].id
     if body.workspace_id is None:
         return body.request_id
     row = crud.get(db, body.workspace_id, user.account_id)
-    if (
-        row is not None
-        and row.owner_user_id == user.id
-        and (
-            row.state == "warm"
-            or crud.find_request(db, row.id, body.request_id) is not None
-        )
-    ):
+    if row is not None and row.owner_user_id == user.id and row.state == crud.WARM:
         return row.id
     return body.request_id
 
@@ -445,21 +441,23 @@ def _claim(
     session: str,
     reading: dict[str, Any] | None = None,
 ) -> ConversationResponse | None:
-    """Use the waiting workspace for this first message, if it still waits."""
+    """Use the waiting workspace for this first message, if it still waits.
+
+    The caller holds the settings lock, so a repeated message sees the one that
+    came first, whether or not it names the workspace again.
+    """
+    if sent := crud.find_first_request(db, user.account_id, user.id, body.request_id):
+        row, first = sent
+        if first.text != body.message or first.input_source != body.input_source:
+            raise HTTPException(
+                409, "This request ID was already used for a different first message."
+            )
+        return response(db, row, user=user)
     if body.workspace_id is None:
         return None
     row = crud.get(db, body.workspace_id, user.account_id, lock=True)
     if row is None or row.owner_user_id != user.id or row.flow_id != flow.id:
         return None
-    if duplicate := crud.find_request(db, row.id, body.request_id):
-        if (
-            duplicate.text != body.message
-            or duplicate.input_source != body.input_source
-        ):
-            raise HTTPException(
-                409, "This request ID was already used for a different first message."
-            )
-        return response(db, row, user=user)
     waiting = crud.warm_workspace(db, flow, user.id)
     if waiting is None or waiting.id != row.id:
         return None

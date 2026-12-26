@@ -1145,6 +1145,8 @@ open-work counts leave it out. It makes no model request, has no broker session
 and connects no tools until the first message claims it. The runtime ends it
 after two minutes without a message; writing on extends that to at most ten.
 Waiting time counts toward the conversation's wall-clock limit once claimed.
+A repeated first message is recognised by its request ID, with or without the
+workspace, and is not read or run again.
 
 The runtime reports the step of an open turn: connecting, thinking, a tool or
 writing. The server stores it as a fixed sentence in the conversation's notice
@@ -1158,6 +1160,10 @@ or change the account in that turn. The runtime reads `interrupt` on its next
 poll, aborts the model request and reports the turn `interrupted`; the
 conversation then waits for the next message. A runtime from an earlier release
 ignores the request and finishes the turn without tools.
+A turn whose run no worker has taken, for example one held back at the account's
+limit, has no runtime to ask. Its run is stopped in the same transaction and
+never starts. A conversation with an earlier run goes back to that run's
+checkpoint; one that never started ends.
 
 A runtime takes one prompt at a time. A message sent during a turn is therefore
 queued in the panel, shown as waiting, and sent when the turn ends. The queue is

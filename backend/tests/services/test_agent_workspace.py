@@ -225,6 +225,36 @@ def test_a_workspace_that_is_gone_does_not_stop_the_reading(
     assert len(seen) == 1
 
 
+def test_a_retry_without_the_workspace_is_the_same_message(
+    ready: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request alone names the message, so nothing runs or costs twice."""
+    seen = _reader(monkeypatch, {"kind": "question", "changes": []})
+    workspace, key = prepare(ready), str(uuid4())
+    first = send(ready, workspace, request_id=key)
+    again = send(ready, None, request_id=key)
+    assert first.json()["id"] == again.json()["id"] == workspace
+    assert row_of(ready, workspace).turns == 1 and len(seen) == 1
+    assert threads.get(ready.db, UUID(key), ready.user.account_id) is None
+    changed = send(ready, None, request_id=key, message="Something else")
+    assert changed.status_code == 409
+
+
+def test_only_a_first_message_opens_a_workspace(ready: Fixture) -> None:
+    """A follow-up to it is refused, and it stays a workspace."""
+    row = row_of(ready, prepare(ready))
+    result = ready.client.post(
+        f"{START}/{row.id}/messages",
+        json={
+            "model_id": str(ready.model.id),
+            "request_id": str(uuid4()),
+            "message": "Which agents run here?",
+        },
+    )
+    assert result.status_code == 409 and "has not started" in result.text
+    assert (row.state, row.turns, row.origin) == (threads.WARM, 0, threads.UNUSED)
+
+
 def _expired(fx: Fixture, row: models.FlowConversation) -> None:
     row.idle_deadline = datetime.now(UTC) - timedelta(seconds=1)
 
@@ -402,7 +432,11 @@ def test_it_never_ends_conversations_on_another_model(ready: Fixture) -> None:
 def open_turn(fx: Fixture) -> models.FlowConversation:
     """Claim a workspace whose container already polls."""
     workspace = prepare(fx)
-    conversations.runtime_poll(row=row_of(fx, workspace), db=fx.db)
+    waiting = row_of(fx, workspace)
+    run = crud_flow_execution.get(fx.db, id=waiting.execution_id)
+    assert run
+    run.status, run.orchestrator_worker_id = "RUNNING", "worker-1"
+    conversations.runtime_poll(row=waiting, db=fx.db)
     assert send(fx, workspace).status_code == 200
     return row_of(fx, workspace)
 
@@ -454,6 +488,68 @@ def test_a_message_stopped_before_it_was_read_still_reaches_the_runtime(
     poll = conversations.runtime_poll(row=row, db=ready.db)
     assert poll["message"].endswith("Which agents run here?")
     assert poll["interrupt"]
+
+
+def queued_run(fx: Fixture, row: models.FlowConversation) -> models.FlowExecution:
+    """Hold the turn's run back at the account's limit, as a worker does."""
+    run = crud_flow_execution.get(fx.db, id=row.execution_id)
+    assert run
+    run.status, run.queued_reason = "PENDING", "account_concurrency_cap"
+    run.orchestrator_worker_id = run.launch_requested_at = None
+    run.agent_session_reference = None
+    fx.db.flush()
+    return run
+
+
+def test_stop_withdraws_a_first_message_that_waits_in_the_queue(
+    ready: Fixture,
+) -> None:
+    """No runtime will ever ask, so the run is stopped and never starts."""
+    result = send(ready, None)
+    row = row_of(ready, result.json()["id"])
+    run = queued_run(ready, row)
+    assert ready.client.post(f"{START}/{row.id}/stop").status_code == 200
+    ready.db.refresh(run)
+    assert run.status == "STOPPED" and run.stop_confirmed_at
+    assert threads.messages(ready.db, row.id)[0].status == "interrupted"
+    assert (row.state, row.end_requested) == ("ended", True)
+    claimed = crud_flow_execution.claim_execution(
+        ready.db, execution_id=run.id, worker_id="worker-1"
+    )
+    assert claimed is None
+
+
+def test_stop_in_the_queue_keeps_an_earlier_checkpoint(ready: Fixture) -> None:
+    """The next message resumes the run that holds the saved work."""
+    row = open_turn(ready)
+    update(ready, row, answer="Two agents.", finished=True)
+    earlier = row.execution_id
+    later = models.FlowExecution(flow_id=row.flow_id, status="PENDING")
+    ready.db.add(later)
+    ready.db.flush()
+    threads.admit(
+        ready.db, row, text="And now?", request_id=uuid4(), starting=True
+    ).execution_id = later.id
+    row.execution_id = later.id
+    ready.db.flush()
+    queued_run(ready, row)
+    assert ready.client.post(f"{START}/{row.id}/stop").status_code == 200
+    assert (row.state, row.execution_id) == ("stopped", earlier)
+    assert not row.end_requested
+    assert flow_conversations.admission_notice(row) is None
+
+
+def test_stop_leaves_a_run_that_a_worker_has_taken_to_it(ready: Fixture) -> None:
+    """Its runtime confirms the stop, so the container is not lost."""
+    result = send(ready, None)
+    row = row_of(ready, result.json()["id"])
+    run = queued_run(ready, row)
+    run.orchestrator_worker_id = "worker-1"
+    ready.db.flush()
+    assert ready.client.post(f"{START}/{row.id}/stop").status_code == 200
+    ready.db.refresh(run)
+    assert run.status == "PENDING"
+    assert threads.messages(ready.db, row.id)[0].status == threads.STOPPING
 
 
 def test_a_stopped_answer_is_never_replaced(ready: Fixture) -> None:

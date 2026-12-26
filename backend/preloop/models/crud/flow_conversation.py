@@ -420,6 +420,44 @@ def record_turn_entry(
     db.commit()
 
 
+#: How long a repeated first message is recognised without its workspace.
+_REPEAT_WINDOW = timedelta(hours=1)
+
+
+def find_first_request(
+    db: Session, account_id: UUID, owner_id: UUID, request_id: UUID
+) -> tuple[models.FlowConversation, models.FlowConversationMessage] | None:
+    """Find the conversation a person's first message already started.
+
+    A claimed workspace keeps its own ID, so the request ID alone does not name
+    the conversation. Reads this account's recent conversations by their index
+    and one turn of each by its unique key.
+
+    Args:
+        db: Database session.
+        account_id: The person's account.
+        owner_id: The person.
+        request_id: The ID of the first message.
+
+    Returns:
+        The conversation and its first message, or None.
+    """
+    thread, message = models.FlowConversation, models.FlowConversationMessage
+    since = datetime.now(UTC).replace(tzinfo=None) - _REPEAT_WINDOW
+    found = db.execute(
+        select(thread, message)
+        .join(message, and_(message.conversation_id == thread.id, message.turn == 1))
+        .where(
+            thread.account_id == account_id,
+            thread.owner_user_id == owner_id,
+            thread.created_at > since,
+            message.request_id == request_id,
+        )
+        .limit(1)
+    ).first()
+    return (found[0], found[1]) if found else None
+
+
 def find_request(
     db: Session, conversation_id: UUID, request_id: UUID
 ) -> models.FlowConversationMessage | None:
@@ -648,8 +686,61 @@ def stop_turn(db: Session, row: models.FlowConversation) -> bool:
     message.status = STOPPING
     close_holds(db, row)
     row.broker_session = None
+    if _withdraw_run(db, row):
+        _settle_unstarted(db, row, message)
     db.commit()
     return True
+
+
+def _withdraw_run(db: Session, row: models.FlowConversation) -> bool:
+    """Stop this turn's run if no worker has taken it, for example in a queue.
+
+    The row lock decides against a worker that takes the run at this moment:
+    then the runtime gives the turn up itself, as for any other Stop.
+    """
+    from preloop.models.crud import crud_flow_execution
+
+    run = models.FlowExecution
+    waiting = db.scalar(
+        select(run.id)
+        .where(
+            run.id == row.execution_id,
+            run.status == "PENDING",
+            run.orchestrator_worker_id.is_(None),
+            run.launch_requested_at.is_(None),
+            run.agent_session_reference.is_(None),
+        )
+        .with_for_update(skip_locked=True)
+    )
+    return waiting is not None and crud_flow_execution.mark_stopped(
+        db,
+        execution_id=waiting,
+        error_message="Stopped before it started.",
+        confirm_if_never_launched=True,
+        commit=False,
+    )
+
+
+def _settle_unstarted(
+    db: Session,
+    row: models.FlowConversation,
+    message: models.FlowConversationMessage,
+) -> None:
+    """Close a turn whose run never started.
+
+    An earlier run still holds the conversation's saved work, so the next
+    message resumes from it. Without one there is nothing to continue.
+    """
+    message.status = "interrupted"
+    row.idle_deadline = None
+    earlier = _turn(db, row.id, row.turns - 1, lock=False)
+    if earlier and earlier.execution_id:
+        row.execution_id = earlier.execution_id
+        row.state = "stopped"
+        row.notice = "You stopped this message. Send another one to go on."
+        return
+    row.state, row.end_requested, row.stop_reason = "ended", True, "ended"
+    row.notice = "You stopped this before it started. Start a new conversation."
 
 
 def runtime_turn(

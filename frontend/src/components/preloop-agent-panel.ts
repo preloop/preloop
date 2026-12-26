@@ -978,6 +978,10 @@ export class PreloopAgentPanel extends LitElement {
   private preparedAt = 0;
   private preparing: Promise<void> | null = null;
   private accessRead: Promise<void> = Promise.resolve();
+  /** The workspace offered with a request, kept while it is retried. */
+  private requestWorkspace: string | null = null;
+  /** Words on their way to the server, given back when it refuses them. */
+  private inFlight: { text: string; source: InputSource } | null = null;
   /** The last words the server accepted from this view. */
   private accepted = '';
 
@@ -1717,6 +1721,8 @@ export class PreloopAgentPanel extends LitElement {
   private async sendAsked(detail: AskDetail, taken: boolean): Promise<void> {
     const generation = this.generation;
     const text = detail.text?.trim() ?? '';
+    // Only this attempt counts, not equal words that were sent before.
+    this.accepted = '';
     if (taken && text) {
       this.asked = { text, source: this.source };
       if (!this.access) await this.accessRead;
@@ -1737,6 +1743,7 @@ export class PreloopAgentPanel extends LitElement {
    */
   private startFresh(text: string, source: InputSource = 'typed'): boolean {
     this.releaseQueue();
+    this.recall();
     if (!this.keepAside(text)) return false;
     this.dictation?.cancel();
     this.generation++;
@@ -1856,6 +1863,7 @@ export class PreloopAgentPanel extends LitElement {
     this.asked = null;
     this.queue = [];
     this.accepted = this.workspace = '';
+    this.inFlight = null;
     this.preparedAt = 0;
     this.preparing = null;
     this.generation++;
@@ -2229,8 +2237,24 @@ export class PreloopAgentPanel extends LitElement {
       this.stream.resume();
       return;
     }
-    if ((await this.deliver(text, this.source)) && this.draft.trim() === draft)
-      this.setDraft('', 'typed');
+    // The field is free for the next words at once. A second press sends nothing.
+    const { generation, source } = this;
+    this.inFlight = { text: draft, source };
+    this.setDraft('', 'typed');
+    const sent = await this.deliver(text, source);
+    if (generation === this.generation && !sent) this.recall();
+  }
+
+  /** Put words the server did not take back, ahead of any newer ones. */
+  private recall(): void {
+    const { inFlight } = this;
+    if (!inFlight) return;
+    this.inFlight = null;
+    const voice = inFlight.source === 'voice';
+    this.setDraft(
+      [inFlight.text, this.draft.trim()].filter(Boolean).join('\n\n'),
+      voice ? 'voice' : this.source
+    );
   }
 
   /** Send one message now. False when the server did not take it. */
@@ -2240,6 +2264,7 @@ export class PreloopAgentPanel extends LitElement {
     if (text !== this.requestText || !this.requestId) {
       this.requestId = crypto.randomUUID();
       this.requestText = text;
+      this.requestWorkspace = null;
     }
     const generation = this.generation;
     this.sending = true;
@@ -2256,7 +2281,9 @@ export class PreloopAgentPanel extends LitElement {
     };
     try {
       if (!this.conversationId) {
-        const workspace = await this.takeWorkspace();
+        // A retry names the same workspace, so it is the same message there.
+        const workspace = (this.requestWorkspace ??=
+          await this.takeWorkspace());
         if (generation !== this.generation) return false;
         const started = await recordRead<{ id: string }>(
           '/agent/conversations',
@@ -2278,8 +2305,8 @@ export class PreloopAgentPanel extends LitElement {
         if (generation !== this.generation) return false;
       }
       this.accepted = text;
+      this.inFlight = null;
       this.requestId = this.requestText = '';
-      if (this.draft.trim() === text) this.setDraft('', 'typed');
       this.awaitingSnapshot = this.sentHere = true;
       this.stream.resume();
       await this.follow();

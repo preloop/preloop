@@ -248,6 +248,9 @@ def admission_notice(
         return "This conversation has ended or reached its turn limit. Start a new conversation."
     if row.state == "failed":
         return row.notice
+    if row.state == crud.WARM:
+        # Only a first message turns a workspace into a conversation.
+        return "This conversation has not started yet. Start a new conversation."
     if row.state in {"starting", "working"}:
         return BUSY_NOTICE
     if (
