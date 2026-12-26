@@ -126,6 +126,8 @@ import type { ResourceAction } from '../../components/resource-actions.ts';
 import { actionsFor, intersectActions } from '../../actions';
 import { confirmStopExecution } from '../../actions/flow-execution-actions';
 import {
+  flowDetailUrl,
+  manualStartAllowed,
   FLOW_BULK_ACTION_IDS,
   type FlowActionResource,
 } from '../../actions/flow-actions';
@@ -248,6 +250,7 @@ function flowSnapshot(flows: FlowListItem[]): FlowListItem[] {
       icon: flow.icon,
       is_enabled: flow.is_enabled,
       ci_only: flow.ci_only,
+      agent_type: flow.agent_type,
       model_health: flow.model_health,
       source_preset_id: flow.source_preset_id,
       trigger_event_source: flow.trigger_event_source,
@@ -407,6 +410,8 @@ function flowActionResource(row: FlowListRow): FlowActionResource {
   return {
     id: row.id,
     name: row.name,
+    agent_type: row.source?.agent_type,
+    trigger_event_source: row.source?.trigger_event_source,
     is_enabled: row.status !== 'paused' && row.status !== 'retired',
     retired_at: row.source?.retired_at ?? null,
     ci_only:
@@ -2200,7 +2205,7 @@ export class FlowsView extends LitElement {
               : 'Custom flow',
         icon: flow.icon || 'diagram-3',
         description: flow.description?.trim() || '',
-        detailUrl: `/console/flows/${encodeURIComponent(flow.id)}`,
+        detailUrl: flowDetailUrl(flow),
         triggerLabel: trigger.label,
         triggerTitle: trigger.title,
         status,
@@ -2414,11 +2419,19 @@ export class FlowsView extends LitElement {
   }
 
   private async triggerRun(row: FlowListRow) {
-    if (!this.permitted('run-now') || this.triggeringFlowId === row.id) return;
+    if (
+      !this.permitted('run-now') ||
+      this.triggeringFlowId === row.id ||
+      !manualStartAllowed(row.source)
+    )
+      return;
     const connection = this.connection;
     this.triggeringFlowId = row.id;
     try {
-      const execution = await triggerFlowExecution(row.id);
+      const execution =
+        row.source.agent_type === 'mcp_code'
+          ? await triggerFlowExecution(row.id, undefined, { noReplay: true })
+          : await triggerFlowExecution(row.id);
       if (connection !== this.connection) return;
       this.paged?.invalidate();
       Router.go(consoleHref(`/console/flows/executions/${execution.id}`));
@@ -4097,7 +4110,7 @@ export class FlowsView extends LitElement {
             <sl-button
               size="small"
               outline
-              ?disabled=${row.status === 'paused'}
+              ?disabled=${row.status === 'paused' || !manualStartAllowed(row.source)}
               ?loading=${this.triggeringFlowId === row.id}
               @click=${(e: Event) => {
                 e.stopPropagation();

@@ -8,6 +8,9 @@ import {
   type WriteApproval,
   type WritePreview,
 } from '../../components/code-execution-review';
+import './code-flow-view';
+import { currentConsoleSession } from '../../console-session';
+import { hasPermission } from '../../permissions';
 import { fetchWithAuth } from '../../api';
 import { REST_API_PREFIX } from '../../api-path';
 import { Router } from '../../router';
@@ -34,6 +37,7 @@ interface Execution {
     preview?: WritePreview | null;
     tool_name: string | null;
     tool_id: string | null;
+    schema_digest?: string | null;
     server_id: string | null;
     state: string;
     policy: string;
@@ -438,6 +442,29 @@ export class CodeExecutionsView extends LitElement {
       ${plan && run.state === 'completed' && !run.children.some((call) => call.preview) ? html`<p>No changes in this plan.</p>` : nothing}
       ${running || run.cancel_requested ? html`<p>Cancellation stops new calls. Already dispatched calls may still complete.</p>` : nothing}
       ${running && !run.cancel_requested ? html`<sl-button variant="danger" outline ?disabled=${this.busy} @click=${() => this.load('cancel')}>Cancel execution</sl-button>` : nothing}
+      ${
+        run.state === 'completed' &&
+        run.finished_at &&
+        !run.error &&
+        !run.cancel_requested &&
+        run.children.length > 0 &&
+        run.children.every(
+          (call) =>
+            call.state === 'completed' &&
+            call.tool_id &&
+            call.tool_name &&
+            call.schema_digest
+        ) &&
+        hasPermission(currentConsoleSession()?.permissions, 'create_flows')
+          ? keyed(
+              run.execution_id,
+              html`<code-flow-view
+                .executionId=${run.execution_id}
+                .sourceDigest=${run.source_digest}
+              ></code-flow-view>`
+            )
+          : nothing
+      }
       <details>
         <summary>Usage, limits and source digest</summary>
         ${this.metrics('Usage', Object.fromEntries(Object.entries(run.usage).filter(([key]) => !key.startsWith('policy_'))))}

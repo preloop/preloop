@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from fastmcp.tools import Tool, ToolResult
 from pydantic import ValidationError
 
+from preloop.services import mcp_code_pins as pins
 from preloop.services import mcp_code_worker as worker
 from preloop.services.mcp_code_catalog import (
     CodeEntry,
@@ -227,6 +228,7 @@ async def execute(
             if not entry or entry.effect != "read" or usage["calls"] > _LIMITS["calls"]:
                 failure = "denied"
                 raise PermissionError
+            pins.verify(entry)
             value = await send(entry, args, child)
             failure = None
             return value
@@ -264,6 +266,7 @@ async def execute(
         )
         if not entry or not entry.server_id:
             raise PermissionError
+        pins.verify(entry)
         policy.check(entry, args)
         validator = Draft202012Validator(entry.tool.parameters, registry=Registry())
         if not await asyncio.to_thread(validator.is_valid, args):
@@ -333,6 +336,12 @@ async def execute(
             usage["calls"] = changes.calls
 
     try:
+        required = pins.bindings(caller, request, limits)
+        if required:
+            async with fresh_code_caller(caller):
+                catalog = await gateway._code_catalog(routes(caller.account_id))
+                for tool_id in required:
+                    pins.verify(catalog.resolve(tool_id))
         if reviewed:
             result = await run_reviewed()
         else:

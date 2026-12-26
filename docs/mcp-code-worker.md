@@ -193,3 +193,50 @@ that attempt because the gateway could not establish a trusted tool identity.
 Mandatory sensitive data checks, identity metadata and policy denial
 notifications still apply. Receipt filtering cannot hide timing or effects
 observable outside the gateway.
+
+## Save a reviewed flow
+
+This optional feature needs the Code Mode worker on every flow runner.
+Migrate through `20270313_mcp_code_flows`, configure stable encryption keys,
+and set `PRELOOP_CODE_FLOWS=1` on API, scheduler and workers along with the
+same allowlists and transfer policy. Enable it first on a test account.
+Removing the flag prevents further admissions and dispatch on updated
+processes. Disable active versions before taking the feature offline.
+
+1. Write a script with defaults for the second argument. For example,
+   replace the placeholder with the ID from search and run this as a read.
+
+   ```js
+   async (tools, inputs) => {
+     const issue = inputs.issue ?? 1
+     return await tools.call("REPLACE_WITH_TOOL_ID", {issue})
+   }
+   ```
+
+2. On the completed execution page choose **Save as flow**. Supply the
+   exact original script. The execution retained only a digest. The owner
+   can set scalar JSON inputs such as `{"issue":17}` up to 8 KiB. Use strings
+   for large identifiers. Keep credentials out of names, code and inputs.
+   Pattern checks cannot identify every secret. The ordinary flow name,
+   operation names and schedule are visible to other authorized viewers.
+3. Review the saved source, inputs, trigger, tools and limits on
+   `/console/code-flows/{flow_id}`. Preview never runs the script. Activation
+   applies to that version and revision. Manual starts require the owner.
+   A queued schedule tick for an earlier revision is discarded. Changing
+   inputs or restoring a version creates a new disabled draft. Disable stops
+   future calls. Already dispatched changes may still complete.
+4. Follow the execution link to the owner timeline. Every write needs a
+   fresh decision **in the console**. There is no separate notification
+   for these holds. Budget 60 seconds per decision and 100 seconds total.
+   An unanswered hold expires. Schedule writes only with an operator present.
+5. The flow delivers a receipt only. Returned data is discarded, including
+   for read-only reports. For protected receipts, runner success means delivery
+   completed. The underlying operation outcome is withheld. Check the owner
+   timeline and reconcile the destination before any retry.
+
+The encrypted version binds the source, owner, mode, observed tool IDs,
+names, schemas, effects, servers and limits. It contains no grants or prior
+decisions. A fresh, short-lived execution key is revoked after each run.
+The gateway checks the active revision, owner access and current tool bindings
+again at dispatch. A different script or changed tool binding needs another
+successful execution and explicit promotion. The runner uses no model.

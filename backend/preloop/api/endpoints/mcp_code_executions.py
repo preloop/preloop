@@ -52,7 +52,10 @@ def availability(caller: UserContext = Depends(_caller)) -> dict[str, bool]:
     """Restrict the setup option to accounts configured for the runtime."""
     from preloop.services.mcp_code_gateway import available, routes
 
-    return {"enabled": bool(routes(caller.account_id)) and available()}
+    from preloop.services.mcp_code_flows import enabled as flows_enabled
+
+    enabled = bool(routes(caller.account_id)) and available()
+    return {"enabled": enabled, "flows": enabled and flows_enabled()}
 
 
 @router.get("/{execution_id}")

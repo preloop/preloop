@@ -39,19 +39,29 @@ def schedule_config_key(config: dict) -> str:
     return json.dumps(config, sort_keys=True)
 
 
-async def publish_flow_schedule_tick(flow_id: str, schedule_key: str = "") -> None:
+async def publish_flow_schedule_tick(
+    flow_id: str, schedule_key: str = "", expected_code_revision: int | None = None
+) -> None:
     """Publish a 'run_scheduled_flow' task to the NATS queue.
 
     ``schedule_key`` (the canonical schedule config JSON) is carried in
     the job args purely so the reconcile pass can detect config changes
     deterministically (and for log context); the worker re-reads the
-    flow's stored config itself.
+    flow's stored config itself. Code Mode also binds the reviewed revision
+    at job registration, so a delayed tick cannot launch a later version.
     """
     logger.info(
         f"Publishing scheduled tick for flow {flow_id} (schedule={schedule_key})"
     )
     try:
-        ack = await event_bus_service.publish_task("run_scheduled_flow", flow_id)
+        binding = (
+            {"expected_code_revision": expected_code_revision}
+            if expected_code_revision is not None
+            else {}
+        )
+        ack = await event_bus_service.publish_task(
+            "run_scheduled_flow", flow_id, **binding
+        )
         if not ack:
             logger.error(f"Failed to publish scheduled tick for flow {flow_id}.")
     except Exception as e:
@@ -73,7 +83,7 @@ def sync_flow_schedule_jobs(scheduler: AsyncIOScheduler) -> None:
     """
     db = next(get_db_session())
     try:
-        desired: Dict[str, Tuple[str, object]] = {}
+        desired: Dict[str, Tuple[list[str | int], object]] = {}
         for flow in crud_flow.get_scheduled(db):
             raw_config = flow.schedule_config or {}
             try:
@@ -86,10 +96,13 @@ def sync_flow_schedule_jobs(scheduler: AsyncIOScheduler) -> None:
                     type(e).__name__,
                 )
                 continue
-            desired[str(flow.id)] = (
+            args: list[str | int] = [
+                str(flow.id),
                 schedule_config_key(config.model_dump()),
-                trigger,
-            )
+            ]
+            if flow.agent_type == "mcp_code":
+                args.append(flow.config_revision)
+            desired[str(flow.id)] = (args, trigger)
 
         # Only per-flow jobs: the suffix must be a flow id. The reconcile
         # job itself ("flow_schedule_sync_job") shares the prefix and must
@@ -113,9 +126,9 @@ def sync_flow_schedule_jobs(scheduler: AsyncIOScheduler) -> None:
         # config is carried in the job args, so idempotence is a plain
         # comparison against the source config rather than a brittle
         # trigger-repr comparison.
-        for flow_id, (schedule_key, trigger) in desired.items():
+        for flow_id, (args, trigger) in desired.items():
             existing = current.get(flow_id)
-            if existing is not None and list(existing.args) == [flow_id, schedule_key]:
+            if existing is not None and list(existing.args) == args:
                 continue  # unchanged
             scheduler.add_job(
                 publish_flow_schedule_tick,
@@ -123,12 +136,12 @@ def sync_flow_schedule_jobs(scheduler: AsyncIOScheduler) -> None:
                 name=f"Scheduled flow {flow_id}",
                 replace_existing=True,
                 misfire_grace_time=60,
-                args=[flow_id, schedule_key],
+                args=args,
                 trigger=trigger,
             )
             logger.info(
                 f"{'Updated' if existing else 'Added'} schedule job for flow "
-                f"{flow_id}: {schedule_key}"
+                f"{flow_id}: {args[1]}"
             )
     except Exception as e:
         logger.error(f"Error during flow schedule synchronization: {type(e).__name__}")

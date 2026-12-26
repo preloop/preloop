@@ -8,7 +8,7 @@ import inspect
 import json
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Optional
@@ -43,21 +43,12 @@ _current_user_context: ContextVar[Optional[UserContext]] = ContextVar(
 _code_scope: ContextVar[Scope | None] = ContextVar("mcp_code_scope", default=None)
 
 
-@asynccontextmanager
-async def fresh_code_caller(original: UserContext) -> AsyncIterator[UserContext]:
-    """Reauthenticate each child against the admitted identity and tool set."""
-    scope = _code_scope.get()
-    if scope is None:
-        # Direct, in-process callers supply their own context provider. Never
-        # accept this fallback on a request with an authenticated HTTP user.
-        if _current_user_context.get() is not None:
-            raise PermissionError
-        yield original
-        return
-
-    if _current_user_context.get() is not original:
-        raise PermissionError
+async def _authenticate_code_caller(scope: Scope) -> UserContext:
+    """Authenticate HTTP requests and in-process flow credentials identically."""
     try:
+        recheck = scope.get("preloop.code_flow_recheck")
+        if recheck is not None:
+            await run_db_off_loop(recheck)
         credentials = await PreloopBearerAuthBackend().authenticate(
             HTTPConnection(scope)
         )
@@ -72,6 +63,53 @@ async def fresh_code_caller(original: UserContext) -> AsyncIterator[UserContext]
         # to a worker or fall back to the admitted catalogue.
         raise PermissionError from None
 
+    if (
+        caller is None
+        or not caller.code_mode
+        or caller.tool_set_unavailable
+        or not mcp_scope_allowed(caller.api_key_scopes, "mcp:read")
+        or not mcp_scope_allowed(caller.api_key_scopes, "mcp:write")
+    ):
+        raise PermissionError
+    return caller
+
+
+@asynccontextmanager
+async def code_flow_caller(
+    token: str, recheck: Callable[[], None]
+) -> AsyncIterator[UserContext]:
+    """Bind the execution key and its live authorization check to every child."""
+    scope: Scope = {
+        "type": "http",
+        "headers": [(b"authorization", b"Bearer " + token.encode())],
+        "preloop.code_mode": True,
+        "preloop.code_flow_recheck": recheck,
+    }
+    caller = await _authenticate_code_caller(scope)
+    context = _current_user_context.set(caller)
+    request = _code_scope.set(scope)
+    try:
+        yield caller
+    finally:
+        _code_scope.reset(request)
+        _current_user_context.reset(context)
+
+
+@asynccontextmanager
+async def fresh_code_caller(original: UserContext) -> AsyncIterator[UserContext]:
+    """Reauthenticate each child against the admitted identity and tool set."""
+    scope = _code_scope.get()
+    if scope is None:
+        # Direct, in-process callers supply their own context provider. Never
+        # accept this fallback on a request with an authenticated HTTP user.
+        if _current_user_context.get() is not None:
+            raise PermissionError
+        yield original
+        return
+
+    if _current_user_context.get() is not original:
+        raise PermissionError
+    caller = await _authenticate_code_caller(scope)
     pinned = (
         "account_id",
         "user_id",
@@ -89,14 +127,7 @@ async def fresh_code_caller(original: UserContext) -> AsyncIterator[UserContext]
         "tool_set_slug",
         "tool_surface",
     )
-    if (
-        caller is None
-        or not caller.code_mode
-        or caller.tool_set_unavailable
-        or any(getattr(caller, key) != getattr(original, key) for key in pinned)
-        or not mcp_scope_allowed(caller.api_key_scopes, "mcp:read")
-        or not mcp_scope_allowed(caller.api_key_scopes, "mcp:write")
-    ):
+    if any(getattr(caller, key) != getattr(original, key) for key in pinned):
         raise PermissionError
 
     token = _current_user_context.set(caller)
