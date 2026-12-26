@@ -64,7 +64,7 @@ def routes(account: str) -> dict[tuple[str | None, str], str]:
     """Resolve the operator-reviewed set of mutually shareable reads per tenant."""
     try:
         scopes = json.loads(os.getenv("PRELOOP_CODE_READS", "{}"))
-        servers = scopes.get(str(account)) if isinstance(scopes, dict) else None
+        servers = scopes.get(str(account), {}) if isinstance(scopes, dict) else None
         if not isinstance(servers, dict):
             return {}
         effects = {}
