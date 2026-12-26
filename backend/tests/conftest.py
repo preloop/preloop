@@ -80,6 +80,16 @@ def clear_ambient_smtp_settings(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_agent_request_reading(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the Preloop agent from asking a model to read each test message.
+
+    Sending a message to the agent makes one metered model request first.
+    Tests of that request turn it back on and supply a fake provider.
+    """
+    monkeypatch.setenv("PRELOOP_AGENT_REQUEST_READING", "off")
+
+
+@pytest.fixture(autouse=True)
 def mock_openai_client():
     """Mock the OpenAI client to avoid real API calls."""
     with patch("openai.Client") as mock_client:

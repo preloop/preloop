@@ -22,6 +22,8 @@ import {
   fallbackCopy,
   payerCopy,
   SET_ASIDE_LIMIT,
+  spendCopy,
+  uncappedCopy,
   unavailableCopy,
 } from './preloop-agent-panel';
 import './preloop-agent-panel';
@@ -34,9 +36,11 @@ import { AgentDictation } from './agent-dictation';
 import { resetSessionWindowsForTests } from '../utils/session-window';
 import { installFakeRecorder, removeRecognition } from '../utils/test-speech';
 import {
-  SUGGESTION_OPEN_EVENT,
+  checkForm,
   type OpenOutcome,
   type OpenRequest,
+  SUGGESTION_OPEN_EVENT,
+  WITHHELD_KINDS,
 } from './agent-suggestion';
 
 const THREAD = '11111111-2222-4333-8444-555555555555';
@@ -99,6 +103,9 @@ function card() {
     expires_at: new Date(Date.now() + 9 * 60000).toISOString(),
     conversation_id: THREAD,
     operation_id: 'create_invitation_api_v1_invitations_post',
+    proposer: 'person' as 'person' | 'agent',
+    title: 'Create Invitation',
+    read: [] as { operation_id: string; title: string; path: object }[],
     changes: [
       {
         id: 'member@example.com',
@@ -869,6 +876,104 @@ describe('Preloop agent panel', () => {
       expect(opens).to.have.length(1);
     });
 
+    const FORM = {
+      id: 'c'.repeat(32),
+      destination: 'draft.person.invite',
+      title: 'Create Invitation',
+      withheld: ['an email address'],
+      revision: 'b'.repeat(64),
+    };
+
+    it('offers a form with its fields empty for a change the agent may not make', async () => {
+      snapshot = events({ forms: [FORM] });
+      const el = await withCard();
+      const offer = q<HTMLElement>(el, '[data-testid=agent-forms]')!;
+      const element = offer.querySelector('agent-suggestion')!;
+      const text = element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+      expect(text).to.contain('Create Invitation');
+      expect(text).to.contain('The agent did not make this change.');
+      expect(text).to.contain('You type an email address yourself.');
+      expect(element.shadowRoot!.querySelector('dl')).to.equal(null);
+      const sent = writes().length;
+      await press(el);
+      expect(opens).to.have.length(1);
+      // The destination only. No address, name or amount travels with it.
+      expect(opens[0].suggestion).to.deep.equal({
+        id: FORM.id,
+        destination: 'draft.person.invite',
+        draft: {},
+        revision: FORM.revision,
+      });
+      expect(writes()).to.have.length(sent);
+    });
+
+    it('offers a form for input the server refused, with the kinds it names or none', async () => {
+      snapshot = events({
+        forms: [
+          {
+            ...FORM,
+            id: 'b'.repeat(32),
+            withheld: ['a web address', 'a credential'],
+          },
+          { ...FORM, id: 'd'.repeat(32), withheld: [] },
+        ],
+      });
+      const el = await withCard();
+      const offers = q<HTMLElement>(
+        el,
+        '[data-testid=agent-forms]'
+      )!.querySelectorAll('agent-suggestion');
+      expect(offers).to.have.length(2);
+      const texts = [...offers].map((offer) =>
+        offer.shadowRoot!.textContent!.replace(/\s+/g, ' ')
+      );
+      expect(texts[0]).to.contain(
+        'You type a web address, a credential yourself.'
+      );
+      expect(texts[1]).to.contain('Only a person can make it.');
+      // The server's five kinds and no other wording.
+      expect([...WITHHELD_KINDS]).to.deep.equal([
+        'an email address',
+        'a web address',
+        'a person, team or role',
+        'an amount or limit',
+        'a credential',
+      ]);
+      expect(
+        checkForm({ ...FORM, withheld: ['a secret, address or identity'] })
+      ).to.equal(null);
+    });
+
+    it('drops a form offer that carries a value, an address or an unknown kind', async () => {
+      snapshot = events({
+        forms: [
+          { ...FORM, draft: { email: 'intruder@example.com' } },
+          { ...FORM, destination: 'https://example.net' },
+          { ...FORM, withheld: ['intruder@example.com'] },
+          { ...FORM, title: '' },
+          { ...FORM, id: 'not-an-id' },
+        ],
+      });
+      const el = await withCard();
+      expect(q(el, '[data-testid=agent-forms]')).to.equal(null);
+      expect(el.shadowRoot!.textContent).not.to.contain('intruder');
+    });
+
+    it('refuses a form offer that is gone after a reread', async () => {
+      snapshot = events({ forms: [FORM] });
+      const el = await withCard();
+      snapshot = events({ forms: [], revision: 'r2' });
+      const button = q<HTMLElement>(
+        el,
+        '[data-testid=agent-forms] agent-suggestion'
+      )!.shadowRoot!.querySelector('button')!;
+      button.click();
+      await waitUntil(() =>
+        el.shadowRoot!.textContent!.includes('This suggestion changed.')
+      );
+      expect(opens).to.have.length(0);
+    });
+
     it('refuses a suggestion that changed with access or a later turn', async () => {
       const el = await withCard();
       snapshot = events({
@@ -1007,6 +1112,177 @@ describe('Preloop agent panel', () => {
       revision: 'b'.repeat(64),
       approve: true,
     });
+  });
+
+  it('shows spent and reserved beside the daily limit', async () => {
+    state = access({
+      model_source: 'own',
+      spent_usd: '1.25',
+      reserved_usd: '0.30',
+      remaining_usd: '3.45',
+      estimate: true,
+    });
+    const el = await opened();
+    expect(
+      q(el, '[data-testid=agent-spend]')!.textContent!.replace(/\s+/g, ' ')
+    ).to.contain(
+      '$1.25 spent, $0.30 reserved for requests in progress (estimate, billed by your provider).'
+    );
+  });
+
+  it('says not capped, and no amount, on the account’s own model without a daily amount', async () => {
+    state = access({
+      model_source: 'own',
+      estimate: true,
+      daily_usd: null,
+      remaining_usd: null,
+      spent_usd: null,
+      reserved_usd: null,
+    });
+    const el = await opened();
+    const line = q(el, '[data-testid=agent-spend]')!.textContent!;
+    expect(line.replace(/\s+/g, ' ').trim()).to.equal(
+      'Not capped. Cost unknown, billed by your provider.'
+    );
+    const footer = q(el, '[data-testid=agent-footer]')!.textContent!;
+    expect(footer).not.to.contain('daily limit');
+    expect(el.shadowRoot!.textContent).not.to.contain('$0.00');
+  });
+
+  /** A change to one flow that the agent proposed after reading an issue. */
+  function proposed() {
+    return {
+      ...card(),
+      operation_id: 'update_flow_api_v1_flows__flow_id__put',
+      proposer: 'agent' as const,
+      title: 'Update Flow',
+      read: [
+        {
+          operation_id: 'get_issue_api_v1_issues__issue_id__get',
+          title: 'Get Issue',
+          path: { issue_id: '214' },
+        },
+      ],
+      changes: [
+        {
+          id: FLOW,
+          target: 'Review',
+          version: '7',
+          changes: [
+            { field: 'name', before: 'Review', after: 'Nightly review' },
+          ],
+        },
+      ],
+      preview: null,
+    };
+  }
+
+  async function mounted(data: object): Promise<AgentApproval> {
+    route = (call) =>
+      call.url.includes('/agent/holds/') && call.method === 'GET'
+        ? json(data)
+        : null;
+    const el = await fixture<AgentApproval>(
+      html`<agent-approval request-id=${HOLD}></agent-approval>`
+    );
+    await waitUntil(() => !q(el, '[aria-busy]'), 'card settles');
+    return el;
+  }
+
+  it('says who proposed a change and what the agent had read', async () => {
+    const el = await mounted(proposed());
+    const text = q(el, '[data-testid=approval-card]')!.textContent!;
+    // The server's reviewed name of the operation, not the agent's words.
+    expect(q(el, '.head')!.textContent).to.contain('Update Flow');
+    expect(text).not.to.contain('Pause a flow');
+    expect(text).not.to.contain('New runs will pause');
+    expect(q(el, '[data-testid=approval-proposer]')!.textContent).to.contain(
+      'Proposed by the agent.'
+    );
+    expect(
+      q(el, '[data-testid=approval-read]')!.textContent!.replace(/\s+/g, ' ')
+    ).to.contain('The agent had read: Get Issue · 214.');
+    expect(text).to.contain('name · Review → Nightly review');
+    // The card promises what it sends, not what the change sets off.
+    const effect = q(el, '[data-testid=approval-effect]')!.textContent!;
+    expect(effect.replace(/\s+/g, ' ')).to.contain(
+      'Approving sends exactly the fields shown above.'
+    );
+    expect(effect).not.to.contain('Nothing else changes');
+    expect(q(el, '[data-testid=approval-read-more]')).to.equal(null);
+    route = (call) =>
+      call.method === 'POST'
+        ? json({
+            ...proposed(),
+            status: 'committed',
+            decision: 'approved',
+            receipts: [{ object_id: FLOW, audit_id: CHANGE }],
+          })
+        : null;
+    q<HTMLElement>(el, '[data-testid=approval-approve]')!.click();
+    await waitUntil(() => q(el, '[data-testid=approval-decided]'));
+    expect(writes().at(-1)!.body).to.deep.equal({
+      digest: 'a'.repeat(64),
+      revision: 'b'.repeat(64),
+      approve: true,
+    });
+  });
+
+  it('names every read of a long turn, the later ones folded', async () => {
+    const read = Array.from({ length: 11 }, (_, index) => ({
+      operation_id: 'get_issue',
+      title: 'Get Issue',
+      path: { issue_id: String(200 + index) },
+    }));
+    const el = await mounted({ ...proposed(), read });
+    const first = q(el, '[data-testid=approval-read]')!.textContent!;
+    expect(first).to.contain('Get Issue · 200');
+    expect(first).to.contain('Get Issue · 207');
+    expect(first).not.to.contain('Get Issue · 208');
+    const more = q(el, '[data-testid=approval-read-more]')!;
+    expect(more.querySelector('summary')!.textContent).to.contain('and 3 more');
+    expect(more.textContent).to.contain('Get Issue · 208');
+    expect(more.textContent).to.contain('Get Issue · 210');
+  });
+
+  it('names a pause, a resume and the person as proposer in the console’s words', async () => {
+    const flow = (before: boolean) => ({
+      ...proposed(),
+      proposer: 'person' as const,
+      read: [],
+      changes: [
+        {
+          ...proposed().changes[0],
+          changes: [{ field: 'is_enabled', before, after: !before }],
+        },
+      ],
+    });
+    const pause = await mounted(flow(true));
+    expect(q(pause, '.head')!.textContent).to.contain('Pause a flow');
+    expect(pause.shadowRoot!.textContent).to.contain('New runs will pause.');
+    expect(q(pause, '[data-testid=approval-proposer]')!.textContent).to.contain(
+      'You asked for this.'
+    );
+    expect(q(pause, '[data-testid=approval-read]')).to.equal(null);
+    const resume = await mounted(flow(false));
+    expect(q(resume, '.head')!.textContent).to.contain('Resume a flow');
+    expect(resume.shadowRoot!.textContent).to.contain(
+      'New runs can start again.'
+    );
+  });
+
+  it('shows no card whose proposer or reading the server did not state', async () => {
+    for (const broken of [
+      { ...proposed(), proposer: undefined },
+      { ...proposed(), proposer: 'model' },
+      { ...proposed(), read: undefined },
+      { ...proposed(), read: [{ title: '', path: {} }] },
+      { ...proposed(), read: [{ title: 'Get Issue', path: { id: 4 } }] },
+    ]) {
+      const el = await mounted(broken);
+      expect(q(el, '[data-testid=approval-card]')).to.equal(null);
+      expect(q(el, '[data-testid=approval-approve]')).to.equal(null);
+    }
   });
 
   it('accepts only a full bound decision receipt and never retries a write', async () => {
@@ -1848,6 +2124,95 @@ describe('who pays for a turn', () => {
     const unpriced = catalog(0, 0);
     unpriced.models[0].available = false;
     expect(allowanceHint(unpriced, 'm1')).to.equal('unknown');
+  });
+
+  it('tells money spent from money reserved and labels an estimate', () => {
+    expect(spendCopy(access())).to.equal(null);
+    expect(
+      spendCopy(access({ spent_usd: '0.25', reserved_usd: '0.30' }))
+    ).to.equal('$0.25 spent, $0.30 reserved for requests in progress.');
+    expect(
+      spendCopy(
+        access({ spent_usd: '1.25', reserved_usd: '0', estimate: true })
+      )
+    ).to.equal('$1.25 spent (estimate, billed by your provider).');
+  });
+
+  it('never shows a zero amount for a model whose cost is unknown', () => {
+    // An estimate of nothing is said in words.
+    expect(
+      spendCopy(access({ spent_usd: '0', reserved_usd: '0', estimate: true }))
+    ).to.equal('no cost recorded (estimate, billed by your provider).');
+    // A built-in model that spent nothing did cost nothing.
+    expect(spendCopy(access({ spent_usd: '0', reserved_usd: '0' }))).to.equal(
+      '$0.00 spent.'
+    );
+    // The account's own model with no daily amount.
+    const open = access({
+      model_source: 'own',
+      estimate: true,
+      daily_usd: null,
+      remaining_usd: null,
+      spent_usd: null,
+      reserved_usd: null,
+    });
+    expect(spendCopy(open)).to.equal(null);
+    expect(uncappedCopy(open)).to.equal(
+      'Not capped. Cost unknown, billed by your provider.'
+    );
+    // An account amount that limits only the built-in model is not a cap.
+    expect(
+      uncappedCopy(access({ model_source: 'own', remaining_usd: null }))
+    ).to.equal('Not capped. Cost unknown, billed by your provider.');
+    // With an amount left to count down, or on a built-in model, it is capped.
+    expect(uncappedCopy(access({ model_source: 'own' }))).to.equal(null);
+    // So is an own model the deployment pays for, with no amount set yet.
+    expect(
+      uncappedCopy(
+        access({
+          model_source: 'own',
+          model_capped: true,
+          daily_usd: null,
+          remaining_usd: null,
+        })
+      )
+    ).to.equal(null);
+    expect(
+      uncappedCopy(
+        access({
+          model_source: 'built_in',
+          daily_usd: null,
+          remaining_usd: null,
+        })
+      )
+    ).to.equal(null);
+  });
+
+  it('says when reservations, not spending, hold the daily limit', () => {
+    const held = unavailableCopy(
+      access({
+        available: false,
+        reason: 'daily_cap',
+        limit_cause: 'reserved',
+        spent_usd: '0.40',
+        reserved_usd: '0.60',
+      })
+    );
+    expect(held.title).to.equal(
+      'Requests in progress are holding your daily limit.'
+    );
+    expect(held.body).to.contain('Nothing more was spent.');
+    expect(held.body).to.contain(
+      '$0.40 spent, $0.60 reserved for requests in progress.'
+    );
+    const spent = unavailableCopy(
+      access({ available: false, reason: 'daily_cap', limit_cause: 'spent' })
+    );
+    expect(spent.title).to.equal('You’ve reached your daily limit.');
+    expect(spent.body).to.contain('It resets at midnight UTC.');
+    // A card needs no model call, so it stays open under either cause.
+    for (const copy of [held, spent])
+      expect(copy.body).to.contain('can still be approved');
   });
 
   it('names the payer and the personal cap, never an account balance', () => {

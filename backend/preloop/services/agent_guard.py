@@ -31,6 +31,58 @@ _PROTECTED = frozenset(
 )
 
 
+EMAIL_KIND = "an email address"
+ADDRESS_KIND = "a web address"
+PEOPLE_KIND = "a person, team or role"
+MONEY_KIND = "an amount or limit"
+CREDENTIAL_KIND = "a credential"
+# The only kinds of value a form offer may name. The console holds the same
+# list (``WITHHELD_KINDS`` in ``agent-suggestion.ts``) and draws no offer
+# that names anything else.
+WITHHELD_KINDS = (EMAIL_KIND, ADDRESS_KIND, PEOPLE_KIND, MONEY_KIND, CREDENTIAL_KIND)
+# Fields that choose where a call goes or what it is delivered to.
+_ADDRESS_FIELDS = frozenset({"host", "url", "uri", "callback", "redirect"})
+# Fields that say who is calling or how the call was decided. Never input.
+_CONTROL_FIELDS = frozenset(
+    {
+        "origin",
+        "caller",
+        "principal",
+        "acting_user",
+        "account_id",
+        "method",
+        "proof",
+        "consent",
+        "apply",
+        "policy_outcome",
+        "justification",
+    }
+)
+
+
+class FormRequiredError(ToolError):
+    """The person must make this change themselves, in a console form.
+
+    Raised instead of a plain refusal when the server can name the reason: a
+    value the person did not type, an operation reserved for a person, or an
+    object the server cannot read first. Nothing was changed.
+    """
+
+    def __init__(
+        self,
+        message: str = "Use the secure console form for this operation.",
+        withheld: tuple[str, ...] = (),
+    ) -> None:
+        """Keep the kinds of value the person has to supply.
+
+        Args:
+            message: One sentence for the caller. Never echoes a value.
+            withheld: Server-worded kinds of value left for the person.
+        """
+        super().__init__(message)
+        self.withheld = tuple(kind for kind in withheld if kind in WITHHELD_KINDS)
+
+
 def secret_field(key: str) -> bool:
     """Identify sensitive fields in request schemas, diffs and returned JSON."""
     return key.lower() in SENSITIVE_FIELD_NAMES or bool(_SECRET.search(key))
@@ -48,34 +100,30 @@ def _fields(value: Any) -> Iterator[str]:
 
 
 def validate_input(value: Any) -> None:
-    """Keep control data, destination selection and secrets outside tool inputs."""
+    """Keep control data, destination selection and secrets outside tool inputs.
+
+    Raises:
+        FormRequiredError: A field carries a secret, an address or control
+            data. It names the kinds of value the person supplies in the
+            console, from the list the console knows, and none for control
+            data.
+    """
+    kinds: list[str] = []
+    refused = False
     for key in _fields(value):
-        if (
-            secret_field(key)
-            or key.startswith("_")
-            or key.endswith(("_url", "_uri"))
-            or key
-            in {
-                "origin",
-                "caller",
-                "principal",
-                "acting_user",
-                "account_id",
-                "headers",
-                "host",
-                "method",
-                "url",
-                "uri",
-                "callback",
-                "redirect",
-                "proof",
-                "consent",
-                "apply",
-                "policy_outcome",
-                "justification",
-            }
-        ):
-            raise ToolError("Use the secure console form for this operation.")
+        if secret_field(key) or key == "headers":
+            kind: str | None = CREDENTIAL_KIND
+        elif key.endswith(("_url", "_uri")) or key in _ADDRESS_FIELDS:
+            kind = ADDRESS_KIND
+        elif key.startswith("_") or key in _CONTROL_FIELDS:
+            kind = None
+        else:
+            continue
+        refused = True
+        if kind and kind not in kinds:
+            kinds.append(kind)
+    if refused:
+        raise FormRequiredError(withheld=tuple(kinds))
 
 
 def redact(value: Any) -> Any:

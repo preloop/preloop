@@ -97613,6 +97613,11 @@ components:
             $ref: '#/components/schemas/PanelHold'
           type: array
           title: Holds
+        forms:
+          items:
+            $ref: '#/components/schemas/PanelForm'
+          type: array
+          title: Forms
         can_propose:
           type: boolean
           title: Can Propose
@@ -97666,6 +97671,57 @@ components:
       - revision
       title: PanelEvents
       description: Bounded snapshot; ``revision`` changes whenever any part changes.
+    PanelForm:
+      properties:
+        id:
+          type: string
+          maxLength: 32
+          minLength: 32
+          title: Id
+        destination:
+          type: string
+          enum:
+          - page.home
+          - page.inbox
+          - page.approvals
+          - page.sessions
+          - page.audit
+          - page.agents
+          - page.flows
+          - page.rules
+          - page.models
+          - page.tools
+          - page.people
+          - draft.person.invite
+          - draft.review.setup
+          title: Destination
+        title:
+          type: string
+          title: Title
+        withheld:
+          items:
+            type: string
+          type: array
+          title: Withheld
+        revision:
+          type: string
+          title: Revision
+      type: object
+      required:
+      - id
+      - destination
+      - title
+      - withheld
+      - revision
+      title: PanelForm
+      description: 'A change the person makes themselves, offered by the server.
+
+
+        The agent asked for something that needs a value the person did not
+
+        type, or that only a person may do. The offer names the console
+
+        destination and the kinds of value left empty. It carries no value.'
     PanelHold:
       properties:
         request_id:
@@ -97685,6 +97741,13 @@ components:
             format: uuid
           type: array
           title: Audit Ids
+        proposer:
+          type: string
+          enum:
+          - person
+          - agent
+          title: Proposer
+          default: person
       type: object
       required:
       - request_id

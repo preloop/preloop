@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, Index, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -19,6 +19,8 @@ class AgentHold(Base):
         UniqueConstraint(
             "account_id", "user_id", "request_id", name="uq_agent_request"
         ),
+        # Bounds the per-person daily change count to one day of one person.
+        Index("ix_agent_hold_person_day", "account_id", "user_id", "created_at"),
     )
 
     account_id: Mapped[UUID] = mapped_column(
