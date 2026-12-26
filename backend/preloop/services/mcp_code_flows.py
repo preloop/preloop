@@ -23,7 +23,9 @@ from sqlalchemy.orm import Session
 
 def enabled() -> bool:
     """Only deployments explicitly opting in can save or run code flows."""
-    return os.getenv("PRELOOP_CODE_FLOWS") == "1"
+    from preloop.services.mcp_code_worker import runtime
+
+    return os.getenv("PRELOOP_CODE_FLOWS") == "1" and runtime() in {"local", "docker"}
 
 
 Scalar = str | int | float | bool | None

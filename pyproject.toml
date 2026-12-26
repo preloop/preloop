@@ -56,6 +56,7 @@ dependencies = [
     "pydantic>=2.4.0",
     "pydantic-settings>=2.0.0",
     "pydantic[email]>=2.4.0",
+    "quickjs-ng==0.18.0.2; sys_platform == 'linux'",  # MCP Code Mode child
     "PyJWT>=2.8.0",
     "pyotp>=2.9.0",
     "bcrypt<5.2.0",

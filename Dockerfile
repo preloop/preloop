@@ -22,6 +22,7 @@ WORKDIR /app
 # Keep the client libraries and operational tools used at runtime.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
+    libseccomp2 \
     libpq5 \
     libxml2 \
     libxmlsec1-openssl \

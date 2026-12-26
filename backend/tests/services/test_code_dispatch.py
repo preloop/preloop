@@ -496,3 +496,30 @@ def test_write_only_routes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert routes(account) == expected
     monkeypatch.setenv("PRELOOP_CODE_READS", json.dumps({account: []}))
     assert not routes(account)
+
+
+def test_default_builtin_reads_and_explicit_restrictions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from preloop.services.mcp_code_gateway import routes
+
+    for suffix in ("READS", "WRITES", "RUNTIME"):
+        monkeypatch.delenv("PRELOOP_CODE_" + suffix, raising=False)
+    assert routes("tenant") == {
+        (None, "get_issue"): "read",
+        (None, "get_pull_request"): "read",
+    }
+    monkeypatch.setenv("PRELOOP_CODE_READS", "{}")
+    assert not routes("tenant")
+    monkeypatch.setenv("PRELOOP_CODE_READS", '{"tenant":{"builtin":["get_issue"]}}')
+    assert routes("tenant") == {(None, "get_issue"): "read"}
+    monkeypatch.setenv("PRELOOP_CODE_RUNTIME", "off")
+    assert not routes("tenant")
+
+
+def test_runtime_off_overrides_saved_flow_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    from preloop.services.mcp_code_flows import enabled
+
+    monkeypatch.setenv("PRELOOP_CODE_FLOWS", "1")
+    monkeypatch.setenv("PRELOOP_CODE_RUNTIME", "off")
+    assert not enabled()

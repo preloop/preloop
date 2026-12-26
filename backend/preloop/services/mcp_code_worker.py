@@ -1,7 +1,10 @@
-"""One disposable, offline Linux container per MCP Code Mode invocation."""
+"""One disposable, offline Linux sandbox per MCP Code Mode invocation."""
 
 import asyncio
 import json
+import os
+import sys
+import signal
 import secrets
 import subprocess
 import threading
@@ -22,7 +25,7 @@ _WALL_SECONDS = 15
 _ACTIVE: Counter[str] = Counter()
 _LOCK = threading.Lock()
 _PROBE_LOCK = threading.Lock()
-_health = (0.0, False)
+_health = ("", 0.0, False)
 
 
 _worker: ContextVar[asyncio.subprocess.Process | None] = ContextVar(
@@ -44,7 +47,16 @@ class CodeWorkerError(Exception):
         self.code = code
 
 
-def _command(name: str) -> list[str]:
+def runtime() -> str:
+    """An unknown setting disables execution. Never fall back to another engine."""
+    return os.environ.get("PRELOOP_CODE_RUNTIME", "local")
+
+
+def _local_command() -> list[str]:
+    return [sys.executable, "-I", str(_ROOT / "agents/mcp_code_local.py")]
+
+
+def _docker_command(name: str) -> list[str]:
     return [
         "docker",
         "run",
@@ -104,27 +116,35 @@ def _remove(name: str) -> None:
         pass
 
 
-def _probe() -> bool:
+def _probe(engine: str) -> bool:
     """Check daemon controls and exercise the exact sandbox with synthetic data."""
     name = "preloop-probe-" + secrets.token_hex(16)
     try:
-        info = subprocess.check_output(
-            [
-                "docker",
-                "info",
-                "--format",
-                "{{.OSType}} {{.Architecture}} {{.MemoryLimit}} {{.PidsLimit}} {{.CPUCfsQuota}} {{.SwapLimit}}",
-            ],
-            timeout=5,
-            stderr=subprocess.DEVNULL,
-        ).split()
-        if (
-            info[:2] not in ([b"linux", b"aarch64"], [b"linux", b"x86_64"])
-            or info[2:] != [b"true"] * 4
-        ):
+        if engine == "local":
+            command = _local_command()
+        elif engine == "docker":
+            info = subprocess.check_output(
+                [
+                    "docker",
+                    "info",
+                    "--format",
+                    "{{.OSType}} {{.Architecture}} {{.MemoryLimit}} {{.PidsLimit}} {{.CPUCfsQuota}} {{.SwapLimit}}",
+                ],
+                timeout=5,
+                stderr=subprocess.DEVNULL,
+            ).split()
+            if (
+                info[:2] not in ([b"linux", b"aarch64"], [b"linux", b"x86_64"])
+                or info[2:] != [b"true"] * 4
+            ):
+                return False
+            command = _docker_command(name)
+        else:
             return False
         output = subprocess.check_output(
-            _command(name),
+            command,
+            env={} if engine == "local" else None,
+            cwd="/" if engine == "local" else None,
             input=b'{"v":1,"handle":"probe","source":"async () => true"}\n',
             timeout=5,
             stderr=subprocess.DEVNULL,
@@ -137,7 +157,8 @@ def _probe() -> bool:
             "value": True,
         }
     except subprocess.TimeoutExpired:
-        _remove(name)
+        if engine == "docker":
+            _remove(name)
         return False
     except (OSError, subprocess.CalledProcessError, ValueError):
         return False
@@ -147,10 +168,10 @@ def worker_available() -> bool:
     """Return cached health. Async callers should use asyncio.to_thread."""
     global _health
     with _PROBE_LOCK:
-        if time.monotonic() >= _health[0]:
-            available = _probe()
-            _health = (time.monotonic() + 30, available)
-        return _health[1]
+        engine = runtime()
+        if engine != _health[0] or time.monotonic() >= _health[1]:
+            _health = (engine, time.monotonic() + 30, _probe(engine))
+        return _health[2]
 
 
 def _encode(data: object, limit: int) -> bytes:
@@ -219,7 +240,9 @@ async def _exchange(
         if not line:
             status = await process.wait()
             raise CodeWorkerError(
-                "worker_timeout" if status == 152 else "worker_failed"
+                "worker_timeout"
+                if status in (152, -signal.SIGXCPU)
+                else "worker_failed"
             )
         if not line.endswith(b"\n"):
             raise CodeWorkerError("protocol_error")
@@ -240,10 +263,17 @@ async def _run(
     call: Callable[[str, dict], Awaitable[object]],
     budget: int = _MAX_CALLS,
 ) -> object:
+    engine = runtime()
+    if engine not in {"local", "docker"}:
+        raise CodeWorkerError("worker_unavailable")
+    local = engine == "local"
     name = "preloop-code-" + secrets.token_hex(16)
     try:
         process = await asyncio.create_subprocess_exec(
-            *_command(name),
+            *(_local_command() if local else _docker_command(name)),
+            env={} if local else None,
+            cwd="/" if local else None,
+            close_fds=True,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
@@ -257,7 +287,8 @@ async def _run(
     finally:
         _worker.reset(token)
         if process.returncode is None:
-            await asyncio.to_thread(_remove, name)
+            if not local:
+                await asyncio.to_thread(_remove, name)
             if process.returncode is None:
                 try:
                     process.kill()
