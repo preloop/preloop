@@ -10,7 +10,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from preloop.agents import conversation_runtime, opencode
 from preloop.agents import opencode_conversation as driver
+from preloop.agents.images import (
+    OPENCODE_CONVERSATION_IMAGE,
+    OPENCODE_CONVERSATION_VERSIONS,
+)
 from preloop.agents.opencode import OpenCodeAgent
 from preloop.agents.opencode_conversation import (
     TurnText,
@@ -116,6 +121,7 @@ def test_plugin_install_is_scoped_to_opencode(
     workspace = tmp_path / "repo"
     workspace.mkdir()
     monkeypatch.chdir(workspace)
+    (config / "opencode" / "plugin").mkdir(parents=True)
     driver.prepare_plugin_install()
     npmrc = config / "opencode" / ".npmrc"
     assert npmrc.read_text() == "audit=false\n"
@@ -127,11 +133,268 @@ def test_plugin_install_is_scoped_to_opencode(
     assert npmrc.read_text() == "audit=true\n"
 
 
+def test_a_fresh_container_downloads_no_plugin_package(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The package reads as present, and a second start changes nothing."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    driver.prepare_plugin_install()
+    config = tmp_path / "opencode"
+    assert (config / "node_modules").is_dir()
+    for name in ("package.json", "package-lock.json"):
+        assert "@opencode-ai/plugin" in (config / name).read_text()
+    assert not (config / ".npmrc").exists()
+    before = (config / "package.json").read_text()
+    driver.prepare_plugin_install()
+    assert (config / "package.json").read_text() == before
+
+
+@pytest.mark.parametrize("turn", ["0", "1"])
+def test_start_retries_a_lost_health_request_quickly(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, turn: str
+) -> None:
+    """A request the booting server swallows costs half a second, not thirty.
+
+    A workspace that waits for its first message also leaves the tools alone:
+    they are granted only while a turn is open.
+    """
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("PRELOOP_CONVERSATION_TURN", turn)
+    monkeypatch.setattr(driver, "SESSION_ID_FILE", tmp_path / "session")
+    prompt = tmp_path / "prompt"
+    prompt.write_text("Hello")
+    monkeypatch.setattr(driver.sys, "argv", ["driver", "model", str(prompt), ""])
+    waits: list[float] = []
+    posted: list[dict[str, Any]] = []
+
+    def request(url: str, body: Any = None, timeout: float = 30) -> Any:
+        """Never answer the first two health requests, as a booting server."""
+        if url.endswith("/global/health"):
+            waits.append(timeout)
+            if len(waits) < 3:
+                raise TimeoutError
+        return {"id": "ses_example"}
+
+    def control(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Record posts and stop before any turn is submitted."""
+        if body:
+            posted.append(body)
+        return {"stop": True, "turn": 0, "message": None}
+
+    monkeypatch.setattr(driver, "request", request)
+    monkeypatch.setattr(driver, "control", control)
+    monkeypatch.setattr(driver.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        driver.urllib.request, "urlopen", lambda *args, **kwargs: BytesIO(b"")
+    )
+    tools = MagicMock()
+    monkeypatch.setattr(driver, "connect_tools", tools)
+    with patch.object(driver.subprocess, "Popen") as launch:
+        launch.return_value.poll.return_value = None
+        assert driver.main() == 0
+    assert waits == [driver.HEALTH_TIMEOUT_SECONDS] * 3
+    assert driver.HEALTH_TIMEOUT_SECONDS <= 1
+    environment = launch.call_args.kwargs["env"]
+    assert environment["OPENCODE_DISABLE_AUTOUPDATE"] == "1"
+    assert environment["OPENCODE_DISABLE_MODELS_FETCH"] == "1"
+    assert posted == ([{"turn": 1, "activity": "connecting"}] if turn == "1" else [])
+    assert tools.called is (turn == "1")
+    # Nothing was said, so no session is left to save.
+    assert not (tmp_path / "session").exists()
+
+
+def test_a_waiting_workspace_takes_its_first_message_into_the_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Later messages are sent as they are, also with the slot's own text."""
+    monkeypatch.setenv("PRELOOP_CONVERSATION_TURN", "0")
+    slot = conversation_runtime.MESSAGE_SLOT
+    states = iter(
+        [
+            {"stop": False, "turn": 0, "message": None},
+            {"stop": False, "turn": 0, "message": None},
+            {"stop": False, "turn": 1, "message": "Which agents?"},
+            {"stop": False, "turn": 2, "message": slot},
+            {"stop": True, "turn": 2, "message": None},
+        ]
+    )
+    monkeypatch.setattr(conversation_runtime.time, "sleep", lambda seconds: None)
+    said: list[tuple[str, int]] = []
+    conversation_runtime.ConversationRuntime(lambda: next(states)).run(
+        f"Be brief.\n{slot}", lambda prompt, turn: said.append((prompt, turn))
+    )
+    assert said == [("Be brief.\nWhich agents?", 1), (slot, 2)]
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_stopped_turn_keeps_the_runtime_and_the_instructions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stored: bool
+) -> None:
+    """Words the server never stored travel with the next message, once."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("PRELOOP_CONVERSATION_TURN", "1")
+    monkeypatch.setattr(driver, "SESSION_ID_FILE", tmp_path / "session")
+    prompt = tmp_path / "prompt"
+    prompt.write_text("Instructions. First question")
+    monkeypatch.setattr(driver.sys, "argv", ["driver", "model", str(prompt), ""])
+    states = iter(
+        [
+            {"stop": False, "turn": 1, "message": "First question"},
+            {"stop": False, "turn": 2, "message": "Second"},
+            {"stop": False, "turn": 3, "message": "Third"},
+            {"stop": True, "turn": 3, "message": None},
+        ]
+    )
+    monkeypatch.setattr(
+        driver, "control", lambda body=None: {} if body else next(states)
+    )
+    said: list[str] = []
+    log: list[str] = []
+
+    def run_turn(
+        url: str, model: str, text: str, turn: int, session: str, events: Any
+    ) -> str:
+        """Store every turn but, in one case, the stopped first one."""
+        said.append(text)
+        if stored or turn > 1:
+            log.append(f"msg_{turn}")
+        return session
+
+    monkeypatch.setattr(driver, "run_turn", run_turn)
+    monkeypatch.setattr(driver, "last_message_id", lambda *args: log[-1] if log else "")
+    monkeypatch.setattr(driver, "request", lambda *a, **k: {"id": "ses_example"})
+    monkeypatch.setattr(driver, "connect_tools", MagicMock())
+    monkeypatch.setattr(
+        driver.urllib.request, "urlopen", lambda *args, **kwargs: BytesIO(b"")
+    )
+    with patch.object(driver.subprocess, "Popen") as launch:
+        launch.return_value.poll.return_value = None
+        assert driver.main() == 0
+    first = "Instructions. First question"
+    second = "Second" if stored else f"{first}\n\nSecond"
+    assert said == [first, second, "Third"]
+
+
+def test_stop_aborts_the_request_and_reports_an_interrupted_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The turn ends without an error, so the container takes the next one."""
+    process = MagicMock()
+    process.__enter__.return_value = process
+    process.stdin, process.stdout = StringIO(), StringIO("")
+    calls: list[str] = []
+
+    def request(url: str, body: Any = None, timeout: float = 30) -> Any:
+        """Record what the driver asks of the server."""
+        calls.append(url.rsplit("/", 1)[-1])
+        return []
+
+    monkeypatch.setattr(driver, "request", request)
+    posted: list[dict[str, Any]] = []
+
+    def control(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Answer the first poll with the person's Stop."""
+        if body:
+            posted.append(body)
+        return {"stop": False, "interrupt": True}
+
+    monkeypatch.setattr(driver, "control", control)
+    with patch.object(driver.subprocess, "Popen", return_value=process):
+        events: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        assert driver.run_turn("http://x", "m", "Hi", 2, "ses_a", events) == "ses_a"
+    assert "abort" in calls and process.terminate.called
+    assert posted[-1]["interrupted"] is True
+    assert (posted[-1]["finished"], posted[-1]["error"]) == (True, False)
+
+
+def test_the_step_follows_the_reply() -> None:
+    """Thinking, a tool, thinking again and then the words."""
+    text = TurnText("ses_a")
+    assert text.activity == "connecting"
+    info = {"id": "u", "role": "user", "sessionID": "ses_a"}
+    text.accept(event("message.updated", sessionID="ses_a", info=info))
+    reply = {"id": "a", "role": "assistant", "parentID": "u"}
+    text.accept(event("message.updated", sessionID="ses_a", info=reply))
+    assert text.activity == "thinking"
+    steps = [
+        ({"type": "tool", "tool": "read", "state": {"status": "running"}}, "tool"),
+        (
+            {"type": "tool", "tool": "read", "state": {"status": "completed"}},
+            "thinking",
+        ),
+        ({"type": "text", "text": "Hi"}, "writing"),
+    ]
+    for number, (part, expected) in enumerate(steps):
+        body = {"id": f"p{number}", "messageID": "a", **part}
+        text.accept(event("message.part.updated", sessionID="ses_a", part=body))
+        assert text.activity == expected
+        assert text.tool == ("read" if expected == "tool" else None)
+    other = {"id": "x", "messageID": "a", "type": "reasoning"}
+    text.accept(event("message.part.updated", sessionID="ses_child", part=other))
+    assert text.activity == "writing"
+
+
+@pytest.mark.parametrize(
+    ("config", "resume", "expected"),
+    [
+        ({"management_only": True, "opencode_cli_version": "1.18.29"}, None, None),
+        ({}, None, None),
+        ({"opencode_cli_version": "1.18.29"}, None, ["1.18.29"]),
+        ({"management_only": True}, "1.18.29", ["1.18.29"]),
+    ],
+)
+def test_accepted_releases(
+    config: dict[str, Any], resume: str | None, expected: list[str] | None
+) -> None:
+    """A saved session and a flow's own pin keep their release."""
+    details: dict[str, Any] = {"_conversation_id": "example"}
+    if resume:
+        details["_resume"] = {"cli_session": {"harness_version": resume}}
+    context = {"trigger_event_data": details, "agent_config": config}
+    assert opencode._accepted_versions(context, "1.18.29") == (
+        expected or list(OPENCODE_CONVERSATION_VERSIONS)
+    )
+    assert opencode._accepted_versions({"agent_config": config}, "1.2.6") == ["1.2.6"]
+
+
+@pytest.mark.parametrize(
+    ("image", "chat", "swapped"),
+    [(None, True, True), (None, False, False), ("example.com/own:1", True, False)],
+)
+@pytest.mark.asyncio
+async def test_only_default_conversations_use_the_prepared_image(
+    monkeypatch: pytest.MonkeyPatch, image: str | None, chat: bool, swapped: bool
+) -> None:
+    """An operator's image and every other flow stay as they are."""
+    if image:
+        monkeypatch.setenv("OPENCODE_IMAGE", image)
+    else:
+        monkeypatch.delenv("OPENCODE_IMAGE", raising=False)
+    runner = OpenCodeAgent({})
+    before = runner.image
+
+    async def started(self: Any, context: dict[str, Any]) -> str:
+        """Stand in for the container start."""
+        return "example"
+
+    monkeypatch.setattr(opencode.ContainerAgentExecutor, "start", started)
+    await runner.start(
+        {
+            "model_identifier": "example",
+            "model_provider": "openai",
+            "trigger_event_data": {"_conversation_id": "example"} if chat else {},
+        }
+    )
+    assert (runner.image == OPENCODE_CONVERSATION_IMAGE) is swapped
+    assert swapped or runner.image == before
+
+
 def test_startup_error_exposes_only_driver_diagnostics(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Report a known startup failure but never arbitrary transport details."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("PRELOOP_CONVERSATION_TURN", "0")
     monkeypatch.setattr(driver.sys, "argv", ["driver", "fixture", "prompt", ""])
     with patch.object(driver.subprocess, "Popen") as launch:
         launch.return_value.poll.return_value = 1
@@ -175,7 +438,8 @@ def test_interactive_launcher_uses_live_driver_and_native_checkpoint() -> None:
             },
         }
     )
-    assert "opencode-ai@1.18.29" in script
+    # The conversation image holds the first release, so nothing is installed.
+    assert "in 1.18.32|1.18.29) ;; *) npm install -g opencode-ai@1.18.32" in script
     assert "python3 /tmp/preloop-opencode-conversation.py" in script
     assert "python3 /tmp/preloop-native-session.py pack" in script
     assert "opencode run $OPENCODE_RESUME_ARGS" not in script

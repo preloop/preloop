@@ -1,4 +1,4 @@
-import { takePendingAsk } from '../../components/agent-ask';
+import { PREPARE_EVENT, takePendingAsk } from '../../components/agent-ask';
 import {
   aTimeout,
   expect,
@@ -324,6 +324,169 @@ describe('Start: What should Preloop do first?', () => {
     } finally {
       setConsoleSession(null);
     }
+  });
+
+  describe('the box for the person’s own words', () => {
+    const offer = (agentOffered = true, enabled = true): void =>
+      setConsoleSession({
+        enabled,
+        agentOffered,
+        cache: newSession(),
+        permissions: ['view_ai_models'],
+      });
+    const section = (view: StartView) =>
+      root(view).querySelector<HTMLElement>('[data-testid=start-ask]');
+    const field = (view: StartView) =>
+      section(view)!.querySelector<HTMLTextAreaElement>('textarea')!;
+    const send = (view: StartView) =>
+      section(view)!.querySelector<HTMLElement & { disabled: boolean }>(
+        'sl-button'
+      )!;
+    const type = async (view: StartView, text: string): Promise<void> => {
+      field(view).value = text;
+      field(view).dispatchEvent(new Event('input'));
+      await view.updateComplete;
+    };
+    const press = (view: StartView, init: KeyboardEventInit): boolean =>
+      field(view).dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          cancelable: true,
+          ...init,
+        })
+      );
+
+    afterEach(() => {
+      takePendingAsk('');
+      setConsoleSession(null);
+    });
+
+    it('ends the page, after the cards, for an admin and a member', async () => {
+      offer();
+      for (const can_edit of [true, false]) {
+        read = outcomes({ can_edit });
+        const view = await mount();
+        expect(root(view).querySelector('.page')!.lastElementChild).to.equal(
+          section(view)
+        );
+        expect(section(view)!.textContent).to.contain('in your own words');
+        expect(send(view).disabled).to.be.true;
+      }
+    });
+
+    it('comes first when every outcome is already chosen', async () => {
+      offer();
+      read = outcomes({
+        choices: OUTCOME_CARDS.map(({ choice }) => ({
+          choice,
+          chosen_at: '2026-12-16T00:00:00Z',
+          chosen_by_you: true,
+        })),
+      });
+      const view = await mount();
+      expect(continueButton(view)!.disabled).to.be.true;
+      const box = section(view)!;
+      expect(box.previousElementSibling!.localName).to.equal('header');
+      expect(box.getBoundingClientRect().bottom).to.be.below(
+        root(view).querySelector('.cards')!.getBoundingClientRect().top
+      );
+      expect(box.textContent).to.contain('What do you need next?');
+      expect(root(view).querySelectorAll('.ask')).to.have.length(1);
+    });
+
+    it('is absent when the agent is not offered or in Classic', async () => {
+      for (const [offered, enabled] of [
+        [false, true],
+        [true, false],
+      ]) {
+        offer(offered, enabled);
+        expect(section(await mount())).to.equal(null);
+      }
+    });
+
+    it('sends the words as a new conversation and clears once accepted', async () => {
+      offer();
+      const view = await mount();
+      await type(view, '  Stop my agents from deleting data  ');
+      send(view).click();
+      send(view).click();
+      const ask = takePendingAsk('')!;
+      expect(ask).to.include({
+        text: 'Stop my agents from deleting data',
+        fresh: true,
+        send: true,
+      });
+      expect(takePendingAsk('')).to.equal(null);
+      expect(ask.current!()).to.be.true;
+      expect(field(view).value).to.contain('Stop my agents');
+      ask.settled!(true);
+      await view.updateComplete;
+      expect(field(view).value).to.equal('');
+    });
+
+    it('keeps the words when the agent could not take them', async () => {
+      offer();
+      const view = await mount();
+      await type(view, 'Review our code');
+      send(view).click();
+      takePendingAsk('')!.settled!(false);
+      await view.updateComplete;
+      expect(field(view).value).to.equal('Review our code');
+      send(view).click();
+      const again = takePendingAsk('')!;
+      expect(again.text).to.equal('Review our code');
+      newSession();
+      expect(again.current!()).to.be.false;
+    });
+
+    it('sends on Enter, not on Shift+Enter or while composing', async () => {
+      offer();
+      const view = await mount();
+      await type(view, 'Set a limit');
+      press(view, { shiftKey: true });
+      press(view, { isComposing: true });
+      expect(takePendingAsk('')).to.equal(null);
+      expect(press(view, {})).to.be.false;
+      expect(takePendingAsk('')!.text).to.equal('Set a limit');
+    });
+
+    it('sends nothing for blank words', async () => {
+      offer();
+      const view = await mount();
+      await type(view, '   ');
+      press(view, {});
+      expect(takePendingAsk('')).to.equal(null);
+    });
+
+    it('says the person is about to write once the field has focus', async () => {
+      offer();
+      const view = await mount();
+      const heard = sinon.spy();
+      window.addEventListener(PREPARE_EVENT, heard);
+      try {
+        expect(heard.called).to.be.false;
+        field(view).focus();
+        expect(heard.calledOnce).to.be.true;
+      } finally {
+        window.removeEventListener(PREPARE_EVENT, heard);
+      }
+    });
+
+    it('fits a phone with a full-width field and a large Send', async () => {
+      await setViewport({ width: 390, height: 844 });
+      try {
+        offer();
+        const view = await mount();
+        await type(view, 'Anything');
+        const box = section(view)!.getBoundingClientRect();
+        expect(field(view).getBoundingClientRect().width).to.equal(box.width);
+        expect(send(view).getBoundingClientRect().height).to.be.at.least(44);
+        expect(getComputedStyle(field(view)).fontSize).to.equal('16px');
+        expect(document.documentElement.scrollWidth).to.be.at.most(390);
+      } finally {
+        await setViewport({ width: 1280, height: 900 });
+      }
+    });
   });
 
   for (const recognition of [true, false]) {

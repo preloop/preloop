@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import jwt
 from anyio import from_thread
@@ -31,8 +31,15 @@ from preloop.schemas.flow_conversation import (
     RuntimeTurnUpdate,
 )
 from preloop.schemas.session_reader import TurnWindow
-from preloop.services import agent_answer, agent_guide, agent_openers, agent_request
-from preloop.services import session_reader, builtin_conversation as agent
+from preloop.services import (
+    agent_answer,
+    agent_guide,
+    agent_openers,
+    agent_request,
+    agent_workspace,
+    session_reader,
+)
+from preloop.services import builtin_conversation as agent
 from preloop.services.agent_cancellation import cancel_owner
 from preloop.models.crud import agent_settings
 from preloop.services.agent_visibility import agent_fact_allowed
@@ -265,9 +272,9 @@ def read_request(
         or existing.flow_id != state["flow_id"]
         or existing.end_requested
         or existing.turns >= existing.max_turns
-        or existing.state not in {"waiting", "stopped"}
+        or existing.state not in ({crud.WARM} if starting else {"waiting", "stopped"})
         or crud.find_request(db, existing.id, request_id) is not None
-        or admission_notice(existing)
+        or (not starting and admission_notice(existing))
         or _over_limit(db, existing)
     ):
         return None
@@ -309,6 +316,26 @@ def _usage(reading: dict[str, Any] | None) -> dict[str, Any] | None:
     return {"model_requests": 1} if reading is not None else None
 
 
+def _first_usage(
+    db: Session, user: models.User, text: str, reading: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Collect what goes with the first message of a conversation.
+
+    Args:
+        db: The session of the admission.
+        user: The person who sent the message.
+        text: Their message.
+        reading: What the request reader resolved, if it ran.
+
+    Returns:
+        The same record for a new conversation and a claimed workspace.
+    """
+    return {
+        **(_usage(reading) or {}),
+        **agent_openers.prepare(db, user, text, first=True),
+    }
+
+
 class AgentSend(ConversationSend):
     """Pin Send to the default whose payer the panel displayed."""
 
@@ -316,9 +343,150 @@ class AgentSend(ConversationSend):
     model_id: UUID
 
 
+class AgentStart(AgentSend):
+    """The first message, and the workspace started for it if there is one."""
+
+    workspace_id: UUID | None = None
+
+
+class AgentWorkspaceRequest(BaseModel):
+    """Name the model whose payer the panel displayed."""
+
+    model_config = ConfigDict(extra="forbid")
+    model_id: UUID
+
+
+class AgentWorkspace(BaseModel):
+    """The waiting workspace, or null when the first Send has to start one."""
+
+    workspace_id: UUID | None
+
+
+@router.post("/agent/workspace")
+def prepare_agent_workspace(
+    body: AgentWorkspaceRequest,
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> AgentWorkspace:
+    """Start a workspace while the person is still writing the first message.
+
+    It makes no model request, is no conversation and stops by itself. A
+    refusal is not an error: Send works the same without it.
+    """
+    agent.human(current_user, authorization)
+    none = AgentWorkspace(workspace_id=None)
+    if not settings.agent_warm_workspaces_max or not agent.workspace_host(
+        db, current_user, body.model_id
+    ):
+        return none
+    policy = agent_settings.get(db, current_user.account_id)
+    if policy and policy.flow_id:
+        host = crud_flow.get(
+            db,
+            id=policy.flow_id,
+            account_id=current_user.account_id,
+            include_builtin=True,
+        )
+        waiting = host and crud.warm_workspace(db, host, current_user.id)
+        if waiting:
+            crud.extend_warm(db, waiting)
+            return AgentWorkspace(workspace_id=waiting.id)
+    if not agent_workspace.has_room(db, current_user.account_id):
+        return none
+    flow = agent.start_host(db, current_user, body.model_id)
+    row = crud.create(
+        db,
+        conversation_id=uuid4(),
+        flow=flow,
+        owner=current_user,
+        policy=interactive_settings(flow.agent_type, flow.agent_config),
+        warm=True,
+    )
+    try:
+        from_thread.run(dispatch, db, row, current_user)
+    except HTTPException:
+        return none
+    return AgentWorkspace(workspace_id=row.id)
+
+
+def _first_conversation(db: Session, user: models.User, body: AgentStart) -> UUID:
+    """Name the conversation a first message will belong to, before any lock.
+
+    Args:
+        db: Session to read with.
+        user: The person sending the message.
+        body: The first message, with the workspace the panel prepared.
+
+    Returns:
+        The prepared workspace while it waits, or once it took this message.
+        Otherwise the request ID, which names a new conversation.
+    """
+    sent = crud.find_first_request(db, user.account_id, user.id, body.request_id)
+    if sent:
+        return sent[0].id
+    if body.workspace_id is None:
+        return body.request_id
+    row = crud.get(db, body.workspace_id, user.account_id)
+    if row is not None and row.owner_user_id == user.id and row.state == crud.WARM:
+        return row.id
+    return body.request_id
+
+
+def _claim(
+    db: Session,
+    user: models.User,
+    flow: models.Flow,
+    body: AgentStart,
+    session: str,
+    reading: dict[str, Any] | None = None,
+) -> ConversationResponse | None:
+    """Use the waiting workspace for this first message, if it still waits.
+
+    The caller holds the settings lock, so a repeated message sees the one that
+    came first, whether or not it names the workspace again.
+    """
+    if sent := crud.find_first_request(db, user.account_id, user.id, body.request_id):
+        row, first = sent
+        if first.text != body.message or first.input_source != body.input_source:
+            raise HTTPException(
+                409, "This request ID was already used for a different first message."
+            )
+        return response(db, row, user=user)
+    if body.workspace_id is None:
+        return None
+    row = crud.get(db, body.workspace_id, user.account_id, lock=True)
+    if row is None or row.owner_user_id != user.id or row.flow_id != flow.id:
+        return None
+    waiting = crud.warm_workspace(db, flow, user.id)
+    if waiting is None or waiting.id != row.id:
+        return None
+    if not agent.everyone():
+        try:
+            from_thread.run(
+                FlowTriggerService(db)._authorize_flow_run,
+                flow,
+                AuthorizationContext(account_id=user.account_id, db=db, user=user),
+            )
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+    crud.claim_warm(
+        db,
+        row,
+        text=body.message,
+        request_id=body.request_id,
+        input_source=body.input_source,
+        broker_session=session,
+        intent=agent.turn_intent(db, user, body.message, reading),
+        usage=_first_usage(db, user, body.message, reading),
+    )
+    audit(db, user, row, "started", body.input_source)
+    return response(db, row, user=user)
+
+
 @router.post("/agent/conversations")
 def start_agent_conversation(
-    body: AgentSend,
+    body: AgentStart,
     authorization: str = Header(default=""),
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
@@ -332,13 +500,17 @@ def start_agent_conversation(
         current_user,
         body.message,
         flow_id=None,
-        conversation_id=body.request_id,
+        conversation_id=_first_conversation(db, current_user, body),
         request_id=body.request_id,
         starting=True,
         model_id=body.model_id,
     )
     flow = agent.start_host(db, current_user, body.model_id)
-    start = ConversationStart.model_validate(body.model_dump(exclude={"model_id"}))
+    if claimed := _claim(db, current_user, flow, body, session, reading):
+        return claimed
+    start = ConversationStart.model_validate(
+        body.model_dump(exclude={"model_id", "workspace_id"})
+    )
     return _start(db, current_user, flow, start, session, reading)
 
 
@@ -437,10 +609,7 @@ def _start(
         intent=agent.turn_intent(db, current_user, body.message, reading)
         if session
         else None,
-        usage={
-            **(_usage(reading) or {}),
-            **agent_openers.prepare(db, current_user, body.message, first=True),
-        }
+        usage=_first_usage(db, current_user, body.message, reading)
         if session
         else None,
         broker_session=session,
@@ -690,6 +859,21 @@ def _send(
     return response(db, row, user=current_user)
 
 
+@router.post("/agent/conversations/{conversation_id}/stop")
+def stop_agent_turn(
+    conversation_id: UUID,
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> ConversationResponse:
+    """Stop the open turn; the conversation takes the next message after it."""
+    agent.human(current_user, authorization)
+    row, _ = _panel_thread(db, current_user, conversation_id)
+    if crud.stop_turn(db, row):
+        audit(db, current_user, row, "turn_stopped")
+    return response(db, row, user=current_user)
+
+
 class AgentContinue(BaseModel):
     """Start the next turn after the last guided step. It carries no text."""
 
@@ -837,7 +1021,14 @@ def runtime_poll(
         tzinfo=UTC
     ) <= datetime.now(UTC)
     stop = row.end_requested or expired or row.state in {"failed", "ended"}
-    if expired:
+    if expired and row.state == crud.WARM:
+        # Nobody wrote here. Close it, so a Send that comes now starts its own.
+        crud.save(
+            db, row, state="ended", end_requested=True, stop_reason="unused_workspace"
+        )
+    elif row.state == crud.WARM and not stop and row.notice != crud.WARM_READY:
+        crud.save(db, row, notice=crud.WARM_READY)
+    elif expired:
         crud.save(
             db,
             row,
@@ -847,9 +1038,11 @@ def runtime_poll(
     turn = crud.messages(db, row.id, after=max(0, row.turns - 1), limit=1)
     return {
         "stop": stop,
+        # The runtime takes a stopped turn too, to give it up in order.
+        "interrupt": bool(turn) and turn[0].status == crud.STOPPING,
         "turn": row.turns,
         "message": agent_guide.message(turn[0].text, turn[0].agent_usage)
-        if turn and turn[0].status == "pending" and not stop
+        if turn and turn[0].status in {"pending", crud.STOPPING} and not stop
         else None,
     }
 
@@ -871,7 +1064,8 @@ def runtime_update(
             row,
             turn=body.turn,
             answer=body.answer,
-            finished=body.finished and not body.error,
+            # A stopped answer stays as far as it came.
+            finished=body.finished and not (body.error or body.interrupted),
         )
     try:
         crud.runtime_turn(db, row, **update)

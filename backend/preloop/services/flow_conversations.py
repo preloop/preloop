@@ -7,6 +7,11 @@ from uuid import UUID
 import jwt
 from sqlalchemy.orm import Session
 
+from preloop.agents.conversation_runtime import MESSAGE_SLOT
+from preloop.agents.images import (
+    OPENCODE_CONVERSATION_VERSION,
+    OPENCODE_CONVERSATION_VERSIONS,
+)
 from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import crud_flow, crud_flow_execution, flow_artifact
@@ -27,10 +32,15 @@ def interactive_settings(agent_type: str, config: Any) -> InteractiveSettings:
     if policy.enabled:
         if (
             agent_type == "opencode"
-            and (config or {}).get("opencode_cli_version", "1.18.29") != "1.18.29"
+            and (config or {}).get(
+                "opencode_cli_version", OPENCODE_CONVERSATION_VERSION
+            )
+            not in OPENCODE_CONVERSATION_VERSIONS
         ):
             raise ValueError(
-                "Interactive conversations require the tested OpenCode version 1.18.29."
+                "Interactive conversations require a tested OpenCode version: "
+                + ", ".join(OPENCODE_CONVERSATION_VERSIONS)
+                + "."
             )
         if agent_type not in {"opencode", "deepseek"}:
             raise ValueError(
@@ -238,6 +248,9 @@ def admission_notice(
         return "This conversation has ended or reached its turn limit. Start a new conversation."
     if row.state == "failed":
         return row.notice
+    if row.state == crud.WARM:
+        # Only a first message turns a workspace into a conversation.
+        return "This conversation has not started yet. Start a new conversation."
     if row.state in {"starting", "working"}:
         return BUSY_NOTICE
     if (
@@ -324,7 +337,11 @@ def runtime_environment(db: Session, context: dict[str, Any]) -> dict[str, str]:
         "PRELOOP_CONVERSATION_URL": settings.preloop_url.rstrip("/")
         + f"/api/v1/flow-conversations/{row.id}/runtime",
         "PRELOOP_CONVERSATION_TOKEN": token,
-        "PRELOOP_CONVERSATION_TURN": str(row.turns),
+        # A workspace started ahead of the first message always waits for it,
+        # also when the message was accepted before the container came up.
+        "PRELOOP_CONVERSATION_TURN": "0"
+        if details.get("_conversation_message") == MESSAGE_SLOT
+        else str(row.turns),
     }
 
 
