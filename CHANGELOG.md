@@ -430,9 +430,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - New console, findings of a full walk through every page:
   - A tab that was open during a deploy opens the page you asked for with the new
-    version, instead of "This page could not load". It asks first when something
-    is typed. The Helm chart can also serve the previous version's files from a
-    volume (`frontend.previousAssets`).
+    version, instead of "This page could not load". When something is typed and not
+    sent, it leaves the reload to you. The Helm chart can also keep the previous
+    version's files available (`console.previousImage`).
   - Inbox: an expired call offers a blank rule for its tool. A vote is shown apart
     from the outcome, and says when it came after the deadline. A worker's question
     names who reads the answer, above the answer. **Mark as handled for everyone**
