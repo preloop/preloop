@@ -117,6 +117,8 @@ class Target:
     reachable: bool = False
     #: A prompt starts a turn without anybody typing.
     prompts_now: bool = False
+    #: Its machine is offline: a prompt waits there and starts a turn later.
+    prompts_later: bool = False
     agent_id: UUID | None = None
     agent_name: str | None = None
     directory: str | None = None
@@ -356,6 +358,26 @@ def decide(facts: Facts) -> Plan:
         blocked = asker.start_blocked or asker.resume_blocked
     elif not asker.reachable and not facts.waiting:
         blocked = "The session is open, but Preloop cannot reach it."
+    if (
+        facts.kind == "worker"
+        and parent is not None
+        and parent.ended
+        and parent.resume_blocked is None
+    ):
+        # Nobody runs above the worker any more. Its own session comes first;
+        # the session that started it is resumed only when that cannot be.
+        steps.append(
+            Step(
+                PROMPT_PARENT,
+                session_id=parent.session_id,
+                name=parent.name,
+                host=parent.host,
+                reason=(
+                    "The session that started the worker has ended and is "
+                    "resumed with the answer."
+                ),
+            )
+        )
     if not steps:
         return Plan(_hold(facts, blocked), (RECORD_STEP,), facts.hold_until)
     return Plan(steps[0], (*steps[1:], RECORD_STEP), None)
@@ -519,12 +541,13 @@ def target_for(
     )
     if not is_ended:
         way = worker_inbox.answer_delivery(db, account_id, session)
+        prompts = way.mode == "prompt" and way.blocked is None
+        offline = way.reason_code == "control_offline"
         return replace(
             base,
             reachable=way.blocked is None,
-            prompts_now=way.mode == "prompt"
-            and way.blocked is None
-            and way.reason_code != "control_offline",
+            prompts_now=prompts and not offline,
+            prompts_later=prompts and offline,
             resume_blocked="The session has not ended.",
             start_blocked="The session has not ended.",
         )
@@ -628,6 +651,7 @@ class Words:
 
 
 #: What a session reads when the approval allows its exact call once.
+RECORDED_WORDS = "The decision is recorded. A repeated call asks again."
 GRANT_WORDS = (
     "You may run exactly that call once within the next hour: the same tool "
     "with the same arguments is allowed once. Anything else asks again."
@@ -1165,6 +1189,8 @@ def continues(request: Any) -> bool:
 def caller_waits(request: Any, session_ended: bool, now: datetime) -> bool:
     """Whether a caller is blocked on this request, by the rule of the Inbox.
 
+    The same rule as ``console_inbox._caller_waits``, for one row.
+
     Args:
         request: The approval request, pending or just decided.
         session_ended: Its session has ended.
@@ -1173,16 +1199,20 @@ def caller_waits(request: Any, session_ended: bool, now: datetime) -> bool:
     Returns:
         True when the decision reaches a waiting call by itself.
     """
+    from preloop.models.crud.console_inbox import POLLING_WINDOW
+
     context = getattr(request, "rule_context", None) or {}
     if context.get("caller_stopped_at") or context.get("wait_ended_at"):
         return False
     if is_flow_run(request):
         return True
-    if context.get("mcp_execution") == "poll" or session_ended:
+    if context.get("mcp_execution") == "poll":
         return False
-    if getattr(request, "dialog_shown", None) is not None:
+    if getattr(request, "runtime_session_id", None) is not None and session_ended:
+        return False
+    if getattr(request, "item_kind", None) is not None:
         polled = getattr(request, "last_polled_at", None)
-        return polled is not None and now - polled <= timedelta(seconds=60)
+        return polled is not None and now - polled <= POLLING_WINDOW
     return True
 
 
@@ -1257,7 +1287,7 @@ def facts_for_request(
         hold_until = datetime.now(UTC) + timedelta(seconds=session_grant.GRANT_SECONDS)
         hold_session = target
     else:
-        hold_reason = "The decision is recorded. A repeated call asks again."
+        hold_reason = RECORDED_WORDS
         hold_until = None
     return Facts(
         kind,
@@ -1587,14 +1617,21 @@ def _continue_claimed(
     )
 
     def hold(kept: Step) -> tuple[str | None, datetime | None]:
+        # The step's reason says first why nothing was started, when
+        # something stood in the way, and then what the decision waits for.
+        said = kept.reason or facts.hold_reason
         if facts.kind == "question" and getattr(request, "item_kind", None):
             human_items.deliver_answer(db, request, force=True)
-            return facts.hold_reason, facts.hold_until
+            return said, facts.hold_until
         if granted_until is not None:
-            return facts.hold_reason, granted_until
+            return said, granted_until
         if facts.kind == "question":
-            return facts.hold_reason, None
-        return "The decision is recorded. A repeated call asks again.", None
+            return said, None
+        # Declined, or not a call this session can repeat: no grant waits.
+        waits = facts.hold_reason
+        if said and waits and said.endswith(waits):
+            return said[: -len(waits)] + RECORDED_WORDS, None
+        return RECORDED_WORDS, None
 
     reports: dict[str, Any] = {}
 
@@ -1652,6 +1689,7 @@ def mark_if_decided(db: Session, user: Any, entries: Sequence[InboxEntry]) -> No
         if (
             entry.id.startswith("approval:")
             and entry.state == "waiting"
+            and entry.eligible
             and entry.kind in ("approvals", "questions")
         ):
             try:

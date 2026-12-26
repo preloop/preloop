@@ -140,6 +140,70 @@ export function checkSuggestion(raw: unknown): AgentSuggestion | null {
   };
 }
 
+/**
+ * A change the person makes themselves. The server offers it when the agent
+ * asked for something that needs a value the person did not type, or that
+ * only a person may do. It names a destination, the reviewed name of the
+ * operation and the kinds of value left empty. It never carries a value.
+ */
+export interface AgentForm {
+  id: string;
+  destination: Destination;
+  title: string;
+  withheld: string[];
+  revision: string;
+}
+
+/** The kinds of value the server may say the person has to type. */
+export const WITHHELD_KINDS: readonly string[] = [
+  'an email address',
+  'a web address',
+  'a person, team or role',
+  'an amount or limit',
+  'a credential',
+];
+
+/** The offer, if every part is one the console supports. Else nothing. */
+export function checkForm(raw: unknown): AgentForm | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  const keys = Object.keys(item).sort().join(',');
+  if (keys !== 'destination,id,revision,title,withheld') return null;
+  const { id, destination, title, withheld, revision } = item;
+  if (
+    typeof id !== 'string' ||
+    !/^[0-9a-f]{32}$/u.test(id) ||
+    typeof revision !== 'string' ||
+    !revision ||
+    typeof destination !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(DESTINATIONS, destination) ||
+    typeof title !== 'string' ||
+    !title.trim() ||
+    title.length > 200 ||
+    !Array.isArray(withheld) ||
+    withheld.length > WITHHELD_KINDS.length ||
+    !withheld.every((kind) => WITHHELD_KINDS.includes(kind as string))
+  )
+    return null;
+  return {
+    id,
+    destination: destination as Destination,
+    title: title.trim(),
+    withheld: withheld as string[],
+    revision,
+  };
+}
+
+/** The same destination with every field empty, for the shell to open. */
+export function formSuggestion(form: AgentForm): AgentSuggestion {
+  return {
+    id: form.id,
+    destination: form.destination,
+    draft: {},
+    revision: form.revision,
+  };
+}
+
 export function destinationOf(suggestion: AgentSuggestion): DestinationSpec {
   return DESTINATIONS[suggestion.destination];
 }
@@ -246,6 +310,8 @@ export class AgentSuggestionCard extends LitElement {
   @property({ attribute: false }) suggestion!: AgentSuggestion;
   /** Checking or opened: the button waits or says it is done. */
   @property() state: 'ready' | 'checking' | 'opened' = 'ready';
+  /** Set when the server offers a form for the person to fill in. */
+  @property({ attribute: false }) form: AgentForm | null = null;
 
   static styles = css`
     :host {
@@ -276,6 +342,10 @@ export class AgentSuggestionCard extends LitElement {
     p {
       margin: var(--sl-spacing-x-small) 0;
       font-size: var(--console-text-meta);
+    }
+    strong {
+      display: block;
+      overflow-wrap: anywhere;
     }
     button {
       min-height: 32px;
@@ -316,6 +386,19 @@ export class AgentSuggestionCard extends LitElement {
           : draft
             ? `Open draft: ${spec.label}`
             : `Open ${spec.label}`;
+    if (this.form)
+      return html`<div class="eyebrow">For you to do</div>
+        <strong data-testid="agent-form-title">${this.form.title}</strong>
+        <p>
+          The agent did not make this change.
+          ${
+            this.form.withheld.length
+              ? `You type ${this.form.withheld.join(', ')} yourself.`
+              : 'Only a person can make it.'
+          }
+          Nothing is saved or sent until you choose to in the console.
+        </p>
+        ${this.button(s, this.state === 'opened' ? 'Opened' : this.state === 'checking' ? 'Checking access…' : `Open ${spec.label}`)}`;
     return html`<div class="eyebrow">
         ${draft ? 'Suggested draft' : 'Suggested page'}
       </div>
@@ -337,23 +420,27 @@ export class AgentSuggestionCard extends LitElement {
             : 'Opens the page in this account. Nothing changes.'
         }
       </p>
-      <button
-        type="button"
-        data-testid="agent-suggestion-open"
-        aria-disabled=${this.state === 'ready' ? 'false' : 'true'}
-        @click=${() => {
-          if (this.state !== 'ready') return;
-          this.dispatchEvent(
-            new CustomEvent('suggestion-open', {
-              detail: s,
-              bubbles: true,
-              composed: true,
-            })
-          );
-        }}
-      >
-        ${label}
-      </button>`;
+      ${this.button(s, label)}`;
+  }
+
+  private button(suggestion: AgentSuggestion, label: string): unknown {
+    return html`<button
+      type="button"
+      data-testid="agent-suggestion-open"
+      aria-disabled=${this.state === 'ready' ? 'false' : 'true'}
+      @click=${() => {
+        if (this.state !== 'ready') return;
+        this.dispatchEvent(
+          new CustomEvent('suggestion-open', {
+            detail: suggestion,
+            bubbles: true,
+            composed: true,
+          })
+        );
+      }}
+    >
+      ${label}
+    </button>`;
   }
 }
 

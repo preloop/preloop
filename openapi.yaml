@@ -12151,7 +12151,9 @@ paths:
 
         Writing takes ``manage_agents``: an operator who may reconfigure the fleet
 
-        may also declare that one of its states is expected.'
+        may also declare that one of its states is expected. Whoever may answer a
+
+        worker''s question may dismiss that question too.'
       operationId: upsert_attention_dismissal_api_v1_attention_dismissals__item_id__put
       security:
       - bearerAuth: []
@@ -27018,7 +27020,13 @@ paths:
         their teams. ``routed=others`` lists the requests that other people decide,
 
         for a caller who may see them. ``group`` keeps what a person must decide,
-        or the problems.'
+        the
+
+        problems, or what needs nobody any more (``earlier``). A settled item is
+
+        in no other group. A search for its exact id finds it in any group.
+
+        ``q`` also matches the exact id of a request (``approval:<id>``).'
       operationId: read_inbox_api_v1_console_inbox_get
       security:
       - bearerAuth: []
@@ -27133,6 +27141,7 @@ paths:
           - enum:
             - requests
             - problems
+            - earlier
             type: string
           - type: 'null'
           title: Group
@@ -27366,6 +27375,51 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/inbox/dismiss:
+    post:
+      tags:
+      - Console
+      summary: Dismiss Inbox Items
+      description: 'Close items without deciding them. This never starts or resumes
+        work.
+
+
+        An approval or a question ends as cancelled. Whoever waits for it is told
+
+        that it was closed without a decision, and a parked run ends as cancelled.
+
+        A worker or advisory row is hidden until it changes. Whoever may decide or
+
+        answer an item may dismiss it, except the credential of an agent.'
+      operationId: dismiss_inbox_items_api_v1_console_inbox_dismiss_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InboxDismissRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboxDismissReceipt'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/console/outcomes:
     get:
@@ -65057,6 +65111,33 @@ components:
             type: object
           - type: 'null'
           title: Continuation
+        can_dismiss:
+          type: boolean
+          title: Can Dismiss
+          description: 'Only on the single request: the caller may close it without
+            a decision, with POST /console/inbox/dismiss.'
+          default: false
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
+          description: 'Only on the single request: the revision to dismiss.'
+        closed_reason:
+          anyOf:
+          - type: string
+            enum:
+            - dismissed
+            - session_ended
+          - type: 'null'
+          title: Closed Reason
+          description: Why the request ended without a decision.
+        dismissed_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Dismissed By
+          description: 'Only on the single request: who dismissed it, if known.'
         delivery_stale:
           type: boolean
           title: Delivery Stale
@@ -90255,6 +90336,10 @@ components:
           type: boolean
           title: Partial
           default: false
+        earlier:
+          type: integer
+          title: Earlier
+          default: 0
         decided:
           type: integer
           title: Decided
@@ -90304,6 +90389,90 @@ components:
       - mine_by_kind
       title: InboxCount
       description: Independent counts; ``waiting`` is what the badge and Home show.
+    InboxDismissItem:
+      properties:
+        id:
+          type: string
+          maxLength: 261
+          minLength: 1
+          pattern: ^[^\x00]+$
+          title: Id
+        revision:
+          type: string
+          maxLength: 261
+          title: Revision
+      type: object
+      required:
+      - id
+      - revision
+      title: InboxDismissItem
+      description: One item of the selection, as the person saw it.
+    InboxDismissReceipt:
+      properties:
+        scope:
+          type: string
+          title: Scope
+        results:
+          items:
+            $ref: '#/components/schemas/InboxDismissResult'
+          type: array
+          title: Results
+      type: object
+      required:
+      - scope
+      - results
+      title: InboxDismissReceipt
+      description: One result per item, in the order sent.
+    InboxDismissRequest:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/InboxDismissItem'
+          type: array
+          maxItems: 200
+          minItems: 1
+          title: Items
+      type: object
+      required:
+      - items
+      title: InboxDismissRequest
+      description: The items to dismiss.
+    InboxDismissResult:
+      properties:
+        id:
+          type: string
+          title: Id
+        result:
+          type: string
+          enum:
+          - dismissed
+          - already_decided
+          - changed
+          - forbidden
+          - not_found
+          title: Result
+          description: 'dismissed: closed by this request. already_decided: somebody,
+            or the deadline, was first. changed: it is not what the revision showed,
+            and stays as it is. forbidden: this person may not decide it. not_found:
+            it does not exist for this person.'
+        by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: By
+          description: Who decided or dismissed it first, when it may be named.
+        can_restore:
+          type: boolean
+          title: Can Restore
+          description: Undo with DELETE /api/v1/attention/dismissals/{id}. Never for
+            approvals and questions of a waiting caller.
+          default: false
+      type: object
+      required:
+      - id
+      - result
+      title: InboxDismissResult
+      description: What became of one item.
     InboxDismissed:
       properties:
         scope:
@@ -97768,6 +97937,11 @@ components:
             $ref: '#/components/schemas/PanelHold'
           type: array
           title: Holds
+        forms:
+          items:
+            $ref: '#/components/schemas/PanelForm'
+          type: array
+          title: Forms
         can_propose:
           type: boolean
           title: Can Propose
@@ -97821,6 +97995,57 @@ components:
       - revision
       title: PanelEvents
       description: Bounded snapshot; ``revision`` changes whenever any part changes.
+    PanelForm:
+      properties:
+        id:
+          type: string
+          maxLength: 32
+          minLength: 32
+          title: Id
+        destination:
+          type: string
+          enum:
+          - page.home
+          - page.inbox
+          - page.approvals
+          - page.sessions
+          - page.audit
+          - page.agents
+          - page.flows
+          - page.rules
+          - page.models
+          - page.tools
+          - page.people
+          - draft.person.invite
+          - draft.review.setup
+          title: Destination
+        title:
+          type: string
+          title: Title
+        withheld:
+          items:
+            type: string
+          type: array
+          title: Withheld
+        revision:
+          type: string
+          title: Revision
+      type: object
+      required:
+      - id
+      - destination
+      - title
+      - withheld
+      - revision
+      title: PanelForm
+      description: 'A change the person makes themselves, offered by the server.
+
+
+        The agent asked for something that needs a value the person did not
+
+        type, or that only a person may do. The offer names the console
+
+        destination and the kinds of value left empty. It carries no value.'
     PanelHold:
       properties:
         request_id:
@@ -97840,6 +98065,13 @@ components:
             format: uuid
           type: array
           title: Audit Ids
+        proposer:
+          type: string
+          enum:
+          - person
+          - agent
+          title: Proposer
+          default: person
       type: object
       required:
       - request_id

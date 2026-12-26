@@ -52,6 +52,7 @@ separate tool precisely so we do not break that contract.
 
 from __future__ import annotations
 
+from preloop.utils.approval_closure import is_dismissed
 from preloop.utils.approval_origin import TOOL_ORIGIN_MARKER
 from preloop.utils.reserved_arguments import argument_name_error
 from preloop.services.external_approval import agent_visible_comment
@@ -149,7 +150,9 @@ def dedupe_stmt(account_id: str, fingerprint: str):
         .where(
             models.ApprovalRequest.account_id == account_id,
             models.ApprovalRequest.tool_args[FINGERPRINT_KEY].astext == fingerprint,
-            models.ApprovalRequest.status.in_(["pending", "approved", "declined"]),
+            models.ApprovalRequest.status.in_(
+                ["pending", "approved", "declined", "cancelled"]
+            ),
         )
         .order_by(models.ApprovalRequest.requested_at.desc())
         .limit(10)
@@ -189,7 +192,7 @@ def _map_terminal(
         suffix = f": {comment}" if comment else ""
         return _deny(f"Denied by approver in Preloop{suffix}")
     if status == "cancelled":
-        return _deny("The approval request was cancelled in Preloop.")
+        return _deny(comment or "The approval request was cancelled in Preloop.")
     if status == "expired":
         return _deny(
             f"Approval request {request_id} expired without a decision. "
@@ -280,7 +283,7 @@ async def evaluate_permission_prompt(
                 pending_request_id = str(request.id)
                 break
             if (
-                request.status in ("approved", "declined")
+                (request.status in ("approved", "declined") or is_dismissed(request))
                 and request.resolved_at is not None
                 and (now - request.resolved_at).total_seconds()
                 <= CONSUMABLE_RESOLUTION_TTL_SECONDS

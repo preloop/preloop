@@ -465,7 +465,8 @@ def test_caller_waits_follows_the_rule_of_the_inbox() -> None:
         row = SimpleNamespace(
             rule_context=values.pop("context", {}),
             execution_id=None,
-            dialog_shown=None,
+            runtime_session_id=values.pop("runtime_session_id", "session-1"),
+            item_kind=None,
             last_polled_at=None,
             **values,
         )
@@ -473,6 +474,7 @@ def test_caller_waits_follows_the_rule_of_the_inbox() -> None:
 
     assert waits()
     assert not waits(ended=True)
+    assert waits(ended=True, runtime_session_id=None), "no session to have ended"
     assert not waits(context={"caller_stopped_at": "2026-12-26T11:00:00+00:00"})
     assert not waits(context={"wait_ended_at": "2026-12-26T11:00:00+00:00"})
     assert not waits(context={"mcp_execution": "poll"})
@@ -481,7 +483,8 @@ def test_caller_waits_follows_the_rule_of_the_inbox() -> None:
     filed = SimpleNamespace(
         rule_context={},
         execution_id=None,
-        dialog_shown=True,
+        runtime_session_id=None,
+        item_kind="decide",
         last_polled_at=now - timedelta(seconds=30),
     )
     assert c.caller_waits(filed, False, now)

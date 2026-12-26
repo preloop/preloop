@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from preloop.utils.approval_closure import closed_reason
 from preloop.utils.approval_origin import recorded_tool_source
 from preloop.services.authentication_policy import require_account_step_up
 from preloop.api.auth import get_current_active_user
@@ -711,6 +712,7 @@ def _for_caller(
     from preloop.services.approval_outcome import decline_count
 
     item = ApprovalRequestResponse.model_validate(row)
+    item.closed_reason = closed_reason(row)
     item.decline_count = decline_count(row)
     item.continuation = stored_receipt(row)
     if review := policy_review(row):
@@ -793,7 +795,28 @@ def get_approval_request(
     item.chat_delivery_status = crud_approval_request.chat_delivery_states(
         db, current_user.account_id, [approval_request.id]
     ).get(approval_request.id)
+    _attach_dismissal(db, current_user, approval_request, item)
     return item
+
+
+def _attach_dismissal(
+    db: Session,
+    current_user: User,
+    approval_request: ApprovalRequest,
+    item: ApprovalRequestResponse,
+) -> None:
+    """Say whether this person may dismiss a request, or who already did."""
+    from preloop.api.endpoints.console_inbox import inbox_access
+    from preloop.models.crud import console_inbox
+
+    access = inbox_access(db, current_user)
+    item.revision = console_inbox.request_revision(approval_request)
+    item.can_dismiss = console_inbox.may_dismiss(
+        db, current_user, access, approval_request
+    )
+    item.dismissed_by = console_inbox.dismissed_by(
+        db, current_user, access, approval_request
+    )
 
 
 @router.get("/{request_id}/original-args")

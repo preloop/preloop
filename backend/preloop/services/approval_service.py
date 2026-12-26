@@ -10,12 +10,18 @@ import uuid
 from dataclasses import dataclass
 from functools import cache
 from datetime import UTC, datetime, timedelta
-from typing import Optional, Dict, Any, List, Set
+from typing import Optional, Dict, Any, Callable, List, Set
 from urllib.parse import urljoin
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from preloop.utils.approval_closure import (
+    CLOSURE_KEY,
+    DISMISSED,
+    closure,
+    is_dismissed,
+)
 from preloop.utils.approval_origin import (
     called_tool_name,
     is_asking_tool,
@@ -1492,6 +1498,7 @@ class ApprovalService:
         # conditional UPDATE), so a duplicate decision is harmless.
         if str(getattr(approval_request, "status", "")) in self._TERMINAL_STATUSES:
             await self._release_parked_executions(approval_request)
+            await self._end_unleased_execution(approval_request)
             if approval_request.tool_name == DESKTOP_CONTROL_TOOL:
                 await self._apply_desktop_control(approval_request)
             continued = await self._continue_after_decision(approval_request)
@@ -1761,6 +1768,24 @@ class ApprovalService:
                 "Approval %s released parked executions: %s",
                 approval_request.id,
                 ", ".join(started),
+            )
+
+    async def _end_unleased_execution(self, approval_request: ApprovalRequest) -> None:
+        """End a run that waited for a runner owner who dismissed the question.
+
+        The runner's poll ends it as well. Never raises for the same reason.
+        """
+        if approval_request.tool_name != "owner_consent" or not is_dismissed(
+            approval_request
+        ):
+            return
+        from preloop.services.approval_park import cancel_unleased_execution
+
+        try:
+            await cancel_unleased_execution(approval_request.id)
+        except Exception:
+            logger.error(
+                "Could not end the run that waited on approval %s", approval_request.id
             )
 
     async def _record_event(
@@ -2598,6 +2623,74 @@ class ApprovalService:
                     "(team approvers involved, exact count unknown)"
                 )
             return approval_request
+
+    async def dismiss_request(
+        self,
+        request_id: uuid.UUID,
+        *,
+        user_id: uuid.UUID,
+        channel: Optional[str] = None,
+        still_shown: Optional[Callable[[ApprovalRequest], bool]] = None,
+    ) -> Optional[ApprovalRequest]:
+        """Close a request without a decision.
+
+        Nothing is started, resumed or told to a later session because of it:
+        a waiting caller reads that the request was closed, a parked run ends
+        as cancelled, and no answer is queued.
+
+        Args:
+            request_id: Approval request ID.
+            user_id: The person who dismisses it. They must be allowed to
+                decide it.
+            channel: Surface the action came through.
+            still_shown: Checked under the row lock. False when the request is
+                no longer what the person saw, which leaves it as it is.
+
+        Returns:
+            The request as it stands, or None if it does not exist.
+            ``resolved_in_this_call`` says whether this call closed it.
+
+        Raises:
+            HTTPException: 403 when the person may not decide the request.
+        """
+        self.resolved_in_this_call = False
+        request = await self.get_approval_request_for_update(request_id)
+        if request is None:
+            return None
+        await self._require_decision_route(request, user_id, approving=False)
+        if request.status in self._TERMINAL_STATUSES:
+            await self._end_read_transaction()
+            return request
+        overdue = await self.expire_if_overdue(request)
+        if overdue is not None:
+            self.resolved_in_this_call = False
+            return overdue
+        if still_shown is not None and not still_shown(request):
+            await self._end_read_transaction()
+            return request
+        request.rule_context = {
+            **(request.rule_context or {}),
+            CLOSURE_KEY: closure(DISMISSED, user_id),
+        }
+        await self._record_event(
+            approval_request_id=request.id,
+            account_id=request.account_id,
+            event_type="dismissed",
+            detail="Dismissed without a decision" + self._channel_suffix(channel),
+            actor_id=user_id,
+        )
+        updated = await self.update_approval_request(
+            request.id,
+            ApprovalRequestUpdate(status="cancelled", resolved_at=datetime.utcnow()),
+            audit_approver_id=user_id,
+            audit_reason="Dismissed without a decision",
+            audit_details={"closed_reason": DISMISSED},
+        )
+        if updated is not None:
+            await self._broadcast_approval_update(
+                updated, "cancelled", {"closed_reason": DISMISSED}
+            )
+        return updated
 
     def _count_total_approvers(
         self, approval_workflow: ApprovalWorkflow

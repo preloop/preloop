@@ -18,11 +18,13 @@ from typing import Any, Callable, Iterable, Sequence, TypeVar
 from uuid import UUID
 
 from sqlalchemy import (
+    BigInteger,
     Text,
     and_,
     case,
     cast,
     exists,
+    false,
     func,
     literal,
     not_,
@@ -35,6 +37,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Query, Session, aliased
 
+from preloop.utils.approval_closure import closed_by, closed_reason
 from preloop.utils.approval_origin import recorded_tool_source
 from preloop.models import models
 from preloop.models.crud.approval_workflow import workflow_label
@@ -109,6 +112,12 @@ PRIORITY = {
     "discoveries": 10,
 }
 FAR_FUTURE = datetime(9999, 12, 31, tzinfo=UTC)
+# Sorts a caller that waits without a deadline after every deadline and before
+# everything nobody waits for.
+NO_DEADLINE = datetime(9999, 12, 30, tzinfo=UTC)
+#: Seconds since the last read of a question by the process that asked it.
+#: The process reads it every 15 seconds while it waits.
+POLLING_WINDOW = timedelta(seconds=60)
 # Kinds a person asked for and someone must decide. Everything else in the
 # Inbox is a notice: discoveries, failures, limits and assignments.
 DECISION_KINDS = ("approvals", "questions", "access")
@@ -118,9 +127,12 @@ DECISION_KINDS = ("approvals", "questions", "access")
 # somebody handed to this person is a request as well.
 REQUESTS = "requests"
 PROBLEMS = "problems"
+EARLIER = "earlier"
 GROUPS = {
     REQUESTS: (*DECISION_KINDS, "steps", "discoveries"),
     PROBLEMS: ("failures", "limits", "assignments"),
+    # What no longer needs a person. A settled row is in no other group.
+    EARLIER: ("questions", "failures"),
 }
 # Grouped sources are one aggregate row per decision identity, flow and
 # cause, or budget, so counts stay exact well past large accounts; the bound
@@ -165,6 +177,17 @@ class InboxEntry:
     # decision continues nothing by itself, and on every row that is not a
     # waiting approval or question.
     if_decided: dict[str, Any] | None = None
+    # Who asked: state, session_id and since. None when nobody waits for it.
+    asker: dict[str, Any] | None = None
+    # Why the row no longer needs a person: reason and text.
+    settled: dict[str, str] | None = None
+    # Whether this caller may close it without deciding.
+    can_dismiss: bool = False
+
+    @property
+    def live(self) -> bool:
+        """Whether a process is held up until somebody decides."""
+        return bool(self.asker and self.asker["state"] == "waiting")
 
     def key(self, state: str) -> tuple[Any, ...]:
         """Return the stable order key for the tab this row belongs to."""
@@ -172,14 +195,20 @@ class InboxEntry:
             stamp = self.decided_at or self.requested
             return (-_epoch(stamp), self.id)
         since = _epoch(self.requested)
-        if self.kind in GROWING_KINDS:
+        deadline = self.deadline or FAR_FUTURE
+        if self.kind in DECISION_KINDS:
+            # Whoever waits comes first, by deadline. Then the newest.
+            deadline = self.deadline or NO_DEADLINE
+            if not self.live:
+                deadline, since = FAR_FUTURE, -since
+        elif self.kind in GROWING_KINDS:
             # Newest hour first and the most frequent first within it, so the
             # order does not change with every new event.
             hours = _epoch(self.latest or self.requested) // 3_600_000_000
             since = -(hours * COUNT_CAP + min(self.count, COUNT_CAP - 1))
         return (
             self.priority,
-            _epoch(self.deadline or FAR_FUTURE),
+            _epoch(deadline),
             since,
             self.id,
         )
@@ -203,6 +232,9 @@ class InboxEntry:
             "fingerprint": self.fingerprint,
             "state": self.state,
             "if_decided": self.if_decided,
+            "asker": self.asker,
+            "settled": self.settled,
+            "can_dismiss": self.can_dismiss,
         }
 
 
@@ -546,16 +578,19 @@ def _approvals_query(
     status = "pending" if state == WAITING else None
     cutoff = crud_approval_request.stale_pending_cutoff(db, account_id=user.account_id)
     visible, routed, requester = _approval_access(db, user, access)
+    named = _named_request(search)
     expired = crud_approval_request._stale_pending(_naive(now), cutoff)
     query = crud_approval_request._account_query(
         db,
         visibility=visible,
         account_id=str(user.account_id),
         status=status,
-        search=search,
+        search=None if named else search,
         now=None,
         halt_cutoff=cutoff if status else None,
     )
+    if named:
+        query = query.filter(model.id == named)
     mine = and_(requester, ~routed)
     not_voted = or_(model.responses.is_(None), ~_voted(user))
     involved = or_(routed, requester)
@@ -587,6 +622,118 @@ def _approvals_query(
     return query, mine, expired
 
 
+def _named_request(search: str | None) -> UUID | None:
+    """The request a search names by its exact Inbox id."""
+    kind, _, key = (search or "").strip().partition(":")
+    if kind != "approval":
+        return None
+    try:
+        return UUID(key)
+    except ValueError:
+        return None
+
+
+def _open_session() -> Any:
+    """Whether the session a request was raised in is still open."""
+    session, row = models.RuntimeSession, models.ApprovalRequest
+    return (
+        select(session.id)
+        .where(session.id == row.runtime_session_id, session.ended_at.is_(None))
+        .correlate(row)
+        .exists()
+    )
+
+
+def _caller_waits(now: datetime) -> Any:
+    """Whether a process is held up by this pending request.
+
+    A flow run waits, held or parked, for as long as it lives: its end cancels
+    the request. Any other caller must not have hung up or been told to ask
+    again, its session must be open, and a filed question must have been read
+    a moment ago. A question whose call stopped waiting stays open with
+    nobody held up (``wait_ended_at``, see services/continuation.caller_waits,
+    which is this rule for one row).
+    """
+    row = models.ApprovalRequest
+    return and_(
+        row.status == "pending",
+        row.rule_context["caller_stopped_at"].as_string().is_(None),
+        row.rule_context["wait_ended_at"].as_string().is_(None),
+        or_(
+            row.execution_id.is_not(None),
+            and_(
+                func.coalesce(row.rule_context["mcp_execution"].as_string(), "")
+                != "poll",
+                or_(row.runtime_session_id.is_(None), _open_session()),
+                or_(
+                    row.item_kind.is_(None),
+                    func.coalesce(
+                        row.last_polled_at >= _naive(now - POLLING_WINDOW), false()
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+def _asker(
+    row: models.ApprovalRequest, waits: bool, ended: dict[UUID, datetime | None]
+) -> dict[str, Any]:
+    """Say whether the caller of a pending request can still use a decision.
+
+    Args:
+        row: The pending request.
+        waits: Whether its caller is held up, from :func:`_caller_waits`.
+        ended: When each known session of the page ended; None while open.
+
+    Returns:
+        The state of the caller, its session and since when.
+    """
+    session = row.runtime_session_id
+    context = row.rule_context or {}
+    stopped = context.get("caller_stopped_at") or context.get("wait_ended_at")
+    state, since = "unknown", None
+    if waits:
+        state, since = "waiting", _iso(row.requested_at)
+    elif session in ended and ended[session] is not None:
+        state, since = "ended", _iso(ended[session])
+    elif session in ended:
+        state, since = "running", stopped
+    elif stopped:
+        state, since = "ended", stopped
+    return {
+        "state": state,
+        "session_id": str(session) if session else None,
+        "since": since,
+    }
+
+
+def request_revision(row: models.ApprovalRequest) -> str:
+    """What a person has seen of a request; it changes with every vote."""
+    revision = (
+        f"{row.status}:{len([v for v in row.responses or [] if isinstance(v, dict)])}"
+        f":{_epoch(row.resolved_at or row.requested_at)}"
+    )
+    stopped = not _asks(row) and (row.rule_context or {}).get("caller_stopped_at")
+    if stopped and row.status == "pending":
+        # The choice on show changed: approving no longer runs the call.
+        revision += ":stopped"
+    if row.awaiting_poll and row.status == "approved":
+        # The row reads differently once the call has run.
+        revision += ":poll"
+    return revision
+
+
+def _asks(row: models.ApprovalRequest) -> bool:
+    """Whether the Inbox shows a request as a question."""
+    return bool(
+        row.item_kind
+        or approval_question_context(
+            row.tool_name, row.tool_args or {}, row.rule_context
+        )["is_question"]
+    )
+
+
 def _requesters(
     db: Session, user: models.User, rows: Sequence[models.ApprovalRequest]
 ) -> dict[UUID, str]:
@@ -613,6 +760,22 @@ def _requesters(
     }
 
 
+def _session_ends(
+    db: Session, user: models.User, rows: Sequence[models.ApprovalRequest]
+) -> dict[UUID, datetime | None]:
+    """When the sessions behind these requests ended; None while one is open."""
+    ids = {row.runtime_session_id for row in rows if row.runtime_session_id}
+    if not ids:
+        return {}
+    session = models.RuntimeSession
+    found = db.execute(
+        select(session.id, session.ended_at).where(
+            session.id.in_(ids), session.account_id == user.account_id
+        )
+    )
+    return {key: ended for key, ended in found}
+
+
 def _voters(
     db: Session, user: models.User, rows: Sequence[models.ApprovalRequest]
 ) -> dict[str, str]:
@@ -628,6 +791,16 @@ def _voters(
                 wanted.add(UUID(str(vote.get("user_id"))))
             except (AttributeError, ValueError):
                 continue
+        if by := closed_by(row):
+            wanted.add(UUID(by))
+    return member_names(db, user, wanted)
+
+
+def member_names(
+    db: Session, user: models.User, wanted: Iterable[UUID]
+) -> dict[str, str]:
+    """Name these members of the caller's account, by id."""
+    wanted = set(wanted)
     if not wanted:
         return {}
     found = db.execute(
@@ -779,6 +952,27 @@ def _approval_vote(vote: dict[str, Any]) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def _line(text: Any, size: int = 300) -> str:
+    """Collapse text to one bounded line."""
+    line = " ".join(str(text or "").split())
+    return line if len(line) <= size else line[: size - 1].rstrip() + "…"
+
+
+def _project(row: models.ApprovalRequest) -> str:
+    """The repository a question was filed from, by its short name."""
+    return (row.repo_key or "").rstrip("/").rpartition("/")[2]
+
+
+def _dismisser(
+    row: models.ApprovalRequest, user: models.User, voters: dict[str, str] | None
+) -> str | None:
+    """Name who dismissed a request, as far as the caller may see people."""
+    by = closed_by(row)
+    if by == str(user.id):
+        return (user.full_name or "").strip() or user.username
+    return (voters or {}).get(by) if by else None
+
+
 def _approval_entry(
     row: models.ApprovalRequest,
     user: models.User,
@@ -794,6 +988,7 @@ def _approval_entry(
     destructive: bool = False,
     voters: dict[str, str] | None = None,
     for_others: bool = False,
+    caller: dict[str, Any] | None = None,
 ) -> InboxEntry:
     """Project one request with complete arguments for the decision view.
 
@@ -803,6 +998,7 @@ def _approval_entry(
     tool's own server says about it. ``voters`` names members by id; ``None``
     when the caller may not see other people. ``for_others`` marks a request
     that somebody else decides: it is shown, and never offered to this person.
+    ``caller`` is what became of the process that asked.
     """
     votes = [v for v in (row.responses or []) if isinstance(v, dict)]
     mine = next((v for v in votes if v.get("user_id") == str(user.id)), None)
@@ -826,17 +1022,8 @@ def _approval_entry(
     priority = PRIORITY["mine"] if own else PRIORITY[kind]
     if row.urgency in URGENCY_PRIORITY and not own:
         priority += URGENCY_PRIORITY[row.urgency]
-    revision = (
-        f"{row.status}:{len(votes)}:{_epoch(row.resolved_at or row.requested_at)}"
-    )
     stopped = kind == "approvals" and bool(rule_context.get("caller_stopped_at"))
-    if stopped and row.status == "pending":
-        # The choice on show changed: approving no longer runs the call.
-        revision += ":stopped"
     awaiting_poll = kind == "approvals" and row.awaiting_poll
-    if awaiting_poll and row.status == "approved":
-        # The row reads differently once the call has run.
-        revision += ":poll"
     evidence: dict[str, Any] = {
         "request_id": str(row.id),
         "caller_stopped": stopped,
@@ -877,6 +1064,8 @@ def _approval_entry(
         ],
         "my_vote": None if mine is None else _approval_vote(mine),
         "status": status,
+        "reason": closed_reason(row),
+        "dismissed_by": _dismisser(row, user, voters),
         "seeds_rule": seeds_rule(row, now),
         "asked_locally_on_expiry": rule_context.get("asked_locally_on_expiry") is True,
         # Names the agent only for a prompt Claude Code raised itself, so the
@@ -928,10 +1117,14 @@ def _approval_entry(
         priority=priority,
         deadline=expires,
         requested=_aware(row.requested_at) or now,
-        revision=revision,
+        revision=request_revision(row),
         eligible=eligible,
-        title=summary,
-        detail=evidence["rule"]
+        can_dismiss=eligible and _dismissable_here(row, user),
+        asker=caller if state == WAITING else None,
+        title=_line(evidence["question"]) or summary if question else summary,
+        detail=" · ".join(part for part in (agent, _project(row)) if part)
+        if question
+        else evidence["rule"]
         or (workflow_label(workflow) if workflow is not None else ""),
         evidence=evidence,
         case_id=str(row.id),
@@ -950,10 +1143,12 @@ def _approval_rows(
     state: str,
     after: tuple[Any, ...] | None,
     limit: int,
-) -> list[tuple[models.ApprovalRequest, bool, bool, bool]]:
+    now: datetime,
+) -> list[tuple[models.ApprovalRequest, bool, bool, bool, bool]]:
     """Page by the same composite key used to merge all the Inbox sources."""
     model = models.ApprovalRequest
     identifier = func.concat("approval:", cast(model.id, Text))
+    waits = _caller_waits(now)
     order: tuple[Any, ...]
     if state == DECIDED:
         query = _approval_after(query, state, after, expired)
@@ -967,10 +1162,15 @@ def _approval_rows(
             (model.urgency == "whenever", URGENCY_PRIORITY["whenever"]),
             else_=PRIORITY["approvals"],
         )
+        # The SQL twin of ``InboxEntry.key``.
+        asked = cast(func.extract("epoch", model.requested_at) * 1_000_000, BigInteger)
         order = (
             priority,
-            func.coalesce(model.expires_at, _naive(FAR_FUTURE)),
-            model.requested_at,
+            case(
+                (waits, func.coalesce(model.expires_at, _naive(NO_DEADLINE))),
+                else_=_naive(FAR_FUTURE),
+            ),
+            case((waits, asked), else_=-asked),
             identifier,
         )
         if after is not None:
@@ -979,21 +1179,24 @@ def _approval_rows(
                 > tuple_(
                     after[0],
                     _naive(_from_epoch(after[1])),
-                    _naive(_from_epoch(after[2])),
+                    cast(after[2], BigInteger),
                     after[3],
                 )
             )
     rows = (
         query.add_columns(
-            mine.label("mine"), _desktop_approvable(user), expired.label("expired")
+            mine.label("mine"),
+            _desktop_approvable(user),
+            expired.label("expired"),
+            waits.label("waits"),
         )
         .order_by(*order)
         .limit(limit)
         .all()
     )
     return [
-        (row, bool(own), bool(approve), bool(stale))
-        for row, own, approve, stale in rows
+        (row, bool(own), bool(approve), bool(stale), bool(held))
+        for row, own, approve, stale, held in rows
     ]
 
 
@@ -1822,13 +2025,16 @@ def _hidden(entry: InboxEntry, row: Any) -> bool:
     return bool(entry.snooze_any and row.reason == "snoozed" and row.snooze_until)
 
 
+def _is_named(entry: InboxEntry, search: str | None) -> bool:
+    """Whether a search is the exact id of this row."""
+    return (search or "").strip().lower() == entry.id.lower()
+
+
 def _matches(entry: InboxEntry, search: str | None) -> bool:
     if not search or not search.strip():
         return True
     needle = search.strip().lower()
-    return (
-        needle == entry.id.lower() or needle in f"{entry.title} {entry.detail}".lower()
-    )
+    return _is_named(entry, search) or needle in f"{entry.title} {entry.detail}".lower()
 
 
 def _governor_entries(
@@ -1972,7 +2178,22 @@ def _grouped(
     if kind in (None, "limits"):
         entries.extend(_linked_price_gap(db, user, access, search, entries))
     entries = _without_dismissed(db, user, entries, now)
+    for entry in entries:
+        entry.can_dismiss = _dismissable_notice(entry, access)
     return [entry for entry in entries if _matches(entry, search)]
+
+
+#: Longest item id a dismissal can store.
+DISMISSAL_ID_LIMIT = 255
+
+
+def _dismissable_notice(entry: InboxEntry, access: InboxAccess) -> bool:
+    """Whether an advisory row can be hidden until it changes."""
+    return (
+        access.manage_agents
+        and entry.fingerprint is not None
+        and len(entry.id) <= DISMISSAL_ID_LIMIT
+    )
 
 
 def _linked_price_gap(
@@ -2096,23 +2317,24 @@ def _access_rows(
     r = models.AccessRequest
     key = func.concat("access:", cast(r.id, Text))
     waiting = state == WAITING
+    asked = cast(func.extract("epoch", r.created_at) * 1_000_000, BigInteger)
     if waiting:
         if after:
             query = query.filter(
                 tuple_(
                     literal(PRIORITY["access"]),
                     literal(_naive(FAR_FUTURE)),
-                    r.created_at,
+                    -asked,
                     key,
                 )
                 > tuple_(
                     after[0],
                     _naive(_from_epoch(after[1])),
-                    _naive(_from_epoch(after[2])),
+                    cast(after[2], BigInteger),
                     after[3],
                 )
             )
-        query = query.order_by(r.created_at, key)
+        query = query.order_by(r.created_at.desc(), key)
     else:
         if after:
             boundary = _naive(_from_epoch(-int(after[0])))
@@ -2300,6 +2522,131 @@ def waiting_workers(
     return {entry.id for entry in _without_dismissed(db, user, entries, now)}
 
 
+def requests_to_dismiss(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    ids: Iterable[UUID],
+    *,
+    fresh: bool = False,
+) -> dict[UUID, tuple[models.ApprovalRequest, bool]]:
+    """Read the named requests this person may see, with their right to close.
+
+    Args:
+        db: Active session.
+        user: The caller.
+        access: The caller's rights per source.
+        ids: The requests, at most one Inbox selection.
+        fresh: Read over what the session already holds.
+
+    Returns:
+        The visible requests by id, each with whether the caller may decide
+        it. A request that does not exist or is hidden is absent.
+    """
+    ids = list(ids)
+    if not ids or not user.is_active:
+        return {}
+    model = models.ApprovalRequest
+    visible, eligible, _ = _approval_access(db, user, access)
+    query = (
+        db.query(model, eligible)
+        .filter(model.account_id == user.account_id, model.id.in_(ids), visible)
+        .execution_options(populate_existing=fresh)
+    )
+    return {row.id: (row, bool(may)) for row, may in query}
+
+
+def may_dismiss(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    row: models.ApprovalRequest,
+    now: datetime | None = None,
+) -> bool:
+    """Whether the caller may close this pending request without deciding."""
+    moment = now or datetime.now(UTC)
+    query = _approvals_query(
+        db,
+        user,
+        access,
+        state=WAITING,
+        kind=None,
+        search=f"approval:{row.id}",
+        since=None,
+        now=moment,
+    )
+    if query is None or not _dismissable_here(row, user):
+        return False
+    requests, mine, _ = query
+    return requests.filter(~mine).count() > 0
+
+
+def _dismissable_here(row: models.ApprovalRequest, user: models.User) -> bool:
+    """A plan is reviewed in the signed-in console only."""
+    planned = (row.rule_context or {}).get("agent_plan")
+    return not (planned and vars(user).get("_auth_api_key") is not None)
+
+
+def dismissed_by(
+    db: Session, user: models.User, access: InboxAccess, row: models.ApprovalRequest
+) -> str | None:
+    """Name who dismissed a request, as far as the caller may see people."""
+    return _dismisser(
+        row, user, _voters(db, user, [row]) if access.name_people else None
+    )
+
+
+def closed_by_whom(row: models.ApprovalRequest) -> str | None:
+    """The id of the person whose decision or dismissal ended a request."""
+    if by := closed_by(row):
+        return by
+    if row.decided_by_ai or row.status not in {"approved", "declined"}:
+        return None
+    for vote in reversed(row.responses or []):
+        if isinstance(vote, dict) and vote.get("decision") == row.status:
+            return str(vote.get("user_id") or "") or None
+    return None
+
+
+def advisory_rows(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    ids: Iterable[str],
+    now: datetime | None = None,
+) -> dict[str, InboxEntry]:
+    """The named worker and advisory rows as the caller's Inbox has them.
+
+    Args:
+        db: Active session.
+        user: The caller.
+        access: The caller's rights per source.
+        ids: Item ids, without requests.
+        now: Current time.
+
+    Returns:
+        The rows that are there now, by id. Dismissed rows are absent.
+    """
+    from preloop.services import worker_inbox
+
+    moment = now or datetime.now(UTC)
+    wanted = set(ids)
+    spawns = []
+    for item in wanted:
+        try:
+            if item.startswith(worker_inbox.ITEM_PREFIX):
+                spawns.append(UUID(item.removeprefix(worker_inbox.ITEM_PREFIX)))
+        except ValueError:
+            continue
+    entries: list[InboxEntry] = []
+    if spawns:
+        found = worker_inbox.waiting_entries(db, user, access, moment, spawn_ids=spawns)
+        entries.extend(_without_dismissed(db, user, found, moment))
+    if any(not item.startswith(worker_inbox.ITEM_PREFIX) for item in wanted):
+        entries.extend(_grouped(db, user, access, kind=None, search=None, now=moment))
+    return {entry.id: entry for entry in entries if entry.id in wanted}
+
+
 def read_page(
     db: Session,
     user: models.User,
@@ -2392,7 +2739,7 @@ def read_page(
     after = decode_cursor(cursor, state)
     history_filter = state == DECIDED and bool(status or tool)
     candidates: list[InboxEntry] = []
-    if "approvals" in kinds or "questions" in kinds:
+    if group != EARLIER and ("approvals" in kinds or "questions" in kinds):
         query = _approvals_query(
             db,
             user,
@@ -2409,7 +2756,7 @@ def read_page(
         )
         if query is not None:
             rows = _approval_rows(
-                *query, user, state=state, after=after, limit=limit + 1
+                *query, user, state=state, after=after, limit=limit + 1, now=moment
             )
             requests = [row for row, *_ in rows]
             names = _requesters(db, user, requests)
@@ -2419,7 +2766,8 @@ def read_page(
             destructive = crud_approval_request.marked_destructive(
                 db, user.account_id, requests
             )
-            for row, own, can_approve, expired in rows:
+            ended = _session_ends(db, user, requests) if state == WAITING else {}
+            for row, own, can_approve, expired, waits in rows:
                 candidates.append(
                     _approval_entry(
                         row,
@@ -2440,6 +2788,7 @@ def read_page(
                         destructive=row.id in destructive,
                         voters=voters,
                         for_others=for_others,
+                        caller=_asker(row, waits, ended),
                     )
                 )
     # Only approvals and questions have a route.
@@ -2457,13 +2806,28 @@ def read_page(
                 since=since,
                 now=moment,
             )
-        candidates.extend(entry for entry in workers if entry.kind in worker_kinds)
+        candidates.extend(
+            entry
+            for entry in workers
+            if entry.kind in worker_kinds
+            and (
+                state == DECIDED
+                or bool(entry.settled) == (group == EARLIER)
+                # A link to one item opens it wherever it went.
+                or _is_named(entry, search)
+            )
+        )
     if not routed_to_me and not history_filter and "access" in kinds:
         access_query = _access_query(db, user, access, state, search, since)
         if access_query is not None:
             candidates.extend(_access_rows(access_query, state, after, limit + 1))
         candidates.extend(_server_requests(db, user, access, state, search, since))
-    if not routed_to_me and state == WAITING and set(kinds) - set(DECISION_KINDS):
+    if (
+        not routed_to_me
+        and state == WAITING
+        and group != EARLIER
+        and set(kinds) - set(DECISION_KINDS)
+    ):
         if grouped is None:
             grouped = _grouped(db, user, access, kind=kind, search=search, now=moment)
         candidates.extend(entry for entry in grouped if entry.kind in kinds)
@@ -2494,8 +2858,11 @@ def read_page(
         # After the delivery marks: the plan decides what an answer does.
         from preloop.services import continuation, continuation_workers
 
+        # Only for a reader who may decide: the plan is what their decision
+        # does, and it never widens what they may answer.
         continuation.mark_if_decided(db, user, page)
-        continuation_workers.mark_if_decided(db, user, page)
+        if access.answer_workers:
+            continuation_workers.mark_if_decided(db, user, page)
     more = len(candidates) > limit
     next_cursor = (
         binding + "." + encode_cursor(page[-1].key(state)) if more and page else None
@@ -2577,7 +2944,8 @@ def read_counts(
     questions within ``decided``, counts the answered workers beside them, and
     is read only with ``history``.
     ``for_others`` counts what other people decide, in the state asked for, and
-    is never part of the other numbers. ``grouped`` holds the notices and their
+    is never part of the other numbers. ``earlier`` counts the settled worker
+    rows, which are in no other number either. ``grouped`` holds the notices and their
     coverage when the same request has read them already, and ``workers`` the
     waiting worker rows.
     """
@@ -2716,7 +3084,8 @@ def read_counts(
             coverage=coverage,
         )
     for entry in workers:
-        by_kind[entry.kind] += 1
+        if entry.settled is None:
+            by_kind[entry.kind] += 1
     if not status and not tool:
         answered = len(
             _workers(
@@ -2775,6 +3144,7 @@ def read_counts(
         "tools": tools,
         "outcomes": outcomes,
         "by_kind": by_kind,
+        "earlier": sum(1 for entry in workers if entry.settled),
     }
 
 
@@ -2939,7 +3309,7 @@ def read_home(
                 (
                     entry
                     for entry in [*notices[0], *(workers or ())]
-                    if entry.kind == kind
+                    if entry.kind == kind and entry.settled is None
                 ),
                 key=lambda entry: entry.key(WAITING),
             )[:behind_limit]
@@ -3030,6 +3400,7 @@ __all__ = [
     "KINDS",
     "WAITING",
     "decode_cursor",
+    "advisory_rows",
     "encode_cursor",
     "read_counts",
     "read_dismissed",

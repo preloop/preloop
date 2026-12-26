@@ -90,10 +90,35 @@ def human(user: models.User, authorization: str) -> str:
     return token
 
 
-def default_cap() -> Decimal | None:
-    """Use a positive installation amount only when supplied."""
+# Who pays for a turn's model calls: the deployment, for a built-in model or
+# one on the server's own cloud identity, or the account's own key.
+DEPLOYMENT = "deployment"
+ACCOUNT = "account"
+# Starting amount per person per day until an account admin sets one, for
+# what the deployment pays. A model on the account's own key has no amount.
+STARTING_CAP = Decimal("1.00")
+
+
+def default_cap(payer: str | None = None) -> Decimal | None:
+    """Return the amount a person starts with before an admin sets one.
+
+    Args:
+        payer: ``DEPLOYMENT`` or ``ACCOUNT``, who pays for the default
+            model, or None when there is no model.
+
+    Returns:
+        The account's amount for what the deployment pays: the operator's
+        ``PRELOOP_AGENT_DAILY_USD`` when it is set, and then only if it is a
+        usable positive amount, or else the starting amount when the
+        deployment pays for the default model. A model on the account's own
+        key adds no amount of its own, and none is ever applied to it:
+        ``eligibility`` and the gateway cap only what the deployment pays.
+    """
+    configured = os.getenv("PRELOOP_AGENT_DAILY_USD")
+    if configured is None:
+        return STARTING_CAP if payer == DEPLOYMENT else None
     try:
-        cap = Decimal(os.getenv("PRELOOP_AGENT_DAILY_USD", "0"))
+        cap = Decimal(configured)
         if (
             cap.is_finite()
             and 0 < cap < 10**10
@@ -353,17 +378,26 @@ def eligibility(
         if policy and policy.flow_id
         else None
     )
-    cap = policy.daily_usd if policy else default_cap()
+    source = (
+        None if model is None else "built_in" if model.account_id is None else "own"
+    )
     # The cap limits what the deployment pays. It has no meaning while the
     # account's own key serves the conversation.
     from preloop.services.model_gateway_budget_enforcer import pays_for_own_model
 
     capped = model is None or not pays_for_own_model(model, user.account_id)
-    remaining = (
-        max(Decimal(0), cap - agent_reservation.charged(db, user.account_id, user.id))
+    payer = None if model is None else DEPLOYMENT if capped else ACCOUNT
+    cap = policy.daily_usd if policy else default_cap(payer)
+    # Confirmed spend and the worst case still held by running requests.
+    spent, reserved = (
+        agent_reservation.day_totals(db, user.account_id, user.id)
         if cap and capped
-        else None
+        else (Decimal(0), Decimal(0))
     )
+    remaining = max(Decimal(0), cap - spent - reserved) if cap and capped else None
+    from preloop.services.agent_plans import direct_writes_enabled
+
+    direct = direct_writes_enabled()
     tools = policy.tools if policy else list(TOOLS)
     from preloop.models.crud import tool_sets
 
@@ -482,9 +516,7 @@ def eligibility(
         # Who pays for a turn: the deployment's built-in model draws on the
         # account allowance, the account's own model on its own provider. The
         # gateway's metered reservation stays the authority on the allowance.
-        model_source=(
-            None if model is None else "built_in" if model.account_id is None else "own"
-        ),
+        model_source=source,
         # An own model on the server's cloud identity is capped as well.
         model_capped=capped,
         # Why the built-in model replaces the account's own default, if it does.
@@ -492,6 +524,24 @@ def eligibility(
         effective_tools=[name for name in effective if name in tools],
         daily_usd=cap if member else None,
         remaining_usd=remaining if member else None,
+        # Shown apart: money that was spent, and money a running request
+        # holds at its worst case until its real cost is known.
+        # Never an amount where nothing is counted: the account's own key.
+        spent_usd=spent if member and cap and capped else None,
+        reserved_usd=reserved if member and cap and capped else None,
+        # A full day that is only reserved frees up when requests finish.
+        limit_cause=(
+            None
+            if reason != "daily_cap"
+            else "reserved"
+            if reserved and spent < (cap or 0)
+            else "spent"
+        ),
+        # Preloop charges nothing for the account's own model, so its amounts
+        # are estimates at the configured price.
+        estimate=source == "own" and not capped,
+        # Off: every change the agent makes waits for a review card.
+        direct_writes=direct and member and flag,
         revision=digest(
             [
                 str(user.account_id),
@@ -509,6 +559,7 @@ def eligibility(
                 frame,
                 member,
                 stopped,
+                direct,
             ]
         ),
         can_manage=can_manage,
@@ -648,8 +699,8 @@ def live_owner(
     return user
 
 
-def turn_intent(db: Session, user: models.User, text: str) -> dict[str, Any]:
-    """Resolve unambiguous human selections once, before retrieval or inference."""
+def fixed_intent(db: Session, user: models.User, text: str) -> dict[str, Any]:
+    """Resolve the fixed patterns, which cost nothing and are tried first."""
     import re
 
     from preloop.schemas.invitation import InvitationCreate
@@ -689,3 +740,28 @@ def turn_intent(db: Session, user: models.User, text: str) -> dict[str, Any]:
             "arguments": {"body": {"email": address}},
         }
     return {}
+
+
+def turn_intent(
+    db: Session,
+    user: models.User,
+    text: str,
+    reading: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Fix the turn's grant once, before any retrieval or inference by the agent.
+
+    Args:
+        db: Session for resolving targets.
+        user: The person who sent the message.
+        text: Their message.
+        reading: What the request reader resolved from the same message,
+            already checked by the server. Used only when no fixed pattern
+            matched.
+
+    Returns:
+        The intent stored with the message. Empty grants nothing.
+    """
+    fixed = fixed_intent(db, user, text)
+    if fixed or not reading:
+        return fixed
+    return reading

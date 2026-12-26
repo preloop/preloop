@@ -59,7 +59,9 @@ PYTHONPATH="$PWD/backend" .venv/bin/pytest -q \
   backend/tests/services/test_agent_panel.py \
   backend/tests/services/test_action_plans.py \
   backend/tests/services/test_plan_workflows.py \
-  backend/tests/services/test_contribution.py
+  backend/tests/services/test_contribution.py \
+  backend/tests/services/test_agent_acting.py \
+  backend/tests/services/test_operation_classes.py
 (cd frontend && ./node_modules/.bin/web-test-runner \
   src/views/authed/agent-injection.test.ts \
   src/components/preloop-agent-panel.test.ts \

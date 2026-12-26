@@ -71,6 +71,12 @@ def mock_db_session(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return MagicMock()
 
 
+@pytest.fixture(autouse=True)
+def _no_dismissal_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mocked sessions cannot run it; test_console_inbox_dismiss.py covers it."""
+    monkeypatch.setattr(approval_requests, "_attach_dismissal", lambda *_: None)
+
+
 class TestGetApprovalRequest:
     """Tests for the get_approval_request endpoint."""
 

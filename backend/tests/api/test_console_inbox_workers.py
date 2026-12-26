@@ -18,6 +18,7 @@ from preloop.models.crud import (
     session_supervision,
 )
 from preloop.services import worker_inbox
+from preloop.services.flow_pr_binding import normalize_pr_url
 
 INBOX = "/api/v1/console/inbox"
 COUNT = INBOX + "/count"
@@ -156,18 +157,19 @@ def test_questions_and_failures_are_listed_and_counted(
         },
     )
     crashed, _ = add(None, exit_code=137, exit_signal=9)
-    silent, _ = add(None)
+    silent, _ = add(None, exit_code=None)
     clean, _ = add("clean", outcome={"summary": "Done"})
+    quiet, _ = add(None)
     running, _ = add("failed", running=True)
 
     rows = items(client)
     assert set(rows) == {key(asked), key(failed), key(crashed), key(silent)}
     question = rows[key(asked)]
     assert question["kind"] == "questions" and question["eligible"]
-    assert question["title"] == "Worker docs has a question"
-    assert question["detail"] == (
-        "Which branch? · Refresh docs · under Release conductor"
-    )
+    assert question["title"] == "Which branch?"
+    # A parent without an alias or an agent is not named by its first prompt.
+    assert question["detail"] == "docs · Refresh docs"
+    assert question["asker"]["state"] == "ended"
     evidence = question["evidence"]
     assert evidence["question"] == "Which branch?"
     assert evidence["can_answer"] is True
@@ -200,6 +202,15 @@ def test_questions_and_failures_are_listed_and_counted(
         key(silent),
     }
     assert not items(client, kind="limits")
+    assert counts["earlier"] - before["earlier"] == 1
+    [earlier] = items(client, group="earlier").values()
+    assert earlier["id"] == key(quiet)
+    assert earlier["settled"] == {
+        "reason": "exited_normally",
+        "text": "Exited normally without a report",
+    }
+    # A link to it still opens it.
+    assert set(items(client, q=key(quiet))) == {key(quiet)}
     assert set(items(client, q=key(failed))) == {key(failed)}
 
 
@@ -319,7 +330,7 @@ def test_items_leave_when_they_stop_being_true(
         summary="It was fine",
         pull_requests=[],
     )
-    add("failed", finalized_at=now - worker_inbox.FAILURE_WINDOW - timedelta(hours=1))
+    add("failed", finalized_at=now - worker_inbox.HISTORY_WINDOW - timedelta(hours=1))
     assert items(client) == {}
 
     # The same words under another parent are other work.
@@ -362,9 +373,50 @@ def test_a_failure_the_parent_took_up_leaves_unless_the_owner_was_alerted(
 
     told("failed")
     alerted = told("failed", owner_alert_state="failed")
-    silent = told(None)
+    silent = told(None, exit_code=None)
     question = told("needs_owner")
     assert set(items(client)) == {alerted, silent, question}
+
+
+def test_what_needs_nobody_any_more_moves_to_earlier(
+    db_session: Session,
+    client: TestClient,
+    test_user: models.User,
+    add: Callable[..., Worker],
+    parent: models.RuntimeSession,
+) -> None:
+    """Closed work, a picked up question and age settle a row, with a reason."""
+    now = utcnow()
+    urls = [f"https://github.com/example/repo/pull/{n}" for n in (1, 2)]
+    for number, state in ((1, "merged"), (2, "open")):
+        db_session.add(
+            models.IssueCostPullRequest(
+                account_id=test_user.account_id,
+                pr_key=normalize_pr_url(urls[number - 1]),
+                state=state,
+            )
+        )
+    db_session.flush()
+    merged, _ = add("needs_owner", outcome={"pull_requests": urls[:1]})
+    half, _ = add("needs_owner", outcome={"pull_requests": urls})
+    old, _ = add("failed", finalized_at=now - timedelta(days=8))
+    recent, _ = add("failed", finalized_at=now - timedelta(days=6))
+    before = client.get(COUNT).json()
+    assert before["earlier"] == 2
+    assert before["by_kind"]["questions"] == 1
+    assert set(items(client)) == {key(half), key(recent)}
+    reasons = {
+        found: row["settled"]["reason"]
+        for found, row in items(client, group="earlier").items()
+    }
+    assert reasons == {key(merged): "work_closed", key(old): "old"}
+    # A link to one item still opens it, whatever group the page asks for.
+    assert set(items(client, group="requests", q=key(merged))) == {key(merged)}
+    home = client.get(INBOX + "/home").json()
+    shown = {row["id"] for row in home["page"]["items"]}
+    behind = {row["id"] for rows in home["behind"].values() for row in rows}
+    assert not {key(merged), key(old)} & (shown | behind)
+    assert home["counts"]["waiting"] == before["waiting"]
 
 
 def test_visibility_is_that_of_worker_results(
@@ -422,12 +474,20 @@ def test_visibility_is_that_of_worker_results(
     assert "Release conductor" not in str(rows)
     # Without that parent only the worker itself is left, and it has ended.
     assert evidence["answer_to"]["session_id"] == str(child.id)
-    assert evidence["can_answer"] is False
-    assert evidence["answer_blocked"]["message"]
-    refused = answer(client, (own_child, own_outcome))
-    assert refused.status_code == 409
-    assert refused.json()["detail"]["message"] == evidence["answer_blocked"]["message"]
+    # Nothing can start: the row says the answer is only kept, and for whom.
+    plan = rows[key(own_child)]["if_decided"]
+    assert plan["action"] == "hold" and plan["session_id"] == str(child.id)
+    assert "if it is resumed" in plan["reason"]
+    assert "Release conductor" not in str(plan)
+    assert evidence["can_answer"] is True and "answer_blocked" not in evidence
+    assert evidence["answer_delivery"]["mode"] == "note"
     assert client.get(COUNT).json()["by_kind"]["questions"] == 2
+    kept = answer(client, (own_child, own_outcome))
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["continuation"]["action"] == "hold"
+    assert kept.json()["delivered_to"]["session_id"] == str(child.id)
+    assert kept.json()["reason"] == plan["reason"]
+    assert client.get(COUNT).json()["by_kind"]["questions"] == 1
 
     assert answer(client, (hidden, hidden_outcome)).status_code == 404
     body = {"fingerprint": "x", "reason": "fixed"}
@@ -615,7 +675,19 @@ def test_an_answer_goes_to_the_parent_of_an_exited_worker(
     assert items(client, state="decided", kind="failures") == {}
     # It is an answer, not a dismissal to restore.
     assert client.get(INBOX + "/dismissed").json()["items"] == []
-    assert answer(client, worker).status_code == 409
+    # A repeat sends nothing and reads the first receipt.
+    again = answer(client, worker, "Use another branch")
+    assert again.status_code == 200 and again.json() == receipt
+    assert (
+        len(
+            crud_agent_control_command.list_notes(
+                db_session,
+                account_id=test_user.account_id,
+                runtime_session_id=parent.id,
+            )
+        )
+        == 1
+    )
 
 
 @pytest.fixture
@@ -738,7 +810,9 @@ def test_an_answer_is_a_prompt_where_an_agent_takes_prompts(
     [decided] = items(client, state="decided").values()
     assert decided["evidence"]["comment"] == "Use main"
     assert decided["evidence"]["answer_to"]["name"] == "Release conductor"
-    assert answer(client, worker).status_code == 409
+    again = answer(client, worker)
+    assert again.status_code == 200 and again.json() == receipt
+    assert db_session.query(models.AgentControlCommand).count() == 1
 
 
 def test_a_failure_cannot_be_answered(
@@ -961,17 +1035,30 @@ def test_a_question_nobody_can_read_an_answer_to_says_so(
     add: Callable[..., Worker],
     parent: models.RuntimeSession,
 ) -> None:
-    """No answer box for a session that has ended and cannot be resumed."""
+    """With nobody to resume or start, the row says the answer is only kept."""
     worker = add("needs_owner")
     parent.ended_at = utcnow()
     db_session.flush()
-    evidence = items(client)[key(worker[0])]["evidence"]
-    assert evidence["can_answer"] is False
-    assert evidence["answer_blocked"]["message"]
-    refused = answer(client, worker)
-    assert refused.status_code == 409
-    assert refused.json()["detail"]["message"]
-    assert key(worker[0]) in items(client)
+    row = items(client)[key(worker[0])]
+    plan = row["if_decided"]
+    assert plan["action"] == "hold"
+    assert plan["reason"].startswith("No managed agent runs this session")
+    assert "if it is resumed" in plan["reason"]
+    assert [step["action"] for step in plan["alternatives"]] == ["hold"]
+    assert row["evidence"]["can_answer"] is True
+    assert row["evidence"]["answer_delivery"] == {
+        "mode": "note",
+        "queued": False,
+        "reason": plan["reason"],
+    }
+    kept = answer(client, worker)
+    assert kept.status_code == 200, kept.text
+    receipt = kept.json()
+    assert (receipt["delivery"], receipt["queued"]) == ("note", False)
+    assert receipt["continuation"]["action"] == "hold"
+    assert receipt["continuation"]["until"]
+    assert receipt["reason"] == plan["reason"]
+    assert key(worker[0]) not in items(client)
 
 
 def test_a_stale_question_is_not_answered(

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from tests.models.crud.test_provider_subscription import login
+from tests.permission_helpers import grant_permission
 
 URL = "/api/v1/account/subscriptions"
 
@@ -95,6 +96,9 @@ def test_parent_hint(
     )
     db_session.add(member)
     db_session.flush()
+    # The hint is only for a parent member who may see cost there. Without
+    # the roles plugin every member may; with it the grant has to exist.
+    grant_permission(db_session, member, "view_cost")
     response = client.get(URL + "/seats")
     assert response.json()["overview"]["parent"] == {"name": "Example", "count": 1}
     assert response.json()["provider_subscriptions"] == []

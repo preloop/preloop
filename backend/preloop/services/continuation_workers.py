@@ -182,12 +182,19 @@ def worker_facts(db: Session, user: Any, spawn: Any) -> Facts | None:
     keeper = above if above is not None and not above.ended else (asker or above)
     assert keeper is not None
     name = keeper.name or "the session"
-    reason = (
-        f"The answer is kept as a note for {name}, which reads it at its next step."
-        if not keeper.ended
-        else f"The answer is kept as a note for {name}, which reads it if it is "
-        "resumed."
-    )
+    if keeper.ended:
+        reason = (
+            f"The answer is kept as a note for {name}, which reads it if it is resumed."
+        )
+    elif keeper.prompts_later:
+        reason = (
+            f"The machine of {name} is offline. The answer waits there and "
+            "starts a turn when it reconnects."
+        )
+    else:
+        reason = (
+            f"The answer is kept as a note for {name}, which reads it at its next step."
+        )
     return Facts(
         "worker",
         asker=asker,
@@ -251,9 +258,11 @@ def mark_if_decided(db: Session, user: Any, entries: Sequence[InboxEntry]) -> No
         entry.if_decided = plan.to_dict()
         step = plan.default
         shown = evidence["answer_to"]
-        if step.session_id is not None and str(step.session_id) != shown.get(
+        earlier = evidence.get("answer_delivery") or {}
+        same = step.session_id is None or str(step.session_id) == shown.get(
             "session_id"
-        ):
+        )
+        if not same:
             # The answer goes elsewhere than the earlier rule said: name that.
             label = session_supervision.session_labels(
                 db, account_id, [step.session_id]
@@ -267,13 +276,22 @@ def mark_if_decided(db: Session, user: Any, entries: Sequence[InboxEntry]) -> No
         # An answer is always taken now: at the least it is kept as a note.
         evidence.pop("answer_blocked", None)
         evidence["can_answer"] = True
-        evidence["answer_delivery"] = {
-            "mode": "note" if step.action == HOLD else "prompt",
-            "queued": step.action == HOLD
-            or bool((evidence.get("answer_delivery") or {}).get("queued")),
-            "reason": (evidence.get("answer_delivery") or {}).get("reason")
-            or step.reason,
-        }
+        if step.action == HOLD:
+            # Kept for a session that is still there, the answer travels the
+            # way the earlier rule found: a prompt that waits for an offline
+            # machine, or a note.
+            waits = same and earlier.get("mode") == "prompt"
+            evidence["answer_delivery"] = {
+                "mode": "prompt" if waits else "note",
+                "queued": bool(waits and earlier.get("queued")),
+                "reason": step.reason,
+            }
+        else:
+            evidence["answer_delivery"] = {
+                "mode": "prompt",
+                "queued": bool(same and earlier.get("queued")),
+                "reason": (earlier.get("reason") if same else None) or step.reason,
+            }
 
 
 # ---------------------------------------------------------------------------
@@ -363,7 +381,8 @@ def answer_question(
         else:
             command, until = delivery.keep(keeper.session_id, text)
         kept["command"] = command
-        return facts.hold_reason, until
+        # The words of the plan, so that the receipt says what the row said.
+        return step_kept.reason or facts.hold_reason, until
 
     receipt = plan_rules.carry_out(
         plan,

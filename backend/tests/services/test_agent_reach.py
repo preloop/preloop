@@ -370,7 +370,9 @@ def test_default_and_refusals(
     assert panel.client.post(CHAT, json=ask(panel)).status_code == 403
     assert panel.save().status_code == 200
     with monkeypatch.context() as patch:
-        patch.setattr(agent_reservation, "charged", lambda *_: Decimal(1))
+        patch.setattr(
+            agent_reservation, "day_totals", lambda *_: (Decimal(1), Decimal(0))
+        )
         assert panel.state()["reason"] == "available"
         patch.setattr(agent, "choose_model", lambda *_: (hosted, "ready", None))
         assert panel.state()["reason"] == "daily_cap"

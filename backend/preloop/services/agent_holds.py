@@ -5,7 +5,7 @@ import hmac
 import json
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -47,8 +47,14 @@ class WritePlan:
     """Authorized intent for one exact call, supplied by the server.
 
     The projection must resolve all children, defaults, masked fields and
-    uniqueness. The version check must lock the affected objects or parent
-    until the handler commits. Only single-transaction handlers qualify.
+    uniqueness. For an ``atomic`` plan the version check must lock the
+    affected objects or parent until the handler commits, and only
+    single-transaction handlers qualify: the receipt commits with the effect.
+
+    A plan that is not atomic makes no such claim about its handler. Its
+    request is consumed before the handler runs, so it is single use, and its
+    receipt is written only after the handler reports success. Such a plan
+    always waits for the person's confirmation.
     """
 
     read_operation_id: str
@@ -56,6 +62,7 @@ class WritePlan:
     read_query: dict[str, Any]
     project: Callable[[Any], Projection]
     lock_and_verify: Callable[[Session, tuple[Change, ...]], bool]
+    atomic: bool = True
 
 
 @dataclass(frozen=True)
@@ -189,6 +196,8 @@ class Mutation:
     decisions: Decisions | None
     plan: WritePlan
     changes: tuple[Change, ...]
+    # Set once this call, and no parallel one, consumed the request.
+    consumed: list[bool] = field(default_factory=list, compare=False, repr=False)
 
     def stage(
         self, db: Session, user: models.User, handler: Callable[..., Any]
@@ -218,4 +227,47 @@ class Mutation:
             self.decisions.verify_review(db, user, row)
         from preloop.services import action_inverse
 
-        agent_hold.stage_receipts(db, row, action_inverse.stamp)
+        if self.plan.atomic:
+            agent_hold.stage_receipts(db, row, action_inverse.stamp)
+        elif row.status != "held" or not self.decisions:
+            raise HTTPException(403, "Missing consent or workflow approval")
+        else:
+            agent_hold.begin(db, row)
+            self.consumed.append(True)
+
+
+def finish(
+    db: Session,
+    mutation: Mutation,
+    *,
+    succeeded: bool,
+) -> None:
+    """Close a consumed request after its handler answered, or failed to.
+
+    Only a plan that is not atomic leaves a request consumed. An atomic
+    plan's receipt was committed by its own handler.
+
+    A call that lost to a parallel one never consumed the request. It closes
+    nothing, so the winner's receipt is still written.
+    """
+    if mutation.plan.atomic or not mutation.consumed:
+        return
+    from preloop.services import action_inverse
+
+    if succeeded:
+        agent_hold.complete(
+            db,
+            mutation.account_id,
+            mutation.user_id,
+            mutation.request_id,
+            mutation.digest,
+            action_inverse.stamp,
+        )
+    else:
+        agent_hold.fail(
+            db,
+            mutation.account_id,
+            mutation.user_id,
+            mutation.request_id,
+            mutation.digest,
+        )
