@@ -5,6 +5,7 @@
 # the reason. tests/services/test_capabilities.py fails for one without a home.
 #
 # needs.feature  the feature flag a plan, edition or plugin turns on
+# exactly        what it does and does not do, where the summary could be read twice
 # setup          the thing that has to exist first (services/agent_setup.py)
 # start          the form that sets it up; open: the page where it is used
 # preset         the shipped preset the start form opens with
@@ -36,6 +37,9 @@ capabilities:
   title: Review pull requests automatically
   summary: Start a review when a pull request opens or changes, and post the result
     on the pull request.
+  exactly: Setup needs a connected tracker that holds code, a repository, a
+    model for the reviewer and your OK for posting. The tracker's own sign-in posts
+    the review, so no other credential is needed. Nothing is installed on a laptop.
   since: 0.15.0
   words: [pull request, pr, merge request, code review, reviewer, review bot]
   setup: trackers
@@ -256,7 +260,12 @@ capabilities:
     person-access]
 - id: rules
   title: Allow, hold or refuse tool calls
-  summary: Write rules that decide what happens when an agent calls a tool.
+  summary: Write rules that allow, hold or refuse the calls of a tool, all of them or
+    only those with certain arguments.
+  exactly: A rule matches one tool or a name pattern, for every call or for calls
+    whose arguments match, and for everyone or one caller. It allows, holds or refuses
+    the call. It reads the call itself, not earlier calls. A draft from
+    chat carries one condition. More can be added in the editor.
   since: 0.8.0
   words: [policy, guardrail, block, deny, allow, permission, firewall, prevent,
     restrict, dangerous command]
@@ -285,6 +294,9 @@ capabilities:
   title: Ask a person before a risky call
   summary: Hold a tool call until someone approves it in the console, on a phone
     or in chat.
+  exactly: A request is decided in the console, in the mobile app or in a linked
+    Slack, Mattermost, Discord or Microsoft Teams chat. An email or a push alert leads
+    you there. Preloop does not make phone calls or send text messages.
   since: 0.8.0
   words: [approve, human in the loop, sign-off, confirm, hold, permission request]
   open: page.approvals
@@ -337,6 +349,10 @@ capabilities:
   title: Limit what agents may spend
   summary: Set a limit for the account, an agent or a model, with a warning before
     it is reached.
+  exactly: A budget can cover the account, an agent, an API key or a model, for an
+    hour up to a year or all time. One for a person needs advanced administration.
+    One for a team only warns, on estimated spend. A warning never stops a call. The
+    limit refuses new priced calls above it.
   since: 0.9.0
   words: [budget, cap, spending limit, stop spending, cost limit]
   setup: budgets
@@ -401,7 +417,10 @@ capabilities:
   areas: [audit, audit-logs, exports, retention, signing]
 - id: reports
   title: Send weekly and delivery reports
-  summary: Scheduled reports on delivered work, findings and governance.
+  summary: Scheduled email reports on delivered work, findings and governance.
+  exactly: Reports are sent by email to members of the account and shown in the
+    console. They cannot be posted to a chat channel in Slack, Microsoft Teams, Discord
+    or Mattermost, also when chat is connected.
   since: 1.0.0
   words: [weekly report, digest, summary, delivery, status report, email report]
   setup: flows
@@ -423,6 +442,8 @@ capabilities:
 - id: chat
   title: Use Preloop from Slack, Teams, Discord and Mattermost
   summary: Approve requests and talk to flows from a chat workspace.
+  exactly: Chat carries questions to a flow and its replies, approval requests, notes and
+    commands. Weekly and delivery reports are not sent to chat. They go out by email.
   since: 0.10.0
   words: [slack, microsoft teams, discord, mattermost, chat, bot, channel message]
   needs:
@@ -436,7 +457,9 @@ capabilities:
   areas: [chat]
 - id: notifications
   title: Choose how you are told
-  summary: Email, phone and chat notices for approvals and problems.
+  summary: Email, mobile push and chat notices for approvals and problems.
+  exactly: Approvals can reach you by email, mobile push and linked chat. Reports
+    reach you by email only. There are no phone calls and no text messages.
   since: 0.8.0
   words: [notify, alert, email me, push notification, phone, mobile app, watch]
   open: page.settings.notifications

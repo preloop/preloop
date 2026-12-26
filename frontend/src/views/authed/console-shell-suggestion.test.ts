@@ -162,6 +162,34 @@ describe('console-shell opens agent suggestions', () => {
     ).to.deep.equal({ repository: 'example-org/web' });
   });
 
+  it('leaves a different setup in progress to the page that is already open', async () => {
+    const setup = document.createElement('div');
+    const given: unknown[] = [];
+    // The page itself decides; its own tests cover how.
+    const host = Object.assign(document.createElement('review-setup'), {
+      suggest: (...all: unknown[]) => given.push(all) > 0,
+    });
+    setup.append(host);
+    document.body.append(setup);
+    try {
+      const ids = {
+        tracker: '40000000-0000-4000-8000-000000000002',
+        repository: '40000000-0000-4000-8000-000000000003',
+      };
+      const draft = { tracker: 'Example', repository: 'example-org/web' };
+      expect(
+        await shell._openSuggestion(
+          suggestion('draft.review.setup', draft, ids),
+          'scope-one'
+        )
+      ).to.equal('opened');
+      expect(given).to.deep.equal([[draft, ids]]);
+      expect(render.called).to.equal(false);
+    } finally {
+      setup.remove();
+    }
+  });
+
   it('opens a new flow with its preset, tracker and repository chosen', async () => {
     const outcome = await shell._openSuggestion(
       suggestion(

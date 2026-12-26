@@ -30,6 +30,8 @@ export interface FillTarget {
    * value names one object: it is that object and no other of the same name.
    */
   fillFromAgent?: (value: string, id?: string) => boolean;
+  /** Whether a value taken before is still what the form holds. */
+  holdsFromAgent?: (value: string) => boolean;
 }
 
 type Control = HTMLElement & {
@@ -211,6 +213,8 @@ function set(control: Control, value: string, id?: string): string | null {
 }
 
 function mark(control: Control, field: string, root: HTMLElement): void {
+  // A note the form draws from the draft is not an entry of its own.
+  if (control.hasAttribute('data-agent-plain')) return;
   if (marks.get(control)?.isConnected) return;
   const note = document.createElement('span');
   note.dataset.agentFilled = field;
@@ -276,7 +280,11 @@ function look(): void {
         !control.fillFromAgent?.(before, fill.chosen[field])
       )
         continue;
-      if (control.fillFromAgent || text(control) === before)
+      if (
+        control.holdsFromAgent
+          ? control.holdsFromAgent(before)
+          : control.fillFromAgent || text(control) === before
+      )
         mark(control, field, root);
       else unmark(control);
       continue;
@@ -347,6 +355,19 @@ export function startFill(
     until: Date.now() + FILL_WAIT_MS,
   };
   look();
+}
+
+/**
+ * Fields the open form shows but did not take the value of: the person has an
+ * entry of their own there, or what the value names is not in the list.
+ */
+export function unfilled(): string[] {
+  const { root, values, filled } = active ?? {};
+  if (!root?.isConnected || !values || !filled) return [];
+  return [...values.keys()].filter(
+    (field) =>
+      !filled.has(field) && first(root, `[data-agent-field="${field}"]`)
+  );
 }
 
 /** Wait for something the page is still mounting. Null when it never comes. */

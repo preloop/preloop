@@ -14,7 +14,7 @@ import './what-this-allows';
 import './cost-days';
 import { replaceListFilters } from '../utils/list-filter-url';
 import { currentConsoleSession } from '../console-session';
-import { takeDraft } from './agent-suggestion';
+import { offerDraft, takeDraft } from './agent-suggestion';
 import { REVIEW_PERMISSIONS } from '../views/authed/flows-route';
 /**
  * Set up review: hosted pull request reviews in four steps (#3260).
@@ -262,6 +262,9 @@ function duplicateLabels(labels: string[]): Set<string> {
   }
   return duplicates;
 }
+
+const KEPT_NOTE =
+  'Your review setup in progress was kept. The suggested values were not applied.';
 
 @customElement('review-setup')
 export class ReviewSetup extends LitElement {
@@ -583,6 +586,9 @@ export class ReviewSetup extends LitElement {
   @state() private query = '';
   /** Why a draft from the Preloop agent was not applied. */
   @state() private draftNote = '';
+  private offered: Record<string, string> | null = null;
+  /** Ids behind the offered names, when the page was already open. */
+  private offeredIds: Record<string, string> = {};
   @state() private confirmed = false;
   @state() private coverage:
     (ReviewCoverage & { privacy: PresetPrivacy }) | null = null;
@@ -794,10 +800,8 @@ export class ReviewSetup extends LitElement {
         saved.projects?.length ||
         saved.flows?.length
       );
-      this.draftNote =
-        offered && inProgress
-          ? 'Your review setup in progress was kept. The suggested values were not applied.'
-          : '';
+      this.offered = inProgress ? offered : null;
+      this.draftNote = offered && inProgress ? KEPT_NOTE : '';
       const url = new URL(location.href);
       const returned =
         url.searchParams.get('setup') === 'reviews' &&
@@ -958,6 +962,48 @@ export class ReviewSetup extends LitElement {
       if (generation === this.pageGeneration) this.paging = false;
     }
   }
+
+  /**
+   * Take a suggestion while this page is open. True when another repository
+   * is already chosen here: that choice stays until the person replaces it.
+   */
+  suggest(
+    values: Record<string, string>,
+    ids: Record<string, string> = {}
+  ): boolean {
+    const { projects, tracker } = this.draft;
+    const other =
+      (!!ids.repository && !projects.includes(ids.repository)) ||
+      (!!ids.tracker && tracker !== ids.tracker);
+    if (this.loading || !projects.length || !other) return false;
+    this.offered = values;
+    this.offeredIds = ids;
+    this.draftNote = KEPT_NOTE;
+    return true;
+  }
+
+  /**
+   * Replace the setup in progress with the values the agent suggested. The
+   * address still names the tracker and the repository.
+   */
+  private useDraft = (): void => {
+    const { offered } = this;
+    const scope = currentConsoleSession()?.cache;
+    if (!offered || !scope || this.busy || this.loading) return;
+    const url = new URL(location.href);
+    const { tracker, repository } = this.offeredIds;
+    if (tracker) {
+      url.searchParams.set('setup', 'reviews');
+      url.searchParams.set('trackerId', tracker);
+      url.searchParams.delete('project');
+      if (repository) url.searchParams.set('project', repository);
+      history.replaceState(history.state, '', url);
+    }
+    this.offeredIds = {};
+    sessionStorage.removeItem(this.key);
+    offerDraft('review.setup', scope, offered);
+    void this.load();
+  };
 
   /** Switch to the tracker with this id, unless that drops a choice made here. */
   private fillTracker = (_name: string, id?: string): boolean => {
@@ -1491,7 +1537,6 @@ export class ReviewSetup extends LitElement {
         </div>
         <span class="meta">No agent install. No unrelated setup prompts.</span>
       </div>
-      ${this.draftNote ? html`<p class="meta" role="status" data-testid="review-draft-note">${this.draftNote}</p>` : nothing}
       <label class="field"
         >Tracker
         <select
@@ -2218,6 +2263,24 @@ export class ReviewSetup extends LitElement {
         ${this.step < 2 ? html`<span class="meta">${this.runLocation.installation ? 'The reviewer runs on this installation.' : 'Preloop runs the reviewer for you.'}</span>` : nothing}
       </header>
       <div class="inside stack">
+        ${
+          this.draftNote
+            ? html`<div
+                class="meta"
+                role="status"
+                data-testid="review-draft-note"
+              >
+                <p>${this.draftNote}</p>
+                <sl-button
+                  size="small"
+                  data-testid="review-use-draft"
+                  @click=${this.useDraft}
+                >
+                  Use the suggested values
+                </sl-button>
+              </div>`
+            : nothing
+        }
         ${body}
         ${
           this.error

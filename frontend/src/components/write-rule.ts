@@ -28,6 +28,7 @@ import {
   operatorsFor,
   operatorWords,
 } from '../utils/rule-page-draft';
+import { conditionText, readCondition } from '../utils/agent-condition';
 import { confirmDialog } from './confirm-dialog';
 import { DirectoryError, request, focusTitle } from './tool-directory';
 import {
@@ -162,6 +163,9 @@ export class WriteRule extends LitElement {
   @state() private field = '';
   @state() private operator = '==';
   @state() private argument = '';
+  /** What a draft from the Preloop agent asked for, as it named it. */
+  @state() private agentCondition: string | null = null;
+  @state() private agentNote: string | null = null;
   @state() private sample = '';
   @state() private loading = false;
   @state() private saving = false;
@@ -324,6 +328,7 @@ export class WriteRule extends LitElement {
     this.field = '';
     this.operator = '==';
     this.argument = '';
+    this.agentCondition = this.agentNote = null;
     this.mode = 'all';
     this.amount = '100';
     this.dirty = false;
@@ -498,6 +503,54 @@ export class WriteRule extends LitElement {
     } else if (detail.tool.fields.amount && detail.tool.fields.currency)
       this.mode = 'gbp';
   }
+  /** Set the condition the agent drafted, once its tool is chosen. */
+  private fillCondition = (text: string): boolean => {
+    this.agentCondition = text;
+    const wanted = readCondition(text);
+    const type = wanted && this.selected?.fields[wanted.argument];
+    if (!wanted || !type || !operatorsFor(type).includes(wanted.comparison))
+      return false;
+    this.mode = 'field';
+    this.field = wanted.argument;
+    this.operator = wanted.comparison;
+    this.argument = wanted.value;
+    this.patch({});
+    return true;
+  };
+  private holdsCondition = (text: string): boolean => {
+    const wanted = readCondition(text);
+    return (
+      !!wanted &&
+      this.mode === 'field' &&
+      this.field === wanted.argument &&
+      this.operator === wanted.comparison &&
+      (wanted.comparison === 'empty' || this.argument === wanted.value)
+    );
+  };
+  private fillNote = (text: string): boolean => {
+    if (this.agentNote === null && this.mode === 'gbp') this.mode = 'all';
+    this.agentNote = text;
+    return true;
+  };
+  /** What a draft from the agent leaves out, beside the wider choice. */
+  private get draftGap(): string {
+    if (this.agentNote === null && this.agentCondition === null) return '';
+    const missing = [];
+    if (this.agentCondition && !this.holdsCondition(this.agentCondition))
+      missing.push(conditionText(this.agentCondition));
+    // The server's own word for a draft that names no condition at all.
+    if (this.agentNote && this.agentNote !== 'a condition')
+      missing.push(this.agentNote.replace(/\.+$/u, ''));
+    const gap = missing.join('; ');
+    if (this.mode !== 'all') return gap ? `Not in this draft: ${gap}.` : '';
+    const wide =
+      this.selected || this.data.pattern
+        ? 'This draft covers every call to this tool.'
+        : 'This draft has no tool yet and would cover every call to it.';
+    return gap
+      ? `${wide} Not in it: ${gap}.`
+      : `${wide} To narrow it, choose a condition here.`;
+  }
   private patch(change: Partial<Draft>): void {
     ++this.version;
     this.previewing = false;
@@ -512,7 +565,10 @@ export class WriteRule extends LitElement {
     this.selected = tool;
     this.field = this.argument = '';
     this.operator = '==';
-    this.mode = tool?.fields.amount && tool.fields.currency ? 'gbp' : 'all';
+    // A draft from the agent never adds an amount nobody asked for.
+    const drafted = this.agentNote !== null || this.agentCondition !== null;
+    this.mode =
+      tool?.fields.amount && tool.fields.currency && !drafted ? 'gbp' : 'all';
     this.patch({
       ids: tool ? [tool.id] : [],
       original_revision: tool?.revision,
@@ -1007,83 +1063,100 @@ export class WriteRule extends LitElement {
             ? html`<p>Only ${this.caller.label}</p>`
             : nothing
       }
-      <label
-        >When<select
-          .value=${this.mode}
-          @change=${(e: Event) => {
-            this.mode = value(e);
-            this.patch({});
-          }}
-        >
-          <option value="all" ?selected=${this.mode === 'all'}>
-            Every call
-          </option>
-          ${fields.amount && fields.currency ? html`<option value="gbp" ?selected=${this.mode === 'gbp'}>GBP amount above</option>` : nothing}
-          ${Object.keys(fields).length ? html`<option value="field" ?selected=${this.mode === 'field'}>An argument matches</option>` : nothing}
-          <option value="expression" ?selected=${this.mode === 'expression'}>
-            Condition expression
-          </option>
-        </select></label
+      <div
+        class="fields"
+        data-agent-field="condition"
+        .fillFromAgent=${this.fillCondition}
+        .holdsFromAgent=${this.holdsCondition}
       >
-      ${
-        this.mode === 'gbp'
-          ? html`<label
-                >Amount above (£)<input
-                  inputmode="decimal"
-                  .value=${this.amount}
-                  @input=${(e: Event) => {
-                    this.amount = value(e);
-                    this.patch({});
-                  }}
-              /></label>
-              <small>Currency must be GBP. ${this.units()}</small>`
-          : this.mode === 'expression'
+        <label
+          >When<select
+            .value=${this.mode}
+            @change=${(e: Event) => {
+              this.mode = value(e);
+              this.patch({});
+            }}
+          >
+            <option value="all" ?selected=${this.mode === 'all'}>
+              Every call
+            </option>
+            ${fields.amount && fields.currency ? html`<option value="gbp" ?selected=${this.mode === 'gbp'}>GBP amount above</option>` : nothing}
+            ${Object.keys(fields).length ? html`<option value="field" ?selected=${this.mode === 'field'}>An argument matches</option>` : nothing}
+            <option value="expression" ?selected=${this.mode === 'expression'}>
+              Condition expression
+            </option>
+          </select></label
+        >
+        ${
+          this.mode === 'gbp'
             ? html`<label
-                >Condition<textarea
-                  .value=${d.condition_expression}
-                  @input=${(e: Event) => this.patch({ condition_expression: value(e) })}
-                ></textarea>
-              </label>`
-            : this.mode === 'field'
-              ? html`<div class="grid">
-                    <label
-                      >Field<select
-                        @change=${(e: Event) => {
-                          this.field = value(e);
-                          this.operator = '==';
-                          this.argument = '';
-                          this.patch({});
-                        }}
+                  >Amount above (£)<input
+                    inputmode="decimal"
+                    .value=${this.amount}
+                    @input=${(e: Event) => {
+                      this.amount = value(e);
+                      this.patch({});
+                    }}
+                /></label>
+                <small>Currency must be GBP. ${this.units()}</small>`
+            : this.mode === 'expression'
+              ? html`<label
+                  >Condition<textarea
+                    .value=${d.condition_expression}
+                    @input=${(e: Event) => this.patch({ condition_expression: value(e) })}
+                  ></textarea>
+                </label>`
+              : this.mode === 'field'
+                ? html`<div class="grid">
+                      <label
+                        >Field<select
+                          @change=${(e: Event) => {
+                            this.field = value(e);
+                            this.operator = '==';
+                            this.argument = '';
+                            this.patch({});
+                          }}
+                        >
+                          <option value="">Choose a field</option>
+                          ${Object.keys(fields).map((k) => html`<option ?selected=${this.field === k}>${k}</option>`)}
+                        </select></label
                       >
-                        <option value="">Choose a field</option>
-                        ${Object.keys(fields).map((k) => html`<option ?selected=${this.field === k}>${k}</option>`)}
-                      </select></label
-                    >
-                    <label
-                      >Comparison<select
-                        @change=${(e: Event) => {
-                          this.operator = value(e);
-                          this.patch({});
-                        }}
+                      <label
+                        >Comparison<select
+                          @change=${(e: Event) => {
+                            this.operator = value(e);
+                            this.patch({});
+                          }}
+                        >
+                          ${operatorsFor(type).map((op) => html`<option value=${op} ?selected=${op === this.operator}>${operatorWords[op]}</option>`)}
+                        </select></label
                       >
-                        ${operatorsFor(type).map((op) => html`<option value=${op} ?selected=${op === this.operator}>${operatorWords[op]}</option>`)}
-                      </select></label
-                    >
-                  </div>
-                  ${
-                    this.operator === 'empty'
-                      ? nothing
-                      : html`<label
-                          >Value (${type})<input
-                            .value=${this.argument}
-                            @input=${(e: Event) => {
-                              this.argument = value(e);
-                              this.patch({});
-                            }}
-                        /></label>`
-                  }`
-              : nothing
-      }
+                    </div>
+                    ${
+                      this.operator === 'empty'
+                        ? nothing
+                        : html`<label
+                            >Value (${type})<input
+                              .value=${this.argument}
+                              @input=${(e: Event) => {
+                                this.argument = value(e);
+                                this.patch({});
+                              }}
+                          /></label>`
+                    }`
+                : nothing
+        }
+      </div>
+      <p
+        role="status"
+        data-testid="rule-draft-gap"
+        data-agent-field="not_covered"
+        data-agent-plain
+        ?hidden=${!this.draftGap}
+        .fillFromAgent=${this.fillNote}
+      >
+        ${this.draftGap}
+      </p>
     </div>`;
   }
   private get toolCount(): string {

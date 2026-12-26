@@ -7,6 +7,7 @@ import type { CodePreset } from '../api';
 import { answerConfirmDialog } from '../utils/test-confirm-dialog';
 import { resetConfirmDialogForTests } from './confirm-dialog';
 import './write-rule';
+import { startFill, stopFill } from './agent-fill';
 import type { WriteRule } from './write-rule';
 
 const tool = {
@@ -251,6 +252,109 @@ describe('Write a rule · inspection and account settings', () => {
     await waitUntil(confirm);
     confirm()!.click();
   }
+
+  const gap = (node: WriteRule) =>
+    node.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid=rule-draft-gap]'
+    )!;
+  const when = (node: WriteRule) =>
+    node.shadowRoot!.querySelector<HTMLElement>(
+      '[data-agent-field=condition]'
+    )!;
+  const chosenWhen = (node: WriteRule) =>
+    [...when(node).querySelectorAll('select, input')].map(
+      (control) => (control as HTMLInputElement).value
+    );
+
+  it('takes the condition an agent drafted, and says when it is gone', async () => {
+    const node = await mount('?tool=reports/run_query');
+    await waitUntil(() => when(node));
+    expect(gap(node).hidden).to.equal(true);
+    try {
+      startFill(
+        'draft.rule.create',
+        { tool: 'reports_run_query', condition: 'query contains delete' },
+        { tool: tool.id }
+      );
+      await waitUntil(() => chosenWhen(node)[0] === 'field');
+      await waitUntil(() => chosenWhen(node).includes('delete'));
+      expect(chosenWhen(node)).to.deep.equal([
+        'field',
+        'query',
+        'contains',
+        'delete',
+      ]);
+      expect(gap(node).hidden).to.equal(true);
+      await waitUntil(() =>
+        node.shadowRoot!.querySelector('[data-agent-filled=condition]')
+      );
+      expect(changes()).to.be.empty;
+      // Another tool drops the condition: the wider rule is not silent.
+      choose(node, { ...tool, id: 'reports/other', name: 'other' });
+      await waitUntil(() => !gap(node).hidden);
+      expect(chosenWhen(node)[0]).to.equal('all');
+      expect(gap(node).textContent!.trim()).to.equal(
+        'This draft covers every call to this tool. Not in it: query contains delete.'
+      );
+      await waitUntil(
+        () => !node.shadowRoot!.querySelector('[data-agent-filled=condition]')
+      );
+    } finally {
+      stopFill();
+    }
+  });
+
+  it('says next to the wider choice what a draft leaves out', async () => {
+    const node = await mount('?tool=reports/run_query');
+    await waitUntil(() => when(node));
+    try {
+      startFill(
+        'draft.rule.create',
+        { tool: 'reports_run_query', not_covered: 'only landline numbers' },
+        { tool: tool.id }
+      );
+      await waitUntil(() => !gap(node).hidden);
+      expect(gap(node).textContent!.trim()).to.equal(
+        'This draft covers every call to this tool. Not in it: only landline numbers.'
+      );
+      // A note is no entry: it carries no mark of one.
+      expect(
+        node.shadowRoot!.querySelector('[data-agent-filled=not_covered]')
+      ).to.equal(null);
+      const select = when(node).querySelector('select')!;
+      select.value = 'field';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      await waitUntil(() =>
+        gap(node).textContent!.trim().startsWith('Not in this')
+      );
+      expect(gap(node).textContent!.trim()).to.equal(
+        'Not in this draft: only landline numbers.'
+      );
+    } finally {
+      stopFill();
+    }
+  });
+
+  it('never adds an amount to a draft that has no condition', async () => {
+    const node = await mount('');
+    await waitUntil(() => when(node));
+    try {
+      startFill('draft.rule.create', { not_covered: 'a condition' });
+      await waitUntil(() => !gap(node).hidden);
+      expect(gap(node).textContent).to.contain('has no tool yet');
+      choose(node, {
+        ...tool,
+        fields: { amount: 'number', currency: 'string' },
+      });
+      await waitUntil(() => gap(node).textContent!.includes('this tool.'));
+      expect(chosenWhen(node)[0]).to.equal('all');
+      expect(gap(node).textContent!.trim()).to.equal(
+        'This draft covers every call to this tool. To narrow it, choose a condition here.'
+      );
+    } finally {
+      stopFill();
+    }
+  });
 
   it('changes nothing for the account until the change is confirmed', async () => {
     const node = await mount('?source=reports&tool=reports_run_query');

@@ -43,8 +43,17 @@ export function renderDestinations(destinations) {
   for (const [id, spec] of Object.entries(destinations)) {
     lines.push(`  ${id}:`, `    label: ${quote(spec.label)}`);
     lines.push(`    permissions: ${JSON.stringify(spec.permissions)}`);
-    for (const key of ['feature', 'form', 'action', 'never', 'done'])
+    for (const key of [
+      'feature',
+      'form',
+      'action',
+      'never',
+      'next',
+      'last',
+      'done',
+    ])
       if (spec[key]) lines.push(`    ${key}: ${quote(spec[key])}`);
+    if (spec.steps) lines.push(`    steps: ${spec.steps}`);
     const fields = Object.entries(spec.fields);
     if (!fields.length) {
       lines.push('    fields: {}');

@@ -1064,7 +1064,14 @@ def _guide_description() -> str:
     for key, spec in registry().items():
         accepted = ", ".join(
             name
-            + ("=" + "|".join(field.choices) if field.choices else "")
+            + (
+                ": argument comparison value, with "
+                if field.type == "condition"
+                else "="
+                if field.choices
+                else ""
+            )
+            + "|".join(field.choices)
             + (" by its name" if field.pick else "")
             + (", required" if field.required else "")
             for name, field in spec.fields.items()
@@ -1075,8 +1082,10 @@ def _guide_description() -> str:
         "see one step at a time. A form opens with its choices made and its "
         "fields filled, and only the person submits it. Give every choice you "
         "know: a preset, repository, tracker or budget is named as the console "
-        "shows it, never by an id. Destinations, with the fields each accepts:\n"
-        + "\n".join(lines)
+        "shows it, never by an id. When the person limits a rule to some calls, "
+        "send the tool and the condition, like state == closed. Whatever they "
+        "asked for that a form has no field for goes into not_covered, in a few "
+        "words. Destinations, with the fields each accepts:\n" + "\n".join(lines)
     )
 
 

@@ -591,13 +591,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preloop agent: a rule draft carries the tool and the condition you asked for,
+  such as "state is closed". What the rule editor cannot express is named beside
+  **When** and in the answer, so a draft for every call is never silent.
+- Preloop agent: a form that is already open takes the values of the next step.
+  If a different form is open, the panel says so at once and lets you keep it or
+  replace it. After a reload the proposed values are in the form again, or the
+  panel says that the form closed. The card also says when you closed a form.
+- Preloop agent: answers and cards name the buttons a form really has. A request
+  to pause a flow without a name gets the list of running flows, lookup notes
+  are at most one line, and the number of requests waiting for you is the one
+  Home shows. Reports, rule conditions, approvals and review setup are described
+  the same way every time.
+- Preloop agent: the first suggestions follow what you chose on Start or at
+  sign-up. On a day whose amount is used up, "Open Budgets" typed in the panel
+  opens the page.
 - After Stop during the start of a conversation, the Preloop agent has its tools
   again in the next turn.
 - A tool call that the model wrote out as text is no longer shown as an answer.
   What it said before the call is kept; otherwise the turn fails and can be
   asked again.
 - Start: Send stays off until it is known that the day has room for a question.
-
 - The Preloop agent counts agents and flows the way Home does, and says when a
   number leaves out decommissioned agents or presets.
 - The Preloop agent no longer says that a form is open. The console opens it and

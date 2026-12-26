@@ -98990,7 +98990,6 @@ components:
         chosen:
           additionalProperties:
             type: string
-            format: uuid
           type: object
           title: Chosen
         move:
