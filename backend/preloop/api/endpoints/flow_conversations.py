@@ -7,7 +7,7 @@ from uuid import UUID
 import jwt
 from anyio import from_thread
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import ConfigDict
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -31,7 +31,7 @@ from preloop.schemas.flow_conversation import (
     RuntimeTurnUpdate,
 )
 from preloop.schemas.session_reader import TurnWindow
-from preloop.services import agent_request
+from preloop.services import agent_answer, agent_guide, agent_openers, agent_request
 from preloop.services import session_reader, builtin_conversation as agent
 from preloop.services.agent_cancellation import cancel_owner
 from preloop.models.crud import agent_settings
@@ -243,6 +243,9 @@ def read_request(
         return None
     if not agent_request.enabled() or not agent_request.plain(text):
         return None
+    if agent_openers.opens_only(text):
+        # A greeting asks for no change, so the first answer need not wait.
+        return None
     existing = crud.get(db, conversation_id, user.account_id)
     if existing is None and not starting:
         # Nothing is read for a conversation that does not exist.
@@ -434,7 +437,12 @@ def _start(
         intent=agent.turn_intent(db, current_user, body.message, reading)
         if session
         else None,
-        usage=_usage(reading) if session else None,
+        usage={
+            **(_usage(reading) or {}),
+            **agent_openers.prepare(db, current_user, body.message, first=True),
+        }
+        if session
+        else None,
         broker_session=session,
     )
     # Keep orchestration on the application loop so local execution tasks survive.
@@ -601,14 +609,18 @@ def _send(
     body: ConversationSend,
     session: str | None,
     reading: dict[str, Any] | None = None,
+    *,
+    server: bool = False,
 ) -> ConversationResponse:
-    """Apply the same idempotency, runtime limits and checkpoint checks."""
+    """Apply the same idempotency, runtime limits and checkpoint checks.
+
+    ``server`` marks a turn whose text this server wrote. It never counts as
+    something the person typed, and no client can set it.
+    """
+    source = "server" if server else body.input_source
     duplicate = crud.find_request(db, row.id, body.request_id)
     if duplicate:
-        if (
-            duplicate.text != body.message
-            or duplicate.input_source != body.input_source
-        ):
+        if duplicate.text != body.message or duplicate.input_source != source:
             raise HTTPException(
                 409, "This request ID was already used for a different message."
             )
@@ -645,25 +657,67 @@ def _send(
         except ValueError as exc:
             crud.save(db, row, state="failed", notice=str(exc))
             raise HTTPException(410, str(exc)) from exc
+    usage = _usage(reading) if session else None
+    if session:
+        # What the server saw since the last answer goes with this turn.
+        agent_guide.advance(db, row.id, commit=False)
+        told = agent_guide.facts(db, row.id, row.turns + 1)
+        if read := agent_guide.replaced(db, row.id, row.turns):
+            told.append(read)
+        if told:
+            usage = {**(usage or {}), "facts": told}
+        if not server:
+            opening = agent_openers.prepare(db, current_user, body.message, first=False)
+            usage = {**(usage or {}), **opening} or None
     crud.admit(
         db,
         row,
         text=body.message,
         request_id=body.request_id,
         starting=native is not None,
-        input_source=body.input_source,
+        input_source=source,
         intent=agent.turn_intent(db, current_user, body.message, reading)
-        if session
+        if session and not server
         else None,
-        usage=_usage(reading) if session else None,
+        usage=usage,
         broker_session=session,
     )
     if native:
         from_thread.run(dispatch, db, row, current_user, native)
     else:
         db.commit()
-    audit(db, current_user, row, "message_sent", body.input_source)
+    audit(db, current_user, row, "message_sent", source)
     return response(db, row, user=current_user)
+
+
+class AgentContinue(BaseModel):
+    """Start the next turn after the last guided step. It carries no text."""
+
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+    model_id: UUID
+
+
+@router.post("/agent/conversations/{conversation_id}/continue")
+def continue_agent_conversation(
+    conversation_id: UUID,
+    body: AgentContinue,
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> ConversationResponse:
+    """Continue once the server saw every step done. Counts and costs as a turn."""
+    session = agent.human(current_user, authorization)
+    row, flow = _panel_thread(db, current_user, conversation_id)
+    state = agent.require_admission(db, current_user, flow.id)
+    if body.model_id != state["model_id"]:
+        raise HTTPException(409, "The default model changed. Review it before sending.")
+    if crud.find_request(db, row.id, body.request_id) is None:
+        steps = agent_guide.advance(db, row.id, commit=False)
+        if not agent_guide.finished(steps):
+            raise HTTPException(409, "The steps are not finished yet.")
+    message = ConversationSend(message=agent_guide.CONTINUE, request_id=body.request_id)
+    return _send(db, current_user, row, flow, message, session, server=True)
 
 
 @router.post("/agent/conversations/{conversation_id}/end")
@@ -794,7 +848,7 @@ def runtime_poll(
     return {
         "stop": stop,
         "turn": row.turns,
-        "message": turn[0].text
+        "message": agent_guide.message(turn[0].text, turn[0].agent_usage)
         if turn and turn[0].status == "pending" and not stop
         else None,
     }
@@ -807,8 +861,20 @@ def runtime_update(
     db: Session = Depends(get_db_session),
 ) -> dict[str, bool]:
     """Persist an answer snapshot before the next input can be accepted."""
+    update = body.model_dump()
+    flow = crud_flow.get(
+        db, id=row.flow_id, account_id=row.account_id, include_builtin=True
+    )
+    if flow and flow.builtin_agent is True:
+        update["answer"], update["replaced"] = agent_answer.checked(
+            db,
+            row,
+            turn=body.turn,
+            answer=body.answer,
+            finished=body.finished and not body.error,
+        )
     try:
-        crud.runtime_turn(db, row, **body.model_dump())
+        crud.runtime_turn(db, row, **update)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     return {"stop": row.end_requested}

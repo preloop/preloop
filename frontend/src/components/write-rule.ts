@@ -911,6 +911,7 @@ export class WriteRule extends LitElement {
       ${
         !this.edit && (!this.source || d.widen)
           ? html`<rule-picker
+                data-agent-field="tool"
                 .session=${this.session}
                 .source=${this.params.get('server') || ''}
                 .selected=${this.selected?.id || ''}
@@ -1177,6 +1178,7 @@ export class WriteRule extends LitElement {
       }
       <label
         >Rule name<input
+          data-agent-field="description"
           .placeholder=${this.suggestion()}
           .value=${d.description}
           @input=${(e: Event) => this.patch({ description: value(e) })}
@@ -1491,6 +1493,7 @@ export class WriteRule extends LitElement {
           ></approval-workflow-dialog>`
         : nothing;
     const content = html`<div
+      data-agent-form=${this.edit || this.caseId ? nothing : 'rule.create'}
       class="sheet"
       ?inert=${this.saving || this.settingPending}
       @setting-pending=${(e: CustomEvent<boolean>) => (this.settingPending = e.detail)}

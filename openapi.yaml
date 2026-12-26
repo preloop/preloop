@@ -38759,6 +38759,59 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/contribution/{request_id}/link:
+    post:
+      tags:
+      - Preloop agent
+      summary: Report Contribution Link
+      description: Keep a pasted issue link beside the approved text. Read nothing.
+      operationId: report_contribution_link_api_v1_contribution__request_id__link_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssueLink'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Report Contribution Link Api V1 Contribution  Request
+                  Id  Link Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/contribution/{request_id}:
     get:
       tags:
@@ -39518,6 +39571,57 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ConversationSend'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agent/conversations/{conversation_id}/continue:
+    post:
+      tags:
+      - Flow conversations
+      summary: Continue Agent Conversation
+      description: Continue once the server saw every step done. Counts and costs
+        as a turn.
+      operationId: continue_agent_conversation_api_v1_agent_conversations__conversation_id__continue_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: conversation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Conversation Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentContinue'
       responses:
         '200':
           description: Successful Response
@@ -60813,6 +60917,23 @@ components:
       title: AgentArrival
       description: A call that arrived as this agent on this key, and what happened
         to it.
+    AgentContinue:
+      properties:
+        request_id:
+          type: string
+          format: uuid
+          title: Request Id
+        model_id:
+          type: string
+          format: uuid
+          title: Model Id
+      additionalProperties: false
+      type: object
+      required:
+      - request_id
+      - model_id
+      title: AgentContinue
+      description: Start the next turn after the last guided step. It carries no text.
     AgentControlAttachmentOut:
       properties:
         attachment_id:
@@ -69760,6 +69881,65 @@ components:
         ceiling that silently does not apply, so an unknown key is rejected on
 
         write rather than stored and ignored.'
+    CardAction:
+      properties:
+        destination:
+          type: string
+          enum:
+          - draft.agent.add
+          - draft.budget.set
+          - draft.chat.connect
+          - draft.emergency.stop
+          - draft.flow.create
+          - draft.github.connect
+          - draft.key.issue
+          - draft.model.add
+          - draft.person.invite
+          - draft.review.setup
+          - draft.rule.create
+          - draft.server.connect
+          - draft.tracker.connect
+          - page.agents
+          - page.approvals
+          - page.audit
+          - page.budgets
+          - page.documentation
+          - page.flows
+          - page.home
+          - page.inbox
+          - page.models
+          - page.people
+          - page.rules
+          - page.runners
+          - page.sessions
+          - page.settings.access
+          - page.settings.account
+          - page.settings.appearance
+          - page.settings.chat
+          - page.settings.keys
+          - page.settings.notifications
+          - page.settings.plan
+          - page.settings.profile
+          - page.settings.security
+          - page.settings.webhooks
+          - page.spend
+          - page.tools
+          - page.trackers
+          title: Destination
+        label:
+          type: string
+          title: Label
+        fields:
+          additionalProperties:
+            type: string
+          type: object
+          title: Fields
+      type: object
+      required:
+      - destination
+      - label
+      title: CardAction
+      description: A console destination the card offers. The console owns the route.
     CaseLink:
       properties:
         kind:
@@ -70548,6 +70728,26 @@ components:
       - action
       title: CheckMatch
       description: A rule an example call matches, in evaluation order.
+    Checked:
+      properties:
+        query:
+          type: string
+          title: Query
+        sources:
+          items:
+            type: string
+          type: array
+          title: Sources
+        found:
+          type: integer
+          title: Found
+      type: object
+      required:
+      - query
+      - sources
+      - found
+      title: Checked
+      description: One search the server ran, as it recorded it.
     Choice:
       properties:
         kind:
@@ -75043,6 +75243,7 @@ components:
           enum:
           - typed
           - voice
+          - server
           title: Input Source
           default: typed
         text:
@@ -79191,6 +79392,14 @@ components:
           - issue
           title: Kind
           default: pull
+        keep:
+          items:
+            type: string
+            maxLength: 255
+            minLength: 1
+          type: array
+          maxItems: 200
+          title: Keep
         conversation_id:
           type: string
           format: uuid
@@ -79398,6 +79607,14 @@ components:
           - issue
           title: Kind
           default: pull
+        keep:
+          items:
+            type: string
+            maxLength: 255
+            minLength: 1
+          type: array
+          maxItems: 200
+          title: Keep
       additionalProperties: false
       type: object
       required:
@@ -91765,6 +91982,19 @@ components:
       - title
       title: IssueCreate
       description: Model for creating a new issue.
+    IssueLink:
+      properties:
+        url:
+          type: string
+          maxLength: 200
+          minLength: 1
+          title: Url
+      additionalProperties: false
+      type: object
+      required:
+      - url
+      title: IssueLink
+      description: The link of the issue the person submitted on GitHub.
     IssueListResponse:
       properties:
         items:
@@ -97879,6 +98109,20 @@ components:
             $ref: '#/components/schemas/PanelForm'
           type: array
           title: Forms
+        guide:
+          anyOf:
+          - $ref: '#/components/schemas/PanelGuide'
+          - type: 'null'
+        verdicts:
+          items:
+            $ref: '#/components/schemas/PanelVerdict'
+          type: array
+          title: Verdicts
+        openings:
+          items:
+            $ref: '#/components/schemas/PanelOpening'
+          type: array
+          title: Openings
         can_propose:
           type: boolean
           title: Can Propose
@@ -97932,6 +98176,28 @@ components:
       - revision
       title: PanelEvents
       description: Bounded snapshot; ``revision`` changes whenever any part changes.
+    PanelField:
+      properties:
+        name:
+          type: string
+          title: Name
+        label:
+          type: string
+          title: Label
+        value:
+          type: string
+          title: Value
+        shown:
+          type: string
+          title: Shown
+      type: object
+      required:
+      - name
+      - label
+      - value
+      - shown
+      title: PanelField
+      description: One value a form will open with, named as the form names it.
     PanelForm:
       properties:
         id:
@@ -97942,19 +98208,45 @@ components:
         destination:
           type: string
           enum:
-          - page.home
-          - page.inbox
-          - page.approvals
-          - page.sessions
-          - page.audit
-          - page.agents
-          - page.flows
-          - page.rules
-          - page.models
-          - page.tools
-          - page.people
+          - draft.agent.add
+          - draft.budget.set
+          - draft.chat.connect
+          - draft.emergency.stop
+          - draft.flow.create
+          - draft.github.connect
+          - draft.key.issue
+          - draft.model.add
           - draft.person.invite
           - draft.review.setup
+          - draft.rule.create
+          - draft.server.connect
+          - draft.tracker.connect
+          - page.agents
+          - page.approvals
+          - page.audit
+          - page.budgets
+          - page.documentation
+          - page.flows
+          - page.home
+          - page.inbox
+          - page.models
+          - page.people
+          - page.rules
+          - page.runners
+          - page.sessions
+          - page.settings.access
+          - page.settings.account
+          - page.settings.appearance
+          - page.settings.chat
+          - page.settings.keys
+          - page.settings.notifications
+          - page.settings.plan
+          - page.settings.profile
+          - page.settings.security
+          - page.settings.webhooks
+          - page.spend
+          - page.tools
+          - page.trackers
           title: Destination
         title:
           type: string
@@ -97983,6 +98275,34 @@ components:
         type, or that only a person may do. The offer names the console
 
         destination and the kinds of value left empty. It carries no value.'
+    PanelGuide:
+      properties:
+        turn:
+          type: integer
+          title: Turn
+        revision:
+          type: string
+          title: Revision
+        steps:
+          items:
+            $ref: '#/components/schemas/PanelStep'
+          type: array
+          title: Steps
+        expired:
+          type: boolean
+          title: Expired
+          default: false
+        can_continue:
+          type: boolean
+          title: Can Continue
+          default: false
+      type: object
+      required:
+      - turn
+      - revision
+      - steps
+      title: PanelGuide
+      description: The latest steps of the conversation, one open step at a time.
     PanelHold:
       properties:
         request_id:
@@ -98031,6 +98351,7 @@ components:
           enum:
           - typed
           - voice
+          - server
           title: Input Source
         text:
           type: string
@@ -98055,6 +98376,198 @@ components:
       - status
       title: PanelMessage
       description: One admitted turn, keyed by its server id for merging across views.
+    PanelOpener:
+      properties:
+        id:
+          type: string
+          title: Id
+        fact:
+          type: string
+          title: Fact
+        action:
+          type: string
+          title: Action
+        destination:
+          type: string
+          enum:
+          - draft.agent.add
+          - draft.budget.set
+          - draft.chat.connect
+          - draft.emergency.stop
+          - draft.flow.create
+          - draft.github.connect
+          - draft.key.issue
+          - draft.model.add
+          - draft.person.invite
+          - draft.review.setup
+          - draft.rule.create
+          - draft.server.connect
+          - draft.tracker.connect
+          - page.agents
+          - page.approvals
+          - page.audit
+          - page.budgets
+          - page.documentation
+          - page.flows
+          - page.home
+          - page.inbox
+          - page.models
+          - page.people
+          - page.rules
+          - page.runners
+          - page.sessions
+          - page.settings.access
+          - page.settings.account
+          - page.settings.appearance
+          - page.settings.chat
+          - page.settings.keys
+          - page.settings.notifications
+          - page.settings.plan
+          - page.settings.profile
+          - page.settings.security
+          - page.settings.webhooks
+          - page.spend
+          - page.tools
+          - page.trackers
+          title: Destination
+        label:
+          type: string
+          title: Label
+        fields:
+          additionalProperties:
+            type: string
+          type: object
+          title: Fields
+      type: object
+      required:
+      - id
+      - fact
+      - action
+      - destination
+      - label
+      title: PanelOpener
+      description: One next step for this account. Every word is the server's.
+    PanelOpening:
+      properties:
+        turn:
+          type: integer
+          title: Turn
+        revision:
+          type: string
+          title: Revision
+        steps:
+          items:
+            $ref: '#/components/schemas/PanelOpener'
+          type: array
+          title: Steps
+      type: object
+      required:
+      - turn
+      - revision
+      - steps
+      title: PanelOpening
+      description: What a greeting or "what can you do" is answered with, at once.
+    PanelStep:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        destination:
+          type: string
+          enum:
+          - draft.agent.add
+          - draft.budget.set
+          - draft.chat.connect
+          - draft.emergency.stop
+          - draft.flow.create
+          - draft.github.connect
+          - draft.key.issue
+          - draft.model.add
+          - draft.person.invite
+          - draft.review.setup
+          - draft.rule.create
+          - draft.server.connect
+          - draft.tracker.connect
+          - page.agents
+          - page.approvals
+          - page.audit
+          - page.budgets
+          - page.documentation
+          - page.flows
+          - page.home
+          - page.inbox
+          - page.models
+          - page.people
+          - page.rules
+          - page.runners
+          - page.sessions
+          - page.settings.access
+          - page.settings.account
+          - page.settings.appearance
+          - page.settings.chat
+          - page.settings.keys
+          - page.settings.notifications
+          - page.settings.plan
+          - page.settings.profile
+          - page.settings.security
+          - page.settings.webhooks
+          - page.spend
+          - page.tools
+          - page.trackers
+          title: Destination
+        state:
+          type: string
+          enum:
+          - open
+          - done
+          title: State
+        fields:
+          items:
+            $ref: '#/components/schemas/PanelField'
+          type: array
+          title: Fields
+        withheld:
+          items:
+            type: string
+          type: array
+          title: Withheld
+        never:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Never
+        sentence:
+          type: string
+          title: Sentence
+        line:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Line
+        position:
+          type: integer
+          title: Position
+        total:
+          type: integer
+          title: Total
+        move:
+          type: boolean
+          title: Move
+          default: false
+      type: object
+      required:
+      - id
+      - destination
+      - state
+      - fields
+      - withheld
+      - never
+      - sentence
+      - position
+      - total
+      title: PanelStep
+      description: One stored step. Everything but ``sentence`` is server-written.
     PanelSuggestion:
       properties:
         id:
@@ -98065,19 +98578,45 @@ components:
         destination:
           type: string
           enum:
-          - page.home
-          - page.inbox
-          - page.approvals
-          - page.sessions
-          - page.audit
-          - page.agents
-          - page.flows
-          - page.rules
-          - page.models
-          - page.tools
-          - page.people
+          - draft.agent.add
+          - draft.budget.set
+          - draft.chat.connect
+          - draft.emergency.stop
+          - draft.flow.create
+          - draft.github.connect
+          - draft.key.issue
+          - draft.model.add
           - draft.person.invite
           - draft.review.setup
+          - draft.rule.create
+          - draft.server.connect
+          - draft.tracker.connect
+          - page.agents
+          - page.approvals
+          - page.audit
+          - page.budgets
+          - page.documentation
+          - page.flows
+          - page.home
+          - page.inbox
+          - page.models
+          - page.people
+          - page.rules
+          - page.runners
+          - page.sessions
+          - page.settings.access
+          - page.settings.account
+          - page.settings.appearance
+          - page.settings.chat
+          - page.settings.keys
+          - page.settings.notifications
+          - page.settings.plan
+          - page.settings.profile
+          - page.settings.security
+          - page.settings.webhooks
+          - page.spend
+          - page.tools
+          - page.trackers
           title: Destination
         draft:
           additionalProperties:
@@ -98087,6 +98626,10 @@ components:
         revision:
           type: string
           title: Revision
+        move:
+          type: boolean
+          title: Move
+          default: false
       type: object
       required:
       - id
@@ -98099,6 +98642,19 @@ components:
         The console owns the route. Only the fields of the named form travel, and
 
         opening it checks access and this revision again and writes nothing.'
+    PanelVerdict:
+      properties:
+        turn:
+          type: integer
+          title: Turn
+        card:
+          $ref: '#/components/schemas/VerdictCard'
+      type: object
+      required:
+      - turn
+      - card
+      title: PanelVerdict
+      description: A checked verdict and the turn it belongs to.
     ParentHint:
       properties:
         name:
@@ -101796,6 +102352,22 @@ components:
       - deleted_count
       title: PruneResponse
       description: Response from a prune operation.
+    PublicIssue:
+      properties:
+        number:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Number
+        title:
+          type: string
+          maxLength: 300
+          title: Title
+      type: object
+      required:
+      - number
+      - title
+      title: PublicIssue
+      description: An open public issue. The console builds the link from the number.
     PullRequestDestination:
       properties:
         kind:
@@ -121060,6 +121632,78 @@ components:
       - msg
       - type
       title: ValidationError
+    VerdictCard:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        served:
+          type: string
+          enum:
+          - fully
+          - partly
+          - not_found
+          title: Served
+        scope:
+          type: string
+          enum:
+          - in
+          - edge
+          - out
+          title: Scope
+        about:
+          type: string
+          enum:
+          - goal
+          - gap
+          title: About
+        headline:
+          type: string
+          title: Headline
+        sentences:
+          items:
+            type: string
+          type: array
+          title: Sentences
+        checked:
+          items:
+            $ref: '#/components/schemas/Checked'
+          type: array
+          title: Checked
+        pages:
+          items:
+            $ref: '#/components/schemas/CardAction'
+          type: array
+          title: Pages
+        actions:
+          items:
+            $ref: '#/components/schemas/CardAction'
+          type: array
+          title: Actions
+        issues:
+          items:
+            $ref: '#/components/schemas/PublicIssue'
+          type: array
+          title: Issues
+        can_propose:
+          type: boolean
+          title: Can Propose
+      type: object
+      required:
+      - id
+      - served
+      - scope
+      - about
+      - headline
+      - sentences
+      - checked
+      - pages
+      - actions
+      - issues
+      - can_propose
+      title: VerdictCard
+      description: A verdict as the person reads it. Every sentence is server-written.
     VerificationCommand:
       properties:
         id:

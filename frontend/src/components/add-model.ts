@@ -421,6 +421,7 @@ export class AddModel extends AddAIModelModal {
     return html`<sl-dialog
       class="console-form"
       open
+      data-agent-form="model.add"
       label="Add a model"
       data-console-form
       @sl-initial-focus=${(e: Event) => {

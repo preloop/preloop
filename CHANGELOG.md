@@ -33,6 +33,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   person named run without a card (off by default).
   `PRELOOP_AGENT_REQUEST_READING=off` turns off the model reading of the
   request.
+- Preloop agent: it can take you to a page or form of the New console and fill
+  in part of it. Filled values are marked "Filled by Preloop agent" until you
+  change them. Secrets and server addresses stay empty, an invited address or a
+  budget amount is filled only when you typed it, and nothing is saved until you
+  save the form. Steps are shown one at a time and marked done from the server's
+  own records. The conversation is still there after you connect GitHub and
+  come back.
+- Preloop agent: ask whether Preloop can do something and it answers with a card
+  that says fully, partly or not found, what is missing in your setup and where
+  to go next. The server writes the card after checking the shipped capability
+  list, documentation and API operations.
+- Preloop agent: when Preloop does not do what you need, it can draft a public
+  issue. You review the exact title and text, secrets and private addresses are
+  blocked, and names from your account stay out unless you allow each one. You
+  then post it on GitHub yourself: Preloop opens GitHub's form and sends nothing.
+  Open issue titles are read every six hours to find duplicates.
+  `PRELOOP_AGENT_PUBLIC_ISSUES=false` turns that off, and with it the offer to
+  draft an issue.
+- Preloop agent: it opens with next steps for your account, such as the first
+  rule for agents that have none or a limit for spend that has none, each with
+  the page where you do it. A vague request such as "Pause a flow" gets the
+  flows you can pause and a question, not a refusal. Proposing a missing feature
+  is now something the conversation leads to after a check, not a button.
 - Every iOS alert says `mutable-content: 1`, so the app can hide the text of
   alerts for accounts the phone is not signed in to. Behind a push proxy, the
   proxy's own server has to run this version.

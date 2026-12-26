@@ -11,7 +11,12 @@ import { consoleDialogStyles } from '../styles/console-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { statusBadge } from '../utils/status-badge';
 import { recordRead } from '../views/authed/record-list';
-import { proposalPath, type Proposal } from './contribution-result';
+import {
+  handoverAddress,
+  proposalPath,
+  type Finding,
+  type Proposal,
+} from './contribution-result';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
@@ -22,7 +27,13 @@ const privateText =
   /(@|https?:|(?:sk-|gh[pousr]_|github_pat_)[\w-]+|\b(?:localhost|internal|intranet)\b|www\.|[\w-]{1,63}\.[a-z]{2,}\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|[/\\]|\b(?:secret|password|token|canary|api[ _-]?key|bearer|trace[ _-]?id)\b|[\w-]{24,}|[\w-]{0,64}[-_]\d{2,}\b|\b\d{6,}\b|[<>\[\]`]|#\d+|&(?:#?\w+);|^\s*(?:credit\s+to\b|>|#|[-*+]\s|\d+\.\s)|\*\*|__|~~|[\p{Cf}\p{Cs}])/imu;
 const likelyName = /\b[A-Z][a-z]+ [A-Z][a-z]+\b/g;
 
-/** Keep every byte visible. The server independently checks scope and identities. */
+/** GitHub refuses longer addresses, so longer text goes by clipboard. */
+const LINK_TEXT_LIMIT = 5500;
+
+/**
+ * Suspect passages for a run the bot would publish. An issue the person posts
+ * themselves is scanned by the server, which names what is blocked and why.
+ * Keep every byte visible. The server independently checks scope and identities. */
 function flagged(text: string): string[] {
   return text.split(privateText).flatMap((piece, index) => {
     if (index % 2) return [piece];
@@ -42,14 +53,15 @@ export class ContributionConfirm extends LitElement {
   @property() conversation = '';
   @property() resume = '';
   @property({ attribute: false }) issue?: Proposal;
-  @property({ type: Boolean }) teams = false;
   @query('sl-dialog') private dialog!: SlDialog;
   @state() private review?: Proposal;
   @state() private privateRun?: string;
   @state() private heading = '';
   @state() private description = '';
   @state() private credit: string | null = null;
-  @state() private kind: Proposal['kind'] = 'pull';
+  @state() private kind: Proposal['kind'] = 'issue';
+  /** Names from this account the person chose to leave in the text. */
+  @state() private keep: string[] = [];
   @state() private busy = '';
   @state() private error = '';
   @state() private denied = false;
@@ -146,6 +158,23 @@ export class ContributionConfirm extends LitElement {
         background: var(--sl-color-warning-100);
         text-decoration: underline;
       }
+      .findings {
+        margin: 0;
+        padding: var(--sl-spacing-small) 0 0;
+        border: 0;
+        border-top: 1px solid var(--console-hairline);
+      }
+      .findings legend {
+        padding: 0;
+      }
+      .findings ul {
+        margin: var(--sl-spacing-2x-small) 0 0;
+        padding: 0;
+        list-style: none;
+      }
+      .findings .check {
+        margin-top: var(--sl-spacing-x-small);
+      }
       .consequence {
         border-top: 1px solid var(--console-hairline);
         padding-top: var(--sl-spacing-small);
@@ -192,14 +221,8 @@ export class ContributionConfirm extends LitElement {
       this.controller.abort();
       this.close();
     });
-    this.heading =
-      this.issue?.title ?? (this.teams ? 'Send weekly reports to Teams' : '');
-    this.description =
-      this.issue?.description ??
-      (this.teams
-        ? 'Add Microsoft Teams as a destination for scheduled reports. Keep the same schedule options and report formats as Slack.'
-        : '');
-    this.kind = this.issue ? 'issue' : 'pull';
+    this.heading = this.issue?.title ?? '';
+    this.description = this.issue?.description ?? '';
     this.privateRun = this.issue?.id;
     if (this.resume) void this.restore();
     else if (this.heading) void this.preview();
@@ -280,8 +303,9 @@ export class ContributionConfirm extends LitElement {
     } else if (status === 409) {
       this.error = 'Review the change again.';
     } else if (status === 422) {
-      this.error =
-        'Remove private names, links, identifiers and formatting. Use plain text.';
+      this.error = this.ownPost
+        ? 'Something in the text cannot be public. Review it again.'
+        : 'Remove private names, links, identifiers and formatting. Use plain text.';
     } else this.error = 'Could not verify yet. Check again.';
   }
 
@@ -307,6 +331,7 @@ export class ContributionConfirm extends LitElement {
       this.description = row.description;
       this.credit = null;
       this.kind = row.kind;
+      this.keep = row.keep ?? [];
       this.busy = '';
       await this.preview();
     } catch (error) {
@@ -320,7 +345,21 @@ export class ContributionConfirm extends LitElement {
     if (this.busy) return this.busy;
     if (this.uncertain) return 'Check submission';
     if (this.error || blocked) return 'Retry';
-    return this.dirty ? 'Review public text' : 'Confirm public text';
+    if (this.dirty) return 'Review public text';
+    return this.ownPost ? 'Confirm and open GitHub' : 'Confirm public text';
+  }
+
+  /** The person posts this one on GitHub's own form. */
+  private get ownPost(): boolean {
+    return this.kind === 'issue' && this.review?.funding.path === 'browser';
+  }
+
+  /** Names still waiting for a decision. */
+  private get undecided(): Finding[] {
+    const kept = this.keep.map((name) => name.toLowerCase());
+    return (this.review?.flagged ?? []).filter(
+      (item) => !kept.includes(item.text.toLowerCase())
+    );
   }
 
   private async preview(): Promise<void> {
@@ -332,6 +371,7 @@ export class ContributionConfirm extends LitElement {
       description: this.description,
       kind: this.kind,
       credit: !!this.credit,
+      ...(this.keep.length ? { keep: this.keep } : {}),
     };
     const signal = this.controller.signal;
     try {
@@ -373,11 +413,17 @@ export class ContributionConfirm extends LitElement {
         row.body !==
           this.description + (row.credit ? '\n\n' + row.credit : '') ||
         row.repository !== 'preloop/preloop' ||
-        row.bot !== 'Preloop bot'
+        row.bot !== (row.funding.path === 'browser' ? null : 'Preloop bot') ||
+        (row.funding.path === 'browser' &&
+          (row.kind !== 'issue' ||
+            !!row.credit ||
+            !row.blocked ||
+            !row.flagged))
       ) {
         throw Error();
       }
       this.review = row;
+      this.keep = row.keep ?? [];
       this.dirty = false;
     } catch (error) {
       if (!signal.aborted) {
@@ -400,8 +446,20 @@ export class ContributionConfirm extends LitElement {
       review.funding.blocked
     )
       return;
+    if (this.ownPost && (review.blocked?.length || this.undecided.length))
+      return;
     this.busy = 'Checking…';
     this.error = '';
+    // A browser allows a new tab and the clipboard only within the press.
+    const tab =
+      this.ownPost && !this.uncertain ? window.open('', '_blank') : null;
+    if (tab) tab.opener = null;
+    if (
+      this.ownPost &&
+      encodeURIComponent(review.title + review.body).length > LINK_TEXT_LIMIT
+    )
+      void navigator.clipboard?.writeText(review.body).catch(() => undefined);
+    let sent = false;
     try {
       const row = this.uncertain
         ? await recordRead<Proposal>(
@@ -432,7 +490,14 @@ export class ContributionConfirm extends LitElement {
         this.uncertain = false;
         this.edit();
         this.error = 'Review the change again.';
-      } else this.close(row);
+      } else {
+        const address = handoverAddress(row);
+        if (tab && address) {
+          sent = true;
+          tab.location.href = address;
+        }
+        this.close(row);
+      }
     } catch (error) {
       if (this.controller.signal.aborted) return;
       const status = readStatus(error);
@@ -440,11 +505,15 @@ export class ContributionConfirm extends LitElement {
       this.failed(error);
       this.uncertain = !this.denied && !this.dirty;
     } finally {
+      if (!sent) tab?.close();
       this.busy = '';
     }
   }
 
   private cost(): unknown {
+    if (this.kind === 'issue' && (this.ownPost || !this.review))
+      return html`You post this on GitHub yourself. Anyone can read it, and it
+      appears under your GitHub name. It cannot be undone from here.`;
     if (this.kind === 'issue')
       return html`The Preloop bot will open a public feature issue only. No run
       is charged. There is no ship date.`;
@@ -465,9 +534,69 @@ export class ContributionConfirm extends LitElement {
       </div>`;
   }
 
+  /** What the server found in the reviewed text, and what to do about each. */
+  private findings(): unknown {
+    const row = this.review;
+    if (!this.ownPost || !row) return nothing;
+    const blocked = row.blocked ?? [];
+    const names = row.flagged ?? [];
+    return html`${
+      blocked.length
+        ? html`<div role="alert" class="findings">
+            <strong>Take this out before you can post</strong>
+            <ul>
+              ${blocked.map(
+                (item) =>
+                  html`<li>
+                    ${item.kind}${item.text ? html`: <mark>${item.text}</mark>` : nothing}
+                  </li>`
+              )}
+            </ul>
+          </div>`
+        : nothing
+    }
+    ${
+      names.length
+        ? html`<fieldset class="findings">
+            <legend>
+              These names come from your account. Tick each one that may be
+              public, or take it out of the text.
+            </legend>
+            ${names.map(
+              (item) =>
+                html`<label class="row check"
+                  ><input
+                    type="checkbox"
+                    data-keep
+                    .checked=${live(this.keep.some((name) => name.toLowerCase() === item.text.toLowerCase()))}
+                    ?disabled=${!!this.busy || this.uncertain}
+                    @change=${(event: Event) => {
+                      const on = (event.target as HTMLInputElement).checked;
+                      this.keep = [
+                        ...this.keep.filter(
+                          (name) =>
+                            name.toLowerCase() !== item.text.toLowerCase()
+                        ),
+                        ...(on ? [item.text] : []),
+                      ];
+                      // A tick is part of the signed review.
+                      this.edit();
+                      void this.preview();
+                    }}
+                  /><span
+                    >Keep <mark>${item.text}</mark> · ${item.kind}</span
+                  ></label
+                >`
+            )}
+          </fieldset>`
+        : nothing
+    }`;
+  }
+
   render(): unknown {
-    const heading = flagged(this.heading);
-    const description = flagged(this.description);
+    const server = this.kind === 'issue' && (!this.review || this.ownPost);
+    const heading = server ? [this.heading] : flagged(this.heading);
+    const description = server ? [this.description] : flagged(this.description);
     const unsafe = heading.length > 1 || description.length > 1;
     const valid = !!this.heading.trim() && !!this.description.trim() && !unsafe;
     const mark = (parts: string[]) =>
@@ -555,9 +684,10 @@ export class ContributionConfirm extends LitElement {
                     >`
                   : nothing
               }
+              ${this.findings()}
               ${unsafe ? html`<div class="preview"><b>${mark(heading)}</b><br />${mark(description)}</div>` : nothing}
               <div class="meta" role="status">
-                ${unsafe ? 'Remove the highlighted private text.' : 'No account data is attached.'}
+                ${unsafe ? 'Remove the highlighted private text.' : this.ownPost && this.review?.prepared_by === 'agent' ? 'The agent drafted this. Nothing else from your account is attached.' : 'No account data is attached.'}
               </div>
               ${
                 !this.dirty && row && !blocked
@@ -571,7 +701,7 @@ export class ContributionConfirm extends LitElement {
                   : nothing
               }
               ${
-                !this.privateRun
+                !this.privateRun && row && !this.ownPost
                   ? html`<div>
                       <sl-button
                         size="small"
@@ -591,7 +721,7 @@ export class ContributionConfirm extends LitElement {
       }
       <div slot="footer">
         ${this.error ? html`<div role="alert">${this.error}</div>` : nothing}
-        ${!this.denied && !blocked && !this.dirty && !this.uncertain ? html`<div class="meta footnote">The Preloop bot will publish this title and description on preloop/preloop. Anyone can read them.</div>` : nothing}
+        ${!this.denied && !blocked && !this.dirty && !this.uncertain ? html`<div class="meta footnote">${this.ownPost ? 'GitHub opens in a new tab with this exact text. Nothing is posted until you submit it there.' : 'The Preloop bot will publish this title and description on preloop/preloop. Anyone can read them.'}</div>` : nothing}
         <div class="actions">
           <sl-button
             size="small"
@@ -605,7 +735,7 @@ export class ContributionConfirm extends LitElement {
               ? html`<sl-button
                   size="small"
                   variant="primary"
-                  ?disabled=${(!valid && !restoreFailed) || !!this.busy}
+                  ?disabled=${(!valid && !restoreFailed) || !!this.busy || (!this.dirty && this.ownPost && (!!row?.blocked?.length || !!this.undecided.length))}
                   @click=${() => (restoreFailed ? this.restore() : this.dirty || blocked ? this.preview() : this.confirm())}
                   >${this.primaryLabel(!!blocked)}</sl-button
                 >`

@@ -14,6 +14,10 @@ from preloop.models.crud.api_usage import unpriced_execution_condition
 from preloop.schemas.flow_conversation import InteractiveSettings
 
 
+# Set on a turn whose answer the server wrote in place of the model's.
+REPLACED = "replaced"
+
+
 def _matching_execution() -> ColumnElement[bool]:
     """Require the current run to belong to the thread's own flow."""
     thread, run = models.FlowConversation, models.FlowExecution
@@ -496,8 +500,12 @@ def runtime_turn(
     finished: bool,
     error: bool,
     interrupted: bool = False,
+    replaced: bool = False,
 ) -> None:
-    """Persist a retryable answer snapshot and release the input gate."""
+    """Persist a retryable answer snapshot and release the input gate.
+
+    ``replaced`` records that the server wrote this answer, not the model.
+    """
     message = (
         db.query(models.FlowConversationMessage)
         .filter_by(conversation_id=row.id, turn=turn, execution_id=row.execution_id)
@@ -510,6 +518,8 @@ def runtime_turn(
     if interrupted and not row.end_requested:
         raise ValueError("Only an ended conversation can interrupt its turn.")
     message.answer = answer
+    if replaced:
+        message.agent_usage = {**(message.agent_usage or {}), REPLACED: True}
     message.status = "failed" if error else "completed" if finished else "working"
     if interrupted:
         message.status = "interrupted"

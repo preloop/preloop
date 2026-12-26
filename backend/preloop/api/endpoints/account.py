@@ -267,6 +267,7 @@ from preloop.services.member_scope import (
     ensure_rules_preserved,
     ensure_can_manage_agents,
 )
+from preloop.utils.audit import log_config_change
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 from preloop.utils.redaction import redact_dict
 from preloop.schemas.gateway_usage import GatewayUsageBreakdown
@@ -3347,6 +3348,15 @@ async def create_account_managed_agent(
         tool_set_id=payload.tool_set_id,
         agent_kind=payload.agent_kind,
         commit=True,
+    )
+    await run_db_off_loop(
+        lambda: log_config_change(
+            db,
+            user=current_user,
+            config_type="agent",
+            action="created",
+            new_value={"id": str(agent.id), "name": agent.display_name},
+        )
     )
     summary = crud_managed_agent.get_summary_for_account(
         db, account_id=str(account.id), agent_id=str(agent.id)
