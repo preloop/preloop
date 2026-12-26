@@ -721,6 +721,13 @@ export class InboxNeedsYou extends LitElement {
       .title .dismiss .own {
         margin: 0;
       }
+      /* Dismiss closes the item for everyone; the personal control follows. */
+      .title inbox-dismiss {
+        margin-inline-start: auto;
+      }
+      .title inbox-dismiss + :is(.own, .dismiss) {
+        margin-inline-start: 0;
+      }
       /* On a notice it is the last of the row's links, at the right edge. */
       .mine {
         flex: none;

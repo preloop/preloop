@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC
 from functools import partial
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import UUID
 
 import anyio
@@ -62,6 +62,8 @@ class Caller:
     authorize: Callable[[Any, models.ApprovalRequest], Awaitable[None]]
     #: Runs after a request was closed.
     closed: Callable[[models.ApprovalRequest], Awaitable[None]]
+    #: Runs a coroutine function with its arguments after the answer is sent.
+    later: Callable[..., None]
 
 
 def _key(item: str, prefix: str) -> UUID | None:
@@ -228,8 +230,20 @@ async def _close(caller: Caller, wanted: dict[UUID, str]) -> dict[UUID, Outcome]
     outcomes: dict[UUID, Outcome] = {}
     async with get_async_db_session() as db:
         service = ApprovalService(db, caller.base_url)
-        # One after the other. Each closing writes events and wakes callers.
+        plain, closed = await service.dismiss_plain_requests(
+            wanted,
+            account_id=caller.user.account_id,
+            user_id=caller.user.id,
+            channel=caller.channel,
+            still_shown=lambda row, seen: _still_shown(seen, row),
+        )
+        outcomes.update(cast(dict[UUID, Outcome], plain))
+        if closed:
+            caller.later(_announce, closed, caller.base_url)
+        # The rest one after the other: each ends a run or advances a plan.
         for key, revision in wanted.items():
+            if key in outcomes:
+                continue
             try:
                 row = await service.get_approval_request(key)
                 if row is None:
@@ -257,6 +271,14 @@ async def _close(caller: Caller, wanted: dict[UUID, str]) -> dict[UUID, Outcome]
                     raise
                 outcomes[key] = "forbidden" if error.status_code == 403 else "changed"
     return outcomes
+
+
+async def _announce(requests: Sequence[models.ApprovalRequest], base_url: str) -> None:
+    """Send the live events once the person has their answer."""
+    from preloop.services.approval_service import ApprovalService
+
+    async with get_async_db_session() as db:
+        await ApprovalService(db, base_url).announce_dismissed(requests)
 
 
 def _name(db: Session, caller: Caller, results: Any) -> None:

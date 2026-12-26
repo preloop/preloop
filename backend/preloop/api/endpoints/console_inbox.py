@@ -8,7 +8,15 @@ from typing import Any, Literal
 from uuid import UUID
 
 import anyio
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -674,6 +682,7 @@ class InboxDismissReceipt(BaseModel):
 def dismiss_inbox_items(
     payload: InboxDismissRequest,
     request: Request,
+    tasks: BackgroundTasks,
     current_user: models.User = Depends(get_current_active_user),
     _operator: UUID | None = Depends(reader_id),
     db: Session = Depends(get_db_session),
@@ -708,6 +717,7 @@ def dismiss_inbox_items(
             channel=approval_requests._decision_channel(request, current_user),
             authorize=authorize_request,
             closed=closed,
+            later=tasks.add_task,
         ),
         list(seen.items()),
     )
