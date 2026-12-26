@@ -1,7 +1,7 @@
 """CRUD operations for ApprovalRequest model."""
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, List, Literal, Optional, Sequence, Union
+from typing import Any, Dict, List, Literal, Optional, Sequence, Union
 from uuid import UUID
 from sqlalchemy import (
     ColumnElement,
@@ -15,7 +15,7 @@ from sqlalchemy import (
     not_,
     or_,
 )
-from sqlalchemy.dialects.postgresql import JSONPATH, array
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, array
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Query, Session, aliased, selectinload
 from sqlalchemy.future import select
@@ -926,6 +926,8 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             # record-only answers never receive a pickup acknowledgement.
             mode = self.model.tool_args[("continuation", "mode")].astext
             stopped = self.model.rule_context["caller_stopped_at"].astext
+            # The wait of an ``ask_user`` call ended, or its caller left.
+            wait_ended = self.model.rule_context["wait_ended_at"].astext
             query = query.filter(
                 self.model.status.in_(("approved", "declined")),
                 self.model.item_kind.is_not(None),
@@ -935,7 +937,11 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                     mode == "resume",
                     and_(
                         func.coalesce(func.nullif(mode, ""), "waiting") == "waiting",
-                        or_(stopped != "", self.model.dialog_shown.is_not(None)),
+                        or_(
+                            stopped != "",
+                            wait_ended != "",
+                            self.model.dialog_shown.is_not(None),
+                        ),
                     ),
                 ),
             )
@@ -1365,6 +1371,265 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                         "native_grant": {
                             "consumed_at": datetime.now(timezone.utc).isoformat(),
                             "execution_id": str(execution_id),
+                        }
+                    }
+                },
+                synchronize_session=False,
+            )
+        )
+        if commit:
+            db.commit()
+        return bool(count)
+
+    def by_ids(
+        self, db: Session, *, account_id: Any, request_ids: Sequence[Any]
+    ) -> List[ApprovalRequest]:
+        """Read a few requests of one account by id.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            request_ids: The requests of one page.
+
+        Returns:
+            The requests found.
+        """
+        if not request_ids:
+            return []
+        return list(
+            db.query(self.model).filter(
+                self.model.account_id == account_id,
+                self.model.id.in_(list(request_ids)),
+            )
+        )
+
+    def claim_continuation(
+        self,
+        db: Session,
+        *,
+        request_id: Any,
+        account_id: Any,
+        key: str,
+        claim: Dict[str, Any],
+        commit: bool = True,
+    ) -> bool:
+        """Claim what a decision does next, before anything is sent.
+
+        One conditional UPDATE on a decided request that has no claim yet,
+        so two decisions, a retry or a second person start one session.
+
+        Args:
+            db: Database session.
+            request_id: Approval request id.
+            account_id: Owning account.
+            key: ``rule_context`` key that holds the claim and the receipt.
+            claim: What is recorded while the continuation is carried out.
+            commit: Commit the update.
+
+        Returns:
+            True when this call holds the claim.
+        """
+        model = self.model
+        count = (
+            db.query(model)
+            .filter(
+                model.id == request_id,
+                model.account_id == account_id,
+                model.status.in_(("approved", "declined")),
+                func.coalesce(model.rule_context[key].astext, "") == "",
+            )
+            .update(
+                {
+                    "rule_context": func.coalesce(
+                        model.rule_context, cast({}, JSONB)
+                    ).op("||")(cast({key: claim}, JSONB))
+                },
+                synchronize_session=False,
+            )
+        )
+        if commit:
+            db.commit()
+        return bool(count)
+
+    def store_continuation(
+        self,
+        db: Session,
+        *,
+        request_id: Any,
+        account_id: Any,
+        key: str,
+        receipt: Dict[str, Any],
+        commit: bool = True,
+    ) -> None:
+        """Replace the claim of a continuation with its receipt.
+
+        Args:
+            db: Database session.
+            request_id: Approval request id.
+            account_id: Owning account.
+            key: ``rule_context`` key that holds the claim and the receipt.
+            receipt: What the decision did next.
+            commit: Commit the update.
+        """
+        model = self.model
+        db.query(model).filter(
+            model.id == request_id, model.account_id == account_id
+        ).update(
+            {
+                "rule_context": func.coalesce(model.rule_context, cast({}, JSONB)).op(
+                    "||"
+                )(cast({key: receipt}, JSONB))
+            },
+            synchronize_session=False,
+        )
+        if commit:
+            db.commit()
+
+    def mint_late_grant(
+        self,
+        db: Session,
+        *,
+        request_id: Any,
+        account_id: Any,
+        marker_key: str,
+        granted: Dict[str, Any],
+        commit: bool = True,
+    ) -> bool:
+        """Turn a late approval of a native call into one single-use grant.
+
+        One conditional UPDATE: the request must be approved, carry the
+        fingerprint marker of its call, and must not have been used. A call
+        that was still waiting and already took the approval has set
+        ``tool_result``, so it cannot be granted a second run.
+
+        Args:
+            db: Database session.
+            request_id: Approval request id.
+            account_id: Owning account.
+            marker_key: ``tool_args`` key of the call's fingerprint marker.
+            granted: What is recorded under ``rule_context["late_grant"]``.
+            commit: Commit the update.
+
+        Returns:
+            True when this call created the grant.
+        """
+        model = self.model
+        count = (
+            db.query(model)
+            .filter(
+                model.id == request_id,
+                model.account_id == account_id,
+                model.status == "approved",
+                model.tool_result.is_(None),
+                model.tool_args[marker_key]["fingerprint"].astext.isnot(None),
+                func.coalesce(model.rule_context["late_grant"].astext, "") == "",
+            )
+            .update(
+                {
+                    "rule_context": func.coalesce(
+                        model.rule_context, cast({}, JSONB)
+                    ).op("||")(cast({"late_grant": granted}, JSONB))
+                },
+                synchronize_session=False,
+            )
+        )
+        if commit:
+            db.commit()
+        return bool(count)
+
+    def late_grant_candidates(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        managed_agent_id: Any,
+        runtime_session_id: Any,
+        tool_name: str,
+        marker_key: str,
+        fingerprint: str,
+        max_age_seconds: int,
+    ) -> List[UUID]:
+        """Late approvals that still allow exactly this call, oldest first.
+
+        Bounded by the session and the hour: the same agent, the same
+        session, the same tool and fingerprint, approved at most
+        ``max_age_seconds`` ago, granted, and not yet used.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            managed_agent_id: Agent that makes the call now.
+            runtime_session_id: Session that makes the call now.
+            tool_name: Native tool name.
+            marker_key: ``tool_args`` key of the fingerprint marker.
+            fingerprint: Fingerprint of the call being made now.
+            max_age_seconds: Oldest approval (by ``resolved_at``) still valid.
+
+        Returns:
+            Request ids to try to spend.
+        """
+        model = self.model
+        oldest = datetime.utcnow() - timedelta(seconds=max(0, int(max_age_seconds)))
+        rows = (
+            db.query(model.id)
+            .filter(
+                model.account_id == account_id,
+                model.managed_agent_id == managed_agent_id,
+                model.runtime_session_id == runtime_session_id,
+                model.tool_name == tool_name,
+                model.status == "approved",
+                model.tool_result.is_(None),
+                model.resolved_at.isnot(None),
+                model.resolved_at >= oldest,
+                model.tool_args[marker_key]["fingerprint"].astext == fingerprint,
+                func.coalesce(model.rule_context["late_grant"].astext, "") != "",
+            )
+            .order_by(model.resolved_at, model.id)
+            .limit(5)
+        )
+        return [row[0] for row in rows]
+
+    def mark_used_by_waiting_call(
+        self,
+        db: Session,
+        *,
+        request_id: Any,
+        account_id: Any,
+        marker_key: str,
+        commit: bool = True,
+    ) -> bool:
+        """Record that the call that waited for this approval took it.
+
+        Same conditional UPDATE as :meth:`consume_native_grant`, without the
+        fingerprint: the waiting call is the call that was approved. After
+        it, the approval can neither be granted late nor spent again.
+
+        Args:
+            db: Database session.
+            request_id: Approval request id.
+            account_id: Owning account.
+            marker_key: ``tool_args`` key of the fingerprint marker.
+            commit: Commit the update.
+
+        Returns:
+            True when this call recorded the use.
+        """
+        model = self.model
+        count = (
+            db.query(model)
+            .filter(
+                model.id == request_id,
+                model.account_id == account_id,
+                model.status == "approved",
+                model.tool_result.is_(None),
+                model.tool_args[marker_key]["fingerprint"].astext.isnot(None),
+            )
+            .update(
+                {
+                    "tool_result": {
+                        "native_grant": {
+                            "consumed_at": datetime.now(timezone.utc).isoformat(),
+                            "by": "waiting_call",
                         }
                     }
                 },
@@ -1851,6 +2116,142 @@ async def mark_caller_stopped(
         # keep reading "waiting for approval".
         await db.flush()
         await db.run_sync(lambda sync_db: release_approval_wait(sync_db, [session_id]))
+    await db.commit()
+    await db.refresh(request)
+    return request
+
+
+#: ``rule_context`` key: when the call that asked a question stopped waiting.
+#: The question stays open; the Inbox reads its asker as not waiting.
+WAIT_ENDED_AT = "wait_ended_at"
+#: ``rule_context`` key: digest of a question, to find it when asked again.
+QUESTION_DIGEST = "question_digest"
+#: ``rule_context`` key: how often the same open question was asked.
+ASKED_COUNT = "asked_count"
+
+
+async def keep_question_open(
+    db: AsyncSession, request_id: UUID, until: datetime
+) -> Optional[datetime]:
+    """Let a pending question outlive the wait of the call that asked it.
+
+    Args:
+        db: Async session.
+        request_id: The question.
+        until: When it expires if nobody answers, naive UTC.
+
+    Returns:
+        The new expiry, or None when the question is no longer pending.
+    """
+    request = await get_approval_request_for_update_async(db, request_id)
+    if request is None or request.status != "pending":
+        return None
+    if request.expires_at is None or request.expires_at < until:
+        request.expires_at = until
+    await db.commit()
+    kept: Optional[datetime] = request.expires_at
+    return kept
+
+
+async def mark_wait_ended(
+    db: AsyncSession, request_id: UUID
+) -> Optional[models.ApprovalRequest]:
+    """Record that nothing is blocked on a pending question any more.
+
+    The call returned or its caller disconnected. The question stays open,
+    and its answer is delivered instead of read by a waiting call.
+
+    Args:
+        db: Async session.
+        request_id: The question.
+
+    Returns:
+        The open question, or None when it was decided in the meantime.
+    """
+    request = await get_approval_request_for_update_async(db, request_id)
+    if request is None or request.status != "pending":
+        return None
+    if (request.rule_context or {}).get(WAIT_ENDED_AT):
+        return request
+    request.rule_context = {
+        **(request.rule_context or {}),
+        WAIT_ENDED_AT: datetime.now(timezone.utc).isoformat(),
+    }
+    session_id = request.runtime_session_id
+    if session_id is not None:
+        from .runtime_session_turn_state import release_approval_wait
+
+        await db.flush()
+        await db.run_sync(lambda sync_db: release_approval_wait(sync_db, [session_id]))
+    await db.commit()
+    await db.refresh(request)
+    return request
+
+
+async def ask_again(
+    db: AsyncSession,
+    *,
+    account_id: Any,
+    managed_agent_id: Any,
+    api_key_id: Any,
+    digest: str,
+    until: datetime,
+    runtime_session_id: Any = None,
+) -> Optional[models.ApprovalRequest]:
+    """Find the open question an agent is asking again, and count the repeat.
+
+    The same question from the same agent, while one is open, is one item.
+    A caller waits on it again, so the mark of an ended wait is cleared. When
+    another session of the agent asks, the question becomes that session's:
+    it is the one that waits for the answer now, and an answer must not also
+    resume the session that asked first.
+
+    Args:
+        db: Async session.
+        account_id: Account of the caller.
+        managed_agent_id: The agent that asks, or None.
+        api_key_id: Its credential, which stands for the agent without one.
+        digest: Digest of the question as asked.
+        until: New expiry of the open question, naive UTC.
+        runtime_session_id: The session that asks now, if it has one.
+
+    Returns:
+        The open question with its count raised, or None when there is none.
+    """
+    row = models.ApprovalRequest
+    if managed_agent_id is None and api_key_id is None:
+        return None
+    same_asker = (
+        row.managed_agent_id == managed_agent_id
+        if managed_agent_id is not None
+        else and_(row.managed_agent_id.is_(None), row.api_key_id == api_key_id)
+    )
+    request = await db.scalar(
+        select(row)
+        .where(
+            row.account_id == account_id,
+            row.status == "pending",
+            row.tool_name == "ask_user",
+            row.execution_id.is_(None),
+            same_asker,
+            row.expires_at > datetime.utcnow(),
+            row.rule_context[QUESTION_DIGEST].astext == digest,
+        )
+        .order_by(row.requested_at.desc(), row.id.desc())
+        .limit(1)
+        .with_for_update()
+    )
+    if request is None:
+        return None
+    context = dict(request.rule_context or {})
+    count = context.get(ASKED_COUNT)
+    context[ASKED_COUNT] = (count if isinstance(count, int) and count > 0 else 1) + 1
+    context.pop(WAIT_ENDED_AT, None)
+    request.rule_context = context
+    if runtime_session_id is not None:
+        request.runtime_session_id = runtime_session_id
+    if request.expires_at is None or request.expires_at < until:
+        request.expires_at = until
     await db.commit()
     await db.refresh(request)
     return request

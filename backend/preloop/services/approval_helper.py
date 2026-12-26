@@ -420,6 +420,79 @@ async def _stamp_item_poll(request_id: Any) -> None:
         logger.debug("Item poll stamp unavailable: %s", type(exc).__name__)
 
 
+def _question_digest(
+    tool_name: str, tool_source: str, arguments: dict, caller: Any, *, filed: bool
+) -> Optional[str]:
+    """Digest of a question that outlives the wait of the call that asks it.
+
+    Only for ``ask_user`` outside a flow run. A flow run keeps its own rules:
+    it parks on the question and resumes with the answer.
+
+    Args:
+        tool_name: The tool being gated.
+        tool_source: Its source.
+        arguments: The question as asked.
+        caller: Who asks.
+        filed: The item is filed without anybody waiting on it.
+
+    Returns:
+        The digest that finds the same question when it is asked again, or
+        None for anything else.
+    """
+    import hashlib
+
+    from preloop.utils.reserved_arguments import is_reserved_argument
+
+    if (
+        tool_source != "builtin"
+        or tool_name != "ask_user"
+        or filed
+        or getattr(caller, "execution_id", None) is not None
+    ):
+        return None
+    asked = {
+        key: value
+        for key, value in arguments.items()
+        if not is_reserved_argument(key) and key != "timeout_seconds"
+    }
+    return hashlib.sha256(
+        json.dumps(asked, sort_keys=True, default=str).encode()
+    ).hexdigest()
+
+
+def _still_open(request_id: Any, open_until: Any, base_url: str) -> str:
+    """What ``ask_user`` returns when its wait ends before anybody answered.
+
+    Args:
+        request_id: The open question.
+        open_until: When it expires if nobody answers.
+        base_url: Base URL of this instance.
+
+    Returns:
+        JSON that says the question is open and how the answer arrives.
+    """
+    from preloop.services.ask_user_inband import approval_console_url
+
+    until = utc_isoformat(open_until) if open_until else None
+    return json.dumps(
+        {
+            "status": "question_open",
+            "request_id": str(request_id),
+            "open_until": until,
+            "message": (
+                "Nobody has answered yet. The question is still open (id "
+                f"{request_id}"
+                + (f", until {until}" if until else "")
+                + "). Do not ask it again and do not guess the answer. When a "
+                "person answers, the answer is delivered to this session, or "
+                "to the session that continues this work. You can also read "
+                f"it with get_approval_status(request_id='{request_id}')."
+            ),
+            "approval_console_url": approval_console_url(base_url, request_id),
+        }
+    )
+
+
 def _ends_with_caller(tool_name: str, tool_source: str, arguments: dict) -> bool:
     """Whether a held call can no longer run once its caller hung up.
 
@@ -997,6 +1070,11 @@ async def require_approval(
             if not isinstance(blocking_limit, int):
                 blocking_limit = 100
             waiting_request_id = uuid.uuid4()
+            # A question outside a flow run outlives the wait of this call.
+            question_digest = _question_digest(
+                tool_name, tool_source, arguments, caller, filed=file_only
+            )
+            question_outlives = False
             try:
                 # Create approval request and send notification
                 registry_request_id = (rule_context or {}).get(
@@ -1046,34 +1124,60 @@ async def require_approval(
                         # A built-in tool under this route also runs only when
                         # its agent asks again. A filed item runs nothing.
                         rule_context = {**(rule_context or {}), "mcp_execution": "poll"}
-                    approval_request = await approval_service.create_and_notify(
-                        request_id=waiting_request_id,
-                        account_id=account_id,
-                        tool_configuration_id=config.id if config else None,
-                        approval_workflow=workflow,
-                        tool_name=tool_name,
-                        tool_args=arguments,
-                        agent_reasoning=justification,
-                        # Attribution from the authenticated MCP caller. Without
-                        # it a gated builtin (ask_user, request_approval, any
-                        # proxied tool) landed on the approval pages with no agent,
-                        # no key and no session, and rendered as "AI agent".
-                        execution_id=caller.execution_id,
-                        managed_agent_id=caller.managed_agent_id,
-                        runtime_session_id=caller.runtime_session_id,
-                        managed_agent_name=caller.managed_agent_name,
-                        api_key_id=caller.api_key_id,
-                        rule_context={
+                    reasked = None
+                    if question_digest is not None:
+                        from preloop.models.crud.approval_request import (
+                            QUESTION_DIGEST,
+                            ask_again,
+                        )
+                        from preloop.services.continuation import QUESTION_OPEN_WINDOW
+
+                        rule_context = {
                             **(rule_context or {}),
-                            "tool_source": tool_source,
-                        },
-                        timeout_seconds=window.seconds,
-                        server_name=server_name,
-                        **(
-                            {"held_content": held_content}
-                            if held_content is not None
-                            else {}
-                        ),
+                            QUESTION_DIGEST: question_digest,
+                        }
+                        # The same question from the same agent, while one is
+                        # open, is one item with a count: it is not asked twice.
+                        reasked = await ask_again(
+                            db,
+                            account_id=account_id,
+                            managed_agent_id=caller.managed_agent_id,
+                            api_key_id=caller.api_key_id,
+                            digest=question_digest,
+                            until=datetime.utcnow() + QUESTION_OPEN_WINDOW,
+                            runtime_session_id=caller.runtime_session_id,
+                        )
+                    approval_request = (
+                        reasked
+                        or await approval_service.create_and_notify(
+                            request_id=waiting_request_id,
+                            account_id=account_id,
+                            tool_configuration_id=config.id if config else None,
+                            approval_workflow=workflow,
+                            tool_name=tool_name,
+                            tool_args=arguments,
+                            agent_reasoning=justification,
+                            # Attribution from the authenticated MCP caller. Without
+                            # it a gated builtin (ask_user, request_approval, any
+                            # proxied tool) landed on the approval pages with no agent,
+                            # no key and no session, and rendered as "AI agent".
+                            execution_id=caller.execution_id,
+                            managed_agent_id=caller.managed_agent_id,
+                            runtime_session_id=caller.runtime_session_id,
+                            managed_agent_name=caller.managed_agent_name,
+                            api_key_id=caller.api_key_id,
+                            rule_context={
+                                **(rule_context or {}),
+                                "tool_source": tool_source,
+                            },
+                            timeout_seconds=window.seconds,
+                            server_name=server_name,
+                            **(
+                                {"held_content": held_content}
+                                if held_content is not None
+                                else {}
+                            ),
+                        )
                     )
 
                 # Extract every value needed past this point into plain
@@ -1145,6 +1249,24 @@ async def require_approval(
                 # The remainder of this function (event logging, in-band
                 # delivery, polling) uses fresh short-lived sessions only.
                 await db.close()
+
+                if question_digest is not None and not timeout_approval:
+                    from preloop.models.crud.approval_request import (
+                        keep_question_open,
+                    )
+                    from preloop.services.continuation import QUESTION_OPEN_WINDOW
+
+                    # The window above is how long this call waits. The
+                    # question itself stays answerable for seven days.
+                    async with get_async_db_session() as open_db:
+                        kept_until = await keep_question_open(
+                            open_db,
+                            approval_request_id,
+                            datetime.utcnow() + QUESTION_OPEN_WINDOW,
+                        )
+                    if kept_until is not None:
+                        question_outlives = True
+                        approval_request_expires_at = kept_until
 
                 # Derive notification channel from approval_type
                 notification_channels = (
@@ -1257,6 +1379,14 @@ async def require_approval(
                             f"every {poll_interval} seconds for up to {workflow_timeout_seconds} seconds. "
                             f"When the status is 'approved', the response will include the tool execution result. "
                             f"When the status is 'declined' or 'expired', stop polling and inform the user. Do not retry the original call unless the user asks."
+                            + (
+                                " If nobody answers in that time, stop polling "
+                                "and do not ask again: the question stays open, "
+                                "and the answer is delivered to this session or "
+                                "to the session that continues this work."
+                                if question_outlives
+                                else ""
+                            )
                         ),
                         "approval_console_url": console_url,
                         "approval_mobile_link": mobile_link,
@@ -1393,6 +1523,8 @@ async def require_approval(
                             and current_request.status == "pending"
                             and elapsed >= timeout_seconds
                             and (not has_escalation or escalation_triggered)
+                            # A question outlives this wait; see below.
+                            and not question_outlives
                         ):
                             update_service = ApprovalService(poll_db, base_url)
                             # The row lock makes a decision racing the deadline
@@ -1514,6 +1646,36 @@ async def require_approval(
                         # A concurrent decision won the lock. Read its outcome.
                         continue
 
+                    if (
+                        question_outlives
+                        and elapsed >= timeout_seconds
+                        and (not has_escalation or escalation_triggered)
+                    ):
+                        from preloop.models.crud.approval_request import (
+                            mark_wait_ended,
+                        )
+
+                        # The wait is over, the question is not: it stays
+                        # open and its answer is delivered, not read here.
+                        async with get_async_db_session() as ended_db:
+                            still_open = await mark_wait_ended(
+                                ended_db, approval_request_id
+                            )
+                            if still_open is not None:
+                                await ApprovalService(
+                                    ended_db, base_url
+                                )._broadcast_approval_update(
+                                    still_open, "updated", webhook=False
+                                )
+                        if still_open is not None:
+                            return False, _still_open(
+                                approval_request_id,
+                                approval_request_expires_at,
+                                base_url,
+                            )
+                        # A decision came first. Read it on the next pass.
+                        continue
+
                     # Fallback for a park that could not be recorded at request
                     # time (the execution row was not live yet). Windows at or
                     # under the threshold never park here: should_park is
@@ -1581,7 +1743,8 @@ async def require_approval(
                                 new_expires_at = datetime.utcnow() + timedelta(
                                     seconds=timeout_seconds
                                 )
-                                fresh_request.expires_at = new_expires_at
+                                if not question_outlives:
+                                    fresh_request.expires_at = new_expires_at
                                 await escalation_db.commit()
 
                                 escalation_service = ApprovalService(
@@ -1750,6 +1913,23 @@ async def require_approval(
                                 service = ApprovalService(stopped_db, base_url)
                                 await service._broadcast_approval_update(
                                     stopped, "updated", webhook=False
+                                )
+                elif question_outlives:
+                    import anyio
+                    from preloop.models.crud.approval_request import mark_wait_ended
+
+                    with anyio.CancelScope(shield=True):
+                        # The caller disconnected. Its question stays open, and
+                        # from now on its answer is delivered: nothing reads it
+                        # from this call any more.
+                        await db.rollback()
+                        async with get_async_db_session() as ended_db:
+                            ended = await mark_wait_ended(ended_db, waiting_request_id)
+                            if ended:
+                                await ApprovalService(
+                                    ended_db, base_url
+                                )._broadcast_approval_update(
+                                    ended, "updated", webhook=False
                                 )
                 raise
             except NoteApprovalLimitError as exc:

@@ -172,6 +172,11 @@ class InboxEntry:
     # ``requested`` is when it began.
     latest: datetime | None = None
     count: int = 0
+    # What a decision on this item does next, for the reader: the default
+    # action and its alternatives (services/continuation.Plan). None when a
+    # decision continues nothing by itself, and on every row that is not a
+    # waiting approval or question.
+    if_decided: dict[str, Any] | None = None
     # Who asked: state, session_id and since. None when nobody waits for it.
     asker: dict[str, Any] | None = None
     # Why the row no longer needs a person: reason and text.
@@ -226,6 +231,7 @@ class InboxEntry:
             "case_id": self.case_id,
             "fingerprint": self.fingerprint,
             "state": self.state,
+            "if_decided": self.if_decided,
             "asker": self.asker,
             "settled": self.settled,
             "can_dismiss": self.can_dismiss,
@@ -644,12 +650,15 @@ def _caller_waits(now: datetime) -> Any:
     A flow run waits, held or parked, for as long as it lives: its end cancels
     the request. Any other caller must not have hung up or been told to ask
     again, its session must be open, and a filed question must have been read
-    a moment ago.
+    a moment ago. A question whose call stopped waiting stays open with
+    nobody held up (``wait_ended_at``, see services/continuation.caller_waits,
+    which is this rule for one row).
     """
     row = models.ApprovalRequest
     return and_(
         row.status == "pending",
         row.rule_context["caller_stopped_at"].as_string().is_(None),
+        row.rule_context["wait_ended_at"].as_string().is_(None),
         or_(
             row.execution_id.is_not(None),
             and_(
@@ -681,7 +690,8 @@ def _asker(
         The state of the caller, its session and since when.
     """
     session = row.runtime_session_id
-    stopped = (row.rule_context or {}).get("caller_stopped_at")
+    context = row.rule_context or {}
+    stopped = context.get("caller_stopped_at") or context.get("wait_ended_at")
     state, since = "unknown", None
     if waits:
         state, since = "waiting", _iso(row.requested_at)
@@ -1087,6 +1097,12 @@ def _approval_entry(
         "status": status,
         "reason": closed_reason(row),
         "dismissed_by": _dismisser(row, user, voters),
+        # What the decision did next (services/continuation.Receipt), once it
+        # is known. A claim that is still being carried out has no action.
+        "continuation": receipt
+        if isinstance(receipt := rule_context.get("continuation"), dict)
+        and receipt.get("action")
+        else None,
         "seeds_rule": seeds_rule(row, now),
         "asked_locally_on_expiry": rule_context.get("asked_locally_on_expiry") is True,
         # Names the agent only for a prompt Claude Code raised itself, so the
@@ -2876,6 +2892,14 @@ def read_page(
 
         worker_inbox.mark_delivery(db, user, page)
         worker_inbox.add_last_step(db, user, page, search)
+        # After the delivery marks: the plan decides what an answer does.
+        from preloop.services import continuation, continuation_workers
+
+        # Only for a reader who may decide: the plan is what their decision
+        # does, and it never widens what they may answer.
+        continuation.mark_if_decided(db, user, page)
+        if access.answer_workers:
+            continuation_workers.mark_if_decided(db, user, page)
     more = len(candidates) > limit
     next_cursor = (
         binding + "." + encode_cursor(page[-1].key(state)) if more and page else None

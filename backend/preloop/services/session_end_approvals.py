@@ -11,6 +11,7 @@ from typing import Any
 from preloop.config import settings
 from preloop.models.crud.session_end_approvals import left_by_ended_session
 from preloop.models.db.session import get_async_db_session
+from preloop.services import continuation
 from preloop.services.approval_service import ApprovalService
 from preloop.utils.approval_closure import SESSION_ENDED, SESSION_ENDED_DETAIL
 
@@ -40,6 +41,9 @@ async def close_left_approvals(
                     sync_db,
                     account_id=account_id,
                     runtime_session_id=runtime_session_id,
+                    # A decision that can resume the session, or start a new
+                    # one in its place, is still worth taking.
+                    usable_after_end=continuation.usable_after_end,
                 )
             )
         for request_id in ids:

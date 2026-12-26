@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Awaitable, Callable, Optional, TypeVar, Union
 
+import anyio
 import nats.errors
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
@@ -68,7 +69,7 @@ from preloop.schemas.agent_control import (
 )
 from preloop.services.sidecar_versions import REQUIRED_SIDECAR_VERSIONS
 from preloop.services.session_search_index import request_embedding
-from preloop.services import session_progress_log, talk_push
+from preloop.services import continuation_workers, session_progress_log, talk_push
 from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_AGENT_CONTROL,
     ACCOUNT_TOPIC_RUNTIME_SESSIONS,
@@ -94,12 +95,14 @@ from preloop.services.agent_control_dispatch import (
     session_matches_agent,
     TERMINAL_SESSION_REASON,
     TERMINAL_SESSION_REASON_CODE,
+    ended_subagent_refused,
     is_ended_subagent,
     native_session_id,
     control_runtime,
     native_control_session,
     live_codex_daemon_thread,
     resolve_session_control_mode,
+    resumable_worker,
     session_managed_agent,
     session_reachable_by_control,
     sidecar_owns_live_session,
@@ -1456,6 +1459,10 @@ def _timeline_attachments(agent_id: Any, attachments: Any) -> list[dict[str, Any
     return entries
 
 
+#: Follow-ups of failed resumes that are still running, kept referenced.
+_FOLLOW_UPS: set[asyncio.Task[None]] = set()
+
+
 def _persist_agent_control_result(
     db: Session,
     context: AgentControlConnectionContext,
@@ -1563,6 +1570,13 @@ def _persist_agent_control_result(
         failed=failed,
         error=error_text if isinstance(error_text, str) else None,
         commit=commit,
+    )
+    # The end of the turn ends the invocation of a continued worker.
+    continuation_workers.command_finished(
+        db,
+        command,
+        failed=failed,
+        started=not continuation_workers.is_failed_start(inbound.name, inbound.payload),
     )
     if command.runtime_session_id is not None:
         crud_runtime_session.record_control_turn(
@@ -2279,6 +2293,8 @@ def _bind_command_session(
     crud_agent_control_command.bind_session(
         db, command=command, runtime_session_id=session.id
     )
+    # A worker that a decision started again reports on its own record.
+    continuation_workers.session_bound(db, command, session.id)
     crud_runtime_session.record_control_turn(
         db, account_id=account_id, runtime_session_id=session.id
     )
@@ -2535,6 +2551,26 @@ async def managed_agent_control_websocket(
                         reason="Control ownership or credential changed",
                     )
                     break
+                failed_command = inbound.payload.get("command_id")
+                if isinstance(
+                    failed_command, str
+                ) and continuation_workers.is_failed_start(
+                    inbound.name, inbound.payload
+                ):
+                    # A session that a decision resumed did not start: one
+                    # new session replaces it, else the decision is kept.
+                    # Not awaited here: the new session is dispatched over
+                    # this same connection.
+                    follow_up = asyncio.create_task(
+                        anyio.to_thread.run_sync(
+                            continuation_workers.retry_failed_resume,
+                            connection.account_id,
+                            connection.managed_agent_id,
+                            failed_command.strip(),
+                        )
+                    )
+                    _FOLLOW_UPS.add(follow_up)
+                    follow_up.add_done_callback(_FOLLOW_UPS.discard)
                 if inbound.type in {"presence", "heartbeat", "status"}:
                     manager.record_presence(
                         connection.managed_agent_id,
@@ -2672,7 +2708,7 @@ def _resolve_existing_target(
         raise HTTPException(
             409, "Select a conversation belonging to this Codex profile"
         )
-    if is_ended_subagent(target_session):
+    if ended_subagent_refused(db, target_session):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             {"code": "session_unavailable", "message": ENDED_SUBAGENT_REASON},
@@ -2806,6 +2842,19 @@ async def _require_session_start_consent(
             else None
         )
         starts_session = current is None or current.ended_at is not None
+    if not starts_session and request.target_session_id is not None:
+        # Resuming an ended worker starts its process again, so it takes the
+        # consent a new session takes. Other targets keep their own rule.
+        target = crud_runtime_session.get_account_session(
+            db,
+            account_id=str(current_user.account_id),
+            runtime_session_id=str(request.target_session_id),
+        )
+        starts_session = (
+            target is not None
+            and is_ended_subagent(target)
+            and resumable_worker(db, target)
+        )
     if not starts_session:
         return
 
@@ -3308,7 +3357,10 @@ async def _route_managed_agent_prompt(
             cancel_notes_for = target_session.id
     identity = _existing_session_identity(target_session, agent)
     # The caller cannot select a daemon thread or a socket generation.
-    metadata = dict(request.metadata)
+    from preloop.services.continuation import client_metadata
+
+    # What ties a prompt to a decision is set by the server alone.
+    metadata = {**client_metadata(request.metadata), **request._server_metadata}
     metadata.pop("daemon_thread_id", None)
     metadata.pop("daemon_connection_id", None)
     metadata.pop("client_request_id", None)

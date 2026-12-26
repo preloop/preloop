@@ -870,10 +870,14 @@ async def test_a_built_in_call_that_hangs_up_is_marked(
             await call
         with Session(approval_db_engine) as db:
             request = db.get(models.ApprovalRequest, request_id)
-            stopped = (request.rule_context or {}).get("caller_stopped_at")
-            assert bool(stopped) is marked
+            context = request.rule_context or {}
+            assert bool(context.get("caller_stopped_at")) is marked
+            # A question is not stopped: its wait ended. It stays open and
+            # its answer is delivered instead of read by the call.
+            ended = tool_name == "ask_user"
+            assert bool(context.get("wait_ended_at")) is ended
             assert request.status == "pending"
-        assert update.await_count == int(marked)
+        assert update.await_count == int(marked or ended)
     finally:
         call.cancel()
         with Session(approval_db_engine) as db:

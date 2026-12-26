@@ -3417,6 +3417,11 @@ export interface ApprovalDecisionOptions {
   answer?: Record<string, unknown> | null;
   /** How far an approval reaches (remote-control-api §5); default `once`. */
   scope?: 'once' | 'session' | 'always' | null;
+  /**
+   * One of the ways the item lists in `if_decided`. Omitted for the default,
+   * which is also what a server without continuation plans expects.
+   */
+  continue_with?: { action: string; session_id?: string | null } | null;
 }
 
 /**

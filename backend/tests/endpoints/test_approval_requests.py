@@ -1,5 +1,6 @@
 """Tests for approval_requests API endpoints."""
 
+import json
 import asyncio
 import functools
 import importlib.util
@@ -506,17 +507,21 @@ class TestApproveRequest:
                 mock_service.get_approval_request.return_value = mock_approval_request
                 mock_approval_service.return_value = mock_service
 
-                with pytest.raises(HTTPException) as exc_info:
-                    await approval_requests.approve_request(
-                        request_id=mock_approval_request.id,
-                        decision=decision,
-                        request=mock_http_request,
-                        current_user=mock_user,
-                        db=mock_db_session,
-                    )
+                mock_approval_request.rule_context = {}
+                refused = await approval_requests.approve_request(
+                    request_id=mock_approval_request.id,
+                    decision=decision,
+                    request=mock_http_request,
+                    current_user=mock_user,
+                    db=mock_db_session,
+                )
 
-                assert exc_info.value.status_code == 400
-                assert "already" in exc_info.value.detail
+                # Still a 400 with the same detail. It is a response now, so
+                # that it can also carry what the first decision did next.
+                assert refused.status_code == 400
+                assert json.loads(refused.body) == {
+                    "detail": "Request already approved"
+                }
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

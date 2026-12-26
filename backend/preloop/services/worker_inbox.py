@@ -129,6 +129,8 @@ class AnswerDelivery:
     agent_id: UUID | None = None
     #: Set when nothing can reach the session: why, and how to resume it.
     blocked: dict[str, str | None] | None = None
+    #: The control mode's reason code, for a caller that plans by it.
+    reason_code: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """The part a reader needs before and after sending."""
@@ -178,6 +180,7 @@ def answer_delivery(
                 queued=not command or decision.queued or busy,
                 reason=decision.reason,
                 agent_id=agent.id,
+                reason_code=decision.reason_code,
             )
     ended = session.ended_at is not None and not command
     # The codes for which a note still finds a hook of an open native session.
@@ -234,8 +237,11 @@ def _given_answer(
     """What the person typed, taken back out of the stored text."""
     if note is None:
         return None
+    from preloop.services.continuation import answer_in
+
     text = note.body or ((note.envelope or {}).get("payload") or {}).get("text") or ""
-    return text.removeprefix(_parent_preface(spawn, outcome)) or None
+    # A resumed or restarted worker reads more than the answer.
+    return answer_in(text) or text.removeprefix(_parent_preface(spawn, outcome)) or None
 
 
 def _lost(note: models.AgentControlCommand | None, now: datetime) -> str | None:
@@ -353,15 +359,6 @@ def _settled(
     closed = session_supervision.closed_pull_requests(
         db, account_id, {key for keys in pulls.values() for key in keys if key}
     )
-    picked_up = session_supervision.picked_up_by_parent(
-        db,
-        account_id,
-        [
-            spawn.id
-            for spawn, outcome in rows
-            if outcome and outcome.state == "needs_owner" and spawn.parent_note_id
-        ],
-    )
     settled: dict[UUID, tuple[str, str]] = {}
     for spawn, outcome in rows:
         keys = pulls.get(spawn.id)
@@ -374,11 +371,6 @@ def _settled(
                 "Its pull request is merged or closed"
                 if one
                 else "Its pull requests are merged or closed",
-            )
-        elif spawn.id in picked_up:
-            settled[spawn.id] = (
-                "picked_up",
-                "The session that started it picked this up",
             )
         elif outcome is None and spawn.exit_code == 0 and not spawn.exit_signal:
             settled[spawn.id] = ("exited_normally", "Exited normally without a report")
@@ -702,9 +694,14 @@ def answered_entries(
         parent = sessions.get(spawn.parent_session_id)
         evidence = _evidence(spawn, outcome, "needs_owner", parent)
         reader = sessions.get(answer.note.runtime_session_id) if answer.note else None
+        from preloop.services.continuation_workers import receipt_in
+
+        receipt = receipt_in(answer.fingerprint, outcome.id) or {}
         evidence.update(
             status="approved",
-            comment=_given_answer(spawn, outcome, answer.note),
+            comment=_given_answer(spawn, outcome, answer.note) or receipt.get("answer"),
+            # What the answer did next, as the answer route returned it.
+            continuation={k: v for k, v in receipt.items() if k != "answer"} or None,
             answered_by=people.get(answer.answered_by_id),
             answer_to=_reader(
                 "worker" if reader.id == spawn.runtime_session_id else "parent",

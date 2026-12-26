@@ -385,7 +385,7 @@ def test_what_needs_nobody_any_more_moves_to_earlier(
     add: Callable[..., Worker],
     parent: models.RuntimeSession,
 ) -> None:
-    """Closed work, a picked up question and age settle a row, with a reason."""
+    """Closed work and age settle a row, with a reason."""
     now = utcnow()
     urls = [f"https://github.com/example/repo/pull/{n}" for n in (1, 2)]
     for number, state in ((1, "merged"), (2, "open")):
@@ -474,12 +474,20 @@ def test_visibility_is_that_of_worker_results(
     assert "Release conductor" not in str(rows)
     # Without that parent only the worker itself is left, and it has ended.
     assert evidence["answer_to"]["session_id"] == str(child.id)
-    assert evidence["can_answer"] is False
-    assert evidence["answer_blocked"]["message"]
-    refused = answer(client, (own_child, own_outcome))
-    assert refused.status_code == 409
-    assert refused.json()["detail"]["message"] == evidence["answer_blocked"]["message"]
+    # Nothing can start: the row says the answer is only kept, and for whom.
+    plan = rows[key(own_child)]["if_decided"]
+    assert plan["action"] == "hold" and plan["session_id"] == str(child.id)
+    assert "if it is resumed" in plan["reason"]
+    assert "Release conductor" not in str(plan)
+    assert evidence["can_answer"] is True and "answer_blocked" not in evidence
+    assert evidence["answer_delivery"]["mode"] == "note"
     assert client.get(COUNT).json()["by_kind"]["questions"] == 2
+    kept = answer(client, (own_child, own_outcome))
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["continuation"]["action"] == "hold"
+    assert kept.json()["delivered_to"]["session_id"] == str(child.id)
+    assert kept.json()["reason"] == plan["reason"]
+    assert client.get(COUNT).json()["by_kind"]["questions"] == 1
 
     assert answer(client, (hidden, hidden_outcome)).status_code == 404
     body = {"fingerprint": "x", "reason": "fixed"}
@@ -667,7 +675,19 @@ def test_an_answer_goes_to_the_parent_of_an_exited_worker(
     assert items(client, state="decided", kind="failures") == {}
     # It is an answer, not a dismissal to restore.
     assert client.get(INBOX + "/dismissed").json()["items"] == []
-    assert answer(client, worker).status_code == 409
+    # A repeat sends nothing and reads the first receipt.
+    again = answer(client, worker, "Use another branch")
+    assert again.status_code == 200 and again.json() == receipt
+    assert (
+        len(
+            crud_agent_control_command.list_notes(
+                db_session,
+                account_id=test_user.account_id,
+                runtime_session_id=parent.id,
+            )
+        )
+        == 1
+    )
 
 
 @pytest.fixture
@@ -790,7 +810,9 @@ def test_an_answer_is_a_prompt_where_an_agent_takes_prompts(
     [decided] = items(client, state="decided").values()
     assert decided["evidence"]["comment"] == "Use main"
     assert decided["evidence"]["answer_to"]["name"] == "Release conductor"
-    assert answer(client, worker).status_code == 409
+    again = answer(client, worker)
+    assert again.status_code == 200 and again.json() == receipt
+    assert db_session.query(models.AgentControlCommand).count() == 1
 
 
 def test_a_failure_cannot_be_answered(
@@ -1013,17 +1035,30 @@ def test_a_question_nobody_can_read_an_answer_to_says_so(
     add: Callable[..., Worker],
     parent: models.RuntimeSession,
 ) -> None:
-    """No answer box for a session that has ended and cannot be resumed."""
+    """With nobody to resume or start, the row says the answer is only kept."""
     worker = add("needs_owner")
     parent.ended_at = utcnow()
     db_session.flush()
-    evidence = items(client)[key(worker[0])]["evidence"]
-    assert evidence["can_answer"] is False
-    assert evidence["answer_blocked"]["message"]
-    refused = answer(client, worker)
-    assert refused.status_code == 409
-    assert refused.json()["detail"]["message"]
-    assert key(worker[0]) in items(client)
+    row = items(client)[key(worker[0])]
+    plan = row["if_decided"]
+    assert plan["action"] == "hold"
+    assert plan["reason"].startswith("No managed agent runs this session")
+    assert "if it is resumed" in plan["reason"]
+    assert [step["action"] for step in plan["alternatives"]] == ["hold"]
+    assert row["evidence"]["can_answer"] is True
+    assert row["evidence"]["answer_delivery"] == {
+        "mode": "note",
+        "queued": False,
+        "reason": plan["reason"],
+    }
+    kept = answer(client, worker)
+    assert kept.status_code == 200, kept.text
+    receipt = kept.json()
+    assert (receipt["delivery"], receipt["queued"]) == ("note", False)
+    assert receipt["continuation"]["action"] == "hold"
+    assert receipt["continuation"]["until"]
+    assert receipt["reason"] == plan["reason"]
+    assert key(worker[0]) not in items(client)
 
 
 def test_a_stale_question_is_not_answered(

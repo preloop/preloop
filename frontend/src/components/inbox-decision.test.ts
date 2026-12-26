@@ -1538,6 +1538,525 @@ describe('inbox-decision', () => {
     settle(false);
     expect(counts).to.deep.equal([]);
   });
+  describe('what a decision does next (#3597)', () => {
+    const UNTIL = '2026-12-27T14:05:00+00:00';
+    const plan = (extra: Record<string, unknown> = {}) => ({
+      action: 'resume',
+      session_id: 'session-1',
+      name: 'docs',
+      host: 'example-host',
+      reason: 'The session that asked has ended and is resumed.',
+      until: null,
+      alternatives: [
+        { action: 'start', session_id: null, name: 'Example agent' },
+        { action: 'hold', session_id: null, name: 'Record only' },
+      ],
+      ...extra,
+    });
+    const ended = { state: 'ended', session_id: 'session-1', since: null };
+    const putAway = () => {
+      for (const { id } of refusedDecisions()) putAwayRefusal(id);
+    };
+    beforeEach(putAway);
+    afterEach(putAway);
+    const planned = (
+      extra: Record<string, unknown> = {},
+      rest: Partial<InboxRow> = {},
+      evidence: Record<string, unknown> = {}
+    ): InboxRow =>
+      row(evidence, {
+        asker: ended as InboxRow['asker'],
+        if_decided: plan(extra) as InboxRow['if_decided'],
+        ...rest,
+      });
+    const receipt = (extra: Record<string, unknown> = {}) => ({
+      action: 'resume',
+      session_id: 'session-1',
+      name: 'docs',
+      host: 'example-host',
+      state: 'started',
+      reason: null,
+      fallback_from: [],
+      until: null,
+      command_id: 'command-1',
+      ...extra,
+    });
+    const labels = (el: InboxDecision): string[] =>
+      buttons(el)
+        .map((b) => b.textContent!.trim())
+        .filter(Boolean);
+    const next = (el: InboxDecision): string | undefined =>
+      el
+        .shadowRoot!.querySelector('[data-next]')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim();
+    const ways = (el: InboxDecision): string[] =>
+      Array.from(
+        el.shadowRoot!.querySelectorAll('[data-ways] sl-menu-item')
+      ).map((item) => item.textContent!.trim());
+    const pick = async (el: InboxDecision, index: number) => {
+      el.shadowRoot!.querySelector('[data-ways] sl-menu')!.dispatchEvent(
+        new CustomEvent('sl-select', {
+          detail: { item: { value: String(index) } },
+        })
+      );
+      await el.updateComplete;
+    };
+    const heardFrom = (el: InboxDecision): string[] => {
+      const heard: string[] = [];
+      el.addEventListener('inbox-decided', (event) =>
+        heard.push((event as CustomEvent<{ text: string }>).detail.text)
+      );
+      return heard;
+    };
+
+    it('draws a row from a server without plans exactly as before', async () => {
+      const el = await mount(row({}, { asker: ended as InboxRow['asker'] }));
+      expect(labels(el)).to.deep.equal(['Deny', 'Approve']);
+      expect(el.shadowRoot!.querySelector('[data-ways]')).to.equal(null);
+      expect(next(el)).to.equal(undefined);
+      expect(el.shadowRoot!.textContent).to.contain(
+        'only records your decision'
+      );
+      button(el, 'Approve').click();
+      await waitUntil(() => posts.length === 1);
+      expect(posts[0].body).not.to.have.property('continue_with');
+    });
+
+    for (const [action, approve, deny] of [
+      ['reply', 'Approve', 'Deny'],
+      ['resume', 'Approve and resume', 'Deny and resume'],
+      [
+        'start',
+        'Approve and start a new session',
+        'Deny and start a new session',
+      ],
+      ['hold', 'Approve and keep', 'Deny and keep'],
+    ] as const)
+      it(`names the effect of ${action} on both buttons and sends the default`, async () => {
+        const el = await mount(planned({ action }));
+        expect(labels(el)).to.deep.equal([deny, approve]);
+        expect(next(el)).to.equal(
+          'docs on example-host · The session that asked has ended and is resumed.'
+        );
+        expect(ways(el).at(-1)).to.equal('Record only');
+        button(el, approve).click();
+        await waitUntil(() => posts.length === 1);
+        expect(posts[0].url).to.contain('/approval-requests/req-1/approve');
+        // The default is the server's: nothing names it.
+        expect(posts[0].body).not.to.have.property('continue_with');
+      });
+
+    it('says until when a kept decision waits', async () => {
+      const el = await mount(planned({ action: 'hold', until: UNTIL }));
+      expect(next(el)).to.match(/ Kept until .+\.$/);
+    });
+
+    it('says what both answers do instead of that the call will not run', async () => {
+      const value = planned();
+      expect(requestLine(value)).to.match(
+        /^Your decision resumes docs on example-host · /
+      );
+      expect(requestLine(value)).not.to.contain('will not run');
+      const el = await mount(value);
+      const words = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+      expect(words).to.contain(
+        'The session that asked has ended. Approve and Deny both do what the line under the buttons says.'
+      );
+      expect(words).not.to.contain('only records your decision');
+      // While the agent waits the row reads as it always did.
+      expect(
+        requestLine(planned({ action: 'reply' }, { asker: null }))
+      ).to.equal(requestLine(row()));
+    });
+
+    it('offers the alternatives in a menu and sends the one picked', async () => {
+      const el = await mount(planned());
+      expect(ways(el)).to.deep.equal([
+        'Resume docs',
+        'Start a new session',
+        'Record only',
+      ]);
+      const trigger = el.shadowRoot!.querySelector<HTMLElement>(
+        '[data-ways] [slot="trigger"]'
+      )!;
+      expect(trigger.getAttribute('aria-label')).to.equal(
+        'Change what happens next'
+      );
+      const ticked = (): boolean[] =>
+        Array.from(
+          el.shadowRoot!.querySelectorAll('[data-ways] sl-menu-item')
+        ).map((item) => item.hasAttribute('checked'));
+      // The menu ticks what the buttons do now: first the default.
+      expect(ticked()).to.deep.equal([true, false, false]);
+      await pick(el, 1);
+      expect(ticked()).to.deep.equal([false, true, false]);
+      // Nothing is sent by picking: the buttons say what a press will do.
+      expect(posts.length).to.equal(0);
+      expect(labels(el)).to.deep.equal([
+        'Deny and start a new session',
+        'Approve and start a new session',
+      ]);
+      expect(next(el)).to.equal(
+        'Starts a new session of Example agent in the same directory.'
+      );
+      button(el, 'Deny and start a new session').click();
+      await waitUntil(() => posts.length === 1);
+      expect(posts[0].url).to.contain('/approval-requests/req-1/decline');
+      expect(posts[0].body.continue_with).to.deep.equal({
+        action: 'start',
+        session_id: null,
+      });
+    });
+
+    it('records only when asked to, with or without a reason', async () => {
+      const el = await mount(planned());
+      await pick(el, 2);
+      expect(labels(el)).to.deep.equal(['Record denial', 'Record approval']);
+      expect(next(el)).to.equal(
+        'Nothing is resumed or started. Your decision is recorded with the item.'
+      );
+      answer = async () =>
+        json({
+          status: 'approved',
+          continuation: receipt({
+            action: 'hold',
+            state: 'queued',
+            session_id: null,
+            name: null,
+            host: null,
+            reason: 'Recorded. Nothing was started.',
+          }),
+        });
+      const heard = heardFrom(el);
+      button(el, 'Record approval').click();
+      await waitUntil(() => heard.length === 1);
+      expect(posts[0].body.continue_with).to.deep.equal({
+        action: 'hold',
+        session_id: null,
+      });
+      expect(posts[0].body.comment).to.equal(null);
+      expect(heard[0]).to.equal(
+        'Approved stripe_create_refund. Recorded. Nothing was started.'
+      );
+    });
+
+    it('goes back to the default when the picked way is no longer offered', async () => {
+      const el = await mount(planned());
+      await pick(el, 1);
+      el.row = planned({ alternatives: [] });
+      await el.updateComplete;
+      expect(labels(el)).to.deep.equal([
+        'Deny and resume',
+        'Approve and resume',
+      ]);
+      // Another row never inherits a choice.
+      await pick(el, 1);
+      el.row = planned({}, { id: 'approval:req-2' }, { request_id: 'req-2' });
+      await el.updateComplete;
+      expect(labels(el)).to.deep.equal([
+        'Deny and resume',
+        'Approve and resume',
+      ]);
+    });
+
+    it('asks to look again when the server no longer offers the way', async () => {
+      const el = await mount(planned());
+      await pick(el, 1);
+      answer = async () =>
+        json(
+          { detail: 'This item does not offer that way of continuing.' },
+          422
+        );
+      button(el, 'Approve and start a new session').click();
+      await waitUntil(() => el.shadowRoot!.querySelector('[role="alert"]'));
+      expect(
+        el.shadowRoot!.querySelector('[role="alert"]')!.textContent
+      ).to.contain('What happens next changed');
+      expect(labels(el)).to.deep.equal([
+        'Deny and resume',
+        'Approve and resume',
+      ]);
+      expect(refusedDecisions()).to.deep.equal([]);
+    });
+
+    it('decides nothing on a plan the server refused until the row was read again', async () => {
+      const el = await mount(planned());
+      await pick(el, 1);
+      answer = async () =>
+        json(
+          { detail: 'This item does not offer that way of continuing.' },
+          422
+        );
+      button(el, 'Approve and start a new session').click();
+      await waitUntil(() => el.shadowRoot!.querySelector('[role="alert"]'));
+      // The buttons now show the default of the plan that was refused. It
+      // is not sent before the item was read again.
+      expect(posts.length).to.equal(1);
+      expect(buttons(el).every((b) => b.disabled)).to.equal(true);
+      await el.decide(true);
+      expect(posts.length).to.equal(1);
+
+      answer = async () => json({ id: 'req-1', status: 'approved' });
+      el.row = planned({
+        action: 'start',
+        session_id: null,
+        name: 'Example agent',
+        reason: 'A new session starts in the same directory.',
+        alternatives: [
+          { action: 'hold', session_id: null, name: 'Record only' },
+        ],
+      });
+      await el.updateComplete;
+      expect(labels(el)).to.deep.equal([
+        'Deny and start a new session',
+        'Approve and start a new session',
+      ]);
+      button(el, 'Approve and start a new session').click();
+      await waitUntil(() => posts.length === 2);
+      expect(posts[1].body).to.not.have.property('continue_with');
+    });
+
+    for (const [name, sent, said] of [
+      [
+        'a resume',
+        receipt(),
+        'Approved stripe_create_refund. Resumed docs on example-host.',
+      ],
+      [
+        'a new session',
+        receipt({ action: 'start', name: 'Example agent' }),
+        'Approved stripe_create_refund. Started a new session on example-host.',
+      ],
+      [
+        'a fallback',
+        receipt({ action: 'start', fallback_from: ['resume'] }),
+        'Approved stripe_create_refund. Could not resume, started a new session on example-host instead.',
+      ],
+      [
+        'a failure',
+        receipt({
+          action: 'hold',
+          state: 'failed',
+          reason: 'The machine is offline.',
+          fallback_from: ['resume', 'start'],
+        }),
+        'Approved stripe_create_refund. Could not resume or start a new session: The machine is offline.',
+      ],
+    ] as const)
+      it(`says in the line the row leaves what happened after ${name}`, async () => {
+        answer = async () => json({ status: 'approved', continuation: sent });
+        const el = await mount(planned({}, {}, { caller_stopped: true }));
+        const heard = heardFrom(el);
+        button(el, 'Approve and resume').click();
+        await waitUntil(() => heard.length === 1);
+        expect(heard[0]).to.equal(said);
+        await el.updateComplete;
+        expect(
+          el.shadowRoot!.querySelector('.readback span')!.textContent
+        ).to.equal(said);
+      });
+
+    it("says a denial went on as well, and keeps today's line while the agent waits", async () => {
+      answer = async () =>
+        json({ status: 'declined', continuation: receipt() });
+      const el = await mount(planned());
+      const heard = heardFrom(el);
+      button(el, 'Deny and resume').click();
+      await waitUntil(() => heard.length === 1);
+      expect(heard[0]).to.equal(
+        'Denied stripe_create_refund. Resumed docs on example-host.'
+      );
+      const facts = base.evidence as unknown as ApprovalEvidence;
+      const waiting = {
+        ...receipt({ action: 'reply', state: 'sent' }),
+      } as Parameters<typeof decidedText>[9];
+      expect(
+        decidedText(
+          facts,
+          false,
+          true,
+          undefined,
+          'approved',
+          '',
+          false,
+          false,
+          true,
+          waiting
+        )
+      ).to.equal('Approved stripe_create_refund.');
+      expect(
+        decidedText(
+          facts,
+          true,
+          true,
+          { answerText: 'Use main' },
+          'approved',
+          'Which branch?',
+          false,
+          false,
+          false,
+          receipt() as Parameters<typeof decidedText>[9]
+        )
+      ).to.equal(
+        'Answered “Which branch?”: Use main. Resumed docs on example-host.'
+      );
+    });
+
+    it('does not call a resumed session a call that did not run', async () => {
+      answer = async () =>
+        json({
+          status: 'approved',
+          rule_context: { caller_stopped_at: '2026-12-01T10:00:00Z' },
+          continuation: receipt(),
+        });
+      const el = await fixture<InboxDecision>(
+        html`<inbox-decision bar .row=${planned()}></inbox-decision>`
+      );
+      // The closed row names the effect, and keeps the menu for the open one.
+      expect(labels(el)).to.deep.equal([
+        'Deny and resume',
+        'Approve and resume',
+      ]);
+      expect(el.shadowRoot!.querySelector('[data-ways]')).to.equal(null);
+      expect(next(el)).to.equal(undefined);
+      button(el, 'Approve and resume').click();
+      await waitUntil(() => el.shadowRoot!.querySelector('[role="status"]'));
+      const chip = el.shadowRoot!.querySelector('[role="status"]')!;
+      expect(chip.textContent!.trim()).to.equal('Approved');
+    });
+
+    it('reads the first receipt from a repeat instead of an error', async () => {
+      answer = async () =>
+        json(
+          { detail: 'Request already approved', continuation: receipt() },
+          400
+        );
+      const el = await mount(planned());
+      const heard = heardFrom(el);
+      button(el, 'Approve and resume').click();
+      await waitUntil(() => heard.length === 1);
+      expect(heard[0]).to.equal(
+        'Already approved stripe_create_refund. Resumed docs on example-host.'
+      );
+      expect(el.shadowRoot!.querySelector('[role="alert"]')).to.equal(null);
+      expect(refusedDecisions()).to.deep.equal([]);
+    });
+
+    it('says what the other decision did when this one came too late', async () => {
+      answer = async () =>
+        json(
+          { detail: 'Request already declined', continuation: receipt() },
+          400
+        );
+      const el = await mount(planned());
+      button(el, 'Approve and resume').click();
+      await waitUntil(() => refusedDecisions().length === 1);
+      expect(refusedDecisions()[0].text).to.equal(
+        'Already denied. Your Approve did not count. Resumed docs on example-host.'
+      );
+      for (const { id } of refusedDecisions()) putAwayRefusal(id);
+    });
+
+    it('puts the effect on the send button of a question', async () => {
+      const asked = planned(
+        {},
+        { kind: 'questions', title: 'Which region?' },
+        { question: 'Which region?', options: [], allow_free_text: true }
+      );
+      const el = await mount(asked);
+      const panel = el.shadowRoot!.querySelector('question-answer-panel')!;
+      expect(panel.getAttribute('send-label')).to.equal('Send and resume');
+      await (panel as unknown as { updateComplete: Promise<unknown> })
+        .updateComplete;
+      expect(
+        panel.shadowRoot!.querySelector('.send-answer')!.textContent!.trim()
+      ).to.equal('Send and resume');
+      expect(requestLine(asked)).to.match(
+        /^Your answer resumes docs on example-host/
+      );
+      expect(
+        el
+          .shadowRoot!.querySelector('[data-ways] [slot="trigger"]')!
+          .textContent!.trim()
+      ).to.equal('Other ways');
+      await pick(el, 2);
+      expect(panel.getAttribute('send-label')).to.equal('Record answer');
+      answer = async () => json({ status: 'approved' });
+      panel.dispatchEvent(
+        new CustomEvent('question-answer', {
+          detail: { answerText: 'eu' },
+        })
+      );
+      await waitUntil(() => posts.length === 1);
+      expect(posts[0].body.continue_with).to.deep.equal({
+        action: 'hold',
+        session_id: null,
+      });
+      // A question from a server without plans keeps its words.
+      const plain = await mount(
+        row(
+          { question: 'Which region?', options: [], allow_free_text: true },
+          { kind: 'questions' }
+        )
+      );
+      expect(
+        plain
+          .shadowRoot!.querySelector('question-answer-panel')!
+          .getAttribute('send-label')
+      ).to.equal('Send answer');
+    });
+
+    it('says on a decided row what the decision did next', () => {
+      const decided = row(
+        {
+          status: 'approved',
+          did_not_run: true,
+          votes: [{ username: 'Jane Doe', approved: true }],
+          continuation: receipt(),
+        },
+        { state: 'decided' }
+      );
+      expect(decidedLine(decided)).to.contain(
+        'Approved by Jane Doe · Resumed docs on example-host'
+      );
+      expect(decidedLine(decided)).not.to.contain('stopped waiting');
+      // Without a receipt the row says what it always said.
+      expect(
+        decidedLine(
+          row({ status: 'approved', did_not_run: true }, { state: 'decided' })
+        )
+      ).to.contain('The agent had stopped waiting');
+    });
+
+    for (const width of [390, 1280])
+      it(`keeps the long buttons, the menu and the line inside ${width} px`, async () => {
+        await setViewport({ width, height: 844 });
+        try {
+          for (const compact of [true, false]) {
+            const el = await fixture<InboxDecision>(
+              html`<inbox-decision
+                ?compact=${compact}
+                .row=${planned({ action: 'start' })}
+              ></inbox-decision>`
+            );
+            await el.updateComplete;
+            expect(labels(el)).to.include('Deny and start a new session');
+            expect(next(el)).to.contain('docs on example-host');
+            expect(el.scrollWidth).to.be.at.most(width);
+            const trigger = el.shadowRoot!.querySelector<HTMLElement>(
+              '[data-ways] [slot="trigger"]'
+            )!;
+            const box = trigger.getBoundingClientRect();
+            expect(box.right).to.be.at.most(width);
+            if (width < 768) expect(box.height).to.be.at.least(44);
+          }
+        } finally {
+          await setViewport({ width: 1280, height: 900 });
+        }
+      });
+  });
+
   describe('compact touch targets', () => {
     afterEach(() => setViewport({ width: 1280, height: 900 }));
 
