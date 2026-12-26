@@ -94,8 +94,12 @@ def test_create_api_key_success(db_session_mock, mock_current_user):
         # Verify the response
         assert response.status_code == 201
         data = response.json()
-        stored = db_session_mock.add.call_args.args[0]
+        added = [call.args[0] for call in db_session_mock.add.call_args_list]
+        # The key comes first. A creation record without it may follow.
+        stored, *records = added
+        assert all(data["key"] not in str(row.details) for row in records)
         from preloop.models.crud import crud_api_key
+        from preloop.models.models import ApiKey
 
         assert stored.key is None
         assert stored.key_hash == crud_api_key.build_key_hash(data["key"])
@@ -116,10 +120,11 @@ def test_create_api_key_success(db_session_mock, mock_current_user):
         assert "last_used_at" in data
 
         # Verify the database operations were called correctly
-        db_session_mock.add.assert_called_once()
+        assert isinstance(stored, ApiKey)
+        assert not any(isinstance(row, ApiKey) for row in records)
 
         # Get the ApiKey object that was added
-        added_key = db_session_mock.add.call_args[0][0]
+        added_key = stored
 
         # Critical assertion - the ApiKey must be created with user_id
         assert hasattr(added_key, "user_id"), "ApiKey must have user_id attribute"

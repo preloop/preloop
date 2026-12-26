@@ -7176,6 +7176,7 @@ export class PreloopFlowForm extends LitElement {
           ${!this.creation || this.triggerType === 'chat' ? chatOptions : nothing}
           <div style="margin-bottom: var(--sl-spacing-large);">
             <sl-radio-group
+              data-agent-field=${this.creation ? 'trigger' : nothing}
               label="Trigger type"
               value=${this.triggerType}
               @sl-change=${(e: any) =>
@@ -7265,6 +7266,7 @@ export class PreloopFlowForm extends LitElement {
                               <sl-select
                                 label="Tracker"
                                 data-field="tracker"
+                                data-agent-field=${this.creation ? 'tracker' : nothing}
                                 ?required=${!(this.reviewChanges || this.missingProjectTracker) || !this.triggerUnchangedSinceLoad()}
                                 placeholder="Select a tracker"
                                 .value=${this.flow.trigger_event_source || ''}
@@ -7274,6 +7276,7 @@ export class PreloopFlowForm extends LitElement {
                                 ${this.trackers.map(
                                   (t) =>
                                     html`<sl-option
+                                      data-agent-name=${t.name}
                                       .value=${t.id}
                                       ?disabled=${!!this.creation && (t.is_valid === false || t.is_active === false)}
                                       >${t.name}
@@ -7683,6 +7686,11 @@ export class PreloopFlowForm extends LitElement {
             class="prompt"
             ${ref(this.bindPromptResize)}
             label=${this.creation ? 'Prompt' : 'Prompt template'}
+            data-agent-field=${this.creation ? 'prompt' : nothing}
+            ?data-agent-default=${
+              (this.flow.prompt_template || '') ===
+              (this.creation?.preset?.prompt_template || '')
+            }
             rows="6"
             placeholder="System instruction that directs the agent's goal..."
             .value=${this.flow.prompt_template || ''}

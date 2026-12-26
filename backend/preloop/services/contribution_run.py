@@ -2,9 +2,11 @@
 
 import hmac
 import re
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
+from urllib.parse import quote as quote_text, urlencode
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -21,11 +23,21 @@ from preloop.models.crud import (
 from preloop.services import (
     builtin_conversation as agent,
     contribution_publisher as public,
+    contribution_text,
 )
 from preloop.services.agent_holds import digest
 
 REVIEW = "Review the change again."
 PRIVATE = "Remove the highlighted private text."
+# An issue the person submits on GitHub's own form, as themselves.
+BROWSER = "browser"
+HANDED_OVER = "handed_over"
+KEEP = "Remove or keep each highlighted name."
+# A link longer than this is cut off by some browsers and by GitHub.
+MAX_LINK = 6000
+ISSUE_LINK = re.compile(
+    r"https://github\.com/preloop/preloop/issues/(\d{1,9})/?(?:#[\w-]*)?"
+)
 MISSING = "This draft belongs to another person or an account you left."
 
 
@@ -130,8 +142,88 @@ def funding(
         ):
             reason = "runner"
     if not reason and not resources.publisher:
-        reason = "publisher"
+        if kind == "issue":
+            # The person submits it on GitHub themselves. Nothing is sent
+            # from here, so nothing has to be configured or funded.
+            quote["path"] = BROWSER
+        else:
+            reason = "publisher"
     return dict(**quote, blocked=reason)
+
+
+def public_names(
+    db: Session, user: models.User, state: dict[str, Any]
+) -> dict[str, str]:
+    """List the names a person decides about, by what each one is.
+
+    Built from this account and compared on this server only.
+    """
+    names = {}
+    for name in (user.full_name, user.username):
+        if name:
+            names[name] = "Your name"
+    if state["account"]:
+        names[state["account"]] = "Your organization"
+    for name, kind in contribution.account_names(db, user.account_id).items():
+        names.setdefault(name, kind)
+    return names
+
+
+def browser_findings(
+    db: Session, user: models.User, state: dict[str, Any], text: dict[str, Any]
+) -> tuple[list[contribution_text.Finding], list[contribution_text.Finding]]:
+    """Scan the exact title and description for what is blocked or flagged."""
+    blocked = contribution_text.blocked(text["title"])
+    blocked += [
+        item
+        for item in contribution_text.blocked(text["description"])
+        if item not in blocked
+    ]
+    if "\n" in text["title"]:
+        blocked.append(contribution_text.Finding("A title of more than one line", ""))
+    flagged = contribution_text.flagged(
+        text["title"] + "\n" + text["description"], public_names(db, user, state)
+    )
+    return blocked, flagged
+
+
+def handover(row: models.Contribution) -> dict[str, Any]:
+    """Build GitHub's own new-issue page from the approved bytes.
+
+    Returns:
+        The address, and whether the text was too long for it. The person
+        then pastes the text, which the console puts on their clipboard.
+    """
+    data = row.review
+    base = f"https://github.com/{public.REPOSITORY}/issues/new?"
+    whole = base + urlencode(
+        {"title": data["title"], "body": data["body"]}, quote_via=quote_text
+    )
+    if len(whole) <= MAX_LINK:
+        return {"url": whole, "paste": False}
+    return {
+        "url": base + urlencode({"title": data["title"]}, quote_via=quote_text),
+        "paste": True,
+    }
+
+
+def report_link(db: Session, row: models.Contribution, url: str) -> None:
+    """Keep the link a person pasted back. Nothing is read from GitHub.
+
+    Raises:
+        HTTPException: The proposal was not handed over, or the link is not
+            an issue of the public repository.
+    """
+    match = ISSUE_LINK.fullmatch(url.strip())
+    if row.status != HANDED_OVER:
+        raise HTTPException(409, REVIEW)
+    if not match:
+        raise HTTPException(
+            422, f"Paste a link that starts with github.com/{public.REPOSITORY}/issues/"
+        )
+    row.result = {**row.result, "reported": int(match[1])}
+    contribution.save(db, row)
+    db.commit()
 
 
 def signature(row: models.Contribution) -> str:
@@ -185,12 +277,17 @@ def preview(
     description: str,
     credit: bool,
     kind: public.Kind,
+    keep: Sequence[str] = (),
 ) -> None:
     """Replace a private draft. Each edit invalidates every earlier review."""
     now = datetime.now(UTC)
     private_run = row.review.get("private_run")
     if private_run and kind != "issue":
         raise HTTPException(409, "Private code requires a separate public issue.")
+    quoted = funding(db, user, state, resources, kind, now)
+    if quoted.get("path") == BROWSER:
+        _browser_preview(db, user, row, state, title, description, keep, quoted, now)
+        return
     line = credit_line(user) if credit else None
     if credit and not line:
         raise HTTPException(422, "A public credit name is unavailable.")
@@ -212,10 +309,69 @@ def preview(
         kind=kind,
         key=uuid4().hex,
         scope=state["revision"],
-        funding=funding(db, user, state, resources, kind, now),
+        funding=quoted,
     )
     row.revision = signature(row)
     contribution.save(db, row)
+
+
+def _browser_preview(
+    db: Session,
+    user: models.User,
+    row: models.Contribution,
+    state: dict[str, Any],
+    title: str,
+    description: str,
+    keep: Sequence[str],
+    quoted: dict[str, Any],
+    now: datetime,
+) -> None:
+    """Sign a draft for GitHub's own form, with what still stands in its way.
+
+    A draft with blocked text is stored so the person can see and fix it. It
+    cannot be confirmed. Only names that are really in the text can be kept.
+    """
+    description = description.replace("\r\n", "\n").replace("\r", "\n")
+    text = {"title": title, "description": description}
+    blocked, flagged = browser_findings(db, user, state, text)
+    wanted = {name.lower() for name in keep}
+    row.expires_at = now + timedelta(minutes=15)
+    row.review = dict(
+        **text,
+        credit=None,
+        body=description,
+        private_run=row.review.get("private_run"),
+        prepared_by=row.review.get("prepared_by", "person"),
+        repository=public.REPOSITORY,
+        bot=None,
+        fork=None,
+        kind="issue",
+        key=uuid4().hex,
+        scope=state["revision"],
+        funding=quoted,
+        blocked=[asdict(item) for item in blocked],
+        flagged=[asdict(item) for item in flagged],
+        keep=[item.text for item in flagged if item.text.lower() in wanted],
+    )
+    row.revision = signature(row)
+    contribution.save(db, row)
+
+
+def _browser_check(
+    db: Session, user: models.User, row: models.Contribution, state: dict[str, Any]
+) -> None:
+    """Scan the approved bytes again. A new name in the account counts too.
+
+    Raises:
+        HTTPException: Something is blocked, or a name was not kept.
+    """
+    data = row.review
+    blocked, flagged = browser_findings(db, user, state, data)
+    if blocked or data["body"] != data["description"]:
+        raise HTTPException(422, PRIVATE)
+    kept = {name.lower() for name in data["keep"]}
+    if any(item.text.lower() not in kept for item in flagged):
+        raise HTTPException(422, KEEP)
 
 
 def confirm(
@@ -244,6 +400,13 @@ def confirm(
         or state["revision"] != data["scope"]
     ):
         raise HTTPException(409, REVIEW)
+    if quote.get("path") == BROWSER:
+        _browser_check(db, user, row, state)
+        # The end of what this server does. The person submits it on GitHub.
+        row.status, row.confirmed_at = HANDED_OVER, now
+        contribution.save(db, row)
+        db.commit()
+        return False
     validate(data, user, state)
     row.status = "confirmed"
     if data["kind"] == "pull" and quote["mode"] == "cloud":

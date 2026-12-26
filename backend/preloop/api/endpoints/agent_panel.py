@@ -8,7 +8,7 @@ from model text, so a reply that imitates a card or a receipt renders as text.
 import hashlib
 import json
 from datetime import UTC, datetime
-from typing import Any, Literal, get_args
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
@@ -31,8 +31,15 @@ from preloop.api.endpoints.access_requests import Reason, _status
 from preloop.api.endpoints.tool_sets import _translate_errors
 from preloop.models.db.session import get_db_session
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
-from preloop.services import action_inverse
-from preloop.services import agent_suggestions
+from preloop.services import (
+    action_inverse,
+    agent_guide,
+    agent_openers,
+    agent_setup,
+    agent_suggestions,
+    agent_verdict,
+    console_destinations,
+)
 from preloop.services import builtin_conversation as agent
 from preloop.services import conversation_progress
 from preloop.services.contribution_status import current_status
@@ -57,6 +64,8 @@ class PanelSuggestion(BaseModel):
     destination: agent_suggestions.Destination
     draft: dict[str, str] = Field(default_factory=dict)
     revision: str
+    # The person's own words only asked to go there, so no click is needed.
+    move: bool = False
 
 
 class PanelMessage(BaseModel):
@@ -64,7 +73,8 @@ class PanelMessage(BaseModel):
 
     id: UUID
     turn: int
-    input_source: Literal["typed", "voice"]
+    # ``server`` marks a turn whose text the server wrote after the last step.
+    input_source: Literal["typed", "voice", "server"]
     text: str
     answer: str
     status: str
@@ -96,6 +106,72 @@ class PanelForm(BaseModel):
     title: str
     withheld: list[str]
     revision: str
+
+
+class PanelField(BaseModel):
+    """One value a form will open with, named as the form names it."""
+
+    name: str
+    label: str
+    value: str
+    shown: str
+
+
+class PanelStep(BaseModel):
+    """One stored step. Everything but ``sentence`` is server-written."""
+
+    id: UUID
+    destination: console_destinations.Destination
+    # open: act on it now. done: the server's records show it.
+    state: Literal["open", "done"]
+    fields: list[PanelField]
+    withheld: list[str]
+    # What the agent never fills on this form.
+    never: str | None
+    # The agent's words, shown as plain text beside the card.
+    sentence: str
+    # The done line, for example "Tracker added: Support".
+    line: str | None = None
+    position: int
+    total: int
+    move: bool = False
+
+
+class PanelGuide(BaseModel):
+    """The latest steps of the conversation, one open step at a time."""
+
+    turn: int
+    revision: str
+    steps: list[PanelStep]
+    expired: bool = False
+    # Every form step is done and the agent has not been told yet.
+    can_continue: bool = False
+
+
+class PanelVerdict(BaseModel):
+    """A checked verdict and the turn it belongs to."""
+
+    turn: int
+    card: agent_verdict.VerdictCard
+
+
+class PanelOpener(BaseModel):
+    """One next step for this account. Every word is the server's."""
+
+    id: str
+    fact: str
+    action: str
+    destination: console_destinations.Destination
+    label: str
+    fields: dict[str, str] = Field(default_factory=dict)
+
+
+class PanelOpening(BaseModel):
+    """What a greeting or "what can you do" is answered with, at once."""
+
+    turn: int
+    revision: str
+    steps: list[PanelOpener]
 
 
 class PanelChange(BaseModel):
@@ -147,6 +223,9 @@ class PanelEvents(BaseModel):
     messages: list[PanelMessage]
     holds: list[PanelHold]
     forms: list[PanelForm] = Field(default_factory=list)
+    guide: PanelGuide | None = None
+    verdicts: list[PanelVerdict] = Field(default_factory=list)
+    openings: list[PanelOpening] = Field(default_factory=list)
     can_propose: bool = False
     contribution_draft: UUID | None = None
     contribution: dict[str, str] | None = None
@@ -238,10 +317,8 @@ def _suggestion(
         destination=found.destination,
         draft=found.draft,
         revision=state["revision"],
+        move=agent_suggestions.asks_to_go(message.text),
     )
-
-
-_DESTINATIONS = frozenset(get_args(agent_suggestions.Destination))
 
 
 def _forms(
@@ -259,7 +336,7 @@ def _forms(
     result = []
     for offer in offers[:5]:
         destination = offer.get("form")
-        if destination not in _DESTINATIONS:
+        if destination not in console_destinations.registry():
             continue
         material = json.dumps(
             [str(message.id), state["revision"], offer.get("operation_id"), destination]
@@ -274,6 +351,130 @@ def _forms(
             )
         )
     return result
+
+
+def _guide(
+    state: dict[str, Any],
+    latest: models.FlowConversationMessage,
+    rows: list[models.AgentGuideStep],
+) -> PanelGuide | None:
+    """Show the done lines of the latest proposal and the step that is open.
+
+    A page has nothing to finish, so it is shown together with the step after
+    it and disappears once that one is done.
+    """
+    if not rows:
+        return None
+    registry = console_destinations.registry()
+    batch = [
+        row
+        for row in rows
+        if row.batch == rows[-1].batch and row.destination in registry
+    ]
+    done = [row.position for row in batch if row.state == "done"]
+    visible = [
+        row
+        for row in batch
+        if row.state == "done"
+        or (row.state == "open" and row.position > max(done, default=-1))
+    ]
+    # Only the turn that asked to go somewhere moves the console by itself.
+    asked = bool(
+        batch
+        and batch[0].turn == latest.turn
+        and not done
+        and latest.input_source != "server"
+        and (
+            agent_suggestions.asks_to_go(latest.text)
+            or (latest.agent_intent or {}).get("kind") == "navigate"
+        )
+    )
+    steps = []
+    for row in visible:
+        spec = registry[row.destination]
+        steps.append(
+            PanelStep(
+                id=row.id,
+                destination=row.destination,
+                state="done" if row.state == "done" else "open",
+                fields=[
+                    PanelField(
+                        name=name,
+                        label=spec.fields[name].label,
+                        value=value,
+                        shown=console_destinations.shown(spec.fields[name], value),
+                    )
+                    for name, value in row.fields.items()
+                    if name in spec.fields
+                ],
+                withheld=row.withheld,
+                never=spec.never,
+                sentence=row.sentence,
+                line=agent_guide.line(row) if row.state == "done" else None,
+                position=row.position + 1,
+                total=len(batch),
+                move=asked and row is visible[0],
+            )
+        )
+    # An unread page before a finished form is not a step that ran out.
+    expired = any(
+        row.state == "expired" and row.position > max(done, default=-1) for row in batch
+    )
+    if not steps and not expired:
+        return None
+    return PanelGuide(
+        turn=batch[0].turn,
+        revision=state["revision"],
+        steps=steps,
+        expired=expired,
+        can_continue=agent_guide.finished(rows),
+    )
+
+
+def _verdicts(
+    setup: agent_setup.Setup, turns: list[models.FlowConversationMessage]
+) -> list[PanelVerdict]:
+    """Write the card of every stored verdict from the person's access now."""
+    return [
+        PanelVerdict(turn=message.turn, card=agent_verdict.card(entry, setup))
+        for message in turns
+        for entry in (message.agent_usage or {}).get(agent_verdict.VERDICTS, [])
+    ]
+
+
+def _openings(
+    db: Session,
+    user: models.User,
+    state: dict[str, Any],
+    turns: list[models.FlowConversationMessage],
+) -> list[PanelOpening]:
+    """Show the stored next steps this person may still see and open."""
+    stored = [
+        (message.turn, steps)
+        for message in turns
+        if (steps := agent_openers.shown(message.agent_usage))
+    ]
+    if not stored or not state["available"]:
+        return []
+    ways = agent_setup.access(db, user)
+    registry = console_destinations.registry()
+    return [
+        PanelOpening(
+            turn=turn,
+            revision=state["revision"],
+            steps=[
+                PanelOpener(
+                    **step,
+                    label=registry[step["destination"]].label
+                    if registry[step["destination"]].form
+                    else f"Open {registry[step['destination']].label}",
+                )
+                for step in steps
+                if agent_openers.visible(ways, step["id"], step["destination"])
+            ],
+        )
+        for turn, steps in stored
+    ]
 
 
 def _changes(
@@ -362,7 +563,9 @@ def conversation_events(
         PanelMessage(
             id=m.id,
             turn=m.turn,
-            input_source="voice" if m.input_source == "voice" else "typed",
+            input_source=m.input_source
+            if m.input_source in {"voice", "server"}
+            else "typed",
             text=m.text,
             answer=m.answer,
             status=m.status,
@@ -410,6 +613,18 @@ def conversation_events(
         if row.status != "held" or "plan_id" not in row.payload
     ]
     forms = _forms(state, turns[-1]) if turns else []
+    guide = None
+    live = state["available"] and thread.state not in {"ended", "failed"}
+    if turns and live and not thread.end_requested:
+        # The one place this read writes: a step is done when the server's own
+        # records show it, and the next one opens without a model call.
+        guide = _guide(state, turns[-1], agent_guide.advance(db, thread.id))
+    verdicts = (
+        _verdicts(agent_setup.read(db, current_user), turns)
+        if state["available"]
+        and any((m.agent_usage or {}).get(agent_verdict.VERDICTS) for m in turns)
+        else []
+    )
     # Discard open reviews when either operation or preview rights change,
     # even if the owner can still read this conversation's history.
     review_scope = None
@@ -435,6 +650,14 @@ def conversation_events(
         )
     changes = _changes(db, current_user, thread)
     proposal = contribution.latest(db, thread) if state["available"] else None
+    if (
+        proposal
+        and turns
+        and proposal.confirmed_at >= turns[-1].created_at.replace(tzinfo=UTC)
+    ):
+        # The person already acted on this answer. Do not offer it again.
+        for verdict in verdicts:
+            verdict.card.can_propose = False
     snapshot = PanelEvents(
         can_propose=state["available"],
         contribution_draft=contribution.saved(db, thread)
@@ -461,6 +684,9 @@ def conversation_events(
         messages=messages,
         holds=holds,
         forms=forms,
+        guide=guide,
+        verdicts=verdicts,
+        openings=_openings(db, current_user, state, turns),
         plan=plan,
         review_scope=review_scope,
         changes=changes,

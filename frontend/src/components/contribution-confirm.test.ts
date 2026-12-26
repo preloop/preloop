@@ -9,7 +9,11 @@ import type {
   PreloopAgentPanel,
 } from './preloop-agent-panel';
 import type { ContributionConfirm } from './contribution-confirm';
-import type { Proposal, ContributionResult } from './contribution-result';
+import {
+  handoverAddress,
+  type Proposal,
+  type ContributionResult,
+} from './contribution-result';
 import './preloop-agent-panel';
 import './inbox-notice';
 
@@ -38,6 +42,25 @@ const thread: AgentEvents = {
   holds: [],
   changes: [],
   can_propose: true,
+  // A checked "not found" verdict on the latest turn opens the offer.
+  verdicts: [
+    {
+      turn: 1,
+      card: {
+        id: '99999999-2222-4333-8444-555555555555',
+        served: 'not_found',
+        scope: 'in',
+        about: 'goal',
+        headline: 'I could not find this in Preloop 1.0.0',
+        sentences: ['No open public issue asks for the same thing.'],
+        checked: [],
+        pages: [],
+        actions: [],
+        issues: [],
+        can_propose: true,
+      },
+    },
+  ],
   revision: 'one',
 };
 function response(data: unknown, status = 200): Response {
@@ -83,7 +106,7 @@ describe('Private contribution review and verified receipts', () => {
       title: 'Schedule weekly reports',
       description: body,
       body,
-      kind: 'pull',
+      kind: 'issue',
       credit: null,
       credit_line: 'Credit to Contributor',
       repository: 'preloop/preloop',
@@ -124,7 +147,7 @@ describe('Private contribution review and verified receipts', () => {
           ...row,
           status: 'opened',
           number: 101,
-          url: 'https://github.com/preloop/preloop/pull/101',
+          url: 'https://github.com/preloop/preloop/issues/101',
         };
         if (lost) throw new TypeError('timeout');
       }
@@ -143,15 +166,35 @@ describe('Private contribution review and verified receipts', () => {
       ></preloop-agent-activity>`
     );
   }
+  /** The person types what is missing. Nothing is prefilled for them. */
+  async function write(
+    el: ContributionConfirm,
+    description = body,
+    title = 'Schedule weekly reports'
+  ): Promise<void> {
+    await el.updateComplete;
+    for (const [selector, value] of [
+      ['input', title],
+      ['textarea', description],
+    ]) {
+      const field = find<HTMLInputElement>(el, selector);
+      field.value = value;
+      field.dispatchEvent(new Event('input'));
+    }
+    await el.updateComplete;
+  }
   async function open(): Promise<ContributionConfirm> {
     const host = await mount();
     expect(calls).to.be.empty;
     find(host, '[data-testid=agent-propose]').click();
     await host.updateComplete;
     const dialog = find<ContributionConfirm>(host, 'contribution-confirm');
+    await write(dialog);
+    action(dialog, 'Review public text')!.click();
     await waitUntil(
       () =>
         !!action(dialog, 'Confirm public text') ||
+        !!action(dialog, 'Confirm and open GitHub') ||
         !!action(dialog, 'Retry') ||
         !!find(dialog, '[role=alert]')
     );
@@ -177,7 +220,22 @@ describe('Private contribution review and verified receipts', () => {
     return el;
   }
   it('only offers a proposal when the server enables it and the turn is complete', async () => {
-    for (const override of [{ can_propose: false }, { pending_turn: true }]) {
+    for (const override of [
+      { can_propose: false },
+      { pending_turn: true },
+      { verdicts: [] },
+      {
+        verdicts: [
+          {
+            turn: 1,
+            card: {
+              ...(thread.verdicts![0] as { card: object }).card,
+              can_propose: false,
+            },
+          },
+        ],
+      },
+    ]) {
       const host = await mount({ ...thread, ...override });
       expect(find(host, '[data-testid=agent-propose]')).to.be.null;
     }
@@ -242,10 +300,10 @@ describe('Private contribution review and verified receipts', () => {
       () =>
         activity.shadowRoot!.activeElement?.localName === 'contribution-confirm'
     );
-    await waitUntil(
-      () =>
-        !!action(find(activity, 'contribution-confirm'), 'Confirm public text')
-    );
+    const dialog = find<ContributionConfirm>(activity, 'contribution-confirm');
+    await write(dialog);
+    action(dialog, 'Review public text')!.click();
+    await waitUntil(() => !!action(dialog, 'Confirm public text'));
     await sendKeys({ press: 'Escape' });
     await waitUntil(
       () =>
@@ -298,8 +356,8 @@ describe('Private contribution review and verified receipts', () => {
     await el.updateComplete;
     expect(credit.checked).to.be.true;
     delete row.funding.blocked;
-    await review(el, 'Review a public issue instead');
-    expect(calls[1].data).to.include({ kind: 'issue', credit: false });
+    await review(el, 'Review a pull request');
+    expect(calls[1].data).to.include({ kind: 'pull', credit: false });
     const words = row.title + '\n' + row.description;
     expect(find(el, '.preview').textContent).to.equal(words);
     expect(credit.checked).to.be.false;
@@ -308,12 +366,12 @@ describe('Private contribution review and verified receipts', () => {
     await el.updateComplete;
     expect(find(el, '.preview')).not.to.exist;
     await review(el);
-    expect(calls[2].data).to.include({ kind: 'issue', credit: true });
+    expect(calls[2].data).to.include({ kind: 'pull', credit: true });
     expect(find(el, '.preview').textContent).to.equal(
       words + '\n\n' + row.credit_line
     );
-    await review(el, 'Review a pull request');
-    expect(calls[3].data).to.include({ kind: 'pull', credit: false });
+    await review(el, 'Review a public issue instead');
+    expect(calls[3].data).to.include({ kind: 'issue', credit: false });
     expect(credit.checked).to.be.false;
     expect(find(el, '.preview').textContent).to.equal(words);
     expect(calls.some((c) => c.path.endsWith('/confirm'))).to.be.false;
@@ -593,7 +651,7 @@ describe('Private contribution review and verified receipts', () => {
     expect(calls.length).to.equal(1);
     row.credit = row.credit_line!;
     const host = await mount({ ...thread, contribution_draft: proposal });
-    action(host, 'Resume private draft')!.click();
+    action(host, 'Review the draft')!.click();
     await host.updateComplete;
     const resumed = find<ContributionConfirm>(host, 'contribution-confirm');
     await waitUntil(() => !!action(resumed, 'Keep draft'));
@@ -649,6 +707,178 @@ describe('Private contribution review and verified receipts', () => {
     setConsoleSession(null);
     await host.updateComplete;
     expect(find(host, 'contribution-confirm')).not.to.exist;
+  });
+  describe('an issue the person posts on GitHub themselves', () => {
+    let tab: { opener: unknown; location: { href: string }; close: () => void };
+    let opened: sinon.SinonStub;
+    let findings: Pick<Proposal, 'blocked' | 'flagged'>;
+    const address = (title: string, text: string): string =>
+      'https://github.com/preloop/preloop/issues/new?title=' +
+      encodeURIComponent(title) +
+      '&body=' +
+      encodeURIComponent(text);
+    beforeEach(() => {
+      findings = { blocked: [], flagged: [] };
+      tab = { opener: window, location: { href: '' }, close: sinon.spy() };
+      opened = sinon.stub(window, 'open').returns(tab as unknown as Window);
+      row = {
+        ...row,
+        bot: null,
+        credit_line: null,
+        prepared_by: 'person',
+        funding: { mode: 'cloud', path: 'browser' },
+      };
+      (window.fetch as sinon.SinonStub).callsFake(
+        async (input: unknown, init?: RequestInit) => {
+          const path = String(input);
+          if (!path.includes('/contribution/')) return response({});
+          const data = init?.body ? JSON.parse(String(init.body)) : undefined;
+          calls.push({ path, method: init?.method ?? 'GET', data });
+          if (error) return response({}, error);
+          if (data?.title)
+            row = {
+              ...row,
+              ...findings,
+              title: data.title,
+              description: data.description,
+              body: data.description,
+              keep: (data.keep ?? []) as string[],
+              revision: String(calls.length).repeat(64),
+            };
+          if (path.endsWith('/confirm'))
+            row = {
+              ...row,
+              status: 'handed_over',
+              handover: { url: address(row.title, row.body), paste: false },
+            };
+          if (path.endsWith('/link'))
+            row = {
+              ...row,
+              reported_url: 'https://github.com/preloop/preloop/issues/12',
+            };
+          return response(row);
+        }
+      );
+    });
+    it('opens GitHub’s form with exactly the approved text and sends nothing itself', async () => {
+      const el = await open();
+      const words = el.shadowRoot!.textContent!;
+      expect(words).to.contain('You post this on GitHub yourself');
+      expect(words).to.contain('appears under your GitHub name');
+      expect(words).not.to.contain('Preloop bot');
+      expect(find(el, 'input[type=checkbox]')).not.to.exist;
+      expect(action(el, 'Review a pull request')).not.to.exist;
+      expect(opened.called).to.be.false;
+      action(el, 'Confirm and open GitHub')!.click();
+      await waitUntil(() => !!tab.location.href);
+      const url = new URL(tab.location.href);
+      expect(url.origin + url.pathname).to.equal(
+        'https://github.com/preloop/preloop/issues/new'
+      );
+      expect(url.searchParams.get('title')).to.equal(row.title);
+      expect(url.searchParams.get('body')).to.equal(body);
+      expect(tab.opener).to.equal(null);
+      expect(opened.calledOnce).to.be.true;
+      expect(calls.every((c) => c.path.startsWith('/api/'))).to.be.true;
+    });
+    it('opens nothing when the address is not the approved text on that page', async () => {
+      const el = await open();
+      for (const url of [
+        address('Another title', body),
+        address('Schedule weekly reports', body + '.'),
+        address('Schedule weekly reports', body).replace(
+          'github',
+          'github.example'
+        ),
+        address('Schedule weekly reports', body) + '&labels=x',
+      ])
+        expect(
+          handoverAddress({ ...row, handover: { url, paste: false } })
+        ).to.equal(null);
+      expect(el.isConnected).to.be.true;
+    });
+    it('names each blocked passage and offers no confirmation until it is gone', async () => {
+      findings = {
+        blocked: [
+          { kind: 'A link outside Preloop', text: 'https://example.com' },
+        ],
+        flagged: [],
+      };
+      const el = await open();
+      expect(find(el, '.findings').textContent).to.contain(
+        'https://example.com'
+      );
+      const confirm = action(el, 'Confirm and open GitHub') as HTMLElement & {
+        disabled: boolean;
+      };
+      expect(confirm.disabled).to.be.true;
+      confirm.click();
+      expect(opened.called).to.be.false;
+      findings = { blocked: [], flagged: [] };
+      await write(el, 'Post reports to another chat service.');
+      action(el, 'Review public text')!.click();
+      await waitUntil(() => !find(el, '.findings'));
+    });
+    it('keeps a name from the account only after its own tick, in a new review', async () => {
+      findings = {
+        blocked: [],
+        flagged: [{ kind: 'Your organization', text: 'Example Works' }],
+      };
+      const el = await open();
+      const confirm = (): HTMLElement & { disabled: boolean } =>
+        action(el, 'Confirm and open GitHub') as HTMLElement & {
+          disabled: boolean;
+        };
+      expect(confirm().disabled).to.be.true;
+      find(el, '[data-keep]').click();
+      await waitUntil(() => calls.length === 2 && !!confirm());
+      expect(calls[1].data?.keep).to.deep.equal(['Example Works']);
+      expect(calls[1].method).to.equal('PUT');
+      await waitUntil(() => confirm()?.disabled === false);
+      confirm().click();
+      await waitUntil(() => !!tab.location.href);
+      expect(calls.at(-1)?.data).to.deep.equal({ revision: '2'.repeat(64) });
+    });
+    it('closes the blank tab when the review is refused', async () => {
+      const el = await open();
+      error = 409;
+      action(el, 'Confirm and open GitHub')!.click();
+      await waitUntil(() => (tab.close as sinon.SinonSpy).called);
+      expect(tab.location.href).to.equal('');
+      expect(el.shadowRoot!.textContent).to.contain('Review the change again');
+    });
+    it('puts a long text on the clipboard and keeps the link the person pastes back', async () => {
+      const long = 'Add a chat destination. '.repeat(400).trim();
+      row = {
+        ...row,
+        status: 'handed_over',
+        body: long,
+        description: long,
+        handover: {
+          url:
+            'https://github.com/preloop/preloop/issues/new?title=' +
+            encodeURIComponent(row.title),
+          paste: true,
+        },
+      };
+      const copy = sinon.stub(navigator.clipboard, 'writeText').resolves();
+      const el = await result();
+      expect(el.shadowRoot!.textContent).to.contain('too long for a link');
+      action(el, 'Copy the text')!.click();
+      expect(copy.calledOnceWith(long)).to.be.true;
+      expect(
+        find<HTMLAnchorElement>(el, '[data-testid=contribution-open-github]')
+          .href
+      ).to.equal(row.handover!.url);
+      find<HTMLInputElement>(el, '#link').value =
+        'https://github.com/preloop/preloop/issues/12';
+      find<HTMLFormElement>(el, 'form.link').requestSubmit();
+      await waitUntil(
+        () =>
+          !!find(el, 'a[href="https://github.com/preloop/preloop/issues/12"]')
+      );
+      expect(el.shadowRoot!.textContent).to.contain('Posted by you');
+    });
   });
   it('links contribution notices back to the hosted conversation', async () => {
     const el = await fixture(

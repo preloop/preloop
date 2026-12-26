@@ -1,0 +1,267 @@
+"""What this release of Preloop does, and a local search over it.
+
+Three sources ship with the release: the capability list, the documentation
+and the reviewed operations. Searching them never leaves the server, so an
+answer always describes the version that is running.
+"""
+
+import json
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from functools import cache
+from importlib.resources import files
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
+
+Source = Literal["capabilities", "documentation", "operations"]
+SOURCES: tuple[Source, ...] = ("capabilities", "documentation", "operations")
+# The hits of one source in one lookup.
+TOP = 6
+_WORD = re.compile(r"[a-z0-9]+")
+_STOP = frozenset(
+    "a an and any are as at be by can could do does for from get have how i if in "
+    "into is it me my need of on or our please preloop should so some that the "
+    "their them there this to up us use want we what when where which who will "
+    "with would you your".split()
+)
+
+
+class Needs(BaseModel):
+    """What a plan, an edition or a plugin has to turn on first."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    feature: str
+
+
+class Capability(BaseModel):
+    """One thing the product does, in plain words."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    id: str = Field(pattern=r"^[a-z][a-z0-9-]*$")
+    title: str = Field(max_length=80)
+    summary: str = Field(max_length=200)
+    since: str = Field(pattern=r"^\d+\.\d+\.\d+$")
+    words: tuple[str, ...] = ()
+    needs: Needs | None = None
+    setup: str | None = None
+    start: str | None = None
+    open: str | None = None
+    actions: tuple[str, ...] = ()
+    destinations: tuple[str, ...] = ()
+    docs: tuple[str, ...] = ()
+    areas: tuple[str, ...] = ()
+
+
+class Boundary(BaseModel):
+    """Something Preloop deliberately does not do."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    id: str = Field(pattern=r"^[a-z][a-z0-9-]*$")
+    title: str = Field(max_length=80)
+    summary: str = Field(max_length=200)
+    words: tuple[str, ...]
+    nearest: tuple[str, ...] = Field(min_length=1)
+
+
+class Internal(BaseModel):
+    """Items without a capability, each with the reason."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    actions: dict[str, str] = Field(default_factory=dict)
+    destinations: dict[str, str] = Field(default_factory=dict)
+    docs: dict[str, str] = Field(default_factory=dict)
+    areas: dict[str, str] = Field(default_factory=dict)
+
+
+class Catalogue(BaseModel):
+    """The capability list as a whole."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    version: Literal[1]
+    purpose: str
+    capabilities: tuple[Capability, ...]
+    not_for: tuple[Boundary, ...]
+    internal: Internal
+
+
+@dataclass(frozen=True)
+class Page:
+    """One documentation page with the start of its text."""
+
+    id: str
+    title: str
+    section: str
+    headings: tuple[str, ...]
+    text: str
+
+
+@cache
+def catalogue() -> Catalogue:
+    """Load the capability list shipped with this release, once."""
+    source = files("preloop.catalog").joinpath("capabilities.yaml")
+    return Catalogue.model_validate(yaml.safe_load(source.read_text()))
+
+
+@cache
+def capabilities() -> Mapping[str, Capability]:
+    """Index the capabilities by id."""
+    return {item.id: item for item in catalogue().capabilities}
+
+
+@cache
+def boundaries() -> Mapping[str, Boundary]:
+    """Index the deliberate limits by id."""
+    return {item.id: item for item in catalogue().not_for}
+
+
+@cache
+def pages() -> Mapping[str, Page]:
+    """Load the documentation index shipped with this release, once."""
+    source = files("preloop.catalog").joinpath("docs_index.json")
+    return {
+        row["id"]: Page(
+            row["id"],
+            row["title"],
+            row["section"],
+            tuple(row["headings"]),
+            row["text"],
+        )
+        for row in json.loads(source.read_text())
+    }
+
+
+def area(path: str) -> str:
+    """Name the API area of a route: its first segment after the version."""
+    parts = path.removeprefix("/api/v1/").strip("/").split("/")
+    return parts[0]
+
+
+def _tokens(text: str) -> list[str]:
+    """Split into comparable words: lower case, no filler, plain plurals."""
+    found = []
+    for word in _WORD.findall(text.lower()):
+        if word in _STOP:
+            continue
+        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+            word = word[:-1]
+        if word not in found:
+            found.append(word)
+    return found
+
+
+def _score(query: list[str], fields: Iterable[tuple[int, str]]) -> int:
+    """Weigh how many query words a record has, and where. Zero is no match.
+
+    A word counts once, for its best field. At least half of the words must
+    match, so a long question does not match every page through one word.
+    """
+    weighed = [(weight, set(_tokens(text))) for weight, text in fields]
+    best = [
+        max((weight for weight, words in weighed if word in words), default=0)
+        for word in query
+    ]
+    if sum(1 for value in best if value) * 2 < len(query):
+        return 0
+    return sum(best)
+
+
+def _top(scored: Iterable[tuple[int, str]]) -> list[str]:
+    """Keep the best ids, in a stable order."""
+    ranked = sorted((-score, key) for score, key in scored if score)
+    return [key for _, key in ranked[:TOP]]
+
+
+def find_capabilities(query: str) -> list[str]:
+    """Rank capabilities by their name, search words and summary."""
+    words = _tokens(query)
+    if not words:
+        return []
+    return _top(
+        (
+            _score(
+                words,
+                [
+                    (4, item.title),
+                    (4, " ".join(item.words)),
+                    (2, item.summary),
+                    (1, item.id.replace("-", " ")),
+                ],
+            ),
+            item.id,
+        )
+        for item in catalogue().capabilities
+    )
+
+
+@cache
+def _titled() -> tuple[tuple[str, tuple[tuple[int, str], ...]], ...]:
+    """Prepare the weighed fields of every documentation page."""
+    return tuple(
+        (page.id, ((5, page.title), (3, " ".join(page.headings)), (1, page.text)))
+        for page in pages().values()
+    )
+
+
+def find_pages(query: str) -> list[str]:
+    """Rank documentation pages by title, headings and text."""
+    words = _tokens(query)
+    if not words:
+        return []
+    return _top((_score(words, fields), key) for key, fields in _titled())
+
+
+def find_operations(query: str, titles: Mapping[str, str]) -> list[str]:
+    """Rank operations this person can reach by their reviewed titles."""
+    words = _tokens(query)
+    if not words:
+        return []
+    return _top((_score(words, [(2, title)]), key) for key, title in titles.items())
+
+
+def find_boundaries(query: str) -> list[str]:
+    """Name the deliberate limits a request runs into, by whole phrases."""
+    text = " " + " ".join(_WORD.findall(query.lower())) + " "
+    return [
+        item.id
+        for item in catalogue().not_for
+        if any(
+            f" {' '.join(_WORD.findall(phrase.lower()))} " in text
+            for phrase in item.words
+        )
+    ]
+
+
+@cache
+def by_area() -> Mapping[str, str]:
+    """Map every API area to the capability it belongs to."""
+    return {name: item.id for item in catalogue().capabilities for name in item.areas}
+
+
+def find_titles(
+    queries: Iterable[str], issues: Iterable[Mapping[str, object]]
+) -> list[dict[str, object]]:
+    """Match searches against public issue titles, best first, at most three.
+
+    At least two words must match, so one common word is not a match.
+    """
+    wanted = [words for query in queries if (words := _tokens(query))]
+    scored = []
+    for issue in issues:
+        title = set(_tokens(str(issue["title"])))
+        best = max(
+            (
+                len(shared)
+                for words in wanted
+                if len(shared := title & set(words)) >= 2
+                and len(shared) * 2 >= len(words)
+            ),
+            default=0,
+        )
+        if best:
+            scored.append((-best, issue["number"], issue["title"]))
+    return [{"number": number, "title": title} for _, number, title in sorted(scored)][
+        :3
+    ]

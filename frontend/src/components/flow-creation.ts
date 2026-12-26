@@ -837,6 +837,7 @@ export class FlowCreation extends LitElement {
         ${
           this.canView
             ? html`<flow-choice-list
+                data-agent-field="preset"
                 kind="preset"
                 .selected=${row ? [row.id] : []}
                 @choice=${(e: CustomEvent<FlowChoice>) => void this.choose(e.detail)}
@@ -853,12 +854,15 @@ export class FlowCreation extends LitElement {
         ${
           row
             ? html`<strong>${row.name}</strong>
+                <div data-agent-mark="preset"></div>
                 <p>
                   ${event}${row.agent_type ? ' · ' + flowRuntimeLabel(row.agent_type) : ''}
                 </p>
                 ${event.startsWith('Tracker') ? html`<p>Choose an existing tracker and the repositories it can use, or connect one in Setup.</p>` : nothing}
                 <sl-input
                   data-name
+                  data-agent-field="name"
+                  ?data-agent-default=${this.name === suggestedName(row)}
                   label="Flow name"
                   required
                   .value=${this.name}
@@ -991,7 +995,11 @@ export class FlowCreation extends LitElement {
   }
   render(): unknown {
     const blocked = this.revoked || this.denied;
-    return html`<div class="flow-page" @choices-denied=${() => this.revoke()}>
+    return html`<div
+      class="flow-page"
+      data-agent-form=${this.resumed || this.step === 4 ? nothing : 'flow.create'}
+      @choices-denied=${() => this.revoke()}
+    >
       <div class="page-top">
         ${pageCrumb([{ label: 'Flows', href: '/console/flows' }], 'New flow')}
         <header class="flow-head page-head">

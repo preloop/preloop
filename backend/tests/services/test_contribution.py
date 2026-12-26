@@ -550,7 +550,7 @@ async def test_publication_not_a_management_tool(case: Case) -> None:
     paths = [
         op for (_, path), (op, _) in CORE_ROUTES.items() if "/contribution/" in path
     ]
-    assert len(paths) == 7
+    assert len(paths) == 8
     for op in paths:
         with pytest.raises(ToolError):
             await bridge.invoke(
@@ -663,9 +663,13 @@ def test_configured_application_and_disabled_fallback(case: Case) -> None:
     # Neither the old policy alone nor a client can install an observation source.
     plain.state.contribution_funding = case.host.funding
     plain.state.contribution_receipt_key = case.signing_key
+    pull = case.draft()
+    assert pull["funding"]["blocked"]
+    case.confirm(pull, 409)
+    # An issue needs no publisher: the person submits it on GitHub.
     issue = case.draft(kind="issue")
-    assert issue["funding"]["blocked"] == "publisher"
-    case.confirm(issue, 409)
+    assert issue["funding"]["blocked"] is None and issue["path"] == "browser"
+    assert case.confirm(issue)["status"] == "handed_over"
     case.observe(draft, 1, 403)
     assert len(case.forge.reads) == len(case.worker.jobs) == len(case.forge.posts) == 1
 
@@ -678,7 +682,9 @@ def test_restricted_publisher_and_job_denials(
     case.confirm(case.draft(), 409)
     case.fx.app.state.contribution_adapters = case.host
     case.forge.repository = "other/project"
-    case.confirm(case.draft(kind="issue"), 409)
+    # Without a usable publisher the issue goes to the person, never to it.
+    assert case.confirm(case.draft(kind="issue"))["status"] == "handed_over"
+    assert case.forge.posts == case.forge.reads == []
     case.forge.repository = public.REPOSITORY
     case.forge.fork = "other/project"
     case.confirm(case.draft(), 409)
@@ -1028,3 +1034,197 @@ def test_legacy_claim_needs_readback_before_display(case: Case) -> None:
     assert opened["url"].endswith("/issues/101")
     assert opened["release"] is opened["change_url"] is None
     assert not case.inbox() and len(case.forge.posts) == 1
+
+
+# -- Path A: the person submits the issue on GitHub's own form ----------------
+
+
+@pytest.fixture
+def own(case: Case) -> Case:
+    """An installation without a publisher, which is every installation today."""
+    case.resources = Resources()
+    return case
+
+
+def _no_requests(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record any request this process would send out."""
+    import httpx
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        httpx.HTTPTransport,
+        "handle_request",
+        lambda self, request: calls.append(str(request.url)),
+    )
+
+    async def send(self: Any, request: httpx.Request) -> Any:
+        calls.append(str(request.url))
+        raise OSError
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    return calls
+
+
+def test_issue_opens_githubs_form_with_the_approved_bytes(
+    own: Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The address carries exactly the approved text. The server calls nobody."""
+    from urllib.parse import parse_qs, urlsplit
+
+    calls = _no_requests(monkeypatch)
+    words = dict(
+        title="Export a flow & its steps?",
+        description="## Why\n\n- `100%` of flows = one file\n- see docs/guide/x.md + #12",
+    )
+    draft = own.draft(kind="issue", **{})
+    edited = own.client.put(
+        BASE + "/drafts/" + draft["id"],
+        json=dict(words, kind="issue", revision=draft["revision"]),
+    ).json()
+    assert edited["handover"] is None and edited["bot"] is None
+    assert edited["blocked"] == edited["flagged"] == []
+    sent = own.confirm(edited)
+    assert sent["status"] == "handed_over" and sent["handover"]["paste"] is False
+    parts = urlsplit(sent["handover"]["url"])
+    assert (parts.scheme, parts.netloc, parts.path) == (
+        "https",
+        "github.com",
+        "/preloop/preloop/issues/new",
+    )
+    assert parse_qs(parts.query) == {
+        "title": [words["title"]],
+        "body": [words["description"]],
+    }
+    # Confirming again gives the same page and does nothing else.
+    assert own.confirm(edited)["handover"] == sent["handover"]
+    assert calls == [] and own.forge.posts == own.worker.jobs == []
+    checked = own.client.post(BASE + "/" + draft["id"] + "/check").json()
+    assert checked["status"] == "handed_over" and calls == []
+
+
+def test_long_text_is_pasted_instead_of_cut(own: Case) -> None:
+    """A text too long for an address keeps only the title in it."""
+    draft = own.draft(kind="issue")
+    text = "A sentence about flows.\n" * 300
+    draft = own.client.put(
+        BASE + "/drafts/" + draft["id"],
+        json=dict(
+            title="Export", description=text, kind="issue", revision=draft["revision"]
+        ),
+    ).json()
+    sent = own.confirm(draft)
+    assert sent["handover"]["paste"] is True
+    assert sent["handover"]["url"].endswith("/issues/new?title=Export")
+    assert sent["body"] == text
+
+
+@pytest.mark.parametrize(
+    "private",
+    [
+        "Token ghp_" + "a1B2c3D4e5F6g7H8i9J0" * 2,
+        "Host build-1.corp.example",
+        "See https://wiki.example.net/plan",
+        "Ask @jane",
+    ],
+)
+def test_blocked_text_is_shown_and_never_leaves(own: Case, private: str) -> None:
+    """The draft is kept for the person to fix. Confirm refuses it."""
+    draft = own.draft(kind="issue")
+    draft = own.client.put(
+        BASE + "/drafts/" + draft["id"],
+        json=dict(
+            title="Export",
+            description=private,
+            kind="issue",
+            keep=[private],
+            revision=draft["revision"],
+        ),
+    ).json()
+    assert draft["blocked"] and draft["keep"] == []
+    own.confirm(draft, 422)
+    assert own.client.get(BASE + "/" + draft["id"]).json()["status"] == draft["status"]
+
+
+def test_names_publish_only_when_ticked_and_are_checked_again(own: Case) -> None:
+    """The tick is part of the signed review. A name added later counts too."""
+    fx = own.fx
+    account = crud_account.get(fx.db, id=fx.user.account_id)
+    assert account
+    account.organization_name = "Example Corp"
+    fx.db.commit()
+    text = dict(
+        title="Export for Example Corp",
+        description="The weekly digest flow needs it.",
+        kind="issue",
+    )
+    draft = own.draft(kind="issue")
+    draft = own.client.put(
+        BASE + "/drafts/" + draft["id"], json=dict(text, revision=draft["revision"])
+    ).json()
+    assert draft["flagged"] == [{"kind": "Your organization", "text": "Example Corp"}]
+    own.confirm(draft, 422)
+    kept = own.client.put(
+        BASE + "/drafts/" + draft["id"],
+        json=dict(text, keep=["Example Corp", "Not in it"], revision=draft["revision"]),
+    ).json()
+    assert kept["keep"] == ["Example Corp"] and kept["revision"] != draft["revision"]
+    from preloop.models.crud import crud_flow
+    from preloop.models.schemas.flow import FlowCreate
+
+    flow = crud_flow.create(
+        fx.db,
+        flow_in=FlowCreate(
+            trigger_event_source=None,
+            name="Weekly digest",
+            prompt_template="Report",
+            agent_type="opencode",
+            agent_config={},
+            allowed_mcp_servers=[],
+            allowed_mcp_tools=[],
+        ),
+        account_id=fx.user.account_id,
+    )
+    own.confirm(kept, 422)
+    flow.name = "Something else"
+    fx.db.commit()
+    assert own.confirm(kept)["keep"] == ["Example Corp"]
+
+
+def test_a_changed_byte_needs_a_new_review(own: Case) -> None:
+    """Neither an old revision nor a changed row can be confirmed."""
+    draft = own.draft(kind="issue")
+    edited = own.client.put(
+        BASE + "/drafts/" + draft["id"],
+        json=dict(
+            WORDS,
+            description=str(WORDS["description"]) + "!",
+            kind="issue",
+            revision=draft["revision"],
+        ),
+    ).json()
+    own.confirm(draft, 409)
+    row = journal.get(own.fx.db, UUID(draft["id"]), own.fx.user)
+    assert row
+    row.review = {**row.review, "body": row.review["body"] + "?"}
+    own.fx.db.commit()
+    own.confirm(edited, 409)
+    assert row.confirmed_at is None
+
+
+def test_only_a_public_issue_link_can_be_pasted_back(own: Case) -> None:
+    """The link is kept beside the text. It is never called checked."""
+    draft = own.draft(kind="issue")
+    path = BASE + "/" + draft["id"] + "/link"
+    good = "https://github.com/preloop/preloop/issues/321"
+    assert own.client.post(path, json={"url": good}).status_code == 409
+    own.confirm(draft)
+    for url in (
+        "https://github.com/preloop/preloop/pull/321",
+        "https://github.com/other/preloop/issues/321",
+        "https://github.com.evil.example/preloop/preloop/issues/321",
+        "javascript:alert(1)//github.com/preloop/preloop/issues/321",
+    ):
+        assert own.client.post(path, json={"url": url}).status_code == 422
+    saved = own.client.post(path, json={"url": good + "#issuecomment-1"}).json()
+    assert saved["reported_url"] == good
+    assert saved["url"] is None and saved["number"] is None

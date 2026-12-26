@@ -4,12 +4,15 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from preloop.models import models
+from preloop.services.builtin_conversation import TOOLS
 from preloop.services.conversation_progress import (
     PREFIX,
+    TOOL_NAMES,
     progress,
     tool_name,
     working_notice,
 )
+from preloop.tools.builtin_defs import COMPANIONS
 
 NOW = datetime(2026, 1, 1, 12, tzinfo=UTC)
 
@@ -74,6 +77,13 @@ def test_nothing_moves_when_no_turn_is_open(state: str, status: str) -> None:
     """A finished or failed turn shows no step."""
     assert progress(row(state), turn(status), now=NOW) is None
     assert progress(row(state), None, now=NOW) is None
+
+
+def test_every_tool_of_the_agent_has_plain_words() -> None:
+    """No internal name reaches the person, with or without its server."""
+    for name in (*TOOLS, *COMPANIONS):
+        assert name in TOOL_NAMES
+        assert tool_name(f"preloop_{name}") == TOOL_NAMES[name]
 
 
 def test_a_strange_tool_name_is_not_shown() -> None:

@@ -78,6 +78,7 @@ from preloop.utils.bitbucket import payload_commit_hash as bitbucket_payload_com
 from preloop.utils.prompt_filters import parse_placeholders
 from preloop.utils.workspace_seed import attach_workspace_file_paths
 
+from . import agent_guide
 from .flow_orchestrator import FlowExecutionOrchestrator
 
 logger = logging.getLogger(__name__)
@@ -4078,9 +4079,10 @@ class FlowTriggerService:
                         lambda: agent.require_admission(self.db, owner, flow.id)
                     )
             if conversation.turns:
-                first_message = conversations.messages(
+                turn = conversations.messages(
                     self.db, conversation.id, after=conversation.turns - 1, limit=1
-                )[0].text
+                )[0]
+                first_message = agent_guide.message(turn.text, turn.agent_usage)
             else:
                 # The runtime puts the person's words here when they arrive.
                 first_message = MESSAGE_SLOT

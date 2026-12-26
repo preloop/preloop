@@ -32,7 +32,14 @@ from preloop.models.crud import (
 from preloop.models.crud.tool_configuration import get_tool_config_for_route
 from preloop.models.db.session import get_session_factory
 from preloop.schemas.management_tools import AuditSearch
-from preloop.services import agent_holds, agent_reads
+from preloop.services import (
+    agent_guide,
+    agent_holds,
+    agent_proposal,
+    agent_reads,
+    agent_setup,
+    agent_verdict,
+)
 from preloop.services.action_catalogue import definitions
 from preloop.services.agent_guard import (
     FormRequiredError,
@@ -42,6 +49,7 @@ from preloop.services.agent_guard import (
 )
 from preloop.services.agent_holds import Decisions, Mutation, digest
 from preloop.services.approval_helper import require_approval
+from preloop.services.console_destinations import registry
 from preloop.services.db_executor import run_db_async
 from preloop.services.dynamic_fastmcp import (
     DynamicFastMCP,
@@ -67,10 +75,15 @@ from preloop.services.operation_classifier import (
 )
 from preloop.services.policy import export_current_policy, export_policy_to_yaml
 from preloop.tools.builtin_defs import (
+    ASSESS,
     BRIDGE_SCHEMAS,
     CALL_OPERATION,
     CODE_MODE,
+    COMPANIONS,
     FIND_OPERATIONS,
+    GUIDE,
+    LOOKUP,
+    PROPOSE_CONTRIBUTION,
 )
 
 
@@ -175,7 +188,7 @@ async def _read(
 
 
 def register_management_tools(mcp: DynamicFastMCP) -> None:
-    """Register the existing reads and the three management bridge tools."""
+    """Register the existing reads and the management bridge tools."""
     _register_bridge(mcp)
 
     @mcp.tool()
@@ -436,11 +449,76 @@ class ManagementBridge:
         )
         if name == FIND_OPERATIONS:
             return self._find(grant, allowed, args)
+        if name in COMPANIONS:
+            return await self._companion(grant, allowed, name, args)
         if name == CODE_MODE:
             from preloop.services.code_planner import preview
 
             return await preview(self, caller, grant, allowed, args["source"])
         return await self._call(caller, grant, allowed, args)
+
+    async def _companion(
+        self,
+        grant: Admission,
+        allowed: frozenset[str],
+        name: str,
+        args: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Look up, judge, guide or draft. None of these changes the account.
+
+        Each reads the person's live access first and stores only what the
+        server checked. They exist in the person's own turn alone, never in a
+        reviewed batch or a released request.
+        """
+        host, turn = grant.proposals, grant.turn
+        if host is None or turn is None or grant.human_release:
+            raise ToolError("This tool is not available for this request.")
+        titles = {
+            key: self.manifest.operations[key].title
+            for key in allowed | grant.redirects
+        }
+
+        def run(db: Session) -> dict[str, Any]:
+            user = crud_user.get(db, id=grant.user_id, account_id=str(grant.account_id))
+            if not user:
+                raise ToolError("The Preloop agent is disabled or unavailable.")
+            if name == PROPOSE_CONTRIBUTION:
+                return agent_proposal.propose(
+                    db,
+                    user,
+                    grant.conversation_id,
+                    turn,
+                    args["title"],
+                    args["description"],
+                )
+            setup = agent_setup.read(db, user)
+            if name == LOOKUP:
+                return agent_verdict.lookup(
+                    db, grant.conversation_id, turn, args, setup, titles
+                )
+            if name == ASSESS:
+                return agent_verdict.assess(
+                    db,
+                    account_id=grant.account_id,
+                    user_id=grant.user_id,
+                    conversation_id=grant.conversation_id,
+                    turn=turn,
+                    args=args,
+                    setup=setup,
+                    titles=titles,
+                )
+            return agent_guide.propose(
+                db,
+                account_id=grant.account_id,
+                user_id=grant.user_id,
+                conversation_id=grant.conversation_id,
+                turn=turn,
+                steps=args["steps"],
+                setup=setup,
+                typed=host.typed,
+            )
+
+        return await run_db_async(run)
 
     async def release(
         self, caller: UserContext, request_id: UUID, decisions: Decisions
@@ -953,6 +1031,23 @@ class ManagementBridge:
         )
 
 
+def _guide_description() -> str:
+    """List every destination and the fields it accepts, from the registry."""
+    lines = []
+    for key, spec in registry().items():
+        accepted = ", ".join(
+            name + ("=" + "|".join(field.choices) if field.choices else "")
+            for name, field in spec.fields.items()
+        )
+        lines.append(f"{key}: {spec.label}" + (f" ({accepted})" if accepted else ""))
+    return (
+        "Send the person to one to five console pages or forms, in order. They "
+        "see one step at a time and open it themselves. Forms open partly "
+        "filled and are never submitted. Destinations, with the fields each "
+        "accepts:\n" + "\n".join(lines)
+    )
+
+
 def _register_bridge(mcp: DynamicFastMCP) -> None:
     """Use one closed schema for validation and MCP discovery per public tool."""
 
@@ -1008,6 +1103,25 @@ def _register_bridge(mcp: DynamicFastMCP) -> None:
             )
 
     for name, description in (
+        (
+            LOOKUP,
+            "Search what this release of Preloop does: its capabilities, "
+            "documentation and operations. Local only. Also returns what is in "
+            "the way for this person and counts of what is set up.",
+        ),
+        (
+            ASSESS,
+            "Judge whether Preloop serves a goal. The server checks the "
+            "evidence, writes the card for the person and says what to offer.",
+        ),
+        (GUIDE, _guide_description()),
+        (
+            PROPOSE_CONTRIBUTION,
+            "Store a private draft of a public issue for the Preloop "
+            "repository, after a not found verdict and only if the person "
+            "wants one. Markdown headings, lists and code are fine. It never "
+            "publishes: the person reviews and submits it themselves.",
+        ),
         (FIND_OPERATIONS, "Find available Preloop operations or inspect one schema."),
         (
             CODE_MODE,

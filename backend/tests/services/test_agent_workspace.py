@@ -16,7 +16,13 @@ from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import agent_settings, crud_flow, crud_flow_execution
 from preloop.models.crud import flow_conversation as threads
-from preloop.services import agent_request, agent_workspace, flow_conversations
+from preloop.schemas.flow_conversation import RuntimeTurnUpdate
+from preloop.services import (
+    agent_openers,
+    agent_request,
+    agent_workspace,
+    flow_conversations,
+)
 from preloop.services import builtin_conversation as agent
 
 from tests.services.test_agent_acting import _change, _flow, _reader
@@ -133,9 +139,8 @@ def test_first_message_claims_it(ready: Fixture) -> None:
     row = row_of(ready, workspace)
     assert (row.state, row.turns, row.execution_id) == ("working", 1, before)
     assert row.broker_session and row.idle_deadline is None
-    assert conversations.runtime_poll(row=row, db=ready.db)["message"] == (
-        "Which agents run here?"
-    )
+    message = conversations.runtime_poll(row=row, db=ready.db)["message"]
+    assert message.endswith("Which agents run here?")
     assert len(ready.client.get("/api/v1/flow-conversations").json()) == 1
 
 
@@ -180,7 +185,7 @@ def test_the_first_message_is_read_for_its_workspace(
     assert send(ready, workspace, message=text, request_id=key).status_code == 200
     first = threads.messages(ready.db, row_of(ready, workspace).id)[0]
     assert len(seen) == 1 and used == [UUID(str(workspace))]
-    assert first.agent_usage == {"model_requests": 1}
+    assert first.agent_usage["model_requests"] == 1
     # The same grant as a message that starts its own conversation.
     fresh = send(ready, None, message=text)
     assert fresh.status_code == 200, fresh.text
@@ -190,6 +195,21 @@ def test_the_first_message_is_read_for_its_workspace(
     # A retry is the same message and is not read again.
     assert send(ready, workspace, message=text, request_id=key).status_code == 200
     assert len(seen) == 2
+
+
+def test_a_greeting_gets_its_card_in_a_claimed_workspace(ready: Fixture) -> None:
+    """The next steps and the account's facts are those of any first message."""
+    workspace = prepare(ready)
+    assert send(ready, workspace, message="hi").status_code == 200
+    row = row_of(ready, workspace)
+    sent = conversations.runtime_poll(row=row, db=ready.db)["message"]
+    assert sent.endswith("The person's message:\n\nhi")
+    fresh = send(ready, None, message="hi").json()["id"]
+    claimed, other = (
+        agent_openers.shown(threads.messages(ready.db, identity)[0].agent_usage)
+        for identity in (row.id, UUID(fresh))
+    )
+    assert claimed and claimed == other
 
 
 def test_a_workspace_that_is_gone_does_not_stop_the_reading(
@@ -432,7 +452,21 @@ def test_a_message_stopped_before_it_was_read_still_reaches_the_runtime(
     row = open_turn(ready)
     assert ready.client.post(f"{START}/{row.id}/stop").status_code == 200
     poll = conversations.runtime_poll(row=row, db=ready.db)
-    assert poll["message"] == "Which agents run here?" and poll["interrupt"]
+    assert poll["message"].endswith("Which agents run here?")
+    assert poll["interrupt"]
+
+
+def test_a_stopped_answer_is_never_replaced(ready: Fixture) -> None:
+    """What was written so far stays, without internals or a stock answer."""
+    row = open_turn(ready)
+    assert ready.client.post(f"{START}/{row.id}/stop").status_code == 200
+    report = RuntimeTurnUpdate(
+        turn=1, answer="I called preloop_guide.", finished=True, interrupted=True
+    )
+    conversations.runtime_update(report, row=row, db=ready.db)
+    message = threads.messages(ready.db, row.id)[0]
+    assert (message.status, message.answer) == ("interrupted", "")
+    assert threads.REPLACED not in (message.agent_usage or {})
 
 
 def test_stop_without_an_open_turn_changes_nothing(ready: Fixture) -> None:

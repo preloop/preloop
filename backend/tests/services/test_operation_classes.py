@@ -42,7 +42,12 @@ from preloop.services.operation_classifier import (
 )
 from preloop.services.operation_classifier import OperationClass as Kind
 from preloop.services.operation_classifier import build_manifest, classify
-from preloop.tools.builtin_defs import CALL_OPERATION, CODE_MODE, FIND_OPERATIONS
+from preloop.tools.builtin_defs import (
+    CALL_OPERATION,
+    CODE_MODE,
+    COMPANIONS,
+    FIND_OPERATIONS,
+)
 from preloop.utils import permissions
 from preloop.utils.permissions import require_permission
 
@@ -876,7 +881,7 @@ async def test_no_op_and_lock_conflict(
 
 @pytest.mark.asyncio
 async def test_mcp_registration(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hide all three management tools, even on cached replay."""
+    """Hide every management tool, even on cached replay."""
     server = DynamicFastMCP("Bridge")
     server.set_user_context_provider(lambda: host.caller)
     management_tools.register_management_tools(server)
@@ -887,7 +892,7 @@ async def test_mcp_registration(host: Host, monkeypatch: pytest.MonkeyPatch) -> 
         tool.name: tool
         for tool in await FastMCP.list_tools(server, run_middleware=False)
     }
-    names = {FIND_OPERATIONS, CALL_OPERATION, CODE_MODE}
+    names = {FIND_OPERATIONS, CALL_OPERATION, CODE_MODE, *COMPANIONS}
     assert {name for name in registry if name.startswith("preloop_")} == names
     assert not names.intersection(tool.name for tool in await server.list_tools())
     for name in names:

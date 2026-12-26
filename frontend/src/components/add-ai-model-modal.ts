@@ -1617,6 +1617,7 @@ export class AddAIModelModal extends LitElement {
         class="full-width"
         label="Deployment name"
         data-field="model_identifier"
+        data-agent-field="model"
         placeholder="The deployment name, not the model name"
         .value=${this._currentModel.model_identifier || ''}
         @sl-input=${this._handleCustomModelInput}
@@ -1727,6 +1728,7 @@ export class AddAIModelModal extends LitElement {
         class="full-width"
         label="Name"
         data-field="name"
+        data-agent-field="name"
         .value=${this._currentModel.name || ''}
         @sl-input=${(e: Event) => {
           this._currentModel.name = (e.target as HTMLInputElement).value;
@@ -1753,6 +1755,7 @@ export class AddAIModelModal extends LitElement {
       <sl-select
         label="Provider"
         data-field="provider_name"
+        data-agent-field="provider"
         .value=${this._currentModel.provider_name || ''}
         @sl-change=${this._handleProviderChange}
         ?disabled=${this._isSubmitting}
@@ -2084,6 +2087,7 @@ export class AddAIModelModal extends LitElement {
               <sl-select
                 class="full-width"
                 data-field="model_selection"
+                data-agent-field="model"
                 label=${this._isBedrock ? 'Model ID or inference profile ID / ARN' : 'Model Name / ID'}
                 .value=${
                   this._isOtherModel
@@ -2108,6 +2112,7 @@ export class AddAIModelModal extends LitElement {
                     class="full-width"
                     label=${this._isBedrock ? 'Model ID or inference profile ID / ARN' : 'Custom Model Name / ID'}
                     data-field="model_identifier"
+                    data-agent-field="model"
                     placeholder="Enter custom model name"
                     .value=${this._currentModel.model_identifier || ''}
                     @sl-input=${this._handleCustomModelInput}
@@ -2149,6 +2154,7 @@ export class AddAIModelModal extends LitElement {
                   class="full-width"
                   label=${this._isBedrock ? 'Model ID or inference profile ID / ARN' : 'Model Name / ID'}
                   data-field="model_identifier"
+                  data-agent-field="model"
                   placeholder="Enter model name manually"
                   .value=${this._currentModel.model_identifier || ''}
                   @sl-input=${this._handleCustomModelInput}

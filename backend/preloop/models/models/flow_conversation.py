@@ -61,7 +61,7 @@ class FlowConversationMessage(Base):
             "conversation_id", "request_id", name="uq_conversation_request"
         ),
         CheckConstraint(
-            "input_source IN ('typed', 'voice')",
+            "input_source IN ('typed', 'voice', 'server')",
             name="ck_flow_conversation_message_input_source",
         ),
     )

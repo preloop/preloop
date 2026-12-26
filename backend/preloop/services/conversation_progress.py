@@ -29,6 +29,10 @@ TOOL_NAMES = {
     "preloop_find_operations": "find what Preloop can do",
     "preloop_call": "read or change this account",
     "preloop_code_mode": "work through several steps",
+    "preloop_lookup": "look up what Preloop does",
+    "preloop_assess": "check what is possible here",
+    "preloop_guide": "prepare the steps for you",
+    "preloop_propose_contribution": "draft a public issue",
 }
 _TOOL = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}\Z")
 

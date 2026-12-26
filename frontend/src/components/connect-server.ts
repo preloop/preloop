@@ -920,6 +920,8 @@ export class ConnectServer extends MCPServerForm {
       ></sl-input>
       <sl-input
         name="name"
+        data-agent-field="name"
+        ?data-agent-default=${this.serverName === this.suggestedName}
         required
         label="Display name"
         maxlength="255"
@@ -1119,6 +1121,7 @@ export class ConnectServer extends MCPServerForm {
             : 'Done',
     ][this.step];
     return html`<sl-dialog
+      data-agent-form=${this.server ? nothing : 'server.connect'}
       open
       data-console-form
       label="Connect a server"

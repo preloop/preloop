@@ -213,6 +213,9 @@ export class AddTrackerModal extends LitElement {
   private trackerName = '';
 
   @state()
+  private nameSuggested = false;
+
+  @state()
   private trackerType = 'github';
 
   @state() private selfHosted = false;
@@ -1889,6 +1892,47 @@ export class AddTrackerModal extends LitElement {
     }
   }
 
+  /** The form wrote this name itself, so another suggestion may replace it. */
+  private get defaultName(): boolean {
+    return [
+      providers[this.trackerType],
+      `GitHub - ${this.githubTargetLogin}`,
+    ].includes(this.trackerName);
+  }
+
+  /**
+   * After GitHub the form goes on to the repositories by itself, so a name
+   * the agent suggests is shown here for the person to check. Without one
+   * this step stays as it is.
+   */
+  private suggestedName(): unknown {
+    if (this.tracker || !this.githubInstallationId) return nothing;
+    return html`<div
+      data-agent-field="name"
+      data-agent-again
+      .fillFromAgent=${(value: string): boolean => {
+        if (!this.defaultName && this.trackerName !== value) return false;
+        this.trackerName = value;
+        this.nameSuggested = true;
+        return true;
+      }}
+    >
+      ${
+        this.nameSuggested
+          ? html`<sl-input
+              label="Name"
+              name="name"
+              .value=${this.trackerName}
+              @sl-input=${(event: Event) =>
+                (this.trackerName = (event.target as SlInput).value)}
+              required
+            ></sl-input>`
+          : nothing
+      }
+      <div data-agent-mark="name"></div>
+    </div>`;
+  }
+
   private scopeSelector(): unknown {
     if (this.managedOfflineEdit) return this.renderStep2();
     const filter = this.repositoryFilter.toLowerCase();
@@ -1914,7 +1958,9 @@ export class AddTrackerModal extends LitElement {
         [org]: Object.values(this.selectedProjects[org]).some(Boolean),
       };
     };
-    return html`<b>Choose only the repositories you need.</b>
+    return html`${this.suggestedName()}<b
+        >Choose only the repositories you need.</b
+      >
       <sl-input
         label="Find a repository"
         placeholder="Organization or repository"
@@ -2196,6 +2242,8 @@ export class AddTrackerModal extends LitElement {
       this.receipts.every((row) => this.verified(row));
     const next = async () => {
       if (this.isLoading || !this.opened) return;
+      if (this.step <= 2 && !this.trackerName.trim())
+        this.trackerName = providers[this.trackerType];
       if (this.step === 1) {
         if (this.selfHosted && !this.validHost()) {
           this.errorMessage =
@@ -2213,8 +2261,6 @@ export class AddTrackerModal extends LitElement {
           this.errorMessage = 'Enter a new token to change the host.';
           return;
         }
-        if (!this.trackerName.trim())
-          this.trackerName = providers[this.trackerType];
         if (
           this.trackerType === 'bitbucket_dc' &&
           (!this.bitbucketDcRepositoryId || !this.trackerUsername)
@@ -2438,6 +2484,8 @@ export class AddTrackerModal extends LitElement {
       <sl-input
         label="Name"
         name="name"
+        data-agent-field="name"
+        ?data-agent-default=${this.defaultName}
         .value=${this.trackerName}
         @sl-input=${(e: any) => (this.trackerName = e.target.value)}
         required
@@ -2447,6 +2495,7 @@ export class AddTrackerModal extends LitElement {
       <sl-select
         label=${this.guided ? 'Provider' : 'Type'}
         name="type"
+        data-agent-field="provider"
         .value=${this.trackerType}
         ?disabled=${this.isBitbucketDcEditBlocked || (this.guided && !!this.tracker)}
         @sl-change=${(e: any) => {
@@ -2641,6 +2690,7 @@ export class AddTrackerModal extends LitElement {
               ? html`
                   <div style="margin-bottom: 1rem;">
                     <sl-button
+                      data-agent-next
                       variant=${this.guided ? 'default' : 'primary'}
                       size="large"
                       @click=${this.startGitHubOAuth}
@@ -2703,6 +2753,7 @@ export class AddTrackerModal extends LitElement {
                 ? ''
                 : html`
                     <sl-input
+                      data-agent-next
                       type="password"
                       password-toggle
                       label="API key"

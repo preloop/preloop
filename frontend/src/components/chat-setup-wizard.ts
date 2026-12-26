@@ -424,6 +424,7 @@ export class ChatSetupWizard extends LitElement {
               <h3>1. Choose and connect</h3>
               <sl-select
                 label="Service"
+                data-agent-field="provider"
                 placeholder="Choose a service"
                 ?disabled=${this.busy}
                 .value=${this.provider}
