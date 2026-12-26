@@ -29,6 +29,7 @@ from preloop.services.approval_outcome import (
     read_approval_outcome,
 )
 from preloop.tools.builtin_defs import TOOL_NAME_ALIASES
+from preloop.utils.approval_closure import DISMISSED_MESSAGE, is_dismissed
 from preloop.utils.approval_origin import ASKING_TOOLS
 
 logger = logging.getLogger(__name__)
@@ -1432,6 +1433,7 @@ async def require_approval(
                         current_resolved_at = (
                             current_request.resolved_at if current_request else None
                         )
+                        dismissed = is_dismissed(current_request)
                         outcome = None
                         if current_status in (
                             "approved",
@@ -1677,7 +1679,11 @@ async def require_approval(
                             if final_comment:
                                 status_message += f": {final_comment}"
                         elif final_status == "cancelled":
-                            status_message = "Request cancelled"
+                            status_message = (
+                                "Closed without a decision"
+                                if dismissed
+                                else "Request cancelled"
+                            )
                         else:
                             status_message = f"Approval {final_status}"
 
@@ -1702,6 +1708,8 @@ async def require_approval(
                     return False, EXPIRED_APPROVAL_MESSAGE
                 elif final_status == "cancelled":
                     logger.warning(f"Tool {tool_name} execution cancelled")
+                    if dismissed:
+                        return False, DISMISSED_MESSAGE
                     return (False, "Tool execution cancelled")
                 elif final_status != "approved":
                     logger.error(

@@ -463,6 +463,23 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     answered_by: Optional[str] = None
     requester_name: Optional[str] = None
     server_name: Optional[str] = None
+    can_dismiss: bool = Field(
+        False,
+        description=(
+            "Only on the single request: the caller may close it without a "
+            "decision, with POST /console/inbox/dismiss."
+        ),
+    )
+    revision: Optional[str] = Field(
+        None, description="Only on the single request: the revision to dismiss."
+    )
+    closed_reason: Optional[Literal["dismissed", "session_ended"]] = Field(
+        None, description="Why the request ended without a decision."
+    )
+    dismissed_by: Optional[str] = Field(
+        None,
+        description="Only on the single request: who dismissed it, if known.",
+    )
     # Read from the row to derive ``delivery_stale``; never serialized.
     delivery_stale_at: Optional[datetime] = Field(None, exclude=True)
 

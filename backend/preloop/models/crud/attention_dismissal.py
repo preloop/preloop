@@ -1,7 +1,7 @@
 """CRUD operations for console attention dismissals."""
 
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Dict, List, Optional, Set
 from uuid import UUID
 
 from sqlalchemy import or_
@@ -148,6 +148,67 @@ class CRUDAttentionDismissal(CRUDBase[AttentionDismissal]):
         if dismissal is None:  # pragma: no cover - the row was just written
             raise RuntimeError(f"Attention dismissal {dismissal_id} vanished on write")
         return dismissal
+
+    def claim(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        fingerprints: Dict[str, str],
+        dismissed_by_user_id: UUID,
+    ) -> Set[str]:
+        """Dismiss several items as they are now, each for the first caller only.
+
+        Of two people who dismiss the same state at once, one row write wins.
+        The other person's item is left out of the result. Does not commit.
+
+        Args:
+            db: Active session.
+            account_id: Account of the items.
+            fingerprints: What each item showed, by item id.
+            dismissed_by_user_id: The person who dismisses them.
+
+        Returns:
+            The ids this call dismissed.
+        """
+        if not fingerprints:
+            return set()
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        insert = pg_insert(AttentionDismissal).values(
+            [
+                {
+                    "account_id": account_id,
+                    "item_id": item_id,
+                    "fingerprint": fingerprint,
+                    "reason": "expected",
+                    "snooze_until": None,
+                    "dismissed_by_user_id": dismissed_by_user_id,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                # One order for everybody, so that two callers cannot deadlock.
+                for item_id, fingerprint in sorted(fingerprints.items())
+            ]
+        )
+        statement = insert.on_conflict_do_update(
+            constraint="uq_attention_dismissal_account_item",
+            set_={
+                name: insert.excluded[name]
+                for name in (
+                    "fingerprint",
+                    "reason",
+                    "snooze_until",
+                    "dismissed_by_user_id",
+                    "created_at",
+                    "updated_at",
+                )
+            },
+            where=or_(
+                AttentionDismissal.fingerprint != insert.excluded.fingerprint,
+                AttentionDismissal.snooze_until <= datetime.now(timezone.utc),
+            ),
+        ).returning(AttentionDismissal.item_id)
+        return set(db.scalars(statement))
 
     def delete_by_item(
         self,

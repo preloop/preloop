@@ -1,5 +1,6 @@
 """Routed Inbox reads shared by the console Inbox, Home and the badge."""
 
+import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -13,13 +14,17 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.approval_credentials import (
+    decision_endpoint,
     is_pairing_key,
     key_has_decision_scope,
 )
 from preloop.api.auth.permissions import get_user_permissions
 from preloop.api.endpoints.console_navigation import operator_id, reader_id
 from preloop.api.endpoints.operator_notes import CONTROL_PERMISSION, _create_note
-from preloop.api.managed_credentials import is_managed_execution_credential
+from preloop.api.managed_credentials import (
+    is_managed_execution_credential,
+    is_runtime_key,
+)
 from preloop.models import models
 from preloop.models.crud import (
     console_inbox,
@@ -34,12 +39,13 @@ from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.plugins.base import get_plugin_manager
 from preloop.schemas.agent_control import AgentControlSendMessageRequest
 from preloop.schemas.operator_notes import OperatorNoteCreate
-from preloop.services import operator_notes, worker_inbox
+from preloop.services import inbox_dismissal, operator_notes, worker_inbox
 from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_RUNTIME_SESSIONS,
     build_account_event,
     emit_account_event,
 )
+from preloop.services.authentication_policy import require_account_step_up
 from preloop.services.member_scope import ensure_session_visible, own_work_user_id
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
@@ -100,6 +106,8 @@ class InboxCount(BaseModel):
     #: What other people decide, in the state asked for. Never in ``waiting``.
     for_others: int = 0
     partial: bool = False
+    #: Worker rows that need nobody any more. Never in ``waiting``.
+    earlier: int = 0
     decided: int
     mine: int
     by_kind: dict[str, int]
@@ -257,7 +265,7 @@ def read_inbox(
     cursor: str | None = Query(None, max_length=CURSOR_LIMIT),
     limit: int = Query(50, ge=1, le=50),
     routed: Literal["me", "others"] | None = None,
-    group: Literal["requests", "problems"] | None = None,
+    group: Literal["requests", "problems", "earlier"] | None = None,
     user: models.User = Depends(get_current_active_user),
     _operator: UUID | None = Depends(reader_id),
     db: Session = Depends(get_db_session),
@@ -267,7 +275,10 @@ def read_inbox(
     Authorization and routing apply before sorting, counting and paging.
     ``routed=me`` keeps only requests whose rule names the caller or one of
     their teams. ``routed=others`` lists the requests that other people decide,
-    for a caller who may see them. ``group`` keeps what a person must decide, or the problems.
+    for a caller who may see them. ``group`` keeps what a person must decide, the
+    problems, or what needs nobody any more (``earlier``). A settled item is
+    in no other group. A search for its exact id finds it in any group.
+    ``q`` also matches the exact id of a request (``approval:<id>``).
     """
     _check_search(q)
     try:
@@ -602,4 +613,106 @@ def answer_worker(
         queued=queued,
         reason=reason,
         state=operator_notes.note_state(sent),
+    )
+
+
+#: Most items one dismissal takes, like one bulk decision.
+DISMISS_LIMIT = 200
+
+
+class InboxDismissItem(BaseModel):
+    """One item of the selection, as the person saw it."""
+
+    id: str = Field(
+        min_length=1, max_length=PRICE_GAP_ITEM_ID_MAX_LENGTH, pattern=r"^[^\x00]+$"
+    )
+    revision: str = Field(max_length=PRICE_GAP_ITEM_ID_MAX_LENGTH)
+
+
+class InboxDismissRequest(BaseModel):
+    """The items to dismiss."""
+
+    items: list[InboxDismissItem] = Field(min_length=1, max_length=DISMISS_LIMIT)
+
+
+class InboxDismissResult(BaseModel):
+    """What became of one item."""
+
+    id: str
+    result: inbox_dismissal.Outcome = Field(
+        description=(
+            "dismissed: closed by this request. already_decided: somebody, or "
+            "the deadline, was first. changed: it is not what the revision "
+            "showed, and stays as it is. forbidden: this person may not decide "
+            "it. not_found: it does not exist for this person."
+        )
+    )
+    by: str | None = Field(
+        None, description="Who decided or dismissed it first, when it may be named."
+    )
+    can_restore: bool = Field(
+        False,
+        description=(
+            "Undo with DELETE /api/v1/attention/dismissals/{id}. Never for "
+            "approvals and questions of a waiting caller."
+        ),
+    )
+
+
+class InboxDismissReceipt(BaseModel):
+    """One result per item, in the order sent."""
+
+    scope: str
+    results: list[InboxDismissResult]
+
+
+@router.post(
+    "/inbox/dismiss",
+    dependencies=[Depends(require_account_step_up("approval.decline"))],
+)
+@decision_endpoint
+def dismiss_inbox_items(
+    payload: InboxDismissRequest,
+    request: Request,
+    current_user: models.User = Depends(get_current_active_user),
+    _operator: UUID | None = Depends(reader_id),
+    db: Session = Depends(get_db_session),
+) -> InboxDismissReceipt:
+    """Close items without deciding them. This never starts or resumes work.
+
+    An approval or a question ends as cancelled. Whoever waits for it is told
+    that it was closed without a decision, and a parked run ends as cancelled.
+    A worker or advisory row is hidden until it changes. Whoever may decide or
+    answer an item may dismiss it, except the credential of an agent.
+    """
+    from preloop.api.endpoints import approval_requests
+
+    if is_runtime_key(vars(current_user).get("_auth_api_key")):
+        raise HTTPException(403, "Only a person can dismiss an item")
+
+    async def authorize_request(service: Any, row: models.ApprovalRequest) -> None:
+        await approval_requests._bind_plan_vote(service, request, current_user, row)
+
+    async def closed(row: models.ApprovalRequest) -> None:
+        await approval_requests._advance_security_maintenance(db, row)
+
+    seen: dict[str, str] = {}
+    for item in payload.items:
+        seen.setdefault(item.id, item.revision)
+    results = inbox_dismissal.dismiss(
+        db,
+        inbox_dismissal.Caller(
+            user=current_user,
+            access=inbox_access(db, current_user),
+            base_url=os.getenv("PRELOOP_URL", str(request.base_url).rstrip("/")),
+            channel=approval_requests._decision_channel(request, current_user),
+            authorize=authorize_request,
+            closed=closed,
+        ),
+        list(seen.items()),
+    )
+    by_id = {result.id: result for result in results}
+    return InboxDismissReceipt(
+        scope=console_preference.scope_key(current_user, _operator),
+        results=[InboxDismissResult(**vars(by_id[item.id])) for item in payload.items],
     )

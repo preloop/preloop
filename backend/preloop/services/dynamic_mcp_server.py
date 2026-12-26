@@ -816,7 +816,7 @@ class DynamicMCPServer:
                     + (f": {final_comment}" if final_comment else "")
                 )
             elif final_status == "cancelled":
-                raise PermissionError("Tool execution cancelled")
+                raise PermissionError(final_comment or "Tool execution cancelled")
             elif final_status != "approved":
                 raise Exception(f"Unexpected approval status: {final_status}")
 

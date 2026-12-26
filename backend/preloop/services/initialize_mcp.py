@@ -30,6 +30,7 @@ from preloop.services.dynamic_fastmcp import (
     create_dynamic_mcp_server,
     flow_allowed_tool_names,
 )
+from preloop.utils.approval_closure import DISMISSED_MESSAGE, is_dismissed
 from preloop.tools.builtin_defs import (
     ASK_USER_TOOL,
     DEPOSIT_ARTIFACT_TOOL,
@@ -2727,6 +2728,9 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     )
 
                     response["message"] = EXPIRED_APPROVAL_MESSAGE
+                if is_dismissed(approval_request):
+                    # Before every other word on the call: do not try it again.
+                    response["message"] = DISMISSED_MESSAGE
                 if scope_context.get("caller_stopped_at"):
                     response["execution"] = "not_executed_agent_stopped"
                     response["caller_stopped_at"] = scope_context["caller_stopped_at"]

@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from preloop.models.schemas.external_approval import ExternalApprovalResult
+from preloop.utils.approval_closure import DISMISSED_MESSAGE, is_dismissed
 
 # The replay binding is server-owned metadata, never a tool argument.
 scope_replay: ContextVar[dict[str, Any] | None] = ContextVar(
@@ -49,7 +50,12 @@ def hide_agent_comment(request: Any, workflow: Any = None) -> bool:
 
 
 def agent_visible_comment(request: Any) -> str | None:
-    """Apply the same comment policy to native hooks, legacy MCP and resumes."""
+    """Apply the same comment policy to native hooks, legacy MCP and resumes.
+
+    A dismissed request has no comment. Its caller is told what that means.
+    """
+    if is_dismissed(request):
+        return DISMISSED_MESSAGE
     if hide_agent_comment(request):
         return None
     return getattr(request, "approver_comment", None)
