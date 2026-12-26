@@ -70063,6 +70063,7 @@ components:
           type: string
           enum:
           - draft.agent.add
+          - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
           - draft.emergency.stop
@@ -70110,6 +70111,12 @@ components:
             type: string
           type: object
           title: Fields
+        chosen:
+          additionalProperties:
+            type: string
+            format: uuid
+          type: object
+          title: Chosen
       type: object
       required:
       - destination
@@ -98572,6 +98579,7 @@ components:
           type: string
           enum:
           - draft.agent.add
+          - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
           - draft.emergency.stop
@@ -98754,6 +98762,7 @@ components:
           type: string
           enum:
           - draft.agent.add
+          - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
           - draft.emergency.stop
@@ -98801,6 +98810,12 @@ components:
             type: string
           type: object
           title: Fields
+        chosen:
+          additionalProperties:
+            type: string
+            format: uuid
+          type: object
+          title: Chosen
       type: object
       required:
       - id
@@ -98870,6 +98885,7 @@ components:
           type: string
           enum:
           - draft.agent.add
+          - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
           - draft.emergency.stop
@@ -98944,9 +98960,19 @@ components:
         total:
           type: integer
           title: Total
+        chosen:
+          additionalProperties:
+            type: string
+            format: uuid
+          type: object
+          title: Chosen
         move:
           type: boolean
           title: Move
+          default: false
+        opens:
+          type: boolean
+          title: Opens
           default: false
       type: object
       required:
@@ -98972,6 +98998,7 @@ components:
           type: string
           enum:
           - draft.agent.add
+          - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
           - draft.emergency.stop
@@ -99016,12 +99043,22 @@ components:
             type: string
           type: object
           title: Draft
+        chosen:
+          additionalProperties:
+            type: string
+            format: uuid
+          type: object
+          title: Chosen
         revision:
           type: string
           title: Revision
         move:
           type: boolean
           title: Move
+          default: false
+        opens:
+          type: boolean
+          title: Opens
           default: false
       type: object
       required:

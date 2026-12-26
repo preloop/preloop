@@ -509,8 +509,7 @@ class ManagementBridge:
                 )
             return agent_guide.propose(
                 db,
-                account_id=grant.account_id,
-                user_id=grant.user_id,
+                user=user,
                 conversation_id=grant.conversation_id,
                 turn=turn,
                 steps=args["steps"],
@@ -1064,15 +1063,20 @@ def _guide_description() -> str:
     lines = []
     for key, spec in registry().items():
         accepted = ", ".join(
-            name + ("=" + "|".join(field.choices) if field.choices else "")
+            name
+            + ("=" + "|".join(field.choices) if field.choices else "")
+            + (" by its name" if field.pick else "")
+            + (", required" if field.required else "")
             for name, field in spec.fields.items()
         )
         lines.append(f"{key}: {spec.label}" + (f" ({accepted})" if accepted else ""))
     return (
         "Send the person to one to five console pages or forms, in order. They "
-        "see one step at a time and open it themselves. Forms open partly "
-        "filled and are never submitted. Destinations, with the fields each "
-        "accepts:\n" + "\n".join(lines)
+        "see one step at a time. A form opens with its choices made and its "
+        "fields filled, and only the person submits it. Give every choice you "
+        "know: a preset, repository, tracker or budget is named as the console "
+        "shows it, never by an id. Destinations, with the fields each accepts:\n"
+        + "\n".join(lines)
     )
 
 

@@ -2,6 +2,7 @@ import { expect, fixture, html } from '@open-wc/testing';
 import {
   DRAFT_WAIT_MS,
   SUGGESTION_OPEN_EVENT,
+  DESTINATIONS,
   checkSuggestion,
   clearDraft,
   formInProgress,
@@ -9,6 +10,7 @@ import {
   requestOpen,
   takeDraft,
   type AgentSuggestion,
+  hrefFor,
 } from './agent-suggestion';
 import './agent-suggestion';
 import sinon from 'sinon';
@@ -43,6 +45,47 @@ describe('Agent suggestions', () => {
     ).to.not.equal(null);
   });
 
+  it('opens an invitation without an address, for the person to type', () => {
+    const invite = checkSuggestion(
+      raw({ destination: 'draft.person.invite', draft: {} })
+    )!;
+    expect(invite.draft).to.deep.equal({});
+    expect(hrefFor(invite)).to.equal(DESTINATIONS['draft.person.invite'].href);
+  });
+
+  it('puts chosen ids, and nothing else, into its own route', () => {
+    const flow = checkSuggestion(
+      raw({
+        destination: 'draft.flow.create',
+        draft: {
+          preset: 'Security audit',
+          tracker: 'Example GitHub',
+          repository: 'example-org/web',
+          name: 'Audit',
+        },
+        chosen: {
+          preset: '40000000-0000-4000-8000-000000000001',
+          tracker: '40000000-0000-4000-8000-000000000002',
+          repository: '40000000-0000-4000-8000-000000000003',
+        },
+        opens: true,
+      })
+    )!;
+    expect(flow.opens).to.equal(true);
+    expect(hrefFor(flow)).to.equal(
+      '/console/flows/new?preset_id=40000000-0000-4000-8000-000000000001&trackerId=40000000-0000-4000-8000-000000000002&project=40000000-0000-4000-8000-000000000003'
+    );
+    const budget = {
+      destination: 'draft.budget.edit' as const,
+      chosen: { budget: '40000000-0000-4000-8000-000000000004' },
+    };
+    expect(hrefFor(budget)).to.equal(
+      '/console/spend/budgets?dialog=set&policy=40000000-0000-4000-8000-000000000004'
+    );
+    // Without the budget there is nothing to edit.
+    expect(hrefFor({ destination: 'draft.budget.edit' })).to.equal(null);
+  });
+
   for (const [name, value] of [
     ['an arbitrary URL', raw({ destination: 'https://example.net' })],
     ['a route string', raw({ destination: '/console/settings/account' })],
@@ -62,9 +105,14 @@ describe('Agent suggestions', () => {
       }),
     ],
     [
-      'an invitation without an address',
-      raw({ destination: 'draft.person.invite', draft: {} }),
+      'an id for a field that names nothing',
+      raw({ chosen: { trigger: '40000000-0000-4000-8000-000000000001' } }),
     ],
+    [
+      'an id with no value to show for it',
+      raw({ chosen: { tracker: '40000000-0000-4000-8000-000000000001' } }),
+    ],
+    ['an id that is not one', raw({ chosen: { repository: '../people' } })],
     [
       'a script address',
       raw({
@@ -139,7 +187,7 @@ describe('Agent suggestions', () => {
       ></agent-suggestion>`
     );
     const text = card.shadowRoot!.textContent!.replace(/\s+/g, ' ');
-    expect(text).to.contain('Repository search example-org/web');
+    expect(text).to.contain('Repository example-org/web');
     expect(text).to.contain('Review Every update');
     expect(text).to.contain('Nothing is saved or sent');
     const button = card.shadowRoot!.querySelector('button')!;

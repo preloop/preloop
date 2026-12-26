@@ -6,7 +6,7 @@ and so on exist. Counts and states only, never a name or a setting.
 """
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from sqlalchemy.orm import Session
@@ -14,13 +14,14 @@ from sqlalchemy.orm import Session
 from preloop.api.endpoints.features import policies_console_enabled
 from preloop.config import settings
 from preloop.models import models
-from preloop.models.crud import agent_guide
+from preloop.models.crud import account_inventory, agent_guide
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.plugins.base import get_plugin_manager
-from preloop.services import configuration_gating
+from preloop.services import agent_choices, configuration_gating
 from preloop.services.built_in_models import built_in_models_enabled
 from preloop.services.capabilities import Capability
 from preloop.services.console_destinations import Destination, opens, registry
+from preloop.services.member_scope import own_work_user_id
 from preloop.utils.permissions import user_holds_permission
 
 Reason = Literal[
@@ -61,6 +62,10 @@ class Setup:
     counts: Mapping[str, int | None]
     # True on an installation where plans exist, so a gap is named a plan.
     plans: bool
+    # Finds a shipped preset by its id, for an offer the server makes itself.
+    preset: Callable[[str], agent_choices.Choice | None] = field(
+        default=lambda _: None, compare=False
+    )
 
     def opens(self, destination: str) -> bool:
         """Whether the person may open a console destination now."""
@@ -139,6 +144,9 @@ def read(db: Session, user: models.User) -> Setup:
     """Read the setup as this person. Nothing here writes or leaves the server."""
     allowed = permission_check(db, user)
     counted = agent_guide.setup_counts(db, user.account_id)
+    counted["agents"], counted["flows"] = account_inventory.in_use(
+        db, user, own_work_user_id(db, user)
+    )
     if built_in_models_enabled():
         # The deployment's own model already serves the account.
         counted["models"] = max(counted["models"], 1)
@@ -151,4 +159,5 @@ def read(db: Session, user: models.User) -> Setup:
         features=features(db, user),
         counts=counts,
         plans=configuration_gating._authorizer is not None,
+        preset=lambda slug: agent_choices.shipped(db, user, allowed, slug),
     )

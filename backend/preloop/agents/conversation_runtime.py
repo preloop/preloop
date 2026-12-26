@@ -19,6 +19,11 @@ from typing import Any
 # A turn that waits for its first message, and the words that message replaces.
 MESSAGE_SLOT = "{{conversation.message}}"
 
+# How long each attempt at the control plane waits. It answers in milliseconds,
+# so a first attempt that takes longer was most likely lost on the way, and a
+# person's message would wait for it. The later ones allow for a slow server.
+CONTROL_TIMEOUTS_SECONDS = (5.0, 30.0, 30.0)
+
 
 def request(
     url: str,
@@ -51,15 +56,16 @@ def child_environment() -> dict[str, str]:
 
 def control(body: dict[str, Any] | None = None) -> Any:
     """Retry snapshots safely; failure closes the runtime instead of losing input."""
-    for attempt in range(3):
+    for attempt, wait in enumerate(CONTROL_TIMEOUTS_SECONDS, start=1):
         try:
             return request(
                 os.environ["PRELOOP_CONVERSATION_URL"],
                 body,
                 os.environ["PRELOOP_CONVERSATION_TOKEN"],
+                timeout=wait,
             )
         except (OSError, ValueError):
-            if attempt == 2:
+            if attempt == len(CONTROL_TIMEOUTS_SECONDS):
                 raise
             time.sleep(1)
     raise RuntimeError("Conversation transport unavailable")

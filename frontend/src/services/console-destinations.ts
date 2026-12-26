@@ -12,6 +12,9 @@
 export type FieldType =
   'text' | 'multiline' | 'choice' | 'email' | 'amount' | 'page';
 
+/** What a field may choose from, by the list the server looks in. */
+export type PickKind = 'preset' | 'tracker' | 'repository' | 'budget';
+
 export interface DestinationField {
   /** What the person reads beside the value. */
   label: string;
@@ -22,12 +25,21 @@ export interface DestinationField {
   choices?: Readonly<Record<string, string>>;
   /** Filled only when the person typed this exact value themselves. */
   typed?: true;
+  /**
+   * The value names one object that exists. The server finds it among those
+   * this person may see and sends its id. The console puts that id, and
+   * nothing else, into its own route under this query parameter, so the page
+   * opens with the object chosen.
+   */
+  pick?: { kind: PickKind; param: string };
+  /** The form has nothing to open without this value. */
+  required?: true;
 }
 
 export interface DestinationSpec {
   /** Words on the button. */
   label: string;
-  /** The console route. Nothing from the server is ever appended. */
+  /** The console route. Only checked ids of `pick` fields are added to it. */
   href: string;
   /** Every permission this person needs. */
   permissions: readonly string[];
@@ -46,6 +58,34 @@ export interface DestinationSpec {
 }
 
 const NAME: DestinationField = { label: 'Name', type: 'text', max: 100 };
+
+const TRACKER: DestinationField = {
+  label: 'Tracker',
+  type: 'text',
+  max: 100,
+  pick: { kind: 'tracker', param: 'trackerId' },
+};
+
+const REPOSITORY: DestinationField = {
+  label: 'Repository',
+  type: 'text',
+  max: 255,
+  pick: { kind: 'repository', param: 'project' },
+};
+
+const LIMIT: DestinationField = {
+  label: 'Limit in USD',
+  type: 'amount',
+  max: 14,
+  typed: true,
+};
+
+const WARN: DestinationField = {
+  label: 'Warn at, in USD',
+  type: 'amount',
+  max: 14,
+  typed: true,
+};
 
 const TRACKER_PROVIDERS = {
   github: 'GitHub',
@@ -269,7 +309,8 @@ const DEFINED = {
     form: 'review.setup',
     action: 'flow.create',
     fields: {
-      repository: { label: 'Repository search', type: 'text', max: 80 },
+      tracker: TRACKER,
+      repository: REPOSITORY,
       trigger: {
         label: 'Review',
         type: 'choice',
@@ -286,7 +327,12 @@ const DEFINED = {
     form: 'flow.create',
     action: 'flow.create',
     fields: {
-      preset: { label: 'Preset', type: 'text', max: 100 },
+      preset: {
+        label: 'Preset',
+        type: 'text',
+        max: 100,
+        pick: { kind: 'preset', param: 'preset_id' },
+      },
       name: NAME,
       trigger: {
         label: 'Trigger',
@@ -300,7 +346,8 @@ const DEFINED = {
           chat: 'Chat',
         },
       },
-      tracker: { label: 'Tracker', type: 'text', max: 100 },
+      tracker: TRACKER,
+      repository: REPOSITORY,
       prompt: { label: 'Prompt', type: 'multiline', max: 4000 },
     },
     never: 'credentials and limits',
@@ -377,14 +424,29 @@ const DEFINED = {
           ai_model: 'One model',
         },
       },
-      limit_usd: {
-        label: 'Limit in USD',
-        type: 'amount',
-        max: 14,
-        typed: true,
-      },
+      limit_usd: LIMIT,
+      warn_usd: WARN,
     },
-    never: 'the period, the effect and the warning',
+    never: 'the period and the effect',
+    done: 'budget.saved',
+  },
+  'draft.budget.edit': {
+    label: 'Edit a budget',
+    href: '/console/spend/budgets?dialog=set',
+    permissions: ['view_cost', 'manage_budgets'],
+    form: 'budget.edit',
+    fields: {
+      budget: {
+        label: 'Budget',
+        type: 'text',
+        max: 200,
+        pick: { kind: 'budget', param: 'policy' },
+        required: true,
+      },
+      limit_usd: LIMIT,
+      warn_usd: WARN,
+    },
+    never: 'the review and the save',
     done: 'budget.saved',
   },
   'draft.rule.create': {

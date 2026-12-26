@@ -601,7 +601,7 @@ async def test_bare_yes_is_a_card(
     seen = _reader(
         monkeypatch, {"kind": "change", "changes": [_change("flow.pause", "Review")]}
     )
-    desk.open("Which of my flows are noisy?")
+    desk.open("Which noisy flows could I pause?")
     assert len(seen) == 1
     desk.say(reply, answer="Review is the noisiest. Shall I pause Review?")
     assert len(seen) == 1 and not agent_request.plain(reply)
@@ -1172,7 +1172,7 @@ def test_model_requests_and_money_stop_across_sessions(
     """Limits: a number of model requests a turn, and one daily amount for all."""
     _deployment_pays(desk)
     _reader(monkeypatch, {"kind": "question", "changes": []})
-    desk.open("How many flows do I have?")
+    desk.open("How many flows can I pause?")
     assert desk.usage() == {"model_requests": 1}
     caller = desk.caller
     assert caller
@@ -1381,7 +1381,7 @@ def test_the_accounts_own_key_has_no_amount_whatever_the_operator_set(
     for name in ("reserve", "reserve_reading"):
         monkeypatch.setattr(ledger, name, lambda *a, **k: reserved.append(a))
     seen = _reader(monkeypatch, {"kind": "question", "changes": []})
-    desk.open("How many flows do I have?")
+    desk.open("How many flows can I pause?")
     assert len(seen) == 1 and desk.usage() == {"model_requests": 1}
     assert not reserved and not priced
     # A day that would be far over the operator's amount stops nothing.
@@ -1518,10 +1518,10 @@ def test_the_reading_ends_its_hold_however_it_ends(
     monkeypatch.setattr(
         get_plugin_manager(), "get_service", {"hosted_spend": meter}.get
     )
-    desk.open("How many flows do I have?")
+    desk.open("How many flows can I pause?")
     assert len(seen) == (0 if ending == "unsent" else 1)
     # The message is part of the bound, with the output limit that is sent.
-    assert bounded[0]["messages"] == agent_request.prompt("How many flows do I have?")
+    assert bounded[0]["messages"] == agent_request.prompt("How many flows can I pause?")
     assert bounded[0]["max_tokens"] == agent_request.MAX_OUTPUT_TOKENS
     assert ledger.day_totals(
         desk.rig.db, desk.rig.user.account_id, desk.rig.user.id

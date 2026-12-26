@@ -42,6 +42,8 @@ class CardAction(BaseModel):
     destination: Destination
     label: str
     fields: dict[str, str] = Field(default_factory=dict)
+    # The object behind a value, by field, so the form opens with it chosen.
+    chosen: dict[str, UUID] = Field(default_factory=dict)
 
 
 class PublicIssue(BaseModel):
@@ -130,6 +132,7 @@ def lookup(
                 for item in catalogue.capabilities().values()
             ]
         found += len(hits)
+    nothing = "capabilities" in sources and not hits
     if "documentation" in sources:
         pages = [catalogue.pages()[key] for key in catalogue.find_pages(query)]
         result["documentation"] = [
@@ -146,7 +149,7 @@ def lookup(
         keys = catalogue.find_operations(query, titles)
         result["operations"] = [{"id": key, "title": titles[key]} for key in keys]
         found += len(keys)
-    limits = catalogue.find_boundaries(query)
+    limits = catalogue.find_boundaries(query, nothing=nothing)
     result["deliberate_limits"] = [
         {
             "id": key,
@@ -168,6 +171,8 @@ def lookup(
             key for key in hits if setup.reasons(catalogue.capabilities()[key])
         ],
         "limits": limits,
+        # A limit named only because nothing was found rules nothing out.
+        "loose": [] if catalogue.find_boundaries(query) else limits,
     }
     flow_conversation.record_turn_entry(
         db, conversation_id, turn, LOOKUPS, entry, keep=KEEP_LOOKUPS
@@ -309,11 +314,15 @@ def assess(
             raise ToolError(
                 "A capability that serves part of the goal makes it partly served."
             )
-        _searched(lookups)
+        if scope != "out":
+            # One search that ran into a deliberate limit is its own evidence.
+            _searched(lookups)
         found = {key for entry in lookups for key in entry["blocked"]}
         limits = {key for entry in lookups for key in entry["limits"]}
+        # What serves the rest of the goal was already judged in this turn.
+        ruled_out |= {key for e in usage.get(VERDICTS, []) for key in e["capabilities"]}
         if scope != "out":
-            found |= limits
+            found |= limits - {key for e in lookups for key in e.get("loose", [])}
         elif boundary not in limits:
             raise ToolError(
                 "None of your lookups ran into this deliberate limit. Use one "
@@ -405,14 +414,22 @@ def _product_gap(setup: Setup) -> str:
     return "It is part of Preloop Enterprise, which this installation does not have."
 
 
-def _open(destination: str, setup: Setup, label: str | None = None) -> list[CardAction]:
+def _open(
+    destination: str,
+    setup: Setup,
+    label: str | None = None,
+    preset: str | None = None,
+) -> list[CardAction]:
     """Offer a destination only if this person may open it."""
     if not setup.opens(destination):
         return []
+    made = setup.preset(preset) if preset else None
     return [
         CardAction(
             destination=destination,
             label=label or f"Open {registry()[destination].label}",
+            fields={"preset": made.name} if made else {},
+            chosen={"preset": made.id} if made else {},
         )
     ]
 
@@ -495,15 +512,21 @@ def card(entry: dict[str, Any], setup: Setup) -> VerdictCard:
         if "not_set_up" in reasons:
             sentences.append("It is not set up in this account yet.")
         if not whole:
-            sentences.append("One part is missing. The agent's answer names it.")
+            sentences.append("One part is missing. The answer names it.")
         if "other_plan" not in reasons and "no_permission" not in reasons:
             for item in chosen[:2]:
                 unset = "not_set_up" in setup.reasons(item)
-                target = item.start if unset and item.start else item.open
+                # The form that builds it, unless that form is what sets up
+                # the account and the account has it already.
+                build = item.setup is None or FACTS[item.setup].destination != (
+                    item.start
+                )
+                target = item.start if item.start and (unset or build) else item.open
                 if target:
+                    preset = item.preset if target == item.start else None
                     actions += [
                         action
-                        for action in _open(target, setup)
+                        for action in _open(target, setup, preset=preset)
                         if action.destination not in {a.destination for a in actions}
                     ]
     return VerdictCard(

@@ -13,6 +13,7 @@ import {
   takeDraft,
   type AgentSuggestion,
 } from '../../components/agent-suggestion';
+import { stopFill } from '../../components/agent-fill';
 import './console-shell';
 
 const ALL = [
@@ -28,12 +29,14 @@ const ALL = [
 
 function suggestion(
   destination: string,
-  draft: Record<string, string> = {}
+  draft: Record<string, string> = {},
+  chosen: Record<string, string> = {}
 ): AgentSuggestion {
   return checkSuggestion({
     id: 'e'.repeat(32),
     destination,
     draft,
+    chosen,
     revision: 'r1',
   }) as AgentSuggestion;
 }
@@ -157,6 +160,79 @@ describe('console-shell opens agent suggestions', () => {
     expect(
       takeDraft('review.setup', currentConsoleSession()!.cache)
     ).to.deep.equal({ repository: 'example-org/web' });
+  });
+
+  it('opens a new flow with its preset, tracker and repository chosen', async () => {
+    const outcome = await shell._openSuggestion(
+      suggestion(
+        'draft.flow.create',
+        {
+          preset: 'Security audit',
+          tracker: 'Example GitHub',
+          repository: 'example-org/web',
+        },
+        {
+          preset: '40000000-0000-4000-8000-000000000001',
+          tracker: '40000000-0000-4000-8000-000000000002',
+          repository: '40000000-0000-4000-8000-000000000003',
+        }
+      ),
+      'scope-one'
+    );
+    expect(outcome).to.equal('opened');
+    expect(render.firstCall.args[0]).to.equal(
+      '/console/flows/new?preset_id=40000000-0000-4000-8000-000000000001&trackerId=40000000-0000-4000-8000-000000000002&project=40000000-0000-4000-8000-000000000003'
+    );
+  });
+
+  it('hands a budget to its editor, and never fills the editor of another', async () => {
+    shell._permissions = [...ALL, 'view_cost', 'manage_budgets'];
+    shell._forms = () => ({
+      tree: [],
+      foot: [],
+      actions: [],
+      findActions: [],
+    });
+    const host = document.createElement('div') as any;
+    const editor = document.createElement('budget-policy-editor') as any;
+    editor.openConsoleForm = sinon.stub().callsFake(async (request: any) => {
+      const form = document.createElement('fieldset');
+      form.dataset.agentForm = 'budget.edit';
+      form.dataset.agentObject = request.chosen.budget;
+      host.append(form);
+    });
+    host.append(editor);
+    document.body.append(host);
+    try {
+      const edit = (id: string) =>
+        shell._openSuggestion(
+          suggestion(
+            'draft.budget.edit',
+            { budget: 'Account, monthly', limit_usd: '50' },
+            { budget: id }
+          ),
+          'scope-one'
+        );
+      expect(await edit('40000000-0000-4000-8000-000000000004')).to.equal(
+        'opened'
+      );
+      expect(render.firstCall.args[0]).to.equal(
+        '/console/spend/budgets?dialog=set&policy=40000000-0000-4000-8000-000000000004'
+      );
+      const request = editor.openConsoleForm.firstCall.args[0];
+      expect(request.id).to.equal('budget.edit');
+      expect(request.fields).to.include('limit_usd');
+      expect(await edit('40000000-0000-4000-8000-000000000005')).to.equal(
+        'busy'
+      );
+      expect(await edit('40000000-0000-4000-8000-000000000004')).to.equal(
+        'opened'
+      );
+      expect(editor.openConsoleForm.calledOnce).to.equal(true);
+    } finally {
+      stopFill();
+      host.remove();
+    }
   });
 
   it('refuses the review draft without every review permission', async () => {

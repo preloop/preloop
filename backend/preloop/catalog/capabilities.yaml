@@ -7,6 +7,8 @@
 # needs.feature  the feature flag a plan, edition or plugin turns on
 # setup          the thing that has to exist first (services/agent_setup.py)
 # start          the form that sets it up; open: the page where it is used
+# preset         the shipped preset the start form opens with
+# otherwise      a limit that also answers a search that found no capability
 # since          the release line it first shipped in
 version: 1
 purpose: Preloop sits between AI agents and the systems they use. It connects agents,
@@ -99,6 +101,7 @@ capabilities:
   words: [implement issue, write code, fix bugs, triage, auto fix, backport]
   setup: trackers
   start: draft.flow.create
+  preset: automated-issue-implementation
   open: page.flows
   actions: []
   destinations: []
@@ -340,7 +343,7 @@ capabilities:
   start: draft.budget.set
   open: page.budgets
   actions: [budget.set, budget.edit, budget.delete]
-  destinations: [page.budgets, draft.budget.set]
+  destinations: [page.budgets, draft.budget.set, draft.budget.edit]
   docs: []
   areas: [budget]
 - id: team-budgets
@@ -632,6 +635,14 @@ not_for:
   words: [crm, payroll, accounting, invoicing, book travel, bookkeeping, sales pipeline,
     online shop]
   nearest: [mcp-servers]
+- id: outside-work
+  title: Services outside the work of AI agents
+  summary: Preloop is not meant to arrange insurance, legal help or other services.
+    It controls and records what AI agents do.
+  words: [insurance, insure, liability, lawyer, legal advice, legal help, tax return,
+    lawsuit, negotiate a, negotiate with, cheaper plan, hire a, buy hardware, loan]
+  otherwise: true
+  nearest: [approvals, audit]
 internal:
   actions: {}
   destinations: {}

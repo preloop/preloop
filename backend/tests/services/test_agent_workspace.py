@@ -33,6 +33,8 @@ from tests.services.test_agent_injection import (  # noqa: F401 - fixture import
 )
 
 START = "/api/v1/agent/conversations"
+# Words the reader looks at: they may allow something.
+PAUSE = "Which agents could I pause?"
 PREPARE = "/api/v1/agent/workspace"
 
 
@@ -219,7 +221,7 @@ def test_a_workspace_that_is_gone_does_not_stop_the_reading(
     seen = _reader(monkeypatch, {"kind": "question", "changes": []})
     row = row_of(ready, prepare(ready))
     threads.save(ready.db, row, state="ended", end_requested=True)
-    result = send(ready, str(row.id), message="Could you explain what runs here?")
+    result = send(ready, str(row.id), message="Could you pause what runs here?")
     assert result.status_code == 200, result.text
     assert result.json()["id"] != str(row.id)
     assert len(seen) == 1
@@ -231,8 +233,8 @@ def test_a_retry_without_the_workspace_is_the_same_message(
     """The request alone names the message, so nothing runs or costs twice."""
     seen = _reader(monkeypatch, {"kind": "question", "changes": []})
     workspace, key = prepare(ready), str(uuid4())
-    first = send(ready, workspace, request_id=key)
-    again = send(ready, None, request_id=key)
+    first = send(ready, workspace, request_id=key, message=PAUSE)
+    again = send(ready, None, request_id=key, message=PAUSE)
     assert first.json()["id"] == again.json()["id"] == workspace
     assert row_of(ready, workspace).turns == 1 and len(seen) == 1
     assert threads.get(ready.db, UUID(key), ready.user.account_id) is None

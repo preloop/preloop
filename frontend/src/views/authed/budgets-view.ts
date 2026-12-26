@@ -254,6 +254,8 @@ export class BudgetsView extends LitElement {
   private dialogRequest = 0;
   private timer?: number;
   private opened = false;
+  /** Fields the launcher will fill once the editor is open. */
+  private wanted: readonly string[] = [];
   private launch = false;
   private pendingEdit?: Row;
   private dialogMounted = false;
@@ -584,8 +586,19 @@ export class BudgetsView extends LitElement {
     }
   }
 
-  /** Keep cancellation tied to the launcher that opened this editor. */
-  launchEditor(signal: AbortSignal): void {
+  /**
+   * Keep cancellation tied to the launcher that opened this editor.
+   *
+   * With a policy, that budget opens for editing as it is stored now. Named
+   * fields get their controls shown, so values can go into them.
+   */
+  async launchEditor(
+    signal: AbortSignal,
+    {
+      policy,
+      fields = [],
+    }: { policy?: string; fields?: readonly string[] } = {}
+  ): Promise<void> {
     if (signal.aborted || this.readOnly || this.denied) return;
     this.activeLaunch = signal;
     signal.addEventListener(
@@ -598,22 +611,41 @@ export class BudgetsView extends LitElement {
       },
       { once: true }
     );
-    this.openEditor();
+    this.wanted = fields;
+    if (!policy) {
+      this.openEditor();
+      return;
+    }
+    // The address names this budget too. It opens once, from here.
+    this.opened = true;
+    await this.inspect({ id: policy } as Row, true, signal);
   }
 
   /** Fetch destinations on demand. They never enter the page cache. */
-  private async inspect(row: Row, edit = false): Promise<void> {
+  private async inspect(
+    row: Row,
+    edit = false,
+    launch?: AbortSignal
+  ): Promise<void> {
     const generation = ++this.dialogRequest;
     this.notice = '';
-    this.showDetails(row);
-    this.readingDetail = true;
+    // A launch knows only the id. It shows nothing until the budget is read.
+    if (!launch) {
+      this.showDetails(row);
+      this.readingDetail = true;
+    }
     const signal = this.controller.signal;
     try {
       const page = await request<CursorPage<Row>>(
         'page?policy=' + encodeURIComponent(row.id),
         signal
       );
-      if (generation !== this.dialogRequest || signal.aborted) return;
+      if (
+        generation !== this.dialogRequest ||
+        signal.aborted ||
+        launch?.aborted
+      )
+        return;
       const latest = page.items[0];
       if (!latest || latest.id !== row.id)
         throw Error('This budget is no longer available.');
@@ -626,8 +658,10 @@ export class BudgetsView extends LitElement {
         this.revoke();
         return;
       }
-      this.error =
+      const failure =
         e instanceof Error ? e.message : 'Could not load this budget.';
+      if (launch) this.notice = failure;
+      else this.error = failure;
     }
   }
 
@@ -660,6 +694,11 @@ export class BudgetsView extends LitElement {
     this.percentage = false;
     this.manualWarning = !!row;
     this.confirmed = false;
+    // A limit or a warning that is about to be filled needs its control.
+    if (this.wanted.includes('limit_usd') && this.basis !== ESTIMATE_BASIS)
+      this.warnOnly = false;
+    if (this.wanted.includes('warn_usd')) this.advance = true;
+    this.wanted = [];
     if (!row && this.scope === 'team') this.count(ESTIMATE_BASIS);
     this.sample = '1';
     this.notifySoft = row?.notify_on_soft ?? true;
@@ -1177,11 +1216,14 @@ export class BudgetsView extends LitElement {
     label: string,
     value: string,
     change: (v: string) => void,
-    field?: string
+    field?: string,
+    /** The form's own value, not one the person entered: it may be replaced. */
+    own = false
   ): TemplateResult {
     return html`<label
       >${label}<input
         data-agent-field=${field ?? nothing}
+        ?data-agent-default=${own}
         type="number"
         step="any"
         min="0"
@@ -1222,7 +1264,8 @@ export class BudgetsView extends LitElement {
       </p>
       <fieldset
         ?disabled=${this.busy}
-        data-agent-form=${this.selected ? nothing : 'budget.set'}
+        data-agent-form=${this.selected ? 'budget.edit' : 'budget.set'}
+        data-agent-object=${this.selected?.id ?? nothing}
       >
         <div class="grid">
           ${this.pick(
@@ -1294,7 +1337,9 @@ export class BudgetsView extends LitElement {
                     if (!this.manualWarning) this.warn = warningSuggestion(v);
                     this.confirmed = false;
                   },
-                  'limit_usd'
+                  'limit_usd',
+                  !!this.selected &&
+                    this.limit === String(this.selected.hard_limit_usd ?? '')
                 )
           }
           ${
@@ -1305,7 +1350,11 @@ export class BudgetsView extends LitElement {
                   (v) => {
                     this.warn = v;
                     this.manualWarning = true;
-                  }
+                  },
+                  this.percentage ? undefined : 'warn_usd',
+                  this.selected
+                    ? this.warn === String(this.selected.soft_limit_usd ?? '')
+                    : !this.manualWarning
                 )
               : nothing
           }

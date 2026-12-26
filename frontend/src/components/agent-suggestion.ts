@@ -5,8 +5,10 @@
  * turn. The console accepts only a destination from its registry
  * (`services/console-destinations.ts`) and only the named fields of that
  * form, each checked again here. The console
- * owns every route: a suggestion never carries an address, identifier, role,
- * credential or free parameter. Opening one needs a deliberate press, or the
+ * owns every route: a suggestion never carries an address, role, credential or
+ * free parameter. It may carry the id of an object a field names, which the
+ * console puts under the one query parameter its registry gives that field.
+ * Opening one needs a deliberate press, or the
  * person's own words asking to go there. It checks access and the revision
  * again, never replaces an open form and writes
  * nothing. The form's own Save, Send or Enable stays the only write.
@@ -32,9 +34,15 @@ export interface AgentSuggestion {
   destination: Destination;
   draft: Record<string, string>;
   revision: string;
+  /** Ids of the objects the draft names, by field. Never shown. */
+  chosen?: Record<string, string>;
   /** The person's own words asked to go there: no press is needed. */
   move?: boolean;
+  /** Part of the answer: it opens by itself where both stay in view. */
+  opens?: boolean;
 }
+
+export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 
 function validEmail(value: string): boolean {
   if (
@@ -87,6 +95,54 @@ export function checkFields(
 }
 
 /**
+ * Ids of the objects the values name. Each belongs to a field that picks one
+ * and that has a value to show for it, so nothing is chosen unseen.
+ */
+export function checkChosen(
+  spec: DestinationSpec,
+  values: Readonly<Record<string, string>>,
+  raw: unknown
+): Record<string, string> | null {
+  const given = raw === undefined || raw === null ? {} : raw;
+  if (typeof given !== 'object' || Array.isArray(given)) return null;
+  const chosen: Record<string, string> = {};
+  for (const [name, id] of Object.entries(given)) {
+    if (
+      !Object.prototype.hasOwnProperty.call(spec.fields, name) ||
+      !spec.fields[name].pick ||
+      values[name] === undefined ||
+      typeof id !== 'string' ||
+      !UUID.test(id)
+    )
+      return null;
+    chosen[name] = id;
+  }
+  return chosen;
+}
+
+/** The ids as a suggestion carries them: nothing when nothing is chosen. */
+export function withChosen(
+  chosen: Record<string, string>
+): Pick<AgentSuggestion, 'chosen'> {
+  return Object.keys(chosen).length ? { chosen } : {};
+}
+
+/** The console's own route, with the chosen ids under its own parameters. */
+export function hrefFor(
+  suggestion: Pick<AgentSuggestion, 'destination' | 'chosen'>
+): string | null {
+  const spec = destinationOf(suggestion);
+  const url = new URL(spec.href, location.origin);
+  for (const [name, field] of Object.entries(spec.fields)) {
+    if (!field.pick) continue;
+    const id = suggestion.chosen?.[name];
+    if (id) url.searchParams.set(field.pick.param, id);
+    else if (field.required) return null;
+  }
+  return url.pathname + url.search;
+}
+
+/**
  * The suggestion, if every part is one the console supports. Anything else,
  * including an unknown key, a foreign field or a malformed value, is dropped
  * as a whole rather than trimmed into something the person did not ask for.
@@ -95,11 +151,11 @@ export function checkSuggestion(raw: unknown): AgentSuggestion | null {
   if (!raw || typeof raw !== 'object') return null;
   const item = raw as Record<string, unknown>;
   const keys = Object.keys(item)
-    .filter((key) => key !== 'move')
+    .filter((key) => !['move', 'opens', 'chosen'].includes(key))
     .sort()
     .join(',');
   if (keys !== 'destination,draft,id,revision') return null;
-  const { id, destination, draft, revision, move } = item;
+  const { id, destination, draft, revision, move, opens } = item;
   const spec = destinationFor(destination);
   if (
     typeof id !== 'string' ||
@@ -107,25 +163,29 @@ export function checkSuggestion(raw: unknown): AgentSuggestion | null {
     typeof revision !== 'string' ||
     !revision ||
     !spec ||
-    (move !== undefined && typeof move !== 'boolean')
+    (move !== undefined && typeof move !== 'boolean') ||
+    (opens !== undefined && typeof opens !== 'boolean')
   )
     return null;
   const values = checkFields(spec, draft);
+  const chosen = values && checkChosen(spec, values, item.chosen);
   if (
     !values ||
+    !chosen ||
     // The search box of Set up review takes a repository name, never markup.
     (values.repository !== undefined &&
-      (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/u.test(values.repository) ||
+      (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$/u.test(values.repository) ||
         values.repository.includes('..')))
   )
     return null;
-  if (spec.form === 'person.invite' && !values.email) return null;
   return {
     id,
     destination: destination as Destination,
     draft: values,
     revision,
+    ...withChosen(chosen),
     ...(move ? { move } : {}),
+    ...(opens ? { opens } : {}),
   };
 }
 

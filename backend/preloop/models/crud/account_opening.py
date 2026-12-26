@@ -27,7 +27,6 @@ class Facts:
 
     # A role that ships with Preloop, or None for one a member named.
     role: str | None
-    agent_kinds: tuple[str, ...]
     guarded: bool
     spent_usd: float
 
@@ -44,16 +43,8 @@ def read(db: Session, user: models.User, *, now: datetime) -> Facts:
         The facts, before any permission is applied.
     """
     account = crud_account.get(db, id=user.account_id)
-    agent, rule = models.ManagedAgent, models.ToolAccessRule
+    rule = models.ToolAccessRule
     access, tool = models.AccessRule, models.ToolConfiguration
-    kinds = db.scalars(
-        select(agent.agent_kind)
-        .where(
-            agent.account_id == user.account_id,
-            agent.lifecycle_state != "decommissioned",
-        )
-        .limit(MANY)
-    )
     stored = db.scalar(
         select(
             or_(
@@ -79,7 +70,6 @@ def read(db: Session, user: models.User, *, now: datetime) -> Facts:
         names.insert(0, "owner")
     return Facts(
         role=names[0].replace("_", " ").capitalize() if names else None,
-        agent_kinds=tuple(kinds),
         guarded=bool(stored)
         or has_scoped_tool_rules(account.meta_data if account else None),
         spent_usd=crud_budget_spend.get_spend(

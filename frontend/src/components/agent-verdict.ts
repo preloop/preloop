@@ -13,13 +13,20 @@ import {
   destinationFor,
   type Destination,
 } from '../services/console-destinations';
-import { checkFields, type AgentSuggestion } from './agent-suggestion';
+import {
+  checkChosen,
+  checkFields,
+  withChosen,
+  type AgentSuggestion,
+} from './agent-suggestion';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 
 export interface VerdictAction {
   destination: Destination;
   label: string;
   fields: Record<string, string>;
+  /** Ids of the objects the fields name. */
+  chosen: Record<string, string>;
 }
 
 export interface AgentVerdict {
@@ -65,8 +72,9 @@ function action(item: Record<string, unknown>): VerdictAction | null {
   const spec = destinationFor(item.destination);
   const label = words(item.label, 300);
   const fields = spec && checkFields(spec, item.fields ?? {});
-  return spec && label && fields
-    ? { destination: item.destination as Destination, label, fields }
+  const chosen = spec && fields && checkChosen(spec, fields, item.chosen);
+  return spec && label && fields && chosen
+    ? { destination: item.destination as Destination, label, fields, chosen }
     : null;
 }
 
@@ -138,6 +146,7 @@ export function verdictSuggestion(
         id: `${verdict.id}:${index}`,
         destination: offer.destination,
         draft: offer.fields,
+        ...withChosen(offer.chosen),
         revision,
       }
     : null;

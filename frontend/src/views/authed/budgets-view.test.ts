@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import { BudgetsView, warningSuggestion } from './budgets-view';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
+import { startFill, stopFill } from '../../components/agent-fill';
 import { forgetPriceGapTargets } from '../../components/price-gap-fix';
 
 const budget = {
@@ -445,6 +446,59 @@ describe('Budget periods and delivery', () => {
     await el.updateComplete;
     expect(root.querySelector('sl-dialog[open]')).not.to.exist;
     expect(writes).to.be.empty;
+  });
+
+  it('opens one budget to edit and takes a new limit and warning, saving nothing', async () => {
+    // The page may open by the same address: the editor still opens once.
+    history.replaceState({}, '', '/console/spend/budgets?dialog=set&policy=p1');
+    const el = await mount();
+    await el.launchEditor(new AbortController().signal, {
+      policy: 'p1',
+      fields: ['limit_usd', 'warn_usd'],
+    });
+    await el.updateComplete;
+    const form = el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-agent-form="budget.edit"]'
+    )!;
+    expect(form.dataset.agentObject).to.equal('p1');
+    const field = (name: string): HTMLInputElement =>
+      form.querySelector(`[data-agent-field="${name}"]`)!;
+    expect(field('limit_usd').value).to.equal('10');
+    try {
+      startFill('draft.budget.edit', { limit_usd: '50', warn_usd: '40' });
+      await waitUntil(() => field('warn_usd').value === '40');
+      await el.updateComplete;
+      expect(field('limit_usd').value).to.equal('50');
+      expect(form.querySelectorAll('[data-agent-filled]')).to.have.length(2);
+    } finally {
+      stopFill();
+    }
+    expect(writes).to.be.empty;
+  });
+
+  it('shows the limit of a warning-only budget when a limit is on its way', async () => {
+    over = { hard_limit_usd: null };
+    const el = await mount();
+    const limit = () =>
+      el.shadowRoot!.querySelector('[data-agent-field="limit_usd"]');
+    await el.launchEditor(new AbortController().signal, { policy: 'p1' });
+    await el.updateComplete;
+    expect(limit()).to.equal(null);
+    await el.launchEditor(new AbortController().signal, {
+      policy: 'p1',
+      fields: ['limit_usd'],
+    });
+    await el.updateComplete;
+    expect(limit()).to.exist;
+  });
+
+  it('says why when the budget of a launch cannot be read, and opens nothing', async () => {
+    const el = await mount();
+    failRead = true;
+    await el.launchEditor(new AbortController().signal, { policy: 'p1' });
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('sl-dialog[open]')).not.to.exist;
+    expect(el.shadowRoot!.textContent).to.contain('Read failed');
   });
 
   it('requires explicit warning opt-out and permits zero only when off', async () => {

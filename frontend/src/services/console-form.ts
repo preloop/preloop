@@ -4,6 +4,10 @@ import type { LitElement } from 'lit';
 export interface FormRequest {
   id: string;
   email?: string;
+  /** Ids of the objects to open the form for, by registry field. */
+  chosen?: Readonly<Record<string, string>>;
+  /** Fields about to be filled, so the form shows their controls. */
+  fields?: readonly string[];
   signal: AbortSignal;
 }
 

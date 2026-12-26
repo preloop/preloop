@@ -91,6 +91,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the page where you do it. A vague request such as "Pause a flow" gets the
   flows you can pause and a question, not a refusal. Proposing a missing feature
   is now something the conversation leads to after a check, not a button.
+- Preloop agent: a form it sends you to opens with the choice already made. New
+  flow opens on the preset, tracker and repository it names, Set up review on the
+  repository, and a budget opens for editing with the limit and warning you typed.
+  In a wide window the form opens beside the answer. You still press the final
+  button.
 - Every iOS alert says `mutable-content: 1`, so the app can hide the text of
   alerts for accounts the phone is not signed in to. Behind a push proxy, the
   proxy's own server has to run this version.
@@ -238,6 +243,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Preloop agent: it answers questions about your repositories, trackers, agents,
+  rules, budgets and flows from your account's facts instead of looking them up
+  first, and says what it is looking up when it has to. A plain question no longer
+  waits for a second model to read it.
+- Preloop agent: a need Preloop covers in part gets the part that works, a plain
+  sentence on what is missing and an offer to propose it. A need outside Preloop
+  gets a short no and the nearest thing Preloop does.
 - A decision is continued exactly once (#3597). A repeated decision on an
   approval request still returns 400, now with the first `continuation`
   receipt. A repeated answer to a worker's question returns 200 with the first
@@ -568,6 +580,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Preloop agent counts agents and flows the way Home does, and says when a
+  number leaves out decommissioned agents or presets.
+- The Preloop agent no longer says that a form is open. The console opens it and
+  the card shows it.
+- A message to the Preloop agent no longer waits up to 30 seconds when the
+  workspace's own request for it gets lost. It asks again after five.
 - Preloop agent: an answer counts toward the day's amount at what it cost. Some
   answers on the built-in model were counted at the most they could have cost,
   so the day was used up after a few questions.

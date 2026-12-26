@@ -606,7 +606,7 @@ export class PreloopAgentActivity extends LitElement {
       events.holds.some((h) => h.status === 'held') ||
       (events.plan &&
         ['preview', 'awaiting', 'applying'].includes(events.plan.status)) ||
-      !last(verdictsOf(events, turn.turn))?.canPropose
+      !verdictsOf(events, turn.turn).some((verdict) => verdict.canPropose)
     )
       return nothing;
     return html`<div class="offer">
@@ -2181,7 +2181,9 @@ export class PreloopAgentPanel extends LitElement {
 
   /**
    * Go where the person's own words asked to go, once, when the answer to a
-   * turn sent from this view arrives. Never after a reload, never in another
+   * turn sent from this view arrives. A form the answer is about opens too,
+   * where the panel stays beside it: the answer and the screen then say the
+   * same. Never after a reload, never in another
    * view, never over a form in progress.
    */
   private async goThere(): Promise<void> {
@@ -2195,7 +2197,7 @@ export class PreloopAgentPanel extends LitElement {
     if (!this.open || document.hidden || formInProgress()) return;
     const guide = checkGuide(events.guide);
     const step = guide?.steps.find((item) => item.state === 'open');
-    if (guide && step?.move) {
+    if (guide && step && this.goes(step)) {
       if (step.destination === 'page.documentation') return;
       await this.openOffer(
         stepSuggestion(step, guide.revision),
@@ -2211,12 +2213,17 @@ export class PreloopAgentPanel extends LitElement {
       return;
     }
     const suggestion = checkSuggestion(turn.suggestion);
-    if (!suggestion?.move || step) return;
+    if (!suggestion || !this.goes(suggestion) || step) return;
     await this.openOffer(
       suggestion,
       (fresh) => checkSuggestion(last(fresh.messages)?.suggestion),
       true
     );
+  }
+
+  /** Without a press: when asked to, or when nothing has to be covered. */
+  private goes(offer: { move?: boolean; opens?: boolean }): boolean {
+    return !!(offer.move || (offer.opens && this.layout === 'push'));
   }
 
   /**
@@ -2234,7 +2241,7 @@ export class PreloopAgentPanel extends LitElement {
     const form = formName(destinationOf(step).form);
     if (!form || form !== formName(destinationOf(before).form)) return;
     this.carried.add(step.id);
-    startFill(step.destination, step.fields);
+    startFill(step.destination, step.fields, step.chosen);
   }
 
   // --- composing and sending -------------------------------------------------
@@ -2409,7 +2416,7 @@ export class PreloopAgentPanel extends LitElement {
       );
       if (generation !== this.generation) return;
       this.continueId = '';
-      this.awaitingSnapshot = true;
+      this.awaitingSnapshot = this.sentHere = true;
       this.stream.resume();
       await this.follow();
       if (generation !== this.generation) return;
@@ -2661,7 +2668,7 @@ export class PreloopAgentPanel extends LitElement {
                 : nothing
           }
           ${this.renderVerdicts(events, message)}
-          ${guide?.turn === message.turn && !later ? this.renderGuide(guide) : nothing}
+          ${guide?.turn === message.turn && !later ? this.renderGuide(guide, !!message.answer) : nothing}
           ${this.renderSuggestion(events, message, guide)}
           ${this.renderForms(events, message)}
         </div>`;
@@ -2812,7 +2819,7 @@ export class PreloopAgentPanel extends LitElement {
   }
 
   /** Done lines, the step to take now, and Continue after the last one. */
-  private renderGuide(guide: AgentGuide): unknown {
+  private renderGuide(guide: AgentGuide, answered = false): unknown {
     if (!this.access?.available && !this.resting && !guide.steps.length)
       return nothing;
     return html`<div data-testid="agent-guide">
@@ -2820,6 +2827,7 @@ export class PreloopAgentPanel extends LitElement {
         (step) =>
           html`<agent-step
             .step=${step}
+            ?answered=${answered && guide.steps.length === 1}
             state=${this.suggestions[step.id] ?? 'ready'}
             @step-open=${() => void this.openStep(step, guide.revision)}
           ></agent-step>`

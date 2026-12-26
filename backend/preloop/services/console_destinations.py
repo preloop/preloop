@@ -16,6 +16,8 @@ import yaml
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, WithJsonSchema
 
 FieldType = Literal["text", "multiline", "choice", "email", "amount", "page"]
+# The lists a field may choose an existing object from (``agent_choices``).
+PickKind = Literal["preset", "tracker", "repository", "budget"]
 _AMOUNT = re.compile(r"\d{1,9}(?:\.\d{1,2})?")
 _EMAIL = re.compile(r"[^\s@<>,;\"']{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 
@@ -30,6 +32,10 @@ class DestinationField(BaseModel):
     choices: dict[str, str] = Field(default_factory=dict)
     # Filled only with a value the person typed themselves.
     typed: bool = False
+    # The value names one existing object. The server resolves it to an id.
+    pick: PickKind | None = None
+    # The form has nothing to open without this value.
+    required: bool = False
 
 
 class DestinationSpec(BaseModel):

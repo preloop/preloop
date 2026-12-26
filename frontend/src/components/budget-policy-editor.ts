@@ -4,6 +4,7 @@ import { isNewConsole } from '../utils/console-preferences';
 import { BudgetsView } from '../views/authed/budgets-view';
 import '../views/authed/budgets-view';
 import { REST_API_PREFIX } from '../api-path';
+import type { FormRequest } from '../services/console-form';
 import { EditPermissions } from '../controllers/edit-permissions';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -294,16 +295,18 @@ export class BudgetPolicyEditor extends LitElement {
     this.renderRoot.querySelector<BudgetsView>('budgets-view')?.openEditor();
   }
 
-  async openConsoleForm(request: {
-    id: string;
-    signal: AbortSignal;
-  }): Promise<void> {
-    if (request.id !== 'budget.set' || !isNewConsole()) return;
+  async openConsoleForm(request: FormRequest): Promise<void> {
+    if (!['budget.set', 'budget.edit'].includes(request.id) || !isNewConsole())
+      return;
     await this.updateComplete;
     if (request.signal.aborted || !this.isConnected || !this.canManage) return;
-    this.renderRoot
+    await this.renderRoot
       .querySelector<BudgetsView>('budgets-view')
-      ?.launchEditor(request.signal);
+      ?.launchEditor(request.signal, {
+        policy:
+          request.id === 'budget.edit' ? request.chosen?.budget : undefined,
+        fields: request.fields,
+      });
   }
 
   async connectedCallback() {

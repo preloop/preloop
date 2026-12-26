@@ -33,6 +33,7 @@ from preloop.models.db.session import get_db_session
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.services import (
     action_inverse,
+    agent_choices,
     agent_guide,
     agent_openers,
     agent_setup,
@@ -63,9 +64,13 @@ class PanelSuggestion(BaseModel):
     id: str = Field(min_length=32, max_length=32)
     destination: agent_suggestions.Destination
     draft: dict[str, str] = Field(default_factory=dict)
+    # The object behind a value, by field, so the form opens with it chosen.
+    chosen: dict[str, UUID] = Field(default_factory=dict)
     revision: str
     # The person's own words only asked to go there, so no click is needed.
     move: bool = False
+    # A form their words asked for. A view that stays beside it opens it.
+    opens: bool = False
 
 
 class PanelMessage(BaseModel):
@@ -134,7 +139,13 @@ class PanelStep(BaseModel):
     line: str | None = None
     position: int
     total: int
+    # The object behind a value, by field, so the form opens with it chosen.
+    chosen: dict[str, UUID] = Field(default_factory=dict)
+    # The person asked to go here, so every view moves without a click.
     move: bool = False
+    # The form this turn's answer is about. A view that stays beside the page
+    # opens it, so the answer and the screen say the same.
+    opens: bool = False
 
 
 class PanelGuide(BaseModel):
@@ -164,6 +175,8 @@ class PanelOpener(BaseModel):
     destination: console_destinations.Destination
     label: str
     fields: dict[str, str] = Field(default_factory=dict)
+    # The object behind a value, by field, so the form opens with it chosen.
+    chosen: dict[str, UUID] = Field(default_factory=dict)
 
 
 class PanelOpening(BaseModel):
@@ -312,12 +325,15 @@ def _suggestion(
     found = agent_suggestions.suggest(message.text, allowed)
     if not found:
         return None
+    found = agent_suggestions.choose(db, user, allowed, found)
     return PanelSuggestion(
         id=found.key(str(message.id), state["revision"]),
         destination=found.destination,
         draft=found.draft,
+        chosen=found.chosen,
         revision=state["revision"],
         move=agent_suggestions.asks_to_go(message.text),
+        opens=bool(console_destinations.registry()[found.destination].form),
     )
 
 
@@ -378,17 +394,18 @@ def _guide(
         if row.state == "done"
         or (row.state == "open" and row.position > max(done, default=-1))
     ]
-    # Only the turn that asked to go somewhere moves the console by itself.
+    # The console moves by itself only for the turn that was just answered: to
+    # a page when the person asked to go there, and to the first form always.
+    fresh = bool(batch and batch[0].turn == latest.turn and not done)
     asked = bool(
-        batch
-        and batch[0].turn == latest.turn
-        and not done
+        fresh
         and latest.input_source != "server"
         and (
             agent_suggestions.asks_to_go(latest.text)
             or (latest.agent_intent or {}).get("kind") == "navigate"
         )
     )
+    form = next((row for row in visible if registry[row.destination].form), None)
     steps = []
     for row in visible:
         spec = registry[row.destination]
@@ -413,7 +430,9 @@ def _guide(
                 line=agent_guide.line(row) if row.state == "done" else None,
                 position=row.position + 1,
                 total=len(batch),
+                chosen=agent_choices.chosen(row.fields),
                 move=asked and row is visible[0],
+                opens=fresh and row is form,
             )
         )
     # An unread page before a finished form is not a step that ran out.

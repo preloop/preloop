@@ -123,6 +123,51 @@ def plain(text: str) -> bool:
     )
 
 
+# An order to go somewhere, after any words of politeness.
+_POLITE = (
+    "please",
+    "now",
+    "ok",
+    "okay",
+    "hi",
+    "hey",
+    "hello",
+    "can you",
+    "could you",
+    "would you",
+)
+_GO = ("open", "go to", "take me", "bring me", "navigate", "jump to", "switch to")
+_SHOW = "show me"
+# "Show me how" asks for an answer instead.
+_ASKS = frozenset({"how", "what", "why", "which", "whether"})
+
+
+def _starts(words: list[str], phrase: str) -> int:
+    """Count the words the phrase takes at the start, or zero without it."""
+    wanted = phrase.split()
+    return len(wanted) if words[: len(wanted)] == wanted else 0
+
+
+def _asks_to_go(words: list[str]) -> bool:
+    """Whether the words begin with an order to go somewhere."""
+    while taken := next((n for p in _POLITE if (n := _starts(words, p))), 0):
+        words = words[taken:]
+    if shown := _starts(words, _SHOW):
+        return len(words) > shown and words[shown] not in _ASKS
+    return any(_starts(words, phrase) for phrase in _GO)
+
+
+def worth_reading(text: str) -> bool:
+    """Whether a reading could change anything for this message.
+
+    It can grant only an action whose own verb the person used, and it can
+    tell that they asked to go somewhere. Any other message goes to the agent
+    at once instead of waiting for a model that could add nothing.
+    """
+    words = re.findall(r"[a-z]+", text.lower()[:MAX_MESSAGE])
+    return not _EVERY_VERB.isdisjoint(words) or _asks_to_go(words)
+
+
 def prompt(text: str) -> list[dict[str, str]]:
     """Build the reader's whole input: instructions, action list, message."""
     actions = [{"id": a.id, "title": a.title} for a in definitions().actions]

@@ -288,5 +288,15 @@ async def test_seeded_roles_get_the_review_draft_only_when_permitted(
         f"/api/v1/agent/conversations/{row.id}/events"
     ).status_code in {403, 404}
     # The plain question carries no route, id or field beyond the typed draft.
-    assert set(offer) == {"id", "destination", "draft", "revision", "move"}
-    assert offer["move"] is False
+    assert set(offer) == {
+        "id",
+        "destination",
+        "draft",
+        "chosen",
+        "revision",
+        "move",
+        "opens",
+    }
+    assert offer["move"] is False and offer["chosen"] == {}
+    # They asked for this form, so a view beside the page opens it.
+    assert offer["opens"] is True
