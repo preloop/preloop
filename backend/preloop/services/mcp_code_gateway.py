@@ -367,8 +367,15 @@ async def execute(
             "invalid_call": "invalid_input",
         }.get(exc.code, "tool_failed")
     except asyncio.CancelledError:
+        if policy.strict or policy.reason:
+            usage.update(policy.usage)
         await asyncio.shield(
-            trace.finish("cancelled", usage, model_allowed=policy.model_allowed())
+            trace.finish(
+                "cancelled",
+                usage,
+                policy_reason=policy.reason,
+                model_allowed=policy.model_allowed(),
+            )
         )
         raise
     except Exception:
