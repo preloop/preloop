@@ -146,6 +146,31 @@ def test_a_request_closes_without_a_decision(
     assert event.actor_id == test_user.id
 
 
+def test_an_old_link_cannot_approve_what_was_dismissed(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The page behind the link says who put it away, and takes no decision."""
+    row = request(db_session, test_user, workflow(db_session, test_user))
+    [result] = dismiss(client, rows(client)[f"approval:{row.id}"])
+    assert result["result"] == "dismissed"
+    link = f"/approval/{row.id}"
+    token = {"token": row.approval_token}
+    page = client.get(link + "/data", params=token).json()
+    assert (page["status"], page["closed_reason"], page["dismissed_by"]) == (
+        "cancelled",
+        "dismissed",
+        "Test User",
+    )
+    late = client.post(link + "/respond", params=token, json={"action": "approve"})
+    assert late.status_code == 400
+    assert late.json()["detail"] == "Approval request already dismissed by Test User"
+    assert client.post(
+        f"/api/v1/approval-requests/{row.id}/approve", json={}
+    ).status_code in (400, 409)
+    db_session.refresh(row)
+    assert row.status == "cancelled" and not row.responses
+
+
 def test_the_second_person_learns_what_happened(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

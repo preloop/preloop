@@ -5905,11 +5905,17 @@ async def update_account_runtime_session(
     db: Session = Depends(get_db_session),
 ) -> RuntimeSessionSummary:
     """Update runtime-session lifecycle controls for the current account."""
-    return await run_db_off_loop(
+    from preloop.services.session_end_approvals import close_left_approvals
+
+    ended = await run_db_off_loop(
         lambda: _end_runtime_session(
             db, current_user, account, runtime_session_id, update
         )
     )
+    await close_left_approvals(
+        account_id=account.id, runtime_session_id=runtime_session_id
+    )
+    return ended
 
 
 def _end_runtime_session(

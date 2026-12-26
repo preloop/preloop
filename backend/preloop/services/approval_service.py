@@ -3853,7 +3853,12 @@ class ApprovalService:
         )
 
     async def expire_request(
-        self, request_id: uuid.UUID, *, reason: str, detail: str
+        self,
+        request_id: uuid.UUID,
+        *,
+        reason: str,
+        detail: str,
+        closed_as: Optional[str] = None,
     ) -> Optional[ApprovalRequest]:
         """Expire a pending request whose waiter is gone, and broadcast it.
 
@@ -3864,6 +3869,7 @@ class ApprovalService:
             request_id: The request to expire.
             reason: Short machine reason, e.g. ``hook_deadline``.
             detail: Timeline text shown to operators.
+            closed_as: Recorded reason why nobody can decide it any more.
 
         Returns:
             The request after the call, or None when it does not exist.
@@ -3884,6 +3890,11 @@ class ApprovalService:
         from preloop.services.approval_window import expiry_detail
 
         detail = expiry_detail(approval_request.rule_context, detail)
+        if closed_as is not None:
+            approval_request.rule_context = {
+                **(approval_request.rule_context or {}),
+                CLOSURE_KEY: closure(closed_as),
+            }
         await self._record_event(
             approval_request_id=approval_request.id,
             account_id=approval_request.account_id,
