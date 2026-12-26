@@ -1265,7 +1265,9 @@ async def test_person_only_is_listed_as_a_form_and_refused(desk: Desk) -> None:
     events = desk.events()
     (form,) = events.json()["forms"]
     assert form["destination"] == "page.home" and form["withheld"] == []
-    assert "500" not in json.dumps(form)
+    # Identifiers are random hex and may hold any digits by chance.
+    told = re.sub(r"[0-9a-f-]{32,}", "", json.dumps(form))
+    assert "500" not in told, told
 
 
 @pytest.mark.asyncio
