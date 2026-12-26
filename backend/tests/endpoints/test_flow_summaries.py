@@ -34,6 +34,7 @@ def summary_row(account_id: Any) -> SimpleNamespace:
         ai_model_id=None,
         ai_model_name=None,
         agent_type="codex",
+        config_revision=8,
         is_enabled=False,
         is_preset=False,
         source_preset_id=None,
@@ -66,6 +67,7 @@ def test_issue_cost_selector_accepts_500_flows_without_stats(mocker: Any) -> Non
         response = client.get("/flows/summary?limit=500&include_stats=false")
         assert response.status_code == 200, response.text
         assert response.json()[0]["name"] == row.name
+        assert response.json()[0]["revision"] == row.config_revision
         assert response.json()[0]["execution_stats"] is None
         assert client.get("/flows/summary?limit=501").status_code == 422
     read.assert_called_once_with(
@@ -234,6 +236,7 @@ def test_lightweight_crud_sql_excludes_large_columns(
     assert "flow.name" in sql
     assert "ai_model_1.name" in sql
     assert "flow.schedule_config" in sql
+    assert "flow.config_revision" in sql
     for column in (
         "prompt_template",
         "allowed_mcp_tools",

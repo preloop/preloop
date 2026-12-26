@@ -88132,6 +88132,11 @@ components:
           anyOf:
           - $ref: '#/components/schemas/FlowModelHealth'
           - type: 'null'
+        revision:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Revision
         agent_type:
           type: string
           title: Agent Type
