@@ -1,6 +1,8 @@
+import { RULE_FOR_TOOL, ruleForToolHref } from '../utils/approval-question';
 import type { ApprovalRuleContext } from '../types';
 import {
   approvalOutcomeLabel,
+  automaticApproval,
   type LocalPromptFacts,
 } from '../utils/approvals';
 import { approvalRouteLabel } from '../utils/approval-route-label';
@@ -50,7 +52,11 @@ import {
   NOT_RUN_YET,
   NOT_RUN_YET_LABEL,
 } from '../utils/approvals';
-import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
+import {
+  formatLocalDateTime,
+  formatRelativeTime,
+  parseUtc,
+} from '../utils/date';
 import { shortValue } from '../utils/rule-page-draft';
 import type { Inspection } from '../utils/argument-language';
 import './approval-request-content';
@@ -71,6 +77,8 @@ interface Vote {
 export interface ApprovalEvidence {
   request_id: string;
   agent: string;
+  /** False once the call can no longer seed a rule; missing on older servers. */
+  seeds_rule?: boolean;
   /** The person whose credential made the call, when one did. */
   requester?: string | null;
   tool: string;
@@ -211,12 +219,15 @@ export function decidedBy(
           ? 'Dismissed'
           : 'Denied'
         : '';
-  if (status === 'expired') return 'Nobody answered in time';
+  // A vote may be there without a decision: one more was needed, or it came
+  // after the deadline. Then somebody did answer.
+  if (status === 'expired')
+    return evidence.votes?.length
+      ? 'Expired without a final decision'
+      : 'Nobody answered in time';
   if (status === 'cancelled') return 'Cancelled before anyone decided';
   if (!word) return '';
-  if (auto === 'timeout') return 'Approved at the deadline, nobody answered';
-  if (auto === 'bypass') return 'Approved by a bypass, nobody looked at it';
-  if (auto) return 'Approved by a setting, nobody looked at it';
+  if (auto) return automaticApproval(auto);
   if (evidence.decided_by_ai) return `${word} by the AI approver`;
   const people = (evidence.votes ?? [])
     .filter((vote) => vote.approved === (status === 'approved'))
@@ -407,6 +418,23 @@ const voteLine = (votes: Vote[]): string =>
     )
     .join(', ');
 
+/**
+ * Votes on a call that expired, each with its recorded time. A vote is called
+ * late only when both its time and the deadline are known.
+ */
+function expiredVoteLine(votes: Vote[], deadline: string | null): string {
+  const end = parseUtc(deadline);
+  return votes
+    .map((vote) => {
+      const at = parseUtc(vote.at);
+      if (!vote.at || at === null)
+        return `${voteLine([vote])}, time not recorded`;
+      const late = end !== null && at > end ? ', after the deadline' : '';
+      return `${voteLine([vote])} at ${formatLocalDateTime(vote.at)}${late}`;
+    })
+    .join(' · ');
+}
+
 /** The rule that held the call, by the name people gave it. */
 function heldBy(evidence: ApprovalEvidence): string {
   return visibleText(
@@ -530,6 +558,10 @@ export function ruleLink(
   const suggest =
     hasPermission(permissions, 'view_approvals') &&
     hasPermission(permissions, 'decide_approvals');
+  if (evidence.seeds_rule === false)
+    return direct && ruleFromCallHref(evidence)
+      ? { href: ruleForToolHref(evidence.request_id), label: RULE_FOR_TOOL }
+      : null;
   const href = direct || suggest ? ruleFromCallHref(evidence) : null;
   return href
     ? {
@@ -1197,7 +1229,10 @@ export class InboxDecision extends LitElement {
     const required = evidence.approvals_required ?? 1;
     if (!votes.length && required <= 1) return nothing;
     const yes = votes.filter((v) => v.approved).length;
-    const named = voteLine(votes);
+    const named =
+      evidence.status === 'expired'
+        ? expiredVoteLine(votes, this.row?.deadline ?? null)
+        : voteLine(votes);
     const remaining = Math.max(0, required - yes);
     return html`<div class="fact">
       <dt>Votes</dt>

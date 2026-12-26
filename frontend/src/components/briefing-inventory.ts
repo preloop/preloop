@@ -39,6 +39,15 @@ const INVENTORY_COUNT_LABELS: Partial<Record<InventoryTab, string>> = {
   devices: 'Devices',
 };
 
+/** All known machines, and how many of them are heard of. */
+function reportedText(details: InventoryDetails): string {
+  const n = details.counts?.devices;
+  const reported = details.reported;
+  return n && reported
+    ? `All known machines. ${formatCount(Math.min(reported.machines, n))} of ${formatCount(n)} reported in the last ${reported.days} days.`
+    : '';
+}
+
 /** What a count includes, where another page counts a wider set. */
 const INVENTORY_INCLUDES: Partial<Record<InventoryTab, string>> = {
   agents:
@@ -151,7 +160,10 @@ export const COLUMNS: Record<InventoryTab, Column[]> = {
   ],
   devices: [
     { label: 'Runner', value: text('runner') },
-    { label: 'Last seen', value: time('last_seen') },
+    {
+      label: 'Last seen',
+      value: (r) => (r.last_seen ? time('last_seen')(r) : 'No report'),
+    },
     { label: 'People', value: count('people'), numeric: true },
     { label: 'Agents', value: count('agents'), numeric: true },
   ],
@@ -689,6 +701,10 @@ export class BriefingInventory extends LitElement {
     const tab = this.tab;
     const sorts = tab ? (data.details.sorts?.[tab] ?? []) : [];
     const page = this.page && this.page.details.tab === tab ? this.page : null;
+    const includes =
+      tab === 'devices'
+        ? reportedText(data.details)
+        : tab && INVENTORY_INCLUDES[tab];
     return html`<div
         role="tablist"
         aria-label="Inventory"
@@ -746,7 +762,7 @@ export class BriefingInventory extends LitElement {
                 <span class="meta" role="status"
                   >${RANGE_LABEL[this.range]}${page && counts[tab] != null ? ' · ' + page.items.length + ' of ' + counts[tab]!.toLocaleString() : ''}</span
                 >
-                ${INVENTORY_INCLUDES[tab] ? html`<span class="meta" data-includes>${INVENTORY_INCLUDES[tab]}</span>` : nothing}
+                ${includes ? html`<span class="meta" data-includes>${includes}</span>` : nothing}
                 ${
                   counts[tab] == null
                     ? html`<span class="meta">Count unavailable</span>`

@@ -326,6 +326,10 @@ function spendPart(): SpendPart | undefined {
   return panel && panel in SPEND_PARTS ? (panel as SpendPart) : undefined;
 }
 
+/** What the Agents breakdown adds up, said before and after its rows load. */
+const ATTRIBUTION_NOTE =
+  'Estimated gateway cost by flow, agent or principal. Unmatched requests stay separate.';
+
 @customElement('cost-view')
 export class CostView extends AuthedElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -801,6 +805,13 @@ export class CostView extends AuthedElement {
         .chosen-above [data-section][aria-busy='true'] {
           min-height: 23rem;
         }
+        /* The export button arrives with the rows and must not push them. */
+        .chosen-above .investigation:has(+ .breakdown-part) {
+          min-height: var(--sl-input-height-small);
+        }
+        .chosen-above > .tab-panel-body {
+          padding: var(--sl-spacing-medium) 0;
+        }
         @media (min-width: 768px) {
           .analytics-card:has(.chosen-above) {
             position: relative;
@@ -870,6 +881,23 @@ export class CostView extends AuthedElement {
           display: grid;
           grid-template-columns: 1fr;
           gap: var(--sl-spacing-medium);
+        }
+
+        /* The button belongs to the two fields: it stands beside them. */
+        .connection-form {
+          grid-template-columns: minmax(10rem, 14rem) minmax(14rem, 26rem) auto;
+          align-items: end;
+          justify-content: start;
+          margin-top: var(--sl-spacing-medium);
+        }
+        @media (max-width: 767px) {
+          .connection-form {
+            grid-template-columns: 1fr;
+            justify-content: stretch;
+          }
+          .connection-form sl-button {
+            justify-self: start;
+          }
         }
 
         .empty {
@@ -2123,6 +2151,12 @@ export class CostView extends AuthedElement {
         >
       </div>`;
     }
+    if (
+      this.section === 'breakdowns' &&
+      section === this.activeTab &&
+      section in this.pendingTables
+    )
+      return this.renderPendingBreakdown(section);
     return html`<div
       data-section=${section}
       role="status"
@@ -2130,6 +2164,38 @@ export class CostView extends AuthedElement {
       aria-busy="true"
     >
       <sl-spinner></sl-spinner> Loading ${section}…
+    </div>`;
+  }
+
+  /** The breakdowns drawn as one table, with that table's own headers. */
+  private readonly pendingTables: Record<
+    string,
+    { table: () => ListTable<any>; label: string }
+  > = {
+    agents: { table: () => this.agentTable, label: 'Spend by agent' },
+    models: { table: () => this.modelTable, label: 'Spend by model' },
+    tools: { table: () => this.toolTable, label: 'Tool schema cost' },
+    users: { table: () => this.userTable, label: 'Spend by user' },
+  };
+
+  /**
+   * A breakdown before its rows: the table it is about to be, with its headers
+   * and room for rows, so nothing appears out of an empty card.
+   */
+  private renderPendingBreakdown(section: string) {
+    const { table, label } = this.pendingTables[section];
+    return html`<div
+      class="tab-panel-body"
+      data-section=${section}
+      aria-busy="true"
+    >
+      ${
+        section === 'agents'
+          ? html`<div class="investigation">${ATTRIBUTION_NOTE}</div>
+              <h3 class="breakdown-part">Agents</h3>`
+          : nothing
+      }
+      ${this.renderSpendTable(table(), [], label, section, true)}
     </div>`;
   }
 
@@ -3952,7 +4018,7 @@ export class CostView extends AuthedElement {
           organization <strong>admin</strong> API key (not an inference key);
           the key is stored encrypted and never shown again.
         </sl-alert>
-        <div class="form-grid" style="margin-top: var(--sl-spacing-medium);">
+        <div class="form-grid connection-form">
           <sl-select
             label="Provider"
             .value=${this.connectionProvider}
@@ -4309,7 +4375,8 @@ export class CostView extends AuthedElement {
     table: ListTable<T>,
     rows: T[],
     label: string,
-    noun: string
+    noun: string,
+    loading = false
   ) {
     table.data = rows;
     return html`
@@ -4317,10 +4384,14 @@ export class CostView extends AuthedElement {
         table,
         searchPlaceholder: `Search ${noun}`,
         searchLabel: `Search ${label.toLowerCase()}`,
-        count: `${table.totalRows ?? rows.length} ${noun}`,
+        count: loading
+          ? `Loading ${noun}…`
+          : `${table.totalRows ?? rows.length} ${noun}`,
       })}
       <div class="analytics-table-wrap">
         <data-table
+          ?loading=${loading}
+          .skeletonRows=${8}
           .table=${table}
           .rows=${table.rows}
           .stickyHeader=${false}
@@ -4437,8 +4508,7 @@ export class CostView extends AuthedElement {
                   @click=${this.exportAttribution}
                   >Export all attribution (JSON)</sl-button
                 >
-                Estimated gateway cost by flow, agent or principal. Unmatched
-                requests stay separate.
+                ${ATTRIBUTION_NOTE}
               </div>`
             : nothing
         }
@@ -5748,10 +5818,18 @@ export class CostView extends AuthedElement {
         : !this.summary && !(part === 'imports' && this.currentPeriod)
           ? this.error || !this.loading
             ? nothing
-            : html`<div class="loading-state" role="status" aria-busy="true">
-                <sl-spinner></sl-spinner>
-                <span>Loading ${title.toLowerCase()}…</span>
-              </div>`
+            : part === 'breakdowns' && this.activeTab in this.pendingTables
+              ? html`<div class="main-column">
+                  <sl-card class="analytics-card"
+                    ><div class="chosen-above">
+                      ${this.renderPendingBreakdown(this.activeTab)}
+                    </div></sl-card
+                  >
+                </div>`
+              : html`<div class="loading-state" role="status" aria-busy="true">
+                  <sl-spinner></sl-spinner>
+                  <span>Loading ${title.toLowerCase()}…</span>
+                </div>`
           : html`<div
               class="results ${updating ? 'is-updating' : ''}"
               aria-busy=${updating ? 'true' : 'false'}

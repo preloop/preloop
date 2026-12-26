@@ -399,13 +399,9 @@ def policy_query(
             (receipt.where(n.kind == "warning").exists(), "Warning"),
             else_=state,
         )
-    query = db.query(
-        policy,
-        name.label("name"),
-        amount.label("amount"),
-        state.label("state"),
-        scope.label("scope"),
-    ).filter(policy.account_id == account_id)
+    # Names no table of its own here; each join below may prove one target.
+    found: list[Any] = [kind.in_(["account", "global"])]
+    joins: list[tuple[Any, Any]] = []
     model: Any
     for value, model in [
         (["user", BUDGET_SUBJECT_USER_ESTIMATE], models.User),
@@ -425,14 +421,21 @@ def policy_query(
         if value[0] == "ai_model":
             # A model Preloop hosts belongs to no account and is listed to all.
             named = or_(named, model.account_id.is_(None))
-        query = query.outerjoin(
-            model,
-            and_(
-                kind.in_(value),
-                model.id == policy.subject_id,
-                named,
-            ),
+        joins.append(
+            (model, and_(kind.in_(value), model.id == policy.subject_id, named))
         )
+        found.append(model.id.is_not(None))
+    query = db.query(
+        policy,
+        name.label("name"),
+        amount.label("amount"),
+        state.label("state"),
+        scope.label("scope"),
+        # Removed and somebody else's answer alike: the target is not here.
+        or_(*found).label("found"),
+    ).filter(policy.account_id == account_id)
+    for model, condition in joins:
+        query = query.outerjoin(model, condition)
     query = query.outerjoin(
         legacy,
         and_(
@@ -513,7 +516,7 @@ def list_policies(
 
     p = models.BudgetPolicy
     query = policy_query(db, account_id, now, show_attempts=True)
-    _, name, amount, state, scope = [c["expr"] for c in query.column_descriptions]
+    _, name, amount, state, scope, _ = [c["expr"] for c in query.column_descriptions]
     conditions = []
     for key, col in (
         ("subject_type", scope),

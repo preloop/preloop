@@ -1,11 +1,11 @@
 """Transactional idempotency and audit records for management calls."""
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid5
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -94,6 +94,46 @@ def stage_receipts(
     db.flush()
 
 
+def begin(db: Session, row: models.AgentHold) -> None:
+    """Consume a locked request before a handler that may not commit runs.
+
+    Such a handler can deliver outside the database, or leave its session
+    uncommitted. Marking the request first makes it single use: it can never
+    be dispatched twice. Its receipt is written by ``complete`` only after
+    the handler reports success.
+    """
+    row.status = "applying"
+    db.commit()
+
+
+def complete(
+    db: Session,
+    account_id: UUID,
+    user_id: UUID,
+    request_id: UUID,
+    digest: str,
+    inverse: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+) -> None:
+    """Write the receipts of a consumed request whose handler succeeded."""
+    row = get(db, account_id, user_id, request_id, lock=True)
+    if row is not None and row.status == "applying" and row.digest == digest:
+        stage_receipts(db, row, inverse)
+    db.commit()
+
+
+def fail(
+    db: Session, account_id: UUID, user_id: UUID, request_id: UUID, digest: str
+) -> None:
+    """Close a consumed request whose handler refused or did not answer.
+
+    It stays closed: the outcome is unknown, so it is never sent again.
+    """
+    row = get(db, account_id, user_id, request_id, lock=True)
+    if row is not None and row.status == "applying" and row.digest == digest:
+        row.status = "failed"
+    db.commit()
+
+
 def conversation_decisions(
     db: Session, thread: models.FlowConversation, *, offset: int, limit: int
 ) -> list[models.AgentHold]:
@@ -112,6 +152,32 @@ def conversation_decisions(
             .offset(offset)
             .limit(limit)
         )
+    )
+
+
+def changes_today(
+    db: Session, account_id: UUID, user_id: UUID, now: datetime | None = None
+) -> int:
+    """Count objects changed through the agent for one person this UTC day.
+
+    Bounded by ``ix_agent_hold_person_day``: one person's requests frozen
+    since midnight, never an account's history.
+    """
+    hold = models.AgentHold
+    instant = (now or datetime.now(UTC)).astimezone(UTC)
+    start = instant.replace(hour=0, minute=0, second=0, microsecond=0)
+    return int(
+        db.scalar(
+            select(
+                func.coalesce(func.sum(func.jsonb_array_length(hold.receipts)), 0)
+            ).where(
+                hold.account_id == account_id,
+                hold.user_id == user_id,
+                hold.created_at >= start.replace(tzinfo=None),
+                hold.status == "committed",
+            )
+        )
+        or 0
     )
 
 

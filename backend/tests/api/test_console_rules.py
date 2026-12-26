@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
+from datetime import timedelta
 from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
@@ -23,7 +24,7 @@ from preloop.models.crud import (
 from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
 from preloop.plugins import account_hooks
 from preloop.utils import permissions
-from tests.api.test_console_inbox import request, workflow
+from tests.api.test_console_inbox import page, person, request, workflow
 from tests.api.test_effective_access import _agent, _counts, _server
 from tests.api.test_tool_inventory import seed
 
@@ -634,6 +635,78 @@ def test_preset_and_no_route(
     ).json()
     assert all(r["id"] and r["state"] == "Unchanged" for r in saved["items"])
     assert editor.post(ROOT + "/native", json=data).json()["items"] == saved["items"]
+
+
+def test_a_call_that_cannot_seed_a_rule_leads_to_its_tool(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The row, the page and the editor agree, and a blank rule is the way on."""
+    server = _server(db_session, test_user.account_id)
+    flow = workflow(db_session, test_user, users=[test_user.id])
+
+    def held(**values: Any) -> models.ApprovalRequest:
+        values.setdefault("tool_name", "pay_refund")
+        return request(db_session, test_user, flow, server_name=server.name, **values)
+
+    declined = held(status="declined")
+    waiting = held()
+    late = held(expires_in=timedelta(minutes=-1))
+    expired = held(status="expired")
+    cancelled = held(status="cancelled")
+    db_session.commit()
+
+    rows = {
+        item["case_id"]: item["evidence"]["seeds_rule"]
+        for state in ("waiting", "decided")
+        for item in page(db_session, test_user, state=state)
+    }
+    for case, seeds in (
+        (declined, True),
+        (waiting, True),
+        (late, False),
+        (expired, False),
+        (cancelled, False),
+    ):
+        assert rows.get(str(case.id), seeds) is seeds, case.status
+        draft = editor.get(f"/api/v1/cases/approval/{case.id}").json()["rule_draft"]
+        assert draft["blank"] is not seeds, case.status
+        name = "from_approval" if seeds else "tool_of"
+        assert draft["href"] == f"/console/rule-editor?{name}={case.id}"
+        reply = editor.get(f"{ROOT}/case/{case.id}")
+        assert reply.status_code == (200 if seeds else 404), case.status
+        blank = editor.get(f"{ROOT}/detail", params={"tool_of": str(case.id)})
+        assert blank.status_code == 200, blank.text
+        assert blank.json()["tool"]["name"] == "pay_refund"
+        assert "cus_example" not in blank.text
+
+    gone = held(status="expired", tool_name="removed_tool")
+    db_session.commit()
+    params = {"tool_of": str(gone.id)}
+    assert editor.get(f"{ROOT}/detail", params=params).status_code == 409
+
+
+def test_a_blank_rule_never_opens_somebody_elses_call(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A call routed to others and an unknown id get the same answer."""
+    server = _server(db_session, test_user.account_id)
+    other = person(db_session, test_user, "somebody-else")
+    flow = workflow(db_session, test_user, users=[other.id])
+    case = request(
+        db_session,
+        test_user,
+        flow,
+        status="expired",
+        tool_name="pay_refund",
+        server_name=server.name,
+    )
+    db_session.commit()
+    replies = [
+        editor.get(f"{ROOT}/detail", params={"tool_of": str(key)})
+        for key in (case.id, uuid4())
+    ]
+    assert [reply.status_code for reply in replies] == [404, 404]
+    assert replies[0].json() == replies[1].json()
 
 
 def test_proposal(

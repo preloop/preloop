@@ -696,6 +696,67 @@ describe('Home Activity and Delivery bodies', () => {
     ).to.deep.equal(['Manage delivery']);
   });
 
+  it('names and links defined outputs, and explains missing cost once', async () => {
+    const shown = (id: string, extra: Record<string, unknown>) => ({
+      id,
+      kind: 'pull_request',
+      at,
+      subject: 'Pull request',
+      definition_id: null,
+      action: 'merged',
+      ...extra,
+    });
+    const url = 'https://github.com/example/api/pull/42';
+    const data = delivery();
+    const el = await fixture<BriefingDelivery>(
+      html`<briefing-delivery
+        .data=${{
+          ...data,
+          details: {
+            ...data.details,
+            revision: 1,
+            attributed: 0,
+            total: 3,
+            per_review_usd: 0.4,
+          },
+          items: [
+            shown('o1', { subject: 'example/api#42', pull_request: url }),
+            shown('o2', {
+              kind: 'approval',
+              subject: 'Request',
+              action: 'approved',
+              approval_id: 'a1',
+            }),
+            shown('o3', { kind: 'issue', subject: 'EX-7', action: 'closed' }),
+          ],
+        }}
+      ></briefing-delivery>`
+    );
+    const root = el.shadowRoot!;
+    const links = [...root.querySelectorAll('.what > a')].map((a) => [
+      a.textContent,
+      a.getAttribute('href'),
+    ]);
+    expect(links).to.deep.equal([
+      [
+        'example/api#42',
+        '/console/spend?group=pull_request&pr=' + encodeURIComponent(url),
+      ],
+      ['Request', '/console/approval/a1'],
+    ]);
+    const text = root.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('EX-7');
+    expect(text).to.contain('Cost per review $0.40 est.');
+    expect(text).to.contain('Cost known for 0 of 3 outputs.');
+    expect(text.split('No output here has a cost')).to.have.length(2);
+    expect(text).to.not.contain('Cost unknown');
+    expect(
+      root
+        .querySelector('[data-testid="output-coverage"] a')
+        ?.getAttribute('href')
+    ).to.equal('/console/reports/delivery');
+  });
+
   it('gives readers a definition link and keeps recorded outputs separate', async () => {
     fetch.callsFake(async () => json(delivery()));
     const data = delivery({

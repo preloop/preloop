@@ -1547,6 +1547,58 @@ describe('Scoped model directory and budgets', () => {
     expect(cells.join(' ')).not.to.contain('Unknown');
   });
 
+  it('counts answered failures apart and offers no answer again', async () => {
+    entries = [
+      {
+        ...row,
+        health: 'Acknowledged',
+        failures: 2,
+        alias_failures: [
+          {
+            alias: row.alias,
+            last_failure_at: '2026-12-16T12:00:00Z',
+            failed_requests: 2,
+            failed_requests_since: null,
+          },
+        ],
+      },
+    ];
+    totals = { health: { Acknowledged: 1, Failing: 3 } };
+    const directory = await fixture<LitElement>(
+      html`<model-directory></model-directory>`
+    );
+    const figures = () =>
+      directory
+        .shadowRoot!.querySelector('.figures')!
+        .textContent!.replace(/\s+/g, ' ');
+    await waitUntil(() => figures().includes('1 acknowledged'));
+    expect(figures()).to.contain('3 failing');
+    await waitUntil(() => content(directory).includes('Acknowledged'));
+    expect(content(directory)).not.to.contain('Dismiss the failure alert');
+  });
+
+  it('keeps the rows on screen while a filter is read', async () => {
+    const directory = await fixture<LitElement>(
+      html`<model-directory></model-directory>`
+    );
+    const inner = directory as unknown as {
+      change(key: string, value: string): void;
+      pager: { ready: boolean; partial: boolean; rows: { name: string }[] };
+    };
+    await waitUntil(() => inner.pager?.ready && !inner.pager.partial);
+    await directory.updateComplete;
+    inner.change('health', 'Failing');
+    await directory.updateComplete;
+    const list = () =>
+      directory.shadowRoot!.querySelector('console-windowed-list')!;
+    expect(inner.pager.ready).to.equal(false);
+    expect(list().getAttribute('aria-busy')).to.equal('true');
+    expect(list().rows).to.have.length(1);
+    await waitUntil(() => inner.pager.ready);
+    await directory.updateComplete;
+    expect(list().getAttribute('aria-busy')).to.equal('false');
+  });
+
   it('knows a missing price was already dismissed', async () => {
     alertRead = (path) =>
       path.includes('/attention/dismissals')

@@ -118,6 +118,14 @@ describe('Budget periods and delivery', () => {
     await waitUntil(() => el.shadowRoot!.textContent!.includes('296 total'));
     return el;
   };
+  const openDetails = async (): Promise<ShadowRoot> => {
+    history.replaceState({}, '', '/console/spend/budgets?policy=p1');
+    const root = (await mount()).shadowRoot!;
+    await waitUntil(() =>
+      root.textContent!.includes('No delivery receipts this period')
+    );
+    return root;
+  };
   const input = (el: BudgetsView, amount: string): void => {
     const field =
       el.shadowRoot!.querySelector<HTMLInputElement>('input[type=number]')!;
@@ -126,6 +134,34 @@ describe('Budget periods and delivery', () => {
   };
   const primary = (el: BudgetsView): HTMLElement =>
     el.shadowRoot!.querySelector<HTMLElement>('sl-button[variant=primary]')!;
+  it('explains a budget whose agent this person cannot open, without a dead link', async () => {
+    over = {
+      name: 'Unavailable agent',
+      scope: 'managed_agent',
+      subject_type: 'managed_agent',
+      subject_id: 'agent-1',
+      target_available: false,
+    };
+    const root = await openDetails();
+    expect(root.textContent!.replace(/\s+/g, ' ')).to.contain(
+      'This agent was removed, or you do not have access to it. The budget is still in place. You can change its limits or remove it.'
+    );
+    expect(root.querySelector('a[href*="agent-1"]')).to.equal(null);
+    expect(root.querySelector('a[href*="Unavailable"]')).to.equal(null);
+    expect(root.textContent).to.contain('Edit budget');
+  });
+  it('opens the agent of a budget this person can see', async () => {
+    over = {
+      name: 'Docs writer',
+      scope: 'managed_agent',
+      subject_type: 'managed_agent',
+      subject_id: 'agent-1',
+      target_available: true,
+    };
+    const root = await openDetails();
+    await waitUntil(() => root.querySelector('a[href*="agents/agent-1"]'));
+    expect(root.textContent).not.to.contain('do not have access');
+  });
   it('suggests editable dollars and never rounds up to the limit', () => {
     expect(warningSuggestion('')).to.equal('');
     expect(warningSuggestion('1500')).to.equal('1200');

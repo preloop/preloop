@@ -83,6 +83,8 @@ interface Row extends BudgetPolicy {
   receipts: Receipt[];
   gaps: string[];
   version: string;
+  /** Missing on servers that do not say; the link is then offered. */
+  target_available?: boolean;
 }
 interface Choice {
   id: string;
@@ -1026,6 +1028,25 @@ export class BudgetsView extends LitElement {
     </div>`;
   }
 
+  /** Where the spend is, and the agent or model itself. */
+  private targetLinks(row: Row): TemplateResult {
+    return html`<a
+        href=${isEstimate(row) && row.scope === 'team' ? '/console/spend?group=person' : '/console/spend?group=' + ({ user: 'person', managed_agent: 'agent', ai_model: 'model' }[row.scope] ?? 'model') + (row.scope !== 'account' ? '&q=' + encodeURIComponent(row.name) : '')}
+        >Open Spend</a
+      >
+      ${row.subject_id && ['managed_agent', 'ai_model'].includes(row.subject_type) ? html`<a href=${'/console/' + (row.subject_type === 'ai_model' ? 'models/' : 'agents/') + encodeURIComponent(row.subject_id)}>Open ${scopes[row.subject_type]}</a>` : nothing}`;
+  }
+
+  /** The target is gone or closed to this person. The budget is still theirs. */
+  private lostTarget(row: Row): TemplateResult {
+    const what = (scopes[row.scope] ?? 'target').toLowerCase();
+    return html`<p>
+      This ${what} was removed, or you do not have access to it. The budget is
+      still in place.
+      ${this.readOnly ? nothing : 'You can change its limits or remove it.'}
+    </p>`;
+  }
+
   private detail(row: Row): TemplateResult {
     const forecast = budgetForecast({
       period: row.period,
@@ -1079,11 +1100,7 @@ export class BudgetsView extends LitElement {
         ${isEstimate(row) ? ESTIMATE_HELP : row.hard_limit_usd === null ? 'This budget only warns.' : 'Only new priced calls projected above the limit are refused.'}
         Other limits still apply.
       </p>
-      <a
-        href=${isEstimate(row) && row.scope === 'team' ? '/console/spend?group=person' : '/console/spend?group=' + ({ user: 'person', managed_agent: 'agent', ai_model: 'model' }[row.scope] ?? 'model') + (row.scope !== 'account' ? '&q=' + encodeURIComponent(row.name) : '')}
-        >Open Spend</a
-      >
-      ${row.subject_id && ['managed_agent', 'ai_model'].includes(row.subject_type) ? html`<a href=${'/console/' + (row.subject_type === 'ai_model' ? 'models/' : 'agents/') + encodeURIComponent(row.subject_id)}>Open ${scopes[row.subject_type]}</a>` : nothing}
+      ${row.target_available === false ? this.lostTarget(row) : this.targetLinks(row)}
       ${row.crossing ? html`<a href="/console/inbox?kind=limits">Check Inbox</a>` : html`<p>No confirmed crossing.</p>`}
       <h3>Delivery</h3>
       ${

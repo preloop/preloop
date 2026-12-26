@@ -132,6 +132,15 @@ a server-side plan for reading, projecting and locking its targets. Protected
 changes wait for the required decisions, then recheck authority and target
 versions before applying the change and recording the receipts.
 
+Each read row in the table ends with its kind: `plain`, `content` or
+`closed`. A read without one is closed. Discovery lists every operation the
+person's role allows, with its class and read kind. Operations reserved for a
+person are listed too, marked `person_only` with the console form that does
+the same thing and no schema, and are refused on every path. A write outside
+the turn's grant is not rejected outright: the host may preview it as a review
+card or answer with a form offer. Script mode keeps refusing such writes. See
+[what the agent may read and change](flows.md#what-the-agent-may-read-and-change).
+
 ## Built-in tools and external MCP servers
 
 One endpoint serves two kinds of tools. Built-in tools are Preloop's own (for

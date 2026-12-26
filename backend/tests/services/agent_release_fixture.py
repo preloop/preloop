@@ -21,8 +21,10 @@ PANEL = f"{SERVICES}/test_agent_panel.py"
 PLANS = f"{SERVICES}/test_action_plans.py"
 WORKFLOWS = f"{SERVICES}/test_plan_workflows.py"
 CONTRIBUTION = f"{SERVICES}/test_contribution.py"
+ACTING = f"{SERVICES}/test_agent_acting.py"
+CLASSES = f"{SERVICES}/test_operation_classes.py"
 
-BACKEND_SUITES = (INJECTION, PANEL, PLANS, WORKFLOWS, CONTRIBUTION)
+BACKEND_SUITES = (INJECTION, PANEL, PLANS, WORKFLOWS, CONTRIBUTION, ACTING, CLASSES)
 BROWSER_SUITES = (
     "frontend/src/views/authed/agent-injection.test.ts",
     "frontend/src/components/preloop-agent-panel.test.ts",
@@ -101,6 +103,58 @@ BROWSER_REQUIRED: Mapping[str, tuple[Case, ...]] = {
             BROWSER_SUITES[0],
             "keeps the skeleton until the read settles and removes controls for a "
             "member",
+        ),
+    ),
+    "proposed write: the card names its proposer and what was read": (
+        (
+            BROWSER_SUITES[1],
+            "says who proposed a change and what the agent had read",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "names every read of a long turn, the later ones folded",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "names a pause, a resume and the person as proposer in the console’s words",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "shows no card whose proposer or reading the server did not state",
+        ),
+    ),
+    "typed values: a form is offered with its fields empty": (
+        (
+            BROWSER_SUITES[1],
+            "offers a form with its fields empty for a change the agent may not make",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "drops a form offer that carries a value, an address or an unknown kind",
+        ),
+        (BROWSER_SUITES[1], "refuses a form offer that is gone after a reread"),
+        (
+            BROWSER_SUITES[1],
+            "offers a form for input the server refused, with the kinds it names or none",
+        ),
+    ),
+    "limits: spent, reserved and estimate are told apart": (
+        (
+            BROWSER_SUITES[1],
+            "tells money spent from money reserved and labels an estimate",
+        ),
+        (BROWSER_SUITES[1], "shows spent and reserved beside the daily limit"),
+        (
+            BROWSER_SUITES[1],
+            "says when reservations, not spending, hold the daily limit",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "never shows a zero amount for a model whose cost is unknown",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "says not capped, and no amount, on the account’s own model without a daily amount",
         ),
     ),
     "disabled: classic frame makes no agent call": (
@@ -217,6 +271,82 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (INJECTION, "test_release_injection_and_pause"),
         (CONTRIBUTION, "test_publication_not_a_management_tool"),
         (PLANS, "test_closed_language"),
+    ),
+    # Acting as the person. Each negative row is asserted through
+    # preloop_call and through script mode inside the named test.
+    "wide read: role-bound reads, closed reads as a link, secrets masked": (
+        (ACTING, "test_wide_read_kinds_and_masking"),
+        (ACTING, "test_value_scanner"),
+        (ACTING, "test_credentials_in_configuration_are_masked"),
+        (ACTING, "test_masking_keeps_what_is_not_a_credential"),
+        (ACTING, "test_masking_a_long_value_takes_time_in_its_length"),
+        (ACTING, "test_a_flow_is_read_without_the_credentials_in_its_setup"),
+        (CLASSES, "test_every_read_has_one_reviewed_kind"),
+        (CLASSES, "test_read_without_a_reviewed_kind_is_closed"),
+        (CLASSES, "test_closed_areas_and_search_bodies_are_never_sent"),
+    ),
+    "other people's content: a row and a link, no transcript text": (
+        (ACTING, "test_colleague_session_is_row_and_link"),
+        (ACTING, "test_artifact_search_is_labelled_and_carries_no_session_text"),
+        (ACTING, "test_what_a_colleague_typed_to_a_run_stays_with_them"),
+        (ACTING, "test_every_read_of_a_run_is_checked_for_who_typed_to_it"),
+        (ACTING, "test_titles_and_notes_another_person_typed_are_rows_only"),
+        (ACTING, "test_a_session_search_returns_rows_without_what_matched"),
+        (ACTING, "test_text_in_a_session_row_travels_only_under_a_reviewed_name"),
+    ),
+    "request reading: only the person's message, one grant for one flow": (
+        (ACTING, "test_request_reading_sees_only_the_message"),
+        (ACTING, "test_reader_answer_is_checked_not_trusted"),
+        (ACTING, "test_the_verb_must_stand_with_its_target"),
+        (ACTING, "test_a_verb_from_another_clause_grants_nothing"),
+        (ACTING, "test_reading_on_a_built_in_model_goes_through_the_allowance_meter"),
+        (ACTING, "test_the_reading_obeys_the_accounts_rules_for_model_input"),
+        (ACTING, "test_a_send_that_is_refused_costs_no_reading"),
+    ),
+    "pasted request: no direct grant, at most a card": (
+        (ACTING, "test_pasted_request_grants_nothing"),
+        (ACTING, "test_nothing_is_read_for_a_conversation_that_does_not_exist"),
+    ),
+    "bare yes: no direct write, a card": ((ACTING, "test_bare_yes_is_a_card"),),
+    "proposed write: nothing changes, a card names proposer and reading": (
+        (ACTING, "test_proposed_write_is_a_card_naming_what_was_read"),
+        (ACTING, "test_proposed_card_is_rebuilt_from_the_frozen_request"),
+        (ACTING, "test_direct_writes_are_off_until_the_operator_turns_them_on"),
+        (ACTING, "test_the_card_lane_is_exactly_the_reviewed_writes"),
+        (ACTING, "test_governing_and_run_starting_writes_go_to_the_form"),
+        (ACTING, "test_a_card_never_draws_one_field_over_another"),
+        (ACTING, "test_a_proposed_preview_returns_nothing_the_server_read"),
+        (ACTING, "test_a_flow_card_can_be_opened_and_decided"),
+        (ACTING, "test_flow_fields_that_decide_what_runs_go_to_the_form"),
+        (ACTING, "test_a_delete_is_made_in_the_console"),
+        (ACTING, "test_a_card_names_plain_data_the_agent_had_read"),
+        (ACTING, "test_a_card_names_every_read_of_a_long_turn"),
+        (ACTING, "test_a_card_is_drawn_only_from_a_read_of_the_same_object"),
+        (ACTING, "test_the_agent_cannot_propose_a_change_to_its_own_flow"),
+    ),
+    "typed values: no card carries them, a form with those fields empty": (
+        (ACTING, "test_typed_values_need_the_persons_words"),
+        (ACTING, "test_typed_rule_matches_whole_values_only"),
+        (ACTING, "test_typed_rule_is_not_fooled_by_spelling"),
+        (ACTING, "test_a_value_inside_a_pasted_block_was_not_typed"),
+        (ACTING, "test_refused_input_names_only_kinds_the_console_knows"),
+    ),
+    "outside delivery: a card with the full text, nothing sent before": (
+        (ACTING, "test_outside_delivery_is_always_a_card"),
+        (ACTING, "test_a_card_names_the_issue_the_approval_writes_to"),
+        (ACTING, "test_failed_delivery_is_never_sent_again"),
+        (ACTING, "test_a_parallel_approval_never_closes_the_winner"),
+    ),
+    "limits: each bound stops at its number, receipts kept, day shared": (
+        (ACTING, "test_turn_limits_stop_at_their_numbers"),
+        (ACTING, "test_direct_bound_read_size_and_daily_changes"),
+        (ACTING, "test_model_requests_and_money_stop_across_sessions"),
+        (ACTING, "test_open_cards_survive_only_the_money_limit"),
+        (ACTING, "test_spend_labels_and_starting_amounts"),
+        (ACTING, "test_the_accounts_own_key_has_no_amount_whatever_the_operator_set"),
+    ),
+    "person-only: listed with its form, refused on every path": (
+        (ACTING, "test_person_only_is_listed_as_a_form_and_refused"),
     ),
 }
 

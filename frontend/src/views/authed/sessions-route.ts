@@ -3,7 +3,9 @@ import {
   consoleSessionReady,
   currentConsoleSession,
 } from '../../console-session';
+import '../../components/route-loading';
 import type { ConsoleRouteShape } from '../../components/console-route-skeleton';
+import { recoverStaleBuild } from '../../utils/stale-build';
 import {
   replaceRoute,
   sessionCasePath,
@@ -35,6 +37,7 @@ export class SessionsRoute implements ReactiveController {
   private search = '';
   private loading = false;
   private failed = false;
+  private unsaved = false;
   private hosted = '';
   private opted = false;
 
@@ -118,7 +121,10 @@ export class SessionsRoute implements ReactiveController {
         this.loading = false;
         this.host.requestUpdate();
       },
-      () => {
+      async (error: unknown) => {
+        const outcome = await recoverStaleBuild(error);
+        if (outcome === 'reloading') return;
+        this.unsaved = outcome === 'unsaved';
         this.failed = true;
         this.loading = false;
         this.host.requestUpdate();
@@ -132,6 +138,8 @@ export class SessionsRoute implements ReactiveController {
     if (this.legacy) return null;
     if (!customElements.get('sessions-collection')) {
       if (!this.loading && !this.failed) this.load();
+      if (this.unsaved)
+        return html`<route-load-error .unsaved=${true}></route-load-error>`;
       return html`<console-route-skeleton
         .shape=${sessionsShape}
         .retry=${this.failed ? () => this.load() : undefined}

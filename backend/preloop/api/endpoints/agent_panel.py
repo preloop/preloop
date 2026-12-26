@@ -6,8 +6,9 @@ from model text, so a reply that imitates a card or a receipt renders as text.
 """
 
 import hashlib
+import json
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
@@ -78,6 +79,23 @@ class PanelHold(BaseModel):
     status: str
     expires_at: datetime
     audit_ids: list[UUID]
+    # Who thought of the change: the person in their own words, or the agent.
+    proposer: Literal["person", "agent"] = "person"
+
+
+class PanelForm(BaseModel):
+    """A change the person makes themselves, offered by the server.
+
+    The agent asked for something that needs a value the person did not
+    type, or that only a person may do. The offer names the console
+    destination and the kinds of value left empty. It carries no value.
+    """
+
+    id: str = Field(min_length=32, max_length=32)
+    destination: agent_suggestions.Destination
+    title: str
+    withheld: list[str]
+    revision: str
 
 
 class PanelChange(BaseModel):
@@ -128,6 +146,7 @@ class PanelEvents(BaseModel):
     progress: PanelProgress | None = None
     messages: list[PanelMessage]
     holds: list[PanelHold]
+    forms: list[PanelForm] = Field(default_factory=list)
     can_propose: bool = False
     contribution_draft: UUID | None = None
     contribution: dict[str, str] | None = None
@@ -179,11 +198,14 @@ def _sentence(row: models.AuditLog) -> str:
     if row.action == "management_undo":
         return {
             "flow.resume": f"Resumed {target}.",
+            "flow.pause": f"Paused {target}.",
             "invitation.cancel": f"Cancelled the invitation for {target}.",
         }.get(details.get("inverse", ""), f"Undid the change to {target}.")
     forward = details.get("forward")
     if forward == "flow.pause":
         return f"Paused {target}."
+    if forward == "flow.resume":
+        return f"Resumed {target}."
     if forward == "person.invite" or target.startswith("Invite "):
         return f"Invited {target.removeprefix('Invite ')}."
     return f"Changed {target}."
@@ -217,6 +239,41 @@ def _suggestion(
         draft=found.draft,
         revision=state["revision"],
     )
+
+
+_DESTINATIONS = frozenset(get_args(agent_suggestions.Destination))
+
+
+def _forms(
+    state: dict[str, Any], message: models.FlowConversationMessage
+) -> list[PanelForm]:
+    """Offer the forms the server recorded for the latest turn.
+
+    Every field comes from the server: the reviewed title of the operation,
+    a destination from the console's fixed list and server-worded kinds of
+    value. Nothing the agent wrote and no value from its request is shown.
+    """
+    if not state["available"]:
+        return []
+    offers = (getattr(message, "agent_usage", None) or {}).get("forms", [])
+    result = []
+    for offer in offers[:5]:
+        destination = offer.get("form")
+        if destination not in _DESTINATIONS:
+            continue
+        material = json.dumps(
+            [str(message.id), state["revision"], offer.get("operation_id"), destination]
+        )
+        result.append(
+            PanelForm(
+                id=hashlib.sha256(material.encode()).hexdigest()[:32],
+                destination=destination,
+                title=str(offer.get("title") or "")[:200],
+                withheld=[str(kind)[:80] for kind in offer.get("withheld", [])][:5],
+                revision=state["revision"],
+            )
+        )
+    return result
 
 
 def _changes(
@@ -337,15 +394,22 @@ def conversation_events(
             request_id=row.request_id,
             status="expired"
             if row.status in PENDING and row.expires_at <= now
+            # Sent once, with no verified outcome yet or at all.
+            else "failed"
+            if row.status == "applying"
             else row.status,
             expires_at=row.expires_at,
             audit_ids=[UUID(entry["audit_id"]) for entry in row.receipts]
             if state["can_audit"]
             else [],
+            proposer="agent"
+            if (row.payload or {}).get("proposer") == "agent"
+            else "person",
         )
         for row in agent_hold.conversation_decisions(db, thread, offset=0, limit=50)
         if row.status != "held" or "plan_id" not in row.payload
     ]
+    forms = _forms(state, turns[-1]) if turns else []
     # Discard open reviews when either operation or preview rights change,
     # even if the owner can still read this conversation's history.
     review_scope = None
@@ -396,6 +460,7 @@ def conversation_events(
         progress=None if failed_start else _progress(db, thread, turns),
         messages=messages,
         holds=holds,
+        forms=forms,
         plan=plan,
         review_scope=review_scope,
         changes=changes,

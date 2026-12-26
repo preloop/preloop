@@ -59,9 +59,12 @@ import './access-request-dialog';
 import './agent-dictation';
 import './agent-receipt';
 import {
+  checkForm,
   checkSuggestion,
+  formSuggestion,
   formInProgress,
   requestOpen,
+  type AgentForm,
   type AgentSuggestion,
   type OpenOutcome,
 } from './agent-suggestion';
@@ -93,6 +96,13 @@ export interface AgentAccess {
   model_fallback_reason?: string | null;
   daily_usd: number | string | null;
   remaining_usd: number | string | null;
+  /** Settled today, apart from what requests in progress still hold. */
+  spent_usd?: number | string | null;
+  reserved_usd?: number | string | null;
+  /** Why the day's limit refuses: money spent, or only reservations. */
+  limit_cause?: 'spent' | 'reserved' | null;
+  /** Amounts are an estimate at the configured price of the own model. */
+  estimate?: boolean;
 }
 
 export interface AgentMessage {
@@ -127,6 +137,7 @@ export interface AgentHold {
   status: 'held' | 'ready' | 'committed' | 'cancelled' | 'expired' | 'failed';
   expires_at: string;
   audit_ids: string[];
+  proposer?: 'person' | 'agent';
 }
 
 export interface AgentEvents {
@@ -142,6 +153,8 @@ export interface AgentEvents {
   progress?: AgentProgress | null;
   messages: AgentMessage[];
   holds: AgentHold[];
+  /** Untrusted until {@link checkForm} accepts each one. */
+  forms?: unknown[];
   plan?: { id: string; status: string; revision: string } | null;
   review_scope?: string | null;
   can_propose?: boolean;
@@ -264,6 +277,47 @@ export function payerCopy(
   return `Uses the built-in model, paid from the account allowance.${note}`;
 }
 
+/**
+ * Today's amounts, with money spent told apart from what requests in
+ * progress reserve at their worst case. On the account's own model Preloop
+ * charges nothing, so the amounts are labelled as an estimate.
+ */
+export function spendCopy(access: AgentAccess): string | null {
+  const spent = Number(access.spent_usd);
+  const reserved = Number(access.reserved_usd);
+  if (
+    access.spent_usd === null ||
+    access.spent_usd === undefined ||
+    !Number.isFinite(spent)
+  )
+    return null;
+  const held = Number.isFinite(reserved) && reserved > 0;
+  // An estimate of nothing may only mean the model has no price. A zero
+  // amount would read as "this cost nothing", so none is shown.
+  if (access.estimate && spent === 0 && !held)
+    return 'no cost recorded (estimate, billed by your provider).';
+  const parts = [`${formatUsd(spent)} spent`];
+  if (held)
+    parts.push(`${formatUsd(reserved)} reserved for requests in progress`);
+  const note = access.estimate ? ' (estimate, billed by your provider)' : '';
+  return `${parts.join(', ')}${note}.`;
+}
+
+/**
+ * The account's own model on the account's own key: nothing caps it here
+ * and Preloop does not know what it costs. Said in words, never as an
+ * amount. An account amount limits only what the deployment pays, so it
+ * leaves nothing remaining to show and does not count as a cap here. An own
+ * model the deployment pays for is capped like a built-in one.
+ */
+export function uncappedCopy(access: AgentAccess): string | null {
+  if (access.model_source !== 'own' || access.model_capped === true)
+    return null;
+  if (access.remaining_usd !== null && access.remaining_usd !== undefined)
+    return null;
+  return 'Not capped. Cost unknown, billed by your provider.';
+}
+
 const FALLBACK_REASONS = new Map([
   ['hidden', 'you do not have access to it'],
   ['ambiguous', 'more than one model is set as the default'],
@@ -297,10 +351,16 @@ export function unavailableCopy(access: AgentAccess): {
         body: 'Your installation administrator can enable it.',
       };
     case 'daily_cap':
-      return {
-        title: 'You’ve reached your daily limit.',
-        body: 'It resets at midnight UTC.',
-      };
+      // A reservation is not money spent: say which one refused.
+      return access.limit_cause === 'reserved'
+        ? {
+            title: 'Requests in progress are holding your daily limit.',
+            body: `Nothing more was spent. ${spendCopy(access) ?? ''} Try again when they finish. Changes waiting for your review can still be approved.`,
+          }
+        : {
+            title: 'You’ve reached your daily limit.',
+            body: 'It resets at midnight UTC. Changes waiting for your review can still be approved.',
+          };
     case 'no_model':
       return {
         title: 'No usable default model.',
@@ -1885,7 +1945,10 @@ export class PreloopAgentPanel extends LitElement {
    * this person's current access. An open form is never replaced, and the
    * shell checks the route and the form's permission once more.
    */
-  private async openSuggestion(suggestion: AgentSuggestion): Promise<void> {
+  private async openSuggestion(
+    suggestion: AgentSuggestion,
+    form = false
+  ): Promise<void> {
     const id = suggestion.id;
     const conversation = this.conversationId;
     const generation = this.generation;
@@ -1903,7 +1966,14 @@ export class PreloopAgentPanel extends LitElement {
       )
         return;
       this.events = mergeEvents(this.events, fresh);
-      const current = checkSuggestion(last(fresh.messages)?.suggestion);
+      const offered = (fresh.forms ?? [])
+        .map(checkForm)
+        .find((item) => item?.id === id);
+      const current = form
+        ? offered
+          ? formSuggestion(offered)
+          : null
+        : checkSuggestion(last(fresh.messages)?.suggestion);
       if (
         !current ||
         current.id !== id ||
@@ -2282,6 +2352,7 @@ export class PreloopAgentPanel extends LitElement {
                 : nothing
           }
           ${this.renderSuggestion(events, message)}
+          ${events ? this.renderForms(events, message) : nothing}
         </div>`;
       })}
       ${
@@ -2372,6 +2443,31 @@ export class PreloopAgentPanel extends LitElement {
       @suggestion-open=${(event: CustomEvent<AgentSuggestion>) =>
         void this.openSuggestion(event.detail)}
     ></agent-suggestion>`;
+  }
+
+  /**
+   * Forms the server offers for the latest turn: a change the agent may
+   * not make, with the fields the person has to type left empty.
+   */
+  private renderForms(events: AgentEvents, message: AgentMessage): unknown {
+    if (message !== last(events.messages) || !this.access?.available)
+      return nothing;
+    const forms = (events.forms ?? [])
+      .map(checkForm)
+      .filter((form): form is AgentForm => !!form);
+    if (!forms.length) return nothing;
+    return html`<div data-testid="agent-forms">
+      ${forms.map(
+        (form) =>
+          html`<agent-suggestion
+            .suggestion=${formSuggestion(form)}
+            .form=${form}
+            state=${this.suggestions[form.id] ?? 'ready'}
+            @suggestion-open=${(event: CustomEvent<AgentSuggestion>) =>
+              void this.openSuggestion(event.detail, true)}
+          ></agent-suggestion>`
+      )}
+    </div>`;
   }
 
   private renderFooter(access: AgentAccess): unknown {
@@ -2580,6 +2676,17 @@ export class PreloopAgentPanel extends LitElement {
           >Send</sl-button
         >
       </div>
+      ${
+        access.available && uncappedCopy(access)
+          ? html`<p class="meta" data-testid="agent-spend">
+              ${uncappedCopy(access)}
+            </p>`
+          : remaining !== null && spendCopy(access)
+            ? html`<p class="meta" data-testid="agent-spend">
+                Today: ${spendCopy(access)}
+              </p>`
+            : nothing
+      }
       <p class="meta" data-testid="agent-footer">
         ${[
           access.model,

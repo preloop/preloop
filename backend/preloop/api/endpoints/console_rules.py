@@ -24,6 +24,7 @@ from preloop.models.crud import (
     tool_sets,
 )
 from preloop.models.crud.access_request import digest
+from preloop.models.crud.approval_request import seeds_rule
 from preloop.models.crud.approval_workflow import stage_member_route
 from preloop.models.db.session import get_db_session
 from preloop.models.schemas.tool_configuration import (
@@ -585,9 +586,20 @@ def rule_detail(
     tool: str = "",
     rule_id: UUID | None = None,
     source: str = "",
+    tool_of: UUID | None = None,
 ) -> dict[str, Any]:
-    """Resolve a saved rule against its source and show the actual first hold."""
+    """Resolve a saved rule against its source and show the actual first hold.
+
+    ``tool_of`` names a held call instead of a tool, for a blank rule about the
+    tool of a call that can no longer seed one.
+    """
     require(db, current_user, "manage_tools")
+    if tool_of:
+        require(db, current_user, "view_approvals")
+        held = store.routed_case(db, current_user, tool_of)
+        if held is None:
+            raise HTTPException(404, "This call is unavailable.")
+        tool = _case_tool(held, inventory(db, current_user))["id"]
     overrides = caller_rules(db, current_user, account_for(db, current_user))
     for t in inventory(db, current_user):
         scoped = overrides.get((t["source"], t["name"]), [])
@@ -618,6 +630,30 @@ def rule_detail(
     raise HTTPException(404, "The original tool is unavailable or read-only.")
 
 
+def _case_tool(
+    case: models.ApprovalRequest, targets: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Find the one tool a held call was for."""
+    matches = [
+        t
+        for t in targets
+        if not t["unavailable"]
+        and t["name"] == case.tool_name
+        and (
+            (t["config"] and t["config"].id == case.tool_configuration_id)
+            if case.tool_configuration_id
+            else (
+                t["source_name"] == case.server_name
+                if case.server_name
+                else t["source"] in ("builtin", "agent")
+            )
+        )
+    ]
+    if len(matches) != 1:
+        raise HTTPException(409, "The original tool is unavailable or ambiguous.")
+    return matches[0]
+
+
 def from_case(
     db: Session,
     user: models.User,
@@ -644,35 +680,16 @@ def from_case(
         if not reviewer:
             raise HTTPException(404, "Proposal unavailable.")
     case = store.routed_case(db, user, case_id, reviewer=reviewer)
-    from datetime import UTC, datetime
-
-    if (
-        case
-        and case.status == "pending"
-        and case.expires_at
-        and case.expires_at.replace(tzinfo=UTC) <= datetime.now(UTC)
-    ):
-        raise HTTPException(404, "This case has expired.")
-    if not case or case.status not in ("approved", "declined", "denied", "pending"):
-        raise HTTPException(404, "This case has expired or is unavailable.")
-    matches = [
-        t
-        for t in targets
-        if not t["unavailable"]
-        and t["name"] == case.tool_name
-        and (
-            (t["config"] and t["config"].id == case.tool_configuration_id)
-            if case.tool_configuration_id
-            else (
-                t["source_name"] == case.server_name
-                if case.server_name
-                else t["source"] in ("builtin", "agent")
-            )
+    if case is None:
+        raise HTTPException(404, "This call is unavailable.")
+    if not seeds_rule(case):
+        raise HTTPException(
+            404,
+            "Nobody answered this call in time, so no rule can be made from it."
+            if case.status != "cancelled"
+            else "This call was cancelled, so no rule can be made from it.",
         )
-    ]
-    if len(matches) != 1:
-        raise HTTPException(409, "The original tool is unavailable or ambiguous.")
-    return case, matches[0]
+    return case, _case_tool(case, targets)
 
 
 @router.get("/case/{case_id}")

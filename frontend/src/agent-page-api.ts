@@ -39,6 +39,11 @@ export interface AgentRecentCase {
   approver: string | null;
   approver_hidden: boolean;
   decided_by_rule: boolean;
+  /** Set when no person decided: a setting, a bypass or the deadline did. */
+  auto_approved_reason?: string | null;
+  decided_by_ai?: boolean;
+  /** The command and the agent's words for it, when it gave both. */
+  arguments?: Record<string, unknown>;
   /** What the person who denied it wrote. */
   denial_reason?: string | null;
   requested_at: string;

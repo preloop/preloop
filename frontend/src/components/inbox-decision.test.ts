@@ -682,6 +682,42 @@ describe('inbox-decision', () => {
       ).to.equal('');
     });
 
+    it('keeps a vote apart from an expiry, and its time only when recorded', async () => {
+      const votes = async (vote: Record<string, unknown>) => {
+        const entry = row(
+          {
+            status: 'expired',
+            approvals_required: 2,
+            votes: [{ mine: true, approved: false, ...vote }],
+          },
+          { state: 'decided', deadline: '2026-01-05T10:00:00' }
+        );
+        expect(decidedLine(entry)).to.match(
+          /^Expired without a final decision/
+        );
+        const el = await fixture<InboxDecision>(
+          html`<inbox-decision open .row=${entry}></inbox-decision>`
+        );
+        const fact = [...el.shadowRoot!.querySelectorAll('.fact')].find((f) =>
+          f.textContent!.includes('Votes')
+        )!;
+        return fact
+          .querySelector('dd')!
+          .textContent!.replace(/\s+/g, ' ')
+          .trim();
+      };
+      expect(await votes({})).to.equal('You denied, time not recorded');
+      expect(await votes({ at: '2026-01-05 09:00:00' })).to.match(
+        /^You denied at .*2026/
+      );
+      expect(await votes({ at: '2026-01-05T09:00:00Z' })).not.to.contain(
+        'deadline'
+      );
+      expect(await votes({ at: '2026-01-05T10:00:01Z' })).to.contain(
+        ', after the deadline'
+      );
+    });
+
     it('gives the reason of a denial, cut to one line', () => {
       const line = (comment: string, status = 'declined') =>
         decidedLine(
@@ -923,6 +959,39 @@ describe('inbox-decision', () => {
       await el.updateComplete;
       expect(link()?.textContent).to.equal('Rule from this call');
       expect(posts).to.be.empty;
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
+  it('offers a blank rule for the tool once a call can no longer seed one', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    const permissions = ['view_approvals', 'manage_tools', 'manage_policies'];
+    setConsoleSession({ enabled: true, cache, permissions });
+    try {
+      const el = await mount(
+        row({ status: 'expired', seeds_rule: false }, { state: 'decided' })
+      );
+      const links = () => [
+        ...el.shadowRoot!.querySelectorAll<HTMLAnchorElement>(
+          'a[href*="rule-editor"], a[href*="rules/edit"]'
+        ),
+      ];
+      expect(links().map((a) => a.textContent)).to.deep.equal([
+        'Write a rule for this tool',
+      ]);
+      expect(links()[0].href).to.contain('tool_of=req-1');
+      // Someone who may only suggest has no decision to suggest again.
+      permissions.splice(1, 2, 'decide_approvals');
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(links()).to.be.empty;
     } finally {
       setConsoleSession(null);
     }

@@ -3,6 +3,7 @@
 Local PostgreSQL and the synthetic agent rig only. No container or model runs.
 """
 
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -15,9 +16,10 @@ from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import agent_settings, crud_flow, crud_flow_execution
 from preloop.models.crud import flow_conversation as threads
-from preloop.services import agent_workspace, flow_conversations
+from preloop.services import agent_request, agent_workspace, flow_conversations
 from preloop.services import builtin_conversation as agent
 
+from tests.services.test_agent_acting import _change, _flow, _reader
 from tests.services.test_agent_injection import (  # noqa: F401 - fixture import
     Fixture,
     deployment_pays,
@@ -153,6 +155,54 @@ def test_a_retried_send_is_the_same_message(ready: Fixture) -> None:
     assert row_of(ready, workspace).turns == 1
     changed = send(ready, workspace, request_id=key, message="Something else")
     assert changed.status_code == 409
+
+
+def test_the_first_message_is_read_for_its_workspace(
+    ready: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A workspace that waited gives the same grant as a new conversation."""
+    flow = _flow(ready)
+    seen = _reader(
+        monkeypatch,
+        {"kind": "change", "changes": [_change("flow.pause", "Review")]},
+    )
+    used: list[UUID] = []
+    read = agent_request.read
+
+    def spy(*args: Any, conversation_id: UUID, **kwargs: Any) -> Any:
+        used.append(conversation_id)
+        return read(*args, conversation_id=conversation_id, **kwargs)
+
+    monkeypatch.setattr(agent_request, "read", spy)
+    text = "Please pause the Review flow."
+    workspace, key = prepare(ready), str(uuid4())
+    assert seen == []
+    assert send(ready, workspace, message=text, request_id=key).status_code == 200
+    first = threads.messages(ready.db, row_of(ready, workspace).id)[0]
+    assert len(seen) == 1 and used == [UUID(str(workspace))]
+    assert first.agent_usage == {"model_requests": 1}
+    # The same grant as a message that starts its own conversation.
+    fresh = send(ready, None, message=text)
+    assert fresh.status_code == 200, fresh.text
+    other = threads.messages(ready.db, UUID(fresh.json()["id"]))[0]
+    assert first.agent_intent == other.agent_intent
+    assert str(flow.id) in json.dumps(first.agent_intent)
+    # A retry is the same message and is not read again.
+    assert send(ready, workspace, message=text, request_id=key).status_code == 200
+    assert len(seen) == 2
+
+
+def test_a_workspace_that_is_gone_does_not_stop_the_reading(
+    ready: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The message starts its own conversation and is read for that one."""
+    seen = _reader(monkeypatch, {"kind": "question", "changes": []})
+    row = row_of(ready, prepare(ready))
+    threads.save(ready.db, row, state="ended", end_requested=True)
+    result = send(ready, str(row.id), message="Could you explain what runs here?")
+    assert result.status_code == 200, result.text
+    assert result.json()["id"] != str(row.id)
+    assert len(seen) == 1
 
 
 def _expired(fx: Fixture, row: models.FlowConversation) -> None:

@@ -73,7 +73,10 @@ import type {
   ExecutionRunner,
 } from '../../utils/execution-presentation';
 import type { GatewayTokenUsage } from '../../types';
-import { renderFailureCategoryChip } from '../../utils/failure-category';
+import {
+  renderFailureCategoryChip,
+  runCause,
+} from '../../utils/failure-category';
 import {
   DEFAULT_FLOW_EXECUTION_FILTERS,
   FLOW_EXECUTION_QUERY_MAX,
@@ -173,6 +176,7 @@ interface FlowExecution {
    * absent both on runs that did not fail and on servers older than it.
    */
   failure_category?: string | null;
+  failure_cause?: string | null;
   /** Alias that served most of the run's gateway requests (wave 7). */
   model_alias?: string | null;
   agent_type?: string | null;
@@ -2195,7 +2199,7 @@ export class FlowExecutionsView extends AuthedElement {
           ['STOPPED', 'CANCELLED'].includes(exec.status) &&
           String(exec.failure_category || '').toLowerCase() === 'cancelled'
             ? nothing
-            : renderFailureCategoryChip(exec.failure_category)
+            : renderFailureCategoryChip(runCause(exec))
         }
         ${this.renderResumeLine(exec)}
       </div>

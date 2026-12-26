@@ -50,6 +50,18 @@ describe('cost label', () => {
     ]);
   });
 
+  it('does not call refused requests unpriced', () => {
+    expect(say({ amount: null, requests: 3, failed: 3 })).to.deep.equal([
+      'billed',
+      'No cost',
+      'every request failed',
+    ]);
+    expect(say({ amount: null, requests: 3, failed: 2 })[1]).to.equal('—');
+    expect(
+      say({ amount: null, requests: 3, failed: 2, unpriced: 1 })[1]
+    ).to.equal('Unpriced');
+  });
+
   it('never calls a missing price free, and keeps a real zero', () => {
     expect(say({ unpriced: 10 })[1]).to.equal('Unpriced');
     expect(say({ unpriced: null })[1]).to.equal('Unpriced');

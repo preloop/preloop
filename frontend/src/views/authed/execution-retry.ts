@@ -61,6 +61,7 @@ interface RetryRow extends FlowExecutionActionResource {
   flow_id: string;
   flow_name?: string | null;
   failure_category?: string | null;
+  failure_cause?: string | null;
 }
 
 interface RetryFlow {
@@ -109,6 +110,7 @@ export async function retryDisplayedRun(
         agent_type: flow.agent_type,
         model_name: flow.ai_model_name,
         failure_category: row.failure_category,
+        failure_cause: row.failure_cause,
       },
       signal
     );

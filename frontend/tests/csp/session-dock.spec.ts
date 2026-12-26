@@ -58,6 +58,16 @@ const heldCard = {
   expires_at: ago(-540),
   conversation_id: THREAD,
   operation_id: 'update_flow_api_v1_flows__flow_id__put',
+  // The server states who thought of the change and what the agent had read.
+  proposer: 'agent',
+  title: 'Update Flow',
+  read: [
+    {
+      operation_id: 'get_issue_api_v1_issues__issue_id__get',
+      title: 'Get Issue',
+      path: { issue_id: '214' },
+    },
+  ],
   changes: [1, 2, 3, 4].map((n) => ({
     id: `flow-${n}`,
     target: `Pause example flow ${n}`,

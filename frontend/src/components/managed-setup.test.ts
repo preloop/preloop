@@ -1715,7 +1715,9 @@ describe('Managed setup across console entry points', () => {
     };
     const editor = await open();
     expect(editor.querySelector('tool-set-directory')).to.be.null;
-    editor.querySelector<HTMLElement>('footer sl-button:last-child')!.click();
+    editor
+      .querySelector<HTMLElement>('footer sl-button:not([variant="primary"])')!
+      .click();
     await waitUntil(() => !root.querySelector('tool-sets-panel'));
     expect(root.querySelector('[name="display_name"]')).to.have.property(
       'value',

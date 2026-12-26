@@ -4367,6 +4367,8 @@ paths:
             type: string
           - enum:
             - waiting
+            - waiting_on_devices
+            - waiting_reported
             - legacy
             - reported
             type: string
@@ -19526,8 +19528,13 @@ paths:
       tags:
       - Tools
       summary: Rule Detail
-      description: Resolve a saved rule against its source and show the actual first
+      description: 'Resolve a saved rule against its source and show the actual first
         hold.
+
+
+        ``tool_of`` names a held call instead of a tool, for a blank rule about the
+
+        tool of a call that can no longer seed one.'
       operationId: rule_detail_api_v1_console_rules_detail_get
       security:
       - bearerAuth: []
@@ -19555,6 +19562,15 @@ paths:
           type: string
           default: ''
           title: Source
+      - name: tool_of
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Of
       responses:
         '200':
           description: Successful Response
@@ -62328,6 +62344,19 @@ components:
           type: boolean
           title: Decided By Rule
           default: false
+        auto_approved_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Auto Approved Reason
+        decided_by_ai:
+          type: boolean
+          title: Decided By Ai
+          default: false
+        arguments:
+          additionalProperties: true
+          type: object
+          title: Arguments
         denial_reason:
           anyOf:
           - type: string
@@ -62945,6 +62974,11 @@ components:
           - type: integer
           - type: 'null'
           title: Unpriced Requests
+        failed_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Failed Requests
         subscription:
           anyOf:
           - $ref: '#/components/schemas/SessionSubscription'
@@ -67628,6 +67662,22 @@ components:
           description: Summed total_tokens and estimated_cost for the publishing execution
             and every repair that points at it. Null when the execution is not part
             of a multi-turn resume chain or the caller lacks view_cost.
+        status:
+          type: string
+          title: Status
+        failure_category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Category
+          description: Coarse machine-readable failure class for terminal executions
+            (runner_conflict, model_transient, agent_error, ...). Null when the execution
+            succeeded, is still running, or predates the field.
+        error_message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Message
         id:
           type: string
           format: uuid
@@ -67636,9 +67686,6 @@ components:
           type: string
           format: uuid
           title: Flow Id
-        status:
-          type: string
-          title: Status
         start_time:
           type: string
           format: date-time
@@ -67649,11 +67696,6 @@ components:
             format: date-time
           - type: 'null'
           title: End Time
-        error_message:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Error Message
         repair_stop_reason:
           anyOf:
           - type: string
@@ -67675,14 +67717,6 @@ components:
           - type: 'null'
           title: Park Resume Of
           description: ID of the paused execution this run continued.
-        failure_category:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Failure Category
-          description: Coarse machine-readable failure class for terminal executions
-            (runner_conflict, model_transient, agent_error, ...). Null when the execution
-            succeeded, is still running, or predates the field.
         queued_reason:
           anyOf:
           - type: string
@@ -67869,14 +67903,24 @@ components:
           title: Matrix
           description: Matrix cell overrides this execution was created with (index,
             agent_type, ai_model_id)
+        failure_cause:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Cause
+          description: 'Why a failed execution failed, as Runs groups it: the failure_category,
+            or the exact limit (limit_turns, limit_tokens, limit_spend, limit_budget,
+            ...) when a limit stopped it. Null for an execution that did not fail.'
+          readOnly: true
       type: object
       required:
+      - status
       - id
       - flow_id
-      - status
       - start_time
       - created_at
       - updated_at
+      - failure_cause
       title: BatchExecutionListItem
       description: Execution row in a batch listing, annotated with its matrix cell.
     BatchExecutionsResponse:
@@ -69380,6 +69424,9 @@ components:
         version:
           type: string
           title: Version
+        target_available:
+          type: boolean
+          title: Target Available
       type: object
       required:
       - subject_type
@@ -69391,6 +69438,7 @@ components:
       - receipts
       - gaps
       - version
+      - target_available
       title: BudgetRow
       description: One named subject and the server's own current-period measurement.
     BudgetSample:
@@ -77002,6 +77050,13 @@ components:
             type: string
           type: array
           title: Projects
+        targeted_repositories:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Targeted Repositories
+          description: Repositories a failed run was set up for, where its setup error
+            says so. Null when the count is unknown.
         shipped:
           type: integer
           title: Shipped
@@ -77430,6 +77485,13 @@ components:
             type: string
           type: array
           title: Projects
+        targeted_repositories:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Targeted Repositories
+          description: Repositories a failed run was set up for, where its setup error
+            says so. Null when the count is unknown.
         shipped:
           type: integer
           title: Shipped
@@ -80591,6 +80653,22 @@ components:
           description: Summed total_tokens and estimated_cost for the publishing execution
             and every repair that points at it. Null when the execution is not part
             of a multi-turn resume chain or the caller lacks view_cost.
+        status:
+          type: string
+          title: Status
+        failure_category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Category
+          description: Coarse machine-readable failure class for terminal executions
+            (runner_conflict, model_transient, agent_error, ...). Null when the execution
+            succeeded, is still running, or predates the field.
+        error_message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Message
         id:
           type: string
           format: uuid
@@ -80599,9 +80677,6 @@ components:
           type: string
           format: uuid
           title: Flow Id
-        status:
-          type: string
-          title: Status
         start_time:
           type: string
           format: date-time
@@ -80612,11 +80687,6 @@ components:
             format: date-time
           - type: 'null'
           title: End Time
-        error_message:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Error Message
         repair_stop_reason:
           anyOf:
           - type: string
@@ -80638,14 +80708,6 @@ components:
           - type: 'null'
           title: Park Resume Of
           description: ID of the paused execution this run continued.
-        failure_category:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Failure Category
-          description: Coarse machine-readable failure class for terminal executions
-            (runner_conflict, model_transient, agent_error, ...). Null when the execution
-            succeeded, is still running, or predates the field.
         queued_reason:
           anyOf:
           - type: string
@@ -80842,14 +80904,24 @@ components:
             that started it. Null for every row nobody stopped, which lets the tree
             show which children a parent''s stop ended and which had finished on their
             own.'
+        failure_cause:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Cause
+          description: 'Why a failed execution failed, as Runs groups it: the failure_category,
+            or the exact limit (limit_turns, limit_tokens, limit_spend, limit_budget,
+            ...) when a limit stopped it. Null for an execution that did not fail.'
+          readOnly: true
       type: object
       required:
+      - status
       - id
       - flow_id
-      - status
       - start_time
       - created_at
       - updated_at
+      - failure_cause
       title: ExecutionTreeNode
       description: 'One execution in a delegation tree, as the console draws the row.
 
@@ -84258,6 +84330,22 @@ components:
           description: Summed total_tokens and estimated_cost for the publishing execution
             and every repair that points at it. Null when the execution is not part
             of a multi-turn resume chain or the caller lacks view_cost.
+        status:
+          type: string
+          title: Status
+        failure_category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Category
+          description: Coarse machine-readable failure class for terminal executions
+            (runner_conflict, model_transient, agent_error, ...). Null when the execution
+            succeeded, is still running, or predates the field.
+        error_message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Message
         id:
           type: string
           format: uuid
@@ -84266,9 +84354,6 @@ components:
           type: string
           format: uuid
           title: Flow Id
-        status:
-          type: string
-          title: Status
         start_time:
           type: string
           format: date-time
@@ -84279,11 +84364,6 @@ components:
             format: date-time
           - type: 'null'
           title: End Time
-        error_message:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Error Message
         repair_stop_reason:
           anyOf:
           - type: string
@@ -84305,14 +84385,6 @@ components:
           - type: 'null'
           title: Park Resume Of
           description: ID of the paused execution this run continued.
-        failure_category:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Failure Category
-          description: Coarse machine-readable failure class for terminal executions
-            (runner_conflict, model_transient, agent_error, ...). Null when the execution
-            succeeded, is still running, or predates the field.
         queued_reason:
           anyOf:
           - type: string
@@ -84491,14 +84563,24 @@ components:
           title: Precheck Summary
           description: The pre-check's one-line summary of a SKIPPED row. Null on
             rows that ran.
+        failure_cause:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Cause
+          description: 'Why a failed execution failed, as Runs groups it: the failure_category,
+            or the exact limit (limit_turns, limit_tokens, limit_spend, limit_budget,
+            ...) when a limit stopped it. Null for an execution that did not fail.'
+          readOnly: true
       type: object
       required:
+      - status
       - id
       - flow_id
-      - status
       - start_time
       - created_at
       - updated_at
+      - failure_cause
       title: FlowExecutionListResponse
       description: Lightweight flow execution row for list views.
     FlowExecutionResponse:
@@ -84578,6 +84660,50 @@ components:
           description: Summed total_tokens and estimated_cost for the publishing execution
             and every repair that points at it. Null when the execution is not part
             of a multi-turn resume chain or the caller lacks view_cost.
+        status:
+          type: string
+          title: Status
+          description: Status of the execution (e.g., PENDING, RUNNING, SUCCEEDED,
+            FAILED)
+          default: PENDING
+        failure_category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Category
+          description: 'Coarse machine-readable reason a terminal execution did not
+            succeed: one of runner_conflict, runner_error, launch_payload_too_large,
+            model_transient, model_auth, provider_billing, model_quota (legacy, superseded
+            by provider_billing), budget_exceeded, default_limit_reached (a default
+            per-execution ceiling the flow did not set), repeated_upstream_failure
+            (the gateway stopped a run whose model calls kept failing identically),
+            model_config, context_truncated_suspected, no_confirmation, agent_no_progress,
+            publication_missing, publication_failed (the code host refused the push
+            of a committed change), result_schema_invalid (result.json does not match
+            the flow result schema), result_selection_failed (the agent''s answer
+            arrived but Preloop could not select the result from it), review_binding_mismatch
+            (a read-only review result names another revision than the admitted one),
+            review_degenerate (a review has no usable narrative), review_not_posted
+            (the review ran but was not found on the pull request), review_not_inspected
+            (no command read the bound change), setup_failed, repository_access (git
+            refused the repository credential), verification_failed, verification_blocked,
+            tool_error, agent_error, model_stream_idle (timed out while the model
+            stream was silent), approval_denied, approval_timeout, approval_unavailable
+            (an approval-required rule could not pause the run), hook_binding_invalid
+            (the native hook credential was refused before launch), resume_failed
+            (a parked run could not be continued), gateway_bypassed (a private-runner
+            host CLI made no request through the Preloop gateway), timeout, cancelled,
+            flow_config, agent_reported_failure, agent_tool_loop, orchestrator_error,
+            execution_error, model_policy, runner_unavailable, ci_authorization, precheck_failed
+            (the flow''s pre-check could not read the tracker, so the agent was not
+            started); unknown is a legacy value. Null for successful or still-running
+            executions, and for executions that predate this field.'
+        error_message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Message
+          description: Error message if the execution failed
         flow_id:
           type: string
           format: uuid
@@ -84596,12 +84722,6 @@ components:
           - type: 'null'
           title: Trigger Event Details
           description: A snapshot of the payload of the triggering event
-        status:
-          type: string
-          title: Status
-          description: Status of the execution (e.g., PENDING, RUNNING, SUCCEEDED,
-            FAILED)
-          default: PENDING
         start_time:
           type: string
           format: date-time
@@ -84712,44 +84832,6 @@ components:
           title: Agent Session Reference
           description: Reference to agent session (e.g., session ID, K8s job ID, container
             ID, process ID)
-        error_message:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Error Message
-          description: Error message if the execution failed
-        failure_category:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Failure Category
-          description: 'Coarse machine-readable reason a terminal execution did not
-            succeed: one of runner_conflict, runner_error, launch_payload_too_large,
-            model_transient, model_auth, provider_billing, model_quota (legacy, superseded
-            by provider_billing), budget_exceeded, default_limit_reached (a default
-            per-execution ceiling the flow did not set), repeated_upstream_failure
-            (the gateway stopped a run whose model calls kept failing identically),
-            model_config, context_truncated_suspected, no_confirmation, agent_no_progress,
-            publication_missing, publication_failed (the code host refused the push
-            of a committed change), result_schema_invalid (result.json does not match
-            the flow result schema), result_selection_failed (the agent''s answer
-            arrived but Preloop could not select the result from it), review_binding_mismatch
-            (a read-only review result names another revision than the admitted one),
-            review_degenerate (a review has no usable narrative), review_not_posted
-            (the review ran but was not found on the pull request), review_not_inspected
-            (no command read the bound change), setup_failed, repository_access (git
-            refused the repository credential), verification_failed, verification_blocked,
-            tool_error, agent_error, model_stream_idle (timed out while the model
-            stream was silent), approval_denied, approval_timeout, approval_unavailable
-            (an approval-required rule could not pause the run), hook_binding_invalid
-            (the native hook credential was refused before launch), resume_failed
-            (a parked run could not be continued), gateway_bypassed (a private-runner
-            host CLI made no request through the Preloop gateway), timeout, cancelled,
-            flow_config, agent_reported_failure, agent_tool_loop, orchestrator_error,
-            execution_error, model_policy, runner_unavailable, ci_authorization, precheck_failed
-            (the flow''s pre-check could not read the tracker, so the agent was not
-            started); unknown is a legacy value. Null for successful or still-running
-            executions, and for executions that predate this field.'
         result_schema_validation:
           anyOf:
           - additionalProperties: true
@@ -84955,6 +85037,15 @@ components:
             fails for another reason while that read-back is still owed, and is null
             once the publication is posted or no read-back has failed. Null without
             the opt-in.'
+        failure_cause:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Cause
+          description: 'Why a failed execution failed, as Runs groups it: the failure_category,
+            or the exact limit (limit_turns, limit_tokens, limit_spend, limit_budget,
+            ...) when a limit stopped it. Null for an execution that did not fail.'
+          readOnly: true
         stop_limit:
           anyOf:
           - additionalProperties: true
@@ -84990,6 +85081,7 @@ components:
       - id
       - created_at
       - updated_at
+      - failure_cause
       - stop_limit
       - precheck
       title: FlowExecutionResponse
@@ -97774,6 +97866,11 @@ components:
             $ref: '#/components/schemas/PanelHold'
           type: array
           title: Holds
+        forms:
+          items:
+            $ref: '#/components/schemas/PanelForm'
+          type: array
+          title: Forms
         can_propose:
           type: boolean
           title: Can Propose
@@ -97827,6 +97924,57 @@ components:
       - revision
       title: PanelEvents
       description: Bounded snapshot; ``revision`` changes whenever any part changes.
+    PanelForm:
+      properties:
+        id:
+          type: string
+          maxLength: 32
+          minLength: 32
+          title: Id
+        destination:
+          type: string
+          enum:
+          - page.home
+          - page.inbox
+          - page.approvals
+          - page.sessions
+          - page.audit
+          - page.agents
+          - page.flows
+          - page.rules
+          - page.models
+          - page.tools
+          - page.people
+          - draft.person.invite
+          - draft.review.setup
+          title: Destination
+        title:
+          type: string
+          title: Title
+        withheld:
+          items:
+            type: string
+          type: array
+          title: Withheld
+        revision:
+          type: string
+          title: Revision
+      type: object
+      required:
+      - id
+      - destination
+      - title
+      - withheld
+      - revision
+      title: PanelForm
+      description: 'A change the person makes themselves, offered by the server.
+
+
+        The agent asked for something that needs a value the person did not
+
+        type, or that only a person may do. The offer names the console
+
+        destination and the kinds of value left empty. It carries no value.'
     PanelHold:
       properties:
         request_id:
@@ -97846,6 +97994,13 @@ components:
             format: uuid
           type: array
           title: Audit Ids
+        proposer:
+          type: string
+          enum:
+          - person
+          - agent
+          title: Proposer
+          default: person
       type: object
       required:
       - request_id
@@ -105679,6 +105834,10 @@ components:
           type: boolean
           title: Propose Only
           default: false
+        blank:
+          type: boolean
+          title: Blank
+          default: false
         href:
           type: string
           title: Href
@@ -111768,6 +111927,10 @@ components:
           type: integer
           title: Unpriced Requests
           default: 0
+        failed_requests:
+          type: integer
+          title: Failed Requests
+          default: 0
         subscription:
           anyOf:
           - $ref: '#/components/schemas/SessionSubscription'
@@ -112477,6 +112640,11 @@ components:
           - type: integer
           - type: 'null'
           title: Unpriced Requests
+        failed_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Failed Requests
         subscription:
           anyOf:
           - $ref: '#/components/schemas/SessionSubscription'
@@ -116879,6 +117047,17 @@ components:
         note:
           type: string
           title: Note
+        href:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Href
+          description: Where the note says to go, if any.
+        href_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Href Label
       type: object
       required:
       - provider
@@ -120063,6 +120242,16 @@ components:
           - type: integer
           - type: 'null'
           title: Unpriced Requests
+        covered_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Covered Requests
+        request_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Request Count
         tools:
           items:
             $ref: '#/components/schemas/ToolMarker'
@@ -122481,6 +122670,16 @@ components:
           - type: string
           - type: 'null'
           title: Name
+        alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Alias
+        agent:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent
       type: object
       required:
       - kind

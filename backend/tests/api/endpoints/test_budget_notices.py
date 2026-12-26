@@ -12,6 +12,7 @@ from preloop.models.crud import (
     budget_notice,
     console_inbox,
     console_preference,
+    crud_account,
     crud_ai_model,
     crud_user,
 )
@@ -706,3 +707,69 @@ def test_legacy_recipients_keep_one_sender_until_reviewed(
     assert not calls
     receipts = client.get(path).json()["items"][0]["receipts"]
     assert [row["kind"] for row in receipts] == ["warning"]
+
+
+def test_a_budget_says_whether_its_target_can_be_opened(
+    budget_client: Any, db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A removed target and another account's give the same answer."""
+    client, account, user = budget_client
+    other = crud_account.create(db_session, obj_in={"organization_name": "Other"})
+
+    def agent(owner: Any, name: str) -> models.ManagedAgent:
+        row = models.ManagedAgent(
+            account_id=owner,
+            display_name=name,
+            agent_kind="codex",
+            session_source_type="codex",
+            session_source_id=str(uuid4()),
+            lifecycle_updated_at=datetime.now(UTC).replace(tzinfo=None),
+            last_seen_at=datetime.now(UTC).replace(tzinfo=None),
+        )
+        db_session.add(row)
+        db_session.flush()
+        return row
+
+    own, foreign = agent(account.id, "Docs writer"), agent(other.id, "Other agent")
+    targets = {"own": own.id, "foreign": foreign.id, "removed": uuid4()}
+    policies = {
+        name: crud_budget_policy.create(
+            db_session,
+            obj_in=draft(
+                account_id=account.id,
+                subject_type="managed_agent",
+                subject_id=target,
+                hard_limit_usd=5,
+            ),
+        ).id
+        for name, target in targets.items()
+    }
+    whole = crud_budget_policy.create(
+        db_session, obj_in=draft(account_id=account.id, hard_limit_usd=5)
+    )
+
+    def rows() -> dict[str, dict[str, Any]]:
+        reply = client.get(ROOT + "/page")
+        assert reply.status_code == 200, reply.text
+        assert "Other agent" not in reply.text
+        return {item["id"]: item for item in reply.json()["items"]}
+
+    found = rows()
+    assert found[str(whole.id)]["target_available"] is True
+    assert found[str(policies["own"])]["target_available"] is True
+    own_ids = ("id", "subject_id", "version", "created_at", "updated_at")
+    foreign_row, removed_row = (
+        {k: v for k, v in found[str(policies[name])].items() if k not in own_ids}
+        for name in ("foreign", "removed")
+    )
+    assert foreign_row == removed_row
+    assert foreign_row["target_available"] is False
+    assert foreign_row["name"] == "Unavailable agent"
+
+    # Without the right to view agents there is no page to open either.
+    from preloop.api.endpoints import budget
+
+    monkeypatch.setattr(
+        budget, "user_holds_permission", lambda db, person, name: name != "view_agents"
+    )
+    assert rows()[str(policies["own"])]["target_available"] is False

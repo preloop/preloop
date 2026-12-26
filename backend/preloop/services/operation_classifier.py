@@ -19,6 +19,14 @@ class OperationClass(StrEnum):
     PERSON_ONLY = "H"
 
 
+class ReadKind(StrEnum):
+    """How the result of a reviewed read may reach the Preloop agent."""
+
+    PLAIN = "plain"
+    CONTENT = "content"
+    CLOSED = "closed"
+
+
 Route = tuple[str, str]
 Review = tuple[str, OperationClass]
 METHODS = frozenset("get head post put patch delete options trace".split())
@@ -26,27 +34,64 @@ SCHEMA_VERSION = 1
 SCHEMA_PREFIX = "#/components/schemas/"
 
 
-def _inventory() -> Mapping[Route, Review]:
-    """Load exact route reviews from package data, rejecting conflicting rows."""
+def _row(entry: str) -> tuple[Route, Review, ReadKind | None]:
+    """Parse one reviewed row: class, method, template, id and a read's kind.
+
+    Raises:
+        ValueError: The kind is unknown, repeated, or on a row that is not a
+            read.
+    """
+    kind, method, template, operation_id, *read = entry.split()
+    reviewed = OperationClass(kind)
+    # A read whose kind is missing stays closed. The table's test names it,
+    # so one unreviewed row cannot stop the application.
+    if len(read) > (reviewed == OperationClass.READ):
+        raise ValueError(f"Only a read has a kind, and only one: {entry}")
+    return (
+        (method, template),
+        (operation_id, reviewed),
+        ReadKind(read[0]) if read else None,
+    )
+
+
+def _inventory() -> tuple[Mapping[Route, Review], Mapping[str, ReadKind]]:
+    """Load exact route reviews from package data, rejecting conflicting rows.
+
+    Returns:
+        The reviewed class of every route, and the reviewed kind of every
+        read by operation id.
+
+    Raises:
+        ValueError: A row is repeated, names an unknown kind, or carries a
+            kind without being a read.
+    """
     path = Path(__file__).parents[1] / "catalog" / "operation_classes.yaml"
     result: dict[Route, Review] = {}
+    kinds: dict[str, ReadKind] = {}
     seen: set[str] = set()
     for entry in yaml.safe_load(path.read_text(encoding="utf-8")):
-        kind, method, template, operation_id = entry.split()
-        if (method, template) in result or operation_id in seen:
+        route, review, kind = _row(entry)
+        if route in result or review[0] in seen:
             raise ValueError(f"Duplicate operation review: {entry}")
-        result[method, template] = operation_id, OperationClass(kind)
-        seen.add(operation_id)
-    return MappingProxyType(result)
+        result[route] = review
+        if kind is not None:
+            kinds[review[0]] = kind
+        seen.add(review[0])
+    return MappingProxyType(result), MappingProxyType(kinds)
 
 
-CORE_ROUTES = _inventory()
+CORE_ROUTES, READ_KINDS = _inventory()
 
 
 def classify(method: str, template: str) -> OperationClass:
     """Classify a canonical template. Unknown reads also require protection."""
     review = CORE_ROUTES.get((method.upper(), template))
     return review[1] if review else OperationClass.PROTECTED
+
+
+def read_kind(operation_id: str) -> ReadKind:
+    """Return the reviewed kind of a read. A read without one is closed."""
+    return READ_KINDS.get(operation_id, ReadKind.CLOSED)
 
 
 @dataclass(frozen=True)
@@ -63,6 +108,8 @@ class Operation:
     parameters: tuple[dict[str, Any], ...]
     request_body: dict[str, Any]
     responses: dict[str, Any]
+    # Only a reviewed core read carries a kind. Every other read is closed.
+    read_kind: ReadKind | None = None
 
 
 def _refs(value: Any) -> Iterator[str]:
@@ -173,6 +220,11 @@ def build_manifest(
                 (*item.get("parameters", ()), *spec.get("parameters", ())),
                 spec.get("requestBody", {}),
                 spec.get("responses", {}),
+                read_kind(operation_id)
+                if reviewed and kind == OperationClass.READ
+                else ReadKind.CLOSED
+                if kind == OperationClass.READ
+                else None,
             )
             if operation_id in candidates:
                 multi_method.setdefault(operation_id, []).append(operation)

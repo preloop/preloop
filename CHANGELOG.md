@@ -23,6 +23,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on Start, not on Send. An unused one stops after two minutes, makes no model
   request and is not a conversation. Operators can limit how many may wait with
   `AGENT_WARM_WORKSPACES_MAX` (default 2, 0 turns this off).
+- New console, Preloop agent: the agent can now read what your role lets you
+  read, and ask for any change you are allowed to make. Text written by other
+  people or outside systems is labelled as outside content, secrets are masked
+  by value as well as by field name, and other people's session transcripts,
+  raw logs, exports and credentials are never sent to it. A change waits for a
+  review card that says whether you asked for it or the agent proposed it, and
+  what the agent had read. A change that needs an address, a person, an amount
+  or a credential you did not type opens as a form for you to fill in. Changes
+  reserved for a person are listed with their form and stay refused. Deleting
+  anything, deactivating a person and editing a flow beyond its name,
+  description, schedule and on/off state are made in the console. What another
+  person typed to an agent, a session or a run is not sent to it, nor are
+  session titles, aliases, search matches and other people's notes.
+- Preloop agent: a turn stops at 30 tool calls, 12 model requests and 3 review
+  cards, and a person at 200 changes a day. The panel shows money spent apart
+  from money reserved by requests in progress, labels amounts on your own
+  model as an estimate, and says when a request was refused because of a
+  reservation. A card can still be approved after the daily amount is used up.
+- Preloop agent: each person starts with $1.00 a day on a built-in model
+  until an account admin sets an amount. The account's own model gets no
+  starting amount. `PRELOOP_AGENT_DIRECT_WRITES=true` lets a pause or resume the
+  person named run without a card (off by default).
+  `PRELOOP_AGENT_REQUEST_READING=off` turns off the model reading of the
+  request.
 - Every iOS alert says `mutable-content: 1`, so the app can hide the text of
   alerts for accounts the phone is not signed in to. Behind a push proxy, the
   proxy's own server has to run this version.
@@ -450,6 +474,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never answers a request it receives while it boots, and the runtime waited for
   that answer. Starts also no longer download OpenCode or its plugin package.
 - The Preloop agent's panel no longer goes blank while the agent works.
+- New console, findings of a full walk through every page:
+  - A tab that was open during a deploy opens the page you asked for with the new
+    version, instead of "This page could not load". When something is typed and not
+    sent, it leaves the reload to you. The Helm chart can also keep the previous
+    version's files available (`console.previousImage`).
+  - Inbox: an expired call offers a blank rule for its tool. A vote is shown apart
+    from the outcome, and says when it came after the deadline. A worker's question
+    names who reads the answer, above the answer. **Mark as handled for everyone**
+    says whom it affects. Requests, problems and discoveries are counted apart.
+  - A run that hit a limit names the same limit in Inbox, Runs, the flow and the
+    run. CI failure runs name the project, branch and job. A run's effort, short
+    reference and model routing receipt are above its timeline.
+  - Spend and sessions: refused requests no longer count as missing a price, a reply
+    covered by a subscription says so, and tables keep their place while amounts
+    load. A budget whose agent or model is gone says so instead of linking to an
+    error.
+  - Models, extensions, devices and delivery reports say what each count covers:
+    failing or acknowledged, on devices or only reported, known or reporting, and
+    how many repositories a failed week was for.
+  - Delivery on Home names and links each output. An agent's recent cases read as in
+    the Inbox, with **Auto-approved** where nobody looked.
+  - Approval routes that share a name show who is asked, where and for how long.
+  - Tables show whole triggers, devices and owners. Audit filters have room for
+    their values. **More** opens beside its button. Setup and rule forms use one
+    kind of dropdown, and **Connection setup** is on the Tools page.
+  - Phone: agents show when they were seen and their cost, sessions open on the
+    conversation, and Home shows the whole name of the live task.
 - Activity on Home answers quickly for an account with a very large audit log,
   for every period, filter, agent and further page. Each of these used to read
   every event of the period first. The upgrade builds two indexes on the audit

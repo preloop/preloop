@@ -347,6 +347,20 @@ function rowMeta(row: InboxRow): unknown {
  * paints from the scoped cache and refreshes; rows page by 50 with counts
  * from their own read.
  */
+/** How many closed requests a list holds, by the outcome it is filtered to. */
+function closedText(count: number, status?: string): string {
+  const words: Record<string, string> = {
+    approved: 'approved',
+    declined: 'denied',
+    expired: 'not answered',
+    cancelled: 'cancelled',
+  };
+  const word = words[status ?? ''] ?? 'closed';
+  return count
+    ? `${count.toLocaleString()} ${word} in this range.`
+    : `Nothing ${word} in this range.`;
+}
+
 @customElement('inbox-view')
 export class InboxView extends LitElement {
   /** Tests and the frame may pass a location; otherwise window.location. */
@@ -2660,9 +2674,7 @@ export class InboxView extends LitElement {
           : 'Nothing waits for other people.';
     }
     if (state === 'decided')
-      return counts.decided
-        ? `${counts.decided.toLocaleString()} decided in this range.`
-        : 'Nothing decided in this range.';
+      return closedText(counts.decided, this.filters.status);
     const preview = this.policies.preview;
     if (group === 'problems' && !kind) {
       const n = groupCount(counts, 'problems');
@@ -3414,12 +3426,46 @@ export class InboxView extends LitElement {
   /** Review next walked on into the discoveries. */
   @state() private unfolded = false;
 
+  /** What waits beside approvals: each part by its own name and number. */
+  private renderOtherParts(): unknown {
+    const { counts } = this;
+    if (!counts) return undefined;
+    const least = counts.partial ? 'at least ' : '';
+    const requests =
+      groupCount(counts, 'requests') - (counts.by_kind.approvals ?? 0);
+    const found = counts.by_kind.discoveries ?? 0;
+    const parts = [
+      requests > 0 && {
+        href: inboxHref({ ...this.filters, kind: null, group: 'requests' }),
+        text: `${least}${requests.toLocaleString()} other request${requests === 1 ? '' : 's'}`,
+      },
+      groupCount(counts, 'problems') > 0 && {
+        href: inboxHref({ ...this.filters, kind: null, group: 'problems' }),
+        text: problemsText(counts),
+      },
+      found > 0 && {
+        href: '/console/inbox?kind=discoveries',
+        text: `${least}${found.toLocaleString()} new ${found === 1 ? 'discovery' : 'discoveries'}`,
+      },
+    ].filter((part) => !!part);
+    if (!parts.length) return undefined;
+    return html`<p>
+      Not approvals, and also waiting:
+      ${parts.map(
+        ({ href, text }, i) =>
+          html`${i ? ', ' : ''}<a data-part href=${href}>${text}</a>`
+      )}.
+    </p>`;
+  }
+
   /** An empty place names what waits in the other one, and links to it. */
   private renderElsewhere(): unknown {
-    const { group, state, q, others } = this.filters;
+    const { group, state, q, others, routed } = this.filters;
     const { counts } = this;
     if (state !== 'waiting' || others || !counts) return undefined;
-    const other: InboxGroup = group === 'problems' ? 'requests' : 'problems';
+    const unnamed = !!routed && groupCount(counts, 'requests') > 0;
+    const other: InboxGroup =
+      group === 'problems' || unnamed ? 'requests' : 'problems';
     const n = groupCount(counts, other);
     if (!n) return undefined;
     const next: InboxFilters = {
@@ -3439,7 +3485,7 @@ export class InboxView extends LitElement {
       >${
         other === 'problems'
           ? `See ${problemsText(counts)}${q ? ' that match' : ''}`
-          : `See ${n.toLocaleString()} request${n === 1 ? '' : 's'}${q ? ' that match' : ''}`
+          : `See ${n.toLocaleString()} request${n === 1 ? '' : 's'}${q ? ' that match' : ''}${unnamed ? ` that ${n === 1 ? 'does' : 'do'} not name you` : ''}`
       }</a
     >`;
   }
@@ -3539,12 +3585,12 @@ export class InboxView extends LitElement {
         this.filters.range === '30d'
       ) {
         if (!this.counts && !this.countFailed) return this.renderSkeleton();
-        const other = this.counts?.waiting;
         return html`<div class="empty">
-          <p>
-            ${other ? `${other.toLocaleString()} other ${other === 1 ? 'item' : 'items'} waiting.` : 'Requests for you will appear here.'}
-          </p>
-          <a href="/console/inbox">Open Inbox</a>
+          ${
+            this.renderOtherParts() ??
+            html`<p>Requests for you will appear here.</p>
+              <a href="/console/inbox">Open Inbox</a>`
+          }
           ${this.renderOthers()}
         </div>`;
       }

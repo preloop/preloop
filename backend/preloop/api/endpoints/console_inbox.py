@@ -402,6 +402,8 @@ class WorkerAnswerTarget(BaseModel):
     kind: Literal["worker", "parent"]
     session_id: UUID
     name: str | None = None
+    alias: str | None = None
+    agent: str | None = None
 
 
 class WorkerAnswerReceipt(BaseModel):

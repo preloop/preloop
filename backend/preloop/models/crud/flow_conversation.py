@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, and_, case, func, or_, select, tuple_
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
 
 from preloop.models import models
+from preloop.models.crud.api_usage import unpriced_execution_condition
 from preloop.schemas.flow_conversation import InteractiveSettings
 from preloop.services.conversation_progress import Activity, working_notice
 
@@ -294,6 +296,126 @@ def messages(
     )
 
 
+def _turn(
+    db: Session, conversation_id: UUID, turn: int, *, lock: bool
+) -> models.FlowConversationMessage | None:
+    """Load one admitted turn, optionally under its row lock."""
+    query = db.query(models.FlowConversationMessage).filter_by(
+        conversation_id=conversation_id, turn=turn
+    )
+    if lock:
+        query = query.populate_existing().with_for_update()
+    return query.first()
+
+
+def turn_usage(db: Session, conversation_id: UUID, turn: int) -> dict[str, Any]:
+    """Return what the server counted and recorded for one agent turn."""
+    message = _turn(db, conversation_id, turn, lock=False)
+    return dict(message.agent_usage or {}) if message else {}
+
+
+def recorded(
+    db: Session, conversation_id: UUID, key: str, *, keep: int
+) -> list[dict[str, Any]]:
+    """Collect one kind of server-recorded entry across a conversation.
+
+    Reads at most the ``keep`` latest turns through the unique
+    ``(conversation_id, turn)`` index, newest first.
+
+    Args:
+        db: Session to read with.
+        conversation_id: The conversation whose turns are read.
+        key: The list, ``reads`` or ``forms``.
+        keep: The most turns read and the most entries returned.
+
+    Returns:
+        Distinct entries, the latest turn's first.
+    """
+    message = models.FlowConversationMessage
+    rows = db.scalars(
+        select(message.agent_usage)
+        .where(
+            message.conversation_id == conversation_id,
+            message.agent_usage.isnot(None),
+        )
+        .order_by(message.turn.desc())
+        .limit(keep)
+    )
+    found: list[dict[str, Any]] = []
+    for usage in rows:
+        for entry in (usage or {}).get(key, []):
+            if entry not in found and len(found) < keep:
+                found.append(entry)
+    return found
+
+
+def count_turn(
+    db: Session,
+    conversation_id: UUID,
+    turn: int,
+    key: str,
+    *,
+    limit: int,
+    amount: int = 1,
+) -> bool:
+    """Count against one bound of a turn, serialized across workers.
+
+    Args:
+        db: A session whose transaction this call may commit.
+        conversation_id: The conversation that owns the turn.
+        turn: The admitted turn number.
+        key: The bound, for example ``tools`` or ``cards``.
+        limit: The most this turn may reach for the bound.
+        amount: How much this call adds.
+
+    Returns:
+        False, with nothing counted, when the turn is unknown or the amount
+        would pass the limit.
+    """
+    message = _turn(db, conversation_id, turn, lock=True)
+    if message is None:
+        return False
+    usage = dict(message.agent_usage or {})
+    total = int(usage.get(key, 0)) + amount
+    if total > limit:
+        return False
+    usage[key] = total
+    message.agent_usage = usage
+    db.commit()
+    return True
+
+
+def record_turn_entry(
+    db: Session,
+    conversation_id: UUID,
+    turn: int,
+    key: str,
+    entry: dict[str, Any],
+    *,
+    keep: int,
+) -> None:
+    """Remember one server-authored entry of a turn, once, up to ``keep``.
+
+    Args:
+        db: A session whose transaction this call commits.
+        conversation_id: The conversation that owns the turn.
+        turn: The admitted turn number.
+        key: The list, ``reads`` or ``forms``.
+        entry: Server data only. Never text from a model or a request value.
+        keep: The most entries the list holds.
+    """
+    message = _turn(db, conversation_id, turn, lock=True)
+    if message is None:
+        return
+    usage = dict(message.agent_usage or {})
+    entries = list(usage.get(key, []))
+    if entry not in entries and len(entries) < keep:
+        entries.append(entry)
+        usage[key] = entries
+        message.agent_usage = usage
+    db.commit()
+
+
 def find_request(
     db: Session, conversation_id: UUID, request_id: UUID
 ) -> models.FlowConversationMessage | None:
@@ -353,8 +475,13 @@ def admit(
     input_source: str = "typed",
     broker_session: str | None = None,
     intent: dict[str, object] | None = None,
+    usage: dict[str, Any] | None = None,
 ) -> models.FlowConversationMessage:
-    """Reserve exactly one turn; callers hold the conversation row lock."""
+    """Reserve exactly one turn; callers hold the conversation row lock.
+
+    ``usage`` starts the turn's server-kept counters, for example with the
+    model request that read the message.
+    """
     row.broker_session = broker_session
     row.turns += 1
     row.state = "starting" if starting else "working"
@@ -371,6 +498,7 @@ def admit(
         text=text,
         input_source=input_source,
         agent_intent=intent,
+        agent_usage=usage,
         answer="",
         status="pending",
         execution_id=None if starting else row.execution_id,
@@ -389,6 +517,7 @@ def claim_warm(
     input_source: str,
     broker_session: str | None,
     intent: dict[str, object] | None,
+    usage: dict[str, Any] | None = None,
 ) -> None:
     """Turn a waiting workspace into a conversation with its first turn.
 
@@ -408,6 +537,7 @@ def claim_warm(
         input_source=input_source,
         broker_session=broker_session,
         intent=intent,
+        usage=usage,
     )
     if not ready:
         row.state = "starting"
@@ -700,9 +830,14 @@ def turn_window(
             func.min(unit).over(partition_by=i.id).label("low"),
             func.max(unit).over(partition_by=i.id).label("high"),
             func.count()
-            .filter(usage.estimated_cost.is_(None))
+            .filter(unpriced_execution_condition())
             .over(partition_by=i.id)
             .label("unpriced"),
+            func.count()
+            .filter(usage.cost_source == "subscription")
+            .over(partition_by=i.id)
+            .label("covered"),
+            func.count().over(partition_by=i.id).label("requests"),
         )
         .select_from(intervals)
         .join(usage, usage.flow_execution_id == i.execution_id)
@@ -736,6 +871,8 @@ def turn_window(
         )
         if costs and metric:
             turn.unpriced_requests = metric.unpriced
+            turn.covered_requests = metric.covered
+            turn.request_count = metric.requests
             turn.currency = (
                 (metric.low or "USD") if metric.low == metric.high else "MIXED"
             )
