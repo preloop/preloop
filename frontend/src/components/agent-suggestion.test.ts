@@ -3,6 +3,7 @@ import {
   DRAFT_WAIT_MS,
   SUGGESTION_OPEN_EVENT,
   DESTINATIONS,
+  blockingDialog,
   checkSuggestion,
   clearDraft,
   formInProgress,
@@ -11,10 +12,12 @@ import {
   takeDraft,
   type AgentSuggestion,
   hrefFor,
+  leaveForm,
   pageAsked,
   shownValue,
 } from './agent-suggestion';
 import './agent-suggestion';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import { operatorWords } from '../utils/rule-page-draft';
 import sinon from 'sinon';
 
@@ -245,5 +248,30 @@ describe('Agent suggestions', () => {
       'Open Documentation page',
     ])
       expect(pageAsked(text), text).to.equal(null);
+  });
+
+  it('closes only the dialog the person chose to replace', async () => {
+    const root = await fixture<HTMLElement>(
+      html`<div>
+        <sl-dialog open label="First"></sl-dialog>
+        <sl-dialog open label="Second"></sl-dialog>
+      </div>`
+    );
+    const [first, second] = [...root.querySelectorAll('sl-dialog')];
+    expect(blockingDialog()).to.equal(second);
+    // One press closes one dialog. The other is a choice of its own.
+    expect(await leaveForm(second)).to.equal(false);
+    expect(second.open).to.equal(false);
+    expect(first.open).to.equal(true);
+    // A dialog that opened over the chosen one is not touched either.
+    second.open = true;
+    expect(await leaveForm(first)).to.equal(false);
+    expect(first.open && second.open).to.equal(true);
+    second.open = false;
+    // It was a form page that was in the way, and now a dialog is.
+    expect(await leaveForm(null)).to.equal(false);
+    expect(first.open).to.equal(true);
+    expect(await leaveForm(first)).to.equal(true);
+    expect(await leaveForm(null)).to.equal(true);
   });
 });

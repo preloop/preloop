@@ -70,7 +70,8 @@ import {
   destinationOf,
   formSuggestion,
   formInProgress,
-  leaveForms,
+  blockingDialog,
+  leaveForm,
   pageAsked,
   requestOpen,
   type AgentForm,
@@ -2171,7 +2172,7 @@ export class PreloopAgentPanel extends LitElement {
     suggestion: AgentSuggestion,
     find: (fresh: AgentEvents) => AgentSuggestion | null,
     unasked = false,
-    replace = false
+    replace?: HTMLElement | null
   ): Promise<void> {
     const id = suggestion.id;
     const conversation = this.conversationId;
@@ -2203,8 +2204,8 @@ export class PreloopAgentPanel extends LitElement {
       outcome = 'failed';
     }
     if (generation !== this.generation || scope !== this.scope) return;
-    this.opened(suggestion, outcome, unasked, () => {
-      void this.openOffer(suggestion, find, false, true);
+    this.opened(suggestion, outcome, unasked, (blocking) => {
+      void this.openOffer(suggestion, find, false, blocking);
     });
   }
 
@@ -2212,11 +2213,12 @@ export class PreloopAgentPanel extends LitElement {
   private async openChecked(
     current: AgentSuggestion,
     scope: string,
-    replace: boolean
+    replace?: HTMLElement | null
   ): Promise<OpenOutcome> {
     const { form } = destinationOf(current);
-    if (replace && !(await leaveForms())) return 'busy';
-    if (!replace && formInProgress(document, form)) return 'busy';
+    if (replace === undefined) {
+      if (formInProgress(document, form)) return 'busy';
+    } else if (!(await leaveForm(replace, form))) return 'busy';
     if (form) this.formOf = current.id;
     const outcome = await requestOpen(current, scope);
     // A page that did not load keeps the id: a reload brings the form back.
@@ -2229,7 +2231,7 @@ export class PreloopAgentPanel extends LitElement {
     suggestion: AgentSuggestion,
     outcome: OpenOutcome | 'changed',
     unasked: boolean,
-    replace: () => void
+    replace: (blocking: HTMLElement | null) => void
   ): void {
     const { id } = suggestion;
     const spec = destinationOf(suggestion);
@@ -2239,7 +2241,11 @@ export class PreloopAgentPanel extends LitElement {
     this.suggestions = next;
     if (outcome === 'busy') {
       // Said on the screen at once, also when nobody pressed a button.
-      this.blockedOffer = { label: spec.label, replace };
+      const blocking = blockingDialog();
+      this.blockedOffer = {
+        label: spec.label,
+        replace: () => replace(blocking),
+      };
       this.stream.resume();
       return;
     }
@@ -2337,7 +2343,7 @@ export class PreloopAgentPanel extends LitElement {
   /** Open a page the person named. No turn is used and no model answers. */
   private async openNamed(
     asked: AgentSuggestion,
-    replace = false
+    replace?: HTMLElement | null
   ): Promise<void> {
     const { generation, scope } = this;
     this.notice = '';
@@ -2347,7 +2353,12 @@ export class PreloopAgentPanel extends LitElement {
     );
     if (generation !== this.generation || scope !== this.scope) return;
     if (outcome === 'opened') this.setDraft('', 'typed');
-    this.opened(asked, outcome, false, () => void this.openNamed(asked, true));
+    this.opened(
+      asked,
+      outcome,
+      false,
+      (blocking) => void this.openNamed(asked, blocking)
+    );
   }
 
   /**

@@ -468,6 +468,40 @@ describe('Hosted review setup', () => {
       }
     });
 
+    it('offers another repository beside the one chosen on the open page', async () => {
+      history.replaceState(
+        null,
+        '',
+        '/console/flows/new?setup=reviews&trackerId=tracker&project=other'
+      );
+      sessionStorage.setItem(
+        'review-setup:account:member:member',
+        JSON.stringify({ tracker: 'tracker', projects: ['other'], step: 0 })
+      );
+      history.replaceState(null, '', '/console/flows/new?setup=reviews');
+      const root = await setup();
+      const el = root.host as ReviewSetup;
+      const box = () => projects(root)?.querySelector('input');
+      await waitUntil(box);
+      const values = { repository: 'example/api' };
+      // The same choice is no conflict: the form takes it as it is.
+      expect(el.suggest(values, { tracker: 'tracker', repository: 'other' })).to
+        .be.false;
+      expect(el.suggest(values, { tracker: 'tracker', repository: 'repo' })).to
+        .be.true;
+      await el.updateComplete;
+      expect(box()!.checked).to.equal(false);
+      root
+        .querySelector<HTMLElement>('[data-testid="review-use-draft"]')!
+        .click();
+      await waitUntil(() => box()?.checked);
+      expect(root.textContent).to.include('1 selected');
+      expect(root.querySelector('[data-testid="review-draft-note"]')).to.equal(
+        null
+      );
+      expect(enables).to.have.length(0);
+    });
+
     for (const ticked of [false, true])
       it(`${ticked ? 'keeps the ticked repository over' : 'switches an open form to'} the tracker of a new suggestion`, async () => {
         data.trackers = [

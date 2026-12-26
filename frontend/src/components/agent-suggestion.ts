@@ -345,30 +345,36 @@ function openDialogs(root: Document | ShadowRoot = document): HTMLElement[] {
   return found;
 }
 
+/** The dialog in the way, the one on top. Null when it is a form page. */
+export function blockingDialog(): HTMLElement | null {
+  const open = openDialogs();
+  return open[open.length - 1] ?? null;
+}
+
 /**
- * Close what is open the way its own close button does, after the person
- * chose to replace it. A form that asks before it lets entries go still asks.
- * A form page has nothing to close: leaving it is the navigation itself.
+ * Close the form the person chose to replace, the way its own close button
+ * does. A form that asks before it lets entries go still asks. A form page has
+ * nothing to close: leaving it is the navigation itself. Nothing else closes:
+ * another dialog or form is a choice of its own.
  *
- * @returns False when something stayed open.
+ * @param blocking The dialog that was in the way, or null for a form page.
+ * @param wanted The form that opens next, which is never in its own way.
+ * @returns False when something is still open.
  */
-export async function leaveForms(): Promise<boolean> {
-  for (let left = openDialogs(); left.length;) {
-    const top = left[left.length - 1];
-    const close = top.shadowRoot?.querySelector<HTMLElement>(
-      '[part~="close-button"]'
-    );
-    if (!close) return false;
-    close.click();
-    const before = left.length;
-    const fewer = await mounted(() => {
-      const now = openDialogs();
-      return now.length < before ? { now } : null;
-    }, 2000);
-    if (!fewer) return false;
-    left = fewer.now;
+export async function leaveForm(
+  blocking: HTMLElement | null,
+  wanted?: string
+): Promise<boolean> {
+  if (!blocking) return !openDialogs().length;
+  if (openDialogs().includes(blocking)) {
+    if (blockingDialog() !== blocking) return false;
+    blocking.shadowRoot
+      ?.querySelector<HTMLElement>('[part~="close-button"]')
+      ?.click();
+    if (!(await mounted(() => !openDialogs().includes(blocking) || null, 2000)))
+      return false;
   }
-  return true;
+  return !formInProgress(document, wanted);
 }
 
 /** Words that ask for a page and nothing else, in the agent's own grammar. */

@@ -412,7 +412,9 @@ def checked(
         if finished and form.turn == turn and text.strip():
             text = _breadth(text, form)
     # What only claimed that a form is open leaves the card to say it.
-    dropped += shown != answer
+    dropped += shown != brief
+    # A short answer stands without its notes. Notes alone are no answer.
+    dropped += brief != answer and not brief.strip()
     if not dropped:
         return text, False
     if not finished or sum(char.isalpha() for char in text) >= _ENOUGH:

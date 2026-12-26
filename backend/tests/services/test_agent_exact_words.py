@@ -291,6 +291,23 @@ def test_lookup_notes_are_one_line_at_most(
     assert agent_answer.unnarrated(said, finished) == read
 
 
+def test_a_short_answer_stands_without_its_lookup_note(
+    desk: Desk,  # noqa: F811
+) -> None:
+    """Leaving out a note never replaces the answer behind it."""
+    _open(desk, "How did my flows do?")
+    read = _finish(desk, "I'll look up the flows. Two failed today.")
+    assert read == "Two failed today."
+    assert "replaced" not in desk.usage()
+
+
+def test_notes_alone_are_no_answer(desk: Desk) -> None:  # noqa: F811
+    """An answer that only says what it looks up is replaced."""
+    _open(desk, "How did my flows do?")
+    read = _finish(desk, "I'll look up the flows. Let me check their runs.")
+    assert read and "look up" not in read and "check their runs" not in read
+
+
 # -- The same question gets the same answer ----------------------------------
 
 
