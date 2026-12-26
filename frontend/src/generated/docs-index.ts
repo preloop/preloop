@@ -818,6 +818,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'The receipt',
       'A late approval allows one call',
       'Who may resume or start a session',
+      'What the session is told',
       'Flow runs and ended sessions',
       'Dismiss a request without deciding it',
       'Client Configuration',
@@ -825,7 +826,6 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'getapprovalstatus (MCP tool)',
       'REST Endpoints',
       'Best Practices',
-      'Investigate a refused native tool call',
     ],
     excerpt:
       'Reference-only approvals have different replay and original-argument rules. See Sensitive-data handling before enabling asynchronous replay for sensitive tool calls.',

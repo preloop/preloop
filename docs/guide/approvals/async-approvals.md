@@ -294,10 +294,33 @@ owner allows others to start its sessions (`others_may_start_sessions`).
 Resuming goes through the same check. When the person may not, their decision is
 still recorded, `if_decided` is `hold`, and its `reason` says why.
 
-Decisions taken with a chat button, a one-time link or a batch decision never
-resume or start a session. A caller that is still waiting reads such a decision
-as before. Otherwise it is kept, and a late approval of a native call still
-allows that exact call once in its own session.
+Decisions taken with a chat button or chat command, a one-time link or a batch
+decision never resume or start a session. Neither does a decision made with an
+agent's own key or a flow run's credential. A caller that is still waiting reads
+such a decision as before. Otherwise it is kept, and a late approval of a native
+call still allows that exact call once in its own session.
+
+Sending a decision to a session that is still open, as a prompt or a note,
+needs the same permission to send prompts to agents. Without it the decision is
+kept and the item says why.
+
+A decision that nobody took continues nothing: an approval by timeout or by a
+bypass, or a decision by an AI reviewer. That stays true when a person presses
+a button a moment after the timeout approved.
+
+### What the session is told
+
+The session that continues reads the call as it was shown, the decision, and
+the person's comment. Three cases are kept apart in its prompt:
+
+- Text the person typed with the decision is given as their own words.
+- Text that Preloop recorded for them, such as the label of a chat button or a
+  reason picked from a list, is given as recorded, not as typed.
+- When the approval route hides comments from the agent
+  (`expose_comment_to_agent` is off), the session is told that a comment exists
+  and is not shown. A waiting caller already reads comments this way.
+
+An answer to a question is the thing that was asked for, so it is always given.
 
 Nothing crosses an account, and a worker is only resumed or restarted on the
 machine it ran on. See [Spawning workers](../spawning-workers.md#answer-a-workers-question).

@@ -168,6 +168,18 @@ nothing is resumed or started there and the row says so.
 Whoever answers must be allowed to start sessions of that agent. Otherwise the
 answer is kept as a note and the row says why.
 
+A resumed or restarted worker runs under Agent Control, with the settings of
+the agent's Agent Control plugin and not those of the terminal that first
+started it. For Codex this matters: a turn that Agent Control starts uses the
+plugin's `codex_sandbox_mode`, which is `workspace-write` without network
+access unless you changed it. In that sandbox the worker can edit its
+directory, but `preloop sessions complete` cannot reach Preloop, so the
+continued worker shows as ended without a report. Its work is still in the
+session, which the row links to. The plugin has no setting for network access
+alone: `codex_sandbox_mode` set to `danger-full-access`, together with
+`codex_allow_full_access`, lets a continued worker report, and gives up the
+sandbox for every turn Agent Control starts on that machine.
+
 ## Codex and Cursor conductors
 
 Use the spawn wrapper when the harness cannot export environment variables from

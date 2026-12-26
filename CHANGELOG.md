@@ -246,6 +246,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   already start sessions of that agent, on the machine the session ran on.
   Chat buttons, one-time links and batch decisions never resume or start one.
   Flow runs keep their own rules.
+- A decision that nobody took (an approval by timeout or bypass, an AI
+  reviewer) continues nothing, also when a person presses a button just after
+  it. A decision made
+  with an agent's own key or a chat command never resumes or starts a session.
+  Sending a decision to an open session needs the permission to send prompts to
+  agents.
+- The session that continues is told which words the person typed, which ones
+  Preloop recorded for them, and when the approval route hides the comment.
+- A continued Codex worker runs in the sandbox of the Agent Control plugin
+  (`codex_sandbox_mode`). Under the default it cannot reach Preloop to report;
+  see "Answer a worker's question" in the spawning guide.
 - A worker that `preloop spawn` started in its own process can be resumed after
   it ended. A subagent that ran inside its parent's process still cannot.
 - An answer to a worker's question is always taken. Where it used to be refused
