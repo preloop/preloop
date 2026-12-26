@@ -1179,6 +1179,11 @@ export class PreloopAgentPanel extends LitElement {
         align-items: center;
         justify-content: center;
       }
+      .link:disabled {
+        color: var(--console-meta-color);
+        cursor: not-allowed;
+        text-decoration: none;
+      }
       .resting {
         padding: 10px 16px 0;
         border-top: 1px solid var(--console-hairline);
@@ -2569,7 +2574,7 @@ export class PreloopAgentPanel extends LitElement {
       <p class="meta">
         ${
           this.resting
-            ? 'Pages and forms still open, here and in Find.'
+            ? 'You can still open pages and forms, here and in Find.'
             : 'Use Find or ask to open pages and supported actions directly.'
         }
       </p>
@@ -2716,7 +2721,9 @@ export class PreloopAgentPanel extends LitElement {
         events.notice &&
         events.state !== 'working' &&
         !this.asked &&
-        !(events.state === 'starting' && events.progress)
+        !(events.state === 'starting' && events.progress) &&
+        // The card below the conversation says the same about the day.
+        !(this.resting && events.notice.includes('midnight UTC'))
           ? html`<p class="meta" role="status">
               ${withLocalReset(events.notice)}
             </p>`

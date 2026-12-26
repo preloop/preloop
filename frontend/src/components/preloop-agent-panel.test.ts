@@ -326,6 +326,8 @@ describe('Preloop agent panel', () => {
       const page = el.shadowRoot!.textContent!;
       expect(page).to.contain('Pause Review').and.to.contain('$0.03 left');
       expect(page).not.to.contain('$4.96');
+      // Said once, by the card, in the person's own time.
+      expect(page.match(/midnight UTC/g)).to.have.length(1);
       expect(page).to.match(/resets at midnight UTC \(.+ your time\)/);
       expect(q(el, '[data-testid="agent-forms"]')).to.exist;
       expect(disabled(el, 'agent-ask-again')).to.equal(true);
