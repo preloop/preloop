@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- New console: Start ends with a box for the Preloop agent. Describe what you
+  need in your own words and press Send; the answer opens in the panel. When
+  every outcome is already chosen, the box comes first.
+- The Preloop agent shows what it is doing from Send to the answer: starting the
+  workspace, connecting tools, thinking, the tool it uses or writing, with the
+  seconds it has taken. The answer appears while it is written.
+- A reply of the Preloop agent can be stopped without ending the conversation. A
+  message sent while it works waits in view and is sent when the reply finishes,
+  and **New conversation** no longer needs **End** first. A question that was not
+  answered says so and offers to ask again.
+- The Preloop agent's workspace starts when you open its panel or select the box
+  on Start, not on Send. An unused one stops after two minutes, makes no model
+  request and is not a conversation. Operators can limit how many may wait with
+  `AGENT_WARM_WORKSPACES_MAX` (default 2, 0 turns this off).
 - New console, Preloop agent: the agent can now read what your role lets you
   read, and ask for any change you are allowed to make. Text written by other
   people or outside systems is labelled as outside content, secrets are masked
@@ -193,6 +207,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The Preloop agent suggests first questions about approvals for risky actions,
+  pull request reviews, token spend and limits, and the agents an account runs.
+- New hosted OpenCode conversations use OpenCode 1.18.32 from a pinned image. A
+  flow that sets `opencode_cli_version` to 1.18.29 keeps it.
 - Models on the New console marks the account default with a chip, offers
   **Remove default** with a review of what follows it and Undo, and has a
   checkbox on each of the account's own rows instead of a selection mode.
@@ -475,6 +493,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Hosted conversations no longer wait about 30 seconds on every start. OpenCode
+  never answers a request it receives while it boots, and the runtime waited for
+  that answer. Starts also no longer download OpenCode or its plugin package.
+- The Preloop agent's panel no longer goes blank while the agent works.
 - New console, findings of a full walk through every page:
   - A tab that was open during a deploy opens the page you asked for with the new
     version, instead of "This page could not load". When something is typed and not

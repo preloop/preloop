@@ -646,7 +646,7 @@ def _unavailable(state: dict[str, Any]) -> HTTPException:
         return HTTPException(403, "Preloop agent unavailable. " + state["reason"])
     if state["cap_resets_at"]:
         return HTTPException(403, flow_conversation.TURN_FAILURES["daily_cap"])
-    if state["held_usd"]:
+    if state["limit_cause"] == "reserved":
         return HTTPException(403, flow_conversation.TURN_FAILURES["daily_held"])
     return HTTPException(
         403,
@@ -682,6 +682,21 @@ def start_host(db: Session, user: models.User, model_id: UUID) -> models.Flow:
     agent_settings.store(db, policy, user.id, "agent.provision", commit=False)
     require_admission(db, user, flow.id)
     return flow
+
+
+def workspace_host(db: Session, user: models.User, model_id: UUID) -> bool:
+    """Whether a workspace may start for this person before they send anything.
+
+    Holds the account lock. A changed default model ends conversations on the
+    old one, and only a Send that shows the new payer may do that.
+    """
+    policy = agent_settings.get(db, user.account_id, lock=True)
+    state = eligibility(db, user)
+    return bool(
+        state["available"]
+        and state["model_id"] == model_id
+        and (state["flow_id"] or not policy or not policy.flow_id)
+    )
 
 
 def require_admission(db: Session, user: models.User, flow_id: UUID) -> dict[str, Any]:
@@ -731,7 +746,7 @@ def live_owner(
         or not user.is_active
         or user.account_id != row.account_id
         or row.end_requested
-        or row.state not in {"starting", "working", "waiting"}
+        or row.state not in {"starting", "working", "waiting", flow_conversation.WARM}
     ):
         raise HTTPException(403, "The conversation has ended or access changed.")
     if attempt_id is not None:

@@ -1043,7 +1043,8 @@ applied to a model on the account's own key: it is not capped, whatever the
 variable says.
 
 Set `PRELOOP_AGENT_DEFAULT_ON=true` to enable accounts without a settings row.
-The first Send creates the policy and private flow under the account lock,
+The first Send, or the first workspace started ahead of it, creates the policy
+and private flow under the account lock,
 using `PRELOOP_AGENT_DAILY_USD` as the initial per-person cap on what the
 deployment pays. Reading eligibility
 creates neither. An explicit account setting always wins, including an admin's
@@ -1134,6 +1135,48 @@ bound to the conversation, then reads that stored row's owner and credentials, s
 request can select the uncapped path. Calls without a price are recorded with an
 unknown cost.
 
+The container of a new conversation can start before the first Send. When a
+person focuses the panel's field or the box on Start, the console calls
+`POST /agent/workspace`. The server applies the same eligibility and model check
+as Send, and adds stricter capacity rules (`services/agent_workspace.py`): the
+account keeps a free slot, a worker keeps two, and at most
+`AGENT_WARM_WORKSPACES_MAX` unused workspaces wait on the instance (`0` turns
+this off). A refusal is not an error, because Send then starts the container.
+The row has the state `warm` and no turns, so conversation lists, sessions and
+open-work counts leave it out. It makes no model request, has no broker session
+and connects no tools until the first message claims it. The runtime ends it
+after two minutes without a message; writing on extends that to at most ten.
+Waiting time counts toward the conversation's wall-clock limit once claimed.
+A repeated first message is recognised by its request ID, with or without the
+workspace, and is not read or run again.
+
+The runtime reports the step of an open turn: connecting, thinking, a tool or
+writing. The server stores it as a fixed sentence in the conversation's notice
+(`services/conversation_progress.py`), and the panel's snapshot returns it as
+`progress` with the seconds since Send. No model or tool text enters it.
+
+`POST /agent/conversations/{id}/stop` gives up the open turn and keeps the
+conversation. The server marks the turn `stopping`, removes the person's broker
+session and closes its holds in one transaction, so the agent can no longer read
+or change the account in that turn. The runtime reads `interrupt` on its next
+poll, aborts the model request and reports the turn `interrupted`; the
+conversation then waits for the next message. A runtime from an earlier release
+ignores the request and finishes the turn without tools.
+A turn whose run no worker has taken, for example one held back at the account's
+limit, has no runtime to ask. Its run is stopped in the same transaction and
+never starts. A conversation with an earlier run goes back to that run's
+checkpoint; one that never started ends.
+
+A runtime takes one prompt at a time. A message sent during a turn is therefore
+queued in the panel, shown as waiting, and sent when the turn ends. The queue is
+in that view's memory only. It goes back to the draft when the conversation
+cannot take it, and it waits while a held call needs the person's decision.
+
+The conversation image is pinned by digest and already contains a tested
+OpenCode, so a start installs nothing. An operator's `OPENCODE_IMAGE`, an
+environment profile, a flow's own version pin and the version of a saved session
+still win; a missing version is then installed as before.
+
 Each turn binds the authenticated owner, thread, worker attempt and permitted
 effects before retrieval. The broker keeps the owner's encrypted session outside
 the harness until the turn finishes. A held request requires a fresh human
@@ -1158,7 +1201,7 @@ that stops cannot settle its holds; they stop counting ten minutes after they we
 made, which is longer than any agent request can run. A restarted gateway needs no
 cleanup, and a late measurement still counts.
 
-Eligibility reports settled charges (`spent_usd`) and holds (`held_usd`)
+Eligibility reports settled charges (`spent_usd`) and holds (`reserved_usd`)
 separately. The reason is `daily_cap` as soon as the rest of the day cannot hold
 one opening request. `cap_resets_at` is set when only a new day helps. It is null
 when requests in progress hold the rest, or when the limit is lower than the price
@@ -1166,9 +1209,9 @@ of one request.
 
 The workspace driver limits model retries for this agent. It ends the turn when
 the gateway asks for a long wait, after three refused attempts, or when a request
-fails after a minute of trying. It reports a reason code (`daily_cap`,
-`daily_held`, `allowance`, `budget` or `model_unavailable`), and the server owns
-the text the person reads. A run that fails without reporting is shown as failed
+fails after a minute without progress. It reports a reason code (`daily_cap`,
+`daily_held`, `allowance`, `budget`, `request_limit` or `model_unavailable`), and
+the server owns the text the person reads. A run that fails without reporting is shown as failed
 from its execution status. Other conversations keep the harness's own retries.
 
 #### What the agent may read and change

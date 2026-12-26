@@ -129,7 +129,12 @@ class Chat:
     def __init__(self, fx: Fixture, model: models.AIModel, provider: Provider) -> None:
         """Start the conversation and mint its runtime credential."""
         self.fx, self.model, self.provider = fx, model, provider
-        self.row = fx.start("Help me")
+        self.bind(fx.start("Help me"))
+        fx.db.commit()
+
+    def bind(self, row: models.FlowConversation) -> None:
+        """Hold the credential of this conversation's or workspace's run."""
+        self.row, fx, model = row, self.fx, self.model
         flow = fx.db.get(models.Flow, self.row.flow_id)
         run = fx.db.get(models.FlowExecution, self.row.execution_id)
         assert flow and run and run.runtime_attempt_id
@@ -141,7 +146,6 @@ class Chat:
             attempt_id=UUID(str(run.runtime_attempt_id)),
             owner_user_id=str(self.row.owner_user_id),
         )
-        fx.db.commit()
 
     def body(self, text: str = "Help me", **fields: Any) -> dict[str, Any]:
         """Build a streaming request as the pinned client sends it."""
@@ -377,6 +381,55 @@ def test_leaving_client_ends_the_hold(
     assert hold.measured == hold.maximum
 
 
+def test_stop_ends_the_hold_and_the_next_message_is_answered(chat: Chat) -> None:
+    """Stop drops the model request, which settles it. The conversation goes on."""
+    service = chat.service()
+    stream = service.stream_chat_completion(chat.body())
+    next(iter(stream))
+    assert chat.totals()[1] > 0
+    path = f"/api/v1/agent/conversations/{chat.row.id}"
+    stopped = chat.fx.client.post(f"{path}/stop")
+    assert stopped.status_code == 200, stopped.text
+    # The workspace aborts its session, so the client of this stream goes away.
+    stream.close()
+    (hold,) = chat.holds()
+    assert hold.measured == hold.maximum and chat.totals()[1] == 0
+    _report(chat, error=False, interrupted=True)
+    body = {
+        "message": "Go on",
+        "request_id": str(uuid4()),
+        "model_id": str(chat.model.id),
+    }
+    assert chat.fx.client.post(f"{path}/messages", json=body).status_code == 200
+    assert chat.ask().status_code == 200 and chat.totals()[1] == 0
+
+
+def test_workspace_without_a_message_holds_nothing(chat: Chat) -> None:
+    """It cannot ask the model before Send. After it, a request is an ordinary one."""
+    path = "/api/v1/agent"
+    body = {"model_id": str(chat.model.id)}
+    prepared = chat.fx.client.post(f"{path}/workspace", json=body)
+    assert prepared.status_code == 200 and prepared.json()["workspace_id"]
+    row = flow_conversation.get(
+        chat.fx.db, UUID(prepared.json()["workspace_id"]), chat.row.account_id
+    )
+    assert row and row.state == flow_conversation.WARM
+    chat.bind(row)
+    chat.fx.db.commit()
+    assert chat.ask().is_client_error
+    assert not chat.provider.bodies and not chat.holds()
+    first = {
+        **body,
+        "message": "Help me",
+        "request_id": str(uuid4()),
+        "workspace_id": str(row.id),
+    }
+    sent = chat.fx.client.post(f"{path}/conversations", json=first)
+    assert sent.status_code == 200 and sent.json()["id"] == str(row.id)
+    assert chat.ask().status_code == 200
+    assert chat.totals() == (MEASURED, 0)
+
+
 def test_failure_before_sending_costs_nothing(
     chat: Chat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -458,6 +511,22 @@ def test_unfinished_hold_expires_and_can_still_settle(
     state = chat.fx.state()
     assert state["reason"] == "daily_cap" and state["cap_resets_at"] is None
     assert (Decimal(state["spent_usd"]), Decimal(state["reserved_usd"])) == (0, amount)
+    # Send says so too.
+    send = {
+        "message": "Help me",
+        "request_id": str(uuid4()),
+        "model_id": str(chat.model.id),
+    }
+    refused = chat.fx.client.post("/api/v1/agent/conversations", json=send)
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == flow_conversation.TURN_FAILURES["daily_held"]
+    # A limit below one request is neither used up nor held.
+    policy.daily_usd = Decimal("0.001")
+    db.commit()
+    refused = chat.fx.client.post("/api/v1/agent/conversations", json=send)
+    assert refused.status_code == 403 and "lower than" in refused.json()["detail"]
+    policy.daily_usd = amount * Decimal("1.5")
+    db.commit()
     hold.created_at -= timedelta(seconds=ledger.HOLD_SECONDS + 1)
     db.commit()
     assert chat.totals() == (0, 0)

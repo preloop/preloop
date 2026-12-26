@@ -214,7 +214,13 @@ export function conversationActivityLine(
   const elapsed = formatElapsedCompact(elapsedSeconds * 1000);
   if (conversation.state === 'starting')
     return `Starting a container for this conversation (${elapsed}). The first answer can take a minute or more.`;
-  if (conversation.state === 'working') return `Working (${elapsed})`;
+  if (conversation.state === 'working') {
+    // The server's notice names the step; any other sentence is not one.
+    const step = conversation.notice.match(
+      /^The agent is working\. (?!Wait )(.+)\.$/
+    );
+    return `${step ? step[1] : 'Working'} (${elapsed})`;
+  }
   return null;
 }
 

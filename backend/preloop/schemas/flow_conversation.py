@@ -81,8 +81,11 @@ class RuntimeTurnUpdate(BaseModel):
             "daily_held",
             "allowance",
             "budget",
-            "turn_limit",
+            "request_limit",
             "model_unavailable",
         ]
         | None
     ) = None
+    #: The step the runtime is at. Absent from runtimes of earlier releases.
+    activity: Literal["connecting", "thinking", "tool", "writing"] | None = None
+    tool: str | None = Field(default=None, max_length=256)

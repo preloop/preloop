@@ -16,8 +16,15 @@ from collections.abc import Callable
 from typing import Any
 
 
+# A turn that waits for its first message, and the words that message replaces.
+MESSAGE_SLOT = "{{conversation.message}}"
+
+
 def request(
-    url: str, body: dict[str, Any] | None = None, token: str | None = None
+    url: str,
+    body: dict[str, Any] | None = None,
+    token: str | None = None,
+    timeout: float = 30,
 ) -> Any:
     """Exchange one bounded JSON request without exposing credentials in logs."""
     headers = {"Content-Type": "application/json"}
@@ -28,7 +35,7 @@ def request(
         data=json.dumps(body).encode() if body is not None else None,
         headers=headers,
     )
-    with urllib.request.urlopen(req, timeout=30) as response:
+    with urllib.request.urlopen(req, timeout=timeout) as response:
         data = response.read()
         return json.loads(data) if data else None
 
@@ -75,17 +82,25 @@ class ConversationRuntime:
         self.control = transport
 
     def run(self, prompt: str, submit: Callable[[str, int], None]) -> None:
-        """Share lifecycle admission while each harness owns its native session."""
+        """Share lifecycle admission while each harness owns its native session.
+
+        Turn 0 is a workspace started before the person sent anything. Its
+        prompt still has the slot for their words, which arrive as turn 1.
+        """
         if self.control()["stop"]:
             return
         turn = int(os.environ["PRELOOP_CONVERSATION_TURN"])
-        submit(prompt, turn)
+        if turn:
+            submit(prompt, turn)
         while True:
             state = self.control()
             if state["stop"]:
                 return
             if state.get("message") is not None and state["turn"] > turn:
+                message = state["message"]
+                if turn == 0:
+                    message = prompt.replace(MESSAGE_SLOT, message)
                 turn = state["turn"]
-                submit(state["message"], turn)
+                submit(message, turn)
             else:
                 time.sleep(0.5)
