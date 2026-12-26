@@ -8,14 +8,18 @@ import inspect
 import json
 import logging
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Optional
 from urllib.parse import urlparse
 
 from starlette.middleware.authentication import AuthenticationMiddleware
+from starlette.requests import HTTPConnection
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from preloop.api.auth.key_scopes import mcp_scope_allowed
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.services.dynamic_fastmcp import (
     DynamicFastMCP,
@@ -34,6 +38,72 @@ logger = logging.getLogger(__name__)
 _current_user_context: ContextVar[Optional[UserContext]] = ContextVar(
     "mcp_user_context", default=None
 )
+
+
+_code_scope: ContextVar[Scope | None] = ContextVar("mcp_code_scope", default=None)
+
+
+@asynccontextmanager
+async def fresh_code_caller(original: UserContext) -> AsyncIterator[UserContext]:
+    """Reauthenticate each child against the admitted identity and tool set."""
+    scope = _code_scope.get()
+    if scope is None:
+        # Direct, in-process callers supply their own context provider. Never
+        # accept this fallback on a request with an authenticated HTTP user.
+        if _current_user_context.get() is not None:
+            raise PermissionError
+        yield original
+        return
+
+    if _current_user_context.get() is not original:
+        raise PermissionError
+    try:
+        credentials = await PreloopBearerAuthBackend().authenticate(
+            HTTPConnection(scope)
+        )
+        if not credentials:
+            raise PermissionError
+        refreshed = {**scope, "auth": credentials[0], "user": credentials[1]}
+        caller = await run_db_off_loop(
+            lambda: create_user_context_from_scope(refreshed)
+        )
+    except Exception:
+        # Authentication and database failures must not expose bearer details
+        # to a worker or fall back to the admitted catalogue.
+        raise PermissionError from None
+
+    pinned = (
+        "account_id",
+        "user_id",
+        "credential_type",
+        "api_key_id",
+        "managed_agent_id",
+        "runtime_principal_type",
+        "runtime_principal_id",
+        "runtime_session_id",
+        "flow_execution_id",
+        "flow_id",
+        "oauth_client_id",
+        "oauth_token_id",
+        "requester_session_digest",
+        "tool_set_slug",
+        "tool_surface",
+    )
+    if (
+        caller is None
+        or not caller.code_mode
+        or caller.tool_set_unavailable
+        or any(getattr(caller, key) != getattr(original, key) for key in pinned)
+        or not mcp_scope_allowed(caller.api_key_scopes, "mcp:read")
+        or not mcp_scope_allowed(caller.api_key_scopes, "mcp:write")
+    ):
+        raise PermissionError
+
+    token = _current_user_context.set(caller)
+    try:
+        yield caller
+    finally:
+        _current_user_context.reset(token)
 
 
 class UserContextMiddleware:
@@ -100,9 +170,13 @@ class UserContextMiddleware:
 
         # Store in context variable for this request's async context
         token = _current_user_context.set(user_context)
+        scope_token = _code_scope.set(
+            scope if scope.get("preloop.code_mode") is True else None
+        )
         try:
             await self.app(scope, receive, send)
         finally:
+            _code_scope.reset(scope_token)
             _current_user_context.reset(token)
 
 

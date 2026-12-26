@@ -113,6 +113,7 @@ class TestGetFeatures:
                 "registration": True,
                 "first_account_pending": False,
                 "registration_bootstrap_pending": False,
+                "mcp_code_mode": False,
                 "registration_altcha": False,
                 "session_optimization": True,
                 "policy_simulation": True,
@@ -161,6 +162,7 @@ class TestGetFeatures:
                 "registration": True,
                 "first_account_pending": False,
                 "registration_bootstrap_pending": False,
+                "mcp_code_mode": False,
                 "registration_altcha": False,
                 "session_optimization": True,
                 "policy_simulation": True,
@@ -209,7 +211,7 @@ class TestGetFeatures:
         assert "plugins" in result
         assert "features" in result
         assert len(result["plugins"]) == 3
-        assert len(result["features"]) == 25
+        assert len(result["features"]) == 26
         assert "preloop_agent" in result["features"]
         assert "registration_altcha" in result["features"]
         assert result["features"]["mfa_totp"] is True

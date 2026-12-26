@@ -15,7 +15,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { pageTitle } from '../utils/page-title';
 import { keyed } from 'lit/directives/keyed.js';
 import { ref } from 'lit/directives/ref.js';
-import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
+import { type McpMode, mcpModeSelector, mcpEndpoint } from './mcp-discovery';
 import { type ConsoleSession } from '../console-session';
 import {
   assignmentBlocker,
@@ -186,13 +186,13 @@ export class ToolSetDirectory extends LitElement {
   private clientServers: MCPSetupDialog['servers'] = [];
   private clientRead?: AbortController;
   @state() private clientSet?: SetSummary;
-  @state() private discoveryFor?: SetSummary;
-  @state() private savedDiscovery = false;
+  @state() private rowMode?: { row: SetSummary; mode: McpMode };
+  @state() private savedMode: McpMode = 'native';
   private forgetSession?: () => void;
 
   /** Details disappear on collapse and when a virtualized row leaves the list. */
   private readonly watchEndpoint = (element?: Element): void => {
-    if (!element) this.discoveryFor = undefined;
+    if (!element) this.rowMode = undefined;
   };
   @state() private builtin: { name: string; read_hint: boolean }[] = [];
   @state() private source = 'tools';
@@ -271,8 +271,8 @@ export class ToolSetDirectory extends LitElement {
     this.clientRead?.abort();
     this.clientServers = [];
     this.clientSet = undefined;
-    this.discoveryFor = undefined;
-    this.savedDiscovery = false;
+    this.rowMode = undefined;
+    this.savedMode = 'native';
   }
 
   protected willUpdate(changed: PropertyValues): void {
@@ -283,8 +283,7 @@ export class ToolSetDirectory extends LitElement {
         this.requestUpdate();
       });
     }
-    if (changed.get('clientSet') && !this.clientSet)
-      this.discoveryFor = undefined;
+    if (changed.get('clientSet') && !this.clientSet) this.rowMode = undefined;
     if (
       this.clientSet &&
       !this.list?.pager.rows.some(
@@ -403,10 +402,10 @@ export class ToolSetDirectory extends LitElement {
       void this.open(id === 'create' ? '' : id, 'edit');
     }
     // Seed the newly mounted dialog once. Its own controls take over on open.
-    if (this.clientSet && this.discoveryFor === this.clientSet) {
+    if (this.clientSet && this.rowMode?.row === this.clientSet) {
       const dialog =
         this.renderRoot.querySelector<MCPSetupDialog>('mcp-setup-dialog');
-      if (dialog && !dialog.hasUpdated) dialog.initialDiscovery = true;
+      if (dialog && !dialog.hasUpdated) dialog.initialMode = this.rowMode.mode;
     }
   }
   disconnectedCallback(): void {
@@ -447,7 +446,7 @@ export class ToolSetDirectory extends LitElement {
     this.requestUpdate();
   }
   private close(): void {
-    this.savedDiscovery = false;
+    this.savedMode = 'native';
     this.requestId++;
     this.projectionId++;
     this.release();
@@ -476,7 +475,7 @@ export class ToolSetDirectory extends LitElement {
   }
   private async open(id: string, stage: Stage): Promise<void> {
     if (this.busy || this.session.cache.disposed) return;
-    this.discoveryFor = undefined;
+    this.rowMode = undefined;
     const generation = ++this.requestId;
     this.opener =
       (this.renderRoot.querySelector('tool-directory-list')?.shadowRoot
@@ -773,11 +772,11 @@ export class ToolSetDirectory extends LitElement {
   }
   private endpoint(
     slug: string,
-    discovery: boolean,
-    change: (enabled: boolean) => void
+    mode: McpMode,
+    change: (mode: McpMode) => void
   ): unknown {
-    const url = mcpEndpoint(slug, discovery);
-    return html`${discoveryToggle(discovery, change)}
+    const url = mcpEndpoint(slug, mode);
+    return html`${mcpModeSelector(mode, change)}
       <div class="line">
         <code>${url}</code>
         <sl-copy-button
@@ -796,7 +795,7 @@ export class ToolSetDirectory extends LitElement {
     return html`<p>${row.name} · ${row.enabled ? 'Active' : 'Disabled'}</p>
       ${
         row.enabled && row.slug
-          ? html` ${this.endpoint(row.slug, this.savedDiscovery, (enabled) => (this.savedDiscovery = enabled))}
+          ? html` ${this.endpoint(row.slug, this.savedMode, (mode) => (this.savedMode = mode))}
               <a href=${assignHref(row.id)}>Assign</a>`
           : nothing
       }
@@ -805,8 +804,9 @@ export class ToolSetDirectory extends LitElement {
 
   private row(row: SetSummary): ConsoleRow {
     const active = row.enabled && !!row.slug;
-    const discovery = active && this.discoveryFor === row;
-    const url = mcpEndpoint(row.slug, discovery);
+    const mode =
+      active && this.rowMode?.row === row ? this.rowMode.mode : 'native';
+    const url = mcpEndpoint(row.slug, mode);
     const link = new URL(this.directoryHref, location.origin);
     link.searchParams.set('set', row.id);
     const open = (): void => {
@@ -864,7 +864,7 @@ export class ToolSetDirectory extends LitElement {
         ${
           active
             ? html`<div class="full" ${ref(this.watchEndpoint)}>
-                ${this.endpoint(row.slug, discovery, (enabled) => (this.discoveryFor = enabled ? row : undefined))}
+                ${this.endpoint(row.slug, mode, (mode) => (this.rowMode = { row, mode }))}
               </div>`
             : html`<small class="full"
                 >A valid, enabled tool set is required to connect an
@@ -1182,7 +1182,7 @@ export class ToolSetDirectory extends LitElement {
               }}
           /></label>`
       )}
-      ${this.draft.slug ? html`<small>${mcpEndpoint(this.draft.slug, false)}</small>` : nothing}
+      ${this.draft.slug ? html`<small>${mcpEndpoint(this.draft.slug, 'native')}</small>` : nothing}
       ${this.selected && this.draft.slug !== this.selected.slug ? html`<p>The old endpoint will stop working. Update existing clients.</p>` : nothing}
       ${!this.draft.members.length && !this.draft.include_builtins ? html`<p>No tools. Assigned callers will be refused on every endpoint.</p>` : nothing}`;
   }
