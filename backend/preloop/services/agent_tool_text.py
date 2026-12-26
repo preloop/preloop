@@ -42,8 +42,6 @@ _BEGUN = re.compile(rf"\s*<\s?{_BAR}[^>\n]{{0,40}}\Z")
 _CODE = re.compile(
     r"^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]{0,3}\1|\Z)", re.M | re.S
 )
-# Markdown also shows lines as code that are indented after an empty line.
-_INDENTED = re.compile(r"(?<=\n)[ \t]*\n(?:(?: {4}|\t)[^\n]*(?:\n|\Z)|[ \t]*\n)+", re.M)
 _INLINE = re.compile(r"(`{1,2})(?!`)[^`\n]{1,400}\1(?!`)")
 # The person asks about the notation itself.
 _ASKED = re.compile(
@@ -60,12 +58,31 @@ _PROMISE = re.compile(
     re.I,
 )
 _SENTENCE = re.compile(r"(?<=[.!?:\u2026])\s+|\n+")
-# "Sure." and "Here are the rules:" only lead to what never came.
-_LEAD_IN = re.compile(
-    r"(?:okay|ok|sure|great|good|alright|right|of course|certainly|absolutely)"
-    r"\s*[.!\u2026]*\Z|.*:\Z",
-    re.I | re.S,
+# Such a word only leads to an answer. Before a call, that answer never came.
+_FILLERS = frozenset(
+    ("okay", "ok", "sure", "great", "good", "alright", "right")
+    + ("of course", "certainly", "absolutely")
 )
+
+
+def _indented(text: str) -> list[tuple[int, int]]:
+    """Find the lines Markdown shows as code: indented after an empty line."""
+    spans, position, open_block = [], 0, False
+    previous_empty = False
+    for line in text.splitlines(keepends=True):
+        empty = not line.strip()
+        open_block = line.startswith(("    ", "\t")) and (open_block or previous_empty)
+        if open_block and not empty:
+            spans.append((position, position + len(line)))
+        # An empty line inside a block does not end it.
+        previous_empty = empty
+        position += len(line)
+    return spans
+
+
+def _leads_in(part: str) -> bool:
+    """Whether this only announces an answer: "Sure.", "Here are the rules:"."""
+    return part.endswith(":") or part.rstrip(" .!\u2026").lower() in _FILLERS
 
 
 def _code_spans(text: str, asked: bool) -> list[tuple[int, int]]:
@@ -76,7 +93,7 @@ def _code_spans(text: str, asked: bool) -> list[tuple[int, int]]:
     """
     spans = [match.span() for match in _CODE.finditer(text)]
     if asked:
-        spans += [match.span() for match in _INDENTED.finditer(text)]
+        spans += _indented(text)
     return spans + [
         match.span()
         for match in _INLINE.finditer(text)
@@ -149,7 +166,7 @@ def usable(text: str) -> str:
     """
     parts = [part.strip() for part in _SENTENCE.split(text) if part.strip()]
     for part in reversed(parts):
-        if not (_PROMISE.match(part) or _LEAD_IN.match(part)):
+        if not (_PROMISE.match(part) or _leads_in(part)):
             break
         text = text[: text.rindex(part)].rstrip()
     return text if any(char.isalnum() for char in text) else ""
