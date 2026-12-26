@@ -963,6 +963,35 @@ describe('Grouped Flows and retirement on the new console', () => {
     }
   });
 
+  it('pins Code Mode starts on flat rows and opens review for missing revisions', async () => {
+    summaries = () => [
+      summary(1, {
+        agent_type: 'mcp_code',
+        trigger_event_source: 'manual',
+        revision: 7,
+      }),
+      summary(2, { agent_type: 'mcp_code', trigger_event_source: 'manual' }),
+    ];
+    const view = await mount();
+    await waitUntil(() => view.rows.length === 2);
+    const go = sinon.stub(Router, 'go');
+    const fresh = view.rows.find((row) => row.id === 'flow-1')!;
+    const stale = view.rows.find((row) => row.id === 'flow-2')!;
+    await view['triggerRun'](stale);
+    expect(String(go.firstCall.args[0])).to.include(
+      '/console/code-flows/flow-2'
+    );
+    expect(posts).to.be.empty;
+    await view['triggerRun'](fresh);
+    const request = fetchStub
+      .getCalls()
+      .find((call) => String(call.args[0]).endsWith('/flows/flow-1/trigger'))!;
+    expect(new Headers(request.args[1].headers).get('If-Match')).to.equal(
+      '"7"'
+    );
+    expect(request.args[1].body).to.equal(undefined);
+  });
+
   it('excludes pause and resume from a mixed flat Code Mode selection', async () => {
     summaries = () => [summary(1, { agent_type: 'mcp_code' }), summary(2)];
     const view = await mount();

@@ -595,6 +595,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
                     self.model.trigger_event_source,
                     self.model.trigger_event_types,
                     self.model.ai_model_id,
+                    self.model.config_revision,
                     self.model.agent_type,
                     self.model.is_enabled,
                     self.model.is_preset,

@@ -204,6 +204,7 @@ function flowSummaryRow(summary: FlowSummary): FlowListItem {
   const account = currentUserProfile()?.account_id;
   return {
     ...summary,
+    revision: summary.revision ?? undefined,
     execution_stats:
       account && summary.account_id && summary.account_id !== account
         ? null
@@ -251,6 +252,7 @@ function flowSnapshot(flows: FlowListItem[]): FlowListItem[] {
       is_enabled: flow.is_enabled,
       ci_only: flow.ci_only,
       agent_type: flow.agent_type,
+      revision: flow.revision,
       model_health: flow.model_health,
       source_preset_id: flow.source_preset_id,
       trigger_event_source: flow.trigger_event_source,
@@ -2425,6 +2427,13 @@ export class FlowsView extends LitElement {
       !manualStartAllowed(row.source)
     )
       return;
+    if (
+      row.source.agent_type === 'mcp_code' &&
+      !Number.isSafeInteger(row.source.revision)
+    ) {
+      Router.go(consoleHref(row.detailUrl));
+      return;
+    }
     const connection = this.connection;
     this.triggeringFlowId = row.id;
     try {

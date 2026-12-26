@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from preloop.models.schemas.flow import FlowModelHealth
 
@@ -27,6 +27,9 @@ class FlowSummaryResponse(BaseModel):
     ai_model_name: str | None = None
     #: Null when the flow selects no model; see ``FlowModelHealth``.
     model_health: FlowModelHealth | None = None
+    revision: int | None = Field(
+        default=None, validation_alias=AliasChoices("revision", "config_revision")
+    )
     agent_type: str
     is_enabled: bool
     is_preset: bool
@@ -64,4 +67,8 @@ class FlowSummaryResponse(BaseModel):
             for name in cls.model_fields
             if name != "ci_only" and hasattr(data, name)
         }
-        return {**fields, "ci_only": True}
+        return {
+            "revision": getattr(data, "config_revision", None),
+            **fields,
+            "ci_only": True,
+        }

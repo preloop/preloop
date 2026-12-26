@@ -6492,6 +6492,7 @@ export interface FlowExecutionTriggerConfig {
 }
 
 export interface FlowSummary {
+  revision?: number | null;
   id: string;
   account_id: string | null;
   name: string;
