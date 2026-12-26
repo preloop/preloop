@@ -147,8 +147,9 @@ version field, accept non-secret JSON arguments and can be reviewed from
 the exact proposed arguments. The gateway cannot verify the server's
 implementation. Never configure a write as a read. Exclude general-purpose
 executors, payments and tools needing a second approval route. Existing
-policy remains authoritative. Each mutation workflow is confined to one
-upstream. Use an agent API key or OAuth client with a human owner.
+policy remains authoritative. By default each mutation workflow is confined to one upstream.
+Use an explicit [transfer policy](mcp-code-policy.md) for cross-server
+changes and per-execution byte or call limits. Use an agent API key or OAuth client with a human owner.
 
 1. Generate a fresh canonical UUIDv4 as `request_id`. Keep it for recovery.
    Open the console execution URL with this ID. Send `execute` with that ID,
@@ -178,3 +179,17 @@ The receipt store seals concrete review arguments using the deployment's
 existing encryption configuration. It retains a reservation for retired
 mutation IDs after stripping review content. Keep the encryption key stable
 across replicas. Disable both operator variables to retire the feature.
+
+## Deployment and audit limitations
+
+The stock API image used by Compose and Helm lacks the Docker CLI.
+Run a dedicated gateway on the prepared host or build a dedicated gateway
+image with the CLI and configure a context for an isolated worker daemon.
+The ordinary API deployment can continue serving native connections.
+
+If caller reauthentication fails before a child claim, the execution ends
+with a denial. The timeline retains earlier claims and adds no child for
+that attempt because the gateway could not establish a trusted tool identity.
+Mandatory sensitive data checks, identity metadata and policy denial
+notifications still apply. Receipt filtering cannot hide timing or effects
+observable outside the gateway.
