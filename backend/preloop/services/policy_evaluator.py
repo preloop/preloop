@@ -1048,15 +1048,21 @@ def _evaluate_loaded_access_rules(
             )
         return PolicyDecision("allow", None, "No access rules defined", matched=False)
 
+    from preloop.services.mcp_code_gateway import read_only_call
+
+    # Scripts can encode private intermediate values even in argument names.
+    # Quiet evaluations include the preflight before an approval hold.
+    arg_keys = sorted(tool_args) if record and read_only_call.get() is None else None
     for index, rule in enumerate(rules):
         behavior = getattr(rule, "approval_behavior", None)
         try:
             logger.debug(
-                "Evaluating rule %s (priority=%s, action=%s): condition_type=%s",
+                "Evaluating rule %s (priority=%s, action=%s): condition_type=%s, arg_keys=%s",
                 rule.id,
                 rule.priority,
                 rule.action,
                 rule.condition_type,
+                arg_keys,
             )
             matches = _evaluate_rule_condition(
                 action=rule.action,

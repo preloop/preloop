@@ -46,6 +46,7 @@ async def test_firewall_evaluates_rules_without_logging_values(
     upstream_error: bool,
 ) -> None:
     """Run the actual evaluator and firewall with a mocked upstream transport."""
+    mocker.patch.object(logging.getLogger("preloop"), "propagate", True)
     caplog.set_level(logging.DEBUG)
     caplog.set_level(logging.DEBUG, logger="preloop")
     mcp, client, audit, activity = proxied

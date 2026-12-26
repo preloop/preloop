@@ -160,3 +160,46 @@ def test_deferred_policy_audit(monkeypatch: pytest.MonkeyPatch) -> None:
     fields = audit.enqueue_in_transaction.call_args.kwargs
     assert fields["tool_args"] == {"arguments_withheld": True}
     assert fields["correlation_id"] == "example" and "private-value" not in str(fields)
+
+
+def test_private_argument_names(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Preflight and dispatched child rule logs must omit computed keys."""
+    import logging
+
+    monkeypatch.setattr(logging.getLogger("preloop"), "propagate", True)
+    caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.DEBUG, logger=policy_evaluator.__name__)
+    monkeypatch.setattr(policy_evaluator, "_log_policy_decision_async", Mock())
+    rule = Mock(
+        id=uuid4(),
+        priority=1,
+        action="allow",
+        condition_type="simple",
+        condition_expression="true",
+        approval_behavior=None,
+    )
+    monkeypatch.setattr(
+        policy_evaluator, "_evaluate_rule_condition", lambda **kwargs: True
+    )
+    for record in (False, True):
+        marker = mcp_code_gateway.read_only_call.set(
+            asyncio.Event() if record else None
+        )
+        try:
+            policy_evaluator._evaluate_loaded_access_rules(
+                rules=[rule],
+                tool_config=Mock(approval_workflow_id=None),
+                tool_name="linked",
+                tool_args={"private-name": "private-data"},
+                context={},
+                account_id=uuid4(),
+                user_id=None,
+                execution_id=None,
+                record=record,
+            )
+        finally:
+            mcp_code_gateway.read_only_call.reset(marker)
+    assert caplog.text.count("Evaluating rule ") == 2
+    assert "private-name" not in caplog.text and "private-data" not in caplog.text
