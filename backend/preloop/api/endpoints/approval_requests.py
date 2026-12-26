@@ -9,10 +9,12 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, AsyncGenerator, Callable, Dict, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from preloop.utils.approval_closure import closed_reason
 from preloop.utils.approval_origin import recorded_tool_source
 from preloop.services.authentication_policy import require_account_step_up
 from preloop.api.auth import get_current_active_user
@@ -31,6 +33,11 @@ from preloop.services.approval_attribution import (
     attributed_async,
 )
 from preloop.services.approval_service import ApprovalService
+from preloop.services.continuation import (
+    decided_by,
+    plan_for_request,
+    stored_receipt,
+)
 from preloop.services.human_items import (
     is_overrulable_default,
     provide_value_missing,
@@ -53,6 +60,8 @@ from preloop.models.schemas.approval_request import (
     ApprovalRequestResponse,
     ApprovalDecision,
     ApprovalEventResponse,
+    ContinuationReceipt,
+    IfDecided,
 )
 from preloop.services.question_schema import (
     AnswerValidationError,
@@ -585,6 +594,124 @@ def _refuse_lost_decision(row: Any, *, resolved_here: bool, approving: bool) -> 
         raise HTTPException(409, f"Request already {row.status}")
 
 
+async def _first_receipt(async_db: AsyncSession, row: Any) -> dict[str, Any] | None:
+    """Read what the first decision on a request did next.
+
+    A second decision can arrive while the first is still starting a session.
+    It waits a few seconds for that receipt instead of answering without one.
+
+    Args:
+        async_db: The handler's session.
+        row: The decided request.
+
+    Returns:
+        The stored receipt, or None when the decision continued nothing.
+    """
+    import asyncio
+
+    from preloop.services import continuation
+
+    for _ in range(20):
+        if not continuation.in_flight(row):
+            break
+        await asyncio.sleep(0.25)
+        await async_db.refresh(row)
+    return continuation.stored_receipt(row)
+
+
+def _receipt_model(receipt: dict[str, Any] | None) -> ContinuationReceipt | None:
+    """Type a stored receipt for a response.
+
+    Args:
+        receipt: The receipt as stored on the request, or None.
+
+    Returns:
+        The receipt as the response schema, or None.
+    """
+    return ContinuationReceipt.model_validate(receipt) if receipt else None
+
+
+async def _already_decided(async_db: AsyncSession, row: Any) -> JSONResponse:
+    """Refuse a decision on a decided request, with the first receipt.
+
+    A repeat, a retry and a second person change nothing and start nothing.
+    They read what the first decision did.
+
+    Args:
+        async_db: The handler's session.
+        row: The request, no longer pending.
+
+    Returns:
+        A 400 whose body carries ``detail`` and, when the first decision
+        continued the work, ``continuation``.
+    """
+    content: dict[str, Any] = {"detail": f"Request already {row.status}"}
+    if row.status in ("approved", "declined"):
+        receipt = await _first_receipt(async_db, row)
+        if receipt is not None:
+            content["continuation"] = receipt
+    return JSONResponse(status_code=400, content=content)
+
+
+async def _continuation_choice(
+    db: Session, current_user: User, row: Any, decision: ApprovalDecision
+) -> dict[str, Any] | None:
+    """Check ``continue_with`` against what the request offers this person.
+
+    Args:
+        db: Sync session of the request.
+        current_user: The person who decides.
+        row: The open request.
+        decision: The decision body.
+
+    Returns:
+        The choice, or None for the default.
+
+    Raises:
+        HTTPException: 422 when the request does not offer that way.
+    """
+    from preloop.services import continuation
+
+    chosen = decision.continue_with
+    if chosen is None:
+        return None
+    choice = {
+        "action": chosen.action,
+        "session_id": str(chosen.session_id) if chosen.session_id else None,
+    }
+    try:
+        await run_db_off_loop(
+            lambda: continuation.check_choice(db, row, current_user, choice)
+        )
+    except continuation.ChoiceError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return choice
+
+
+async def _with_receipt(
+    async_db: AsyncSession,
+    item: ApprovalRequestResponse,
+    row: Any,
+    receipt: dict[str, Any] | None,
+) -> ApprovalRequestResponse:
+    """Attach what the decision did next to the response of a decision route.
+
+    Args:
+        async_db: The handler's session.
+        item: The response.
+        row: The request as the service left it.
+        receipt: The receipt of this call, or None when another decision was
+            first (then that one's receipt is read).
+
+    Returns:
+        The response with ``continuation`` set.
+    """
+    if receipt is None and row.status in ("approved", "declined"):
+        receipt = await _first_receipt(async_db, row)
+    item.continuation = _receipt_model(receipt)
+    return item
+
+
 def _for_caller(
     row: Any, current_user: User, *, has_vote_event: bool = False
 ) -> ApprovalRequestResponse:
@@ -603,7 +730,9 @@ def _for_caller(
     from preloop.services.approval_outcome import decline_count
 
     item = ApprovalRequestResponse.model_validate(row)
+    item.closed_reason = closed_reason(row)
     item.decline_count = decline_count(row)
+    item.continuation = _receipt_model(stored_receipt(row))
     if review := policy_review(row):
         item.summary = review.question
     votes = getattr(row, "responses", None) or []
@@ -684,7 +813,34 @@ def get_approval_request(
     item.chat_delivery_status = crud_approval_request.chat_delivery_states(
         db, current_user.account_id, [approval_request.id]
     ).get(approval_request.id)
+    _attach_dismissal(db, current_user, approval_request, item)
+    if item.status == "pending":
+        # What a decision of this reader would do next, as on the Inbox row.
+        plan = plan_for_request(db, approval_request, current_user)
+        item.if_decided = (
+            IfDecided.model_validate(plan.to_dict()) if plan is not None else None
+        )
     return item
+
+
+def _attach_dismissal(
+    db: Session,
+    current_user: User,
+    approval_request: ApprovalRequest,
+    item: ApprovalRequestResponse,
+) -> None:
+    """Say whether this person may dismiss a request, or who already did."""
+    from preloop.api.endpoints.console_inbox import inbox_access
+    from preloop.models.crud import console_inbox
+
+    access = inbox_access(db, current_user)
+    item.revision = console_inbox.request_revision(approval_request)
+    item.can_dismiss = console_inbox.may_dismiss(
+        db, current_user, access, approval_request
+    )
+    item.dismissed_by = console_inbox.dismissed_by(
+        db, current_user, access, approval_request
+    )
 
 
 @router.get("/{request_id}/original-args")
@@ -1057,7 +1213,7 @@ async def approve_request(
     # Required by @require_permission (fail-closed checks kwargs["db"]).
     # Handler body uses get_async_db_session() for ApprovalService work.
     db: Session = Depends(get_db_session),
-) -> ApprovalRequestResponse:
+) -> ApprovalRequestResponse | JSONResponse:
     """Approve an approval request.
 
     Args:
@@ -1099,10 +1255,7 @@ async def approve_request(
         if approval_request.status != "pending" and not is_overrulable_default(
             approval_request
         ):
-            raise HTTPException(
-                status_code=400,
-                detail=f"Request already {approval_request.status}",
-            )
+            return await _already_decided(async_db, approval_request)
 
         _reject_managed_publication_decision(current_user, approval_request)
         _reject_managed_maintenance_decision(current_user, approval_request)
@@ -1117,20 +1270,30 @@ async def approve_request(
             approving=True,
         )
 
-        # Approve (pass user_id for quorum tracking)
-        updated = await approval_service.approve_request(
-            request_id,
-            comment,
-            user_id=current_user.id,
-            channel=_decision_channel(request, current_user),
-            **(
-                {"result": decision.result}
-                if getattr(decision, "result", None) is not None
-                else {}
-            ),
-            structured_answer=answer,
-            scope=decision.scope,
+        choice = await _continuation_choice(
+            db, current_user, approval_request, decision
         )
+
+        # Approve (pass user_id for quorum tracking)
+        with decided_by(
+            current_user,
+            choice=choice,
+            request=request,
+            typed=decision.effective_comment if decision else None,
+        ) as deciding:
+            updated = await approval_service.approve_request(
+                request_id,
+                comment,
+                user_id=current_user.id,
+                channel=_decision_channel(request, current_user),
+                **(
+                    {"result": decision.result}
+                    if getattr(decision, "result", None) is not None
+                    else {}
+                ),
+                structured_answer=answer,
+                scope=decision.scope,
+            )
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to approve request")
         _refuse_lost_decision(
@@ -1149,7 +1312,8 @@ async def approve_request(
         # handler already holds (the sync request session would block the
         # event loop), then convert while the write session is still open to
         # avoid DetachedInstanceError during response serialization.
-        return _for_caller(await attributed_async(async_db, updated), current_user)
+        item = _for_caller(await attributed_async(async_db, updated), current_user)
+        return await _with_receipt(async_db, item, updated, deciding.receipt)
 
 
 @router.post(
@@ -1167,7 +1331,7 @@ async def decline_request(
     # Required by @require_permission (fail-closed checks kwargs["db"]).
     # Handler body uses get_async_db_session() for ApprovalService work.
     db: Session = Depends(get_db_session),
-) -> ApprovalRequestResponse:
+) -> ApprovalRequestResponse | JSONResponse:
     """Decline an approval request.
 
     Args:
@@ -1209,27 +1373,34 @@ async def decline_request(
         if approval_request.status != "pending" and not is_overrulable_default(
             approval_request
         ):
-            raise HTTPException(
-                status_code=400,
-                detail=f"Request already {approval_request.status}",
-            )
+            return await _already_decided(async_db, approval_request)
 
         _reject_managed_publication_decision(current_user, approval_request)
         _reject_managed_maintenance_decision(current_user, approval_request)
         await _bind_plan_vote(approval_service, request, current_user, approval_request)
 
-        # Decline (pass user_id for quorum tracking)
-        updated = await approval_service.decline_request(
-            request_id,
-            decision.effective_comment,
-            user_id=current_user.id,
-            channel=_decision_channel(request, current_user),
-            **(
-                {"result": decision.result}
-                if getattr(decision, "result", None) is not None
-                else {}
-            ),
+        choice = await _continuation_choice(
+            db, current_user, approval_request, decision
         )
+
+        # Decline (pass user_id for quorum tracking)
+        with decided_by(
+            current_user,
+            choice=choice,
+            request=request,
+            typed=decision.effective_comment if decision else None,
+        ) as deciding:
+            updated = await approval_service.decline_request(
+                request_id,
+                decision.effective_comment,
+                user_id=current_user.id,
+                channel=_decision_channel(request, current_user),
+                **(
+                    {"result": decision.result}
+                    if getattr(decision, "result", None) is not None
+                    else {}
+                ),
+            )
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to decline request")
         _refuse_lost_decision(
@@ -1252,7 +1423,7 @@ async def decline_request(
             item.remaining_approver = await run_db_off_loop(
                 lambda: remaining_approver_label(db, updated)
             )
-        return item
+        return await _with_receipt(async_db, item, updated, deciding.receipt)
 
 
 @router.post(
@@ -1270,7 +1441,7 @@ async def decide_request(
     # Required by @require_permission (fail-closed checks kwargs["db"]).
     # Handler body uses get_async_db_session() for ApprovalService work.
     db: Session = Depends(get_db_session),
-) -> ApprovalRequestResponse:
+) -> ApprovalRequestResponse | JSONResponse:
     """Approve or decline an approval request based on decision.approved.
 
     This is a convenience endpoint that calls approve or decline based on
@@ -1323,10 +1494,7 @@ async def decide_request(
         if approval_request.status != "pending" and not is_overrulable_default(
             approval_request
         ):
-            raise HTTPException(
-                status_code=400,
-                detail=f"Request already {approval_request.status}",
-            )
+            return await _already_decided(async_db, approval_request)
 
         _reject_managed_publication_decision(current_user, approval_request)
         _reject_managed_maintenance_decision(current_user, approval_request)
@@ -1339,32 +1507,42 @@ async def decide_request(
             approving=decision.approved,
         )
 
+        choice = await _continuation_choice(
+            db, current_user, approval_request, decision
+        )
+
         # Approve or decline based on decision (pass user_id for quorum tracking)
-        if decision.approved:
-            updated = await approval_service.approve_request(
-                request_id,
-                comment,
-                user_id=current_user.id,
-                channel=_decision_channel(request, current_user),
-                **(
-                    {"result": decision.result}
-                    if getattr(decision, "result", None) is not None
-                    else {}
-                ),
-                structured_answer=answer,
-            )
-        else:
-            updated = await approval_service.decline_request(
-                request_id,
-                decision.effective_comment,
-                user_id=current_user.id,
-                channel=_decision_channel(request, current_user),
-                **(
-                    {"result": decision.result}
-                    if getattr(decision, "result", None) is not None
-                    else {}
-                ),
-            )
+        with decided_by(
+            current_user,
+            choice=choice,
+            request=request,
+            typed=decision.effective_comment if decision else None,
+        ) as deciding:
+            if decision.approved:
+                updated = await approval_service.approve_request(
+                    request_id,
+                    comment,
+                    user_id=current_user.id,
+                    channel=_decision_channel(request, current_user),
+                    **(
+                        {"result": decision.result}
+                        if getattr(decision, "result", None) is not None
+                        else {}
+                    ),
+                    structured_answer=answer,
+                )
+            else:
+                updated = await approval_service.decline_request(
+                    request_id,
+                    decision.effective_comment,
+                    user_id=current_user.id,
+                    channel=_decision_channel(request, current_user),
+                    **(
+                        {"result": decision.result}
+                        if getattr(decision, "result", None) is not None
+                        else {}
+                    ),
+                )
 
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to process decision")
@@ -1381,7 +1559,8 @@ async def decide_request(
         # handler already holds (the sync request session would block the
         # event loop), then convert while the write session is still open to
         # avoid DetachedInstanceError during response serialization.
-        return _for_caller(await attributed_async(async_db, updated), current_user)
+        item = _for_caller(await attributed_async(async_db, updated), current_user)
+        return await _with_receipt(async_db, item, updated, deciding.receipt)
 
 
 @router.post(

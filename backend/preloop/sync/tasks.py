@@ -1063,6 +1063,7 @@ async def expire_stale_approvals() -> int:
 
     The list can already present the default expiry without writing it.
     Requests that can approve on timeout use the approval decision service.
+    Calls whose session ended are closed too: nobody can use a decision on them.
 
     Returns:
         The number of requests settled by this pass.
@@ -1079,7 +1080,11 @@ async def expire_stale_approvals() -> int:
 
     # The sweep is blocking database work; keep it off the worker event loop.
     expired = await asyncio.to_thread(_sweep)
-    return expired + await resolve_due_timeout_approvals()
+    from preloop.services.session_end_approvals import close_left_approvals
+
+    return (
+        expired + await resolve_due_timeout_approvals() + await close_left_approvals()
+    )
 
 
 async def resolve_due_timeout_approvals() -> int:

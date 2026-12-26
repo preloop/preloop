@@ -54,6 +54,7 @@ def _service(session_id: Any) -> MagicMock:
     service.last_usage_id = None
     service.upstream_response_headers = None
     service.codex_turn_state = None
+    service.agent_seconds_left.return_value = None
     service.resolved_runtime_session_id = session_id
     service.create_chat_completion.return_value = {"id": "chatcmpl-1"}
     service.create_response.return_value = {"id": "resp-1"}

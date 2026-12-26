@@ -12151,7 +12151,9 @@ paths:
 
         Writing takes ``manage_agents``: an operator who may reconfigure the fleet
 
-        may also declare that one of its states is expected.'
+        may also declare that one of its states is expected. Whoever may answer a
+
+        worker''s question may dismiss that question too.'
       operationId: upsert_attention_dismissal_api_v1_attention_dismissals__item_id__put
       security:
       - bearerAuth: []
@@ -27421,7 +27423,13 @@ paths:
         their teams. ``routed=others`` lists the requests that other people decide,
 
         for a caller who may see them. ``group`` keeps what a person must decide,
-        or the problems.'
+        the
+
+        problems, or what needs nobody any more (``earlier``). A settled item is
+
+        in no other group. A search for its exact id finds it in any group.
+
+        ``q`` also matches the exact id of a request (``approval:<id>``).'
       operationId: read_inbox_api_v1_console_inbox_get
       security:
       - bearerAuth: []
@@ -27536,6 +27544,7 @@ paths:
           - enum:
             - requests
             - problems
+            - earlier
             type: string
           - type: 'null'
           title: Group
@@ -27722,13 +27731,17 @@ paths:
       description: 'Send the owner''s answer to the agent that can continue the work.
 
 
-        A running worker reads it itself. A worker that has exited is not resumed:
+        The item says in ``if_decided`` what the answer does: a running worker
 
-        the answer goes to the session that started it. It is delivered as a prompt,
+        reads it itself; else the session that started it takes it as a prompt;
 
-        also in the middle of a turn, and as an operator note only when no managed
+        else the worker''s own session is resumed, or a new one starts in its
 
-        agent can take a prompt for that session.'
+        directory; else the answer is kept as a note. ``continue_with`` picks one
+
+        of the listed alternatives. A repeated answer sends nothing and returns
+
+        the first receipt.'
       operationId: answer_worker_api_v1_console_inbox_workers__spawn_id__answer_post
       security:
       - bearerAuth: []
@@ -27765,6 +27778,51 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/inbox/dismiss:
+    post:
+      tags:
+      - Console
+      summary: Dismiss Inbox Items
+      description: 'Close items without deciding them. This never starts or resumes
+        work.
+
+
+        An approval or a question ends as cancelled. Whoever waits for it is told
+
+        that it was closed without a decision, and a parked run ends as cancelled.
+
+        A worker or advisory row is hidden until it changes. Whoever may decide or
+
+        answer an item may dismiss it, except the credential of an agent.'
+      operationId: dismiss_inbox_items_api_v1_console_inbox_dismiss_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InboxDismissRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboxDismissReceipt'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/console/outcomes:
     get:
@@ -39647,6 +39705,55 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agent/workspace:
+    post:
+      tags:
+      - Flow conversations
+      summary: Prepare Agent Workspace
+      description: 'Start a workspace while the person is still writing the first
+        message.
+
+
+        It makes no model request, is no conversation and stops by itself. A
+
+        refusal is not an error: Send works the same without it.'
+      operationId: prepare_agent_workspace_api_v1_agent_workspace_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentWorkspaceRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentWorkspace'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agent/conversations:
     post:
       tags:
@@ -39670,7 +39777,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AgentSend'
+              $ref: '#/components/schemas/AgentStart'
       responses:
         '200':
           description: Successful Response
@@ -39920,6 +40027,51 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ConversationSend'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agent/conversations/{conversation_id}/stop:
+    post:
+      tags:
+      - Flow conversations
+      summary: Stop Agent Turn
+      description: Stop the open turn; the conversation takes the next message after
+        it.
+      operationId: stop_agent_turn_api_v1_agent_conversations__conversation_id__stop_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: conversation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Conversation Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
       responses:
         '200':
           description: Successful Response
@@ -63662,6 +63814,43 @@ components:
       - onboarded
       title: AgentSighting
       description: One device where an agent type was seen.
+    AgentStart:
+      properties:
+        message:
+          type: string
+          maxLength: 65536
+          minLength: 1
+          title: Message
+        input_source:
+          type: string
+          enum:
+          - typed
+          - voice
+          title: Input Source
+          default: typed
+        request_id:
+          type: string
+          format: uuid
+          title: Request Id
+        model_id:
+          type: string
+          format: uuid
+          title: Model Id
+        workspace_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workspace Id
+      additionalProperties: false
+      type: object
+      required:
+      - message
+      - request_id
+      - model_id
+      title: AgentStart
+      description: The first message, and the workspace started for it if there is
+        one.
     AgentToolLimitView:
       properties:
         sets:
@@ -63775,6 +63964,32 @@ components:
       - device_count
       title: AgentVersionUse
       description: One version of an agent type in use, with its verdict.
+    AgentWorkspace:
+      properties:
+        workspace_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workspace Id
+      type: object
+      required:
+      - workspace_id
+      title: AgentWorkspace
+      description: The waiting workspace, or null when the first Send has to start
+        one.
+    AgentWorkspaceRequest:
+      properties:
+        model_id:
+          type: string
+          format: uuid
+          title: Model Id
+      additionalProperties: false
+      type: object
+      required:
+      - model_id
+      title: AgentWorkspaceRequest
+      description: Name the model whose payer the panel displayed.
     Allowance:
       properties:
         monthly:
@@ -64936,6 +65151,13 @@ components:
             agent, for the rest of this session (''session'') or until revoked (''always'').
             Default ''once'' approves this call only.'
           default: once
+        continue_with:
+          anyOf:
+          - $ref: '#/components/schemas/ContinueWith'
+          - type: 'null'
+          description: How the decision continues the work. Omit it for the default
+            the item shows in if_decided. A value the item does not list is refused
+            with 422.
       type: object
       title: ApprovalDecision
       description: Schema for an approval decision or a question answer.
@@ -65605,6 +65827,41 @@ components:
           - type: string
           - type: 'null'
           title: Server Name
+        if_decided:
+          anyOf:
+          - $ref: '#/components/schemas/IfDecided'
+          - type: 'null'
+        continuation:
+          anyOf:
+          - $ref: '#/components/schemas/ContinuationReceipt'
+          - type: 'null'
+        can_dismiss:
+          type: boolean
+          title: Can Dismiss
+          description: 'Only on the single request: the caller may close it without
+            a decision, with POST /console/inbox/dismiss.'
+          default: false
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
+          description: 'Only on the single request: the revision to dismiss.'
+        closed_reason:
+          anyOf:
+          - type: string
+            enum:
+            - dismissed
+            - session_ended
+          - type: 'null'
+          title: Closed Reason
+          description: Why the request ended without a decision.
+        dismissed_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Dismissed By
+          description: 'Only on the single request: who dismissed it, if known.'
         delivery_stale:
           type: boolean
           title: Delivery Stale
@@ -75622,6 +75879,106 @@ components:
       - allowed_recovery_modes
       - warnings
       title: ContinuationPreview
+    ContinuationReceipt:
+      properties:
+        action:
+          type: string
+          enum:
+          - reply
+          - prompt_parent
+          - resume
+          - start
+          - hold
+          title: Action
+        session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Session Id
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        host:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Host
+        state:
+          type: string
+          enum:
+          - sent
+          - queued
+          - started
+          - failed
+          title: State
+          description: 'sent: a session has it. queued: it waits for a turn, a machine
+            or the next session. started: a session was resumed or started. failed:
+            nothing could be delivered and the item is open again.'
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+        fallback_from:
+          items:
+            type: string
+            enum:
+            - reply
+            - prompt_parent
+            - resume
+            - start
+            - hold
+          type: array
+          title: Fallback From
+          description: The actions tried first that failed, in order
+        until:
+          anyOf:
+          - type: string
+          - type: 'null'
+          format: date-time
+          title: Until
+          description: Until when a kept decision waits (ISO 8601)
+        command_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Command Id
+          description: The stored prompt or note, when one was written
+      type: object
+      required:
+      - action
+      - state
+      title: ContinuationReceipt
+      description: What a decision did next. A repeated decision returns the first
+        one.
+    ContinueWith:
+      properties:
+        action:
+          type: string
+          enum:
+          - reply
+          - prompt_parent
+          - resume
+          - start
+          - hold
+          title: Action
+          description: 'One of the actions the item lists in if_decided. ''hold''
+            with no session records the decision only: nothing is resumed or started.'
+        session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Session Id
+          description: The session that action names in if_decided, if any
+      type: object
+      required:
+      - action
+      title: ContinueWith
+      description: How a decision continues the work, when not by the item's default.
     ContributionReview:
       properties:
         revision:
@@ -90844,6 +91201,89 @@ components:
       title: HumanProposalReview
       description: Review document and durable human decision returned by the console
         API.
+    IfDecided:
+      properties:
+        action:
+          type: string
+          enum:
+          - reply
+          - prompt_parent
+          - resume
+          - start
+          - hold
+          title: Action
+        session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Session Id
+          description: The session it reaches, resumes or prompts, if one
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+          description: The session, the agent and machine, or 'Record only'
+        host:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Host
+          description: The machine it happens on
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+          description: Why this is the default, in words for a person
+        until:
+          anyOf:
+          - type: string
+          - type: 'null'
+          format: date-time
+          title: Until
+          description: 'For hold: until when the decision is kept (ISO 8601)'
+        alternatives:
+          items:
+            $ref: '#/components/schemas/IfDecidedAlternative'
+          type: array
+          title: Alternatives
+          description: The other ways, any of which continue_with may name
+      type: object
+      required:
+      - action
+      title: IfDecided
+      description: What a decision does next, shown before the person decides.
+    IfDecidedAlternative:
+      properties:
+        action:
+          type: string
+          enum:
+          - reply
+          - prompt_parent
+          - resume
+          - start
+          - hold
+          title: Action
+        session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Session Id
+          description: The session it reaches, resumes or prompts, if one
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+          description: The session, the agent and machine, or 'Record only'
+      type: object
+      required:
+      - action
+      title: IfDecidedAlternative
+      description: One other way a decision can continue the work.
     ImportedUsageByConversation:
       properties:
         conversation_id:
@@ -91042,6 +91482,10 @@ components:
           type: boolean
           title: Partial
           default: false
+        earlier:
+          type: integer
+          title: Earlier
+          default: 0
         decided:
           type: integer
           title: Decided
@@ -91091,6 +91535,90 @@ components:
       - mine_by_kind
       title: InboxCount
       description: Independent counts; ``waiting`` is what the badge and Home show.
+    InboxDismissItem:
+      properties:
+        id:
+          type: string
+          maxLength: 261
+          minLength: 1
+          pattern: ^[^\x00]+$
+          title: Id
+        revision:
+          type: string
+          maxLength: 261
+          title: Revision
+      type: object
+      required:
+      - id
+      - revision
+      title: InboxDismissItem
+      description: One item of the selection, as the person saw it.
+    InboxDismissReceipt:
+      properties:
+        scope:
+          type: string
+          title: Scope
+        results:
+          items:
+            $ref: '#/components/schemas/InboxDismissResult'
+          type: array
+          title: Results
+      type: object
+      required:
+      - scope
+      - results
+      title: InboxDismissReceipt
+      description: One result per item, in the order sent.
+    InboxDismissRequest:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/InboxDismissItem'
+          type: array
+          maxItems: 200
+          minItems: 1
+          title: Items
+      type: object
+      required:
+      - items
+      title: InboxDismissRequest
+      description: The items to dismiss.
+    InboxDismissResult:
+      properties:
+        id:
+          type: string
+          title: Id
+        result:
+          type: string
+          enum:
+          - dismissed
+          - already_decided
+          - changed
+          - forbidden
+          - not_found
+          title: Result
+          description: 'dismissed: closed by this request. already_decided: somebody,
+            or the deadline, was first. changed: it is not what the revision showed,
+            and stays as it is. forbidden: this person may not decide it. not_found:
+            it does not exist for this person.'
+        by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: By
+          description: Who decided or dismissed it first, when it may be named.
+        can_restore:
+          type: boolean
+          title: Can Restore
+          description: Undo with DELETE /api/v1/attention/dismissals/{id}. Never for
+            approvals and questions of a waiting caller.
+          default: false
+      type: object
+      required:
+      - id
+      - result
+      title: InboxDismissResult
+      description: What became of one item.
     InboxDismissed:
       properties:
         scope:
@@ -98560,6 +99088,10 @@ components:
         pending_turn:
           type: boolean
           title: Pending Turn
+        progress:
+          anyOf:
+          - $ref: '#/components/schemas/PanelProgress'
+          - type: 'null'
         messages:
           items:
             $ref: '#/components/schemas/PanelMessage'
@@ -98933,6 +99465,36 @@ components:
       - steps
       title: PanelOpening
       description: What a greeting or "what can you do" is answered with, at once.
+    PanelProgress:
+      properties:
+        phase:
+          type: string
+          enum:
+          - queued
+          - starting
+          - connecting
+          - thinking
+          - tool
+          - writing
+          - stopping
+          title: Phase
+        label:
+          type: string
+          title: Label
+        cold:
+          type: boolean
+          title: Cold
+        elapsed_seconds:
+          type: integer
+          title: Elapsed Seconds
+      type: object
+      required:
+      - phase
+      - label
+      - cold
+      - elapsed_seconds
+      title: PanelProgress
+      description: What the open turn is doing, in fixed words the server owns.
     PanelStep:
       properties:
         id:
@@ -111495,6 +112057,34 @@ components:
           type: boolean
           title: Interrupted
           default: false
+        reason:
+          anyOf:
+          - type: string
+            enum:
+            - daily_cap
+            - daily_held
+            - allowance
+            - budget
+            - request_limit
+            - model_unavailable
+          - type: 'null'
+          title: Reason
+        activity:
+          anyOf:
+          - type: string
+            enum:
+            - connecting
+            - thinking
+            - tool
+            - writing
+          - type: 'null'
+          title: Activity
+        tool:
+          anyOf:
+          - type: string
+            maxLength: 256
+          - type: 'null'
+          title: Tool
       type: object
       required:
       - turn
@@ -123847,7 +124437,11 @@ components:
           type: string
           title: Item Id
         delivered_to:
-          $ref: '#/components/schemas/WorkerAnswerTarget'
+          anyOf:
+          - $ref: '#/components/schemas/WorkerAnswerTarget'
+          - type: 'null'
+          description: The session the answer went to. For a new session, the worker
+            it continues. Null when the answer was recorded only.
         delivery:
           type: string
           enum:
@@ -123870,6 +124464,10 @@ components:
           type: string
           title: State
           description: Delivery state of the note or prompt.
+        continuation:
+          $ref: '#/components/schemas/ContinuationReceipt'
+          description: What the answer did next. A repeated answer returns this same
+            receipt.
       type: object
       required:
       - item_id
@@ -123877,6 +124475,7 @@ components:
       - delivery
       - queued
       - state
+      - continuation
       title: WorkerAnswerReceipt
       description: Where an answer went and how it will be read.
     WorkerAnswerRequest:
@@ -123891,6 +124490,13 @@ components:
           format: uuid
           title: Outcome Id
           description: The declaration being answered (`evidence.outcome_id`).
+        continue_with:
+          anyOf:
+          - $ref: '#/components/schemas/ContinueWith'
+          - type: 'null'
+          description: How the answer continues the work. Omit it for the default
+            the item shows in if_decided. A value the item does not list is refused
+            with 422.
       type: object
       required:
       - answer

@@ -9,11 +9,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Operators can opt into [MCP Code Mode](docs/mcp-code-worker.md) for
-  isolated scripts with per-call authorization and reviewed writes.
-  A separate opt-in lets owners save successful scripts as versioned manual
-  or scheduled flows. Native MCP remains the default.
-
+- Inbox: a decision continues the work (#3597). An open approval, question or
+  worker question says what your decision will do: the session that asked reads
+  it, the session that started a worker takes it as a prompt, the session that
+  asked is resumed, a new session starts in the same directory, or the decision
+  is kept and the item says for whom and until when. Approve and decline both
+  continue, with or without a comment. Only Dismiss does not. A resume that
+  fails is replaced once by a new session, and then the decision is kept.
+- API: Inbox items and `GET /api/v1/approval-requests/{id}` carry the plan as
+  `if_decided`. The approve, decline and decide routes and
+  `POST /api/v1/console/inbox/workers/{spawn_id}/answer` take an optional
+  `continue_with: {action, session_id}` and return a `continuation` receipt
+  with the action, the session, the state (`sent`, `queued`, `started` or
+  `failed`), the reason and what was tried first. `{"action": "hold"}` records
+  the decision only. A choice the item does not list is refused with 422.
+- A late approval of a native tool call allows that exact call once: the same
+  tool and arguments, agent and session, within one hour. Changed arguments
+  ask again. An emergency stop, a rule that now denies the call and a revoked
+  agent win over it.
+- A worker that an answer resumes or starts again gets a new record under the
+  same parent and task and is told how to report on it. The parent session is
+  told that the worker runs again.
+- New console: Start ends with a box for the Preloop agent. Describe what you
+  need in your own words and press Send; the answer opens in the panel. When
+  every outcome is already chosen, the box comes first.
+- The Preloop agent shows what it is doing from Send to the answer: starting the
+  workspace, connecting tools, thinking, the tool it uses or writing, with the
+  seconds it has taken. The answer appears while it is written.
+- A reply of the Preloop agent can be stopped without ending the conversation. A
+  message sent while it works waits in view and is sent when the reply finishes,
+  and **New conversation** no longer needs **End** first. A question that was not
+  answered says so and offers to ask again.
+- The Preloop agent's workspace starts when you open its panel or select the box
+  on Start, not on Send. An unused one stops after two minutes, makes no model
+  request and is not a conversation. Operators can limit how many may wait with
+  `AGENT_WARM_WORKSPACES_MAX` (default 2, 0 turns this off).
+- MCP Code Mode runs scripts in a fresh sandbox in the standard Linux image.
+  Operators can turn the runtime off or configure access to external tools
+  and reviewed writes. Native MCP remains the default presentation.
+  Owners can [save reviewed scripts](docs/mcp-code-worker.md) as versioned
+  manual or scheduled flows when flow promotion is enabled.
 - New console, Preloop agent: the agent can now read what your role lets you
   read, and ask for any change you are allowed to make. Text written by other
   people or outside systems is labelled as outside content, secrets are masked
@@ -27,7 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   description, schedule and on/off state are made in the console. What another
   person typed to an agent, a session or a run is not sent to it, nor are
   session titles, aliases, search matches and other people's notes.
-- Preloop agent: a turn stops at 30 tool calls, 12 model requests and 3 review
+- Preloop agent: a turn stops at 30 tool calls, 16 model requests and 3 review
   cards, and a person at 200 changes a day. The panel shows money spent apart
   from money reserved by requests in progress, labels amounts on your own
   model as an estimate, and says when a request was refused because of a
@@ -74,6 +109,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and flow failure pushes respect theirs from now on.
 - The flow failure push opens the newest failed run. Budget pushes carry the
   budget's name, spend, limit and reset time, and every push names its account.
+- New console: **Dismiss** closes an Inbox item without deciding it, on each row
+  of the Inbox and Home, with `E`, or for a selection of any kinds. It never
+  starts, resumes or prompts a session or a run. A waiting agent is told that
+  nobody decided, and a parked run ends as cancelled. The request records who
+  dismissed it, and an old link or Slack message then says so. An agent
+  credential cannot dismiss. API: `POST /api/v1/console/inbox/dismiss`.
+- New console: worker questions and failures that need nobody any more move to a
+  closed **Earlier** group with the reason on each row, and leave the badge and
+  Home. Requests that hold up a live agent come first. When a session ends, its
+  pending permission-hook calls expire with the reason "the session ended".
 - New console: supervised workers that need you are in the Inbox and on Home. A
   worker's question can be answered in the row. The answer goes to the worker
   while it runs, and to the session that started it after that; the row says
@@ -198,6 +243,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A decision is continued exactly once (#3597). A repeated decision on an
+  approval request still returns 400, now with the first `continuation`
+  receipt. A repeated answer to a worker's question returns 200 with the first
+  receipt instead of 409, and sends nothing.
+- A decision resumes or starts a session only for a signed-in person who may
+  already start sessions of that agent, on the machine the session ran on.
+  Chat buttons, one-time links and batch decisions never resume or start one.
+  Flow runs keep their own rules.
+- A decision that nobody took (an approval by timeout or bypass, an AI
+  reviewer) continues nothing, also when a person presses a button just after
+  it. A decision made
+  with an agent's own key or a chat command never resumes or starts a session.
+  Sending a decision to an open session needs the permission to send prompts to
+  agents.
+- An item whose agent asked only for a record of the answer
+  (`continuation.mode: record`) carries no `if_decided`, and its answer
+  resumes or starts nothing.
+- The session that continues is told which words the person typed, which ones
+  Preloop recorded for them, and when the approval route hides the comment.
+- A continued Codex worker runs in the sandbox of the Agent Control plugin
+  (`codex_sandbox_mode`). Under the default it cannot reach Preloop to report;
+  see "Answer a worker's question" in the spawning guide.
+- A worker that `preloop spawn` started in its own process can be resumed after
+  it ended. A subagent that ran inside its parent's process still cannot.
+- An answer to a worker's question is always taken. Where it used to be refused
+  because no session could read it, it is now kept as a note and the row says
+  so. `evidence.can_answer` and `evidence.answer_delivery` follow the plan.
+- An `ask_user` question outside a flow run outlives the wait of the call. When
+  the wait ends, the tool returns `question_open` with the request id. The
+  question stays answerable for 7 days. The same question from the same agent
+  while one is open updates the open one and counts the repeat. The tool's
+  arguments are unchanged.
+- When a session ends, a native call it left waiting stays open while a
+  decision could still resume the session or start a new one in its place.
+- Preloop agent: its reads of session, approval, usage and audit rows carry a
+  member's text only for that member's own sessions. A session row keeps its
+  ids, state, times and links on every read. The title, alias and terminal
+  labels of a session, the question an agent asked and the answer it got are
+  sent only for the person's own sessions, decided from the stored owner. A
+  session's opening prompt and summary and the text a content rule matched are
+  not sent. The agent can read the names of your own sessions again. It does
+  not search or filter session lists by text, and a tool server's address is
+  shown without its path. Tool arguments and audit details stay readable, with
+  credentials masked.
+- The Preloop agent suggests first questions about approvals for risky actions,
+  pull request reviews, token spend and limits, and the agents an account runs.
+- New hosted OpenCode conversations use OpenCode 1.18.32 from a pinned image. A
+  flow that sets `opencode_cli_version` to 1.18.29 keeps it.
 - Models on the New console marks the account default with a chip, offers
   **Remove default** with a review of what follows it and Undo, and has a
   checkbox on each of the account's own rows instead of a selection mode.
@@ -480,6 +573,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preloop agent: an answer counts toward the day's amount at what it cost. Some
+  answers on the built-in model were counted at the most they could have cost,
+  so the day was used up after a few questions.
+- Preloop agent: a question that fails or is refused no longer ends the
+  conversation. The answers stay, and "Ask again" works in place. A message the
+  day's amount cannot cover is refused at once instead of after waiting in line.
+- Preloop agent: when the day's amount is used up, the conversation, pages and
+  forms stay in reach. The panel, Find and Start say when it resets in your time
+  and how to continue with your own model. The amounts shown are read again after
+  each answer.
+- Preloop agent: a setup question no longer stops at the limit of model requests.
+  At the limit the agent says what it found and what to do next.
+- An answer to a waiting question is no longer lost when the caller
+  disconnects (#3597). The question stays open and its answer is delivered to
+  the session that asked or to the one that continues its work.
+- Hosted conversations no longer wait about 30 seconds on every start. OpenCode
+  never answers a request it receives while it boots, and the runtime waited for
+  that answer. Starts also no longer download OpenCode or its plugin package.
+- The Preloop agent's panel no longer goes blank while the agent works.
 - New console, findings of a full walk through every page:
   - A tab that was open during a deploy opens the page you asked for with the new
     version, instead of "This page could not load". When something is typed and not
@@ -507,6 +619,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     kind of dropdown, and **Connection setup** is on the Tools page.
   - Phone: agents show when they were seen and their cost, sessions open on the
     conversation, and Home shows the whole name of the live task.
+- The Preloop agent answers again on the built-in model. A model request that
+  fails or loses its client no longer holds the person's daily amount for the
+  rest of the day. A request holds what it can cost itself instead of the
+  model's largest possible request, and its answer is limited to 8,192 tokens.
+- When the model refuses or cannot be reached, the agent's turn ends within
+  seconds and says why and what to do next. The panel reports a used-up day
+  before Send, with the time it resets.
 - Activity on Home answers quickly for an account with a very large audit log,
   for every period, filter, agent and further page. Each of these used to read
   every event of the period first. The upgrade builds two indexes on the audit

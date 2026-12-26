@@ -16,6 +16,7 @@ import { REST_API_PREFIX } from './api-path';
 import { currentConsoleSession } from './console-session';
 import { resetConsoleSnapshotScopes } from './utils/console-snapshot';
 import type { FlowPrecheck, PrecheckEvaluation } from './utils/flow-precheck';
+import type { ContinuationReceipt, ContinueWith } from './utils/continuation';
 import { LitElement } from 'lit';
 import { ownerConsentRequest } from './utils/owner-consent-request';
 import { withSafeIcon } from './utils/icon-name';
@@ -2069,46 +2070,74 @@ export async function dismissAttentionItem(
 /** Where an answer to a supervised worker was sent. */
 export interface WorkerAnswerReceipt {
   item_id: string;
+  /** Null when the answer was only recorded and went to no session. */
   delivered_to: {
     kind: 'worker' | 'parent';
     session_id: string;
     name: string | null;
     alias?: string | null;
     agent?: string | null;
-  };
+  } | null;
   /** A note only when no managed agent can take a prompt for the session. */
   delivery: 'prompt' | 'note';
   /** The prompt waits for the running turn or for a reconnect. */
   queued: boolean;
   /** Why it is queued, or why it is a note. */
   reason: string | null;
+  /** The state of the stored prompt or note, or "recorded" without one. */
   state: string;
+  /** What the answer did next. Missing on a server without plans. */
+  continuation?: ContinuationReceipt | null;
 }
 
-/** Answer the question a worker declared, naming the exact declaration. */
+/**
+ * Answer the question a worker declared, naming the exact declaration.
+ * `continueWith` is one of the ways the item lists; without it the server
+ * takes its default. A repeat sends nothing and returns the first receipt.
+ */
 export async function answerWorkerQuestion(
   spawnId: string,
   outcomeId: string,
-  answer: string
+  answer: string,
+  continueWith?: ContinueWith | null
 ): Promise<WorkerAnswerReceipt> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/console/inbox/workers/${encodeURIComponent(spawnId)}/answer`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ answer, outcome_id: outcomeId }),
+      body: JSON.stringify({
+        answer,
+        outcome_id: outcomeId,
+        ...(continueWith && {
+          continue_with: {
+            action: continueWith.action,
+            session_id: continueWith.session_id ?? null,
+          },
+        }),
+      }),
     }
   );
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const detail: unknown = body?.detail;
-    const message =
-      typeof detail === 'string'
-        ? detail
-        : (detail as { message?: unknown } | null)?.message;
+    const told =
+      detail && typeof detail === 'object' && !Array.isArray(detail)
+        ? (detail as {
+            code?: unknown;
+            message?: unknown;
+            continuation?: unknown;
+          })
+        : null;
+    const message = typeof detail === 'string' ? detail : told?.message;
     throw Object.assign(
       new Error(typeof message === 'string' ? message : 'Answer not sent.'),
-      { status: response.status }
+      {
+        status: response.status,
+        code: typeof told?.code === 'string' ? told.code : undefined,
+        // What was tried, when the answer reached nobody.
+        continuation: told?.continuation ?? null,
+      }
     );
   }
   return response.json();
@@ -10026,6 +10055,13 @@ export function buildApprovalDecisionBody(
   if (options.answer != null) {
     body.answer = options.answer;
   }
+  // Only a way the person picked. The default is the server's to choose.
+  if (options.continue_with) {
+    body.continue_with = {
+      action: options.continue_with.action,
+      session_id: options.continue_with.session_id ?? null,
+    };
+  }
   return body;
 }
 
@@ -10048,7 +10084,12 @@ export async function approveRequest(
     const errorData = await response.json().catch(() => ({}));
     throw Object.assign(
       new Error(extractErrorMessage(errorData, 'Failed to approve request')),
-      { status: response.status, detail: errorData.detail }
+      {
+        status: response.status,
+        detail: errorData.detail,
+        // A repeat reads what the first decision did next.
+        continuation: errorData.continuation ?? null,
+      }
     );
   }
   window.dispatchEvent(new Event(APPROVAL_DECIDED));
@@ -10071,7 +10112,11 @@ export async function declineRequest(
     const errorData = await response.json().catch(() => ({}));
     throw Object.assign(
       new Error(extractErrorMessage(errorData, 'Failed to decline request')),
-      { status: response.status, detail: errorData.detail }
+      {
+        status: response.status,
+        detail: errorData.detail,
+        continuation: errorData.continuation ?? null,
+      }
     );
   }
   window.dispatchEvent(new Event(APPROVAL_DECIDED));

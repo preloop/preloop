@@ -141,14 +141,18 @@ def state_after_approvals(session: RuntimeSession) -> str:
 def holds_agent_up() -> ColumnElement[bool]:
     """Match the requests that an agent is still waiting for.
 
-    A call whose agent has gone cannot run any more. A human item always
+    A call whose agent has gone cannot run any more, and a question whose
+    wait ended stays open without anybody blocked on it. A human item always
     counts: the agent collects its answer later.
     """
     return and_(
         ApprovalRequest.status == "pending",
         or_(
             ApprovalRequest.item_kind.is_not(None),
-            ApprovalRequest.rule_context["caller_stopped_at"].astext.is_(None),
+            and_(
+                ApprovalRequest.rule_context["caller_stopped_at"].astext.is_(None),
+                ApprovalRequest.rule_context["wait_ended_at"].astext.is_(None),
+            ),
         ),
     )
 

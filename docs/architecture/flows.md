@@ -1043,7 +1043,8 @@ applied to a model on the account's own key: it is not capped, whatever the
 variable says.
 
 Set `PRELOOP_AGENT_DEFAULT_ON=true` to enable accounts without a settings row.
-The first Send creates the policy and private flow under the account lock,
+The first Send, or the first workspace started ahead of it, creates the policy
+and private flow under the account lock,
 using `PRELOOP_AGENT_DAILY_USD` as the initial per-person cap on what the
 deployment pays. Reading eligibility
 creates neither. An explicit account setting always wins, including an admin's
@@ -1115,6 +1116,8 @@ allowance reservation as well as the per-person daily reservation. Admission doe
 not read the account allowance: the metering service offers no such read, and the
 gateway's metered reservation decides each request (402 when neither the allowance
 nor any prepaid credit can cover it, 429 while it is held by calls in progress).
+Where the metering service does not cover an account, the daily hold alone bounds
+the request, at the operator's tariff.
 Eligibility reports `model_source` (`built_in` or `own`) so the panel can say
 before a send whether a turn uses the built-in model or the account's own
 provider. The panel identifies the payer even when the hosted catalog cannot
@@ -1132,13 +1135,102 @@ bound to the conversation, then reads that stored row's owner and credentials, s
 request can select the uncapped path. Calls without a price are recorded with an
 unknown cost.
 
+The container of a new conversation can start before the first Send. When a
+person focuses the panel's field or the box on Start, the console calls
+`POST /agent/workspace`. The server applies the same eligibility and model check
+as Send, and adds stricter capacity rules (`services/agent_workspace.py`): the
+account keeps a free slot, a worker keeps two, and at most
+`AGENT_WARM_WORKSPACES_MAX` unused workspaces wait on the instance (`0` turns
+this off). A refusal is not an error, because Send then starts the container.
+The row has the state `warm` and no turns, so conversation lists, sessions and
+open-work counts leave it out. It makes no model request, has no broker session
+and connects no tools until the first message claims it. The runtime ends it
+after two minutes without a message; writing on extends that to at most ten.
+Waiting time counts toward the conversation's wall-clock limit once claimed.
+A repeated first message is recognised by its request ID, with or without the
+workspace, and is not read or run again.
+
+The runtime reports the step of an open turn: connecting, thinking, a tool or
+writing. The server stores it as a fixed sentence in the conversation's notice
+(`services/conversation_progress.py`), and the panel's snapshot returns it as
+`progress` with the seconds since Send. No model or tool text enters it.
+
+`POST /agent/conversations/{id}/stop` gives up the open turn and keeps the
+conversation. The server marks the turn `stopping`, removes the person's broker
+session and closes its holds in one transaction, so the agent can no longer read
+or change the account in that turn. The runtime reads `interrupt` on its next
+poll, aborts the model request and reports the turn `interrupted`; the
+conversation then waits for the next message. A runtime from an earlier release
+ignores the request and finishes the turn without tools.
+A turn whose run no worker has taken, for example one held back at the account's
+limit, has no runtime to ask. Its run is stopped in the same transaction and
+never starts. A conversation with an earlier run goes back to that run's
+checkpoint; one that never started ends.
+
+A runtime takes one prompt at a time. A message sent during a turn is therefore
+queued in the panel, shown as waiting, and sent when the turn ends. The queue is
+in that view's memory only. It goes back to the draft when the conversation
+cannot take it, and it waits while a held call needs the person's decision.
+
+The conversation image is pinned by digest and already contains a tested
+OpenCode, so a start installs nothing. An operator's `OPENCODE_IMAGE`, an
+environment profile, a flow's own version pin and the version of a saved session
+still win; a missing version is then installed as before.
+
 Each turn binds the authenticated owner, thread, worker attempt and permitted
 effects before retrieval. The broker keeps the owner's encrypted session outside
 the harness until the turn finishes. A held request requires a fresh human
-session and revalidation of the original request. When the deployment pays, the
-gateway reserves a maximum per request against the owner's UTC day and releases
-unused credit only on measured usage. Emergency stop, disabling the agent and loss of access invalidate
-pending work. Recovery requires a new request.
+session and revalidation of the original request. Emergency stop, disabling the
+agent and loss of access invalidate pending work. Recovery requires a new request.
+
+When the deployment pays, the gateway holds the most each request can cost
+against the owner's UTC day before it sends the request:
+
+- **Input** is bounded by the bytes of the request body plus a fixed allowance for
+  the provider's chat template, because a token covers at least one byte. Media,
+  stored context and unknown fields are not bounded by the body, so they take the
+  model's whole input limit.
+- **Output** is limited to 8,192 tokens, or less if the request or the model says
+  so. The gateway sends that limit upstream.
+
+A hold ends with its request. An answer whose usage the provider reported is
+charged that usage at the tariff that bounded it, whoever the provider is and
+whether or not the hosted meter covers the account (`services/reported_usage.py`).
+The usage is read from the provider's own chunks, because the client library
+fills a missing report with an estimate, and an estimate settles nothing.
+A request that was never sent, or that the provider refused, costs nothing. If the
+provider may have generated text and nobody can confirm how much, the hold's own
+bound is charged, and the gateway does not repeat that request by itself. A gateway
+that stops cannot settle its holds; they stop counting ten minutes after they were
+made, which is longer than any agent request can run. A restarted gateway needs no
+cleanup, and a late measurement still counts.
+
+Eligibility reports settled charges (`spent_usd`) and holds (`reserved_usd`)
+separately. The reason is `daily_cap` as soon as the rest of the day cannot hold
+one opening request. `cap_resets_at` is set when only a new day helps. It is null
+when requests in progress hold the rest, or when the limit is lower than the price
+of one request.
+
+The workspace driver limits model retries for this agent. It ends the turn when
+the gateway asks for a long wait, after three refused attempts, or when a request
+fails after a minute without progress. It reports a reason code (`daily_cap`,
+`daily_held`, `allowance`, `budget`, `request_limit` or `model_unavailable`), and
+the server owns the text the person reads. A run that fails without reporting is
+shown as failed from its execution status. Other conversations keep the harness's
+own retries.
+
+A failed or refused turn never ends a conversation with this agent. The answers
+stay, the workspace waits for the next message when it still runs, and otherwise
+the next message starts a new one. If the saved session cannot be restored, the
+new workspace gets the last turns as text, marked as data. Send refuses at once
+when the day cannot hold the request that carries the message: at least the fixed
+opening and the new words, and in a conversation also its last request and answer. When a turn ends and the day is spent, the owner's turns
+that still wait for a slot are refused then, not after the wait.
+
+While the reason is `daily_cap`, the panel keeps the conversation, the pages and
+the forms, because none of them needs a model call. It disables Send, and Find
+and Start take no question for the agent. The panel reads eligibility again when
+it opens, when a turn ends or is refused, and once a minute while the day is full.
 
 #### What the agent may read and change
 
@@ -1160,8 +1252,33 @@ Other people's session transcripts are closed for everyone, an admin
 included. Session lists travel as rows: ids, times, states and the names
 of shared objects such as the agent and the flow. Text travels only under a
 reviewed field name (`ROW_TEXT`), so a field added to a row later is closed
-until it is reviewed. Text taken from a transcript, what a search of session
-content matched, titles, aliases and terminal labels do not travel. Another
+until it is reviewed. Text taken from a transcript (the opening prompt, the
+summary, what a search of session content matched) does not travel for
+anyone. What a session is called (its title, alias and terminal labels)
+travels only when the session is the person's own.
+
+The same holds on every other read. A session embedded in another reply (an
+agent's sessions, the session a held call came from) is a session row, and
+any row that names a session by id is that session's row: usage by session,
+an approval request, an audit entry. Its title or subject travels only for
+the person's own session, and so do the question an agent asked its person
+and the answer and comment the person typed. A read of one approval request
+is about the session the request came from, found from the stored request
+named in the path, so an event of its history, which names no session,
+carries its comment only for that session's owner. Tool arguments, an agent's
+reasoning, a request's summary and audit details are content for every
+member, with credentials masked. The text a content rule matched is never
+sent.
+
+Whose a session is comes from stored owner ids, looked up on the server for
+each reply: a session belongs to the owner of the agent it ran as, a hosted
+conversation to the person who started it. Nothing a row says about itself
+is asked, and a session without a stored owner is nobody's. A read of session
+rows takes paging, state, kind and time arguments and ids from the agent; a
+search or any other free-text argument is refused before the handler runs,
+because the number of rows a search returns is itself an answer.
+
+Another
 person's operator note travels as its id, state, target and times. A private agent conversation is content only
 for its owner. The same holds for what a person typed to start, continue or
 steer a run: every read of a run that came from a conversation is closed
@@ -1176,7 +1293,8 @@ credential are masked in snake or camel case. Known token shapes, private key
 blocks, long random strings, the sign-in part and query values of a web
 address, and a value assigned to a credential name in free text are replaced
 wherever they appear (`services/agent_reads.py`). A delivery address inside a
-notification channel's configuration is masked. The scan is by shape and
+notification channel's configuration is masked, and the address of a tool
+server keeps its host and loses its path, which can carry a key. The scan is by shape and
 name: a secret written as ordinary words in free text is not recognised. The
 account's current policy document and the original arguments of an approval
 request are closed.
@@ -1231,13 +1349,17 @@ On a built-in model the call goes through the hosted meter or is not made.
 The call is made only for a message that will be sent: a turn that is refused
 for its model, its allowance or the conversation's limits is not read. When the account has rules for
 what may be sent to a model, the same check runs on the call's input first,
-and the reading is skipped unless it passes unchanged. The call itself goes
+and the reading is skipped unless it passes unchanged. No classifier runs for
+this call, so an enabled rule that names one skips the reading whatever the
+rule does when its classifier is unavailable. The call itself goes
 to the provider directly, not through the gateway.
 
-One turn is bounded at 30 tool calls, 12 model requests, 200 KB of read
+One turn is bounded at 30 tool calls, 16 model requests, 200 KB of read
 results, 3 direct writes and 3 review cards. One person is bounded at 200
 changes through the agent per UTC day. Each bound refuses at its number and
-keeps the receipts of what was already committed. A used-up daily amount
+keeps the receipts of what was already committed. The last model request of a
+turn carries no tools and asks for the answer: what was found and the next step.
+A used-up daily amount
 stops new turns but leaves an open card confirmable, because confirming makes
 no model call. Eligibility reports money spent and money reserved apart, and
 says which of the two refused.

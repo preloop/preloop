@@ -15,6 +15,7 @@
  */
 import {
   ASK_EVENT,
+  PREPARE_EVENT,
   takePendingAsk,
   takePendingAsks,
   type AskDetail,
@@ -37,13 +38,21 @@ import { consolePanelMotion } from '../console-transition';
 import { FollowLatest, jumpToLatestLabel } from '../controllers/follow-latest';
 import { serverTranscriptionAllowed } from '../utils/speech-capture';
 import { recordRead } from '../views/authed/record-list';
+import { formatElapsedCompact } from '../utils/duration';
 import { formatUsd } from '../utils/money';
+import { reducedMotionStyles } from '../styles/reduced-motion';
 import {
   SESSION_NARROW_QUERY,
   SessionSync,
   openSessionWindow,
   sessionCaseHref,
 } from '../utils/session-window';
+import {
+  closedForToday,
+  dailyCapCopy,
+  spendCopy,
+  withLocalReset,
+} from './agent-day';
 import { AgentDictation } from './agent-dictation';
 import { confirmDialog } from './confirm-dialog';
 import { type AgentChange, auditHref } from './agent-receipt';
@@ -119,6 +128,8 @@ export interface AgentAccess {
   reserved_usd?: number | string | null;
   /** Why the day's limit refuses: money spent, or only reservations. */
   limit_cause?: 'spent' | 'reserved' | null;
+  /** When a used-up day resets. Null when midnight is not the answer. */
+  cap_resets_at?: string | null;
   /** Amounts are an estimate at the configured price of the own model. */
   estimate?: boolean;
 }
@@ -133,6 +144,22 @@ export interface AgentMessage {
   status: string;
   /** Untrusted until {@link checkSuggestion} accepts it. */
   suggestion?: unknown;
+}
+
+/** What the server does for the open turn. The words are the server's own. */
+export interface AgentProgress {
+  phase:
+    | 'queued'
+    | 'starting'
+    | 'connecting'
+    | 'thinking'
+    | 'tool'
+    | 'writing'
+    | 'stopping';
+  label: string;
+  /** This turn also waits for a workspace to start. */
+  cold: boolean;
+  elapsed_seconds: number;
 }
 
 export interface AgentHold {
@@ -152,6 +179,8 @@ export interface AgentEvents {
   max_turns: number;
   idle_deadline: string | null;
   pending_turn: boolean;
+  /** Null when no turn is open. */
+  progress?: AgentProgress | null;
   messages: AgentMessage[];
   holds: AgentHold[];
   /** Untrusted until {@link checkForm} accepts each one. */
@@ -174,6 +203,7 @@ export interface AgentEvents {
 export type InputSource = 'typed' | 'voice';
 
 export { ASK_EVENT, askPreloopAgent, type AskDetail } from './agent-ask';
+export { spendCopy } from './agent-day';
 
 /** Unsent words kept aside in memory, with the conversation they belong to. */
 export interface SetAside {
@@ -203,11 +233,29 @@ function preview(text: string): string {
 
 /** Suggested outcomes fill the draft; the person still reviews and sends. */
 export const STARTERS: readonly string[] = [
-  'Invite a person to this account',
-  'Pause a flow',
-  'Show what is waiting for me',
-  'Send the weekly report to Microsoft Teams',
+  'How do I make my agents ask before they do something risky?',
+  'Review our pull requests automatically and help us ship faster',
+  'Show what we spend on tokens and help me set a limit',
+  'Which agents does this account run, and what may they do?',
 ];
+
+/** Seconds a turn runs before its line also counts them. */
+export const SHOW_ELAPSED_AFTER = 4;
+/** Reads are closer together while a person waits for the first words. */
+const FAST_READ_MS = 600;
+const FAST_READS_FOR_MS = 60_000;
+/** A screen reader hears at most one step in this time. */
+const ANNOUNCE_EVERY_MS = 4000;
+/** After this a wait says that it is long and what the person can do. */
+const LONG_WAIT_SECONDS = 45;
+/** Reads in a row that fail before the wait says so. */
+const LOST_READS = 3;
+/** An unused workspace is asked for again no sooner than this. */
+export const PREPARE_EVERY_MS = 45_000;
+/** How often an open panel asks whether a used-up day has room again. */
+const DAY_CHECK_MS = 60_000;
+/** Send waits this long for a workspace request that is still on its way. */
+const PREPARE_GRACE_MS = 1500;
 
 /** What the allowance read may truthfully add; `unknown` says nothing. */
 export type AllowanceHint =
@@ -269,32 +317,6 @@ export function payerCopy(
 }
 
 /**
- * Today's amounts, with money spent told apart from what requests in
- * progress reserve at their worst case. On the account's own model Preloop
- * charges nothing, so the amounts are labelled as an estimate.
- */
-export function spendCopy(access: AgentAccess): string | null {
-  const spent = Number(access.spent_usd);
-  const reserved = Number(access.reserved_usd);
-  if (
-    access.spent_usd === null ||
-    access.spent_usd === undefined ||
-    !Number.isFinite(spent)
-  )
-    return null;
-  const held = Number.isFinite(reserved) && reserved > 0;
-  // An estimate of nothing may only mean the model has no price. A zero
-  // amount would read as "this cost nothing", so none is shown.
-  if (access.estimate && spent === 0 && !held)
-    return 'no cost recorded (estimate, billed by your provider).';
-  const parts = [`${formatUsd(spent)} spent`];
-  if (held)
-    parts.push(`${formatUsd(reserved)} reserved for requests in progress`);
-  const note = access.estimate ? ' (estimate, billed by your provider)' : '';
-  return `${parts.join(', ')}${note}.`;
-}
-
-/**
  * The account's own model on the account's own key: nothing caps it here
  * and Preloop does not know what it costs. Said in words, never as an
  * amount. An account amount limits only what the deployment pays, so it
@@ -342,16 +364,7 @@ export function unavailableCopy(access: AgentAccess): {
         body: 'Your installation administrator can enable it.',
       };
     case 'daily_cap':
-      // A reservation is not money spent: say which one refused.
-      return access.limit_cause === 'reserved'
-        ? {
-            title: 'Requests in progress are holding your daily limit.',
-            body: `Nothing more was spent. ${spendCopy(access) ?? ''} Try again when they finish. Changes waiting for your review can still be approved.`,
-          }
-        : {
-            title: 'You’ve reached your daily limit.',
-            body: 'It resets at midnight UTC. Changes waiting for your review can still be approved.',
-          };
+      return dailyCapCopy(access);
     case 'no_model':
       return {
         title: 'No usable default model.',
@@ -433,6 +446,9 @@ export function mergeEvents(
   };
 }
 
+/** No container answers in these states; a stopped one can be resumed. */
+const TERMINAL = new Set(['ended', 'failed', 'stopped']);
+
 function last<T>(items: T[] | undefined): T | undefined {
   return items?.length ? items[items.length - 1] : undefined;
 }
@@ -489,6 +505,15 @@ function keptThread(scope: string): KeptThread | null {
   } catch {
     return null;
   }
+}
+
+/** What the server writes when the person presses Continue. */
+const CONTINUED = 'The steps are finished. Continue.';
+
+/** Who wrote the words of a turn. */
+function speaker(source: AgentMessage['input_source']): string {
+  if (source === 'server') return 'Preloop';
+  return source === 'voice' ? 'You · dictated' : 'You';
 }
 
 function eventsPath(conversationId: string): string {
@@ -884,7 +909,7 @@ export class PreloopAgentPanel extends LitElement {
   /** Both the popup and a tab were blocked: offer the ordinary link. */
   @state() private windowBlocked = false;
   /** This view sent the latest turn, so its answer may move the console. */
-  private asked = false;
+  private sentHere = false;
   /** Steps whose values already went into the form that was still open. */
   private carried = new Set<string>();
   /** Suggestions being checked or already opened in this view, by id. */
@@ -909,12 +934,85 @@ export class PreloopAgentPanel extends LitElement {
   private readNumber = 0;
   private media: MediaQueryList[] = [];
 
+  /** Words on their way to the server, shown before its first snapshot. */
+  @state() private asked: {
+    text: string;
+    source: InputSource | 'server';
+  } | null = null;
+  /** Messages sent while a turn is open. Each becomes the next prompt. */
+  @state() private queue: { text: string; source: InputSource }[] = [];
+  @state() private stopping = false;
+  @state() private lostReads = 0;
+  /** The clock of the open turn; it ticks only while one is open. */
+  @state() private clock = 0;
+  @state() private announced = '';
+  private announcedAt = 0;
+  private turnStarted = 0;
+  private ticker: number | null = null;
+  /** The workspace that waits for the first message of a new conversation. */
+  private workspace = '';
+  private preparedAt = 0;
+  private preparing: Promise<void> | null = null;
+  private accessRead: Promise<void> = Promise.resolve();
+  /** The latest read that began, and the one that is shown. */
+  private accessReads = 0;
+  private accessShown = 0;
+  private dayTimer: number | null = null;
+  /** The workspace offered with a request, kept while it is retried. */
+  private requestWorkspace: string | null = null;
+  /** Words on their way to the server, given back when it refuses them. */
+  private inFlight: { text: string; source: InputSource } | null = null;
+  /** The last words the server accepted from this view. */
+  private accepted = '';
+
   static styles = [
     unsafeCSS(consoleStyles),
     consolePanelMotion,
+    reducedMotionStyles,
     css`
       :host {
         display: contents;
+      }
+      .working {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+      }
+      .working > div {
+        flex: 1;
+        min-width: 0;
+      }
+      .working > .link {
+        margin-top: 8px;
+      }
+      .progress {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        margin: 8px 0 0;
+        color: var(--console-meta-color);
+        font-variant-numeric: tabular-nums;
+      }
+      .progress .dot {
+        flex: none;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--sl-color-primary-600);
+        animation: agent-progress 1.4s ease-in-out infinite;
+      }
+      @keyframes agent-progress {
+        50% {
+          opacity: 0.25;
+        }
+      }
+      .spoken {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
       }
       aside {
         position: fixed;
@@ -1059,9 +1157,6 @@ export class PreloopAgentPanel extends LitElement {
         white-space: pre-wrap;
         overflow-wrap: anywhere;
       }
-      .pending {
-        color: var(--console-meta-color);
-      }
       .continue {
         display: flex;
         align-items: center;
@@ -1086,6 +1181,22 @@ export class PreloopAgentPanel extends LitElement {
         display: inline-flex;
         align-items: center;
         justify-content: center;
+      }
+      .link:disabled {
+        color: var(--console-meta-color);
+        cursor: not-allowed;
+        text-decoration: none;
+      }
+      .resting {
+        padding: 10px 16px 0;
+        border-top: 1px solid var(--console-hairline);
+      }
+      .resting p {
+        margin: 0 0 6px;
+      }
+      .resting + footer {
+        border-top: 0;
+        padding-top: 4px;
       }
       footer {
         padding: 12px 16px;
@@ -1148,6 +1259,12 @@ export class PreloopAgentPanel extends LitElement {
           min-height: 44px;
           min-width: 44px;
         }
+        .working {
+          align-items: center;
+        }
+        .working > .link {
+          margin-top: 0;
+        }
         .row a {
           display: inline-flex;
           align-items: center;
@@ -1159,6 +1276,7 @@ export class PreloopAgentPanel extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener(ASK_EVENT, this.onAsk as EventListener);
+    window.addEventListener(PREPARE_EVENT, this.onPrepare);
     document.addEventListener('visibilitychange', this.reportStatus);
     window.addEventListener('online', this.onOnline);
     window.addEventListener('offline', this.onOnline);
@@ -1173,6 +1291,7 @@ export class PreloopAgentPanel extends LitElement {
 
   disconnectedCallback(): void {
     window.removeEventListener(ASK_EVENT, this.onAsk as EventListener);
+    window.removeEventListener(PREPARE_EVENT, this.onPrepare);
     document.removeEventListener('visibilitychange', this.reportStatus);
     this.reset();
     window.removeEventListener('online', this.onOnline);
@@ -1182,6 +1301,10 @@ export class PreloopAgentPanel extends LitElement {
     window.removeEventListener('resize', this.onLayout);
     this.setPush(false);
     super.disconnectedCallback();
+  }
+
+  protected willUpdate(): void {
+    this.watchTurn();
   }
 
   protected updated(changed: PropertyValues<this>): void {
@@ -1210,6 +1333,300 @@ export class PreloopAgentPanel extends LitElement {
     this.reportStatus();
   }
 
+  // --- the open turn's progress ----------------------------------------------
+
+  /** Run the clock while a turn is open, from Send to its last word. */
+  private watchTurn(): void {
+    const open = !!this.asked || this.sending || this.working;
+    if (open && this.ticker === null) {
+      const told = this.events?.progress?.elapsed_seconds ?? 0;
+      this.turnStarted = Date.now() - told * 1000;
+      this.announcedAt = 0;
+      this.tick();
+      this.ticker = window.setInterval(this.tick, 1000);
+    } else if (!open && this.ticker !== null) this.stopClock();
+  }
+
+  private stopClock(): void {
+    if (this.ticker !== null) window.clearInterval(this.ticker);
+    this.ticker = null;
+    this.announced = '';
+    this.clock = 0;
+  }
+
+  private tick = (): void => {
+    const now = Date.now();
+    this.clock = now;
+    const { label } = this.step();
+    if (
+      label !== this.announced &&
+      now - this.announcedAt >= ANNOUNCE_EVERY_MS
+    ) {
+      this.announced = label;
+      this.announcedAt = now;
+    }
+  };
+
+  /** The current step, and why this turn takes longer when it does. */
+  private step(): { label: string; why: string } {
+    const { events } = this;
+    if (events?.holds.some((hold) => hold.status === 'held'))
+      return { label: 'Waiting for your decision', why: '' };
+    if (this.lostReads >= LOST_READS)
+      return {
+        label: 'Reconnecting',
+        why: 'Preloop cannot be reached. The reply appears here once it can.',
+      };
+    if (this.stopping) return { label: 'Stopping', why: '' };
+    const progress = this.asked ? null : events?.progress;
+    if (progress)
+      return {
+        label: progress.label,
+        why: !progress.cold
+          ? ''
+          : (last(events?.messages)?.turn ?? 1) > 1
+            ? 'The workspace had stopped, so it starts again first.'
+            : 'The first message takes longer, because a workspace starts for this conversation.',
+      };
+    return { label: this.asked ? 'Sending' : 'Working', why: '' };
+  }
+
+  private renderProgress(): unknown {
+    const { label, why } = this.step();
+    const seconds = this.clock
+      ? Math.max(0, Math.floor((this.clock - this.turnStarted) / 1000))
+      : 0;
+    const note =
+      why ||
+      (seconds >= LONG_WAIT_SECONDS && !this.needsDecision
+        ? 'This takes longer than usual. You can close the panel and come back, or stop it.'
+        : '');
+    const canStop =
+      !!this.conversationId &&
+      !this.asked &&
+      !this.stopping &&
+      this.events?.progress?.phase !== 'stopping';
+    return html`<div class="working">
+      <div aria-hidden="true" data-testid="agent-progress">
+        <p class="progress">
+          <span class="dot"></span>
+          <span
+            >${label}${
+              seconds >= SHOW_ELAPSED_AFTER
+                ? ` · ${formatElapsedCompact(seconds * 1000)}`
+                : ''
+            }</span
+          >
+        </p>
+        ${note ? html`<p class="meta">${note}</p>` : nothing}
+      </div>
+      ${
+        canStop
+          ? html`<button
+              class="link"
+              type="button"
+              aria-label="Stop this reply"
+              data-testid="agent-stop"
+              @click=${() => void this.stopTurn()}
+            >
+              Stop
+            </button>`
+          : nothing
+      }
+    </div>`;
+  }
+
+  /** Give up the open turn. The conversation and any queued words go on. */
+  private async stopTurn(): Promise<void> {
+    const id = this.conversationId;
+    const { generation } = this;
+    if (!id || this.stopping) return;
+    this.stopping = true;
+    this.notice = '';
+    try {
+      await recordRead(
+        '/agent/conversations/' + encodeURIComponent(id) + '/stop',
+        undefined,
+        {}
+      );
+    } catch {
+      if (generation === this.generation)
+        this.notice = 'Could not stop this reply. Try again.';
+    }
+    if (generation !== this.generation) return;
+    await this.refresh();
+    this.stopping = false;
+    this.input?.focus();
+  }
+
+  /** What became of a turn that ended without a whole answer. */
+  private renderOutcome(events: AgentEvents, message: AgentMessage): unknown {
+    const stopped = message.status === 'interrupted';
+    if (!stopped && message.status !== 'failed' && message.answer)
+      return nothing;
+    const over = events.state === 'ended' || events.state === 'failed';
+    const words = stopped
+      ? 'Stopped before it finished.'
+      : 'Preloop could not answer this.';
+    if (message !== last(events.messages))
+      return html`<p class="meta">${words}</p>`;
+    return html`<div data-testid="agent-outcome">
+      <p class="meta">
+        ${words}
+        ${
+          over
+            ? 'Ask again in a new conversation.'
+            : this.resting
+              ? ''
+              : stopped
+                ? 'Send another message to go on.'
+                : 'Ask again, or say it in another way.'
+        }
+      </p>
+      <button
+        class="link"
+        type="button"
+        data-testid="agent-ask-again"
+        ?disabled=${this.resting}
+        @click=${() => this.askAgain(message, over)}
+      >
+        Ask again
+      </button>
+    </div>`;
+  }
+
+  /** Put the words back in the field. The person still presses Send. */
+  private askAgain(message: AgentMessage, fresh: boolean): void {
+    const source = message.input_source === 'voice' ? 'voice' : 'typed';
+    if (fresh) this.startFresh(message.text, source);
+    else if (this.keepAside(message.text)) this.setDraft(message.text, source);
+    void this.updateComplete.then(() => this.input?.focus());
+  }
+
+  // --- follow-ups written while a turn is open --------------------------------
+
+  /** Send the next queued message once nothing is open. */
+  private async sendQueued(): Promise<void> {
+    if (!this.queue.length || this.working || this.sending) return;
+    if (this.needsDecision) return;
+    if (this.blocked || this.resting) {
+      if (!this.offline) this.releaseQueue();
+      return;
+    }
+    const [next, ...rest] = this.queue;
+    const { generation } = this;
+    this.queue = rest;
+    if (await this.deliver(next.text, next.source)) {
+      // A turn that is already over by now would not wake the next one.
+      await this.sendQueued();
+      return;
+    }
+    // Another conversation or account has the field now: not its words.
+    if (generation !== this.generation) return;
+    this.queue = [next, ...this.queue];
+    this.releaseQueue();
+  }
+
+  /** Give queued words back as the draft, ahead of what is in the field. */
+  private releaseQueue(): void {
+    if (!this.queue.length) return;
+    const voice = this.queue.some((entry) => entry.source === 'voice');
+    this.setDraft(
+      [...this.queue.map((entry) => entry.text), this.draft.trim()]
+        .filter(Boolean)
+        .join('\n\n'),
+      voice ? 'voice' : this.source
+    );
+    this.queue = [];
+  }
+
+  private renderQueue(): unknown {
+    return this.queue.map(
+      (entry, index) =>
+        html`<div class="turn" data-testid="agent-queued">
+          <div class="eyebrow">You · next</div>
+          <p class="words" .textContent=${entry.text}></p>
+          <p class="meta">
+            ${
+              this.needsDecision
+                ? 'Will be sent after your decision.'
+                : 'Will be sent when this reply finishes.'
+            }
+            <button
+              class="link"
+              type="button"
+              aria-label="Take back: ${preview(entry.text)}"
+              @click=${() => {
+                this.queue = this.queue.filter((_, at) => at !== index);
+                this.setDraft(
+                  [entry.text, this.draft.trim()].filter(Boolean).join('\n\n'),
+                  entry.source === 'voice' ? 'voice' : this.source
+                );
+                this.input?.focus();
+              }}
+            >
+              Take back
+            </button>
+          </p>
+        </div>`
+    );
+  }
+
+  // --- a workspace that starts while the person writes ------------------------
+
+  private onPrepare = (): void => {
+    void (async () => {
+      if (!this.access) await this.loadAccess();
+      this.prepare();
+    })();
+  };
+
+  /**
+   * Ask the server to start the workspace of a new conversation now. The
+   * server decides whether there is room; without one, Send starts it.
+   */
+  private prepare(): void {
+    const { access } = this;
+    if (
+      this.conversationId ||
+      this.asked ||
+      this.sending ||
+      this.offline ||
+      !access?.available ||
+      !access.model_id ||
+      Date.now() - this.preparedAt < PREPARE_EVERY_MS
+    )
+      return;
+    // The words may start a conversation meanwhile; the account must be the same.
+    const { scope } = this;
+    this.preparedAt = Date.now();
+    this.preparing = recordRead<{ workspace_id: string | null }>(
+      '/agent/workspace',
+      undefined,
+      { model_id: access.model_id }
+    )
+      .then((ready) => {
+        if (scope === this.scope) this.workspace = ready.workspace_id ?? '';
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.preparing = null;
+      });
+  }
+
+  /** The waiting workspace, taken once by the first message. */
+  private async takeWorkspace(): Promise<string> {
+    if (this.preparing)
+      await Promise.race([
+        this.preparing,
+        new Promise((resolve) => window.setTimeout(resolve, PREPARE_GRACE_MS)),
+      ]);
+    const { workspace } = this;
+    this.workspace = '';
+    this.preparedAt = 0;
+    return workspace;
+  }
+
   /** Bring the conversation back after a full page load, without focus. */
   private restore(kept: KeptThread): void {
     this.conversationId = kept.conversation;
@@ -1222,6 +1639,9 @@ export class PreloopAgentPanel extends LitElement {
 
   private get working(): boolean {
     const events = this.events;
+    // A turn left open by a run that is gone is over, whatever it says.
+    if (events && TERMINAL.has(events.state) && !this.awaitingSnapshot)
+      return false;
     return !!(
       this.awaitingSnapshot ||
       events?.pending_turn ||
@@ -1274,7 +1694,8 @@ export class PreloopAgentPanel extends LitElement {
   };
 
   private handleAsk(detail: AskDetail): void {
-    if (detail.fresh) this.startFresh(detail.text ?? '', detail.source);
+    let taken = false;
+    if (detail.fresh) taken = this.startFresh(detail.text ?? '', detail.source);
     // A draft replaces an empty draft, never a different one.
     else if (detail.text && (!this.draft.trim() || this.draft === detail.text))
       this.setDraft(detail.text, detail.source ?? 'typed');
@@ -1292,6 +1713,25 @@ export class PreloopAgentPanel extends LitElement {
     }
     void this.show();
     if (detail.trigger) this.returnFocus = detail.trigger;
+    if (detail.send) void this.sendAsked(detail, taken);
+  }
+
+  /** Send words whose Send was pressed outside the panel. */
+  private async sendAsked(detail: AskDetail, taken: boolean): Promise<void> {
+    const generation = this.generation;
+    const text = detail.text?.trim() ?? '';
+    // Only this attempt counts, not equal words that were sent before.
+    this.accepted = '';
+    if (taken && text) {
+      this.asked = { text, source: this.source };
+      if (!this.access) await this.accessRead;
+      if (generation === this.generation && detail.current?.() !== false) {
+        // The words stay as the draft when the agent cannot take them.
+        this.asked = null;
+        await this.send();
+      } else if (generation === this.generation) this.asked = null;
+    }
+    detail.settled?.(taken && !!text && this.accepted === text);
   }
 
   /**
@@ -1300,8 +1740,10 @@ export class PreloopAgentPanel extends LitElement {
    * it, so they can be put back. When the set-aside list is full nothing is
    * replaced: the new words are refused with a notice instead.
    */
-  private startFresh(text: string, source: InputSource = 'typed'): void {
-    if (!this.keepAside(text)) return;
+  private startFresh(text: string, source: InputSource = 'typed'): boolean {
+    this.releaseQueue();
+    this.recall();
+    if (!this.keepAside(text)) return false;
     this.dictation?.cancel();
     this.generation++;
     this.sending = false;
@@ -1309,6 +1751,7 @@ export class PreloopAgentPanel extends LitElement {
     this.requestId = this.requestText = '';
     this.newConversation();
     this.setDraft(text, source);
+    return true;
   }
 
   /**
@@ -1339,6 +1782,7 @@ export class PreloopAgentPanel extends LitElement {
    * words in the field are set aside in turn, so this can be undone.
    */
   private putBack(entry: SetAside): void {
+    if (entry.conversationId !== this.conversationId) this.releaseQueue();
     const rest = this.setAside.filter((e) => e !== entry);
     const current: SetAside = {
       text: this.draft,
@@ -1384,7 +1828,10 @@ export class PreloopAgentPanel extends LitElement {
       this.returnFocus = (document.activeElement as HTMLElement) ?? null;
       this.open = true;
     }
-    void this.loadAccess();
+    this.accessRead = this.loadAccess();
+    void this.accessRead.then(() => {
+      if (this.open) this.prepare();
+    });
     if (this.conversationId) void this.follow();
     await this.updateComplete;
     (
@@ -1395,6 +1842,7 @@ export class PreloopAgentPanel extends LitElement {
   /** Close keeps the thread and the draft. */
   close(): void {
     this.open = this.requestingAccess = false;
+    this.watchDay();
     if (!this.working && !this.needsDecision && !this.sending)
       this.stopFollowing();
     this.restoreSetup?.();
@@ -1405,13 +1853,19 @@ export class PreloopAgentPanel extends LitElement {
   private reset(): void {
     keepThread(null);
     stopFill();
-    this.asked = false;
     this.restoreSetup?.();
     this.returnFocus = null;
     this.seenReply = '';
     this.sending = false;
     this.revising = '';
     this.stopFollowing();
+    this.stopClock();
+    this.asked = null;
+    this.queue = [];
+    this.accepted = this.workspace = '';
+    this.inFlight = null;
+    this.preparedAt = 0;
+    this.preparing = null;
     this.generation++;
     this.access = null;
     this.events = null;
@@ -1423,6 +1877,7 @@ export class PreloopAgentPanel extends LitElement {
     this.notice = this.loadError = '';
     this.open = this.requestingAccess = false;
     this.person = '';
+    this.watchDay();
   }
 
   private setPush(on: boolean): void {
@@ -1432,8 +1887,33 @@ export class PreloopAgentPanel extends LitElement {
     );
   }
 
-  private async loadAccess(): Promise<void> {
+  /** The day's amount is used up. All but another answer still works. */
+  private get resting(): boolean {
+    return !!this.access && closedForToday(this.access);
+  }
+
+  /** Read again later what a new day, a raised limit or an own model opens. */
+  private watchDay(): void {
+    if (this.dayTimer !== null) window.clearTimeout(this.dayTimer);
+    this.dayTimer = null;
+    if (!this.open || !this.resting) return;
+    this.dayTimer = window.setTimeout(
+      () => void this.loadAccess(true),
+      DAY_CHECK_MS
+    );
+  }
+
+  /**
+   * Read what this person may use now. The amounts shown come from here only.
+   *
+   * @param again Later reads keep the focus and the allowance hint.
+   */
+  private async loadAccess(again = false): Promise<void> {
     const generation = this.generation;
+    // Equal reads share one request: do not join one from before the change.
+    if (again) await this.accessRead;
+    if (generation !== this.generation) return;
+    const read = ++this.accessReads;
     try {
       const [access, profile] = await Promise.all([
         recordRead<AgentAccess>('/agent/eligibility'),
@@ -1441,7 +1921,9 @@ export class PreloopAgentPanel extends LitElement {
           ? Promise.resolve(null)
           : getUserProfile().catch(() => null),
       ]);
-      if (generation !== this.generation) return;
+      // A write in between lets two reads overlap: the newer answer stays.
+      if (generation !== this.generation || read < this.accessShown) return;
+      this.accessShown = read;
       if (
         [
           'instance_off',
@@ -1455,16 +1937,18 @@ export class PreloopAgentPanel extends LitElement {
         this.conversationId = '';
         this.stopFollowing();
       }
+      const opened = again && !!this.access?.available;
       this.access = access;
       this.loadError = '';
-      void this.loadAllowance(access, generation);
+      this.watchDay();
+      if (!opened) void this.loadAllowance(access, generation);
       if (profile)
         this.person =
           (profile as { full_name?: string; username?: string }).full_name ||
           (profile as { username?: string }).username ||
           '';
       await this.updateComplete;
-      if (this.shadowRoot?.activeElement?.matches('.icon')) {
+      if (!again && this.shadowRoot?.activeElement?.matches('.icon')) {
         (
           this.input ??
           this.renderRoot.querySelector<HTMLElement>(
@@ -1473,7 +1957,8 @@ export class PreloopAgentPanel extends LitElement {
         )?.focus();
       }
     } catch (error) {
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || read < this.accessShown) return;
+      this.watchDay();
       const status = (error as { status?: number }).status;
       if ([401, 403, 404].includes(status ?? 0)) {
         this.access = this.events = null;
@@ -1540,7 +2025,8 @@ export class PreloopAgentPanel extends LitElement {
 
   private stopFollowing(): void {
     this.readNumber++;
-    this.awaitingSnapshot = this.asked = false;
+    this.awaitingSnapshot = this.stopping = this.sentHere = false;
+    this.lostReads = 0;
     this.sync?.close();
     this.sync = null;
     if (this.timer !== null) window.clearTimeout(this.timer);
@@ -1557,8 +2043,14 @@ export class PreloopAgentPanel extends LitElement {
     try {
       const next = await recordRead<AgentEvents>(eventsPath(id));
       if (read !== this.readNumber || id !== this.conversationId) return;
+      const answering = this.working;
       this.awaitingSnapshot = false;
+      this.lostReads = 0;
+      if (!this.sending || next.turns > (this.events?.turns ?? 0))
+        this.asked = null;
       this.events = mergeEvents(this.events, next);
+      // What the turn cost, or why it was refused, changes today's amounts.
+      if (answering && !this.working && this.open) void this.loadAccess(true);
       this.carryOver();
       void this.goThere();
     } catch (error) {
@@ -1569,14 +2061,28 @@ export class PreloopAgentPanel extends LitElement {
         this.events = null;
         this.conversationId = '';
         this.stopFollowing();
+        this.asked = null;
+        this.releaseQueue();
         this.notice = 'This conversation is no longer available.';
         return;
       }
+      this.lostReads++;
     }
-    if (this.open || this.working || this.needsDecision || !this.events)
+    void this.sendQueued();
+    if (
+      this.open ||
+      this.queue.length ||
+      this.working ||
+      this.needsDecision ||
+      !this.events
+    )
       this.timer = window.setTimeout(
         () => void this.refresh(),
-        this.working ? 1500 : 8000
+        !this.working
+          ? 8000
+          : Date.now() - this.turnStarted < FAST_READS_FOR_MS
+            ? FAST_READ_MS
+            : 1500
       );
     else this.stopFollowing();
   }
@@ -1681,9 +2187,11 @@ export class PreloopAgentPanel extends LitElement {
   private async goThere(): Promise<void> {
     const events = this.events;
     const turn = last(events?.messages);
-    if (!this.asked || !events || !turn || this.working) return;
+    if (!this.sentHere || !events || !turn || this.working) return;
     if (turn.status === 'pending') return;
-    this.asked = false;
+    this.sentHere = false;
+    // A stopped turn moves nothing.
+    if (turn.status === 'interrupted') return;
     if (!this.open || document.hidden || formInProgress()) return;
     const guide = checkGuide(events.guide);
     const step = guide?.steps.find((item) => item.state === 'open');
@@ -1741,8 +2249,7 @@ export class PreloopAgentPanel extends LitElement {
     if (this.offline) return 'You are offline. Your draft stays here.';
     if (this.conversationId && this.access?.model_changed)
       return 'The default model changed. Start a new conversation.';
-    if (this.working || this.sending) return 'Wait for this reply.';
-    if (events && events.turns >= events.max_turns)
+    if (events && events.turns + this.queue.length >= events.max_turns)
       return 'This conversation reached its limit. Start a new conversation.';
     if (events && (events.state === 'ended' || events.state === 'failed'))
       return 'This conversation has ended. Start a new conversation.';
@@ -1755,29 +2262,69 @@ export class PreloopAgentPanel extends LitElement {
       dryRun && draft && !/^dry run:/i.test(draft)
         ? 'Dry run: ' + draft
         : draft;
-    const access = this.access;
-    if (!text || !access?.available || this.blocked) return;
+    if (!text || !this.access?.available || this.blocked) return;
+    if (this.working || this.sending) {
+      // One prompt at a time reaches the agent, in the order they were sent.
+      this.queue = [...this.queue, { text, source: this.source }];
+      this.setDraft('', 'typed');
+      this.notice = '';
+      this.stream.resume();
+      return;
+    }
+    // The field is free for the next words at once. A second press sends nothing.
+    const { generation, source } = this;
+    this.inFlight = { text: draft, source };
+    this.setDraft('', 'typed');
+    const sent = await this.deliver(text, source);
+    if (generation === this.generation && !sent) this.recall();
+  }
+
+  /** Put words the server did not take back, ahead of any newer ones. */
+  private recall(): void {
+    const { inFlight } = this;
+    if (!inFlight) return;
+    this.inFlight = null;
+    const voice = inFlight.source === 'voice';
+    this.setDraft(
+      [inFlight.text, this.draft.trim()].filter(Boolean).join('\n\n'),
+      voice ? 'voice' : this.source
+    );
+  }
+
+  /** Send one message now. False when the server did not take it. */
+  private async deliver(text: string, source: InputSource): Promise<boolean> {
+    const { access } = this;
+    if (!access) return false;
     if (text !== this.requestText || !this.requestId) {
       this.requestId = crypto.randomUUID();
       this.requestText = text;
+      this.requestWorkspace = null;
     }
     const generation = this.generation;
     this.sending = true;
+    this.accepted = '';
+    this.asked = { text, source };
+    this.stopClock();
+    this.stream.resume();
     this.notice = '';
     const body = {
       message: text,
       model_id: access.model_id,
       request_id: this.requestId,
-      input_source: this.source,
+      input_source: source,
     };
     try {
       if (!this.conversationId) {
+        // A retry names the same workspace, so it is the same message there.
+        const workspace = (this.requestWorkspace ??=
+          await this.takeWorkspace());
+        if (generation !== this.generation) return false;
         const started = await recordRead<{ id: string }>(
           '/agent/conversations',
           undefined,
-          body
+          workspace ? { ...body, workspace_id: workspace } : body
         );
-        if (generation !== this.generation) return;
+        if (generation !== this.generation) return false;
         this.conversationId = started.id;
         if (this.access === access && access.model_changed)
           this.access = { ...access, model_changed: false };
@@ -1789,21 +2336,25 @@ export class PreloopAgentPanel extends LitElement {
           undefined,
           body
         );
-        if (generation !== this.generation) return;
+        if (generation !== this.generation) return false;
       }
-      this.draft = this.requestId = this.requestText = '';
-      this.source = 'typed';
-      this.awaitingSnapshot = this.asked = true;
+      this.accepted = text;
+      this.inFlight = null;
+      this.requestId = this.requestText = '';
+      this.awaitingSnapshot = this.sentHere = true;
       this.stream.resume();
       await this.follow();
-      if (generation !== this.generation) return;
+      if (generation !== this.generation) return true;
       this.sync?.post('send', this.events?.revision ?? '');
+      return true;
     } catch (error) {
-      if (generation !== this.generation) return;
+      if (generation !== this.generation) return false;
+      this.asked = null;
       this.refused(error, access);
     } finally {
       if (generation === this.generation) this.sending = false;
     }
+    return false;
   }
 
   /** Say why a turn was refused, and read again what may have changed. */
@@ -1817,7 +2368,7 @@ export class PreloopAgentPanel extends LitElement {
         : status === 429
           ? 'Send is held for now, by calls in progress or a rate limit. Your words are kept; try again shortly.'
           : status === 403
-            ? message || 'Your role does not allow this.'
+            ? withLocalReset(message) || 'Your role does not allow this.'
             : status === 409
               ? message || 'Wait for this reply.'
               : status === 422
@@ -1829,7 +2380,7 @@ export class PreloopAgentPanel extends LitElement {
       this.allowanceRead++;
       if (this.allowance !== 'spent') this.allowance = 'insufficient';
     }
-    if (status === 403 || status === 409) void this.loadAccess();
+    if (status && status < 500) void this.loadAccess(true);
     if (status === 409) void this.refresh();
   }
 
@@ -1841,8 +2392,11 @@ export class PreloopAgentPanel extends LitElement {
     const access = this.access;
     const conversation = this.conversationId;
     if (!access?.available || !conversation || this.blocked) return;
+    if (this.working || this.sending) return;
     const generation = this.generation;
     this.sending = true;
+    this.asked = { text: CONTINUED, source: 'server' };
+    this.stopClock();
     this.notice = '';
     this.continueId ||= crypto.randomUUID();
     try {
@@ -1861,7 +2415,9 @@ export class PreloopAgentPanel extends LitElement {
       if (generation !== this.generation) return;
       this.sync?.post('send', this.events?.revision ?? '');
     } catch (error) {
-      if (generation === this.generation) this.refused(error, access);
+      if (generation !== this.generation) return;
+      this.asked = null;
+      this.refused(error, access);
     } finally {
       if (generation === this.generation) this.sending = false;
     }
@@ -1900,6 +2456,7 @@ export class PreloopAgentPanel extends LitElement {
 
   private newConversation(): void {
     this.stopFollowing();
+    this.asked = null;
     this.events = null;
     this.conversationId = '';
     this.notice = '';
@@ -1995,7 +2552,11 @@ export class PreloopAgentPanel extends LitElement {
 
   private renderUnavailable(access: AgentAccess): unknown {
     const copy = unavailableCopy(access);
-    return html`<div class="transcript" data-testid="agent-unavailable">
+    return html`<div
+      class=${this.resting ? 'resting' : 'transcript'}
+      role=${this.resting ? 'status' : nothing}
+      data-testid="agent-unavailable"
+    >
       <p><b>${copy.title}</b></p>
       <p class="meta">${copy.body}</p>
       ${
@@ -2017,19 +2578,23 @@ export class PreloopAgentPanel extends LitElement {
           : nothing
       }
       <p class="meta">
-        Use Find or ask to open pages and supported actions directly.
+        ${
+          this.resting
+            ? 'You can still open pages and forms, here and in Find.'
+            : 'Use Find or ask to open pages and supported actions directly.'
+        }
       </p>
     </div>`;
   }
 
   private renderTranscript(): unknown {
-    const events = this.events;
-    if (!events && this.conversationId)
+    const { events, asked } = this;
+    if (!events && !asked && this.conversationId)
       return html`<div class="transcript" aria-busy="true">
         <div class="skeleton" style="width:60%"></div>
         <div class="skeleton" style="width:85%"></div>
       </div>`;
-    if (!events)
+    if (!events && !asked)
       return html`<div class="transcript" data-testid="agent-empty">
         <p class="meta">
           Describe the change you want. Review held calls here before anything
@@ -2049,11 +2614,11 @@ export class PreloopAgentPanel extends LitElement {
             </button>`
         )}
       </div>`;
-    const guide = checkGuide(events.guide);
+    const guide = events ? checkGuide(events.guide) : null;
     // Unfinished steps follow the conversation, so they stay in reach.
     const later =
       !!guide &&
-      guide.turn !== last(events.messages)?.turn &&
+      guide.turn !== last(events?.messages)?.turn &&
       (guide.canContinue || guide.steps.some((step) => step.state === 'open'));
     return html`<div
       class="transcript"
@@ -2061,33 +2626,71 @@ export class PreloopAgentPanel extends LitElement {
       aria-live="polite"
       aria-relevant="additions"
     >
-      ${events.messages.map(
-        (message) =>
-          html`<div class="turn" data-turn=${message.turn}>
-            <div class="eyebrow">
-              ${message.input_source === 'server' ? 'Preloop' : 'You'}${message.input_source === 'voice' ? ' · dictated' : ''}
-            </div>
-            <p class="words" .textContent=${message.text}></p>
-            ${this.renderOpening(events, message)}
-            ${
-              message.answer
-                ? html`<p
+      ${events?.messages.map((message) => {
+        const open = this.isOpen(events, message);
+        return html`<div
+          class="turn"
+          data-turn=${message.turn}
+          aria-busy=${open ? 'true' : 'false'}
+        >
+          <div class="eyebrow">${speaker(message.input_source)}</div>
+          <p class="words" .textContent=${message.text}></p>
+          ${this.renderOpening(events, message)}
+          ${
+            !message.answer
+              ? nothing
+              : open
+                ? // Each part would be read out; the whole answer is, once.
+                  html`<p
+                    class="answer"
+                    aria-live="off"
+                    data-testid="agent-answer"
+                    .textContent=${message.answer}
+                  ></p>`
+                : html`<p
                     class="answer"
                     data-testid="agent-answer"
                     .textContent=${message.answer}
                   ></p>`
-                : message.status === 'pending'
-                  ? html`<p class="answer pending">Working…</p>`
-                  : nothing
-            }
-            ${this.renderVerdicts(events, message)}
-            ${guide?.turn === message.turn && !later ? this.renderGuide(guide) : nothing}
-            ${this.renderSuggestion(events, message, guide)}
-            ${this.renderForms(events, message)}
-          </div>`
-      )}
+          }
+          ${
+            open && !asked
+              ? this.renderProgress()
+              : !open
+                ? this.renderOutcome(events, message)
+                : nothing
+          }
+          ${this.renderVerdicts(events, message)}
+          ${guide?.turn === message.turn && !later ? this.renderGuide(guide) : nothing}
+          ${this.renderSuggestion(events, message, guide)}
+          ${this.renderForms(events, message)}
+        </div>`;
+      })}
+      ${
+        asked
+          ? html`<div class="turn" data-testid="agent-asked">
+              <div class="eyebrow">${speaker(asked.source)}</div>
+              <p class="words" .textContent=${asked.text}></p>
+              ${this.renderProgress()}
+            </div>`
+          : nothing
+      }
       ${guide && later ? html`<div class="turn">${this.renderGuide(guide)}</div>` : nothing}
-      <preloop-agent-activity
+      ${this.renderQueue()} ${events ? this.renderActivity(events) : nothing}
+    </div>`;
+  }
+
+  /** Whether the agent still works on this message. */
+  private isOpen(events: AgentEvents, message: AgentMessage): boolean {
+    return (
+      message === last(events.messages) &&
+      this.working &&
+      ['pending', 'working', 'stopping'].includes(message.status)
+    );
+  }
+
+  private renderActivity(events: AgentEvents): unknown {
+    return html`<preloop-agent-activity
         .events=${events}
         conversation-id=${events.conversation_id}
         person=${this.person}
@@ -2121,11 +2724,17 @@ export class PreloopAgentPanel extends LitElement {
           )}
       ></preloop-agent-activity>
       ${
-        events.notice && events.state !== 'working'
-          ? html`<p class="meta" role="status">${events.notice}</p>`
+        events.notice &&
+        events.state !== 'working' &&
+        !this.asked &&
+        !(events.state === 'starting' && events.progress) &&
+        // The card below the conversation says the same about the day.
+        !(this.resting && events.notice.includes('midnight UTC'))
+          ? html`<p class="meta" role="status">
+              ${withLocalReset(events.notice)}
+            </p>`
           : nothing
-      }
-    </div>`;
+      }`;
   }
 
   /** Only the latest answered turn may carry a suggestion. */
@@ -2140,7 +2749,7 @@ export class PreloopAgentPanel extends LitElement {
       message !== last(events.messages) ||
       message.status === 'pending' ||
       events.pending_turn ||
-      !this.access?.available
+      !(this.access?.available || this.resting)
     )
       return nothing;
     const suggestion = checkSuggestion(message.suggestion);
@@ -2204,7 +2813,8 @@ export class PreloopAgentPanel extends LitElement {
 
   /** Done lines, the step to take now, and Continue after the last one. */
   private renderGuide(guide: AgentGuide): unknown {
-    if (!this.access?.available && !guide.steps.length) return nothing;
+    if (!this.access?.available && !this.resting && !guide.steps.length)
+      return nothing;
     return html`<div data-testid="agent-guide">
       ${guide.steps.map(
         (step) =>
@@ -2228,7 +2838,7 @@ export class PreloopAgentPanel extends LitElement {
               <sl-button
                 size="small"
                 data-testid="agent-continue"
-                ?disabled=${!!this.blocked}
+                ?disabled=${!!this.blocked || this.resting || this.working || this.sending}
                 @click=${() => void this.continueSteps()}
                 >Continue with the agent</sl-button
               >
@@ -2244,7 +2854,10 @@ export class PreloopAgentPanel extends LitElement {
    * not make, with the fields the person has to type left empty.
    */
   private renderForms(events: AgentEvents, message: AgentMessage): unknown {
-    if (message !== last(events.messages) || !this.access?.available)
+    if (
+      message !== last(events.messages) ||
+      !(this.access?.available || this.resting)
+    )
       return nothing;
     const forms = (events.forms ?? [])
       .map(checkForm)
@@ -2296,7 +2909,9 @@ export class PreloopAgentPanel extends LitElement {
         @input=${(e: Event) => {
           this.draft = (e.target as HTMLTextAreaElement).value;
           if (!this.draft) this.source = 'typed';
+          else this.prepare();
         }}
+        @focus=${() => this.prepare()}
         @keydown=${this.onKeydown}
       ></textarea>
       ${
@@ -2331,7 +2946,7 @@ export class PreloopAgentPanel extends LitElement {
           : nothing
       }
       ${
-        !this.conversationId && this.draft.trim() && !blocked
+        !this.conversationId && this.draft.trim() && !blocked && !this.resting
           ? html`<p class="meta" data-testid="agent-allowance">
               Nothing is sent until you choose Send. Send starts one turn as
               you${
@@ -2423,7 +3038,10 @@ export class PreloopAgentPanel extends LitElement {
             ? html`<sl-button
                 size="small"
                 data-testid="agent-new-conversation"
-                @click=${() => this.newConversation()}
+                @click=${() => {
+                  this.newConversation();
+                  this.prepare();
+                }}
                 >New conversation</sl-button
               >`
             : nothing
@@ -2455,13 +3073,12 @@ export class PreloopAgentPanel extends LitElement {
               </button>`
             : nothing
         }
-        ${!ended && access.effective_tools?.includes('preloop_code_mode') && access.effective_tools.includes('preloop_call') ? html`<sl-button size="small" data-testid="agent-dry-run" ?disabled=${!this.draft.trim() || !!blocked} @click=${() => void this.send(true)}>Dry run</sl-button>` : nothing}
+        ${!ended && access.effective_tools?.includes('preloop_code_mode') && access.effective_tools.includes('preloop_call') ? html`<sl-button size="small" data-testid="agent-dry-run" ?disabled=${!this.draft.trim() || !!blocked || this.resting} @click=${() => void this.send(true)}>Dry run</sl-button>` : nothing}
         <sl-button
           variant=${this.events?.holds.some((h) => h.status === 'held') || ['preview', 'awaiting', 'applying'].includes(events?.plan?.status ?? '') ? 'default' : 'primary'}
           size="small"
           data-testid="agent-send"
-          ?disabled=${!this.draft.trim() || !!blocked || ended}
-          ?loading=${this.sending}
+          ?disabled=${!this.draft.trim() || !!blocked || ended || this.resting}
           @click=${() => void this.send()}
           >Send</sl-button
         >
@@ -2487,6 +3104,21 @@ export class PreloopAgentPanel extends LitElement {
         ]
           .filter(Boolean)
           .join(' · ')}
+        ${
+          this.conversationId && !ended
+            ? html`<button
+                class="link jump"
+                type="button"
+                data-testid="agent-new"
+                @click=${() => {
+                  this.startFresh('');
+                  this.prepare();
+                }}
+              >
+                New conversation
+              </button>`
+            : nothing
+        }
         ${
           events && !this.stream.following
             ? html`<button
@@ -2523,17 +3155,19 @@ export class PreloopAgentPanel extends LitElement {
             : nothing
         }
       </div>`;
+    else if (!access && this.asked) body = this.renderTranscript();
     else if (!access)
       body = html`<div class="transcript" aria-busy="true">
         <div class="skeleton" style="width:70%"></div>
         <div class="skeleton"></div>
         <div class="skeleton"></div>
       </div>`;
-    else if (!access.available && !this.conversationId)
+    else if (!access.available && !this.resting && !this.conversationId)
       body = this.renderUnavailable(access);
     else
       body = html`${this.renderTranscript()}
-      ${access.available ? this.renderFooter(access) : this.renderUnavailable(access)}`;
+      ${access.available ? nothing : this.renderUnavailable(access)}
+      ${access.available || this.resting ? this.renderFooter(access) : nothing}`;
     return html`<aside
         data-console-panel
         data-layout=${this.layout}
@@ -2556,6 +3190,9 @@ export class PreloopAgentPanel extends LitElement {
         ?hidden=${!this.open}
       >
         ${this.open ? html`${this.renderHeader()}${body}` : nothing}
+        <span class="spoken" role="status" data-testid="agent-step"
+          >${this.announced}</span
+        >
       </aside>
       ${
         this.open &&

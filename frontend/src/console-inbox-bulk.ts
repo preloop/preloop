@@ -1,17 +1,18 @@
 /**
  * Bulk decisions and the new-since-last-visit dot of the console Inbox.
  *
- * Only rows a person can decide from the row itself are selectable: a plain
- * approval (no required reason, no answer form, not a question, not their own
- * request) and an undecided extension. Anything that needs a reason, an
- * answer or a version choice is decided one at a time.
+ * Every row this person may dismiss is selectable. Only rows a person can
+ * decide from the row itself can also be decided together: a plain approval
+ * (no required reason, no answer form, not a question, not their own request)
+ * and an undecided extension. Anything that needs a reason, an answer or a
+ * version choice is decided one at a time.
  */
 import { visibleLine } from './utils/visible-text';
 import { decideApprovalsBatch } from './api';
 import { hasDecisionFacts, type InboxRow } from './console-inbox-item';
 import type { Selection } from './components/extension-evidence';
 
-export type BulkChoice = 'approve' | 'deny' | 'review';
+export type BulkChoice = 'approve' | 'deny' | 'review' | 'dismiss';
 
 interface ApprovalLike {
   request_id?: string;
@@ -35,6 +36,13 @@ interface DiscoveryLike {
   decision_revision?: number;
   content_hash?: string;
   effective_state?: string;
+}
+
+/** Whether a row can be selected: to decide it, or to dismiss it. */
+export function selectable(row: InboxRow): boolean {
+  return (
+    row.state === 'waiting' && (!!row.can_dismiss || bulkKind(row) !== null)
+  );
 }
 
 /** Whether a row can join a bulk decision at all. */
@@ -88,9 +96,13 @@ export function extensionSelection(row: InboxRow): Selection | undefined {
 
 /** Held calls and extension reviews require separate confirmations. */
 export function bulkChoices(rows: readonly InboxRow[]): BulkChoice[] {
+  const dismiss: BulkChoice[] =
+    rows.length && rows.every((row) => row.can_dismiss) ? ['dismiss'] : [];
   const kinds = new Set(rows.map(bulkKind));
-  if (kinds.size !== 1 || kinds.has(null)) return [];
-  return kinds.has('extension') ? ['review'] : ['deny', 'approve'];
+  if (kinds.size !== 1 || kinds.has(null)) return dismiss;
+  return kinds.has('extension')
+    ? [...dismiss, 'review']
+    : [...dismiss, 'deny', 'approve'];
 }
 
 /** A readable name for a confirm dialog or a failure line. */
@@ -112,7 +124,7 @@ export interface BulkOutcome {
 /** The batch writer only handles approval requests. */
 export async function runBulk(
   rows: readonly InboxRow[],
-  choice: Exclude<BulkChoice, 'review'>
+  choice: Exclude<BulkChoice, 'review' | 'dismiss'>
 ): Promise<BulkOutcome> {
   const outcome: BulkOutcome = { done: [], failed: [], lost: [] };
   const approvals = rows.filter((row) => bulkKind(row) === 'approval');
@@ -174,7 +186,7 @@ export function seenKey(row: InboxRow): string {
 
 const KEYS_STORAGE_KEY = 'preloop.inbox.letterKeys';
 
-/** Whether J, K, A, D and X act in the Inbox. On until turned off here. */
+/** Whether J, K, A, D, E and X act in the Inbox. On until turned off here. */
 export function letterKeysOn(): boolean {
   try {
     return window.localStorage.getItem(KEYS_STORAGE_KEY) !== 'off';

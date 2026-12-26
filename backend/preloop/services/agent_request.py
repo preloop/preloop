@@ -33,6 +33,7 @@ from preloop.plugins.account_hooks import VISIBLE_FLOW, filter_viewable
 from preloop.schemas.invitation import InvitationCreate
 from preloop.services.action_catalogue import definitions
 from preloop.services.agent_plans import BUILDERS
+from preloop.services.usage_token_details import coerce_token_count
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +148,9 @@ def content_allowed(
     the turn. It is checked here against the same stored rules the gateway
     applies to a request, before anything leaves the server. Only a clean
     allow passes: a rule that denies, holds, redacts or only reports, a
-    detector that cannot run and any failure all mean no reading. The turn
+    detector that cannot run and any failure all mean no reading. No
+    classifier runs here, so an enabled rule that names one means no reading
+    whatever it says to do when its classifier is unavailable. The turn
     still runs, through the gateway, which applies and records the rule.
 
     Args:
@@ -168,10 +171,18 @@ def content_allowed(
             rules = policy.merge_model_io_rules(
                 rules, policy.compile_model_io_rules(sensitive, managed_agent_id=None)
             )
-        if not any(
-            rule.enabled and str(rule.target) == "model.request" for rule in rules
-        ):
+        applied = [
+            rule
+            for rule in rules
+            if rule.enabled and str(rule.target) == "model.request"
+        ]
+        if not applied:
             return True
+        if any(rule.uses_classifier() for rule in applied):
+            # No classifier is run for a reading, only for the turn. What
+            # the rule does when its classifier is unavailable does not
+            # apply: the classifier has not looked at this request.
+            return False
         decision = policy.evaluate_model_io(
             rules=rules,
             target="model.request",
@@ -189,7 +200,10 @@ def content_allowed(
     except Exception:  # noqa: BLE001 - an unreadable policy allows nothing
         logger.info("Request reading skipped: content rules could not be checked")
         return False
-    return decision.action == "allow" and not decision.redactions
+    unavailable = (decision.detector_summary or {}).get(
+        policy.CLASSIFIER_UNAVAILABLE_KEY
+    )
+    return decision.action == "allow" and not decision.redactions and not unavailable
 
 
 def _provider(model: models.AIModel, kwargs: dict[str, Any]) -> Any:
@@ -217,7 +231,8 @@ def _complete(
     day at its worst case before it runs and settled to its real cost
     afterwards, like any other request of the agent. On a built-in model it
     goes through the same hosted meter as every other hosted call, so the
-    account's allowance pays. Without that meter it is not made.
+    account's allowance pays. Without that meter, or for an
+    account it does not cover, it is not made.
 
     Where the account's own key pays, the request needs no price and nothing
     is reserved or capped, as for every other request of that model. It
@@ -231,15 +246,16 @@ def _complete(
         resolve_model_call_credentials,
     )
     from preloop.services.model_gateway_budget_enforcer import (
+        agent_tariff_rates,
         maximum_agent_cost,
         pays_for_own_model,
         uses_agent_hosted_tariff,
     )
     from preloop.services.model_pricing import (
-        _estimate_cost_from_pricing,
         _get_configured_pricing,
     )
     from preloop.services.pricing_overrides import resolve_pricing_override
+    from preloop.services.upstream_errors import provider_refused
     from preloop.services.model_runtime_resolver import effective_gateway_alias
 
     call = {"max_tokens": MAX_OUTPUT_TOKENS}
@@ -258,7 +274,12 @@ def _complete(
     if hosted and (meter is None or not meter.applies(model)):
         return False, None
     try:
-        maximum = Decimal(0) if own_key else maximum_agent_cost(model, call, override)
+        # The messages bound the input, and the call sends this output limit.
+        maximum = (
+            Decimal(0)
+            if own_key
+            else maximum_agent_cost(model, {**call, "messages": messages}, override)
+        )
         creds = resolve_model_call_credentials(model, db=db)
         kwargs = build_aux_kwargs(
             model,
@@ -298,6 +319,14 @@ def _complete(
         return False, None
     measured: Decimal | None = None
     text: str | None = None
+    sent = made = False
+
+    def send() -> Any:
+        """Call the provider, noting that it may charge from here on."""
+        nonlocal sent, made
+        sent = made = True
+        return _provider(model, kwargs)
+
     try:
         if hosted:
             reservation = meter.prepare(
@@ -308,9 +337,11 @@ def _complete(
                 owns_session=False,
             )
             identifier = getattr(reservation, "identifier", None)
-            response = reservation.invoke(
-                lambda: _provider(model, kwargs), stream=False
-            )
+            if reservation is None:
+                # The meter does not cover this account, so nothing is read.
+                agent_reservation.settle(db, key, Decimal(0))
+                return False, None
+            response = reservation.invoke(send, stream=False)
             if isinstance(identifier, UUID):
                 measured = agent_reservation.hosted_actual(
                     db,
@@ -318,26 +349,47 @@ def _complete(
                     reservation_id=identifier,
                 )
         else:
-            response = _provider(model, kwargs)
-            usage = getattr(response, "usage", None)
-            pricing = override or _get_configured_pricing(model)
-            if usage is not None and pricing:
-                estimate = _estimate_cost_from_pricing(
-                    pricing,
-                    prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
-                    completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
-                    total_tokens=int(getattr(usage, "total_tokens", 0) or 0),
-                )
-                if estimate is not None:
-                    measured = Decimal(str(estimate))
+            response = send()
+        if measured is None:
+            rates = (
+                agent_tariff_rates(model)
+                if hosted
+                else override or _get_configured_pricing(model)
+            )
+            measured = _reported_cost(getattr(response, "usage", None), rates)
         content = response.choices[0].message.content
         text = content if isinstance(content, str) else None
-    except Exception:  # noqa: BLE001 - a failed reading grants nothing
+    except Exception as exc:  # noqa: BLE001 - a failed reading grants nothing
         logger.info("Request reading failed; the turn runs without a grant")
         db.rollback()
-    # Unknown usage stays reserved at its worst case, as for any request.
-    agent_reservation.settle(db, key, measured)
-    return True, text
+        # A provider that refused the request generated nothing.
+        sent = sent and not provider_refused(exc)
+    # The hold ends here on every path. Nothing is charged for a request that
+    # was not sent. Usage nobody can confirm is charged at the worst case.
+    if measured is None and not sent:
+        measured = Decimal(0)
+    agent_reservation.settle(db, key, measured, unknown=measured is None)
+    return made, text
+
+
+def _reported_cost(usage: Any, rates: dict[str, Any] | None) -> Decimal | None:
+    """Price the usage of a whole answer, or return None without a full count."""
+    from preloop.services.model_pricing import _estimate_cost_from_pricing
+
+    prompt_tokens, completion_tokens, total = (
+        coerce_token_count(getattr(usage, name, None)) or 0
+        for name in ("prompt_tokens", "completion_tokens", "total_tokens")
+    )
+    # An adapter writes 0 for a counter the provider left out.
+    if not rates or not prompt_tokens or not completion_tokens:
+        return None
+    cost = _estimate_cost_from_pricing(
+        rates,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=max(total, prompt_tokens + completion_tokens),
+    )
+    return None if cost is None else Decimal(str(cost))
 
 
 def parse(raw: str | None) -> Reading | None:

@@ -47,7 +47,13 @@ import { disclose } from '../../console-motion';
 import { enterConsolePage } from '../../console-transition';
 import { Router } from '../../router';
 import { agentSetupHelp } from '../../components/agent-setup-help';
-import { findWords } from '../../components/agent-ask';
+import { agentDayNotice } from '../../components/agent-day';
+import {
+  askPreloopAgent,
+  findWords,
+  PENDING_ASK_MS,
+  prepareAgent,
+} from '../../components/agent-ask';
 import { DOCS_SITE } from '../../console-docs-search';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
@@ -127,6 +133,11 @@ export class StartView extends LitElement {
   @state() private preview?: PlanPreview;
   @state() private previewFailed = false;
   @state() private stopping?: OutcomeChoice;
+  /** Words for the agent; they stay until the server has them. */
+  @state() private words = '';
+  @state() private asking = false;
+  /** Why the agent takes no words today. */
+  @state() private agentClosed = '';
   private previewAbort?: AbortController;
   private abort = new AbortController();
   private unwatch?: () => void;
@@ -322,6 +333,53 @@ export class StartView extends LitElement {
       .reach {
         display: none;
       }
+      .ask {
+        margin-top: var(--sl-spacing-x-large);
+        padding-top: var(--sl-spacing-large);
+        border-top: 1px solid var(--console-hairline);
+      }
+      .ask.first {
+        margin: 0 0 var(--sl-spacing-large);
+        padding: var(--sl-spacing-large);
+        border: 0;
+        border-radius: var(--sl-border-radius-large);
+        background: var(--console-surface);
+      }
+      .ask.first textarea {
+        background: var(--console-page);
+      }
+      .ask h2 {
+        margin: 0;
+        font-size: var(--console-text-card-title);
+        font-weight: 600;
+      }
+      .ask p {
+        margin: 4px 0 var(--sl-spacing-small);
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .ask-row {
+        display: flex;
+        align-items: flex-end;
+        gap: var(--sl-spacing-small);
+      }
+      .ask textarea {
+        flex: 1;
+        min-width: 0;
+        box-sizing: border-box;
+        min-height: 64px;
+        resize: vertical;
+        font: inherit;
+        color: inherit;
+        background: var(--console-surface);
+        border: 1px solid var(--console-hairline);
+        border-radius: 4px;
+        padding: 8px 10px;
+      }
+      .ask textarea:focus-visible {
+        outline: 2px solid var(--sl-color-primary-600);
+        outline-offset: 1px;
+      }
       .denied {
         background: var(--console-surface);
         border-radius: var(--sl-border-radius-large);
@@ -378,6 +436,18 @@ export class StartView extends LitElement {
         .below {
           width: 100%;
         }
+        .ask-row {
+          flex-direction: column;
+          align-items: stretch;
+        }
+        .ask textarea {
+          flex: none;
+          /* A phone zooms the page into a smaller field. */
+          font-size: 16px;
+        }
+        .ask sl-button {
+          --sl-input-height-medium: 44px;
+        }
         .card {
           min-height: 44px;
         }
@@ -418,6 +488,8 @@ export class StartView extends LitElement {
     this.outcomes = undefined;
     this.reloadStart = undefined;
     this.selected = new Set();
+    this.words = '';
+    this.asking = false;
     this.saving = false;
     this.readError = false;
   }
@@ -437,6 +509,7 @@ export class StartView extends LitElement {
         validPlan(this.outcomes)
           ? [...this.selected].filter((choice) => !this.chosen(choice))
           : [];
+      const { words } = this;
       this.abort.abort();
       this.clearPlan();
       this.scopeLost = true;
@@ -453,6 +526,7 @@ export class StartView extends LitElement {
         // A different grant list may get a new plan, never the old picks.
         const { scope } = cache;
         if (!sameReader(cache, next)) return;
+        if (sameScope(scope, next.scope)) this.words = words;
         this.watch(next);
         void this.reload(
           next,
@@ -646,6 +720,106 @@ export class StartView extends LitElement {
     if (!findWords('')) window.open(DOCS_SITE, '_blank', 'noopener,noreferrer');
   }
 
+  /** The panel is there, and this is still the session it was drawn for. */
+  private agentHere(): boolean {
+    const session = currentConsoleSession();
+    return !!session?.enabled && !!session.agentOffered;
+  }
+
+  private ask(trigger: HTMLElement): void {
+    const text = this.words.trim();
+    if (!text || this.asking || this.agentClosed || !this.agentHere()) return;
+    const { signal } = this.abort;
+    const cache = currentConsoleSession()?.cache;
+    let settled = false;
+    const settle = (sent: boolean): void => {
+      if (settled || signal.aborted) return;
+      settled = true;
+      this.asking = false;
+      if (sent && this.words.trim() === text) this.words = '';
+      if (!sent) void this.checkAgentDay();
+    };
+    this.asking = true;
+    // A panel that never loads must not hold the words.
+    window.setTimeout(() => settle(false), PENDING_ASK_MS);
+    askPreloopAgent({
+      text,
+      fresh: true,
+      send: true,
+      trigger,
+      current: () => currentConsoleSession()?.cache === cache,
+      settled: settle,
+    });
+  }
+
+  /** The box must not take words the agent would only refuse. */
+  private async checkAgentDay(): Promise<void> {
+    if (!this.agentHere()) return;
+    const { signal } = this.abort;
+    const notice = await agentDayNotice(signal);
+    if (!signal.aborted) this.agentClosed = notice;
+  }
+
+  /** Nothing is left to choose, so the box is the way forward and goes first. */
+  private get allChosen(): boolean {
+    return OUTCOME_CARDS.every((card) => this.chosen(card.choice));
+  }
+
+  /** The person's own words, for a need that is not one of the cards. */
+  private renderAsk(): unknown {
+    if (!this.agentHere()) return nothing;
+    return html`<section
+      class=${this.allChosen ? 'ask first' : 'ask'}
+      data-testid="start-ask"
+    >
+      <h2 id="start-ask-title">
+        ${this.allChosen ? 'What do you need next?' : 'Need something else?'}
+      </h2>
+      <p id="start-ask-line">
+        Describe what you need in your own words. The Preloop agent answers in a
+        panel on this page.
+      </p>
+      <div class="ask-row">
+        <textarea
+          aria-labelledby="start-ask-title"
+          aria-describedby="start-ask-line"
+          placeholder="What do you want Preloop to do?"
+          .value=${this.words}
+          @focus=${() => {
+            if (!this.agentHere()) return;
+            prepareAgent();
+            void this.checkAgentDay();
+          }}
+          @input=${(event: Event) => {
+            this.words = (event.target as HTMLTextAreaElement).value;
+            if (this.words && this.agentHere()) prepareAgent();
+          }}
+          @keydown=${(event: KeyboardEvent) => {
+            if (event.key !== 'Enter' || event.shiftKey || event.isComposing)
+              return;
+            event.preventDefault();
+            this.ask(event.currentTarget as HTMLElement);
+          }}
+        ></textarea>
+        <sl-button
+          variant="primary"
+          ?disabled=${!this.words.trim() || !!this.agentClosed}
+          ?loading=${this.asking}
+          @click=${(event: Event) =>
+            this.ask(event.currentTarget as HTMLElement)}
+          >Send</sl-button
+        >
+      </div>
+      ${
+        this.agentClosed
+          ? html`<p role="status" data-testid="start-ask-closed">
+              ${this.agentClosed}
+            </p>`
+          : nothing
+      }
+    </section>`;
+  }
+
   private renderStepState(step: PlanStep | undefined): unknown {
     if (!step) return nothing;
     const need = TEAM_STEPS[step.key]?.need ?? '';
@@ -813,6 +987,7 @@ export class StartView extends LitElement {
         </div>
         ${denied ? nothing : next('beside')}
       </header>
+      ${this.allChosen ? this.renderAsk() : nothing}
       ${
         denied
           ? html`<div class="denied" role="status">
@@ -897,6 +1072,7 @@ export class StartView extends LitElement {
                 @outcome-stop-stale=${this.scoped(() => void this.read())}
               ></outcome-stop>`
       }
+      ${this.allChosen ? nothing : this.renderAsk()}
     </div>`;
   }
 }

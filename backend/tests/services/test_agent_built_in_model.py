@@ -695,7 +695,6 @@ def test_own_model_on_server_credentials_stays_priced_and_capped(
     auth = runtime_auth(rig, row)
     assert reserve_agent_request(rig.db, auth, rig.model, {})
     assert ledger.charged(rig.db, row.account_id, rig.user.id) > Decimal(0)
-    monkeypatch.setattr(ledger, "charged", lambda *_: Decimal(1))
     monkeypatch.setattr(ledger, "day_totals", lambda *_: (Decimal(1), Decimal(0)))
     assert rig.state()["reason"] == "daily_cap"
     with pytest.raises(BudgetDenialError):

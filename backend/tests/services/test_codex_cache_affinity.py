@@ -194,6 +194,7 @@ def _stub_service(turn_state: Optional[str]) -> SimpleNamespace:
         last_usage_id=None,
         codex_turn_state=turn_state,
         flush_deferred_stream_record=lambda: None,
+        agent_seconds_left=lambda: None,
     )
 
 

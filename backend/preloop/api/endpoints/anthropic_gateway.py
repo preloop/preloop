@@ -346,6 +346,7 @@ def create_message(
             media_type="text/event-stream",
             headers=_response_headers(service) or None,
             on_complete=service.flush_deferred_stream_record,
+            max_seconds=service.agent_seconds_left(),
         )
     result = _run(
         auth_context,

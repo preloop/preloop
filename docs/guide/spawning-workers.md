@@ -108,6 +108,80 @@ for delivery channels. Delivery inspection is tracked in
 before another turn boundary and leave its note undelivered; timing changes
 are tracked in [#1551](https://github.com/preloop/preloop/issues/1551).
 
+## Answer a worker's question
+
+A supervised worker asks with
+`preloop sessions complete --state needs_owner --question "..."`. The question
+waits in the Inbox. An answer follows the same plan as a decision on an
+approval, see
+[What a decision does next](approvals/async-approvals.md#what-a-decision-does-next).
+The Inbox row carries it as `if_decided`:
+
+1. **`reply`**: the worker is still running and reads the answer itself.
+2. **`prompt_parent`**: the session that started the worker takes the answer as
+   a prompt now, without anybody typing.
+3. **`resume`**: the worker has ended, and its own session is resumed with the
+   answer.
+4. **`start`**: the worker cannot be resumed, so a new session of the same agent
+   starts in the worker's directory. Its first prompt holds the task, the
+   question and the answer.
+5. **`hold`**: nothing can start now. The answer is kept as a note for the
+   session named on the row.
+
+When nobody runs above the worker any more and the worker cannot continue
+either, the session that started it is resumed with the answer if it can be.
+
+`POST /api/v1/console/inbox/workers/{spawn_id}/answer` takes the answer, the
+`outcome_id` of the question and an optional
+`continue_with: {action, session_id}` that names one of the listed
+alternatives. `{"action": "hold"}` records the answer and starts nothing. The
+response carries the receipt as `continuation`. A repeated answer sends nothing
+and returns the first receipt with HTTP 200. A choice the row does not list is
+refused with HTTP 422. An answer that nothing could take, not even as a note,
+is refused with HTTP 409 and the question keeps waiting.
+
+A worker that is resumed or started again gets a new record under the same
+parent and task. Its earlier record is closed and takes no further result. This
+has three effects:
+
+- The prompt ends with the command the worker reports with:
+  `preloop sessions complete --session <id> --state clean --summary "..."`,
+  where `<id>` is the new record. Only the session of that run may report on
+  it, and only while it runs.
+- When the worker was started with `--task`, an earlier question of that task
+  leaves the Inbox, because the task has a newer run.
+- The parent session, if it is still open, gets a note that the worker runs
+  again and why, so that it does not start the task a second time. The note is
+  written once the prompt that continues the worker was accepted. A prompt that
+  is refused leaves no record and no note.
+
+No supervisor process watches a continued worker. Its record ends when the turn
+that the answer started ends. If the worker did not report by then, it shows as
+ended without a report. If the harness could not start or resume the session at
+all, the new record is removed and the earlier question waits again. A resume
+that fails this way is replaced once by a new session where one can start.
+
+The machine must match. `preloop spawn` records the host a worker ran on, and a
+worker is resumed or restarted only by an agent that was enrolled on that same
+host. Hostnames are compared by their first label, so `example-host` and
+`example-host.example.com` match. When the hosts differ, or either is unknown,
+nothing is resumed or started there and the row says so.
+
+Whoever answers must be allowed to start sessions of that agent. Otherwise the
+answer is kept as a note and the row says why.
+
+A resumed or restarted worker runs under Agent Control, with the settings of
+the agent's Agent Control plugin and not those of the terminal that first
+started it. For Codex this matters: a turn that Agent Control starts uses the
+plugin's `codex_sandbox_mode`, which is `workspace-write` without network
+access unless you changed it. In that sandbox the worker can edit its
+directory, but `preloop sessions complete` cannot reach Preloop, so the
+continued worker shows as ended without a report. Its work is still in the
+session, which the row links to. The plugin has no setting for network access
+alone: `codex_sandbox_mode` set to `danger-full-access`, together with
+`codex_allow_full_access`, lets a continued worker report, and gives up the
+sandbox for every turn Agent Control starts on that machine.
+
 ## Codex and Cursor conductors
 
 Use the spawn wrapper when the harness cannot export environment variables from

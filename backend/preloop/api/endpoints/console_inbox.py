@@ -1,25 +1,36 @@
 """Routed Inbox reads shared by the console Inbox, Home and the badge."""
 
+import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import Any, Literal
 from uuid import UUID
 
-import anyio
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.approval_credentials import (
+    decision_endpoint,
     is_pairing_key,
     key_has_decision_scope,
 )
 from preloop.api.auth.permissions import get_user_permissions
 from preloop.api.endpoints.console_navigation import operator_id, reader_id
-from preloop.api.endpoints.operator_notes import CONTROL_PERMISSION, _create_note
-from preloop.api.managed_credentials import is_managed_execution_credential
+from preloop.api.endpoints.operator_notes import CONTROL_PERMISSION
+from preloop.api.managed_credentials import (
+    is_managed_execution_credential,
+    is_runtime_key,
+)
 from preloop.models import models
 from preloop.models.crud import (
     console_inbox,
@@ -28,19 +39,29 @@ from preloop.models.crud import (
     crud_attention_dismissal,
     session_supervision,
 )
+from preloop.models.crud.agent_control_command import is_hook_prompt
 from preloop.models.db.session import get_db_session
 from preloop.models.gateway_usage import PRICE_GAP_ITEM_ID_MAX_LENGTH
+from preloop.models.schemas.approval_request import (
+    ContinuationReceipt,
+    ContinueWith,
+)
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.plugins.base import get_plugin_manager
-from preloop.schemas.agent_control import AgentControlSendMessageRequest
-from preloop.schemas.operator_notes import OperatorNoteCreate
-from preloop.services import operator_notes, worker_inbox
+from preloop.services import (
+    continuation,
+    continuation_workers,
+    inbox_dismissal,
+    operator_notes,
+    worker_inbox,
+)
 from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_RUNTIME_SESSIONS,
     build_account_event,
     emit_account_event,
 )
-from preloop.services.member_scope import ensure_session_visible, own_work_user_id
+from preloop.services.authentication_policy import require_account_step_up
+from preloop.services.member_scope import own_work_user_id
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     members_have_full_access,
@@ -100,6 +121,8 @@ class InboxCount(BaseModel):
     #: What other people decide, in the state asked for. Never in ``waiting``.
     for_others: int = 0
     partial: bool = False
+    #: Worker rows that need nobody any more. Never in ``waiting``.
+    earlier: int = 0
     decided: int
     mine: int
     by_kind: dict[str, int]
@@ -257,7 +280,7 @@ def read_inbox(
     cursor: str | None = Query(None, max_length=CURSOR_LIMIT),
     limit: int = Query(50, ge=1, le=50),
     routed: Literal["me", "others"] | None = None,
-    group: Literal["requests", "problems"] | None = None,
+    group: Literal["requests", "problems", "earlier"] | None = None,
     user: models.User = Depends(get_current_active_user),
     _operator: UUID | None = Depends(reader_id),
     db: Session = Depends(get_db_session),
@@ -267,7 +290,10 @@ def read_inbox(
     Authorization and routing apply before sorting, counting and paging.
     ``routed=me`` keeps only requests whose rule names the caller or one of
     their teams. ``routed=others`` lists the requests that other people decide,
-    for a caller who may see them. ``group`` keeps what a person must decide, or the problems.
+    for a caller who may see them. ``group`` keeps what a person must decide, the
+    problems, or what needs nobody any more (``earlier``). A settled item is
+    in no other group. A search for its exact id finds it in any group.
+    ``q`` also matches the exact id of a request (``approval:<id>``).
     """
     _check_search(q)
     try:
@@ -394,6 +420,14 @@ class WorkerAnswerRequest(BaseModel):
     outcome_id: UUID = Field(
         description="The declaration being answered (`evidence.outcome_id`)."
     )
+    continue_with: ContinueWith | None = Field(
+        default=None,
+        description=(
+            "How the answer continues the work. Omit it for the default the "
+            "item shows in if_decided. A value the item does not list is "
+            "refused with 422."
+        ),
+    )
 
 
 class WorkerAnswerTarget(BaseModel):
@@ -410,7 +444,12 @@ class WorkerAnswerReceipt(BaseModel):
     """Where an answer went and how it will be read."""
 
     item_id: str
-    delivered_to: WorkerAnswerTarget
+    delivered_to: WorkerAnswerTarget | None = Field(
+        description=(
+            "The session the answer went to. For a new session, the worker it "
+            "continues. Null when the answer was recorded only."
+        )
+    )
     delivery: Literal["prompt", "note"] = Field(
         description=(
             "prompt: runs as a turn of that session. "
@@ -425,62 +464,53 @@ class WorkerAnswerReceipt(BaseModel):
         default=None, description="Why it is queued, or why it is a note."
     )
     state: str = Field(description="Delivery state of the note or prompt.")
+    continuation: ContinuationReceipt = Field(
+        description=(
+            "What the answer did next. A repeated answer returns this same receipt."
+        )
+    )
 
 
-def _send_answer(
+def _answer_receipt(
     db: Session,
-    *,
-    request: Request,
-    current_user: models.User,
-    way: worker_inbox.AnswerDelivery,
-    session_id: UUID,
-    text: str,
-) -> tuple[models.AgentControlCommand, bool, str | None]:
-    """Deliver an answer the way :func:`worker_inbox.answer_delivery` chose.
+    account_id: str,
+    item: str,
+    spawn: models.SessionSpawn,
+    stored: dict[str, Any],
+) -> WorkerAnswerReceipt:
+    """Build the response of the answer route from a stored receipt.
 
-    A prompt takes the server path behind the Agent Control prompt endpoint,
-    which the mobile apps use, so every client delivers an answer alike.
+    Args:
+        db: Database session.
+        account_id: Account of the reader.
+        item: The Inbox item id.
+        spawn: The invocation that asked.
+        stored: The receipt, as kept with the answer.
 
     Returns:
-        The stored command or note, whether it is queued, and why.
+        The response, the same for the first answer and for every repeat.
     """
-    if way.mode == "note":
-        note = _create_note(
-            db,
-            request=request,
-            current_user=current_user,
-            payload=OperatorNoteCreate(text=text, runtime_session_id=session_id),
-            route_session=False,
-            commit=False,
+    receipt = {key: value for key, value in stored.items() if key != "answer"}
+    command_id = receipt.get("command_id")
+    record = (
+        crud_agent_control_command.readable_by(
+            db, account_id=account_id, command_id=command_id
         )
-        return note, False, way.reason
-    from preloop.api.endpoints.agent_control import _route_managed_agent_prompt
-
-    # This handler runs on the threadpool; the prompt route is asynchronous.
-    sent = anyio.from_thread.run(
-        partial(
-            _route_managed_agent_prompt,
-            agent_id=str(way.agent_id),
-            request=AgentControlSendMessageRequest(
-                message=text,
-                target_session_id=session_id,
-                metadata={"source": "console"},
-            ),
-            current_user=current_user,
-            db=db,
-        )
+        if command_id
+        else None
     )
-    record = crud_agent_control_command.get_for_consumer(
-        db,
-        account_id=current_user.account_id,
-        managed_agent_id=sent.managed_agent_id,
-        command_id=sent.command_id,
+    target = continuation_workers.delivered_to(receipt, spawn)
+    # A terminal's hooks read a prompt from a flagged note row.
+    note = record is None or (record.kind == "note" and not is_hook_prompt(record))
+    return WorkerAnswerReceipt(
+        item_id=item,
+        delivered_to=WorkerAnswerTarget(**target) if target else None,
+        delivery="note" if note else "prompt",
+        queued=not note and receipt.get("state") == continuation.QUEUED,
+        reason=receipt.get("reason"),
+        state=operator_notes.note_state(record) if record is not None else "recorded",
+        continuation=ContinuationReceipt.model_validate(receipt),
     )
-    if record is None:
-        raise HTTPException(409, "The answer was not recorded. Check the session.")
-    queued = sent.delivery == "queued"
-    reason = sent.delivery_message or sent.control_offline_reason or way.reason
-    return record, queued, reason if queued else None
 
 
 @router.post("/inbox/workers/{spawn_id}/answer")
@@ -494,10 +524,12 @@ def answer_worker(
 ) -> WorkerAnswerReceipt:
     """Send the owner's answer to the agent that can continue the work.
 
-    A running worker reads it itself. A worker that has exited is not resumed:
-    the answer goes to the session that started it. It is delivered as a prompt,
-    also in the middle of a turn, and as an operator note only when no managed
-    agent can take a prompt for that session.
+    The item says in ``if_decided`` what the answer does: a running worker
+    reads it itself; else the session that started it takes it as a prompt;
+    else the worker's own session is resumed, or a new one starts in its
+    directory; else the answer is kept as a note. ``continue_with`` picks one
+    of the listed alternatives. A repeated answer sends nothing and returns
+    the first receipt.
     """
     ensure_permission_in_oss(db, current_user, CONTROL_PERMISSION)
     ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
@@ -516,6 +548,18 @@ def answer_worker(
         raise HTTPException(404, "Worker not found")
     item = worker_inbox.item_id(spawn.id)
     outcome = session_supervision.latest_outcome(db, spawn.id)
+    earlier = crud_attention_dismissal.get_by_item(
+        db, account_id=current_user.account_id, item_id=item
+    )
+    if outcome is not None and outcome.id == payload.outcome_id:
+        first = continuation_workers.receipt_in(
+            earlier.fingerprint if earlier else None, outcome.id
+        )
+        if first is not None and item not in console_inbox.waiting_workers(
+            db, current_user, inbox_access(db, current_user), [spawn.id]
+        ):
+            # Answered already, by this person or another: nothing is sent.
+            return _answer_receipt(db, account_id, item, spawn, first)
     if (
         outcome is None
         or outcome.id != payload.outcome_id
@@ -527,33 +571,36 @@ def answer_worker(
         )
     ):
         raise HTTPException(409, "This question is no longer waiting for an answer")
-    target = worker_inbox.visible_target(db, current_user, spawn)
-    if target is None:
+    choice = (
+        {
+            "action": payload.continue_with.action,
+            "session_id": str(payload.continue_with.session_id)
+            if payload.continue_with.session_id
+            else None,
+        }
+        if payload.continue_with
+        else None
+    )
+    plan = continuation_workers.worker_plan(db, current_user, spawn)
+    if plan is None:
         raise HTTPException(409, "No session is left that could read the answer")
-    ensure_session_visible(db, current_user, target.session.id)
-    [reader] = session_supervision.sessions_by_id(db, account_id, [target.session.id])
-    way = worker_inbox.answer_delivery(db, account_id, reader)
-    if way.blocked is not None:
-        raise HTTPException(409, way.blocked)
-    text = worker_inbox.answer_text(spawn, outcome, target.kind, answer)
+    try:
+        plan.choose(choice)
+    except continuation.ChoiceError as error:
+        raise HTTPException(422, str(error)) from error
 
-    def record(reference: str) -> None:
+    def record(fingerprint: str) -> None:
         crud_attention_dismissal.upsert(
             db,
             account_id=current_user.account_id,
             item_id=item,
-            fingerprint=(
-                f"{session_supervision.ANSWER_PREFIX}{outcome.id}:{reference}"
-            ),
+            fingerprint=fingerprint,
             reason="fixed",
             dismissed_by_user_id=current_user.id,
         )
 
     # The prompt route commits, which ends the lock above. Claim the question
     # first, so that nobody else can answer it while this answer is sent.
-    earlier = crud_attention_dismissal.get_by_item(
-        db, account_id=current_user.account_id, item_id=item
-    )
     previous = (
         {
             "fingerprint": earlier.fingerprint,
@@ -564,17 +611,12 @@ def answer_worker(
         if earlier
         else None
     )
-    record(session_supervision.ANSWER_SENDING)
-    try:
-        sent, queued, reason = _send_answer(
-            db,
-            request=request,
-            current_user=current_user,
-            way=way,
-            session_id=target.session.id,
-            text=text,
-        )
-    except Exception:
+    record(
+        f"{session_supervision.ANSWER_PREFIX}{outcome.id}:"
+        f"{session_supervision.ANSWER_SENDING}"
+    )
+
+    def release() -> None:
         db.rollback()
         if previous is None:
             crud_attention_dismissal.delete_by_item(
@@ -584,8 +626,44 @@ def answer_worker(
             crud_attention_dismissal.upsert(
                 db, account_id=current_user.account_id, item_id=item, **previous
             )
+
+    try:
+        receipt = continuation_workers.answer_question(
+            db,
+            user=current_user,
+            request=request,
+            spawn=spawn,
+            outcome=outcome,
+            answer=answer,
+            choice=choice,
+        )
+    except continuation_workers.NobodyLeftError as error:
+        release()
+        raise HTTPException(
+            409, "No session is left that could read the answer"
+        ) from error
+    except continuation.ChoiceError as error:
+        release()
+        raise HTTPException(422, str(error)) from error
+    except Exception:
+        release()
         raise
-    record(str(sent.command_id))
+    stored = receipt.to_dict()
+    if receipt.state == continuation.FAILED:
+        # Nothing took the answer, not even as a note: the question waits on.
+        release()
+        raise HTTPException(
+            409,
+            {
+                "code": "answer_not_delivered",
+                "message": receipt.reason or "The answer could not be delivered.",
+                "continuation": stored,
+            },
+        )
+    if receipt.command_id is None:
+        # Recorded only: no prompt or note holds the words, so the row does.
+        stored["answer"] = answer
+    record(continuation_workers.answer_fingerprint(outcome.id, stored))
     emit_account_event(
         build_account_event(
             account_id=account_id,
@@ -595,11 +673,108 @@ def answer_worker(
             runtime_session_id=spawn.runtime_session_id,
         )
     )
-    return WorkerAnswerReceipt(
-        item_id=item,
-        delivered_to=WorkerAnswerTarget(**target.to_dict()),
-        delivery="note" if way.mode == "note" else "prompt",
-        queued=queued,
-        reason=reason,
-        state=operator_notes.note_state(sent),
+    return _answer_receipt(db, account_id, item, spawn, stored)
+
+
+#: Most items one dismissal takes, like one bulk decision.
+DISMISS_LIMIT = 200
+
+
+class InboxDismissItem(BaseModel):
+    """One item of the selection, as the person saw it."""
+
+    id: str = Field(
+        min_length=1, max_length=PRICE_GAP_ITEM_ID_MAX_LENGTH, pattern=r"^[^\x00]+$"
+    )
+    revision: str = Field(max_length=PRICE_GAP_ITEM_ID_MAX_LENGTH)
+
+
+class InboxDismissRequest(BaseModel):
+    """The items to dismiss."""
+
+    items: list[InboxDismissItem] = Field(min_length=1, max_length=DISMISS_LIMIT)
+
+
+class InboxDismissResult(BaseModel):
+    """What became of one item."""
+
+    id: str
+    result: inbox_dismissal.Outcome = Field(
+        description=(
+            "dismissed: closed by this request. already_decided: somebody, or "
+            "the deadline, was first. changed: it is not what the revision "
+            "showed, and stays as it is. forbidden: this person may not decide "
+            "it. not_found: it does not exist for this person."
+        )
+    )
+    by: str | None = Field(
+        None, description="Who decided or dismissed it first, when it may be named."
+    )
+    can_restore: bool = Field(
+        False,
+        description=(
+            "Undo with DELETE /api/v1/attention/dismissals/{id}. Never for "
+            "approvals and questions of a waiting caller."
+        ),
+    )
+
+
+class InboxDismissReceipt(BaseModel):
+    """One result per item, in the order sent."""
+
+    scope: str
+    results: list[InboxDismissResult]
+
+
+@router.post(
+    "/inbox/dismiss",
+    dependencies=[Depends(require_account_step_up("approval.decline"))],
+)
+@decision_endpoint
+def dismiss_inbox_items(
+    payload: InboxDismissRequest,
+    request: Request,
+    tasks: BackgroundTasks,
+    current_user: models.User = Depends(get_current_active_user),
+    _operator: UUID | None = Depends(reader_id),
+    db: Session = Depends(get_db_session),
+) -> InboxDismissReceipt:
+    """Close items without deciding them. This never starts or resumes work.
+
+    An approval or a question ends as cancelled. Whoever waits for it is told
+    that it was closed without a decision, and a parked run ends as cancelled.
+    A worker or advisory row is hidden until it changes. Whoever may decide or
+    answer an item may dismiss it, except the credential of an agent.
+    """
+    from preloop.api.endpoints import approval_requests
+
+    if is_runtime_key(vars(current_user).get("_auth_api_key")):
+        raise HTTPException(403, "Only a person can dismiss an item")
+
+    async def authorize_request(service: Any, row: models.ApprovalRequest) -> None:
+        await approval_requests._bind_plan_vote(service, request, current_user, row)
+
+    async def closed(row: models.ApprovalRequest) -> None:
+        await approval_requests._advance_security_maintenance(db, row)
+
+    seen: dict[str, str] = {}
+    for item in payload.items:
+        seen.setdefault(item.id, item.revision)
+    results = inbox_dismissal.dismiss(
+        db,
+        inbox_dismissal.Caller(
+            user=current_user,
+            access=inbox_access(db, current_user),
+            base_url=os.getenv("PRELOOP_URL", str(request.base_url).rstrip("/")),
+            channel=approval_requests._decision_channel(request, current_user),
+            authorize=authorize_request,
+            closed=closed,
+            later=tasks.add_task,
+        ),
+        list(seen.items()),
+    )
+    by_id = {result.id: result for result in results}
+    return InboxDismissReceipt(
+        scope=console_preference.scope_key(current_user, _operator),
+        results=[InboxDismissResult(**vars(by_id[item.id])) for item in payload.items],
     )

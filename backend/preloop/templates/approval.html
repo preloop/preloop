@@ -1018,7 +1018,7 @@
 
             // Expired requests get an explicit banner (issue #335).
             document.getElementById('expired-banner').style.display =
-                approvalData.status === 'expired' ? 'block' : 'none';
+                approvalData.status === 'expired' && approvalData.closed_reason !== 'session_ended' ? 'block' : 'none';
 
             displayHistory(approvalData.history || []);
 
@@ -1048,8 +1048,12 @@
                 const resolvedMessages = {
                     approved: 'This approval request has already been approved.',
                     declined: 'This approval request has already been declined.',
-                    expired: 'Expired: no response within the approval window.',
-                    cancelled: 'This approval request was cancelled.'
+                    expired: approvalData.closed_reason === 'session_ended'
+                        ? 'Expired: the session that asked has ended.'
+                        : 'Expired: no response within the approval window.',
+                    cancelled: approvalData.closed_reason === 'dismissed'
+                        ? `Dismissed${approvalData.dismissed_by ? ` by ${approvalData.dismissed_by}` : ''}. Nobody approved or declined it, and nothing was started.`
+                        : 'This approval request was cancelled.'
                 };
                 showResult(
                     approvalData.status === 'approved' ? 'success' : 'warning',

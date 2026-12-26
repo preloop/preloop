@@ -1153,6 +1153,7 @@
   "GET /api/v1/server-requests/{request_id}": "deny",
   "POST /api/v1/server-requests/{request_id}/withdraw": "deny",
   "POST /api/v1/server-requests/{request_id}/answer": "deny",
+  "POST /api/v1/console/inbox/dismiss": "deny",
   "POST /api/v1/console/inbox/workers/{spawn_id}/answer": "deny",
   "GET /api/v1/mcp/executions/availability": "deny",
   "GET /api/v1/mcp/executions/{execution_id}": "deny",

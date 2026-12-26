@@ -342,6 +342,381 @@ describe('inbox-worker', () => {
     await waitUntil(() => $(el, 'sl-textarea'));
   });
 
+  describe('what an answer does next (#3597)', () => {
+    const plan = (extra: Record<string, unknown> = {}) => ({
+      action: 'resume',
+      session_id: 'worker-session',
+      name: 'docs-1',
+      host: 'example-host',
+      reason: 'The session that asked has ended and is resumed.',
+      until: null,
+      alternatives: [
+        { action: 'start', session_id: null, name: 'Example agent' },
+        { action: 'hold', session_id: null, name: 'Record only' },
+      ],
+      ...extra,
+    });
+    const planned = (
+      extra: Record<string, unknown> = {},
+      evidence: Record<string, unknown> = {}
+    ): InboxRow =>
+      workerRow(evidence, {
+        if_decided: plan(extra) as InboxRow['if_decided'],
+      });
+    const receipt = (extra: Record<string, unknown> = {}) => ({
+      action: 'resume',
+      session_id: 'worker-session',
+      name: 'docs-1',
+      host: 'example-host',
+      state: 'started',
+      reason: null,
+      fallback_from: [],
+      until: null,
+      command_id: 'command-1',
+      ...extra,
+    });
+    const toWorker = {
+      kind: 'worker',
+      session_id: 'worker-session',
+      name: 'docs-1',
+      alias: 'docs-1',
+      agent: null,
+    };
+    const answered = (extra: Record<string, unknown> = {}) => ({
+      item_id: 'worker:spawn-1',
+      delivered_to: toWorker,
+      delivery: 'prompt',
+      queued: false,
+      reason: null,
+      state: 'pending',
+      continuation: receipt(),
+      ...extra,
+    });
+    const answers = (body: unknown, status = 200) =>
+      sinon
+        .stub(window, 'fetch')
+        .callsFake(async (input) =>
+          String(input).includes('/answer')
+            ? Response.json(body, { status })
+            : Response.json({ waiting: 0, decided: 0, mine: 0, by_kind: {} })
+        );
+    const sentBody = (fetch: sinon.SinonStub) =>
+      JSON.parse(
+        String(
+          fetch
+            .getCalls()
+            .find((call) => String(call.args[0]).includes('/answer'))!.args[1]!
+            .body
+        )
+      );
+    const label = (el: InboxWorker) =>
+      $(el, '[data-send]')!.textContent!.trim();
+    const next = (el: InboxWorker) =>
+      $(el, '[data-next]')?.textContent?.replace(/\s+/g, ' ').trim();
+    const pick = async (el: InboxWorker, index: number) => {
+      $(el, '[data-ways] sl-menu')!.dispatchEvent(
+        new CustomEvent('sl-select', {
+          detail: { item: { value: String(index) } },
+        })
+      );
+      await el.updateComplete;
+    };
+    const send = async (el: InboxWorker, text = 'main') => {
+      await type(el, text);
+      const decided = oneEvent(el, 'inbox-decided');
+      $(el, '[data-send]')!.click();
+      return ((await decided) as CustomEvent<InboxDecidedDetail>).detail;
+    };
+
+    it('draws a row from a server without plans exactly as before', async () => {
+      const el = await mount(workerRow());
+      expect(label(el)).to.equal('Send answer');
+      expect($(el, '[data-ways]')).to.equal(null);
+      expect(next(el)).to.equal(undefined);
+      expect(reader(el)).to.contain('Your answer goes to its parent');
+    });
+
+    for (const [action, words] of [
+      ['reply', 'Send answer'],
+      ['prompt_parent', 'Send to docs-1'],
+      ['resume', 'Send and resume'],
+      ['start', 'Send and start a new session'],
+      ['hold', 'Send and keep'],
+    ] as const)
+      it(`names the effect of ${action} on the button and the session under it`, async () => {
+        const fetch = answers(answered());
+        const el = await mount(planned({ action }));
+        expect(label(el)).to.equal(words);
+        // One line says where the answer goes: the plan's.
+        expect(reader(el)).to.equal(
+          'docs-1 on example-host · The session that asked has ended and is resumed.'
+        );
+        expect($(el, '[data-link="reader"]')).to.equal(null);
+        await send(el);
+        expect(sentBody(fetch)).to.deep.equal({
+          answer: 'main',
+          outcome_id: 'outcome-1',
+        });
+      });
+
+    it('says on Home what an answer does before the row is opened', async () => {
+      const el = await mount(planned(), null, true);
+      expect($(el, '[data-plan]')!.textContent).to.equal(
+        'Your answer resumes docs-1 on example-host'
+      );
+      // While the worker runs, the row says nothing more than before.
+      const waiting = await mount(planned({ action: 'reply' }), null, true);
+      expect($(waiting, '[data-plan]')).to.equal(null);
+    });
+
+    it('offers the alternatives in a menu and sends the one picked', async () => {
+      const fetch = answers(
+        answered({ continuation: receipt({ action: 'start' }) })
+      );
+      const el = await mount(planned());
+      const items = Array.from(
+        el.shadowRoot!.querySelectorAll('[data-ways] sl-menu-item')
+      ).map((item) => item.textContent!.trim());
+      expect(items).to.deep.equal([
+        'Resume docs-1',
+        'Start a new session',
+        'Record only',
+      ]);
+      expect(
+        $(el, '[data-ways] [slot="trigger"]')!.getAttribute('aria-label')
+      ).to.equal('Change what happens next');
+      const ticked = (): boolean[] =>
+        Array.from(
+          el.shadowRoot!.querySelectorAll('[data-ways] sl-menu-item')
+        ).map((item) => item.hasAttribute('checked'));
+      // The menu ticks what the button does now: first the default.
+      expect(ticked()).to.deep.equal([true, false, false]);
+      await pick(el, 1);
+      expect(ticked()).to.deep.equal([false, true, false]);
+      expect(label(el)).to.equal('Send and start a new session');
+      expect(next(el)).to.equal(
+        'Starts a new session of Example agent in the same directory.'
+      );
+      const detail = await send(el);
+      expect(sentBody(fetch).continue_with).to.deep.equal({
+        action: 'start',
+        session_id: null,
+      });
+      expect(detail.text).to.equal(
+        'Answer sent. Started a new session on example-host.'
+      );
+      expect(detail.href).to.contain('/worker-session');
+    });
+
+    it('records the answer only, and links to no session', async () => {
+      const fetch = answers(
+        answered({
+          delivered_to: null,
+          delivery: 'note',
+          state: 'recorded',
+          continuation: receipt({
+            action: 'hold',
+            state: 'queued',
+            session_id: null,
+            name: null,
+            host: null,
+            reason: 'Recorded. Nothing was started.',
+            command_id: null,
+          }),
+        })
+      );
+      const el = await mount(planned());
+      await pick(el, 2);
+      expect(label(el)).to.equal('Record answer');
+      expect(next(el)).to.equal(
+        'Nothing is resumed or started. Your decision is recorded with the item.'
+      );
+      const detail = await send(el);
+      expect(sentBody(fetch).continue_with).to.deep.equal({
+        action: 'hold',
+        session_id: null,
+      });
+      expect(detail.text).to.equal('Answer recorded. Nothing was started.');
+      expect(detail.href).to.equal(undefined);
+      expect(detail.linkLabel).to.equal(undefined);
+    });
+
+    for (const [name, body, said] of [
+      [
+        'a resume, also on a repeat',
+        answered(),
+        'Answer sent. Resumed docs-1 on example-host.',
+      ],
+      [
+        'a fallback',
+        answered({
+          continuation: receipt({ action: 'start', fallback_from: ['resume'] }),
+        }),
+        'Answer sent. Could not resume, started a new session on example-host instead.',
+      ],
+      [
+        'a kept answer',
+        answered({
+          delivery: 'note',
+          continuation: receipt({
+            action: 'hold',
+            state: 'queued',
+            reason:
+              'The answer is kept as a note for docs-1, which reads it if it is resumed.',
+          }),
+        }),
+        'The answer is kept as a note for docs-1, which reads it if it is resumed.',
+      ],
+      [
+        'an answer kept after nothing could start',
+        answered({
+          delivery: 'note',
+          continuation: receipt({
+            action: 'hold',
+            state: 'queued',
+            fallback_from: ['resume', 'start'],
+          }),
+        }),
+        'Could not resume or start a new session, kept with the item.',
+      ],
+    ] as const)
+      it(`says in the line the row leaves what happened after ${name}`, async () => {
+        answers(body);
+        const el = await mount(planned());
+        const detail = await send(el);
+        expect(detail.text).to.equal(said);
+        expect(detail.receipt).to.include({
+          action: body.continuation.action,
+        });
+      });
+
+    it('keeps the question and the text when the answer reached nobody', async () => {
+      answers(
+        {
+          detail: {
+            code: 'answer_not_delivered',
+            message: 'The resume was refused. The start was refused.',
+            continuation: receipt({
+              action: 'hold',
+              state: 'failed',
+              fallback_from: ['resume', 'start'],
+            }),
+          },
+        },
+        409
+      );
+      const el = await mount(planned());
+      await type(el, 'main');
+      const decided = sinon.spy();
+      el.addEventListener('inbox-decided', decided);
+      $(el, '[data-send]')!.click();
+      await waitUntil(() => $(el, '[role="alert"]'));
+      expect($(el, '[role="alert"]')!.textContent).to.equal(
+        'The answer reached nobody, so the question stays here. The resume was refused. The start was refused.'
+      );
+      expect(decided.called).to.equal(false);
+      expect(
+        $<HTMLElement & { value: string }>(el, 'sl-textarea')!.value
+      ).to.equal('main');
+    });
+
+    it('goes back to the default when the server no longer offers the way', async () => {
+      answers(
+        { detail: 'This item does not offer that way of continuing.' },
+        422
+      );
+      const el = await mount(planned());
+      await pick(el, 1);
+      await type(el, 'main');
+      $(el, '[data-send]')!.click();
+      await waitUntil(() => $(el, '[role="alert"]'));
+      expect($(el, '[role="alert"]')!.textContent).to.contain(
+        'What happens next changed'
+      );
+      expect(label(el)).to.equal('Send and resume');
+    });
+
+    it('sends nothing on a plan the server refused until the row was read again', async () => {
+      const fetch = answers(
+        { detail: 'This item does not offer that way of continuing.' },
+        422
+      );
+      const reads = sinon.spy();
+      window.addEventListener('preloop-inbox-changed', reads);
+      try {
+        const el = await mount(planned());
+        await pick(el, 1);
+        await type(el, 'main');
+        $(el, '[data-send]')!.click();
+        await waitUntil(() => $(el, '[role="alert"]'));
+        // The plan on screen is the one that was refused: the Inbox is read
+        // again, and until then the default of that plan cannot be sent.
+        expect(reads.called).to.equal(true);
+        const sends = () =>
+          fetch
+            .getCalls()
+            .filter((call) => String(call.args[0]).includes('/answer')).length;
+        expect(sends()).to.equal(1);
+        expect(
+          $<HTMLElement & { disabled: boolean }>(el, '[data-send]')!.disabled
+        ).to.equal(true);
+        $(el, '[data-send]')!.click();
+        await el.updateComplete;
+        expect(sends()).to.equal(1);
+
+        // The row as the server has it now: a new session, nothing to resume.
+        fetch.restore();
+        const again = answers(answered({ continuation: receipt() }));
+        el.row = planned({
+          action: 'start',
+          session_id: null,
+          name: 'Example agent',
+          reason: 'A new session starts in the same directory.',
+          alternatives: [
+            { action: 'hold', session_id: null, name: 'Record only' },
+          ],
+        });
+        await el.updateComplete;
+        expect(label(el)).to.equal('Send and start a new session');
+        expect(
+          $<HTMLElement & { disabled: boolean }>(el, '[data-send]')!.disabled
+        ).to.equal(false);
+        await send(el);
+        expect(sentBody(again)).to.not.have.property('continue_with');
+      } finally {
+        window.removeEventListener('preloop-inbox-changed', reads);
+      }
+    });
+
+    it('says in Decided what the answer did next', async () => {
+      const el = await mount(
+        workerRow(
+          {
+            comment: 'Use main',
+            answered_by: 'Jane Doe',
+            continuation: receipt({
+              action: 'start',
+              fallback_from: ['resume'],
+            }),
+          },
+          { state: 'decided', decided_at: new Date().toISOString() }
+        )
+      );
+      expect(
+        $(el, '[data-did]')!.textContent!.replace(/\s+/g, ' ').trim()
+      ).to.equal(
+        'What happened next Could not resume, started a new session on example-host instead'
+      );
+      const before = await mount(
+        workerRow(
+          { comment: 'Use main' },
+          { state: 'decided', decided_at: new Date().toISOString() }
+        )
+      );
+      expect($(before, '[data-did]')).to.equal(null);
+    });
+  });
+
   it('shows the answer and its reader in Decided', async () => {
     const el = await mount(
       workerRow(

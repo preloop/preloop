@@ -316,6 +316,14 @@ exchange revision hints and reread the authorized thread. Held calls, reviewed
 examples and Undo receipts come from the server. Dictation fills a draft
 that the person can edit before sending.
 
+The box at the end of Start hands a person's own words to the panel with
+`askPreloopAgent({ fresh: true, send: true })`, the only Ask that is sent
+without a second press. Focusing the box or the panel's field also asks the
+server for a workspace (`prepareAgent()`), which carries no words. From Send to
+the last word the panel shows one line with the server's current step. It
+announces the step without the seconds and at most every four seconds, and
+reads a streamed answer to assistive technology once, when it is complete.
+
 A held card names who proposed the change and what the agent had read, both
 as the server recorded them when it froze the request. It names the first
 eight reads and folds the rest. Under
@@ -480,6 +488,11 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   installations that expose them through the optional findings API.
   A plan step handed to a person has its own kind, `steps`, and stands with the
   requests; notices about hand-offs stay `assignments`.
+- Dismiss, on each row of the Inbox and Home, under `E` and in bulk, calls
+  `POST /api/v1/console/inbox/dismiss` (`src/console-inbox-dismiss.ts`) for rows
+  with `can_dismiss`. Rows with `settled` stay out of the shared count and stand
+  under "Earlier" (`inbox-earlier`). See
+  [agent control](agent-control.md#subsession-supervision).
 - A decision the server refused is kept in `src/console-refusals.ts` and shown
   above every page by `refused-decisions` until the person puts it away.
 - The router asks the shell through `beforePage` before it builds another page,

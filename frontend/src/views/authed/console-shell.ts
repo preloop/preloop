@@ -154,6 +154,7 @@ import {
 } from '../../utils/console-nav-choice';
 import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import { pageTitle } from '../../utils/page-title';
+import { agentDayNotice } from '../../components/agent-day';
 import {
   askPreloopAgent,
   clearPendingAsk,
@@ -368,6 +369,8 @@ export class ConsoleShell extends LitElement {
   /** Opaque membership and permission revision for the open launchers. */
   @state() private _scope = '';
   @state() private _agentStatus: AgentStatus = 'idle';
+  /** Why the agent takes no words today, as read when Find opened. */
+  @state() private _agentDay = { scope: '', notice: '' };
   @state() private _catalogue?: ActionCatalogue;
   private readonly _actions = new ActionCatalogueStore();
   @state() private _actionCache?: ConsoleReadCache;
@@ -1657,6 +1660,19 @@ export class ConsoleShell extends LitElement {
   private _refreshFindActions(): void {
     void this._refreshActions();
     void this._checkActivityHome();
+    void this._checkAgentDay();
+  }
+
+  /** Find must not take words the agent would only refuse. */
+  private async _checkAgentDay(): Promise<void> {
+    if (!this._agentOffered()) return;
+    const scope = this._scope;
+    const notice = await agentDayNotice();
+    if (scope === this._scope) this._agentDay = { scope, notice };
+  }
+
+  private _agentDayNotice(): string {
+    return this._agentDay.scope === this._scope ? this._agentDay.notice : '';
   }
 
   private _forms(catalogue?: ActionCatalogue): {
@@ -3928,11 +3944,12 @@ export class ConsoleShell extends LitElement {
 
   /**
    * Why Find cannot offer Ask, in the new frame only. Said plainly, so a
-   * person is not left with a control that does nothing. No agent request.
+   * person is not left with a control that does nothing. Asks the agent
+   * nothing: today's amount was read when Find opened.
    */
   private _agentUnavailableReason(): string {
     if (!this._newFrame || this._windowMode || !this._featuresLoaded) return '';
-    if (this._agentOffered()) return '';
+    if (this._agentOffered()) return this._agentDayNotice();
     if (this._featuresUnavailable)
       return 'Could not check whether the Preloop agent is available.';
     return 'The Preloop agent is not turned on for this Preloop instance.';
@@ -4123,7 +4140,7 @@ export class ConsoleShell extends LitElement {
         }
         .canStartSession=${canStartRunnerSession(this._permissions)}
         .launch=${this._launch}
-        ?ask=${this._agentOffered()}
+        ?ask=${this._agentOffered() && !this._agentDayNotice()}
         askUnavailable=${this._agentUnavailableReason()}
         @refresh-actions=${this._refreshFindActions}
         scope=${this._scope}

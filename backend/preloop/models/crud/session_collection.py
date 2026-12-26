@@ -411,6 +411,8 @@ def _hosted(
         .outerjoin(first, first.c.conversation_id == Thread.id)
         .where(
             Thread.account_id == scope.account,
+            # A workspace nobody has written in is not a session.
+            Thread.origin != "workspace",
             Thread.created_at <= snapshot,
             or_(
                 flow.builtin_agent.is_(False),

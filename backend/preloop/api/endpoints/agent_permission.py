@@ -56,6 +56,7 @@ from preloop.services.flow_approval_policy import (
     tool_call_within_policy,
 )
 from preloop.services.session_hook_events import (
+    SESSION_END_HOOK_EVENTS,
     is_prompt_event,
     record_prompt,
     record_session_event,
@@ -2261,4 +2262,8 @@ async def agent_session_event(
         await run_db_off_loop(lambda: _record_session_event(identity, payload))
     except Exception:
         logger.warning("Could not record the session event")
+    if payload.hook_event_name in SESSION_END_HOOK_EVENTS:
+        from preloop.services.session_end_approvals import close_left_approvals
+
+        await close_left_approvals(account_id=identity.account_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

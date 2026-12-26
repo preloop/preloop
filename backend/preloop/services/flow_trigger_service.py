@@ -4125,6 +4125,8 @@ class FlowTriggerService:
         if conversation_id is not None:
             from preloop.models.crud import flow_conversation as conversations
 
+            from preloop.agents.conversation_runtime import MESSAGE_SLOT
+
             conversation = conversations.get(
                 self.db, conversation_id, flow.account_id, lock=True
             )
@@ -4136,7 +4138,7 @@ class FlowTriggerService:
                     or not authorization_context.user
                     or authorization_context.user.id != conversation.owner_user_id
                     or conversation.end_requested
-                    or conversation.state != "starting"
+                    or conversation.state not in {"starting", conversations.WARM}
                 ):
                     raise PermissionError("Conversation owner required.")
                 if private:
@@ -4144,17 +4146,24 @@ class FlowTriggerService:
                     await run_db_off_loop(
                         lambda: agent.require_admission(self.db, owner, flow.id)
                     )
-            turn = conversations.messages(
-                self.db, conversation.id, after=conversation.turns - 1, limit=1
-            )[0]
+            if conversation.turns:
+                turn = conversations.messages(
+                    self.db, conversation.id, after=conversation.turns - 1, limit=1
+                )[0]
+                first_message = agent_guide.message(turn.text, turn.agent_usage)
+                if builtin and "_resume" not in trigger_details:
+                    first_message = (
+                        agent_guide.history(self.db, conversation) + first_message
+                    )
+            else:
+                # The runtime puts the person's words here when they arrive.
+                first_message = MESSAGE_SLOT
             trigger_details["_conversation_id"] = str(conversation.id)
             trigger_details["_session_thread_id"] = str(conversation.id)
             trigger_details["_conversation_owner_user_id"] = str(
                 conversation.owner_user_id
             )
-            trigger_details["_conversation_message"] = agent_guide.message(
-                turn.text, turn.agent_usage
-            )
+            trigger_details["_conversation_message"] = first_message
         pin_source_id = retry_of_execution_id or source_execution_id
         source_execution = None
         pin_kind = None

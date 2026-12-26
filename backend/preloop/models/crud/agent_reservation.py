@@ -1,27 +1,22 @@
-"""Serialize per-person model admissions across workers, threads and attempts."""
+"""Serialize per-person model admissions across workers, threads and attempts.
 
-from datetime import UTC, datetime
+A hold ends with its request: the gateway settles it on every exit. One whose
+gateway process died is never settled, so it stops counting on its own after
+``HOLD_SECONDS``. The gateway ends every such request before that.
+"""
+
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
 
-
-def charged(
-    db: Session, account_id: UUID, owner_id: UUID, now: datetime | None = None
-) -> Decimal:
-    """Return measured charges plus outstanding maxima for one UTC date."""
-    ledger = models.AgentReservation
-    day = (now or datetime.now(UTC)).astimezone(UTC).date()
-    return db.scalar(
-        select(func.sum(func.coalesce(ledger.measured, ledger.maximum))).filter_by(
-            account_id=account_id, owner_user_id=owner_id, day=day
-        )
-    ) or Decimal(0)
-
+#: How long an unsettled hold counts. It must exceed the longest agent request
+#: (``AGENT_REQUEST_SECONDS`` plus one ``AGENT_UPSTREAM_SECONDS`` read).
+HOLD_SECONDS = 600
 
 SPENT = "This request would exceed your daily Preloop agent limit."
 # Nothing more was spent. Earlier requests still hold their worst case.
@@ -31,34 +26,51 @@ RESERVED = (
 )
 
 
+class AgentDayFullError(ValueError):
+    """What was spent today leaves no room for this request until midnight UTC."""
+
+
+class AgentDayHeldError(ValueError):
+    """Only requests still in progress stand in the way of this one."""
+
+
+def _live_hold() -> ColumnElement[bool]:
+    """An unsettled hold that its request can still be using."""
+    ledger = models.AgentReservation
+    return ledger.measured.is_(None) & (
+        ledger.created_at > func.now() - timedelta(seconds=HOLD_SECONDS)
+    )
+
+
 def day_totals(
     db: Session, account_id: UUID, owner_id: UUID, now: datetime | None = None
 ) -> tuple[Decimal, Decimal]:
-    """Return confirmed spend and outstanding reservations for one UTC date."""
+    """Return settled charges and live holds for one UTC date, separately."""
     ledger = models.AgentReservation
     day = (now or datetime.now(UTC)).astimezone(UTC).date()
-    measured, reserved = db.execute(
+    spent, held = db.execute(
         select(
-            func.sum(ledger.measured),
-            func.sum(ledger.maximum).filter(ledger.measured.is_(None)),
+            func.sum(ledger.measured), func.sum(ledger.maximum).filter(_live_hold())
         ).filter_by(account_id=account_id, owner_user_id=owner_id, day=day)
     ).one()
-    return measured or Decimal(0), reserved or Decimal(0)
+    return spent or Decimal(0), held or Decimal(0)
 
 
-def _refusal(
-    db: Session,
-    account_id: UUID,
-    owner_id: UUID,
-    cap: Decimal,
-    maximum: Decimal,
-    instant: datetime,
-) -> str | None:
-    """Say why a request does not fit, telling a reservation from spend."""
-    measured, reserved = day_totals(db, account_id, owner_id, instant)
-    if maximum + measured + reserved <= cap:
-        return None
-    return RESERVED if reserved and maximum + measured <= cap else SPENT
+def charged(
+    db: Session, account_id: UUID, owner_id: UUID, now: datetime | None = None
+) -> Decimal:
+    """Return settled charges plus live holds for one UTC date."""
+    return sum(day_totals(db, account_id, owner_id, now), Decimal(0))
+
+
+def _require_room(
+    policy: models.AgentSettings | None, maximum: Decimal, spent: Decimal, held: Decimal
+) -> None:
+    """Refuse an amount that does not fit, telling a hold from spend."""
+    if not policy or not policy.daily_usd or maximum + spent > policy.daily_usd:
+        raise AgentDayFullError(SPENT)
+    if maximum + spent + held > policy.daily_usd:
+        raise AgentDayHeldError(RESERVED)
 
 
 def reserve_reading(
@@ -77,7 +89,9 @@ def reserve_reading(
     already checked admission; the amount is checked again under the lock.
 
     Raises:
-        ValueError: The price is unusable, access changed or the day is full.
+        AgentDayFullError: Today's spending leaves no room for the request.
+        AgentDayHeldError: Only live holds leave no room for it.
+        ValueError: The price is unusable or access changed.
     """
     if not maximum.is_finite() or maximum <= 0:
         raise ValueError("Fix price before asking the Preloop agent.")
@@ -95,11 +109,7 @@ def reserve_reading(
         .execution_options(populate_existing=True)
     )
     instant = (now or datetime.now(UTC)).astimezone(UTC)
-    if not policy or not policy.daily_usd:
-        raise ValueError(SPENT)
-    refusal = _refusal(db, account_id, owner_id, policy.daily_usd, maximum, instant)
-    if refusal:
-        raise ValueError(refusal)
+    _require_room(policy, maximum, *day_totals(db, account_id, owner_id, instant))
     entry = models.AgentReservation(
         account_id=account_id,
         owner_user_id=owner_id,
@@ -122,8 +132,25 @@ def reserve(
     maximum: Decimal,
     *,
     now: datetime | None = None,
+    extend: UUID | None = None,
 ) -> UUID:
-    """Persist an upper bound before provider dispatch or refuse the request."""
+    """Persist an upper bound before provider dispatch or refuse the request.
+
+    Args:
+        db: Database session.
+        row: The conversation the request belongs to.
+        maximum: The most this request can cost.
+        now: Admission time, which selects the UTC day.
+        extend: A hold not dispatched yet, to raise instead of opening another.
+
+    Returns:
+        The hold's id.
+
+    Raises:
+        AgentDayFullError: Today's spending leaves no room for the request.
+        AgentDayHeldError: Only live holds leave no room for it.
+        ValueError: The request has no valid bound or is not authorized.
+    """
     if not maximum.is_finite() or maximum <= 0 or not row.execution_id:
         raise ValueError("Fix price before asking the Preloop agent.")
     owner = db.scalar(
@@ -155,13 +182,24 @@ def reserve(
     if not active:
         raise ValueError("This agent request is no longer authorized.")
     instant = (now or datetime.now(UTC)).astimezone(UTC)
-    if not policy or not policy.daily_usd:
-        raise ValueError(SPENT)
-    refusal = _refusal(
-        db, row.account_id, row.owner_user_id, policy.daily_usd, maximum, instant
+    spent, held = day_totals(db, row.account_id, row.owner_user_id, instant)
+    current = (
+        db.scalar(
+            select(models.AgentReservation).filter_by(
+                id=extend, conversation_id=row.id, day=instant.date(), measured=None
+            )
+        )
+        if extend
+        else None
     )
-    if refusal:
-        raise ValueError(refusal)
+    if current:
+        # The owner lock above serializes this with every other admission.
+        held = max(Decimal(0), held - current.maximum)
+    _require_room(policy, maximum, spent, held)
+    if current:
+        current.maximum = max(current.maximum, maximum)
+        db.commit()
+        return current.id
     entry = models.AgentReservation(
         account_id=row.account_id,
         owner_user_id=row.owner_user_id,
@@ -189,9 +227,19 @@ def hosted_actual(
     )
 
 
-def settle(db: Session, key: UUID, measured: Decimal | None) -> None:
-    """Unknown usage remains reserved until a trusted measurement is available."""
-    if measured is None or not measured.is_finite() or measured < 0:
+def settle(
+    db: Session, key: UUID, measured: Decimal | None, *, unknown: bool = False
+) -> None:
+    """End a hold once, at what its request was charged.
+
+    Args:
+        db: Database session.
+        key: The hold.
+        measured: The confirmed charge, zero when nothing was sent.
+        unknown: The provider may have charged an amount nobody can confirm.
+            The hold's own bound is then the only amount that cannot be low.
+    """
+    if not unknown and (measured is None or not measured.is_finite() or measured < 0):
         return
     entry = db.scalar(
         select(models.AgentReservation)
@@ -200,19 +248,42 @@ def settle(db: Session, key: UUID, measured: Decimal | None) -> None:
         .execution_options(populate_existing=True)
     )
     if entry and entry.measured is None:
-        entry.measured = measured
+        entry.measured = entry.maximum if unknown else measured
     db.commit()
+
+
+def last_maximum(db: Session, thread: models.FlowConversation) -> Decimal | None:
+    """Return what the latest request of a conversation was bounded by.
+
+    The days since it started bound the read. A conversation that goes on
+    after midnight still sends its earlier turns.
+    """
+    ledger = models.AgentReservation
+    return db.scalar(
+        select(ledger.maximum)
+        .filter_by(
+            account_id=thread.account_id,
+            owner_user_id=thread.owner_user_id,
+            conversation_id=thread.id,
+        )
+        .where(
+            ledger.day >= thread.created_at.date(),
+            ledger.execution_id.is_not(None),
+        )
+        .order_by(ledger.created_at.desc())
+        .limit(1)
+    )
 
 
 def conversation_totals(
     db: Session, thread: models.FlowConversation
 ) -> tuple[Decimal, Decimal, int]:
-    """Separate confirmed spend from unsettled upper bounds across all attempts."""
+    """Separate settled spend from live upper bounds across all attempts."""
     ledger = models.AgentReservation
     measured, reserved, count = db.execute(
         select(
             func.sum(ledger.measured),
-            func.sum(ledger.maximum).filter(ledger.measured.is_(None)),
+            func.sum(ledger.maximum).filter(_live_hold()),
             func.count(ledger.id),
         ).filter_by(
             account_id=thread.account_id,

@@ -1033,6 +1033,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270308_agent_acts_as_person",
         # Two new tables and one more allowed source of a message.
         "20270309_agent_guides",
+        "20270310_spawn_continued",
         "20270310_mcp_code_execution",
         "20270311_mcp_code_reviews",
         "20270312_mcp_code_policy",

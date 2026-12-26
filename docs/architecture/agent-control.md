@@ -136,19 +136,60 @@ The New console's Inbox derives its worker rows from the same records: a
 declaration is a notice. `GET /api/v1/console/inbox` returns them with the id
 `worker:<spawn id>` and `evidence.source: "worker"`, under the visibility rules
 of Worker results. A row leaves when the worker is stopped on purpose, declares
-something newer, or its task is started again. Questions stay 30 days and
-failures 7 days.
+something newer, or its task is started again. Rows stay 30 days.
 
-`POST /api/v1/console/inbox/workers/{spawn_id}/answer` sends an answer.
-While the worker runs, it goes to the worker. After the exit it goes to the
-parent session, which was told about the question and decides whether to start
-the worker again. An answer is a follow-up, so it takes the path of
-`POST /agents/{agent_id}/control/prompts`: it starts a turn, or is queued as the
-next prompt during a turn, while the agent is offline, or for the hooks of a
-terminal session. It is an operator note only when no managed agent can take a
-prompt for that session. `evidence.answer_delivery` says which before sending,
-the receipt says which after. An answer that expires or cannot be
-delivered puts the question back.
+Every waiting row says who asked (`asker`: `waiting`, `running`, `ended` or
+`unknown`) and whether the caller may close it without deciding (`can_dismiss`).
+A worker row that needs nobody any more carries `settled` with a reason: its
+pull requests are closed (`work_closed`), the worker exited normally
+(`exited_normally`), or it is older than 7 days (`old`). Settled rows are in no count but
+`earlier`, and the Inbox lists them under "Earlier".
+
+`POST /api/v1/console/inbox/dismiss` closes up to 200 rows, each named by its id
+and the revision the person saw. It never starts, resumes or prompts a session
+or a run. An approval or a question ends as `cancelled`, with the reason and the
+person in `rule_context["closure"]`; a parked run ends as cancelled, and a
+dismissed plan review ends the plan. Worker and advisory rows use the attention
+dismissals, so they can be restored. Agent credentials are refused.
+
+When the process of a session is known to be gone, its pending permission-hook
+calls expire with the reason `session_ended`. The end of the session does this
+at once, and the expiry sweep catches what it missed. Requests that a later
+session can still use stay open.
+
+`POST /api/v1/console/inbox/workers/{spawn_id}/answer` sends an answer. What
+it does is decided by the continuation plan (`services/continuation.py`, with
+the worker rules in `services/continuation_workers.py`), the same one that
+continues a decided approval. The row carries the plan as `if_decided`, the
+request may pick a listed alternative with `continue_with`, and the response
+carries the receipt as `continuation`. In order: a running worker reads the
+answer itself (`reply`); else the session that started it takes it as a prompt
+when it can start a turn now (`prompt_parent`); else the worker's own session is
+resumed (`resume`); else a new session of its agent starts in its directory
+(`start`); else the answer is kept as an operator note (`hold`). A prompt takes
+the path of `POST /agents/{agent_id}/control/prompts`, so the consent,
+visibility and capability checks of that route apply. `evidence.answer_delivery`
+and `evidence.can_answer` follow the plan. A repeated answer returns the first
+receipt. An answer that expires or cannot be delivered puts the question back.
+
+An ended worker is resumable when `preloop spawn` started it as its own process
+with its own harness session id (`resumable_worker` in
+`services/agent_control_dispatch.py`). A subagent whose id has the form
+`<parent>:<agent>` ran inside its parent's process and stays refused. A worker
+continues only where the host recorded on its spawn equals the enrollment host
+of the agent, compared by first label; an unknown host is not a match.
+
+A finalized invocation takes no further result, so a continued worker gets a
+new `session_spawn` row under the same parent and task
+(`continued_from_id` points at the earlier one). The prompt command carries a
+server-written ticket that binds the row to the session the harness names. The
+worker reports with `preloop sessions complete --session <spawn id>`, which the
+outcome route accepts only from the session of that open continued run. No
+supervisor watches it: the row is finalized when the turn ends, and removed
+when the harness never started the session. A `command_error` without a native
+session id means the resume or start itself failed. The server then starts one
+new session in its place, checking the deciding person again, and otherwise
+keeps the decision.
 
 A read of one worker says what it did last: `last_step` has the tool, its input
 and its output, each redacted and then cut to 500 characters.

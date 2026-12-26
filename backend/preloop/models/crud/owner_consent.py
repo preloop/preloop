@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud.account_halt import crud_account_halt
 from preloop.models.crud.approval_workflow import CONSENT_ROUTE
+from preloop.utils.approval_closure import DISMISSED, is_dismissed
 
 
 def _execution_in_account(account_id: UUID, execution_id: UUID) -> Any:
@@ -325,7 +326,11 @@ async def mark_notified(
 def poll_runner_execution(
     db: Session, *, account_id: UUID, execution_id: UUID | str
 ) -> str | None:
-    """Poll and expire existing owner consent even while its runner is offline."""
+    """Poll and expire existing owner consent even while its runner is offline.
+
+    Returns ``dismissed`` instead of ``cancelled`` when the owner closed the
+    request without deciding it.
+    """
     row = (
         db.query(models.ApprovalRequest)
         .join(
@@ -354,9 +359,19 @@ def poll_runner_execution(
                 detail="Owner permission request timed out",
             )
         )
-    status = row.status
+    status = DISMISSED if is_dismissed(row) else row.status
     db.commit()
     return status
+
+
+def asks_for_runner(db: Session, *, approval_id: UUID) -> bool:
+    """Whether this request asks an owner to run a flow on their runner."""
+    return (
+        db.query(models.OwnerConsent.id)
+        .filter_by(approval_request_id=approval_id, action="runner_flow")
+        .first()
+        is not None
+    )
 
 
 def approval_scope(
