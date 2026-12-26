@@ -71012,6 +71012,11 @@ components:
         sequence:
           type: integer
           title: Sequence
+        schema_digest:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Schema Digest
         tool_id:
           anyOf:
           - type: string
@@ -81081,6 +81086,11 @@ components:
           anyOf:
           - $ref: '#/components/schemas/Approval'
           - type: 'null'
+        policy_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Policy Reason
       type: object
       required:
       - execution_id

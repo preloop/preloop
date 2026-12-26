@@ -201,6 +201,55 @@ describe('Code Mode execution timeline', () => {
     );
     expect(root.querySelector('sl-button[variant=danger]')).not.to.exist;
   });
+  it('explains transfer policy decisions without rendering raw policy details', async () => {
+    const reasons = [
+      ['transfer_denied', 'A rule blocks'],
+      ['transfer_unknown', 'no transfer rule'],
+      ['route_unclassified', 'classification'],
+      ['approval_required', 'requires approval'],
+      ['policy_changed', 'changed during'],
+      ['policy_invalid', 'configuration'],
+      ['invalid_payload', 'measure this payload'],
+      ['byte_budget', 'byte limit'],
+      ['call_budget', 'call limit'],
+      ['private unrecognized value', 'Review the call history'],
+    ];
+    const fetch = sinon.stub(window, 'fetch');
+    const el = await view();
+    const root = el.shadowRoot!;
+    for (const [index, [reason, message]] of reasons.entries()) {
+      fetch.onCall(index).resolves(
+        Response.json({
+          ...run,
+          mode: 'read',
+          state: 'partial',
+          error: 'denied',
+          usage: {
+            calls: 2,
+            policy_calls: 1,
+            policy_bytes: 512,
+            policy_approvals: 0,
+          },
+          policy_reason: reason,
+        })
+      );
+      el.onAfterEnter({ params: { id } });
+      await waitUntil(
+        () =>
+          root
+            .querySelector('[aria-label="Transfer policy"]')
+            ?.textContent?.includes(message) === true
+      );
+      expect(root.textContent).not.to.include(reason);
+      expect(root.textContent).to.include('Calls counted · 1');
+      expect(root.textContent).to.include('Bytes counted · 512');
+      expect(root.textContent).to.include('Approved writes · 0');
+      expect(root.querySelector('a[href="/console/audit?event=event-1"]')).to
+        .exist;
+      expect(el.scrollWidth).to.be.at.most(el.clientWidth);
+    }
+  });
+
   it('previews all 27 changes in order and submits only the reviewed digest once', async () => {
     const plan = held(27);
     const fetch = sinon.stub(window, 'fetch');

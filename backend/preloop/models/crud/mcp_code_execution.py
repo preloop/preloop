@@ -43,6 +43,9 @@ def create(db: Session, execution: Execution) -> bool:
             limits={},
             usage={},
             error=None,
+            policy_reason=None,
+            policy_id=None,
+            model_withheld=True,
         )
         .execution_options(synchronize_session=False)
     )

@@ -1214,6 +1214,9 @@ def _proxied_exception_outcome(
     else:
         outcome = TOOL_CALL_STATUS_FAILED
         code = "unavailable" if unavailable else type(cause).__name__
+    if mcp_code_gateway.read_only_call.get() is not None:
+        # The server health record is also visible outside the execution.
+        reason = "Code Mode upstream request failed"
     _tool_error_detail_var.set((code, reason))
     if server_id and unavailable:
         _record_mcp_server_contact(server_id, unreachable=reason)
@@ -3834,12 +3837,13 @@ async def proxied_tool_wrapper({params_str}):
         ) -> ToolResult:
             """Record a refused call (usage and audit rows), return its error."""
             mcp_code_gateway.refuse_script()
+            refusal = "Code Mode operation refused" if _code_child else text
             audit_fields = await asyncio.to_thread(
                 self._audit_refused_tool_call,
                 user_context,
                 client_tool_name=name,
-                arguments=arguments,
-                reason=text,
+                arguments=None if _code_child else arguments,
+                reason=refusal,
                 correlation_id=correlation_id,
                 grant=grant_binding,
                 server_name=scope_server_name,
@@ -3861,12 +3865,16 @@ async def proxied_tool_wrapper({params_str}):
                     server_name=scope_server_name,
                     status=TOOL_CALL_STATUS_REFUSED,
                     audit_fields=audit_fields,
-                    summary=text,
-                    arguments=arguments,
+                    summary=refusal,
+                    arguments=None if _code_child else arguments,
                     correlation_id=correlation_id,
                 )
             except Exception as exc:  # pragma: no cover - best effort only
-                logger.debug("Failed to persist refused tool call '%s': %s", name, exc)
+                logger.debug(
+                    "Failed to persist refused tool call '%s': %s",
+                    name,
+                    type(exc).__name__,
+                )
             _correlation_id_var.set(None)
             _tool_outcome_var.set(None)
             return _tool_error_result(text)
@@ -4654,7 +4662,10 @@ async def proxied_tool_wrapper({params_str}):
                     result=result,
                     correlation_id=correlation_id,
                 )
-            await _preclassify_tool_result(user_context.account_id, result)
+            # Intermediate results need mandatory policy evaluation above, but
+            # never speculative classification for a later model request.
+            if _code_child is None:
+                await _preclassify_tool_result(user_context.account_id, result)
         except asyncio.CancelledError:
             exec_status = "cancelled"
             exec_error = "Caller cancelled the tool call"
@@ -4726,7 +4737,9 @@ async def proxied_tool_wrapper({params_str}):
                         # Under reference-only the record also gets the
                         # result's fingerprint and $result kept fields; the
                         # result itself is not stored (#1368).
-                        tool_args=attach_result_to_reference(
+                        tool_args={"arguments_withheld": True}
+                        if _code_child
+                        else attach_result_to_reference(
                             user_context.account_id,
                             apply_storage_redaction(
                                 user_context.account_id,
@@ -4763,8 +4776,8 @@ async def proxied_tool_wrapper({params_str}):
                         **_audit_grant_kwargs(audit_service, grant_binding),
                         **_audit_error_kwargs(
                             audit_service,
-                            audit_error_code,
-                            audit_error_reason,
+                            None if _code_child else audit_error_code,
+                            None if _code_child else audit_error_reason,
                             snapshot.identity if snapshot else None,
                             tool_source="mcp" if is_proxied else "builtin",
                         ),
@@ -4774,7 +4787,9 @@ async def proxied_tool_wrapper({params_str}):
                             db_factory=lambda: next(get_db()), **audit_fields
                         )
             except Exception as audit_err:
-                logger.debug(f"Failed to audit tool execution: {audit_err}")
+                logger.debug(
+                    "Failed to audit tool execution: %s", type(audit_err).__name__
+                )
 
             # ── Runtime session activity persistence ──────────────────────
             # One usage row per governed call, carrying the outcome
@@ -4816,8 +4831,8 @@ async def proxied_tool_wrapper({params_str}):
                             client_tool_name=client_tool_name,
                             server_name=scope_server_name,
                             status=activity_status,
-                            summary=activity_summary,
-                            arguments=arguments,
+                            summary=None if _code_child else activity_summary,
+                            arguments=None if _code_child else arguments,
                             correlation_id=correlation_id,
                             elapsed_ms=elapsed_ms,
                             storage_config=storage_config,
@@ -4825,14 +4840,15 @@ async def proxied_tool_wrapper({params_str}):
                         )
                 except Exception as activity_err:
                     logger.debug(
-                        f"Failed to persist runtime session activity: {activity_err}"
+                        "Failed to persist runtime session activity: %s",
+                        type(activity_err).__name__,
                     )
 
                 # ── Browser step derived from a Playwright MCP call ──────
                 # Observation only: the step records the call the firewall
                 # forwarded. A failure here is logged and never changes the
                 # result the agent receives.
-                if is_proxied:
+                if is_proxied and _code_child is None:
                     try:
                         self._persist_playwright_browser_step(
                             user_context,
@@ -5486,6 +5502,11 @@ async def proxied_tool_wrapper({params_str}):
         """
         from preloop.services.audit import get_audit_service
 
+        # Also cover secondary refusal paths inside the proxy wrapper.
+        if mcp_code_gateway.read_only_call.get() is not None:
+            arguments = None
+            summary = None
+
         # Only a successful dispatch should end one-time credential setup.
         if (
             status == TOOL_CALL_STATUS_SUCCEEDED
@@ -5572,7 +5593,9 @@ async def proxied_tool_wrapper({params_str}):
             managed_agent_id=scope_agent_id,
             config=storage_config,
         )
-        arguments_hash = None if reference_only else _hash_arguments(arguments)
+        arguments_hash = (
+            None if reference_only or arguments is None else _hash_arguments(arguments)
+        )
         from datetime import datetime, timedelta, timezone
 
         ended_at = datetime.now(timezone.utc)
@@ -5968,6 +5991,9 @@ async def proxied_tool_wrapper({params_str}):
                 return
             account_id = user_context.account_id
             scope_agent_id = getattr(user_context, "managed_agent_id", None)
+            if mcp_code_gateway.read_only_call.get() is not None:
+                arguments = None
+                reason = "Code Mode operation refused"
             # Without a known route we cannot tell which server's policy applies.
             tool_args: Any = {
                 "arguments_withheld": True,
@@ -6040,7 +6066,9 @@ async def proxied_tool_wrapper({params_str}):
                 )
             return audit_fields
         except Exception as audit_err:
-            logger.debug(f"Failed to audit refused tool call: {audit_err}")
+            logger.debug(
+                "Failed to audit refused tool call: %s", type(audit_err).__name__
+            )
 
     def _record_attributed_refusal(
         self,

@@ -25,6 +25,7 @@ interface Execution {
   started_at: string;
   finished_at: string | null;
   source_digest: string;
+  policy_reason?: string | null;
   limits: Record<string, number>;
   usage: Record<string, number>;
   error: string | null;
@@ -43,6 +44,55 @@ interface Execution {
     audit_id: string | null;
     approval_id: string | null;
   }[];
+}
+
+// Explanations must never interpolate the underlying payload or policy metadata.
+const policyReasons = new Map([
+  [
+    'policy_invalid',
+    'The account’s transfer policy could not be loaded. Ask an administrator to check the configuration.',
+  ],
+  [
+    'policy_changed',
+    'The transfer policy changed during this execution. Review completed calls before starting another run.',
+  ],
+  [
+    'route_unclassified',
+    'The tool lacks a source or destination classification. Ask an administrator to classify this route.',
+  ],
+  [
+    'transfer_unknown',
+    'At least one possible data source has no transfer rule for this destination.',
+  ],
+  [
+    'transfer_denied',
+    'A rule blocks this destination for at least one possible data source in the execution.',
+  ],
+  [
+    'approval_required',
+    'This transfer requires approval, which this operation cannot request.',
+  ],
+  ['call_budget', 'The next call would exceed the execution’s call limit.'],
+  ['byte_budget', 'The transfer would exceed the execution’s byte limit.'],
+  [
+    'invalid_payload',
+    'The transfer policy could not measure this payload safely.',
+  ],
+]);
+
+function policyUsage(usage: Execution['usage']) {
+  const { policy_calls, policy_bytes, policy_approvals } = usage;
+  if (
+    policy_calls === undefined &&
+    policy_bytes === undefined &&
+    policy_approvals === undefined
+  )
+    return nothing;
+  return html`<div class="row meta">
+    ${policy_calls !== undefined ? html`<span>Calls counted · ${policy_calls.toLocaleString()}</span>` : nothing}
+    ${policy_bytes !== undefined ? html`<span>Bytes counted · ${policy_bytes.toLocaleString()}</span>` : nothing}
+    ${policy_approvals !== undefined ? html`<span>Approved writes · ${policy_approvals.toLocaleString()}</span>` : nothing}
+  </div>`;
 }
 
 function instant(value: string) {
@@ -64,7 +114,7 @@ export class CodeExecutionsView extends LitElement {
     css`
       :host {
         display: block;
-        max-width: 54rem;
+        min-width: 0;
         overflow-wrap: anywhere;
         line-height: 1.5;
       }
@@ -100,11 +150,44 @@ export class CodeExecutionsView extends LitElement {
         font-size: 1.12rem;
         margin-block: 1.5rem 0.5rem;
       }
+      code {
+        font-family: var(--console-font-mono);
+        font-size: var(--console-text-meta);
+      }
+      .result h2 {
+        margin: 0;
+      }
+      .result {
+        margin: 1.25rem 0 0;
+      }
+      .policy {
+        border-inline-start: 3px solid var(--sl-color-danger-600);
+        background: var(--console-surface);
+        margin-top: 1rem;
+        padding: 0.75rem 1rem;
+      }
+      .policy p {
+        margin: 0.25rem 0;
+        max-width: var(--console-reading-width);
+      }
       .state {
-        background: var(--sl-color-neutral-100);
+        background: var(--console-selected-tint);
+        color: var(--console-link-color);
+        font-size: var(--console-text-meta);
+        font-weight: 500;
         border-radius: 1rem;
         padding: 0.15rem 0.65rem;
         text-transform: capitalize;
+      }
+      .state[data-state='denied'],
+      .state[data-state='failed'],
+      .state[data-state='partial'] {
+        background: var(--sl-color-danger-50);
+        color: var(--sl-color-danger-700);
+      }
+      .state[data-state='completed'] {
+        background: var(--sl-color-success-50);
+        color: var(--sl-color-success-700);
       }
       [role='alert'],
       .error {
@@ -113,9 +196,10 @@ export class CodeExecutionsView extends LitElement {
       details,
       li {
         padding-block: 0.75rem;
-        border-bottom: 1px solid var(--sl-color-neutral-200);
+        border-bottom: 1px solid var(--console-hairline);
       }
       summary {
+        width: fit-content;
         cursor: pointer;
       }
       ol {
@@ -135,9 +219,17 @@ export class CodeExecutionsView extends LitElement {
       }
       @media (max-width: 767px), (pointer: coarse) {
         input,
-        summary,
         a {
           min-height: 44px;
+        }
+        summary {
+          line-height: 44px;
+        }
+        details {
+          padding-block: 0;
+        }
+        form sl-button {
+          width: 100%;
         }
         sl-button {
           --sl-input-height-medium: 44px;
@@ -296,21 +388,30 @@ export class CodeExecutionsView extends LitElement {
       run.state === 'running' || run.state === 'queued' || awaiting;
     const plan = run.mode === 'plan';
     const approval = run.approval;
-    const title = plan
-      ? 'Bulk plan'
-      : run.mode === 'interactive'
-        ? 'Interactive execution'
-        : 'Read-only execution';
     return html`
-      <h2 class="row">${title}</h2>
-      <code>${run.execution_id}</code>
       <div class="row meta">
         <span>Started ${instant(run.started_at)}</span>
         ${run.finished_at ? html`<span>Finished ${instant(run.finished_at)}</span>` : nothing}
       </div>
       ${run.state === 'unknown' ? html`<p role="alert">An upstream operation may have completed. Check the destination using the receipt below before taking further action. Do not replay this script.</p>` : nothing}
       ${run.error === 'interactive_required' ? html`<p>Use interactive mode when a later call needs the result of a write.</p>` : nothing}
-      ${run.error ? html`<p class="error">${run.error.replace(/_/g, ' ')}</p>` : nothing}
+      ${
+        run.policy_reason
+          ? html`<section
+              class="policy"
+              aria-label="Transfer policy"
+              aria-live="polite"
+            >
+              <strong>Transfer blocked</strong>
+              <p>
+                ${policyReasons.get(run.policy_reason) ?? 'The transfer policy stopped this operation. Review the call history with an administrator.'}
+              </p>
+              ${policyUsage(run.usage)}
+            </section>`
+          : run.error && run.error !== 'interactive_required'
+            ? html`<p class="error">${run.error.replace(/_/g, ' ')}</p>`
+            : nothing
+      }
       ${
         awaiting &&
         !run.cancel_requested &&
@@ -339,7 +440,8 @@ export class CodeExecutionsView extends LitElement {
       ${running && !run.cancel_requested ? html`<sl-button variant="danger" outline ?disabled=${this.busy} @click=${() => this.load('cancel')}>Cancel execution</sl-button>` : nothing}
       <details>
         <summary>Usage, limits and source digest</summary>
-        ${this.metrics('Usage', run.usage)}
+        ${this.metrics('Usage', Object.fromEntries(Object.entries(run.usage).filter(([key]) => !key.startsWith('policy_'))))}
+        ${run.policy_reason ? nothing : policyUsage(run.usage)}
         ${this.metrics('Limits', run.limits)}
         <code>${run.source_digest}</code>
       </details>
@@ -354,8 +456,10 @@ export class CodeExecutionsView extends LitElement {
                       <strong
                         >${call.tool_name ?? call.tool_id ?? 'Tool request'}</strong
                       >
-                      <span class="state">${call.state}</span>
-                      <span>Policy · ${call.policy}</span>
+                      <span class="state" data-state=${call.state}
+                        >${call.state}</span
+                      >
+                      ${call.policy === call.state ? nothing : html`<span>Policy · ${call.policy}</span>`}
                     </div>
                     ${
                       call.preview && call.state !== 'planned'
@@ -372,7 +476,7 @@ export class CodeExecutionsView extends LitElement {
                       ${call.server_id ? html`<span>Server · ${call.server_id}</span>` : nothing}
                     </div>
                     <div class="row">
-                      ${call.error ? html`<span class="error">${call.error.replace(/_/g, ' ')}</span>` : nothing}
+                      ${call.error && call.error !== call.state ? html`<span class="error">${call.error.replace(/_/g, ' ')}</span>` : nothing}
                       ${call.audit_id ? html`<a href=${auditHref({ event: call.audit_id })} aria-label=${'Audit record for call ' + call.sequence}>Audit record</a>` : nothing}
                       ${
                         call.approval_id &&
@@ -399,6 +503,13 @@ export class CodeExecutionsView extends LitElement {
   }
 
   render() {
+    const run = this.execution;
+    const title =
+      run?.mode === 'plan'
+        ? 'Bulk plan'
+        : run?.mode === 'interactive'
+          ? 'Interactive execution'
+          : 'Read-only execution';
     return html`
       <div class="page-top">
         <header class="page-head">
@@ -427,9 +538,19 @@ export class CodeExecutionsView extends LitElement {
           >Check status</sl-button
         >
       </form>
-      <p role="status" tabindex="-1">
-        ${this.busy ? 'Updating…' : this.execution?.cancel_requested && this.execution.state === 'running' ? 'Cancellation requested.' : this.execution ? html`<span class="state">${this.execution.state.replace(/_/g, ' ')}</span>` : nothing}
-      </p>
+      <div role="status" tabindex="-1">
+        ${
+          run
+            ? html`<div class="row result">
+                <h2>${title}</h2>
+                <span class="state" data-state=${run.state}
+                  >${run.cancel_requested && run.state === 'running' ? 'Cancellation requested.' : run.state.replace(/_/g, ' ')}</span
+                >
+              </div>`
+            : nothing
+        }
+        ${this.busy ? 'Updating…' : nothing}
+      </div>
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
       ${this.execution ? this.timeline(this.execution) : nothing}
     `;

@@ -524,6 +524,15 @@ def _log_policy_decision_async(
         execution_id: Flow execution ID (if applicable)
         correlation_id: Correlation ID for grouping related audit events
     """
+    from preloop.services.mcp_code_gateway import read_only_call
+
+    # Policy evaluation needs the actual arguments. Its asynchronous audit
+    # writers and denial webhooks must never copy intermediate script data.
+    code_child = read_only_call.get() is not None
+    if code_child:
+        tool_args = {"arguments_withheld": True}
+        if rule_description and rule_description.startswith("Rule evaluation error:"):
+            rule_description = "Rule evaluation error (failing closed)"
     # Outbound webhooks share this chokepoint so every deny path reaches
     # subscribers, including the ones that reach it through
     # model_content_policy. Emitted before the audit branch below, which
@@ -571,7 +580,7 @@ def _log_policy_decision_async(
             has_cached_config,
         )
 
-        inspected = _inspected_code.get()
+        inspected = None if code_child else _inspected_code.get()
         bound_server, bound_agent = _policy_storage_scope.get()
         scope = StorageScope(
             target="tool.args",
@@ -660,7 +669,7 @@ def _log_policy_decision_async(
     except Exception as e:
         if db is not None and outbox_enabled():
             raise
-        logger.debug(f"Failed to log policy decision to audit: {e}")
+        logger.debug("Failed to log policy decision to audit: %s", type(e).__name__)
 
 
 #: A tool configuration pins a workflow and has no access rules. Native
@@ -1039,6 +1048,11 @@ def _evaluate_loaded_access_rules(
             )
         return PolicyDecision("allow", None, "No access rules defined", matched=False)
 
+    from preloop.services.mcp_code_gateway import read_only_call
+
+    # Scripts can encode private intermediate values even in argument names.
+    # Quiet evaluations include the preflight before an approval hold.
+    arg_keys = sorted(tool_args) if record and read_only_call.get() is None else None
     for index, rule in enumerate(rules):
         behavior = getattr(rule, "approval_behavior", None)
         try:
@@ -1048,7 +1062,7 @@ def _evaluate_loaded_access_rules(
                 rule.priority,
                 rule.action,
                 rule.condition_type,
-                sorted(tool_args),
+                arg_keys,
             )
             matches = _evaluate_rule_condition(
                 action=rule.action,
