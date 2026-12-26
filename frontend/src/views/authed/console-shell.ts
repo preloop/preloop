@@ -1500,6 +1500,7 @@ export class ConsoleShell extends LitElement {
     setConsoleSession({
       enabled: this._newFrame,
       agentOffered: this._agentOffered(),
+      mcpCodeMode: this.features.mcp_code_mode === true,
       permissions: this._permissions ?? null,
       waiting:
         this._newFrame && session?.cache === cache

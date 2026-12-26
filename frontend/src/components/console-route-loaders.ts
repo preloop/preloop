@@ -81,6 +81,7 @@ export const consoleRouteLoaders = {
   'approval-view': () => import('../views/authed/approval-view'),
   'approvals-view': () => import('../views/authed/approvals-view'),
   'policies-view': () => import('../views/authed/policies-view'),
+  'code-executions-view': () => import('../views/authed/code-executions-view'),
   'audit-view': () => import('../views/authed/audit-view'),
   'agents-view': () => import('../views/authed/agents-view'),
   'agent-detail-view': () => import('../views/authed/agent-detail-view'),

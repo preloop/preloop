@@ -1,0 +1,33 @@
+{
+  "defaultAction": "SCMP_ACT_ERRNO",
+  "syscalls": [
+    {
+      "names": [
+        "access", "arch_prctl", "brk", "capget", "chdir", "clock_getres",
+        "clock_gettime", "clock_nanosleep", "close", "dup", "dup2", "dup3",
+        "epoll_create1", "epoll_ctl", "epoll_pwait", "epoll_wait", "eventfd2",
+        "execve", "exit", "exit_group", "faccessat", "fcntl", "fstatfs", "statfs", "fstat", "futex",
+        "getcwd", "getdents64", "getegid", "geteuid", "getgid", "getpid",
+        "getppid", "getrandom", "getrlimit", "getrusage", "gettid", "getuid",
+        "ioctl", "lseek", "madvise", "mmap", "mprotect", "mremap", "munmap",
+        "nanosleep", "newfstatat", "openat", "pipe", "pipe2", "poll", "ppoll",
+        "prctl", "pread64", "prlimit64", "read", "readlink", "readlinkat",
+        "readv", "restart_syscall", "rseq", "rt_sigaction", "rt_sigprocmask",
+        "rt_sigreturn", "sched_getaffinity", "sched_yield", "set_robust_list",
+        "set_tid_address", "sigaltstack", "statx", "sysinfo", "tgkill", "uname",
+        "write", "writev"
+      ],
+      "action": "SCMP_ACT_ALLOW"
+    },
+    {
+      "names": ["clone"],
+      "args": [{"index": 0, "value": 65536, "valueTwo": 65536, "op": "SCMP_CMP_MASKED_EQ"}],
+      "action": "SCMP_ACT_ALLOW"
+    },
+    {
+      "names": ["clone3"],
+      "action": "SCMP_ACT_ERRNO",
+      "errnoRet": 38
+    }
+  ]
+}

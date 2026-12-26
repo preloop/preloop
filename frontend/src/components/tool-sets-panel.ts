@@ -24,7 +24,7 @@ import { ruleActionLabel } from '../utils/rule-actions';
 import type { ToolSummary } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { confirmDialog } from './confirm-dialog';
-import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
+import { type McpMode, mcpModeSelector, mcpEndpoint } from './mcp-discovery';
 import './grant-access-wizard';
 import './console-windowed-list';
 import './tool-set-directory';
@@ -81,7 +81,7 @@ export class ToolSetsPanel extends LitElement {
   @state() private page = 0;
   @state() private busy = false;
   @state() private error = '';
-  @state() private discovery = false;
+  @state() private mcpMode: McpMode = 'native';
   @state() private selected: ToolSet | null = null;
   @state() private creating = false;
   @state() private showIntroduction = false;
@@ -351,7 +351,7 @@ export class ToolSetsPanel extends LitElement {
       this.selected?.slug !== toolSet?.slug ||
       !toolSet?.enabled
     )
-      this.discovery = false;
+      this.mcpMode = 'native';
     this.selected = toolSet;
     this.creating = false;
     if (toolSet) this.edit(toolSet);
@@ -935,7 +935,7 @@ export class ToolSetsPanel extends LitElement {
     const selected = this.selected;
     const url =
       selected && !this.setupBlocked && !selectedSetBlocker(selected)
-        ? mcpEndpoint(selected.slug, this.discovery)
+        ? mcpEndpoint(selected.slug, this.mcpMode)
         : '';
     return html`<header>
         ${
@@ -1068,7 +1068,7 @@ export class ToolSetsPanel extends LitElement {
                         .value=${url}
                         copy-label="Copy MCP URL"
                       ></sl-copy-button>
-                      ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
+                      ${mcpModeSelector(this.mcpMode, (mode) => (this.mcpMode = mode))}
                     </div>`
                   : selectedSetBlocker(selected)
                     ? html`<p>${selectedSetBlocker(selected)}</p>`

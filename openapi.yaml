@@ -15558,6 +15558,106 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/mcp/executions/availability:
+    get:
+      tags:
+      - MCP Code Mode
+      summary: Availability
+      description: Restrict the setup option to accounts configured for the runtime.
+      operationId: availability_api_v1_mcp_executions_availability_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: boolean
+                type: object
+                title: Response Availability Api V1 Mcp Executions Availability Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/mcp/executions/{execution_id}:
+    get:
+      tags:
+      - MCP Code Mode
+      summary: Get Execution
+      description: Read the caller's redacted timeline.
+      operationId: get_execution_api_v1_mcp_executions__execution_id__get
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionStatus'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/mcp/executions/{execution_id}/cancel:
+    post:
+      tags:
+      - MCP Code Mode
+      summary: Cancel Execution
+      description: Block subsequent dispatch. Already claimed calls can still complete.
+      operationId: cancel_execution_api_v1_mcp_executions__execution_id__cancel_post
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionStatus'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/mcp-servers/reviewed/create:
     post:
       tags:
@@ -70667,6 +70767,76 @@ components:
       - found
       title: Checked
       description: One search the server ran, as it recorded it.
+    ChildReceipt:
+      properties:
+        id:
+          type: string
+          title: Id
+        sequence:
+          type: integer
+          title: Sequence
+        tool_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Id
+        tool_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Name
+        server_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Server Id
+        started_at:
+          type: string
+          format: date-time
+          title: Started At
+        state:
+          type: string
+          title: State
+          default: dispatched
+        policy:
+          type: string
+          title: Policy
+          default: pending
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+        latency_ms:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Latency Ms
+        audit_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Audit Id
+        approval_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Approval Id
+        cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Cost
+      type: object
+      required:
+      - id
+      - sequence
+      - tool_id
+      - tool_name
+      - server_id
+      - started_at
+      title: ChildReceipt
+      description: Gateway-assigned operation metadata only.
     Choice:
       properties:
         kind:
@@ -80636,6 +80806,69 @@ components:
       - ai_model_id
       title: ExecutionRuntimeOutcome
       description: Controller status and the independently observed agent facts.
+    ExecutionStatus:
+      properties:
+        execution_id:
+          type: string
+          format: uuid
+          title: Execution Id
+        mode:
+          type: string
+          title: Mode
+        source_digest:
+          type: string
+          title: Source Digest
+        limits:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Limits
+        usage:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Usage
+        state:
+          type: string
+          title: State
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+        cancel_requested:
+          type: boolean
+          title: Cancel Requested
+        started_at:
+          type: string
+          format: date-time
+          title: Started At
+        finished_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Finished At
+        children:
+          items:
+            $ref: '#/components/schemas/ChildReceipt'
+          type: array
+          title: Children
+      type: object
+      required:
+      - execution_id
+      - mode
+      - source_digest
+      - limits
+      - usage
+      - state
+      - error
+      - cancel_requested
+      - started_at
+      - finished_at
+      - children
+      title: ExecutionStatus
+      description: Public projection intentionally omits caller and session identifiers.
     ExecutionTreeNode:
       properties:
         agent_type:

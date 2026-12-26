@@ -22,6 +22,7 @@ export interface ConsoleSession {
   enabled: boolean;
   /** The New console has a panel for setup help in this membership. */
   agentOffered?: boolean;
+  mcpCodeMode?: boolean;
   permissions: string[] | null;
   cache: ConsoleReadCache;
   /** Decision subtotal for the approval preview. Missing until the scoped read succeeds. */

@@ -888,6 +888,11 @@ async def require_approval(
                         f"Error: Approval route not found for tool '{tool_name}'",
                     )
 
+            from preloop.services.mcp_code_gateway import refuse_script
+
+            if refuse_script():
+                return False, "Read-only Code Mode cannot request approval."
+
             # Tool requires approval - handle it with streaming
             logger.info(
                 f"Tool {tool_name} ({tool_source}) requires approval - initiating approval flow with streaming"
