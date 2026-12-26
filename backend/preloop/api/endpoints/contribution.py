@@ -47,6 +47,10 @@ class Words(BaseModel):
     description: str = Field(min_length=1, max_length=12000)
     credit: StrictBool = False
     kind: Kind = "pull"
+    # Names from the account the person chose to leave in the public text.
+    keep: list[Annotated[str, Field(min_length=1, max_length=255)]] = Field(
+        default_factory=list, max_length=200
+    )
 
 
 class Draft(Words):
@@ -96,6 +100,7 @@ def _save(
         body.description,
         body.credit,
         body.kind,
+        body.keep,
     )
     view = project(row, user)
     db.commit()
@@ -169,3 +174,20 @@ def confirm_contribution(
             reconcile(db, request_id, configured(request.app))
     current, _ = owned(db, user, request_id)
     return project(current, user)
+
+
+class IssueLink(BaseModel):
+    """The link of the issue the person submitted on GitHub."""
+
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/{request_id}/link")
+def report_contribution_link(
+    request_id: UUID, body: IssueLink, db: DB, user: Owner
+) -> dict[str, Any]:
+    """Keep a pasted issue link beside the approved text. Read nothing."""
+    row, _ = owned(db, user, request_id, lock=True)
+    runs.report_link(db, row, body.url)
+    return project(row, user)

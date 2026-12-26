@@ -11,7 +11,7 @@ import {
 } from '../../console-session';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { ConsoleStatus } from '../../controllers/console-status';
-import { LitElement, css, html, unsafeCSS } from 'lit';
+import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state, query } from 'lit/decorators.js';
 import { Router } from '../../router';
 import '../../components/tracker-list.ts';
@@ -249,7 +249,7 @@ export class TrackersView extends LitElement {
 
   async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
     if (
-      id !== 'tracker.connect' ||
+      !['tracker.connect', 'github.connect'].includes(id) ||
       signal.aborted ||
       !this.workEnabled ||
       !can('create_trackers')
@@ -535,6 +535,7 @@ export class TrackersView extends LitElement {
         open && allowed
           ? html`<add-tracker-modal
               guided
+              data-agent-form=${this.editingTracker ? nothing : 'tracker.connect'}
               .focusTitle=${this.launchingTracker}
               .tracker=${this.editingTracker}
               .requestedProject=${this.requestedProject}

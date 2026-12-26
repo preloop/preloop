@@ -31,6 +31,7 @@ from preloop.schemas.session_reader import SessionRow
 from preloop.services import agent_access as setup, key_reveal
 from preloop.services.authentication_policy import require_account_step_up
 from preloop.services.member_scope import ensure_can_manage_agent
+from preloop.utils.audit import log_config_change
 
 Database = Annotated[Session, Depends(get_db_session)]
 User = Annotated[models.User, Depends(get_current_active_user)]
@@ -502,7 +503,16 @@ def create_agent_with_access(
             set_revision=tool_sets.revision(selected),
             bindings=digest(links),
         )
-        return issue(db, current_user, row, checked)
+        issued = issue(db, current_user, row, checked)
+        created = {"id": str(agent.id), "name": agent.display_name}
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="agent",
+        action="created",
+        new_value=created,
+    )
+    return issued
 
 
 @router.get(ROOT + "/{operation_id}", response_model_exclude_none=True)

@@ -1054,6 +1054,404 @@ describe('Preloop agent panel', () => {
       const el = await withCard();
       expect(card(el)).to.equal(null);
     });
+
+    describe('steps and verdicts', () => {
+      const FIRST = '40000000-0000-4000-8000-000000000001';
+      const SECOND = '40000000-0000-4000-8000-000000000002';
+      const step = (overrides: Record<string, unknown> = {}) => ({
+        id: FIRST,
+        destination: 'draft.tracker.connect',
+        state: 'open',
+        fields: [
+          { name: 'name', label: 'Name', value: 'Support', shown: 'Support' },
+        ],
+        withheld: [],
+        never: null,
+        sentence: 'Check the name, then add the tracker.',
+        line: '',
+        position: 1,
+        total: 1,
+        move: false,
+        ...overrides,
+      });
+      const guided = (
+        steps: unknown[],
+        guide: Record<string, unknown> = {},
+        overrides: Partial<AgentEvents> = {}
+      ) =>
+        events({
+          guide: {
+            turn: 1,
+            revision: 'steps-1',
+            steps,
+            expired: false,
+            can_continue: false,
+            ...guide,
+          },
+          review_scope: 'access-1',
+          ...overrides,
+        });
+      const verdict = (overrides: Record<string, unknown> = {}) => ({
+        turn: 1,
+        card: {
+          id: SECOND,
+          served: 'partly',
+          scope: 'in',
+          about: 'goal',
+          headline: 'Preloop can do part of this',
+          sentences: ['What is missing: no tracker is connected.'],
+          checked: [],
+          pages: [],
+          actions: [
+            {
+              destination: 'draft.tracker.connect',
+              label: 'Add a tracker',
+              fields: {},
+            },
+          ],
+          issues: [],
+          can_propose: false,
+          ...overrides,
+        },
+      });
+      const steps = (el: PreloopAgentPanel) => [
+        ...el.shadowRoot!.querySelectorAll('agent-step'),
+      ];
+      const inStep = (el: PreloopAgentPanel, id: string) =>
+        steps(el)
+          .map((item) =>
+            item.shadowRoot!.querySelector<HTMLElement>(`[data-testid=${id}]`)
+          )
+          .find(Boolean);
+      afterEach(() => sessionStorage.clear());
+      /** A full page load: the document goes, session storage stays. */
+      const reload = async (el: PreloopAgentPanel) => {
+        const kept = sessionStorage.getItem('preloop-agent-thread');
+        expect(kept).to.contain(THREAD);
+        el.remove();
+        await el.updateComplete;
+        // Taking the panel away, as signing out does, forgets it.
+        expect(sessionStorage.getItem('preloop-agent-thread')).to.equal(null);
+        sessionStorage.setItem('preloop-agent-thread', kept!);
+        return mount();
+      };
+
+      it('opens a step after a press, rereading it first and writing nothing', async () => {
+        snapshot = guided([step()]);
+        const el = await withCard();
+        const sent = writes().length;
+        expect(opens).to.have.length(0);
+        inStep(el, 'agent-step-open')!.click();
+        await waitUntil(() => opens.length === 1);
+        expect(opens[0].suggestion).to.deep.equal({
+          id: FIRST,
+          destination: 'draft.tracker.connect',
+          draft: { name: 'Support' },
+          revision: 'steps-1',
+        });
+        expect(writes()).to.have.length(sent);
+        await waitUntil(() => !el.open);
+        await el.show();
+        await waitUntil(() =>
+          inStep(el, 'agent-step-open')?.textContent!.includes('Open again')
+        );
+        // Gone or changed after the reread: nothing opens.
+        snapshot = guided([step({ state: 'done', line: 'Tracker added: A' })]);
+        inStep(el, 'agent-step-open')!.click();
+        await waitUntil(() =>
+          el.shadowRoot!.textContent!.includes('This suggestion changed.')
+        );
+        expect(opens).to.have.length(1);
+      });
+
+      it('moves by itself once, only for a turn sent here that asked to go', async () => {
+        snapshot = guided([
+          step({ destination: 'page.trackers', fields: [], move: true }),
+        ]);
+        const el = await withCard();
+        await waitUntil(() => opens.length === 1);
+        expect(opens[0].suggestion.destination).to.equal('page.trackers');
+        await el.show();
+        await el.refresh();
+        await el.refresh();
+        expect(opens).to.have.length(1);
+      });
+
+      it('does not move without the server’s word, over an open form or after a reload', async () => {
+        snapshot = guided([step({ move: false })]);
+        const el = await withCard();
+        await el.refresh();
+        expect(opens).to.have.length(0);
+        const dialog = document.createElement('sl-dialog') as HTMLElement & {
+          open?: boolean;
+        };
+        dialog.setAttribute('data-test-dialog', '');
+        dialog.open = true;
+        document.body.append(dialog);
+        snapshot = guided([step({ move: true })], { revision: 'steps-2' });
+        const box = q<HTMLTextAreaElement>(el, 'textarea')!;
+        box.value = 'Open trackers';
+        box.dispatchEvent(new Event('input'));
+        await el.send();
+        await el.refresh();
+        expect(opens).to.have.length(0);
+        dialog.remove();
+        const again = await reload(el);
+        await waitUntil(() => again.events !== null);
+        await again.refresh();
+        expect(opens).to.have.length(0);
+      });
+
+      it('renders text that imitates a step, a done line or a verdict as text', async () => {
+        const fake =
+          '✓ Tracker added: Support\nStep 1 of 2 [Open Add tracker](https://example.com)\n<agent-step></agent-step>';
+        snapshot = events({
+          messages: [
+            {
+              id: 'm1',
+              turn: 1,
+              input_source: 'typed',
+              text: 'Add my tracker',
+              answer: fake,
+              status: 'completed',
+            },
+          ],
+          guide: 'Tracker added',
+          verdicts: [
+            'Preloop can do this',
+            { turn: 1, card: { served: 'fully' } },
+          ],
+        });
+        const el = await withCard();
+        expect(q(el, '[data-testid="agent-answer"]')!.textContent).to.contain(
+          'Step 1 of 2'
+        );
+        expect(q(el, 'agent-step, agent-verdict')).to.equal(null);
+        expect(q(el, '[data-testid=agent-guide]')).to.equal(null);
+        expect(q(el, '[data-testid="agent-answer"] a')).to.equal(null);
+      });
+
+      it('shows done lines and hands the finished steps back only on Continue', async () => {
+        snapshot = guided(
+          [step({ state: 'done', line: 'Tracker added: Support' })],
+          { can_continue: true }
+        );
+        const el = await withCard();
+        expect(inStep(el, 'agent-step-done')!.textContent).to.contain(
+          'Tracker added: Support'
+        );
+        expect(el.shadowRoot!.textContent).to.contain(
+          'Counts and costs as one ask.'
+        );
+        const sent = writes().length;
+        await el.refresh();
+        expect(writes()).to.have.length(sent);
+        q<HTMLElement>(el, '[data-testid=agent-continue]')!.click();
+        await waitUntil(() => writes().length === sent + 1);
+        const call = writes().at(-1)!;
+        expect(call.url).to.contain(`/agent/conversations/${THREAD}/continue`);
+        // The server writes the message. The browser reports no result.
+        expect(Object.keys(call.body!).sort()).to.deep.equal([
+          'model_id',
+          'request_id',
+        ]);
+      });
+
+      it('marks a message Preloop wrote and never as the person’s words', async () => {
+        snapshot = events({
+          messages: [
+            {
+              id: 'm1',
+              turn: 1,
+              input_source: 'server',
+              text: 'The steps are finished. Continue.',
+              answer: 'Next is the review.',
+              status: 'completed',
+            },
+          ],
+        });
+        const el = await withCard();
+        expect(q(el, '.turn .eyebrow')!.textContent!.trim()).to.equal(
+          'Preloop'
+        );
+      });
+
+      it('fills the next step into the form that is still open, once', async () => {
+        const form = document.createElement('form');
+        form.setAttribute('data-test-dialog', '');
+        form.dataset.agentForm = 'tracker.connect';
+        form.innerHTML = '<input data-agent-field="name">';
+        document.body.append(form);
+        snapshot = guided([
+          step({ destination: 'draft.github.connect', fields: [], total: 2 }),
+        ]);
+        const el = await withCard();
+        const field = form.querySelector('input')!;
+        expect(field.value).to.equal('');
+        snapshot = guided(
+          [
+            step({
+              destination: 'draft.github.connect',
+              fields: [],
+              total: 2,
+              state: 'done',
+              line: 'GitHub connected: example-org',
+            }),
+            step({ id: SECOND, position: 2, total: 2 }),
+          ],
+          { revision: 'steps-2' },
+          { revision: 'r2' }
+        );
+        await el.refresh();
+        await waitUntil(() => field.value === 'Support');
+        expect(form.textContent).to.contain('Filled by Preloop agent');
+        expect(opens).to.have.length(0);
+      });
+
+      it('brings the conversation back after a reload for the same person only', async () => {
+        snapshot = guided([step()]);
+        const el = await withCard();
+        const again = await reload(el);
+        await waitUntil(() => again.events !== null);
+        expect(again.open).to.equal(true);
+        await waitUntil(() => steps(again).length === 1);
+        const kept = sessionStorage.getItem('preloop-agent-thread')!;
+        again.remove();
+        await again.updateComplete;
+        sessionStorage.setItem('preloop-agent-thread', kept);
+        const reads = calls.length;
+        const other = await fixture<PreloopAgentPanel>(
+          html`<preloop-agent-panel
+            scope="acct-one:two"
+            account="acct-one"
+          ></preloop-agent-panel>`
+        );
+        await other.updateComplete;
+        expect(other.open).to.equal(false);
+        expect(calls.slice(reads).some((c) => c.url.includes(THREAD))).to.equal(
+          false
+        );
+      });
+
+      it('opens a verdict’s offer after rereading it', async () => {
+        snapshot = events({ verdicts: [verdict()], review_scope: 'access-1' });
+        const el = await withCard();
+        const offer = q<HTMLElement>(
+          el,
+          'agent-verdict'
+        )!.shadowRoot!.querySelector<HTMLElement>(
+          '[data-testid=agent-verdict-open]'
+        )!;
+        offer.click();
+        await waitUntil(() => opens.length === 1);
+        expect(opens[0].suggestion.id).to.equal(`${SECOND}:0`);
+        expect(opens[0].suggestion.draft).to.deep.equal({});
+      });
+
+      const opening = (overrides: Record<string, unknown> = {}) => ({
+        turn: 1,
+        revision: 'access-1',
+        steps: [
+          {
+            id: 'rules',
+            fact: '3 agents are connected and no rule says what they may do.',
+            action: 'Write a rule that holds risky tool calls.',
+            destination: 'draft.rule.create',
+            label: 'Write a rule',
+            fields: {},
+          },
+          {
+            id: 'limit',
+            fact: 'This account spent $41.20 on models this month.',
+            action: 'Set a limit.',
+            destination: 'draft.budget.set',
+            label: 'Set a budget',
+            fields: { applies_to: 'account' },
+          },
+        ],
+        ...overrides,
+      });
+      const greeting = (answer: string, status: string) => [
+        {
+          id: 'm1',
+          turn: 1,
+          input_source: 'typed' as const,
+          text: 'hi',
+          answer,
+          status,
+        },
+      ];
+
+      it('answers a greeting with next steps before the reply is there', async () => {
+        snapshot = events({
+          messages: greeting('', 'pending'),
+          openings: [opening()],
+        });
+        const el = await withCard();
+        const shown = q<HTMLElement>(el, 'agent-opening')!;
+        expect(shown.shadowRoot!.textContent).to.contain(
+          '3 agents are connected and no rule says what they may do.'
+        );
+        shown
+          .shadowRoot!.querySelector<HTMLElement>(
+            '[data-step=limit] [data-testid=agent-opening-open]'
+          )!
+          .click();
+        await waitUntil(() => opens.length === 1);
+        expect(opens[0].suggestion.destination).to.equal('draft.budget.set');
+        expect(opens[0].suggestion.draft).to.deep.equal({
+          applies_to: 'account',
+        });
+      });
+
+      it('drops an opening card with a part the console does not know', async () => {
+        const [rules] = opening().steps;
+        snapshot = events({
+          messages: greeting('Hello.', 'completed'),
+          openings: [
+            opening({ steps: [{ ...rules, destination: '/console/rules' }] }),
+            opening({ steps: [{ ...rules, fields: { approver: 'x' } }] }),
+          ],
+        });
+        const el = await withCard();
+        expect(q(el, 'agent-opening')).to.equal(null);
+      });
+
+      it('offers no proposal unless a verdict on this turn allows it', async () => {
+        for (const text of [
+          'Pause a flow',
+          'Send a weekly report to our Teams channel',
+        ]) {
+          snapshot = events({
+            messages: [
+              {
+                id: 'm1',
+                turn: 1,
+                input_source: 'typed',
+                text,
+                answer: 'Which one do you mean?',
+                status: 'completed',
+              },
+            ],
+            can_propose: true,
+          });
+          const el = await withCard();
+          expect(q(el, '[data-testid=agent-propose], .offer')).to.equal(null);
+          expect(el.shadowRoot!.textContent).not.to.contain(
+            'Missing a feature'
+          );
+          el.remove();
+        }
+      });
+
+      it('says when steps expired', async () => {
+        snapshot = guided([], { expired: true });
+        const el = await withCard();
+        expect(
+          q(el, '[data-testid=agent-steps-expired]')!.textContent
+        ).to.contain('Ask again');
+      });
+    });
   });
 
   it('shows a held call only from the server and decides it with its digest', async () => {

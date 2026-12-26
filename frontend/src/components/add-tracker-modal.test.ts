@@ -41,6 +41,41 @@ describe('AddTrackerModal', () => {
     return { validateStub, addStub, updateStub, listProjectsStub };
   };
 
+  it('shows a name on the repositories step only when one is suggested', async () => {
+    const element = await fixture<AddTrackerModal>(
+      html`<add-tracker-modal
+        guided
+        ._api=${{
+          getFeatures: async () => ({ features: {} }),
+          getGitHubInstallations: async () => [],
+          getAuthMethods: async () => ({ github_app_configured: true }),
+        }}
+      ></add-tracker-modal>`
+    );
+    const form = element as unknown as {
+      githubInstallationId: string;
+      githubTargetLogin: string;
+      trackerName: string;
+      step: number;
+    };
+    form.githubInstallationId = '4242';
+    form.githubTargetLogin = 'example-org';
+    form.trackerName = 'GitHub - example-org';
+    form.step = 2;
+    await element.updateComplete;
+    const target = element.shadowRoot!.querySelector(
+      '[data-agent-field=name]'
+    ) as HTMLElement & { fillFromAgent: (value: string) => boolean };
+    expect(target.querySelector('sl-input')).to.equal(null);
+    expect(target.fillFromAgent('Support')).to.equal(true);
+    await element.updateComplete;
+    expect(target.querySelector('sl-input')!.value).to.equal('Support');
+    // A name that is not the form's own default stays.
+    form.trackerName = 'My own name';
+    expect(target.fillFromAgent('Support')).to.equal(false);
+    expect(form.trackerName).to.equal('My own name');
+  });
+
   it('keeps focus on a launcher heading after a guided connection mounts', async () => {
     const clock = sandbox.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout'],

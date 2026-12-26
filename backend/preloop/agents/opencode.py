@@ -1032,6 +1032,10 @@ exit "$OPENCODE_EXIT_CODE"
                 "preloop_preloop_call": "allow",
                 "preloop_preloop_code_mode": "allow",
                 "preloop_preloop_find_operations": "allow",
+                "preloop_preloop_lookup": "allow",
+                "preloop_preloop_assess": "allow",
+                "preloop_preloop_guide": "allow",
+                "preloop_preloop_propose_contribution": "allow",
             }
             if (execution_context.get("agent_config") or {}).get("management_only")
             else "allow",

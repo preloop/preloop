@@ -456,6 +456,18 @@ def get_scoped_tool_rules(
     return matched_rules
 
 
+def has_scoped_tool_rules(meta_data: Optional[dict[str, Any]]) -> bool:
+    """Whether any agent, flow, key or member has tool rules of its own."""
+    store = normalize_subject_governance_store(meta_data)
+    return any(
+        isinstance(config, dict)
+        and isinstance(config.get("tool_rules"), dict)
+        and any(config["tool_rules"].values())
+        for subject_type in SUBJECT_TYPES
+        for config in store[subject_type].values()
+    )
+
+
 def get_scoped_model_governance(
     meta_data: Optional[dict[str, Any]],
     *,

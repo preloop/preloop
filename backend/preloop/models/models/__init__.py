@@ -12,6 +12,7 @@ from .agent_control_command import AgentControlCommand
 from .action_plan import ActionPlan
 from .contribution import Contribution
 from .contribution_quota import ContributionQuota
+from .agent_guide import AgentGuideStep, PublicIssueList
 from .agent_hold import AgentHold
 from .agent_settings import AgentSettings
 from .agent_reservation import AgentReservation
@@ -371,10 +372,12 @@ __all__ = [
     "SubscriptionQuota",
     "HALT_SCOPES",
     "AgentControlCommand",
+    "AgentGuideStep",
     "AgentHold",
     "ActionPlan",
     "Contribution",
     "ContributionQuota",
+    "PublicIssueList",
     "AgentSettings",
     "AgentReservation",
     "Tracker",

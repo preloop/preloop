@@ -1144,11 +1144,13 @@ export class BudgetsView extends LitElement {
     value: string,
     values: Record<string, string>,
     change: (value: string) => void,
-    disabled = false
+    disabled = false,
+    field?: string
   ): TemplateResult {
     return html`<label
       >${label}<select
         aria-label=${label}
+        data-agent-field=${field ?? nothing}
         ?disabled=${disabled}
         @change=${(e: Event) => change((e.target as HTMLSelectElement).value)}
       >
@@ -1174,10 +1176,12 @@ export class BudgetsView extends LitElement {
   private amount(
     label: string,
     value: string,
-    change: (v: string) => void
+    change: (v: string) => void,
+    field?: string
   ): TemplateResult {
     return html`<label
       >${label}<input
+        data-agent-field=${field ?? nothing}
         type="number"
         step="any"
         min="0"
@@ -1216,7 +1220,10 @@ export class BudgetsView extends LitElement {
     return html`<p>
         Choose what counts and when to warn. Existing work may finish.
       </p>
-      <fieldset ?disabled=${this.busy}>
+      <fieldset
+        ?disabled=${this.busy}
+        data-agent-form=${this.selected ? nothing : 'budget.set'}
+      >
         <div class="grid">
           ${this.pick(
             'Scope',
@@ -1231,7 +1238,8 @@ export class BudgetsView extends LitElement {
               else if (!allowsEstimate(scope)) this.count('metered');
               void this.subjects();
             },
-            locked
+            locked,
+            'applies_to'
           )}
           ${allowsEstimate(this.scope) && this.advanced ? this.pick('Counts', this.basis, counts, (v) => this.count(v as BudgetBasis), !!this.selected) : nothing}
           ${this.pick('Period', this.period, periods, (v) => (this.period = v), !!this.selected)}
@@ -1278,11 +1286,16 @@ export class BudgetsView extends LitElement {
           ${
             this.warnOnly
               ? nothing
-              : this.amount('Limit · USD', this.limit, (v) => {
-                  this.limit = v;
-                  if (!this.manualWarning) this.warn = warningSuggestion(v);
-                  this.confirmed = false;
-                })
+              : this.amount(
+                  'Limit · USD',
+                  this.limit,
+                  (v) => {
+                    this.limit = v;
+                    if (!this.manualWarning) this.warn = warningSuggestion(v);
+                    this.confirmed = false;
+                  },
+                  'limit_usd'
+                )
           }
           ${
             this.advance
