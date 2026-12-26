@@ -248,7 +248,7 @@ def test_owner_reservation_and_daily_refusal(
         reserve.assert_called_once_with(db, row, MAXIMUM, extend=None)
         override.assert_not_called()
         # Each request counts against the turn before any money is reserved.
-        count.assert_called_once_with(db, row.id, row.turns, "model_requests", limit=12)
+        count.assert_called_once_with(db, row.id, row.turns, "model_requests", limit=16)
         count.return_value = False
         with pytest.raises(BudgetDenialError, match="limit of model requests"):
             budget.reserve_agent_request(db, auth, model, {})
@@ -314,6 +314,7 @@ def test_hosted_settlement_uses_confirmed_usd_only(
     hosted_id = uuid4()
     meter.prepare.return_value.identifier = hosted_id
     prepare_attempt(gateway, model, meter)
+    gateway._agent_dispatched = True
     payer = uuid4()
     actual = Decimal("0.0012400002")
     with (
@@ -323,7 +324,7 @@ def test_hosted_settlement_uses_confirmed_usd_only(
         patch.object(agent_reservation, "settle") as settle,
     ):
         gateway.db.scalar.return_value = actual
-        gateway._settle_agent_request(model, estimate)
+        gateway._end_agent_hold(measured=estimate)
         resolve.assert_called_once_with(gateway.db, gateway.auth_context.account_id)
         query = gateway.db.scalar.call_args.args[0]
         assert set(query.compile().params.values()) == {hosted_id, payer, "settled"}
@@ -344,7 +345,7 @@ def test_uncertain_attempt_ends_at_its_own_bound(
     ):
         gateway.db.scalar.return_value = None
         gateway._agent_dispatched = True
-        gateway._settle_agent_request(model, 0.01)
+        gateway._end_agent_hold()
         settle.assert_called_once_with(gateway.db, first, Decimal(0), unknown=True)
         settle.reset_mock()
         meter.prepare.return_value.identifier = uuid4()
@@ -354,9 +355,10 @@ def test_uncertain_attempt_ends_at_its_own_bound(
         assert first != gateway._agent_reservation == reserve.return_value
         actual = Decimal("0.005")
         gateway.db.scalar.return_value = actual
-        gateway._settle_agent_request(model, 0.0)
+        gateway._agent_dispatched = True
+        gateway._end_agent_hold(measured=0.0)
         settle.assert_called_once_with(gateway.db, reserve.return_value, actual)
-        gateway._settle_agent_request(model, 0.0)
+        gateway._end_agent_hold(measured=0.0)
         settle.assert_called_once()
         reserve.side_effect = budget.budget_denial_error("openai", None, "daily limit")
         with pytest.raises(BudgetDenialError):
@@ -381,10 +383,10 @@ def test_plan_and_invalid_meter_refusal(gateway: Any, model: models.AIModel) -> 
         prepare_attempt(gateway, model, meter)
     gateway.upstream_backend.completion.assert_not_called()
     with patch.object(agent_reservation, "settle") as settle:
-        gateway._settle_agent_request(model, None)
+        gateway._end_agent_hold()
         # Nothing was sent, so nothing is charged.
         settle.assert_called_once_with(
-            gateway.db, gateway._agent_reservation, Decimal(0), unknown=False
+            gateway.db, gateway._agent_reservation, Decimal(0)
         )
 
 
@@ -395,7 +397,8 @@ def test_declined_metering_keeps_the_daily_hold(
     gateway._bind_agent_hosted_call(model, None)
     assert gateway._agent_hosted_id is None and gateway._agent_hold_open()
     with patch.object(agent_reservation, "settle") as settle:
-        gateway._settle_agent_request(model, 0.0045)
+        gateway._agent_dispatched = True
+        gateway._end_agent_hold(measured=0.0045)
         settle.assert_called_once_with(
             gateway.db, gateway._agent_reservation, Decimal("0.0045")
         )
@@ -405,7 +408,8 @@ def test_ordinary_agent_estimate(gateway: Any, model: models.AIModel) -> None:
     """An account model retains the existing measured usage path."""
     model.account_id = gateway.auth_context.account_id
     with patch.object(agent_reservation, "settle") as settle:
-        gateway._settle_agent_request(model, 0.125)
+        gateway._agent_dispatched = True
+        gateway._end_agent_hold(measured=0.125)
         settle.assert_called_once_with(
             gateway.db, gateway._agent_reservation, Decimal("0.125")
         )

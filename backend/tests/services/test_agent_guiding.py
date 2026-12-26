@@ -924,6 +924,22 @@ async def test_lookup_stays_local_and_returns_counts_only(
     assert desk.dispatched == [] and row.turns == 1
 
 
+@pytest.mark.asyncio
+async def test_a_search_without_a_match_names_every_capability(
+    desk: Desk,  # noqa: F811
+) -> None:
+    """The names answer the question that other words would only guess at."""
+    _open(desk, "Which approvals exist?")
+    missed = await desk.tool(LOOKUP, query="zzqx")
+    listed = missed["all_capabilities"]
+    assert [item["id"] for item in listed] == list(capabilities.capabilities())
+    assert all(set(item) == {"id", "title"} for item in listed)
+    # It is read once per miss, so it has to stay a fraction of a request.
+    assert len(json.dumps(listed)) < 6_000
+    found = await desk.tool(LOOKUP, query="approval")
+    assert found["capabilities"] and "all_capabilities" not in found
+
+
 # -- Contribution, path A --------------------------------------------------
 
 

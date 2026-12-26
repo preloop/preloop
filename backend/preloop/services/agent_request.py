@@ -33,6 +33,7 @@ from preloop.plugins.account_hooks import VISIBLE_FLOW, filter_viewable
 from preloop.schemas.invitation import InvitationCreate
 from preloop.services.action_catalogue import definitions
 from preloop.services.agent_plans import BUILDERS
+from preloop.services.usage_token_details import coerce_token_count
 
 logger = logging.getLogger(__name__)
 
@@ -230,7 +231,8 @@ def _complete(
     day at its worst case before it runs and settled to its real cost
     afterwards, like any other request of the agent. On a built-in model it
     goes through the same hosted meter as every other hosted call, so the
-    account's allowance pays. Without that meter it is not made.
+    account's allowance pays. Without that meter, or for an
+    account it does not cover, it is not made.
 
     Where the account's own key pays, the request needs no price and nothing
     is reserved or capped, as for every other request of that model. It
@@ -244,12 +246,12 @@ def _complete(
         resolve_model_call_credentials,
     )
     from preloop.services.model_gateway_budget_enforcer import (
+        agent_tariff_rates,
         maximum_agent_cost,
         pays_for_own_model,
         uses_agent_hosted_tariff,
     )
     from preloop.services.model_pricing import (
-        _estimate_cost_from_pricing,
         _get_configured_pricing,
     )
     from preloop.services.pricing_overrides import resolve_pricing_override
@@ -317,12 +319,12 @@ def _complete(
         return False, None
     measured: Decimal | None = None
     text: str | None = None
-    sent = False
+    sent = made = False
 
     def send() -> Any:
         """Call the provider, noting that it may charge from here on."""
-        nonlocal sent
-        sent = True
+        nonlocal sent, made
+        sent = made = True
         return _provider(model, kwargs)
 
     try:
@@ -335,6 +337,10 @@ def _complete(
                 owns_session=False,
             )
             identifier = getattr(reservation, "identifier", None)
+            if reservation is None:
+                # The meter does not cover this account, so nothing is read.
+                agent_reservation.settle(db, key, Decimal(0))
+                return False, None
             response = reservation.invoke(send, stream=False)
             if isinstance(identifier, UUID):
                 measured = agent_reservation.hosted_actual(
@@ -344,17 +350,13 @@ def _complete(
                 )
         else:
             response = send()
-            usage = getattr(response, "usage", None)
-            pricing = override or _get_configured_pricing(model)
-            if usage is not None and pricing:
-                estimate = _estimate_cost_from_pricing(
-                    pricing,
-                    prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
-                    completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
-                    total_tokens=int(getattr(usage, "total_tokens", 0) or 0),
-                )
-                if estimate is not None:
-                    measured = Decimal(str(estimate))
+        if measured is None:
+            rates = (
+                agent_tariff_rates(model)
+                if hosted
+                else override or _get_configured_pricing(model)
+            )
+            measured = _reported_cost(getattr(response, "usage", None), rates)
         content = response.choices[0].message.content
         text = content if isinstance(content, str) else None
     except Exception as exc:  # noqa: BLE001 - a failed reading grants nothing
@@ -367,7 +369,27 @@ def _complete(
     if measured is None and not sent:
         measured = Decimal(0)
     agent_reservation.settle(db, key, measured, unknown=measured is None)
-    return True, text
+    return made, text
+
+
+def _reported_cost(usage: Any, rates: dict[str, Any] | None) -> Decimal | None:
+    """Price the usage of a whole answer, or return None without a full count."""
+    from preloop.services.model_pricing import _estimate_cost_from_pricing
+
+    prompt_tokens, completion_tokens, total = (
+        coerce_token_count(getattr(usage, name, None)) or 0
+        for name in ("prompt_tokens", "completion_tokens", "total_tokens")
+    )
+    # An adapter writes 0 for a counter the provider left out.
+    if not rates or not prompt_tokens or not completion_tokens:
+        return None
+    cost = _estimate_cost_from_pricing(
+        rates,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=max(total, prompt_tokens + completion_tokens),
+    )
+    return None if cost is None else Decimal(str(cost))
 
 
 def parse(raw: str | None) -> Reading | None:

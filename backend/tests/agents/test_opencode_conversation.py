@@ -276,6 +276,40 @@ def test_a_stopped_turn_keeps_the_runtime_and_the_instructions(
     assert said == [first, second, "Third"]
 
 
+@pytest.mark.parametrize("bounded", [True, False])
+def test_only_a_bounded_session_is_named_by_the_driver(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bounded: bool
+) -> None:
+    """The client pays for a name with one model request of the turn."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("PRELOOP_CONVERSATION_BOUNDED", "1" if bounded else "0")
+    monkeypatch.setenv("PRELOOP_CONVERSATION_TURN", "1")
+    monkeypatch.setattr(driver, "SESSION_ID_FILE", tmp_path / "session")
+    prompt = tmp_path / "prompt"
+    prompt.write_text("First question")
+    monkeypatch.setattr(driver.sys, "argv", ["driver", "model", str(prompt), ""])
+    monkeypatch.setattr(driver, "control", lambda body=None: {"stop": True, "turn": 1})
+    created: list[Any] = []
+
+    def request(url: str, body: Any = None, **_: Any) -> dict[str, Any]:
+        """Keep what the session is created with."""
+        if url.endswith("/session"):
+            created.append(body)
+        return {"id": "ses_example"}
+
+    monkeypatch.setattr(driver, "request", request)
+    monkeypatch.setattr(driver, "run_turn", lambda *args: "ses_example")
+    monkeypatch.setattr(driver, "last_message_id", lambda *args: "")
+    monkeypatch.setattr(driver, "connect_tools", MagicMock())
+    monkeypatch.setattr(
+        driver.urllib.request, "urlopen", lambda *args, **kwargs: BytesIO(b"")
+    )
+    with patch.object(driver.subprocess, "Popen") as launch:
+        launch.return_value.poll.return_value = None
+        assert driver.main() == 0
+    assert created == [{"title": driver.SESSION_TITLE} if bounded else {}]
+
+
 def test_stop_aborts_the_request_and_reports_an_interrupted_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -474,13 +508,15 @@ def submit(
     before: list[dict[str, Any]] | None = None,
     feed: list[dict[str, Any]] | None = None,
     late: list[dict[str, Any]] | None = None,
+    raises: list[Exception] | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Run one turn whose client prints ``events`` and then exits.
 
     ``stored`` is what each read of the session messages returns. The last
     entry repeats. ``feed`` is what the server's event stream says during the
-    turn, and ``late`` what it says as the client exits. Returns the published result and
-    the number of reads.
+    turn, and ``late`` what it says as the client exits. ``raises`` collects an
+    error that ends the runtime. Returns the published result and the number of
+    reads.
     """
     process = MagicMock()
     process.__enter__.return_value = process
@@ -532,8 +568,10 @@ def submit(
                 "ses_example",
                 stream,
             )
-        except driver.OpenCodeRuntimeError:
+        except driver.OpenCodeRuntimeError as exc:
             assert control.call_args.args[0]["error"] is True
+            if raises is not None:
+                raises.append(exc)
     return control.call_args.args[0], reads
 
 
@@ -619,6 +657,19 @@ def test_a_failed_client_fails_the_turn(monkeypatch: pytest.MonkeyPatch) -> None
     assert result["error"] is True
 
 
+def test_a_failed_turn_ends_only_an_unattended_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person who waits goes on in the same workspace."""
+    broken = [*OLD, ASK, message(4, error={"name": "APIError"})]
+    ended: list[Exception] = []
+    submit(monkeypatch, [broken], raises=ended)
+    assert len(ended) == 1
+    monkeypatch.setenv("PRELOOP_CONVERSATION_BOUNDED", "1")
+    result, _ = submit(monkeypatch, [broken], raises=ended)
+    assert len(ended) == 1 and result["error"] is True
+
+
 def retrying(message: str, *, attempt: int = 1, wait: float = 2) -> dict[str, Any]:
     """The event of a model request the client will repeat."""
     status = {
@@ -684,6 +735,7 @@ def test_refused_turn_ends_without_waiting_for_the_client(
     assert result["error"] is False and "reason" not in result
     monkeypatch.setenv("PRELOOP_CONVERSATION_BOUNDED", "1")
     result, reads = submit(monkeypatch, [stored], feed=feed)
+    # The turn is over and reported. The runtime stays for the next message.
     assert result["error"] is True and result["finished"] is True
     assert (result["reason"], reads) == ("daily_cap", 0)
 

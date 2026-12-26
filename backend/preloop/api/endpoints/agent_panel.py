@@ -294,7 +294,7 @@ def _suggestion(
     db: Session, user: models.User, state: dict[str, Any], message: PanelMessage
 ) -> PanelSuggestion | None:
     """Offer a destination for the latest answered turn, from its words only."""
-    if not state["available"] or message.status in {
+    if not agent.reachable(state) or message.status in {
         "pending",
         "failed",
         "stopping",
@@ -330,7 +330,7 @@ def _forms(
     a destination from the console's fixed list and server-worded kinds of
     value. Nothing the agent wrote and no value from its request is shown.
     """
-    if not state["available"]:
+    if not agent.reachable(state):
         return []
     offers = (getattr(message, "agent_usage", None) or {}).get("forms", [])
     result = []
@@ -454,7 +454,7 @@ def _openings(
         for message in turns
         if (steps := agent_openers.shown(message.agent_usage))
     ]
-    if not stored or not state["available"]:
+    if not stored or not agent.reachable(state):
         return []
     ways = agent_setup.access(db, user)
     registry = console_destinations.registry()
@@ -577,7 +577,7 @@ def conversation_events(
     # Project only the response, never reconcile or close holds on this GET.
     failed_start = (
         bool(turns)
-        and thread.state in {"starting", "failed"}
+        and thread.state in {"starting", "stopped", "failed"}
         and not thread.end_requested
         and not thread.stop_reason
         and thread.execution_id is not None
@@ -589,7 +589,7 @@ def conversation_events(
     )
     # The same holds for a run that failed later and could not report it.
     failure = (
-        "The agent could not start this turn."
+        "The agent could not start this turn. Ask again."
         if failed_start
         else flow_conversations.failed_run(db, thread)
     )
@@ -624,14 +624,18 @@ def conversation_events(
     ]
     forms = _forms(state, turns[-1]) if turns else []
     guide = None
-    live = state["available"] and thread.state not in {"ended", "failed"}
+    # A turn failed, not the conversation: the next message goes on from here.
+    restarts = bool(failure) or flow_conversation.restartable(thread)
+    live = agent.reachable(state) and (
+        restarts or thread.state not in {"ended", "failed"}
+    )
     if turns and live and not thread.end_requested:
         # The one place this read writes: a step is done when the server's own
         # records show it, and the next one opens without a model call.
         guide = _guide(state, turns[-1], agent_guide.advance(db, thread.id))
     verdicts = (
         _verdicts(agent_setup.read(db, current_user), turns)
-        if state["available"]
+        if agent.reachable(state)
         and any((m.agent_usage or {}).get(agent_verdict.VERDICTS) for m in turns)
         else []
     )
@@ -682,7 +686,7 @@ def conversation_events(
         else None,
         conversation_id=thread.id,
         session_id=f"thread-{thread.id}",
-        state="failed" if failure else thread.state,
+        state="stopped" if restarts else thread.state,
         notice=failure or thread.notice,
         turns=thread.turns,
         max_turns=thread.max_turns,

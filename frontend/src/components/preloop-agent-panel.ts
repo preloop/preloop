@@ -47,6 +47,12 @@ import {
   openSessionWindow,
   sessionCaseHref,
 } from '../utils/session-window';
+import {
+  closedForToday,
+  dailyCapCopy,
+  spendCopy,
+  withLocalReset,
+} from './agent-day';
 import { AgentDictation } from './agent-dictation';
 import { confirmDialog } from './confirm-dialog';
 import { type AgentChange, auditHref } from './agent-receipt';
@@ -197,6 +203,7 @@ export interface AgentEvents {
 export type InputSource = 'typed' | 'voice';
 
 export { ASK_EVENT, askPreloopAgent, type AskDetail } from './agent-ask';
+export { spendCopy } from './agent-day';
 
 /** Unsent words kept aside in memory, with the conversation they belong to. */
 export interface SetAside {
@@ -245,6 +252,8 @@ const LONG_WAIT_SECONDS = 45;
 const LOST_READS = 3;
 /** An unused workspace is asked for again no sooner than this. */
 export const PREPARE_EVERY_MS = 45_000;
+/** How often an open panel asks whether a used-up day has room again. */
+const DAY_CHECK_MS = 60_000;
 /** Send waits this long for a workspace request that is still on its way. */
 const PREPARE_GRACE_MS = 1500;
 
@@ -308,32 +317,6 @@ export function payerCopy(
 }
 
 /**
- * Today's amounts, with money spent told apart from what requests in
- * progress reserve at their worst case. On the account's own model Preloop
- * charges nothing, so the amounts are labelled as an estimate.
- */
-export function spendCopy(access: AgentAccess): string | null {
-  const spent = Number(access.spent_usd);
-  const reserved = Number(access.reserved_usd);
-  if (
-    access.spent_usd === null ||
-    access.spent_usd === undefined ||
-    !Number.isFinite(spent)
-  )
-    return null;
-  const held = Number.isFinite(reserved) && reserved > 0;
-  // An estimate of nothing may only mean the model has no price. A zero
-  // amount would read as "this cost nothing", so none is shown.
-  if (access.estimate && spent === 0 && !held)
-    return 'no cost recorded (estimate, billed by your provider).';
-  const parts = [`${formatUsd(spent)} spent`];
-  if (held)
-    parts.push(`${formatUsd(reserved)} reserved for requests in progress`);
-  const note = access.estimate ? ' (estimate, billed by your provider)' : '';
-  return `${parts.join(', ')}${note}.`;
-}
-
-/**
  * The account's own model on the account's own key: nothing caps it here
  * and Preloop does not know what it costs. Said in words, never as an
  * amount. An account amount limits only what the deployment pays, so it
@@ -366,45 +349,6 @@ export function fallbackCopy(access: AgentAccess): string | null {
   const reason = FALLBACK_REASONS.get(code);
   const why = reason ? `: ${reason}` : '';
   return `The account’s default model cannot be used here${why}.`;
-}
-
-const REVIEWS = 'Changes waiting for your review can still be approved.';
-
-/** Say what fills the day, when that ends and what works until then. */
-function dailyCapCopy(access: AgentAccess): {
-  title: string;
-  body: string;
-  action?: { label: string; href: string };
-} {
-  if (access.limit_cause === 'reserved' || access.cap_resets_at === null)
-    return access.limit_cause === 'reserved'
-      ? {
-          // A reservation is not money spent.
-          title: 'Requests in progress are holding your daily limit.',
-          body: `Nothing more was spent. ${spendCopy(access) ?? ''} Try again when they finish. ${REVIEWS}`,
-        }
-      : {
-          title: 'The daily limit is lower than the price of one request.',
-          body: 'An account admin can raise it in the agent settings.',
-        };
-  const time = access.cap_resets_at
-    ? ` (${new Date(access.cap_resets_at).toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-      })} your time)`
-    : '';
-  const own = access.model_source === 'built_in' && access.can_choose_model;
-  return {
-    title:
-      access.model_source === 'built_in'
-        ? 'Today’s amount for the built-in model is used up.'
-        : 'You’ve reached your daily limit.',
-    body:
-      `It resets at midnight UTC${time}.` +
-      (own ? ' To continue now, set the account’s own model in Models.' : '') +
-      ` ${REVIEWS}`,
-    action: own ? { label: 'Open Models', href: '/console/models' } : undefined,
-  };
 }
 
 /** Why the agent cannot answer, in the words the person sees. */
@@ -1010,6 +954,10 @@ export class PreloopAgentPanel extends LitElement {
   private preparedAt = 0;
   private preparing: Promise<void> | null = null;
   private accessRead: Promise<void> = Promise.resolve();
+  /** The latest read that began, and the one that is shown. */
+  private accessReads = 0;
+  private accessShown = 0;
+  private dayTimer: number | null = null;
   /** The workspace offered with a request, kept while it is retried. */
   private requestWorkspace: string | null = null;
   /** Words on their way to the server, given back when it refuses them. */
@@ -1233,6 +1181,22 @@ export class PreloopAgentPanel extends LitElement {
         display: inline-flex;
         align-items: center;
         justify-content: center;
+      }
+      .link:disabled {
+        color: var(--console-meta-color);
+        cursor: not-allowed;
+        text-decoration: none;
+      }
+      .resting {
+        padding: 10px 16px 0;
+        border-top: 1px solid var(--console-hairline);
+      }
+      .resting p {
+        margin: 0 0 6px;
+      }
+      .resting + footer {
+        border-top: 0;
+        padding-top: 4px;
       }
       footer {
         padding: 12px 16px;
@@ -1512,15 +1476,18 @@ export class PreloopAgentPanel extends LitElement {
         ${
           over
             ? 'Ask again in a new conversation.'
-            : stopped
-              ? 'Send another message to go on.'
-              : 'Ask again, or say it in another way.'
+            : this.resting
+              ? ''
+              : stopped
+                ? 'Send another message to go on.'
+                : 'Ask again, or say it in another way.'
         }
       </p>
       <button
         class="link"
         type="button"
         data-testid="agent-ask-again"
+        ?disabled=${this.resting}
         @click=${() => this.askAgain(message, over)}
       >
         Ask again
@@ -1542,7 +1509,7 @@ export class PreloopAgentPanel extends LitElement {
   private async sendQueued(): Promise<void> {
     if (!this.queue.length || this.working || this.sending) return;
     if (this.needsDecision) return;
-    if (this.blocked) {
+    if (this.blocked || this.resting) {
       if (!this.offline) this.releaseQueue();
       return;
     }
@@ -1875,6 +1842,7 @@ export class PreloopAgentPanel extends LitElement {
   /** Close keeps the thread and the draft. */
   close(): void {
     this.open = this.requestingAccess = false;
+    this.watchDay();
     if (!this.working && !this.needsDecision && !this.sending)
       this.stopFollowing();
     this.restoreSetup?.();
@@ -1909,6 +1877,7 @@ export class PreloopAgentPanel extends LitElement {
     this.notice = this.loadError = '';
     this.open = this.requestingAccess = false;
     this.person = '';
+    this.watchDay();
   }
 
   private setPush(on: boolean): void {
@@ -1918,8 +1887,33 @@ export class PreloopAgentPanel extends LitElement {
     );
   }
 
-  private async loadAccess(): Promise<void> {
+  /** The day's amount is used up. All but another answer still works. */
+  private get resting(): boolean {
+    return !!this.access && closedForToday(this.access);
+  }
+
+  /** Read again later what a new day, a raised limit or an own model opens. */
+  private watchDay(): void {
+    if (this.dayTimer !== null) window.clearTimeout(this.dayTimer);
+    this.dayTimer = null;
+    if (!this.open || !this.resting) return;
+    this.dayTimer = window.setTimeout(
+      () => void this.loadAccess(true),
+      DAY_CHECK_MS
+    );
+  }
+
+  /**
+   * Read what this person may use now. The amounts shown come from here only.
+   *
+   * @param again Later reads keep the focus and the allowance hint.
+   */
+  private async loadAccess(again = false): Promise<void> {
     const generation = this.generation;
+    // Equal reads share one request: do not join one from before the change.
+    if (again) await this.accessRead;
+    if (generation !== this.generation) return;
+    const read = ++this.accessReads;
     try {
       const [access, profile] = await Promise.all([
         recordRead<AgentAccess>('/agent/eligibility'),
@@ -1927,7 +1921,9 @@ export class PreloopAgentPanel extends LitElement {
           ? Promise.resolve(null)
           : getUserProfile().catch(() => null),
       ]);
-      if (generation !== this.generation) return;
+      // A write in between lets two reads overlap: the newer answer stays.
+      if (generation !== this.generation || read < this.accessShown) return;
+      this.accessShown = read;
       if (
         [
           'instance_off',
@@ -1941,16 +1937,18 @@ export class PreloopAgentPanel extends LitElement {
         this.conversationId = '';
         this.stopFollowing();
       }
+      const opened = again && !!this.access?.available;
       this.access = access;
       this.loadError = '';
-      void this.loadAllowance(access, generation);
+      this.watchDay();
+      if (!opened) void this.loadAllowance(access, generation);
       if (profile)
         this.person =
           (profile as { full_name?: string; username?: string }).full_name ||
           (profile as { username?: string }).username ||
           '';
       await this.updateComplete;
-      if (this.shadowRoot?.activeElement?.matches('.icon')) {
+      if (!again && this.shadowRoot?.activeElement?.matches('.icon')) {
         (
           this.input ??
           this.renderRoot.querySelector<HTMLElement>(
@@ -1959,7 +1957,8 @@ export class PreloopAgentPanel extends LitElement {
         )?.focus();
       }
     } catch (error) {
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || read < this.accessShown) return;
+      this.watchDay();
       const status = (error as { status?: number }).status;
       if ([401, 403, 404].includes(status ?? 0)) {
         this.access = this.events = null;
@@ -2044,11 +2043,14 @@ export class PreloopAgentPanel extends LitElement {
     try {
       const next = await recordRead<AgentEvents>(eventsPath(id));
       if (read !== this.readNumber || id !== this.conversationId) return;
+      const answering = this.working;
       this.awaitingSnapshot = false;
       this.lostReads = 0;
       if (!this.sending || next.turns > (this.events?.turns ?? 0))
         this.asked = null;
       this.events = mergeEvents(this.events, next);
+      // What the turn cost, or why it was refused, changes today's amounts.
+      if (answering && !this.working && this.open) void this.loadAccess(true);
       this.carryOver();
       void this.goThere();
     } catch (error) {
@@ -2366,7 +2368,7 @@ export class PreloopAgentPanel extends LitElement {
         : status === 429
           ? 'Send is held for now, by calls in progress or a rate limit. Your words are kept; try again shortly.'
           : status === 403
-            ? message || 'Your role does not allow this.'
+            ? withLocalReset(message) || 'Your role does not allow this.'
             : status === 409
               ? message || 'Wait for this reply.'
               : status === 422
@@ -2378,7 +2380,7 @@ export class PreloopAgentPanel extends LitElement {
       this.allowanceRead++;
       if (this.allowance !== 'spent') this.allowance = 'insufficient';
     }
-    if (status === 403 || status === 409) void this.loadAccess();
+    if (status && status < 500) void this.loadAccess(true);
     if (status === 409) void this.refresh();
   }
 
@@ -2550,7 +2552,11 @@ export class PreloopAgentPanel extends LitElement {
 
   private renderUnavailable(access: AgentAccess): unknown {
     const copy = unavailableCopy(access);
-    return html`<div class="transcript" data-testid="agent-unavailable">
+    return html`<div
+      class=${this.resting ? 'resting' : 'transcript'}
+      role=${this.resting ? 'status' : nothing}
+      data-testid="agent-unavailable"
+    >
       <p><b>${copy.title}</b></p>
       <p class="meta">${copy.body}</p>
       ${
@@ -2572,7 +2578,11 @@ export class PreloopAgentPanel extends LitElement {
           : nothing
       }
       <p class="meta">
-        Use Find or ask to open pages and supported actions directly.
+        ${
+          this.resting
+            ? 'You can still open pages and forms, here and in Find.'
+            : 'Use Find or ask to open pages and supported actions directly.'
+        }
       </p>
     </div>`;
   }
@@ -2717,8 +2727,12 @@ export class PreloopAgentPanel extends LitElement {
         events.notice &&
         events.state !== 'working' &&
         !this.asked &&
-        !(events.state === 'starting' && events.progress)
-          ? html`<p class="meta" role="status">${events.notice}</p>`
+        !(events.state === 'starting' && events.progress) &&
+        // The card below the conversation says the same about the day.
+        !(this.resting && events.notice.includes('midnight UTC'))
+          ? html`<p class="meta" role="status">
+              ${withLocalReset(events.notice)}
+            </p>`
           : nothing
       }`;
   }
@@ -2735,7 +2749,7 @@ export class PreloopAgentPanel extends LitElement {
       message !== last(events.messages) ||
       message.status === 'pending' ||
       events.pending_turn ||
-      !this.access?.available
+      !(this.access?.available || this.resting)
     )
       return nothing;
     const suggestion = checkSuggestion(message.suggestion);
@@ -2799,7 +2813,8 @@ export class PreloopAgentPanel extends LitElement {
 
   /** Done lines, the step to take now, and Continue after the last one. */
   private renderGuide(guide: AgentGuide): unknown {
-    if (!this.access?.available && !guide.steps.length) return nothing;
+    if (!this.access?.available && !this.resting && !guide.steps.length)
+      return nothing;
     return html`<div data-testid="agent-guide">
       ${guide.steps.map(
         (step) =>
@@ -2823,7 +2838,7 @@ export class PreloopAgentPanel extends LitElement {
               <sl-button
                 size="small"
                 data-testid="agent-continue"
-                ?disabled=${!!this.blocked || this.working || this.sending}
+                ?disabled=${!!this.blocked || this.resting || this.working || this.sending}
                 @click=${() => void this.continueSteps()}
                 >Continue with the agent</sl-button
               >
@@ -2839,7 +2854,10 @@ export class PreloopAgentPanel extends LitElement {
    * not make, with the fields the person has to type left empty.
    */
   private renderForms(events: AgentEvents, message: AgentMessage): unknown {
-    if (message !== last(events.messages) || !this.access?.available)
+    if (
+      message !== last(events.messages) ||
+      !(this.access?.available || this.resting)
+    )
       return nothing;
     const forms = (events.forms ?? [])
       .map(checkForm)
@@ -2928,7 +2946,7 @@ export class PreloopAgentPanel extends LitElement {
           : nothing
       }
       ${
-        !this.conversationId && this.draft.trim() && !blocked
+        !this.conversationId && this.draft.trim() && !blocked && !this.resting
           ? html`<p class="meta" data-testid="agent-allowance">
               Nothing is sent until you choose Send. Send starts one turn as
               you${
@@ -3055,12 +3073,12 @@ export class PreloopAgentPanel extends LitElement {
               </button>`
             : nothing
         }
-        ${!ended && access.effective_tools?.includes('preloop_code_mode') && access.effective_tools.includes('preloop_call') ? html`<sl-button size="small" data-testid="agent-dry-run" ?disabled=${!this.draft.trim() || !!blocked} @click=${() => void this.send(true)}>Dry run</sl-button>` : nothing}
+        ${!ended && access.effective_tools?.includes('preloop_code_mode') && access.effective_tools.includes('preloop_call') ? html`<sl-button size="small" data-testid="agent-dry-run" ?disabled=${!this.draft.trim() || !!blocked || this.resting} @click=${() => void this.send(true)}>Dry run</sl-button>` : nothing}
         <sl-button
           variant=${this.events?.holds.some((h) => h.status === 'held') || ['preview', 'awaiting', 'applying'].includes(events?.plan?.status ?? '') ? 'default' : 'primary'}
           size="small"
           data-testid="agent-send"
-          ?disabled=${!this.draft.trim() || !!blocked || ended}
+          ?disabled=${!this.draft.trim() || !!blocked || ended || this.resting}
           @click=${() => void this.send()}
           >Send</sl-button
         >
@@ -3144,11 +3162,12 @@ export class PreloopAgentPanel extends LitElement {
         <div class="skeleton"></div>
         <div class="skeleton"></div>
       </div>`;
-    else if (!access.available && !this.conversationId)
+    else if (!access.available && !this.resting && !this.conversationId)
       body = this.renderUnavailable(access);
     else
       body = html`${this.renderTranscript()}
-      ${access.available ? this.renderFooter(access) : this.renderUnavailable(access)}`;
+      ${access.available ? nothing : this.renderUnavailable(access)}
+      ${access.available || this.resting ? this.renderFooter(access) : nothing}`;
     return html`<aside
         data-console-panel
         data-layout=${this.layout}

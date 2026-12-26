@@ -247,6 +247,165 @@ describe('Preloop agent panel', () => {
     return el.shadowRoot!.querySelector<T>(selector);
   }
 
+  /** The server's answer once the day's amount holds no further request. */
+  function fullDay(overrides: Record<string, unknown> = {}) {
+    return access({
+      available: false,
+      reason: 'daily_cap',
+      limit_cause: 'spent',
+      model_source: 'built_in',
+      spent_usd: '4.97',
+      reserved_usd: '0',
+      remaining_usd: '0.03',
+      cap_resets_at: '2026-01-02T00:00:00+00:00',
+      ...overrides,
+    });
+  }
+
+  describe('a day whose amount is used up', () => {
+    const FORM = {
+      id: 'a'.repeat(32),
+      destination: 'draft.person.invite',
+      title: 'Create Invitation',
+      withheld: [],
+      revision: 'r1',
+    };
+    const disabled = (el: Element, id: string): boolean =>
+      q<HTMLElement & { disabled: boolean }>(el, `[data-testid="${id}"]`)!
+        .disabled;
+
+    it('keeps the starters, the field and the way on, and sends nothing', async () => {
+      state = fullDay();
+      const el = await opened('Which agents wait?');
+      expect(el.shadowRoot!.querySelectorAll('.starter')).to.have.length(
+        STARTERS.length
+      );
+      const card = q<HTMLElement>(el, '[data-testid="agent-unavailable"]')!;
+      expect(card.textContent).to.contain('does not cover another answer');
+      expect(card.textContent).not.to.contain('used up');
+      expect(card.textContent).to.match(/midnight UTC \(.+ your time\)/);
+      expect(card.querySelector('a[href="/console/models"]')).to.exist;
+      // The same answer is behind the title and the amount.
+      expect(
+        q<HTMLElement>(el, '[data-testid="agent-footer"]')!.textContent
+      ).to.contain('$0.03 left today');
+      expect(disabled(el, 'agent-send')).to.equal(true);
+      q<HTMLTextAreaElement>(el, 'textarea')!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter' })
+      );
+      await el.send();
+      expect(writes()).to.deep.equal([]);
+      expect(el.draft).to.equal('Which agents wait?');
+    });
+
+    it('reads the amount again when a turn is refused, and goes on in place', async () => {
+      const el = await opened();
+      el.conversationId = THREAD;
+      snapshot = events({
+        state: 'working',
+        pending_turn: true,
+        revision: 'busy',
+        messages: [{ ...events().messages[0], answer: '', status: 'working' }],
+      });
+      await el.refresh();
+      const reads = () =>
+        calls.filter((c) => c.url.endsWith('/agent/eligibility')).length;
+      const before = reads();
+      state = fullDay();
+      snapshot = events({
+        state: 'waiting',
+        revision: 'refused',
+        notice: 'It resets at midnight UTC.',
+        messages: [{ ...events().messages[0], answer: '', status: 'failed' }],
+        forms: [FORM],
+      });
+      await el.refresh();
+      await waitUntil(() => el.access?.available === false, 'read again');
+      await el.updateComplete;
+      expect(reads()).to.equal(before + 1);
+      const page = el.shadowRoot!.textContent!;
+      expect(page).to.contain('Pause Review').and.to.contain('$0.03 left');
+      expect(page).not.to.contain('$4.96');
+      // Said once, by the card, in the person's own time.
+      expect(page.match(/midnight UTC/g)).to.have.length(1);
+      expect(page).to.match(/resets at midnight UTC \(.+ your time\)/);
+      expect(q(el, '[data-testid="agent-forms"]')).to.exist;
+      expect(disabled(el, 'agent-ask-again')).to.equal(true);
+
+      // A new day: the same conversation takes the question again.
+      state = access();
+      await el.show();
+      await waitUntil(() => el.access?.available, 'open again');
+      await el.updateComplete;
+      expect(q(el, '[data-testid="agent-unavailable"]')).to.equal(null);
+      q<HTMLElement>(el, '[data-testid="agent-ask-again"]')!.click();
+      await el.send();
+      expect(writes().map((c) => c.url)).to.deep.equal([
+        `/api/v1/agent/conversations/${THREAD}/messages`,
+      ]);
+    });
+
+    it('reads the amount again when Send itself is refused', async () => {
+      const el = await opened('And the next one?');
+      el.conversationId = THREAD;
+      await el.refresh();
+      route = (call) => {
+        if (!call.url.endsWith('/messages')) return null;
+        state = fullDay();
+        return refuse('It resets at midnight UTC.', 403);
+      };
+      await el.send();
+      await waitUntil(() => el.access?.available === false, 'read again');
+      await el.updateComplete;
+      expect(el.draft).to.equal('And the next one?');
+      expect(el.conversationId).to.equal(THREAD);
+      expect(
+        q<HTMLElement>(el, '[data-testid="agent-notice"]')!.textContent
+      ).to.contain('your time');
+    });
+
+    it('never shows an older amount over a newer one', async () => {
+      const el = await opened();
+      let late!: (answer: Response) => void;
+      let first = true;
+      route = (call) => {
+        if (!call.url.endsWith('/agent/eligibility') || !first) return null;
+        first = false;
+        return new Promise<Response>((resolve) => (late = resolve));
+      };
+      void el.show();
+      await waitUntil(() => !!late, 'the slow read began');
+      state = fullDay();
+      // A write lets the next read start on its own.
+      invalidateApiCaches();
+      void el.show();
+      await waitUntil(() => el.access?.available === false, 'newer answer');
+      late(json(access()));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(el.access?.available).to.equal(false);
+    });
+
+    it('does not take an answer from before the refusal for the new one', async () => {
+      const el = await opened('And the next one?');
+      let late!: (answer: Response) => void;
+      let slow = true;
+      route = (call) => {
+        if (call.url.endsWith('/conversations')) {
+          state = fullDay();
+          return refuse('It resets at midnight UTC.', 403);
+        }
+        if (!call.url.endsWith('/agent/eligibility') || !slow) return null;
+        slow = false;
+        return new Promise<Response>((resolve) => (late = resolve));
+      };
+      void el.show();
+      await waitUntil(() => !!late, 'the slow read began');
+      await el.send();
+      late(json(access()));
+      await waitUntil(() => el.access?.available === false, 'read after it');
+    });
+  });
+
   function writes(): Call[] {
     // Starting a workspace early carries no words and is tested on its own.
     return calls.filter(
@@ -3223,6 +3382,7 @@ describe('who pays for a turn', () => {
         ...day,
         model_source: 'built_in',
         can_choose_model: true,
+        remaining_usd: '0.00',
         cap_resets_at: '2026-01-02T00:00:00+00:00',
       })
     );
@@ -3232,8 +3392,10 @@ describe('who pays for a turn', () => {
     const member = unavailableCopy(
       access({ ...day, model_source: 'built_in', can_choose_model: false })
     );
-    expect(member.body).to.equal(
-      'It resets at midnight UTC. Changes waiting for your review can still be approved.'
+    expect(member.body).to.contain('ask an account admin to set a model');
+    // Money is left, only not enough: the title never calls it used up.
+    expect(member.title).to.equal(
+      'What is left of today’s amount does not cover another answer.'
     );
     expect(member.action).to.equal(undefined);
     const low = unavailableCopy(access({ ...day, cap_resets_at: null }));
@@ -3339,10 +3501,15 @@ describe('who pays for a turn', () => {
       '$0.40 spent, $0.60 reserved for requests in progress.'
     );
     const spent = unavailableCopy(
-      access({ available: false, reason: 'daily_cap', limit_cause: 'spent' })
+      access({
+        available: false,
+        reason: 'daily_cap',
+        limit_cause: 'spent',
+        remaining_usd: 0,
+      })
     );
     expect(spent.title).to.equal('You’ve reached your daily limit.');
-    expect(spent.body).to.contain('It resets at midnight UTC.');
+    expect(spent.body).to.match(/It resets at midnight UTC \(.+ your time\)\./);
     // A card needs no model call, so it stays open under either cause.
     for (const copy of [held, spent])
       expect(copy.body).to.contain('can still be approved');

@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from io import StringIO
 from functools import wraps
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from itertools import chain
 from uuid import uuid4
 from typing import (
@@ -104,7 +105,6 @@ from preloop.models.models.managed_agent_ai_model_binding import (
     AUTOREGISTER_CONFIG_KEY_PREFIX,
 )
 from preloop.services import private_review, review_privacy
-from preloop.services.direct_chat_usage import DirectChatUsage
 from preloop.services.model_route import credential_reference, route_host
 from preloop.services.gateway_execution import (
     GatewayModelSnapshot,
@@ -124,6 +124,7 @@ from preloop.services.usage_token_details import (
     anthropic_cache_input_tokens,
     extract_token_details,
 )
+from preloop.services.reported_usage import ReportedUsage
 from preloop.services.agent_session_headers import (
     normalize_session_id,
     runtime_principal_type,
@@ -245,7 +246,6 @@ from preloop.services.rate_limit_telemetry import (
 )
 from preloop.services.model_pricing import (
     _estimate_cost_from_pricing,
-    _get_configured_pricing,
     _iter_litellm_model_candidates,
     estimate_ai_model_usage_cost_detailed,
 )
@@ -1865,7 +1865,8 @@ class OpenAIGatewayService:
         self._agent_reported_tokens: tuple[int, int] | None = None
         self._agent_converted_response = False
         self._agent_native_stream_completed = False
-        self._agent_chat: DirectChatUsage | None = None
+        self._agent_usage: ReportedUsage | None = None
+        self._agent_rates: Dict[str, Any] = {}
         self._strict_dispatches = None
         self._private_dispatches = 0
         self._first_model_response_at = None
@@ -4241,55 +4242,6 @@ class OpenAIGatewayService:
             closes=(upstream_stream,),
         )
 
-    def _start_agent_chat(
-        self, model: GatewayModel, budget: BudgetCheckResult | None
-    ) -> DirectChatUsage | None:
-        """Use the existing preflight match to skip unrelated streams entirely."""
-        if (
-            self._agent_reservation is None
-            or self._agent_hosted_id is not None
-            or not self._gateway_request_id
-        ):
-            return None
-        from preloop.services.model_gateway_budget_enforcer import (
-            uses_agent_hosted_tariff,
-        )
-
-        override = (
-            budget.pricing_override_id
-            if isinstance(budget, BudgetCheckResult)
-            else None
-        )
-        if not override and not uses_agent_hosted_tariff(model):
-            return None
-        try:
-            from preloop.services.built_in_models import is_available_built_in_model
-
-            if (
-                type(self.upstream_backend) is LiteLLMModelGatewayBackend
-                and isinstance(model, GatewayModelSnapshot)
-                and model.is_default
-                and model.id is not None
-                and model.endpoint_type == "direct"
-                and model.runner_id is None
-                and model.api_endpoint
-                and model.provider_name.lower()
-                in OPENAI_COMPATIBLE_PROVIDERS | {"openai"}
-                and not is_openrouter_model(model)
-                and is_available_built_in_model(model)
-            ):
-                self._agent_chat = DirectChatUsage(
-                    model,
-                    self._agent_reservation,
-                    self.auth_context.account_id,
-                    self._gateway_request_id,
-                    override or "",
-                )
-        except Exception:
-            # Optional evidence must never prevent dispatch.
-            self._agent_chat = None
-        return self._agent_chat
-
     @gateway_database_scope
     def stream_chat_completion(self, payload: Dict[str, Any]) -> Iterator[str]:
         """Handle streaming OpenAI-compatible chat completions."""
@@ -4376,7 +4328,6 @@ class OpenAIGatewayService:
                     started_at=started_at,
                     budget_result=budget_result,
                 )
-            agent_chat = self._start_agent_chat(model, budget_result)
             upstream_stream = self._open_upstream_stream(
                 model,
                 messages=messages,
@@ -4502,12 +4453,6 @@ class OpenAIGatewayService:
                             continue
                     yield self._sse_event(event_payload)
 
-                if agent_chat is not None:
-                    with agent_chat.observing():
-                        agent_chat.finish(
-                            upstream_stream.raw, response_id, last_finish_reason
-                        )
-
                 # Recover the OpenRouter usage-accounting cost fields litellm
                 # drops from the transcoded chunks (#219).
                 final_usage_details = self._merge_usage_dicts(
@@ -4553,7 +4498,6 @@ class OpenAIGatewayService:
                         **response_payload,
                         "usage": final_usage_details or response_payload.get("usage"),
                     },
-                    agent_chat=agent_chat,
                     endpoint_kind="chat_completions_stream",
                     budget_result=budget_result,
                     request_payload=payload,
@@ -4595,8 +4539,6 @@ class OpenAIGatewayService:
                 yield self._openai_stream_error_event(exc, gateway_error)
                 yield self._sse_done()
             finally:
-                if agent_chat is not None and not terminal_sent:
-                    agent_chat.invalidate()
                 # See stream_message: catch the client-disconnect GeneratorExit
                 # so consumed tokens are still accounted.
                 if not recorded:
@@ -4712,7 +4654,6 @@ class OpenAIGatewayService:
                     started_at=started_at,
                     budget_result=budget_result,
                 )
-            agent_chat = None
             if should_use_responses_passthrough(model):
                 # Native relay: the client gets the upstream's own Responses
                 # SSE sequence, not a re-synthesis of one (#159). ``None``
@@ -4729,9 +4670,6 @@ class OpenAIGatewayService:
                         budget_result=budget_result,
                         started_at=started_at,
                     )
-            else:
-                # A failed native attempt followed by chat is a fallback.
-                agent_chat = self._start_agent_chat(model, budget_result)
             upstream_stream = self._open_upstream_stream(
                 model,
                 messages=messages,
@@ -4996,14 +4934,6 @@ class OpenAIGatewayService:
                             final_usage_details, usage
                         )
 
-                if agent_chat is not None:
-                    with agent_chat.observing():
-                        agent_chat.finish(
-                            upstream_stream.raw,
-                            upstream_response_id,
-                            upstream_finish_reason,
-                        )
-
                 # litellm's transcoded chunks never carry the OpenRouter
                 # usage-accounting cost fields; recover them from the raw
                 # stream so the persisted usage_details price the row (#219).
@@ -5204,7 +5134,6 @@ class OpenAIGatewayService:
                         "choices": [{"finish_reason": upstream_finish_reason}],
                         "usage": final_usage_details or response_payload.get("usage"),
                     },
-                    agent_chat=agent_chat,
                     endpoint_kind="responses_stream",
                     budget_result=budget_result,
                     request_payload=payload,
@@ -5248,8 +5177,6 @@ class OpenAIGatewayService:
                 yield self._responses_stream_error_event(exc, gateway_error)
                 yield self._sse_done()
             finally:
-                if agent_chat is not None and not terminal_sent:
-                    agent_chat.invalidate()
                 # A consumed Responses stream owns the prefetched transport.
                 # Closing it cancels runner work on disconnect or policy denial.
                 self._close_failed_upstream_stream(upstream_stream)
@@ -9732,9 +9659,11 @@ class OpenAIGatewayService:
                 }:
                     response_obj = event.get("response")
                     if isinstance(response_obj, dict):
+                        # A refused or failed one has no usage to rely on.
                         self._agent_native_stream_completed = (
-                            event_type == "response.completed"
-                            and response_obj.get("status", "completed") == "completed"
+                            event_type != "response.failed"
+                            and response_obj.get("status", "completed")
+                            in ("completed", "incomplete")
                         )
                         hosted_call = getattr(upstream_response, "hosted_call", None)
                         if hosted_call is not None:
@@ -10404,14 +10333,10 @@ class OpenAIGatewayService:
 
     def _observe_litellm_call(self, details: Dict[str, Any]) -> None:
         """Observe the adapter's wire body without storing or logging content."""
-        if (chat := getattr(self, "_agent_chat", None)) is not None:
-            with chat.observing():
-                chat.observe_call(details)
         event = details.get("log_event_type")
         observe_tokens = (
             event == "post_api_call"
             and getattr(self, "_agent_reservation", None) is not None
-            and self._agent_hosted_id is None
         )
         if event == "pre_api_call" or observe_tokens:
             self._agent_reported_tokens = None
@@ -10473,6 +10398,7 @@ class OpenAIGatewayService:
         )
 
         iterator = getattr(stream, "completion_stream", None)
+        iterator = getattr(iterator, "source", iterator)
         if not isinstance(iterator, OpenRouterChatCompletionStreamingHandler):
             return
         original = iterator.response_iterator
@@ -10783,9 +10709,6 @@ class OpenAIGatewayService:
             call_kwargs = dict(kwargs)
             if isinstance(self.upstream_backend, LiteLLMModelGatewayBackend):
                 call_kwargs["logger_fn"] = self._observe_litellm_call
-            if (chat := getattr(self, "_agent_chat", None)) is not None:
-                with chat.observing():
-                    chat.dispatch(call_kwargs)
             if dispatches is not None:
                 self._agent_dispatched = True
                 return review_privacy.checked_completion(
@@ -10802,7 +10725,12 @@ class OpenAIGatewayService:
                 self._agent_dispatched = True
                 return self.upstream_backend.completion(**call_kwargs)
 
-            return self._within_deadline(_call, provider)
+            result = self._within_deadline(_call, provider)
+            if stream and getattr(self, "_agent_reservation", None) is not None:
+                # Before the hosted meter wraps it and before its first chunk.
+                self._agent_usage = ReportedUsage()
+                self._agent_usage.attach(result)
+            return result
 
         def _invoke() -> Any:
             self._prepare_agent_attempt(ai_model, kwargs, "max_tokens")
@@ -11072,9 +11000,6 @@ class OpenAIGatewayService:
             ModelGatewayAPIError: When the first chunk cannot be obtained.
         """
         try:
-            if (chat := getattr(self, "_agent_chat", None)) is not None:
-                with chat.observing():
-                    chat.attach(upstream_stream)
             iterator = iter(upstream_stream)
             first_chunk = next(iterator)
             self._observe_first_model_response()
@@ -13182,7 +13107,6 @@ class OpenAIGatewayService:
         usage_source: Optional[str] = None,
         accumulated_output_text: Optional[str] = None,
         internal_purpose: Optional[str] = None,
-        agent_chat: DirectChatUsage | None = None,
     ) -> None:
         """Persist one usage fact for a gateway request, never fatally.
 
@@ -13234,7 +13158,6 @@ class OpenAIGatewayService:
                     usage_source=usage_source,
                     accumulated_output_text=accumulated_output_text,
                     internal_purpose=internal_purpose,
-                    agent_chat=agent_chat,
                 )
                 return
             except SQLAlchemyTimeoutError as exc:
@@ -13397,7 +13320,6 @@ class OpenAIGatewayService:
         usage_source: Optional[str] = None,
         accumulated_output_text: Optional[str] = None,
         internal_purpose: Optional[str] = None,
-        agent_chat: DirectChatUsage | None = None,
     ) -> None:
         """Persist one usage fact for a gateway request.
 
@@ -13830,51 +13752,17 @@ class OpenAIGatewayService:
         )
         observed_at = usage_row.timestamp
         if getattr(self, "_agent_reservation", None) is not None:
-            from preloop.services.model_gateway_budget_enforcer import (
-                uses_agent_hosted_tariff,
-            )
-
-            tariff = uses_agent_hosted_tariff(ai_model)
-            measured = (
-                not usage_estimated
-                and status_code == 200
-                and prompt_tokens
-                and any(
-                    isinstance(data, dict) and data.get(key) is not None
-                    for data in (usage, usage_details)
-                    for key in ("output_tokens", "completion_tokens")
-                )
-            )
-            agent_cost = estimated_cost if measured else None
-            if (
-                measured
-                and ai_model.account_id is None
-                and (tariff or pricing_override)
-            ):
-                # Only the usage row takes the caller's override. The daily
-                # hold uses the operator price that bounded this request.
-                upstream = upstream_response or {}
-                confirmed = (
-                    usage_source == "provider"
-                    and upstream.get("status", "completed") == "completed"
-                )
-                agent_cost = self._generic_system_agent_cost(
-                    ai_model,
-                    upstream if confirmed else {},
+            self._end_agent_hold(
+                measured=self._confirmed_agent_cost(
+                    upstream_response or {},
                     endpoint_kind=endpoint_kind,
-                    agent_chat=agent_chat
-                    if agent_chat is not None
-                    and not upstream_retries
-                    and (
-                        tariff
-                        or agent_chat.override_id == (pricing_override or {}).get("id")
-                    )
-                    else None,
                     prompt_tokens=prompt_tokens,
                     completion_tokens=completion_tokens,
                     total_tokens=total_tokens or 0,
                 )
-            self._settle_agent_request(ai_model, agent_cost)
+                if status_code == 200 and usage_source == "provider"
+                else None
+            )
 
         if rate_limit_snapshot is not None and (
             self._last_upstream_credential_type == "oauth"
@@ -14893,6 +14781,10 @@ class OpenAIGatewayService:
         self._agent_dispatched = False
         self._agent_hosted_id = None
         self._agent_bound = budget.agent_request_bound(model, payload)
+        self._agent_rates = budget.agent_request_rates(
+            self.db, self.auth_context, model, payload
+        )
+        self._agent_usage = None
         if extend is None:
             self._agent_deadline = time.monotonic() + budget.AGENT_REQUEST_SECONDS
 
@@ -14966,31 +14858,44 @@ class OpenAIGatewayService:
         if self._agent_hold_open():
             raise budget_denial_error("openai", None, "Cannot verify the agent budget.")
 
-    def _end_agent_hold(self, failure: BaseException | None = None) -> None:
-        """Settle a hold whose request is over and has no confirmed charge.
+    def _end_agent_hold(
+        self,
+        failure: BaseException | None = None,
+        *,
+        measured: float | None = None,
+    ) -> None:
+        """Settle the hold of a request that is over, once.
 
-        Nothing is charged for a request that was never sent or that the
-        provider refused. Otherwise the provider may have generated text, and
-        only the hold's bound is certain not to be low. Never raises: a hold
-        that cannot be written stops counting after its short lifetime.
+        A request that was never sent, or that the provider refused, costs
+        nothing. One whose usage the provider reported costs the committed
+        hosted charge, or else that usage at the rates that bounded it. Any
+        other one may have generated text nobody counted, and only the hold's
+        bound is certain not to be low. Never raises: a hold that cannot be
+        written stops counting after its short lifetime.
 
         Args:
             failure: What ended the attempt, if it failed.
+            measured: The cost of the usage a complete response reported.
         """
         key = self._agent_reservation
         if key is None or key == self._agent_ended:
             return
-        from decimal import Decimal
-
         from preloop.models.crud import agent_reservation
 
         sent = self._agent_dispatched and not provider_refused(failure)
-        for final in (False, True):
+        # The request can have left a failed transaction behind, so try again.
+        # A charge that still cannot be read is not a reason to forget it.
+        for final in (False, False, True):
             try:
-                agent_reservation.settle(self.db, key, Decimal(0), unknown=sent)
+                charge = Decimal(0) if not sent else None
+                if sent and not final:
+                    charge = self._agent_charge(measured)
+                if charge is None:
+                    agent_reservation.settle(self.db, key, Decimal(0), unknown=True)
+                else:
+                    agent_reservation.settle(self.db, key, charge)
                 break
             except Exception as exc:
-                # The request can have left a failed transaction behind.
                 self._rollback_activity_recording(
                     exc, context="agent hold settlement", skipped=final
                 )
@@ -14998,6 +14903,24 @@ class OpenAIGatewayService:
                     return
         self._agent_ended = key
         self._agent_dispatched = False
+
+    def _agent_charge(self, measured: float | None) -> Decimal | None:
+        """Return what a sent request cost, or None when nobody can tell."""
+        from preloop.models.crud import agent_reservation
+        from preloop.plugins.account_hooks import billing_account_id
+
+        if self._agent_hosted_id is not None:
+            actual = agent_reservation.hosted_actual(
+                self.db,
+                account_id=billing_account_id(self.db, self.auth_context.account_id),
+                reservation_id=self._agent_hosted_id,
+            )
+            if actual is not None and actual.is_finite() and actual >= 0:
+                return actual
+        if measured is None and self._agent_usage is not None:
+            measured = self._agent_usage.cost(self._agent_rates)
+        charge = Decimal(str(measured)) if measured is not None else None
+        return charge if charge is not None and charge.is_finite() else None
 
     def _bind_agent_hosted_call(self, model: GatewayModel, call: Any) -> None:
         """Bind an agent hold only to the meter's own physical reservation."""
@@ -15020,9 +14943,6 @@ class OpenAIGatewayService:
                 terminal=True,
             )
         self._agent_hosted_id = identifier
-        if self._agent_chat is not None:
-            # The hosted charge is the measurement.
-            self._agent_chat.invalidate()
 
     @staticmethod
     def _agent_token_pair(usage: Any) -> tuple[int, int] | None:
@@ -15040,103 +14960,45 @@ class OpenAIGatewayService:
             return None
         return inputs, outputs
 
-    def _generic_system_agent_cost(
+    def _confirmed_agent_cost(
         self,
-        model: GatewayModel,
         upstream: dict[str, Any],
         *,
         endpoint_kind: str,
-        agent_chat: DirectChatUsage | None,
         prompt_tokens: int,
         completion_tokens: int,
         total_tokens: int,
     ) -> float | None:
-        """Price only confirmed counters using the rates that bounded the request."""
-        from preloop.services.model_gateway_budget_enforcer import (
-            agent_tariff_rates,
-            uses_agent_hosted_tariff,
-        )
+        """Price the usage of a complete response, if the provider reported it.
 
-        pricing = (
-            agent_tariff_rates(model)
-            if uses_agent_hosted_tariff(model)
-            else _get_configured_pricing(model) or {}
-        )
+        A chat stream is counted by ``ReportedUsage`` instead: its rebuilt
+        usage can hold defaults or a tokenizer's estimate.
+        """
         usage = upstream.get("usage")
-        # A rebuilt chunk alone can contain defaults or tokenizer estimates.
-        if agent_chat is not None:
-            confirmed = False
-            with agent_chat.observing():
-                confirmed = (
-                    agent_chat is self._agent_chat
-                    and agent_chat.model is model
-                    and agent_chat.request == self._gateway_request_id
-                    and agent_chat.hold == self._agent_reservation
-                    and agent_chat.account == self.auth_context.account_id
-                    and self._agent_hosted_id is None
-                    and not self._agent_native_stream_completed
-                    and not self._agent_converted_response
-                    and endpoint_kind in ("chat_completions_stream", "responses_stream")
-                    and type(prompt_tokens) is int
-                    and type(completion_tokens) is int
-                    and agent_chat.matches(upstream, pricing, total_tokens)
-                )
-            if not confirmed:
-                return None
-        elif (
-            endpoint_kind.endswith("_stream")
-            and not self._agent_native_stream_completed
-        ):
-            return None
         counters = self._agent_token_pair(usage)
         if (
             counters is None
+            or upstream.get("status", "completed") not in ("completed", "incomplete")
+            or (
+                endpoint_kind.endswith("_stream")
+                and not self._agent_native_stream_completed
+            )
             or (
                 self._agent_converted_response
                 and counters != self._agent_reported_tokens
             )
+            or not prompt_tokens
             or counters[1] != completion_tokens
             or self._cache_inclusive_input_tokens(usage) != prompt_tokens
         ):
             return None
         return _estimate_cost_from_pricing(
-            pricing,
+            self._agent_rates,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
             usage_details=usage,
         )
-
-    def _settle_agent_request(
-        self, model: GatewayModel, estimate: float | None
-    ) -> None:
-        """Settle at the committed hosted charge, else at the measured cost.
-
-        Without either, the request ends like one that failed: see
-        ``_end_agent_hold``.
-        """
-        from decimal import Decimal
-
-        from preloop.models.crud import agent_reservation
-        from preloop.plugins.account_hooks import billing_account_id
-
-        key = self._agent_reservation
-        if key is None or key == self._agent_ended:
-            return
-        hosted_id = getattr(self, "_agent_hosted_id", None)
-        if hosted_id is not None:
-            actual = agent_reservation.hosted_actual(
-                self.db,
-                account_id=billing_account_id(self.db, self.auth_context.account_id),
-                reservation_id=hosted_id,
-            )
-        else:
-            actual = Decimal(str(estimate)) if estimate is not None else None
-        if actual is None or not actual.is_finite() or actual < 0:
-            self._end_agent_hold()
-            return
-        agent_reservation.settle(self.db, key, actual)
-        self._agent_ended = key
 
     def _check_request_budget(
         self,

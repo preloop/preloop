@@ -178,7 +178,9 @@ def _model_problem(db: Session, user: models.User, model: models.AIModel) -> str
     return None
 
 
-def _opening_cost(db: Session, user: models.User, model: models.AIModel) -> Decimal:
+def _opening_cost(
+    db: Session, user: models.User, model: models.AIModel, message: str = ""
+) -> Decimal:
     """The most the first request of a conversation can cost on this model."""
     from preloop.services.model_gateway_budget_enforcer import opening_agent_cost
     from preloop.services.pricing_overrides import resolve_pricing_override
@@ -191,7 +193,9 @@ def _opening_cost(db: Session, user: models.User, model: models.AIModel) -> Deci
             ai_model=model,
             requested_alias=effective_gateway_alias(model),
         )
-    return opening_agent_cost(model, dict(override) if override else None)
+    return opening_agent_cost(
+        model, dict(override) if override else None, message=message
+    )
 
 
 def _status(problem: str | None) -> str:
@@ -653,6 +657,92 @@ def _unavailable(state: dict[str, Any]) -> HTTPException:
         "The daily limit is lower than the price of one request. An account "
         "admin can raise it in the agent settings.",
     )
+
+
+def reachable(state: dict[str, Any]) -> bool:
+    """Whether what the agent already offered still opens.
+
+    A page, a form or a finished step makes no model call, so a full day does
+    not close it. The amount is checked last, after every permission.
+    """
+    return bool(state["available"] or state["reason"] == "daily_cap")
+
+
+def _short_of(
+    db: Session,
+    user: models.User,
+    row: models.FlowConversation | None,
+    state: dict[str, Any],
+    text: str,
+) -> str | None:
+    """Name what stands in the way of the request that carries this message.
+
+    A request sends the whole conversation, so the next one is bounded by at
+    least as much as the last one, its answer and the new words. Checking that before Send
+    spares a person the wait for a workspace that could only refuse them.
+    """
+    if state["remaining_usd"] is None or not state["model_capped"]:
+        return None
+    model = crud_ai_model.get(db, id=state["model_id"])
+    if model is None:
+        return None
+    needed = _opening_cost(db, user, model, text)
+    last = agent_reservation.last_maximum(db, row) if row and row.turns else None
+    if row and last is not None:
+        turn = flow_conversation.messages(db, row.id, after=row.turns - 1, limit=1)
+        added = "".join(message.answer for message in turn) + text
+        more = _opening_cost(db, user, model, added) - _opening_cost(db, user, model)
+        needed = max(needed, last + more)
+    if needed <= state["remaining_usd"]:
+        return None
+    fits = state["spent_usd"] + needed <= state["daily_usd"]
+    return "daily_held" if fits else "daily_cap"
+
+
+def has_room(
+    db: Session,
+    user: models.User,
+    row: models.FlowConversation | None,
+    state: dict[str, Any],
+    text: str,
+) -> bool:
+    """Whether the day can hold the first request for this message."""
+    return _short_of(db, user, row, state, text) is None
+
+
+def require_room(
+    db: Session, user: models.User, row: models.FlowConversation | None, text: str
+) -> None:
+    """Refuse a message at once when the day cannot hold its first request.
+
+    Args:
+        db: Database session.
+        user: The person who sends it.
+        row: Its conversation, or None for a new one.
+        text: The message.
+
+    Raises:
+        HTTPException: The day has no room for it.
+    """
+    if reason := _short_of(db, user, row, eligibility(db, user), text):
+        raise HTTPException(403, flow_conversation.TURN_FAILURES[reason])
+
+
+def release_unfunded(db: Session, row: models.FlowConversation) -> None:
+    """Refuse this person's turns in line once a finished one filled the day.
+
+    Args:
+        db: A session with nothing uncommitted.
+        row: The conversation whose turn just ended.
+    """
+    waiting = flow_conversation.waiting_in_line(db, row)
+    user = crud_user.get(db, id=row.owner_user_id) if waiting else None
+    if user:
+        state = eligibility(db, user)
+        if state["reason"] == "daily_cap" and state["limit_cause"] == "spent":
+            for other in waiting:
+                flow_conversation.refuse_unstarted(db, other, "daily_cap")
+    db.commit()
 
 
 def start_host(db: Session, user: models.User, model_id: UUID) -> models.Flow:
