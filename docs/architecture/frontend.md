@@ -480,6 +480,11 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   installations that expose them through the optional findings API.
   A plan step handed to a person has its own kind, `steps`, and stands with the
   requests; notices about hand-offs stay `assignments`.
+- Dismiss, on each row of the Inbox and Home, under `E` and in bulk, calls
+  `POST /api/v1/console/inbox/dismiss` (`src/console-inbox-dismiss.ts`) for rows
+  with `can_dismiss`. Rows with `settled` stay out of the shared count and stand
+  under "Earlier" (`inbox-earlier`). See
+  [agent control](agent-control.md#subsession-supervision).
 - A decision the server refused is kept in `src/console-refusals.ts` and shown
   above every page by `refused-decisions` until the person puts it away.
 - The router asks the shell through `beforePage` before it builds another page,

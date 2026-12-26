@@ -2570,6 +2570,10 @@ class ApprovalService:
         if still_shown is not None and not still_shown(request):
             await self._end_read_transaction()
             return request
+        if (request.rule_context or {}).get("agent_plan"):
+            from preloop.services.plan_workflows import end_review
+
+            await self.db.run_sync(lambda db: end_review(db, request))
         request.rule_context = {
             **(request.rule_context or {}),
             CLOSURE_KEY: closure(DISMISSED, user_id),
