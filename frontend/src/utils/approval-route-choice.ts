@@ -1,4 +1,5 @@
 import { fetchWithAuth } from '../api';
+import { REST_API_PREFIX } from '../api-path';
 import { approvalDestinations, joinWords } from './approval-destinations';
 import { approvalRouteLabel } from './approval-route-label';
 
@@ -82,7 +83,7 @@ export function routeChoiceLabel(
 export async function readRouteFacts(): Promise<Map<string, RouteFacts>> {
   try {
     const response = await fetchWithAuth(
-      '/api/v1/console/rules/directory?kind=workflows&limit=50'
+      `${REST_API_PREFIX}/console/rules/directory?kind=workflows&limit=50`
     );
     if (!response.ok) return new Map();
     const { items } = (await response.json()) as { items?: RouteFacts[] };
