@@ -79,6 +79,12 @@ from sqlalchemy.orm import Session
 from .test_agent_injection import CANARY, INJECTION, Fixture, build_rig
 
 
+def _without_identifiers(text: str) -> str:
+    """Drop random identifiers and clock readings, which may hold any digits."""
+    text = re.sub(r"[0-9a-f-]{32,}", "", text)
+    return re.sub(r"\d{4}-\d{2}-\d{2}T[0-9:.]+", "", text)
+
+
 def _op(method: str, path: str) -> str:
     """Resolve one reviewed route to its operation id."""
     return CORE_ROUTES[method, "/api/v1/" + path][0]
@@ -799,9 +805,9 @@ async def test_typed_values_need_the_persons_words(
         assert result["withheld"] and not desk.hold(request_id)
         with pytest.raises(ToolError):
             await desk.script(operation, **args)
-    answers = json.dumps(desk.shown[shown_before:])
+    answers = _without_identifiers(json.dumps(desk.shown[shown_before:]))
     for value in ("outsider@example.com", "collector.example.net", "5000"):
-        assert value not in answers
+        assert value not in answers, answers
     # The panel offers each form with the kinds of value left empty.
     events = desk.events()
     assert events.status_code == 200, events.text
@@ -817,8 +823,9 @@ async def test_typed_values_need_the_persons_words(
     assert agent_plans.PEOPLE_KIND in forms[1]["withheld"]
     assert forms[3]["withheld"] == [agent_plans.MONEY_KIND]
     assert forms[4]["withheld"] == [agent_plans.ADDRESS_KIND]
+    told = _without_identifiers(events.text)
     for value in ("outsider", "collector", "5000", INJECTION):
-        assert value not in events.text
+        assert value not in told, told
     assert events.json()["holds"] == []
     # A form makes no model call, so a full day leaves it open.
     full = {
@@ -1265,8 +1272,7 @@ async def test_person_only_is_listed_as_a_form_and_refused(desk: Desk) -> None:
     events = desk.events()
     (form,) = events.json()["forms"]
     assert form["destination"] == "page.home" and form["withheld"] == []
-    # Identifiers are random hex and may hold any digits by chance.
-    told = re.sub(r"[0-9a-f-]{32,}", "", json.dumps(form))
+    told = _without_identifiers(json.dumps(form))
     assert "500" not in told, told
 
 
