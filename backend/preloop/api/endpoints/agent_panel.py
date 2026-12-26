@@ -34,6 +34,7 @@ from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.services import (
     action_inverse,
     agent_guide,
+    agent_openers,
     agent_setup,
     agent_suggestions,
     agent_verdict,
@@ -152,6 +153,25 @@ class PanelVerdict(BaseModel):
     card: agent_verdict.VerdictCard
 
 
+class PanelOpener(BaseModel):
+    """One next step for this account. Every word is the server's."""
+
+    id: str
+    fact: str
+    action: str
+    destination: console_destinations.Destination
+    label: str
+    fields: dict[str, str] = Field(default_factory=dict)
+
+
+class PanelOpening(BaseModel):
+    """What a greeting or "what can you do" is answered with, at once."""
+
+    turn: int
+    revision: str
+    steps: list[PanelOpener]
+
+
 class PanelChange(BaseModel):
     """One linked sentence per changed object, from the audit receipt."""
 
@@ -183,6 +203,7 @@ class PanelEvents(BaseModel):
     forms: list[PanelForm] = Field(default_factory=list)
     guide: PanelGuide | None = None
     verdicts: list[PanelVerdict] = Field(default_factory=list)
+    openings: list[PanelOpening] = Field(default_factory=list)
     can_propose: bool = False
     contribution_draft: UUID | None = None
     contribution: dict[str, str] | None = None
@@ -394,6 +415,37 @@ def _verdicts(
     ]
 
 
+def _openings(
+    db: Session,
+    user: models.User,
+    state: dict[str, Any],
+    turns: list[models.FlowConversationMessage],
+) -> list[PanelOpening]:
+    """Show the stored next steps, less those this person can no longer open."""
+    stored = [m for m in turns if (m.agent_usage or {}).get(agent_openers.OPENING)]
+    if not stored or not state["available"]:
+        return []
+    ways = agent_setup.access(db, user)
+    registry = console_destinations.registry()
+    return [
+        PanelOpening(
+            turn=message.turn,
+            revision=state["revision"],
+            steps=[
+                PanelOpener(
+                    **step,
+                    label=registry[step["destination"]].label
+                    if registry[step["destination"]].form
+                    else f"Open {registry[step['destination']].label}",
+                )
+                for step in message.agent_usage[agent_openers.NEXT]
+                if step["destination"] in registry and ways.opens(step["destination"])
+            ],
+        )
+        for message in stored
+    ]
+
+
 def _changes(
     db: Session, user: models.User, thread: models.FlowConversation
 ) -> list[PanelChange]:
@@ -586,6 +638,7 @@ def conversation_events(
         forms=forms,
         guide=guide,
         verdicts=verdicts,
+        openings=_openings(db, current_user, state, turns),
         plan=plan,
         review_scope=review_scope,
         changes=changes,

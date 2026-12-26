@@ -125,6 +125,16 @@ def features(db: Session, user: models.User) -> dict[str, bool]:
     return found
 
 
+def access(db: Session, user: models.User) -> Setup:
+    """Read only what this person may open, without counting anything."""
+    return Setup(
+        allowed=permission_check(db, user),
+        features=features(db, user),
+        counts={},
+        plans=configuration_gating._authorizer is not None,
+    )
+
+
 def read(db: Session, user: models.User) -> Setup:
     """Read the setup as this person. Nothing here writes or leaves the server."""
     allowed = permission_check(db, user)

@@ -31,7 +31,7 @@ from preloop.schemas.flow_conversation import (
     RuntimeTurnUpdate,
 )
 from preloop.schemas.session_reader import TurnWindow
-from preloop.services import agent_guide, agent_request
+from preloop.services import agent_answer, agent_guide, agent_openers, agent_request
 from preloop.services import session_reader, builtin_conversation as agent
 from preloop.services.agent_cancellation import cancel_owner
 from preloop.models.crud import agent_settings
@@ -241,6 +241,9 @@ def read_request(
         return None
     if not agent_request.enabled() or not agent_request.plain(text):
         return None
+    if agent_openers.opens_only(text):
+        # A greeting asks for no change, so the first answer need not wait.
+        return None
     existing = crud.get(db, conversation_id, user.account_id)
     if existing is None and not starting:
         # Nothing is read for a conversation that does not exist.
@@ -414,7 +417,12 @@ def _start(
         intent=agent.turn_intent(db, current_user, body.message, reading)
         if session
         else None,
-        usage=_usage(reading) if session else None,
+        usage={
+            **(_usage(reading) or {}),
+            **agent_openers.prepare(db, current_user, body.message, first=True),
+        }
+        if session
+        else None,
         broker_session=session,
     )
     # Keep orchestration on the application loop so local execution tasks survive.
@@ -634,8 +642,13 @@ def _send(
         # What the server saw since the last answer goes with this turn.
         agent_guide.advance(db, row.id, commit=False)
         told = agent_guide.facts(db, row.id, row.turns + 1)
+        if read := agent_guide.replaced(db, row.id, row.turns):
+            told.append(read)
         if told:
             usage = {**(usage or {}), "facts": told}
+        if not server:
+            opening = agent_openers.prepare(db, current_user, body.message, first=False)
+            usage = {**(usage or {}), **opening} or None
     crud.admit(
         db,
         row,
@@ -828,8 +841,20 @@ def runtime_update(
     db: Session = Depends(get_db_session),
 ) -> dict[str, bool]:
     """Persist an answer snapshot before the next input can be accepted."""
+    update = body.model_dump()
+    flow = crud_flow.get(
+        db, id=row.flow_id, account_id=row.account_id, include_builtin=True
+    )
+    if flow and flow.builtin_agent is True:
+        update["answer"], update["replaced"] = agent_answer.checked(
+            db,
+            row,
+            turn=body.turn,
+            answer=body.answer,
+            finished=body.finished and not body.error,
+        )
     try:
-        crud.runtime_turn(db, row, **body.model_dump())
+        crud.runtime_turn(db, row, **update)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     return {"stop": row.end_requested}

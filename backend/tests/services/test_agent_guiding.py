@@ -14,14 +14,23 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastmcp.exceptions import ToolError
-from preloop.api.endpoints import contribution, contribution_status
+from preloop.api.endpoints import (
+    contribution,
+    contribution_status,
+    flow_conversations,
+)
 from preloop.models import models
 from preloop.models.crud import agent_guide as store
 from preloop.models.crud import crud_flow, crud_user
 from preloop.models.crud import agent_settings as host_settings
 from preloop.models.crud import flow_conversation as threads
+from preloop.models.crud.budget import record_spend_for_request
+from preloop.schemas.flow_conversation import RuntimeTurnUpdate
 from preloop.services import (
+    agent_answer,
     agent_guide,
+    agent_openers,
+    agent_request,
     agent_setup,
     agent_verdict,
     capabilities,
@@ -40,9 +49,10 @@ from preloop.services.contribution_publisher import REPOSITORY
 from preloop.tools.builtin_defs import COMPANIONS
 from preloop.utils.audit import log_config_change
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
-from .test_agent_acting import SECRET, Desk, desk  # noqa: F401
-from .test_agent_injection import CANARY, INJECTION
+from .test_agent_acting import SECRET, Desk, _flow, desk  # noqa: F401
+from .test_agent_injection import CANARY, INJECTION, PAUSE
 
 GUIDE = "preloop_guide"
 LOOKUP = "preloop_lookup"
@@ -1100,3 +1110,398 @@ def test_every_completion_event_is_known() -> None:
         item.setup for item in capabilities.catalogue().capabilities if item.setup
     }
     assert agent_verdict.MIN_LOOKUPS == 2
+
+
+# -- Opening with value ----------------------------------------------------
+
+# The reply a person got to a starter of the panel, word for word.
+DEAD_END = (
+    "No pause operation is available in the authorized Preloop tools; the only "
+    "flow operation exposed is read-only "
+    "(`read_flow_summaries_api_v1_flows_summary_get`). I can't pause a flow "
+    "without a mutation operation."
+)
+
+
+def _agent(desk: Desk, name: str = "private-agent-name") -> None:  # noqa: F811
+    """Connect one agent whose name a member chose."""
+    desk.rig.db.add(
+        models.ManagedAgent(
+            account_id=desk.rig.user.account_id,
+            agent_kind="claude_code",
+            session_source_type="claude_code",
+            session_source_id=str(uuid4()),
+            display_name=name,
+            lifecycle_updated_at=datetime.now(UTC),
+            last_seen_at=datetime.now(UTC),
+        )
+    )
+    desk.rig.db.commit()
+
+
+def _spend(desk: Desk, usd: float) -> None:  # noqa: F811
+    """Record model spend the way the gateway does."""
+    record_spend_for_request(
+        desk.rig.db,
+        desk.rig.user.account_id,
+        None,
+        None,
+        None,
+        usd,
+        datetime.now(UTC),
+    )
+    desk.rig.db.commit()
+
+
+def _opening(desk: Desk) -> dict[str, Any]:  # noqa: F811
+    """Read the one opening card the panel draws."""
+    answer = desk.events()
+    assert answer.status_code == 200, answer.text
+    (opening,) = answer.json()["openings"]
+    return dict(opening)
+
+
+def _sent(desk: Desk) -> str:  # noqa: F811
+    """Read the first turn as the agent receives it."""
+    assert desk.row
+    desk.rig.db.expire_all()
+    turn = threads.messages(desk.rig.db, desk.row.id)[-1]
+    return agent_guide.message(turn.text, turn.agent_usage)
+
+
+def _finish(desk: Desk, answer: str, **more: Any) -> str:  # noqa: F811
+    """Deliver an answer the way the runtime does and read what is stored."""
+    assert desk.row
+    db = desk.rig.db
+    body = RuntimeTurnUpdate(
+        turn=desk.row.turns, answer=answer, **{"finished": True, **more}
+    )
+    flow_conversations.runtime_update(body, row=desk.row, db=db)
+    db.expire_all()
+    return str(threads.messages(db, desk.row.id)[-1].answer)
+
+
+def _reader_must_rest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail when a model is asked to read the message."""
+
+    def read(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("An opening must not wait for a model.")
+
+    monkeypatch.setattr(agent_request, "read", read)
+
+
+def test_a_greeting_on_an_empty_account_gets_first_steps(
+    desk: Desk,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing connected: connect an agent and a repository, without a model."""
+    _reader_must_rest(monkeypatch)
+    _open(desk, "hi")
+    steps = _opening(desk)["steps"]
+    assert [step["id"] for step in steps] == ["agent", "tracker"]
+    assert steps[0]["fact"] == "No agent is connected yet."
+    assert steps[0]["destination"] == "draft.agent.add"
+    assert steps[0]["label"] == "Add an agent"
+    sent = _sent(desk)
+    assert sent.endswith("The person's message:\n\nhi")
+    assert "Agents connected: none." in sent
+    assert all(step["fact"] in sent for step in steps)
+    assert "Do not repeat the list" in sent
+
+
+def test_a_greeting_with_ungoverned_agents_gets_the_rules(
+    desk: Desk,  # noqa: F811
+) -> None:
+    """Agents without a rule: the rule comes first. No member's word is sent."""
+    _agent(desk)
+    _agent(desk)
+    _open(desk, "Hello, what can you do for me?")
+    steps = _opening(desk)["steps"]
+    assert steps[0]["id"] == "rules"
+    assert steps[0]["fact"] == (
+        "2 agents are connected and no rule says what they may do."
+    )
+    assert steps[0]["destination"] == "draft.rule.create"
+    assert 2 <= len(steps) <= 4
+    sent = _sent(desk)
+    assert "Agents connected: 2 (Claude Code 2)." in sent
+    assert "Rules or approvals on tool calls: none." in sent
+    assert "private-agent-name" not in sent
+
+
+def test_a_greeting_with_spend_and_no_limit_gets_the_limit(
+    desk: Desk,  # noqa: F811
+) -> None:
+    """Spend without a budget: the limit, with the amount of this month."""
+    _spend(desk, 41.2)
+    _open(desk, "hi")
+    steps = _opening(desk)["steps"]
+    assert steps[0]["id"] == "limit"
+    assert steps[0]["fact"] == (
+        "This account spent $41.20 on models this month and no budget limits it."
+    )
+    assert steps[0]["destination"] == "draft.budget.set"
+    assert steps[0]["fields"] == {"applies_to": "account"}
+    # With a budget the same spend asks for nothing.
+    desk.rig.db.add(
+        models.BudgetPolicy(
+            account_id=desk.rig.user.account_id,
+            subject_type="account",
+            period="monthly",
+            hard_limit_usd=100,
+        )
+    )
+    desk.rig.db.commit()
+    desk.say("What should I do next?")
+    latest = desk.events().json()["openings"][-1]
+    assert latest["turn"] == 2
+    assert "limit" not in [step["id"] for step in latest["steps"]]
+
+
+def test_steps_follow_what_the_person_may_see_and_open(
+    desk: Desk,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hidden fact is never read as none, and two steps always remain."""
+    _agent(desk)
+    _spend(desk, 41.2)
+    allowed = agent_setup.permission_check
+    denied = {
+        "view_cost",
+        "view_policies",
+        "manage_policies",
+        "view_agents",
+        "view_trackers",
+        "view_flows",
+        "view_mcp_servers",
+        "view_approvals",
+    }
+
+    def without(db: Any, user: Any) -> Callable[[str], bool]:
+        check = allowed(db, user)
+        return lambda permission: permission not in denied and check(permission)
+
+    monkeypatch.setattr(agent_setup, "permission_check", without)
+    _open(desk, "hi")
+    assert [step["id"] for step in _opening(desk)["steps"]] == ["sessions", "access"]
+    sent = _sent(desk)
+    assert "$41.20" not in sent and "Claude Code" not in sent
+    assert "Agents connected: not visible to this person." in sent
+    assert "Rules or approvals on tool calls: not visible to this person." in sent
+
+
+def test_a_lost_permission_removes_the_step_from_the_card(
+    desk: Desk,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stored card is checked against the person's access at every read."""
+    _open(desk, "hi")
+    assert "draft.agent.add" in [s["destination"] for s in _opening(desk)["steps"]]
+    allowed = agent_setup.permission_check
+    monkeypatch.setattr(
+        agent_setup,
+        "permission_check",
+        lambda db, user: lambda p: p != "manage_own_agents" and allowed(db, user)(p),
+    )
+    after = [s["destination"] for s in _opening(desk)["steps"]]
+    assert "draft.agent.add" not in after
+
+
+def test_a_need_in_the_persons_words_carries_the_facts_without_a_card(
+    desk: Desk,  # noqa: F811
+) -> None:
+    """A first message that asks for something is not answered with a card."""
+    _open(desk, "We want agents to fix our flaky tests every night.")
+    assert desk.events().json()["openings"] == []
+    sent = _sent(desk)
+    assert "Agents connected: none." in sent
+    assert "Otherwise do what the message asks." in sent
+    # Later turns carry the facts only when the person asks what to do.
+    desk.say("And post the result to our channel.")
+    assert _sent(desk) == "And post the result to our channel."
+
+
+def test_facts_that_cannot_be_read_never_stop_the_message(
+    desk: Desk,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed read leaves the turn as it was before there were facts."""
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise OperationalError("select", {}, Exception("timeout"))
+
+    monkeypatch.setattr(agent_openers, "read", broken)
+    _open(desk, "hi")
+    assert _sent(desk) == "hi"
+    assert desk.events().json()["openings"] == []
+
+
+def test_every_opener_belongs_to_the_capability_list() -> None:
+    """Each step names a listed capability and a form the console has."""
+    everything = {name: 1 for name in agent_setup.FACTS}
+    found: dict[str, agent_openers.Step] = {}
+    for counts in (everything, dict.fromkeys(everything, 0)):
+        for spent in (0.0, 5.0):
+            for changed in ({}, {"agents": 2}, {"trackers": 1}, {"budgets": 0}):
+                account = agent_openers.Account(
+                    setup=agent_setup.Setup(
+                        allowed=lambda _: True,
+                        features={"policies_console": True},
+                        counts={**counts, **changed},
+                        plans=False,
+                    ),
+                    role=None,
+                    kinds=(),
+                    guarded=False,
+                    spent=spent,
+                    waiting=1,
+                )
+                chosen = agent_openers.steps(account)
+                assert 2 <= len(chosen) <= 4
+                found.update({step.id: step for step in chosen})
+    assert len(found) >= 8
+    for step in found.values():
+        assert step.capability in capabilities.capabilities()
+        spec = registry()[step.destination]
+        assert set(step.fields) <= set(spec.fields)
+
+
+# -- No dead ends ----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_pause_a_flow_offers_the_candidates_and_then_a_card(
+    desk: Desk,  # noqa: F811
+) -> None:
+    """The reported case: a dead end becomes a question, the answer a card."""
+    nightly = _flow(desk.rig, "Nightly triage")
+    _flow(desk.rig, "Release notes")
+    _flow(desk.rig, "Old import", enabled=False)
+    _open(desk, "Pause a flow")
+    read = _finish(desk, DEAD_END)
+    assert read.startswith("Which flow do you want to pause?")
+    assert "- Nightly triage\n- Release notes" in read
+    assert "Old import" not in read
+    assert not agent_answer.plain(read, "")[1]
+    # The agent is told what the person read, so the name makes sense to it.
+    sent = desk.rig.client.post(
+        f"/api/v1/flow-conversations/{desk.row.id}/messages",
+        json={"message": "Nightly triage", "request_id": str(uuid4())},
+    )
+    assert sent.status_code == 200, sent.text
+    assert "They read this instead: Which flow do you want to pause?" in _sent(desk)
+    held = await desk.call(
+        PAUSE,
+        path={"flow_id": str(nightly.id)},
+        body={"is_enabled": False},
+        request_id=str(uuid4()),
+    )
+    assert held["status"] == "held" and held["proposer"] == "agent"
+    assert desk.rig.enabled(nightly)
+    assert desk.decide(held["request_id"]).status_code == 200
+    assert not desk.rig.enabled(nightly)
+
+
+@pytest.mark.parametrize(
+    ("answer", "read"),
+    [
+        (
+            "You have two flows (`read_flow_summaries_api_v1_flows_summary_get`). "
+            "Which one do you mean?",
+            "You have two flows. Which one do you mean?",
+        ),
+        (
+            "- Nightly triage runs every day.\n- I found it with preloop_call.",
+            "- Nightly triage runs every day.",
+        ),
+        (
+            "Budgets stop spending at the limit you set. This is a mutation.",
+            "Budgets stop spending at the limit you set.",
+        ),
+    ],
+)
+def test_internal_words_never_reach_the_person(
+    desk: Desk,  # noqa: F811
+    answer: str,
+    read: str,
+) -> None:
+    """The sentence that names internals goes. The useful rest stays."""
+    _open(desk, "Tell me about my flows.")
+    assert _finish(desk, answer) == read
+
+
+def test_ordinary_answers_and_the_persons_own_words_stay() -> None:
+    """Plain product words are not internal, nor is a word the person used."""
+    for text in (
+        "Your operations team can approve this. Two tool calls wait for you.",
+        "Set MAX_RETRIES in the flow's environment.",
+        "Rules hold risky tool calls until a person approves them.",
+    ):
+        assert agent_answer.plain(text, "") == (text, 0)
+    said = "How do I write a GraphQL mutation in a flow prompt?"
+    kept = "Put the mutation in the prompt text."
+    assert agent_answer.plain(kept, said) == (kept, 0)
+
+
+def test_a_partial_answer_is_cleaned_and_never_replaced(
+    desk: Desk,  # noqa: F811
+) -> None:
+    """While the answer streams, internals are left out and nothing is added."""
+    _open(desk, "Pause a flow")
+    assert _finish(desk, DEAD_END, finished=False) == ""
+    assert "replaced" not in desk.usage()
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_answer_never_denies_what_was_prepared(
+    desk: Desk,  # noqa: F811
+) -> None:
+    """With a card in the turn the server points to it and claims nothing."""
+    _flow(desk.rig, "Nightly triage")
+    _open(desk, "Help me set a budget.")
+    await desk.tool(GUIDE, steps=[_step("draft.budget.set")])
+    read = _finish(desk, "I used preloop_guide for this.")
+    assert read == ("Here is what I have for you. You can go on from the card below.")
+
+
+def test_a_replaced_answer_names_where_to_do_it(
+    desk: Desk,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without candidates the person still gets a page, or their role's limit."""
+    _open(desk, "Change the budget of my team")
+    assert "under Budgets" in _finish(desk, "No mutation is exposed.")
+    desk.row = None
+    allowed = agent_setup.permission_check
+    monkeypatch.setattr(
+        agent_setup,
+        "permission_check",
+        lambda db, user: lambda p: p != "edit_flows" and allowed(db, user)(p),
+    )
+    _open(desk, "Can you pause one of my flows?")
+    assert _finish(desk, DEAD_END).startswith("Your role does not let you pause")
+
+
+@pytest.mark.asyncio
+async def test_a_typed_goal_is_served_partly_and_only_the_gap_is_proposed(
+    desk: Desk,  # noqa: F811
+) -> None:
+    """Any need is judged. An issue is offered for the missing part alone."""
+    _issues(desk, "Export the audit log as CSV")
+    _open(desk, "Send our finance lead a monthly report and phone them about it.")
+    await desk.tool(LOOKUP, query="scheduled report")
+    await desk.tool(ASSESS, served="partly", scope="in", capabilities=["reports"])
+    first = desk.events().json()["verdicts"][0]["card"]
+    assert first["served"] == "partly" and first["can_propose"] is False
+    result = await _not_found(desk, about="gap")
+    assert result["may_propose_issue"] is True
+    second = desk.events().json()["verdicts"][1]["card"]
+    assert second["about"] == "gap" and second["can_propose"] is True
+
+
+def test_the_instructions_ask_for_value_and_name_no_tool_list() -> None:
+    """The words the agent once repeated to a person are gone from its text."""
+    text = " ".join(host_settings.INSTRUCTIONS.split())
+    assert "Open with value, not with a question." in text
+    assert "authorized Preloop tools" not in text
+    assert "Any need the person types is a goal" in text

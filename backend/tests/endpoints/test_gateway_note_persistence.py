@@ -517,9 +517,9 @@ def test_a_client_disconnect_is_settled_by_the_next_request(
         OpenAIGatewayService,
         "_settle_operator_notes",
         autospec=True,
-        side_effect=lambda service,
-        _status,
-        real=(OpenAIGatewayService._settle_operator_notes): (real(service, 499)),
+        side_effect=lambda service, _status, real=(OpenAIGatewayService._settle_operator_notes): (
+            real(service, 499)
+        ),
     ):
         first = harness.turn()
     assert _carries(first, note) == 1
