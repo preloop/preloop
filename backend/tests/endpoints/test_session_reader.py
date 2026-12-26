@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from preloop.models import models
-from preloop.models.crud import crud_runtime_session
+from preloop.models.crud import crud_runtime_session, crud_user
 from sqlalchemy import String, case, cast, func, insert, literal, select, text
 from sqlalchemy.orm import Session
 
@@ -1101,6 +1101,27 @@ def test_personal_history_separates_titles_from_messages(
         row = client.get(RESOLVE, params={"session_id": alias}).json()
         assert row["id"] == alias and not row["can_continue"]
         assert ("amber" in row["title"]) == allowed
+    # The list names a row by the first words, for the person who wrote them.
+    listed = {"filters": {"source": "preloop_agent"}, "include_snippet_text": True}
+    (row,) = client.post(QUERY, json=listed).json()["items"]
+    assert "amber" not in row["display_title"]
+    monkeypatch.setattr(account_hooks, "_authorizer", None)
+    (row,) = client.post(QUERY, json=listed).json()["items"]
+    assert "amber" in row["display_title"]
+    owner = thread.owner_user_id
+    thread.owner_user_id = crud_user.create(
+        db_session,
+        obj_in={
+            "username": f"colleague-{uuid4().hex[:8]}",
+            "email": f"{uuid4().hex[:8]}@example.com",
+            "account_id": thread.account_id,
+            "hashed_password": "x",
+        },
+    ).id
+    db_session.commit()
+    assert client.post(QUERY, json=listed).json()["items"] == []
+    thread.owner_user_id = owner
+    db_session.commit()
     monkeypatch.setattr(agent, "instance_enabled", lambda: False)
     assert not client.post(QUERY, json={}).json()["items"]
     assert client.get(RESOLVE, params={"session_id": alias}).status_code == 404

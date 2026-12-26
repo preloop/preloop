@@ -137,7 +137,9 @@ export class StartView extends LitElement {
   @state() private words = '';
   @state() private asking = false;
   /** Why the agent takes no words today. */
-  @state() private agentClosed = '';
+  /** Why the agent takes no message today. Null until the server has said. */
+  @state() private agentClosed: string | null = null;
+  private checkingDay = false;
   private previewAbort?: AbortController;
   private abort = new AbortController();
   private unwatch?: () => void;
@@ -726,10 +728,13 @@ export class StartView extends LitElement {
     return !!session?.enabled && !!session.agentOffered;
   }
 
-  private ask(trigger: HTMLElement): void {
+  private async ask(trigger: HTMLElement): Promise<void> {
+    // Enter can come before the server has said whether the day has room.
+    if (this.agentClosed === null) await this.checkAgentDay();
     const text = this.words.trim();
     if (!text || this.asking || this.agentClosed || !this.agentHere()) return;
     const { signal } = this.abort;
+    if (signal.aborted) return;
     const cache = currentConsoleSession()?.cache;
     let settled = false;
     const settle = (sent: boolean): void => {
@@ -756,7 +761,9 @@ export class StartView extends LitElement {
   private async checkAgentDay(): Promise<void> {
     if (!this.agentHere()) return;
     const { signal } = this.abort;
+    this.checkingDay = true;
     const notice = await agentDayNotice(signal);
+    this.checkingDay = false;
     if (!signal.aborted) this.agentClosed = notice;
   }
 
@@ -793,20 +800,22 @@ export class StartView extends LitElement {
           @input=${(event: Event) => {
             this.words = (event.target as HTMLTextAreaElement).value;
             if (this.words && this.agentHere()) prepareAgent();
+            if (this.agentClosed === null && !this.checkingDay)
+              void this.checkAgentDay();
           }}
           @keydown=${(event: KeyboardEvent) => {
             if (event.key !== 'Enter' || event.shiftKey || event.isComposing)
               return;
             event.preventDefault();
-            this.ask(event.currentTarget as HTMLElement);
+            void this.ask(event.currentTarget as HTMLElement);
           }}
         ></textarea>
         <sl-button
           variant="primary"
-          ?disabled=${!this.words.trim() || !!this.agentClosed}
+          ?disabled=${!this.words.trim() || this.agentClosed !== ''}
           ?loading=${this.asking}
           @click=${(event: Event) =>
-            this.ask(event.currentTarget as HTMLElement)}
+            void this.ask(event.currentTarget as HTMLElement)}
           >Send</sl-button
         >
       </div>

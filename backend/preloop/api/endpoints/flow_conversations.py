@@ -42,6 +42,7 @@ from preloop.services import (
 from preloop.services import builtin_conversation as agent
 from preloop.services.agent_cancellation import cancel_owner
 from preloop.models.crud import agent_settings
+from preloop.models.crud.agent_slots import YIELDED
 from preloop.services.agent_visibility import agent_fact_allowed
 from preloop.services.flow_conversations import (
     admission_notice,
@@ -1058,7 +1059,7 @@ def runtime_poll(
         )
     elif row.state == crud.WARM and not stop and row.notice != crud.WARM_READY:
         crud.save(db, row, notice=crud.WARM_READY)
-    elif expired:
+    elif expired and not row.end_requested and row.stop_reason != YIELDED:
         crud.save(
             db,
             row,
@@ -1091,7 +1092,7 @@ def runtime_update(
     private = bool(flow and flow.builtin_agent is True)
     if private:
         update["keep"] = True
-        update["answer"], update["replaced"] = agent_answer.checked(
+        shown = agent_answer.checked(
             db,
             row,
             turn=body.turn,
@@ -1099,6 +1100,9 @@ def runtime_update(
             # A stopped answer stays as far as it came.
             finished=body.finished and not (body.error or body.interrupted),
         )
+        update["answer"], update["replaced"] = shown.text, shown.replaced
+        if shown.unanswered:
+            update.update(error=True, reason="no_answer")
     try:
         crud.runtime_turn(db, row, **update)
     except ValueError as exc:

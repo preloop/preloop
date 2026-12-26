@@ -4,17 +4,27 @@ Local PostgreSQL and the synthetic agent rig only. No container or model runs.
 """
 
 import json
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
+from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
+from preloop.agents import opencode_conversation as driver
 from preloop.agents.conversation_runtime import MESSAGE_SLOT
 from preloop.api.endpoints import flow_conversations as conversations
 from preloop.config import settings
 from preloop.models import models
-from preloop.models.crud import agent_settings, crud_flow, crud_flow_execution
+from preloop.models.crud import (
+    agent_settings,
+    crud_api_key,
+    crud_flow,
+    crud_flow_execution,
+)
 from preloop.models.crud import flow_conversation as threads
 from preloop.schemas.flow_conversation import RuntimeTurnUpdate
 from preloop.services import (
@@ -24,6 +34,9 @@ from preloop.services import (
     flow_conversations,
 )
 from preloop.services import builtin_conversation as agent
+from preloop.services import builtin_management as management
+from preloop.services.model_gateway_auth import ModelGatewayAuthContext
+from preloop.services.model_gateway_budget_enforcer import reserve_agent_request
 
 from tests.services.test_agent_acting import _change, _flow, _reader
 from tests.services.test_agent_injection import (  # noqa: F401 - fixture import
@@ -479,6 +492,109 @@ def test_stop_gives_up_the_turn_and_keeps_the_conversation(ready: Fixture) -> No
     )
     assert again.status_code == 200, again.text
     assert row.turns == 2 and row.broker_session
+
+
+def test_the_turn_after_a_stop_has_its_tools(
+    ready: Fixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Stop during start-up must not leave the conversation without tools.
+
+    The real driver runs against the real poll, report, tool admission and
+    request count. Only the model and the harness are scripted: as the harness
+    does, it lists the tools once and again only after a reconnect.
+    """
+    # The container already polls, so its driver takes the turn from the start.
+    row = open_turn(ready)
+    broker_caller = ready.caller(row)
+    key = crud_api_key.get(
+        ready.db, id=broker_caller.api_key_id, account_id=str(row.account_id)
+    )
+    auth = ModelGatewayAuthContext(token="", api_key=key, user=ready.user)
+    listed: list[list[str]] = []
+    offered: list[tuple[int, list[str]]] = []
+    stopped, late = threading.Event(), threading.Event()
+
+    def list_tools() -> None:
+        """Read what the server grants at this moment."""
+        grant = management.admission(ready.db, broker_caller)
+        listed.append(list(agent.TOOLS) if grant else [])
+
+    def connect_late(url: str) -> None:
+        """The first list is read just after the person pressed Stop."""
+        assert stopped.wait(10)
+        list_tools()
+        late.set()
+
+    def request(url: str, body: Any = None, **kwargs: Any) -> dict[str, Any]:
+        """Answer as the harness does."""
+        if url.endswith("/connect"):
+            list_tools()
+        if url.endswith("/mcp"):
+            return {"preloop": {"status": "connected"}}
+        return {"id": "ses_example"}
+
+    def run_turn(
+        url: str, model: str, text: str, turn: int, session: str, events: Any
+    ) -> tuple[str, bool]:
+        """Stop the first turn. Answer the second as the model does."""
+        if turn == 1:
+            assert ready.client.post(f"{START}/{row.id}/stop").status_code == 200
+            stopped.set()
+            assert late.wait(10)
+            report(turn=1, answer="", finished=True, error=False, interrupted=True)
+            again = ready.client.post(
+                f"{START}/{row.id}/messages",
+                json={
+                    "model_id": str(ready.model.id),
+                    "request_id": str(uuid4()),
+                    "message": "Which agents run here?",
+                },
+            )
+            assert again.status_code == 200, again.text
+            return session, False
+        reserve_agent_request(ready.db, auth, ready.model, {})
+        offered.append((turn, listed[-1]))
+        words = "Two agents run here." if listed[-1] else "<tool_call>x</tool_call>"
+        report(turn=turn, answer=words, finished=True, error=False)
+        row.end_requested = True
+        ready.db.flush()
+        return session, True
+
+    def report(**values: Any) -> dict[str, bool]:
+        """Send a snapshot through the runtime's own route."""
+        return conversations.runtime_update(
+            RuntimeTurnUpdate(**values), row=row, db=ready.db
+        )
+
+    def control(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Poll the real route. The connecting step needs no report here."""
+        return {} if body else conversations.runtime_poll(row=row, db=ready.db)
+
+    prompt = tmp_path / "prompt"
+    prompt.write_text("Instructions. " + MESSAGE_SLOT)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("PRELOOP_CONVERSATION_TURN", "1")
+    monkeypatch.setattr(driver, "SESSION_ID_FILE", tmp_path / "session")
+    monkeypatch.setattr(driver.sys, "argv", ["driver", "model", str(prompt), ""])
+    monkeypatch.setattr(driver, "control", control)
+    monkeypatch.setattr(driver, "request", request)
+    monkeypatch.setattr(driver, "run_turn", run_turn)
+    monkeypatch.setattr(driver, "connect_tools", connect_late)
+    monkeypatch.setattr(driver, "last_message_id", lambda *args: "msg")
+    monkeypatch.setattr(
+        driver.urllib.request, "urlopen", lambda *args, **kwargs: BytesIO(b"")
+    )
+    with patch.object(driver.subprocess, "Popen") as launch:
+        launch.return_value.poll.return_value = None
+        assert driver.main() == 0
+    # The list read after the Stop was empty; the second turn read its own.
+    assert listed == [[], list(agent.TOOLS)]
+    assert offered == [(2, list(agent.TOOLS))]
+    first, second = threads.messages(ready.db, row.id)
+    assert (first.status, second.status) == ("interrupted", "completed")
+    assert second.answer == "Two agents run here."
+    # Its own count: the message, if it was read, and this one request.
+    assert (second.agent_usage or {})["model_requests"] == 1
 
 
 def test_a_message_stopped_before_it_was_read_still_reaches_the_runtime(

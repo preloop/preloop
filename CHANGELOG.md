@@ -243,6 +243,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A question to the Preloop agent no longer waits behind idle conversations. When
+  the account is at its limit of running work, the conversation that has been
+  idle for the longest time closes its workspace. It stays readable and goes on
+  with the next message. Running flows, open turns and open reviews are never
+  stopped for this, and flows queue as before.
+- A question that has to wait says what holds the workspaces, from what the
+  person may see, and offers to end their oldest conversation.
+- The Preloop agent panel shows the day's total beside the amount spent. The
+  reset is shown in local time with its zone. Conversations under Sessions are
+  named by the first words of the question.
+
 - Preloop agent: it answers questions about your repositories, trackers, agents,
   rules, budgets and flows from your account's facts instead of looking them up
   first, and says what it is looking up when it has to. A plain question no longer
@@ -579,6 +590,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exports them as metrics when OTLP export is on.
 
 ### Fixed
+
+- After Stop during the start of a conversation, the Preloop agent has its tools
+  again in the next turn.
+- A tool call that the model wrote out as text is no longer shown as an answer.
+  What it said before the call is kept; otherwise the turn fails and can be
+  asked again.
+- Start: Send stays off until it is known that the day has room for a question.
 
 - The Preloop agent counts agents and flows the way Home does, and says when a
   number leaves out decommissioned agents or presets.

@@ -1763,7 +1763,9 @@ describe('launchers in the console shell', () => {
     await find.open();
     await waitUntil(() => !find.ask, 'Ask withdrawn');
     expect(find.askUnavailable).to.contain('is used up');
-    expect(find.askUnavailable).to.match(/midnight UTC \(.+ your time\)/);
+    expect(find.askUnavailable).to.match(
+      /It resets at \d{1,2}:\d{2}( [AP]M)? \S+?\./
+    );
     find.close();
     day.callsFake(answer(true));
     await find.open();

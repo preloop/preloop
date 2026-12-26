@@ -345,6 +345,8 @@ describe('Start: What should Preloop do first?', () => {
     const type = async (view: StartView, text: string): Promise<void> => {
       field(view).value = text;
       field(view).dispatchEvent(new Event('input'));
+      // Send waits for the server to say whether the day has room.
+      await waitUntil(() => Reflect.get(view, 'agentClosed') !== null);
       await view.updateComplete;
     };
     const press = (view: StartView, init: KeyboardEventInit): boolean =>
@@ -448,6 +450,27 @@ describe('Start: What should Preloop do first?', () => {
       press(view, {});
       expect(takePendingAsk('')).to.equal(null);
       expect(field(view).value).to.equal('Review our code');
+    });
+
+    it('keeps Send off until the day is known to have room', async () => {
+      offer();
+      const view = await mount();
+      let answer: (response: Response) => void = () => {};
+      fetchStub.callsFake(() => new Promise((resolve) => (answer = resolve)));
+      field(view).value = 'Review our code';
+      field(view).dispatchEvent(new Event('input'));
+      await view.updateComplete;
+      expect(send(view).disabled).to.be.true;
+      // Enter waits with it, and the words are not sent twice.
+      press(view, {});
+      expect(takePendingAsk('')).to.equal(null);
+      await waitUntil(() => fetchStub.called);
+      await aTimeout(0);
+      answer(json({ available: true, reason: 'available' }));
+      await waitUntil(() => !send(view).disabled, 'Send is on');
+      const ask = takePendingAsk('');
+      expect(ask?.text).to.equal('Review our code');
+      ask!.settled!(true);
     });
 
     it('keeps the words when the agent could not take them', async () => {
