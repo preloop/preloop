@@ -14,20 +14,27 @@ value never reaches the model.
 
 What a person typed to an agent is content only for that person: a hosted
 conversation, the input of a run started by hand, a note that steers a
-session, and the title a session takes from its first prompt. For anyone
-else, an administrator included, the agent gets the row and a console page.
+session, the names a session carries (its title, alias and terminal labels)
+and the answer a person gave their agent. For anyone else, an administrator
+included, the agent gets the row and a console page. Whose a session is comes
+from the stored owner, looked up on the server for every reply: never from a
+name, and never from anything the reply itself says.
 """
 
 import math
 import re
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from preloop.models.crud import crud_flow_execution, flow_conversation
+from preloop.models.crud import (
+    crud_flow_execution,
+    crud_runtime_session,
+    flow_conversation,
+)
 from preloop.services.agent_guard import redact, secret_field
 from preloop.services.console_destinations import Destination
 from preloop.services.operation_classifier import CORE_ROUTES, Operation, ReadKind
@@ -96,6 +103,11 @@ _SECRET_NAMES = re.compile(
 # Where a message is delivered. The address itself can be the credential.
 _DELIVERY = frozenset({"channel_configs", "channel_config"})
 _DELIVERY_ADDRESS = re.compile(r"(?:^|_)(?:url|uri|endpoint|hook|webhook)$")
+# Reads of tool servers. The address of one can carry its key as a path
+# segment, so the agent gets where the server is and nothing after the host.
+_SERVER_READS = "/api/v1/mcp-servers"
+_SERVER_ADDRESS = frozenset({"url"})
+_ORIGIN = re.compile(r"(?is)^\s*([a-z][a-z0-9+.-]{1,30}://[^/?#\s]+)[/?#].+")
 _URL = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{1,30}://[^\s\"'<>`\\]+")
 _USERINFO = re.compile(r"(?<=://)[^/?#@\s]+@")
 _PAIR = re.compile(r"([?&#;][^=&#;]*=)[^&#;]*")
@@ -196,13 +208,20 @@ def _name(key: Any) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key)).lower().replace("-", "_")
 
 
-def scan(value: Any, *, delivery: bool = False) -> Any:
+def _origin(address: str) -> str:
+    """Keep the scheme and host of an address and hide everything after."""
+    return _ORIGIN.sub(rf"\g<1>/{MASK}", scan_text(address), count=1)
+
+
+def scan(value: Any, *, delivery: bool = False, servers: bool = False) -> Any:
     """Mask secrets by value at every depth without changing the source.
 
     Args:
         value: A JSON value, already masked by field name.
         delivery: Inside the configuration of a delivery channel, where an
             address is hidden whole.
+        servers: A read of tool servers, where an address keeps its host
+            and loses its path.
 
     Returns:
         A copy in which every string is scanned, every value held in a
@@ -213,7 +232,7 @@ def scan(value: Any, *, delivery: bool = False) -> Any:
     if isinstance(value, str):
         return scan_text(value)
     if isinstance(value, list):
-        return [scan(child, delivery=delivery) for child in value]
+        return [scan(child, delivery=delivery, servers=servers) for child in value]
     if isinstance(value, dict):
         result: dict[str, Any] = {}
         for key, child in value.items():
@@ -224,6 +243,8 @@ def scan(value: Any, *, delivery: bool = False) -> Any:
                     if isinstance(child, dict)
                     else MASK
                 )
+            elif servers and name in _SERVER_ADDRESS and isinstance(child, str):
+                result[key] = _origin(child)
             elif (
                 child is not None
                 and not isinstance(child, bool)
@@ -236,14 +257,16 @@ def scan(value: Any, *, delivery: bool = False) -> Any:
             ):
                 result[key] = MASK
             else:
-                result[key] = scan(child, delivery=delivery or name in _DELIVERY)
+                result[key] = scan(
+                    child, delivery=delivery or name in _DELIVERY, servers=servers
+                )
         return result
     return value
 
 
-def masked(value: Any) -> Any:
+def masked(value: Any, *, servers: bool = False) -> Any:
     """Apply both masks. Use for anything read from the API for the model."""
-    return scan(redact(value))
+    return scan(redact(value), servers=servers)
 
 
 def _route(method: str, path: str) -> str:
@@ -252,7 +275,7 @@ def _route(method: str, path: str) -> str:
 
 
 # Session rows. The state travels. Text derived from the transcript is
-# removed for everyone, and so is the title unless the row itself says the
+# removed for everyone. What a session is called travels only when the
 # session is this person's: a title is the first line of the first prompt.
 ROW_ONLY: frozenset[str] = frozenset(
     _route("GET", path)
@@ -270,6 +293,13 @@ ROW_ONLY: frozenset[str] = frozenset(
         "operator-notes/session-targets",
     )
 )
+# A session, or a list of sessions, embedded in the reply of any other read:
+# an agent's sessions, the session a held call came from. What is under these
+# keys is treated as session rows wherever it appears.
+SESSION_ROWS = frozenset({"session", "sessions", "related_sessions"})
+# Keys under which a row names the session or hosted conversation it belongs
+# to. A row that carries one is that session's row on every read.
+SESSION_KEYS = frozenset({"runtime_session_id", "session_id", "conversation_id"})
 # Named from a session's first prompt, or by the person who runs it: the
 # title, the alias, and what the terminal shows for it.
 TITLE_FIELDS = frozenset(
@@ -277,6 +307,7 @@ TITLE_FIELDS = frozenset(
         "title",
         "display_title",
         "session_title",
+        "subject",
         "alias",
         "terminal_title",
         "pane_label",
@@ -284,6 +315,14 @@ TITLE_FIELDS = frozenset(
         "workspace_label",
     }
 )
+# What a person typed in answer to their agent, and what the agent asked
+# them. Sent only in a row whose session is this person's.
+ANSWER_FIELDS = frozenset(
+    {"structured_answer", "approver_comment", "question", "question_items"}
+)
+# Never sent on any read: the opening prompt and the summary of a session,
+# and the text of a member's request that a content rule matched.
+WITHHELD = frozenset({"first_prompt", "session_summary", "last_excerpt"})
 # Text a session row may carry: states, kinds, sources and the names of
 # shared objects. A row field that is not listed here travels without its
 # text, so a field added to a row later is closed until someone reviews it.
@@ -296,8 +335,11 @@ ROW_TEXT = frozenset(
         "blocked_reason",
         "content_type",
         "control_offline_reason",
+        # Who holds a session and how a message would reach it: state words.
+        "controller",
         "currency",
         "cwd",
+        "delivery",
         "flow_name",
         "kind",
         "latest_model_alias",
@@ -340,6 +382,44 @@ ROW_TEXT = frozenset(
         "version",
     }
 )
+# Arguments a read of session rows takes from the agent. Anything else is
+# refused: a search that only returns a count of rows still confirms a guess
+# about what another person typed, named or labelled.
+ROW_ARGUMENTS = frozenset(
+    {
+        "active_within_minutes",
+        "agent_kind",
+        "availability",
+        "cursor",
+        "end_date",
+        "from",
+        "has_artifacts",
+        "held",
+        "include",
+        "include_related",
+        "kind",
+        "lightweight",
+        "limit",
+        "offset",
+        "producer",
+        "session_limit",
+        "session_offset",
+        "session_source_type",
+        "sort",
+        "start_date",
+        "state",
+        "status",
+        "to",
+        "tool_name",
+    }
+)
+# What an agent passed to a tool. Content for every member, with credentials
+# masked like anywhere else. Nothing below these keys names a session.
+AGENT_WORDS = frozenset({"tool_args", "arguments"})
+# How a hosted conversation is named where sessions are listed.
+_THREAD = "thread-"
+# Sessions one reply can name and still have their owners looked up.
+MAX_NAMED_SESSIONS = 1000
 # A value that is an id or a time whatever its field is called.
 _ROW_VALUE = re.compile(
     r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
@@ -580,14 +660,62 @@ def effective_kind(
     return kind
 
 
-def closed(op: Operation, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Answer a closed read with its name and a console page, and no data."""
+def _identifiers(value: Any) -> bool:
+    """Whether an argument holds ids and nothing else."""
+    values = value if isinstance(value, list) else str(value).split(",")
+    return all(_session_id(item) is not None for item in values)
+
+
+def refused_arguments(op: Operation, arguments: dict[str, Any]) -> tuple[str, ...]:
+    """Name the arguments a read of session rows does not take from the agent.
+
+    A read of session rows takes paging, state, kind and time arguments, and
+    ids. A free-text argument is refused before the handler runs, because
+    the number of rows a search returns answers a question about text the
+    rows themselves no longer carry.
+
+    Args:
+        op: The reviewed read.
+        arguments: The validated path and query.
+
+    Returns:
+        The refused argument names, sorted. Empty for any other read.
+    """
+    if op.operation_id not in ROW_ONLY:
+        return ()
+    return tuple(
+        sorted(
+            str(key)
+            for key, value in (arguments.get("query") or {}).items()
+            if key not in ROW_ARGUMENTS
+            and not (str(key).endswith(("_id", "_ids")) and _identifiers(value))
+        )
+    )
+
+
+def closed(
+    op: Operation, arguments: dict[str, Any], refused: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    """Answer a closed read with its name and a console page, and no data.
+
+    Args:
+        op: The reviewed read.
+        arguments: The validated path and query.
+        refused: Arguments this read does not take from the agent. With
+            them the answer says which to leave out.
+    """
+    reason = "The Preloop agent cannot read this. The person can open it."
+    if refused:
+        reason = (
+            "The Preloop agent cannot search or filter sessions by text. "
+            f"Leave out: {', '.join(refused)}. The person can search in the console."
+        )
     return {
         "status": "closed",
         "origin": op.operation_id,
         "title": op.title,
         "open_in_console": console_page(op, arguments),
-        "reason": "The Preloop agent cannot read this. The person can open it.",
+        "reason": reason,
     }
 
 
@@ -601,28 +729,119 @@ def _row_field(key: str) -> bool:
     )
 
 
-def _mine(row: Mapping[str, Any], user: UUID | None) -> bool:
-    """Whether a row itself says it belongs to this person."""
-    return user is not None and str(row.get("owner_user_id")) == str(user)
+def _session_id(value: Any) -> str | None:
+    """One session or conversation id in the spelling the lookup uses."""
+    text = str(value).removeprefix(_THREAD)
+    return text.lower() if _UUID.fullmatch(text) else None
 
 
-def _private(value: Any, user: UUID | None, *, rows: bool, notes: bool) -> Any:
+def _named(value: Any, *, rows: bool) -> Iterator[str]:
+    """Every session or conversation id a reply names, at any depth."""
+    if isinstance(value, list):
+        for child in value:
+            yield from _named(child, rows=rows)
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            if key in SESSION_KEYS or (rows and key == "id"):
+                found = _session_id(child)
+                if found:
+                    yield found
+            if key not in AGENT_WORDS:
+                yield from _named(child, rows=rows or key in SESSION_ROWS)
+
+
+def named_sessions(op: Operation, data: Any) -> frozenset[str]:
+    """Collect the session and conversation ids a reply names.
+
+    Args:
+        op: The reviewed read.
+        data: The handler's JSON reply.
+
+    Returns:
+        The first ``MAX_NAMED_SESSIONS`` distinct ids. A session named after
+        those is looked up for nobody, so it is nobody's.
+    """
+    named: set[str] = set()
+    for found in _named(data, rows=op.operation_id in ROW_ONLY):
+        named.add(found)
+        if len(named) >= MAX_NAMED_SESSIONS:
+            break
+    return frozenset(named)
+
+
+def owned(
+    db: Session, account: UUID, user: UUID, named: frozenset[str]
+) -> frozenset[str]:
+    """Find which of the sessions a reply names belong to this person.
+
+    A session belongs to the owner of the agent it ran as, and a hosted
+    conversation to the person who started it. Both owners are stored ids.
+    A session without a stored owner belongs to nobody here.
+
+    Args:
+        db: Database session.
+        account: The account the read was made in.
+        user: The person the agent works for.
+        named: Ids from ``named_sessions``.
+
+    Returns:
+        The ids among ``named`` that are this person's.
+    """
+    if not named:
+        return frozenset()
+    ids = sorted(named)
+    owners = crud_runtime_session.owner_user_ids_for(
+        db, account_id=account, session_ids=ids
+    )
+    mine = {key for key, owner in owners.items() if owner and str(owner) == str(user)}
+    mine |= {
+        str(found)
+        for found in flow_conversation.owned(
+            db, account, user, [UUID(key) for key in ids]
+        )
+    }
+    return frozenset(mine)
+
+
+def _private(
+    value: Any,
+    user: UUID | None,
+    *,
+    rows: bool,
+    notes: bool,
+    own: frozenset[str] | None = frozenset(),
+    mine: bool | None = None,
+    words: bool = False,
+) -> Any:
     """Remove what another person typed to an agent, at every depth.
 
     Args:
         value: The handler's JSON reply.
         user: The person the agent works for.
-        rows: A list of session rows. Text derived from a transcript goes
-            for everyone, and a title unless the row is this person's. Any
-            other text travels only under a reviewed field name.
+        rows: Session rows. Text derived from a transcript goes for
+            everyone, and what the session is called unless the session is
+            this person's. Any other text travels only under a reviewed
+            field name.
         notes: A read of notes. A note keeps its text only for its author.
+        own: The sessions and conversations the server found to be this
+            person's. ``None`` when the whole reply was already proved to
+            be theirs.
+        mine: Whether the row around ``value`` names a session of this
+            person. ``None`` when no row around it names a session.
+        words: Inside the arguments an agent passed to a tool. They name no
+            session and carry no session row.
 
     Returns:
         A copy without that text. A run embedded in any reply loses what
         started it and its answer unless the run says this person typed it.
     """
     if isinstance(value, list):
-        return [_private(child, user, rows=rows, notes=notes) for child in value]
+        return [
+            _private(
+                child, user, rows=rows, notes=notes, own=own, mine=mine, words=words
+            )
+            for child in value
+        ]
     if not isinstance(value, dict):
         return value
     if notes and "note_id" in value:
@@ -630,7 +849,17 @@ def _private(value: Any, user: UUID | None, *, rows: bool, notes: bool) -> Any:
         writer = author.get("user_id") if isinstance(author, dict) else None
         if user is None or str(writer) != str(user):
             return {key: child for key, child in value.items() if key in NOTE_ROW}
-    mine = _mine(value, user)
+    if own is None:
+        mine = True
+    elif not words:
+        names = [value[key] for key in SESSION_KEYS if value.get(key) is not None]
+        if rows and not names and value.get("id") is not None:
+            # A session row that names no session is the session itself.
+            names = [value["id"]]
+        # Below a row that is another person's, nothing becomes this
+        # person's again, whatever id a nested value shows.
+        if names and mine is not False:
+            mine = user is not None and all(_session_id(name) in own for name in names)
     details = value.get("trigger_event_details")
     typed, owner = (
         typed_for(details, child=bool(value.get("parent_execution_id")))
@@ -642,8 +871,16 @@ def _private(value: Any, user: UUID | None, *, rows: bool, notes: bool) -> Any:
     for key, child in value.items():
         if key in hidden or (rows and key in TRANSCRIPT_FIELDS):
             continue
-        if not mine and (key == "session_title" or (rows and key in TITLE_FIELDS)):
+        if mine is not True and key in ANSWER_FIELDS:
             continue
+        if not words:
+            if key in WITHHELD:
+                continue
+            if mine is not True and (
+                key == "session_title"
+                or ((rows or mine is False) and key in TITLE_FIELDS)
+            ):
+                continue
         if rows and not _row_field(str(key)):
             # An unreviewed field keeps its numbers, flags and what is
             # nested in it. Its own text does not travel.
@@ -655,7 +892,16 @@ def _private(value: Any, user: UUID | None, *, rows: bool, notes: bool) -> Any:
                     for item in child
                     if not isinstance(item, str) or _ROW_VALUE.fullmatch(item)
                 ]
-        result[key] = _private(child, user, rows=rows, notes=notes)
+        below = words or key in AGENT_WORDS
+        result[key] = _private(
+            child,
+            user,
+            rows=not below and (rows or key in SESSION_ROWS),
+            notes=notes,
+            own=own,
+            mine=mine,
+            words=below,
+        )
     return result
 
 
@@ -678,6 +924,7 @@ def present(
     arguments: dict[str, Any],
     data: Any,
     user: UUID | None = None,
+    own: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Shape one dispatched read result for the model.
 
@@ -688,13 +935,25 @@ def present(
         data: The handler's JSON response.
         user: The person the agent works for. Without one, nothing in the
             reply counts as their own.
+        own: The sessions and conversations named in ``data`` that the
+            server found to be this person's (``owned``).
 
     Returns:
         The masked result. Content is wrapped and names its source. Plain
         data says that its names and descriptions are people's words too.
     """
     rows = op.operation_id in ROW_ONLY
-    cleaned = masked(_private(data, user, rows=rows, notes=op.operation_id in NOTES))
+    cleaned = masked(
+        _private(
+            data,
+            user,
+            rows=rows,
+            notes=op.operation_id in NOTES,
+            # A read that is open only to its owner was proved theirs whole.
+            own=None if op.operation_id in OWN_ONLY and user is not None else own,
+        ),
+        servers=op.template.startswith(_SERVER_READS),
+    )
     result: dict[str, Any] = {"origin": op.operation_id, "untrusted": True}
     if rows or op.operation_id in NOTES:
         result["open_in_console"] = console_page(op, arguments)

@@ -174,12 +174,14 @@ def build_rig(
     *,
     own_sessions: bool = False,
     routers: tuple[Any, ...] = (),
+    whole: bool = False,
 ) -> Fixture:
     """Build the rig. ``own_sessions`` keeps the application's session lifecycle.
 
     The shared session hides rows that are used after their session closed, so
     tests of that lifecycle commit their data and set ``own_sessions``.
     ``routers`` adds more of the application's own routes to the fixture.
+    ``whole`` mounts the application as the server builds it, every route.
     """
     monkeypatch.setenv("PRELOOP_AGENT", "true")
     monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", "admins")
@@ -206,23 +208,28 @@ def build_rig(
             },
         ),
     )
-    app = FastAPI()
-    for router in (
-        *routers,
-        api.router,
-        action_plans.router,
-        conversations.router,
-        console_work.flow_router,
-        flows.router,
-        invitations.router,
-    ):
-        app.include_router(router, prefix="/api/v1")
-    app.include_router(console_preferences.router, prefix="/api/v1/console")
+    if whole:
+        from preloop.api.app import create_app
+
+        app = create_app()
+    else:
+        app = FastAPI()
+        for router in (
+            *routers,
+            api.router,
+            action_plans.router,
+            conversations.router,
+            console_work.flow_router,
+            flows.router,
+            invitations.router,
+        ):
+            app.include_router(router, prefix="/api/v1")
+        app.include_router(console_preferences.router, prefix="/api/v1/console")
     if not own_sessions:
         app.dependency_overrides[get_db_session] = lambda: db_session
     # Every test mounts the same routes, and describing them is most of what
     # building the rig costs. Each application gets its own copy.
-    described = tuple(id(router) for router in routers)
+    described = (-1,) if whole else tuple(id(router) for router in routers)
     if described not in _SCHEMAS:
         _SCHEMAS[described] = app.openapi()
     document = copy.deepcopy(_SCHEMAS[described])

@@ -39,8 +39,10 @@ from preloop.models.crud import (
     crud_flow,
     crud_flow_execution,
     crud_issue,
+    crud_managed_agent,
     crud_organization,
     crud_project,
+    crud_runtime_session,
     crud_team,
     crud_tracker,
     crud_user,
@@ -2003,6 +2005,17 @@ AGENT_SESSIONS = _op("GET", "agent-sessions")
 RUNTIME_SESSIONS = _op("GET", "runtime-sessions")
 MODEL_SESSIONS = _op("GET", "ai-models/{model_id}/runtime-sessions")
 CONVERSATIONS = _op("GET", "flow-conversations")
+AGENT = _op("GET", "agents/{agent_id}")
+APPROVALS = _op("GET", "approval-requests")
+USAGE_SUMMARY = _op("GET", "account/gateway-usage/summary")
+MODEL_SUMMARY = _op("GET", "ai-models/{model_id}/summary")
+COST_SUMMARY = _op("GET", "cost/summary")
+NOTICES = _op("GET", "policies/notices/summary")
+ARTIFACTS = _op("GET", "artifacts")
+SESSION_TARGETS = _op("GET", "operator-notes/session-targets")
+RESOLVE = _op("GET", "sessions/resolve")
+SERVERS = _op("GET", "mcp-servers")
+SERVER = _op("GET", "mcp-servers/{server_id}")
 # Made-up values, built from parts so that none is a literal that looks
 # like a credential.
 HEX = "0f1e2d3c" * 4
@@ -2172,22 +2185,23 @@ def test_every_read_of_a_run_is_checked_for_who_typed_to_it() -> None:
 def test_titles_and_notes_another_person_typed_are_rows_only() -> None:
     """A session title and a steering note travel only to whoever typed them."""
     me, other = uuid4(), uuid4()
+    mine, theirs, session = str(uuid4()), str(uuid4()), str(uuid4())
     table = _table()
+    rows = [
+        {"id": mine, "owner_user_id": str(me), "title": "My plan"},
+        # A row cannot say whose it is: only the stored owner counts.
+        {"id": theirs, "owner_user_id": str(me), "title": TRANSCRIPT},
+    ]
     conversations = agent_reads.present(
         table.operations[CONVERSATIONS],
         ReadKind.PLAIN,
         {},
-        [
-            {"id": "c1", "owner_user_id": str(me), "title": "My plan"},
-            {"id": "c2", "owner_user_id": str(other), "title": TRANSCRIPT},
-        ],
+        rows,
         me,
+        frozenset({mine}),
     )
-    assert conversations["data"] == [
-        {"id": "c1", "owner_user_id": str(me), "title": "My plan"},
-        {"id": "c2", "owner_user_id": str(other)},
-    ]
-    # A session row does not say whose it is, so no title travels.
+    assert conversations["data"] == [rows[0], {"id": theirs, "owner_user_id": str(me)}]
+    # Without a session the server found to be this person's, no title.
     sessions = agent_reads.present(
         table.operations[AGENT_SESSIONS],
         ReadKind.PLAIN,
@@ -2195,7 +2209,7 @@ def test_titles_and_notes_another_person_typed_are_rows_only() -> None:
         {
             "items": [
                 {
-                    "runtime_session_id": "s1",
+                    "runtime_session_id": session,
                     "agent_name": "Example agent",
                     "title": TRANSCRIPT,
                     "display_title": TRANSCRIPT,
@@ -2206,7 +2220,11 @@ def test_titles_and_notes_another_person_typed_are_rows_only() -> None:
         me,
     )
     assert sessions["data"]["items"] == [
-        {"runtime_session_id": "s1", "agent_name": "Example agent", "status": "idle"}
+        {
+            "runtime_session_id": session,
+            "agent_name": "Example agent",
+            "status": "idle",
+        }
     ]
 
     def note(author: Any, text: str) -> dict[str, Any]:
@@ -2214,7 +2232,7 @@ def test_titles_and_notes_another_person_typed_are_rows_only() -> None:
             "note_id": "n-" + text[:2],
             "state": "delivered",
             "text": text,
-            "runtime_session_id": "s1",
+            "runtime_session_id": session,
             "author": {"user_id": str(author), "display": "Jane Doe"},
             "created_at": "2026-01-01T00:00:00Z",
             "delivery_event": text,
@@ -2232,7 +2250,7 @@ def test_titles_and_notes_another_person_typed_are_rows_only() -> None:
     assert theirs == {
         "note_id": "n-co",
         "state": "delivered",
-        "runtime_session_id": "s1",
+        "runtime_session_id": session,
         "created_at": "2026-01-01T00:00:00Z",
     }
     for shown in (conversations, sessions, notes):
@@ -2242,6 +2260,353 @@ def test_titles_and_notes_another_person_typed_are_rows_only() -> None:
         table.operations[NOTES], ReadKind.CONTENT, {}, [note(me, "my own note")]
     )
     assert "my own note" not in json.dumps(nobody)
+
+
+def _session(owner: models.User, db: Session) -> tuple[Any, Any]:
+    """Store one agent of a member and one session it ran."""
+    agent_row = crud_managed_agent.create_custom_agent(
+        db,
+        account_id=owner.account_id,
+        display_name=f"Agent of {owner.username}",
+        owner_user_id=owner.id,
+    )
+    session = crud_runtime_session.create(
+        db,
+        obj_in={
+            "account_id": owner.account_id,
+            "session_source_type": agent_row.session_source_type,
+            "session_source_id": f"{agent_row.session_source_id}:{uuid4().hex}",
+            "runtime_principal_type": agent_row.session_source_type,
+            "runtime_principal_id": agent_row.session_source_id,
+            "title": f"Title of {owner.username}",
+            "started_at": datetime.now(UTC).replace(tzinfo=None),
+        },
+    )
+    return agent_row, session
+
+
+@pytest.mark.asyncio
+async def test_whose_a_session_is_comes_from_its_stored_owner(desk: Desk) -> None:
+    """The person's own sessions are found by owner id, on the server."""
+    db, me = desk.rig.db, desk.rig.user
+    own = desk.open("Which of my sessions are running?")
+    colleague = _colleague(desk)
+    _, mine = _session(me, db)
+    their_agent, theirs = _session(colleague, db)
+    # A session of an agent nobody owns belongs to nobody.
+    unowned = crud_runtime_session.create(
+        db,
+        obj_in={
+            "account_id": me.account_id,
+            "session_source_type": "cli",
+            "session_source_id": uuid4().hex,
+            "title": "Nightly",
+            "started_at": datetime.now(UTC).replace(tzinfo=None),
+        },
+    )
+    other = models.FlowConversation(
+        id=uuid4(),
+        account_id=me.account_id,
+        flow_id=own.flow_id,
+        owner_user_id=colleague.id,
+        state="waiting",
+        turns=1,
+        max_turns=30,
+        idle_timeout_seconds=600,
+    )
+    db.add(other)
+    db.flush()
+    sessions = desk.bridge.manifest.operations[SESSIONS]
+    reply = {
+        "items": [
+            {"id": str(mine.id), "title": "Mine"},
+            # What a row says about its owner is not asked.
+            {"id": str(theirs.id), "title": TRANSCRIPT, "owner_user_id": str(me.id)},
+            {"id": str(unowned.id), "title": TRANSCRIPT},
+            {"id": f"thread-{own.id}", "conversation_id": str(own.id), "title": "Ask"},
+            {
+                "id": f"thread-{other.id}",
+                "conversation_id": str(other.id),
+                "title": "x",
+            },
+            {"id": "not-an-id", "title": TRANSCRIPT},
+        ]
+    }
+    named = agent_reads.named_sessions(sessions, reply)
+    assert named == {
+        str(mine.id),
+        str(theirs.id),
+        str(unowned.id),
+        str(own.id),
+        str(other.id),
+    }
+    found = agent_reads.owned(db, me.account_id, me.id, named)
+    assert found == {str(mine.id), str(own.id)}
+    assert agent_reads.owned(db, me.account_id, colleague.id, named) == {
+        str(theirs.id),
+        str(other.id),
+    }
+    # Another account's person owns nothing here, whatever ids they name.
+    assert not agent_reads.owned(db, uuid4(), me.id, named)
+    shown = agent_reads.present(sessions, ReadKind.PLAIN, {}, reply, me.id, found)
+    assert [row.get("title") for row in shown["data"]["items"]] == [
+        "Mine",
+        None,
+        None,
+        "Ask",
+        None,
+        None,
+    ]
+    assert TRANSCRIPT not in json.dumps(shown)
+    # Through the bridge and the real handlers: the person's own title
+    # comes back, the colleague's does not, on the list and on the agent.
+    listed = await desk.call(SESSIONS, query={"limit": 20})
+    titles = {row["id"]: row.get("title") for row in listed["data"]["items"]}
+    assert titles[str(mine.id)] == mine.title and titles[str(theirs.id)] is None
+    agent_read = await desk.call(AGENT, path={"agent_id": str(their_agent.id)})
+    (row,) = agent_read["data"]["sessions"]
+    assert row["id"] == str(theirs.id) and "title" not in row
+    assert theirs.title not in desk.seen()
+    # What the agent itself is called is not a person's typing. It stays.
+    assert agent_read["data"]["agent"]["display_name"] == their_agent.display_name
+    assert agent_read["data"]["agent"]["owner_username"] == colleague.username
+
+
+def test_a_row_that_names_a_session_is_a_session_row_on_every_read() -> None:
+    """Session text travels with a row only when the session is the person's."""
+    me = uuid4()
+    mine, theirs = str(uuid4()), str(uuid4())
+    table, own = _table(), frozenset({mine})
+
+    def usage(session: str) -> dict[str, Any]:
+        return {
+            "runtime_session_id": session,
+            "title": f"title {session}",
+            "session_summary": TRANSCRIPT,
+            "agent_name": "Example agent",
+            "request_count": 3,
+        }
+
+    for operation in (USAGE_SUMMARY, MODEL_SUMMARY, COST_SUMMARY):
+        shown = agent_reads.present(
+            table.operations[operation],
+            ReadKind.PLAIN,
+            {},
+            {"usage_by_session": [usage(mine), usage(theirs)], "title": "Usage"},
+            me,
+            own,
+        )
+        assert shown["data"] == {
+            "usage_by_session": [
+                {
+                    "runtime_session_id": mine,
+                    "title": f"title {mine}",
+                    "agent_name": "Example agent",
+                    "request_count": 3,
+                },
+                {
+                    "runtime_session_id": theirs,
+                    "agent_name": "Example agent",
+                    "request_count": 3,
+                },
+            ],
+            # A title beside no session is not a session's title.
+            "title": "Usage",
+        }
+
+    def session(row: str) -> dict[str, Any]:
+        return {
+            "id": row,
+            "title": f"title {row}",
+            "alias": f"alias {row}",
+            "first_prompt": TRANSCRIPT,
+            "summary": TRANSCRIPT,
+            "terminal_location": {"pane_id": "p1", "pane_label": f"pane {row}"},
+            "status": "idle",
+            "latest_goal": TRANSCRIPT,
+        }
+
+    agent_detail = agent_reads.present(
+        table.operations[AGENT],
+        ReadKind.PLAIN,
+        {},
+        {
+            "agent": {
+                "id": str(uuid4()),
+                "runtime_session_id": theirs,
+                "display_name": "Example agent",
+                "owner_username": "jane",
+                "enrollment_hostname": "laptop.example.com",
+            },
+            "sessions": [session(mine), session(theirs)],
+        },
+        me,
+        own,
+    )
+    assert agent_detail["data"]["agent"]["display_name"] == "Example agent"
+    assert agent_detail["data"]["agent"]["owner_username"] == "jane"
+    assert agent_detail["data"]["agent"]["enrollment_hostname"] == "laptop.example.com"
+    assert agent_detail["data"]["sessions"] == [
+        {
+            "id": mine,
+            "title": f"title {mine}",
+            "alias": f"alias {mine}",
+            "terminal_location": {"pane_id": "p1", "pane_label": f"pane {mine}"},
+            "status": "idle",
+        },
+        {"id": theirs, "terminal_location": {"pane_id": "p1"}, "status": "idle"},
+    ]
+
+    def request(row: str) -> dict[str, Any]:
+        return {
+            "id": str(uuid4()),
+            "runtime_session_id": row,
+            "tool_name": "ask_user",
+            "status": "approved",
+            "tool_args": {"question": f"question {row}", "command": "echo call"},
+            "agent_reasoning": "the plan needs it",
+            "summary": "run a command",
+            "question": f"question {row}",
+            "question_items": [{"prompt": f"question {row}"}],
+            "structured_answer": {"answer": f"answer {row}"},
+            "approver_comment": f"comment {row}",
+            "session": {"id": row, "subject": f"title {row}"},
+            # Nothing below another person's row becomes this person's.
+            "related": {"runtime_session_id": mine, "title": f"nested {row}"},
+        }
+
+    approvals = agent_reads.present(
+        table.operations[APPROVALS],
+        ReadKind.CONTENT,
+        {},
+        [request(mine), request(theirs), {**request(mine), "runtime_session_id": None}],
+        me,
+        own,
+    )["outside_content"]["data"]
+    assert approvals[0] == request(mine) | {"id": approvals[0]["id"]}
+    for row, session_id in ((approvals[1], theirs), (approvals[2], None)):
+        # What an agent passed to a tool, why, and its summary are content
+        # for every member. The question and the typed answer are not.
+        assert row["tool_args"] == {"command": "echo call"}
+        assert row["agent_reasoning"] == "the plan needs it"
+        assert row["summary"] == "run a command"
+        for gone in ("question", "question_items", "structured_answer"):
+            assert gone not in row
+        assert "approver_comment" not in row
+        assert row["runtime_session_id"] == session_id
+    assert approvals[1]["session"] == {"id": theirs}
+    assert approvals[1]["related"] == {"runtime_session_id": mine}
+    for text in (f"title {theirs}", f"question {theirs}", f"answer {theirs}"):
+        assert text not in json.dumps([agent_detail, approvals])
+    assert TRANSCRIPT not in json.dumps([agent_detail, approvals])
+    # The text a content rule matched in a member's request is never sent.
+    notices = agent_reads.present(
+        table.operations[NOTICES],
+        ReadKind.PLAIN,
+        {},
+        {"rules": [{"rule_id": "r1", "count": 2, "last_excerpt": TRANSCRIPT}]},
+        me,
+        own,
+    )
+    assert notices["data"] == {"rules": [{"rule_id": "r1", "count": 2}]}
+    # With nobody to compare with, nothing counts as the person's own.
+    nobody = agent_reads.present(
+        table.operations[APPROVALS], ReadKind.CONTENT, {}, [request(mine)], None, own
+    )
+    assert f"answer {mine}" not in json.dumps(nobody)
+
+
+@pytest.mark.asyncio
+async def test_a_session_list_takes_no_search_from_the_agent(desk: Desk) -> None:
+    """A search of sessions is refused before it runs: its count is an answer."""
+    desk.open("Did anyone start a session about the letter?")
+    table = _table()
+    session = str(uuid4())
+    refused = {
+        RUNTIME_SESSIONS: {"query": "letter", "alias": "letters", "limit": 5},
+        MODEL_SESSIONS: {"query": "letter"},
+        ARTIFACTS: {"q": "letter", "label": "draft"},
+        # A terminal's own name for a workspace is not an id.
+        SESSIONS: {"workspace_id": "letters", "include_prompt_previews": True},
+    }
+    for operation, query in refused.items():
+        names = agent_reads.refused_arguments(
+            table.operations[operation], {"query": query}
+        )
+        assert names == tuple(sorted(set(query) - {"limit"})), operation
+    for operation, query in (
+        (RUNTIME_SESSIONS, {"limit": 5, "status": "active", "agent_id": session}),
+        (RUNTIME_SESSIONS, {"session_ids": f"{session},{uuid4()}"}),
+        (SESSION_TARGETS, {"agent_id": session, "limit": 5}),
+        (RESOLVE, {"session_id": f"thread-{session}"}),
+        # Only session rows are held to the list of arguments.
+        (USERS, {"query": "jane"}),
+    ):
+        assert not agent_reads.refused_arguments(
+            table.operations[operation], {"query": query}
+        )
+    before = len(desk.dispatched)
+    answer = await desk.call(SESSIONS, query={"query": "letter", "limit": 5})
+    assert answer["status"] == "closed" and "data" not in answer
+    assert "query" in answer["reason"] and len(desk.dispatched) == before
+    assert answer["open_in_console"] == "/console/sessions"
+    listed = await desk.call(SESSIONS, query={"limit": 5})
+    assert "data" in listed and len(desk.dispatched) == before + 1
+
+
+def test_the_sessions_a_note_can_reach_are_rows() -> None:
+    """The targets of a note are session rows: no alias, no search."""
+    me, session = uuid4(), str(uuid4())
+    op = _table().operations[SESSION_TARGETS]
+    reply = {"sessions": [{"id": session, "alias": TRANSCRIPT}], "total": 1}
+    shown = agent_reads.present(op, ReadKind.CONTENT, {}, reply, me)
+    assert shown["outside_content"]["data"] == {
+        "sessions": [{"id": session}],
+        "total": 1,
+    }
+    assert shown["open_in_console"] == "/console/sessions"
+    assert agent_reads.refused_arguments(op, {"query": {"alias": "x"}}) == ("alias",)
+    kept = agent_reads.present(
+        op, ReadKind.CONTENT, {}, reply, me, frozenset({session})
+    )
+    assert kept["outside_content"]["data"]["sessions"][0]["alias"] == TRANSCRIPT
+
+
+def test_a_tool_server_address_keeps_its_host_only() -> None:
+    """A tool server's address can carry its key in the path. The host stays."""
+    table = _table()
+    key = "k9Xw2LmQ7cVb4NpT"
+    server = {
+        "id": str(uuid4()),
+        "name": "Search",
+        "url": f"https://tools.example.com/k/{key}/sse",
+        "docs_url": "https://docs.example.com/tools/search",
+        "transport": "sse",
+    }
+    for operation in (SERVERS, SERVER):
+        reply: Any = [server] if operation == SERVERS else server
+        shown = agent_reads.present(
+            table.operations[operation], ReadKind.PLAIN, {}, reply
+        )
+        row = shown["data"][0] if operation == SERVERS else shown["data"]
+        assert row["url"] == f"https://tools.example.com/{agent_reads.MASK}"
+        assert row["docs_url"] == server["docs_url"] and row["name"] == "Search"
+        assert key not in json.dumps(shown)
+    # A bare host has nothing to hide, and other reads keep their addresses.
+    bare = agent_reads.present(
+        table.operations[SERVER],
+        ReadKind.PLAIN,
+        {},
+        {"url": "https://tools.example.com"},
+    )
+    assert bare["data"] == {"url": "https://tools.example.com"}
+    issue = {"url": "https://tracker.example.com/acme/website/issues/7"}
+    assert (
+        agent_reads.present(table.operations[ISSUE], ReadKind.CONTENT, {}, issue)[
+            "outside_content"
+        ]["data"]
+        == issue
+    )
 
 
 def test_a_session_search_returns_rows_without_what_matched() -> None:
@@ -2338,6 +2703,12 @@ def test_text_in_a_session_row_travels_only_under_a_reviewed_name() -> None:
                     "by_session": {session: TRANSCRIPT},
                     "counts": {"plans": 2},
                     "nested": {"status": "ended", "words": TRANSCRIPT},
+                    "control": {
+                        "controller": "unknown",
+                        "delivery": "blocked",
+                        "blocked_reason": "not_installed",
+                        "hint": TRANSCRIPT,
+                    },
                 }
             ]
         },
@@ -2355,6 +2726,12 @@ def test_text_in_a_session_row_travels_only_under_a_reviewed_name() -> None:
             "by_session": {},
             "counts": {"plans": 2},
             "nested": {"status": "ended"},
+            # Who holds the session and how a message would reach it.
+            "control": {
+                "controller": "unknown",
+                "delivery": "blocked",
+                "blocked_reason": "not_installed",
+            },
         }
     ]
     # Only session rows are held to the list. Other data keeps its fields.
@@ -2434,6 +2811,32 @@ async def test_a_card_names_the_issue_the_approval_writes_to(
             "after": "Production deploy approval",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_query_the_read_of_the_object_does_not_take_goes_to_the_form(
+    desk: Desk,
+) -> None:
+    """A card is drawn from a read that was told everything the write is told."""
+    team = crud_team.create(
+        desk.rig.db,
+        obj_in={"account_id": desk.rig.user.account_id, "name": "Support"},
+    )
+    member = _colleague(desk)
+    desk.open(f"Add {member.email} to the Support team as member.")
+    request = {
+        "path": {"team_id": str(team.id)},
+        "body": {"user_id": str(member.id), "role": "member"},
+    }
+    held = await desk.call(ADD_MEMBER, **request, request_id=str(uuid4()))
+    assert held["status"] == "held", held
+    # The write takes a revision in its query. The read of the team does not,
+    # so the card could show another state than the one the write checks.
+    request_id = str(uuid4())
+    offered = await desk.call(
+        ADD_MEMBER, **request, query={"revision": "r1"}, request_id=request_id
+    )
+    assert offered["status"] == "form" and not desk.hold(request_id)
 
 
 def test_a_card_is_drawn_only_from_a_read_of_the_same_object() -> None:
@@ -2549,6 +2952,58 @@ def test_credentials_in_configuration_are_masked(
     for secret in secrets:
         assert secret not in shown, shown
     assert agent_reads.MASK in shown
+
+
+@pytest.mark.parametrize(
+    "container",
+    [
+        "env",
+        "environment",
+        "env_vars",
+        "environment_variables",
+        "env_file",
+        "extra_env",
+        "headers",
+        "http_headers",
+        "extra_headers",
+        "request_headers",
+        "response_headers",
+        "default_headers",
+        "custom_headers",
+        "cookies",
+        "secrets",
+        "variables",
+        "commands",
+        "setup_commands",
+        "args",
+        "files",
+        "workspace_files",
+        "config_files",
+    ],
+)
+def test_every_container_of_secrets_is_masked_whole(container: str) -> None:
+    """What sits in an environment, header, command or file block is hidden.
+
+    The values here look like nothing: only the name of the block hides them.
+    """
+    plain = "ordinary"
+    assert agent_reads.scan_text(plain) == plain
+    camel = container.title().replace("_", "")
+    shown = agent_reads.masked(
+        {
+            "config": {container: {"FIRST": plain, "SECOND": plain}},
+            "steps": {container: [plain, plain]},
+            "camel": {camel: {"FIRST": plain}},
+            "name": plain,
+        }
+    )
+    # The block is still there and still says how many entries it has, or
+    # is hidden whole. No value in it is left.
+    assert set(shown) == {"config", "steps", "camel", "name"}
+    assert shown["name"] == plain
+    for block, name in (("config", container), ("steps", container), ("camel", camel)):
+        assert plain not in json.dumps(shown[block]), shown[block]
+        assert agent_reads.MASK in json.dumps(shown[block][name])
 
 
 @pytest.mark.parametrize(
@@ -2785,14 +3240,73 @@ def test_the_reading_obeys_the_accounts_rules_for_model_input(
     assert len(seen) == 1 and desk.usage() == {"model_requests": 1}
 
 
-@pytest.mark.parametrize("refusal", ["model", "limit"])
+@pytest.mark.parametrize("unavailable", ["deny", "allow"])
+def test_a_rule_that_needs_a_classifier_stops_the_reading(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, unavailable: str
+) -> None:
+    """Request reading: no classifier looks at it, so such a rule stops it.
+
+    Whatever the rule says to do when its classifier is unavailable. The
+    turn still runs through the gateway, where the classifier does run.
+    """
+    from preloop.services import model_content_policy as policy
+    from preloop.services.model_content_policy import ModelIORule
+
+    _flow(desk.rig)
+    seen = _reader(
+        monkeypatch, {"kind": "change", "changes": [_change("flow.pause", "Review")]}
+    )
+    rule = ModelIORule.model_validate(
+        {
+            "id": "program-names",
+            "target": "model.request",
+            "on_detector_timeout": unavailable,
+            "detectors": {"classifier": {"name": "program_names"}},
+            "conditions": [
+                {"expression": "classifier.flagged == true", "action": "deny"}
+            ],
+        }
+    )
+    assert rule.uses_classifier()
+    stored = policy.load_gateway_policy_blocks
+    monkeypatch.setattr(
+        policy,
+        "load_gateway_policy_blocks",
+        lambda db, account_id: ([rule], stored(db, account_id)[1]),
+    )
+    desk.open("Please pause the Review flow.")
+    assert seen == [] and not desk.usage()
+    # A decision that reports its classifier unavailable stops the reading
+    # too, whatever action the rule then took.
+    waved = policy.ModelIODecision(
+        action="allow",
+        detector_summary={policy.CLASSIFIER_UNAVAILABLE_KEY: "not_enforced"},
+    )
+    plain = rule.model_copy(update={"detectors": None, "conditions": []})
+    monkeypatch.setattr(
+        policy,
+        "load_gateway_policy_blocks",
+        lambda db, account_id: ([plain], stored(db, account_id)[1]),
+    )
+    monkeypatch.setattr(policy, "evaluate_model_io", lambda **kwargs: waved)
+    assert not agent_request.content_allowed(
+        desk.rig.db, desk.rig.user, desk.rig.model, agent_request.prompt("Hi"), "Hi"
+    )
+    waved.detector_summary.clear()
+    assert agent_request.content_allowed(
+        desk.rig.db, desk.rig.user, desk.rig.model, agent_request.prompt("Hi"), "Hi"
+    )
+
+
+@pytest.mark.parametrize("refusal", ["model", "limit", "saving"])
 def test_a_send_that_is_refused_costs_no_reading(
     desk: Desk, monkeypatch: pytest.MonkeyPatch, refusal: str
 ) -> None:
     """Request reading: a send that will be refused is not read first.
 
-    Refused for a model other than the one the panel showed, and refused
-    because the conversation's previous run used up its wall-clock limit.
+    Refused for a model other than the one the panel showed, refused because
+    the conversation's previous run used up its wall-clock limit, and
+    refused while the conversation is saving its checkpoint.
     """
     _deployment_pays(desk)
     _flow(desk.rig)
@@ -2822,6 +3336,11 @@ def test_a_send_that_is_refused_costs_no_reading(
         )
         host.timeout_seconds = 60
         desk.rig.db.flush()
+    if refusal == "saving":
+        row.idle_deadline = (datetime.now(UTC) - timedelta(minutes=1)).replace(
+            tzinfo=None
+        )
+        desk.rig.db.flush()
     seen = _reader(
         monkeypatch, {"kind": "change", "changes": [_change("flow.pause", "Review")]}
     )
@@ -2836,6 +3355,8 @@ def test_a_send_that_is_refused_costs_no_reading(
     assert refused.status_code in {403, 404, 409}, refused.text
     if refusal == "limit":
         assert refused.status_code == 409 and "wall-clock" in refused.text
+    if refusal == "saving":
+        assert refused.status_code == 409 and "checkpoint" in refused.text
     assert seen == []
     after = ledger.day_totals(desk.rig.db, desk.rig.user.account_id, desk.rig.user.id)
     assert after == before

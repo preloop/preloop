@@ -147,7 +147,9 @@ def content_allowed(
     the turn. It is checked here against the same stored rules the gateway
     applies to a request, before anything leaves the server. Only a clean
     allow passes: a rule that denies, holds, redacts or only reports, a
-    detector that cannot run and any failure all mean no reading. The turn
+    detector that cannot run and any failure all mean no reading. No
+    classifier runs here, so an enabled rule that names one means no reading
+    whatever it says to do when its classifier is unavailable. The turn
     still runs, through the gateway, which applies and records the rule.
 
     Args:
@@ -168,10 +170,18 @@ def content_allowed(
             rules = policy.merge_model_io_rules(
                 rules, policy.compile_model_io_rules(sensitive, managed_agent_id=None)
             )
-        if not any(
-            rule.enabled and str(rule.target) == "model.request" for rule in rules
-        ):
+        applied = [
+            rule
+            for rule in rules
+            if rule.enabled and str(rule.target) == "model.request"
+        ]
+        if not applied:
             return True
+        if any(rule.uses_classifier() for rule in applied):
+            # No classifier is run for a reading, only for the turn. What
+            # the rule does when its classifier is unavailable does not
+            # apply: the classifier has not looked at this request.
+            return False
         decision = policy.evaluate_model_io(
             rules=rules,
             target="model.request",
@@ -189,7 +199,10 @@ def content_allowed(
     except Exception:  # noqa: BLE001 - an unreadable policy allows nothing
         logger.info("Request reading skipped: content rules could not be checked")
         return False
-    return decision.action == "allow" and not decision.redactions
+    unavailable = (decision.detector_summary or {}).get(
+        policy.CLASSIFIER_UNAVAILABLE_KEY
+    )
+    return decision.action == "allow" and not decision.redactions and not unavailable
 
 
 def _provider(model: models.AIModel, kwargs: dict[str, Any]) -> Any:
