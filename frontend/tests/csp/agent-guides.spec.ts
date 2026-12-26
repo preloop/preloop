@@ -373,6 +373,8 @@ const FORMS: {
   /** Ids of existing objects, and what the server says about them. */
   chosen?: Values;
   replies?: Record<string, unknown>;
+  /** The draft is there again after a reload, not what is stored. */
+  reload?: boolean;
 }[] = [
   {
     destination: 'draft.tracker.connect',
@@ -422,6 +424,7 @@ const FORMS: {
       '/api/v1/budget/page': { items: [BUDGET], next_cursor: null },
       '/api/v1/budget/count': { matched: 1, total: 1 },
     },
+    reload: true,
   },
   { destination: 'draft.rule.create', fields: { description: 'Ask first' } },
   { destination: 'draft.chat.connect', fields: { provider: 'slack' } },
@@ -437,7 +440,15 @@ test('covers every form of the registry', () => {
   );
 });
 
-for (const { destination, fields, shown, press, chosen, replies } of FORMS) {
+for (const {
+  destination,
+  fields,
+  shown,
+  press,
+  chosen,
+  replies,
+  reload,
+} of FORMS) {
   test(`opens ${destination} from a step, marks what it filled and writes nothing`, async ({
     browser,
   }) => {
@@ -456,11 +467,18 @@ for (const { destination, fields, shown, press, chosen, replies } of FORMS) {
         .getByRole('button', { name: press })
         .first()
         .click();
-    for (const [field, wanted] of Object.entries(shown ?? fields)) {
-      await expect(
-        form(page, name).locator(`[data-agent-filled="${field}"]`)
-      ).toHaveText(MARK);
-      expect.soft(await value(page, name, field), field).toContain(wanted);
+    const filled = async () => {
+      for (const [field, wanted] of Object.entries(shown ?? fields)) {
+        await expect(
+          form(page, name).locator(`[data-agent-filled="${field}"]`)
+        ).toHaveText(MARK);
+        expect.soft(await value(page, name, field), field).toContain(wanted);
+      }
+    };
+    await filled();
+    if (reload) {
+      await page.reload();
+      await filled();
     }
     // The answer and the card name the buttons this form really has.
     const spec = DESTINATIONS[
@@ -618,17 +636,6 @@ const TOOLS = {
     matched: 1,
   },
 };
-const BUDGETS = {
-  '/api/v1/budget/page': { items: [BUDGET], next_cursor: null },
-  '/api/v1/budget/count': { matched: 1, total: 1 },
-};
-const PROPOSED = step(
-  1,
-  'draft.budget.edit',
-  { budget: 'Account, monthly', limit_usd: '50', warn_usd: '40' },
-  { chosen: { budget: BUDGET.id } }
-);
-
 const shot = async (page: Page, name: string): Promise<void> => {
   if (process.env.AGENT_SHOTS)
     await page.screenshot({ path: `${process.env.AGENT_SHOTS}/${name}.png` });
@@ -681,10 +688,10 @@ test('a rule opens with its tool and its condition', async ({ browser }) => {
   await close();
 });
 
-test('a rule without a condition says what it leaves out', async ({
+test('a rule says what it leaves out, and is kept or replaced by the next form', async ({
   browser,
 }) => {
-  const { page, close } = await open(
+  const { page, world, close } = await open(
     browser,
     conversation([
       step(
@@ -702,60 +709,15 @@ test('a rule without a condition says what it leaves out', async ({
     'This draft covers every call to this tool. Not in it: only landline numbers.'
   );
   await shot(page, 'rule-gap');
-  await close();
-});
-
-test('a reload shows the proposed amounts, not the stored ones', async ({
-  browser,
-}) => {
-  const { page, world, close } = await open(
-    browser,
-    conversation([PROPOSED]),
-    WIDE,
-    BUDGETS
-  );
-  await page.getByTestId('agent-step-open').click();
-  await expect
-    .poll(() => value(page, 'budget.edit', 'limit_usd'))
-    .toContain('50');
-  await page.reload();
-  const budget = form(page, 'budget.edit');
-  await expect(budget.locator('[data-agent-filled="limit_usd"]')).toHaveText(
-    MARK
-  );
-  expect(await value(page, 'budget.edit', 'limit_usd')).toBe('50');
-  expect(await value(page, 'budget.edit', 'warn_usd')).toBe('40');
-  await shot(page, 'budget-reload');
-  expect(saved(world)).toEqual([]);
-  await close();
-});
-
-test('another open form is kept or replaced, and a closed one is known', async ({
-  browser,
-}) => {
-  const { page, world, close } = await open(
-    browser,
-    conversation([
-      step(
-        1,
-        'draft.rule.create',
-        { tool: TOOL.name },
-        { chosen: { tool: TOOL.id } }
-      ),
-    ]),
-    WIDE,
-    TOOLS
-  );
-  await page.getByTestId('agent-step-open').click();
-  await expect(form(page, 'rule.create')).toBeAttached();
   // The next answer is about another form.
   world.events = conversation(
     [step(2, 'draft.tracker.connect', { name: 'Support' }, { position: 1 })],
     { revision: 'events-2' }
   );
+  // The panel reads at once when the connection is back, not in 8 seconds.
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(page.getByTestId('agent-step-card')).toContainText(
-    'Add tracker',
-    { timeout: 12_000 }
+    'Add tracker'
   );
   await page.getByTestId('agent-step-open').click();
   const blocked = page.getByTestId('agent-blocked-offer');
