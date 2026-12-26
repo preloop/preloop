@@ -369,6 +369,10 @@ async def test_blocked_persister_does_not_stall_other_nats_subscriptions(
                 await sub._pending_queue.join()
 
         assert manager.broadcast_json.await_count == 80
+        assert all(
+            call.kwargs.get("wait_for_delivery") is False
+            for call in manager.broadcast_json.await_args_list
+        )
         for _, message_type in realtime:
             assert (
                 sum(
