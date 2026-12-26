@@ -1044,6 +1044,26 @@ def agent_tariff_rates(model: Any) -> dict[str, float]:
     }
 
 
+def agent_request_rates(
+    db: Session, auth: ModelGatewayAuthContext, model: Any, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Return the rates that bound this request, to price what it used.
+
+    They are the ones ``maximum_agent_cost`` reads: an account's own alias
+    never prices what the deployment pays for.
+    """
+    from preloop.services.model_pricing import _get_configured_pricing
+
+    if uses_agent_hosted_tariff(model):
+        return agent_tariff_rates(model)
+    override = None
+    if model.account_id is not None:
+        override = ModelGatewayBudgetService(db, auth)._pricing_override_for_request(
+            model, payload
+        )
+    return dict(override or _get_configured_pricing(model) or {})
+
+
 def maximum_agent_cost(
     model: Any, payload: dict[str, Any], override: dict[str, Any] | None = None
 ) -> Decimal:

@@ -57,6 +57,7 @@ from preloop.services.management_tools import ManagementBridge
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.model_gateway_budget_enforcer import (
     maximum_agent_cost,
+    agent_request_rates,
     reserve_agent_request,
 )
 from preloop.services.model_gateway_denials import BudgetDenialError
@@ -1518,6 +1519,11 @@ def test_private_gateway_records_usage_without_ordinary_indexing(
     reservation = reserve_agent_request(rig.db, auth, rig.model, {})
     assert bool(reservation) is (payer == "built_in")
     service._agent_reservation = reservation
+    if reservation:
+        service._begin_request_accounting()
+        service._agent_reservation = reservation
+        service._agent_dispatched = True
+        service._agent_rates = agent_request_rates(rig.db, auth, rig.model, {})
     measured = {"usage": {"prompt_tokens": 10, "completion_tokens": 3}}
     with (
         patch.object(gateway, "log_model_gateway_request") as audit,

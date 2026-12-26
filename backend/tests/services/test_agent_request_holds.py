@@ -58,6 +58,8 @@ class Provider:
         """Start listening on a free loopback port."""
         self.script: list[Any] = []
         self.bodies: list[dict[str, Any]] = []
+        #: Added to the reported counters, for example cached tokens.
+        self.details: dict[str, Any] = {}
         self.release = threading.Event()
         provider = self
 
@@ -119,6 +121,15 @@ class Provider:
             http.wfile.write(f"data: {json.dumps({**base, **fields})}\n\n".encode())
             http.wfile.flush()
 
+        usage = {
+            "prompt_tokens": 100,
+            "completion_tokens": 5,
+            "total_tokens": 105,
+            **self.details,
+        }
+        stop = {"index": 0, "delta": {}, "finish_reason": "stop"}
+        if step == "alive":
+            http.wfile.write(b": keep-alive\n\n")
         text = {"index": 0, "delta": {"role": "assistant", "content": "Hello"}}
         send(choices=[text])
         if step == "cut":
@@ -126,9 +137,12 @@ class Provider:
             return
         if step == "stall":
             self.release.wait(10)
-        send(choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}])
-        if step != "uncounted":
-            usage = {"prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105}
+        if step == "together":
+            # Some providers count in the chunk that ends the answer.
+            send(choices=[stop], usage=usage)
+        else:
+            send(choices=[stop])
+        if step not in {"uncounted", "together"}:
             send(choices=[], usage=usage)
         http.wfile.write(b"data: [DONE]\n\n")
 
@@ -299,12 +313,13 @@ def chat(
 
 EXITS = {
     "answered": (["ok"], 200, [MEASURED]),
+    "counted with the end": (["together"], 200, [MEASURED]),
+    "kept alive": (["alive"], 200, [MEASURED]),
     "rejected": ([400], 400, [0]),
     "unauthorized": ([401], 401, [0]),
     "rate limited": ([429, 429, 429], 429, [0, 0, 0]),
     "unavailable": ([503, 503, 503], None, [0, 0, 0]),
-    # The strict count check follows one attempt, so a retry costs its bound.
-    "retried": ([503], 200, [0, None]),
+    "retried": ([503], 200, [0, MEASURED]),
     "dropped before an answer": (["drop"], None, [None]),
     "cut off while answering": (["cut"], 200, [None]),
     "answered without a count": (["uncounted"], 200, [None]),
@@ -324,6 +339,135 @@ def test_every_provider_outcome_ends_the_hold(chat: Chat, name: str) -> None:
         assert hold.measured == (hold.maximum if charge is None else charge)
     assert chat.totals()[1] == 0
     assert chat.ask().status_code == 200
+
+
+#: What compatible providers add to the three counters.
+DETAILS: dict[str, dict[str, Any]] = {
+    "plain": {},
+    "cached": {"prompt_tokens_details": {"cached_tokens": 80}},
+    "itemized": {
+        "prompt_tokens_details": {"cached_tokens": 80, "text_tokens": 20},
+        "completion_tokens_details": {"reasoning_tokens": 2, "text_tokens": 3},
+    },
+    "own names": {"prompt_cache_hit_tokens": 80, "prompt_cache_miss_tokens": 20},
+}
+
+
+@pytest.mark.parametrize("vendor", ["openai", "qwen", "example-vendor"])
+@pytest.mark.parametrize("details", DETAILS)
+def test_reported_usage_is_the_charge(chat: Chat, vendor: str, details: str) -> None:
+    """Neither the provider's name nor its extra counters turn into the bound."""
+    db, model = chat.fx.db, chat.model
+    model.provider_name = vendor
+    metering = {**model.meta_data["hosted_metering"], "fixed_provider": vendor}
+    model.meta_data = {**model.meta_data, "hosted_metering": metering}
+    db.commit()
+    chat.provider.details = DETAILS[details]
+    answer = chat.ask()
+    assert answer.status_code == 200 and "Hello" in answer.text
+    (hold,) = chat.holds()
+    assert hold.measured == MEASURED < hold.maximum
+    recorded = db.scalars(
+        select(models.ApiUsage).filter_by(flow_execution_id=chat.row.execution_id)
+    ).all()
+    assert [(row.prompt_tokens, row.completion_tokens) for row in recorded] == [
+        (100, 5)
+    ]
+
+
+class Meter:
+    """The interface of a deployment's hosted meter, on its real table.
+
+    ``covers`` is whether it meters this account, ``settles`` whether it can
+    confirm what a request cost.
+    """
+
+    def __init__(self, db: Session, covers: bool, settles: bool = True) -> None:
+        self.db, self.covers, self.settles = db, covers, settles
+        self.rows: list[UUID] = []
+
+    def applies(self, model: Any) -> bool:
+        """Know the built-in model whether or not the account is covered."""
+        return True
+
+    def prepare(self, db: Session, *, account_id: Any, **kwargs: Any) -> Any:
+        """Commit one reservation per attempt, or nothing for this account."""
+        if not self.covers:
+            return None
+        row = models.HostedSpendReservation(
+            account_id=account_id,
+            operation_key=str(uuid4()),
+            period=datetime.now(UTC).date().replace(day=1),
+            reserved=Decimal("0.05"),
+            status="dispatched",
+        )
+        db.add(row)
+        db.commit()
+        self.rows.append(row.id)
+        return Metered(self, db, row.id)
+
+
+class Metered:
+    """One metered attempt that counts the stream the gateway reads."""
+
+    def __init__(self, meter: Meter, db: Session, identifier: UUID) -> None:
+        self.meter, self.db, self.identifier = meter, db, identifier
+
+    def invoke(self, operation: Callable[[], Any], *, stream: bool) -> Any:
+        """Send the request and settle once its stream is read."""
+        return self.read(operation())
+
+    def read(self, source: Any) -> Iterator[Any]:
+        """Pass every chunk on and keep the last usage."""
+        usage = None
+        for chunk in source:
+            usage = getattr(chunk, "usage", None) or usage
+            yield chunk
+        row = self.db.get(models.HostedSpendReservation, self.identifier)
+        assert row and usage
+        if self.meter.settles:
+            row.actual = (
+                usage.prompt_tokens * Decimal("0.30")
+                + usage.completion_tokens * Decimal("1.20")
+            ) / 1_000_000
+        row.status = "settled" if self.meter.settles else "recovery_required"
+        self.db.commit()
+
+
+@pytest.mark.parametrize("details", ["plain", "cached"])
+@pytest.mark.parametrize("path", ["not covered", "covered", "covered, unconfirmed"])
+def test_answers_cost_their_usage_with_and_without_the_meter(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch, path: str, details: str
+) -> None:
+    """Whoever counts, an answered request costs what it used."""
+    db = chat.fx.db
+    model = chat.model
+    model.provider_name = "example-vendor"
+    metering = {
+        **model.meta_data["hosted_metering"],
+        "fixed_provider": "example-vendor",
+    }
+    model.meta_data = {**model.meta_data, "hosted_metering": metering}
+    db.commit()
+    meter = Meter(db, path != "not covered", path == "covered")
+    manager = get_plugin_manager()
+    original = type(manager).get_service.__get__(manager)
+    monkeypatch.setattr(
+        manager,
+        "get_service",
+        lambda name: meter if name == "hosted_spend" else original(name),
+    )
+    chat.provider.details = DETAILS[details]
+    assert chat.ask().status_code == 200
+    (hold,) = chat.holds()
+    assert hold.measured == MEASURED < hold.maximum
+    assert len(meter.rows) == (path != "not covered")
+    # What is still unknown is never free, on either path.
+    chat.provider.script = ["cut"]
+    chat.ask()
+    if path == "not covered":
+        last = chat.holds()[-1]
+        assert last.measured == last.maximum
 
 
 def test_unreachable_provider_costs_nothing(chat: Chat) -> None:

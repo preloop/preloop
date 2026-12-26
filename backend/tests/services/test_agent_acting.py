@@ -1438,6 +1438,16 @@ def test_reading_on_a_built_in_model_goes_through_the_allowance_meter(
     assert ledger.day_totals(
         desk.rig.db, desk.rig.user.account_id, desk.rig.user.id
     ) == (0, 0)
+    # An account that the meter does not cover is not read either. Nothing is
+    # sent, so nothing is charged or counted against the turn.
+    meter = Meter()
+    services["hosted_spend"] = meter
+    monkeypatch.setattr(meter, "prepare", lambda db, **kwargs: None)
+    desk.say("Please resume the Review flow.")
+    assert seen == [] and not desk.usage()
+    assert ledger.day_totals(
+        desk.rig.db, desk.rig.user.account_id, desk.rig.user.id
+    ) == (0, 0)
     # With the meter the allowance pays. No charge is confirmed here, so the
     # day is charged the worst case and nothing stays reserved.
     meter = Meter()
