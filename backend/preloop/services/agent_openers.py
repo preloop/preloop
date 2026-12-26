@@ -60,6 +60,23 @@ CHANGES: Mapping[str, str] = {
     "people": "invite_users",
 }
 
+# What a person must be allowed to see for each step's fact, beside being able
+# to open where it leads. Checked when a step is chosen and at every later read.
+SEES: Mapping[str, tuple[str, ...]] = {
+    "waiting": ("view_approvals",),
+    "rules": ("view_agents", "view_policies"),
+    "limit": ("view_cost",),
+    "agent": ("view_agents",),
+    "tracker": ("view_trackers",),
+    "review": ("view_trackers", "view_flows"),
+    "server": ("view_agents", "view_mcp_servers"),
+    "budget": ("view_agents", "view_cost"),
+    "implementation": ("view_trackers", "view_flows"),
+    "spend": ("view_cost",),
+    "sessions": (),
+    "access": (),
+}
+
 _GREETING = (
     r"(?:hi|hiya|hello|hey|yo|howdy|greetings|good (?:morning|afternoon|evening)|"
     r"hi there|hello there|hey there)"
@@ -127,6 +144,16 @@ class Account:
     waiting: int | None
 
 
+def visible(setup: agent_setup.Setup, step: str, destination: str) -> bool:
+    """Whether a person may see a step's fact and open where it leads, now."""
+    needs = SEES.get(step)
+    return (
+        needs is not None
+        and all(setup.allowed(permission) for permission in needs)
+        and setup.opens(destination)
+    )
+
+
 def _number(count: int) -> str:
     """Write a count. Counting stops at a bound."""
     return "100 or more" if count >= account_opening.MANY else str(count)
@@ -172,7 +199,7 @@ def steps(found: Account) -> list[Step]:
 
     def add(when: bool, step: Step) -> None:
         """Keep a step this person can take."""
-        if when and found.setup.opens(step.destination):
+        if when and visible(found.setup, step.id, step.destination):
             wanted.append(step)
 
     waiting = found.waiting or 0

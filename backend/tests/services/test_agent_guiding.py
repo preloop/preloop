@@ -1307,6 +1307,52 @@ def test_a_lost_permission_removes_the_step_from_the_card(
     assert "draft.agent.add" not in after
 
 
+@pytest.mark.parametrize(
+    ("lost", "step"),
+    [
+        ("view_agents", "rules"),
+        ("view_policies", "rules"),
+        ("view_cost", "limit"),
+        ("view_trackers", "implementation"),
+        ("view_flows", "implementation"),
+    ],
+)
+def test_a_stored_fact_goes_when_the_person_may_no_longer_see_it(
+    desk: Desk,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    lost: str,
+    step: str,
+) -> None:
+    """Being able to open the form is not enough to keep reading the count."""
+    facts = agent_setup.FACTS
+    account = agent_openers.Account(
+        setup=agent_setup.Setup(
+            allowed=lambda _: True,
+            features={"policies_console": True},
+            counts={**dict.fromkeys(facts, 2), "budgets": 0},
+            plans=False,
+        ),
+        role=None,
+        kinds=(),
+        guarded=False,
+        spent=41.2,
+        waiting=0,
+    )
+    monkeypatch.setattr(agent_openers, "read", lambda db, user: account)
+    _open(desk, "hi")
+    before = [s["id"] for s in _opening(desk)["steps"]]
+    assert before == ["rules", "limit", "implementation"]
+    allowed = agent_setup.permission_check
+    monkeypatch.setattr(
+        agent_setup,
+        "permission_check",
+        lambda db, user: lambda p: p != lost and allowed(db, user)(p),
+    )
+    after = [s["id"] for s in _opening(desk)["steps"]]
+    assert step not in after
+    assert set(after) < set(before)
+
+
 def test_a_need_in_the_persons_words_carries_the_facts_without_a_card(
     desk: Desk,  # noqa: F811
 ) -> None:
@@ -1360,6 +1406,7 @@ def test_every_opener_belongs_to_the_capability_list() -> None:
                 assert 2 <= len(chosen) <= 4
                 found.update({step.id: step for step in chosen})
     assert len(found) >= 8
+    assert set(found) <= set(agent_openers.SEES)
     for step in found.values():
         assert step.capability in capabilities.capabilities()
         spec = registry()[step.destination]

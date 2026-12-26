@@ -503,6 +503,7 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (GUIDING, "test_a_greeting_with_spend_and_no_limit_gets_the_limit"),
         (GUIDING, "test_steps_follow_what_the_person_may_see_and_open"),
         (GUIDING, "test_a_lost_permission_removes_the_step_from_the_card"),
+        (GUIDING, "test_a_stored_fact_goes_when_the_person_may_no_longer_see_it"),
         (GUIDING, "test_facts_that_cannot_be_read_never_stop_the_message"),
         (GUIDING, "test_every_opener_belongs_to_the_capability_list"),
         (GUIDING, "test_the_instructions_ask_for_value_and_name_no_tool_list"),

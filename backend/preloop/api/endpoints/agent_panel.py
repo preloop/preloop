@@ -421,7 +421,7 @@ def _openings(
     state: dict[str, Any],
     turns: list[models.FlowConversationMessage],
 ) -> list[PanelOpening]:
-    """Show the stored next steps, less those this person can no longer open."""
+    """Show the stored next steps this person may still see and open."""
     stored = [
         (message.turn, steps)
         for message in turns
@@ -443,7 +443,7 @@ def _openings(
                     else f"Open {registry[step['destination']].label}",
                 )
                 for step in steps
-                if step["destination"] in registry and ways.opens(step["destination"])
+                if agent_openers.visible(ways, step["id"], step["destination"])
             ],
         )
         for turn, steps in stored
