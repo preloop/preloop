@@ -27,9 +27,9 @@ from preloop.services.console_destinations import Destination
 
 logger = logging.getLogger(__name__)
 
-ACCOUNT = "account"
-NEXT = "next"
-# Set on a turn whose message only opens the conversation.
+# The one entry of a turn's record that holds what is prepared here: the
+# ``account`` lines, the ``next`` steps, and whether they are a ``card``
+# because the message only opens the conversation.
 OPENING = "opening"
 MOST, FEWEST = 4, 2
 # Below this, an account without agents has not really started to spend.
@@ -386,28 +386,36 @@ def prepare(db: Session, user: models.User, text: str, *, first: bool) -> dict:
         logger.warning("Account facts could not be read for an agent turn")
         return {}
     return {
-        ACCOUNT: lines(found),
-        NEXT: [step.entry() for step in chosen],
-        **({OPENING: True} if opening and chosen else {}),
+        OPENING: {
+            "account": lines(found),
+            "next": [step.entry() for step in chosen],
+            "card": opening and bool(chosen),
+        }
     }
+
+
+def shown(usage: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """The steps the person sees as a card in this turn, if any."""
+    kept = (usage or {}).get(OPENING) or {}
+    return list(kept["next"]) if kept.get("card") else []
 
 
 def brief(usage: Mapping[str, Any] | None) -> str:
     """Write the facts and steps the agent receives before the message."""
-    kept = usage or {}
-    if not kept.get(ACCOUNT):
+    kept = (usage or {}).get(OPENING)
+    if not kept:
         return ""
-    facts = "\n".join(f"- {line}" for line in kept[ACCOUNT])
+    facts = "\n".join(f"- {line}" for line in kept["account"])
     offered = "\n".join(
         f"{number}. {step['fact']} {step['action']} ({step['destination']})"
-        for number, step in enumerate(kept.get(NEXT, []), 1)
+        for number, step in enumerate(kept["next"], 1)
     )
     how = (
         "The person already sees these steps in a card, each with its button. "
         "Reply in two or three short sentences: say which one to start with and "
         "why it matters for this account, and that they can also describe any "
         "other need. Do not repeat the list and do not call a tool."
-        if kept.get(OPENING)
+        if kept["card"]
         else "Offer them when the message is vague or asks what to do. Otherwise "
         "do what the message asks."
     )

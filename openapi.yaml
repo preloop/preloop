@@ -97857,6 +97857,11 @@ components:
             $ref: '#/components/schemas/PanelVerdict'
           type: array
           title: Verdicts
+        openings:
+          items:
+            $ref: '#/components/schemas/PanelOpening'
+          type: array
+          title: Openings
         can_propose:
           type: boolean
           title: Can Propose
@@ -98110,6 +98115,97 @@ components:
       - status
       title: PanelMessage
       description: One admitted turn, keyed by its server id for merging across views.
+    PanelOpener:
+      properties:
+        id:
+          type: string
+          title: Id
+        fact:
+          type: string
+          title: Fact
+        action:
+          type: string
+          title: Action
+        destination:
+          type: string
+          enum:
+          - draft.agent.add
+          - draft.budget.set
+          - draft.chat.connect
+          - draft.emergency.stop
+          - draft.flow.create
+          - draft.github.connect
+          - draft.key.issue
+          - draft.model.add
+          - draft.person.invite
+          - draft.review.setup
+          - draft.rule.create
+          - draft.server.connect
+          - draft.tracker.connect
+          - page.agents
+          - page.approvals
+          - page.audit
+          - page.budgets
+          - page.documentation
+          - page.flows
+          - page.home
+          - page.inbox
+          - page.models
+          - page.people
+          - page.rules
+          - page.runners
+          - page.sessions
+          - page.settings.access
+          - page.settings.account
+          - page.settings.appearance
+          - page.settings.chat
+          - page.settings.keys
+          - page.settings.notifications
+          - page.settings.plan
+          - page.settings.profile
+          - page.settings.security
+          - page.settings.webhooks
+          - page.spend
+          - page.tools
+          - page.trackers
+          title: Destination
+        label:
+          type: string
+          title: Label
+        fields:
+          additionalProperties:
+            type: string
+          type: object
+          title: Fields
+      type: object
+      required:
+      - id
+      - fact
+      - action
+      - destination
+      - label
+      title: PanelOpener
+      description: One next step for this account. Every word is the server's.
+    PanelOpening:
+      properties:
+        turn:
+          type: integer
+          title: Turn
+        revision:
+          type: string
+          title: Revision
+        steps:
+          items:
+            $ref: '#/components/schemas/PanelOpener'
+          type: array
+          title: Steps
+      type: object
+      required:
+      - turn
+      - revision
+      - steps
+      title: PanelOpening
+      description: What a greeting or "what can you do" is answered with, at once.
     PanelStep:
       properties:
         id:

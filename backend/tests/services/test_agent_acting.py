@@ -165,10 +165,14 @@ class Desk:
         return json.dumps(self.shown, default=str)
 
     def usage(self) -> dict[str, Any]:
-        """What the server counted and recorded for the current turn."""
+        """What the server counted and recorded for the current turn.
+
+        The account facts that go with a first message are not a count.
+        """
         assert self.row
         self.rig.db.expire_all()
-        return threads.turn_usage(self.rig.db, self.row.id, self.row.turns)
+        found = threads.turn_usage(self.rig.db, self.row.id, self.row.turns)
+        return {key: value for key, value in found.items() if key != "opening"}
 
     def hold(self, request_id: str) -> models.AgentHold | None:
         """Read one request from the person's journal."""

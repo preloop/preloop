@@ -1072,6 +1072,21 @@ person finished it after it was offered. Steps expire after 30 minutes without
 progress. The person hands finished steps back with Continue, which is an
 ordinary turn whose text the server writes.
 
+The first message of a conversation carries two to four next steps for the
+account, chosen without a model (`services/agent_openers.py`). They come from
+counts, states and amounts in the person's own reach: agents connected and
+whether a rule covers them, this month's spend and whether a limit exists,
+decisions waiting for the person, the parts of setup that are missing, and the
+person's role. No name or text that a member typed is included. A greeting, or a
+question about what Preloop can do, also shows the steps as a card before the
+model answers. If the account cannot be read, the turn goes on without them.
+
+Each final answer is checked before it is shown (`services/agent_answer.py`).
+Sentences that name an operation, a tool or the agent's own permissions are
+dropped. When nothing useful is left, the server writes the answer: the flows
+the person can pause or resume, or where in the console to go on. The next turn
+tells the agent what the person read.
+
 Every console action, destination, documentation page and API area needs a home
 in `backend/preloop/catalog/capabilities.yaml`. A test fails until it has one.
 

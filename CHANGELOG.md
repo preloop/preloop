@@ -51,6 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Open issue titles are read every six hours to find duplicates.
   `PRELOOP_AGENT_PUBLIC_ISSUES=false` turns that off, and with it the offer to
   draft an issue.
+- Preloop agent: it opens with next steps for your account, such as the first
+  rule for agents that have none or a limit for spend that has none, each with
+  the page where you do it. A vague request such as "Pause a flow" gets the
+  flows you can pause and a question, not a refusal. Proposing a missing feature
+  is now something the conversation leads to after a check, not a button.
 - Every iOS alert says `mutable-content: 1`, so the app can hide the text of
   alerts for accounts the phone is not signed in to. Behind a push proxy, the
   proxy's own server has to run this version.

@@ -422,14 +422,18 @@ def _openings(
     turns: list[models.FlowConversationMessage],
 ) -> list[PanelOpening]:
     """Show the stored next steps, less those this person can no longer open."""
-    stored = [m for m in turns if (m.agent_usage or {}).get(agent_openers.OPENING)]
+    stored = [
+        (message.turn, steps)
+        for message in turns
+        if (steps := agent_openers.shown(message.agent_usage))
+    ]
     if not stored or not state["available"]:
         return []
     ways = agent_setup.access(db, user)
     registry = console_destinations.registry()
     return [
         PanelOpening(
-            turn=message.turn,
+            turn=turn,
             revision=state["revision"],
             steps=[
                 PanelOpener(
@@ -438,11 +442,11 @@ def _openings(
                     if registry[step["destination"]].form
                     else f"Open {registry[step['destination']].label}",
                 )
-                for step in message.agent_usage[agent_openers.NEXT]
+                for step in steps
                 if step["destination"] in registry and ways.opens(step["destination"])
             ],
         )
-        for message in stored
+        for turn, steps in stored
     ]
 
 

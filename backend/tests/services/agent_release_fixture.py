@@ -237,6 +237,20 @@ BROWSER_REQUIRED: Mapping[str, tuple[Case, ...]] = {
             "draws nothing for a card with any part it does not know",
         ),
     ),
+    "opening: next steps at once, no standing proposal form": (
+        (
+            BROWSER_SUITES[1],
+            "answers a greeting with next steps before the reply is there",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "drops an opening card with a part the console does not know",
+        ),
+        (
+            BROWSER_SUITES[1],
+            "offers no proposal unless a verdict on this turn allows it",
+        ),
+    ),
     "path A: the person posts exactly the approved text": (
         (
             BROWSER_SUITES[3],
@@ -482,6 +496,36 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (CAPABILITIES, "test_every_shipped_item_has_one_home"),
         (CAPABILITIES, "test_a_new_item_without_a_home_fails_the_build"),
         (CAPABILITIES, "test_references_inside_the_list_resolve"),
+    ),
+    "opening: a greeting gets next steps for this account": (
+        (GUIDING, "test_a_greeting_on_an_empty_account_gets_first_steps"),
+        (GUIDING, "test_a_greeting_with_ungoverned_agents_gets_the_rules"),
+        (GUIDING, "test_a_greeting_with_spend_and_no_limit_gets_the_limit"),
+        (GUIDING, "test_steps_follow_what_the_person_may_see_and_open"),
+        (GUIDING, "test_a_lost_permission_removes_the_step_from_the_card"),
+        (GUIDING, "test_facts_that_cannot_be_read_never_stop_the_message"),
+        (GUIDING, "test_every_opener_belongs_to_the_capability_list"),
+        (GUIDING, "test_the_instructions_ask_for_value_and_name_no_tool_list"),
+    ),
+    "no dead ends: Pause a flow asks which one, then a card": (
+        (GUIDING, "test_pause_a_flow_offers_the_candidates_and_then_a_card"),
+        (GUIDING, "test_a_replaced_answer_names_where_to_do_it"),
+        (GUIDING, "test_a_replaced_answer_never_denies_what_was_prepared"),
+    ),
+    "no dead ends: internal words never reach the person": (
+        (GUIDING, "test_internal_words_never_reach_the_person"),
+        (GUIDING, "test_ordinary_answers_and_the_persons_own_words_stay"),
+        (GUIDING, "test_a_partial_answer_is_cleaned_and_never_replaced"),
+    ),
+    "goals: any typed need is judged, only the gap is proposed": (
+        (
+            GUIDING,
+            "test_a_need_in_the_persons_words_carries_the_facts_without_a_card",
+        ),
+        (
+            GUIDING,
+            "test_a_typed_goal_is_served_partly_and_only_the_gap_is_proposed",
+        ),
     ),
     "path A: the agent stores a proposal and nothing else": (
         (GUIDING, "test_agent_can_only_store_a_private_proposal"),

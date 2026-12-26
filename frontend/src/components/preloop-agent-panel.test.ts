@@ -1348,6 +1348,102 @@ describe('Preloop agent panel', () => {
         expect(opens[0].suggestion.draft).to.deep.equal({});
       });
 
+      const opening = (overrides: Record<string, unknown> = {}) => ({
+        turn: 1,
+        revision: 'access-1',
+        steps: [
+          {
+            id: 'rules',
+            fact: '3 agents are connected and no rule says what they may do.',
+            action: 'Write a rule that holds risky tool calls.',
+            destination: 'draft.rule.create',
+            label: 'Write a rule',
+            fields: {},
+          },
+          {
+            id: 'limit',
+            fact: 'This account spent $41.20 on models this month.',
+            action: 'Set a limit.',
+            destination: 'draft.budget.set',
+            label: 'Set a budget',
+            fields: { applies_to: 'account' },
+          },
+        ],
+        ...overrides,
+      });
+      const greeting = (answer: string, status: string) => [
+        {
+          id: 'm1',
+          turn: 1,
+          input_source: 'typed' as const,
+          text: 'hi',
+          answer,
+          status,
+        },
+      ];
+
+      it('answers a greeting with next steps before the reply is there', async () => {
+        snapshot = events({
+          messages: greeting('', 'pending'),
+          openings: [opening()],
+        });
+        const el = await withCard();
+        const shown = q<HTMLElement>(el, 'agent-opening')!;
+        expect(shown.shadowRoot!.textContent).to.contain(
+          '3 agents are connected and no rule says what they may do.'
+        );
+        shown
+          .shadowRoot!.querySelector<HTMLElement>(
+            '[data-step=limit] [data-testid=agent-opening-open]'
+          )!
+          .click();
+        await waitUntil(() => opens.length === 1);
+        expect(opens[0].suggestion.destination).to.equal('draft.budget.set');
+        expect(opens[0].suggestion.draft).to.deep.equal({
+          applies_to: 'account',
+        });
+      });
+
+      it('drops an opening card with a part the console does not know', async () => {
+        const [rules] = opening().steps;
+        snapshot = events({
+          messages: greeting('Hello.', 'completed'),
+          openings: [
+            opening({ steps: [{ ...rules, destination: '/console/rules' }] }),
+            opening({ steps: [{ ...rules, fields: { approver: 'x' } }] }),
+          ],
+        });
+        const el = await withCard();
+        expect(q(el, 'agent-opening')).to.equal(null);
+      });
+
+      it('offers no proposal unless a verdict on this turn allows it', async () => {
+        for (const text of [
+          'Pause a flow',
+          'Send a weekly report to our Teams channel',
+        ]) {
+          snapshot = events({
+            messages: [
+              {
+                id: 'm1',
+                turn: 1,
+                input_source: 'typed',
+                text,
+                answer: 'Which one do you mean?',
+                status: 'completed',
+              },
+            ],
+            can_propose: true,
+          });
+          const el = await withCard();
+          expect(q(el, '[data-testid=agent-propose], .offer')).to.equal(null);
+          expect(el.shadowRoot!.textContent).not.to.contain(
+            'Missing a feature'
+          );
+          el.remove();
+        }
+      });
+
       it('says when steps expired', async () => {
         snapshot = guided([], { expired: true });
         const el = await withCard();

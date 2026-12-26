@@ -21,7 +21,7 @@ from preloop.models.crud import (
     flow_conversation,
 )
 from preloop.plugins.account_hooks import VISIBLE_FLOW, filter_viewable
-from preloop.services import agent_setup, capabilities
+from preloop.services import agent_openers, agent_setup, capabilities
 from preloop.services.agent_reads import scan_text
 from preloop.services.console_destinations import registry
 from preloop.services.operation_classifier import CORE_ROUTES
@@ -134,10 +134,12 @@ def instead(
     It never says that something was or was not changed: only the server's
     own cards and receipts, drawn beside it, do.
     """
-    if guided or any(
-        usage.get(key) for key in ("cards", "direct", "forms", "verdicts", "opening")
+    if (
+        guided
+        or agent_openers.shown(usage)
+        or any(usage.get(key) for key in ("cards", "direct", "forms", "verdicts"))
     ):
-        return "Here is what I have for you. You can go on from the card below."
+        return "Here is what I have for you. You can go on from the card here."
     words = " ".join(text.split()).strip(" .!?")
     allowed = agent_setup.permission_check(db, user)
     if unnamed := _UNNAMED.fullmatch(words):

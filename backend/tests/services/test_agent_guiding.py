@@ -1461,7 +1461,7 @@ async def test_a_replaced_answer_never_denies_what_was_prepared(
     _open(desk, "Help me set a budget.")
     await desk.tool(GUIDE, steps=[_step("draft.budget.set")])
     read = _finish(desk, "I used preloop_guide for this.")
-    assert read == ("Here is what I have for you. You can go on from the card below.")
+    assert read == ("Here is what I have for you. You can go on from the card here.")
 
 
 def test_a_replaced_answer_names_where_to_do_it(

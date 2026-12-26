@@ -80,6 +80,12 @@ import {
   type AgentVerdict,
 } from './agent-verdict';
 import './agent-verdict';
+import {
+  checkOpening,
+  openingSuggestion,
+  type AgentOpening,
+} from './agent-opening';
+import './agent-opening';
 import { formName, startFill, stopFill } from './agent-fill';
 
 // ---------------------------------------------------------------------------
@@ -154,6 +160,8 @@ export interface AgentEvents {
   guide?: unknown;
   /** Untrusted until {@link checkVerdict} accepts each card. */
   verdicts?: unknown[];
+  /** Untrusted until {@link checkOpening} accepts each card. */
+  openings?: unknown[];
   plan?: { id: string; status: string; revision: string } | null;
   review_scope?: string | null;
   can_propose?: boolean;
@@ -438,6 +446,15 @@ function verdictsOf(events: AgentEvents, turn: number): AgentVerdict[] {
     )
     .map((item) => checkVerdict(item.card))
     .filter((card): card is AgentVerdict => !!card);
+}
+
+/** The next steps a greeting is answered with, for one turn. */
+function openingOf(events: AgentEvents, turn: number): AgentOpening | null {
+  return (
+    (events.openings ?? [])
+      .map(checkOpening)
+      .find((opening) => opening?.turn === turn) ?? null
+  );
 }
 
 /**
@@ -2051,6 +2068,7 @@ export class PreloopAgentPanel extends LitElement {
               ${message.input_source === 'server' ? 'Preloop' : 'You'}${message.input_source === 'voice' ? ' · dictated' : ''}
             </div>
             <p class="words" .textContent=${message.text}></p>
+            ${this.renderOpening(events, message)}
             ${
               message.answer
                 ? html`<p
@@ -2133,6 +2151,24 @@ export class PreloopAgentPanel extends LitElement {
       @suggestion-open=${(event: CustomEvent<AgentSuggestion>) =>
         void this.openSuggestion(event.detail)}
     ></agent-suggestion>`;
+  }
+
+  /** The account's next steps, before the answer that says where to start. */
+  private renderOpening(events: AgentEvents, message: AgentMessage): unknown {
+    const opening = openingOf(events, message.turn);
+    if (!opening) return nothing;
+    return html`<agent-opening
+      .opening=${opening}
+      .opened=${this.suggestions}
+      @opening-open=${(event: CustomEvent<string>) => {
+        const offer = openingSuggestion(opening, event.detail);
+        if (offer)
+          void this.openOffer(offer, (fresh) => {
+            const now = openingOf(fresh, message.turn);
+            return now ? openingSuggestion(now, event.detail) : null;
+          });
+      }}
+    ></agent-opening>`;
   }
 
   /** Verdict cards, each in the turn that asked. */
