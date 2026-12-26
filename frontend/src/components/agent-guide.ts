@@ -13,8 +13,11 @@ import {
   type Destination,
 } from '../services/console-destinations';
 import {
+  UUID,
   WITHHELD_KINDS,
+  checkChosen,
   checkFields,
+  withChosen,
   type AgentSuggestion,
 } from './agent-suggestion';
 import { DOCS_SITE } from '../console-docs-search';
@@ -27,6 +30,8 @@ export interface AgentStep {
   destination: Destination;
   state: 'open' | 'done';
   fields: Record<string, string>;
+  /** Ids of the objects the fields name. */
+  chosen: Record<string, string>;
   withheld: string[];
   /** The agent's words. Plain text, beside the card, never inside it. */
   sentence: string;
@@ -34,7 +39,10 @@ export interface AgentStep {
   line: string;
   position: number;
   total: number;
+  /** The person's own words asked to go there. */
   move: boolean;
+  /** The answer's own form: it opens where the page and the panel fit. */
+  opens: boolean;
 }
 
 export interface AgentGuide {
@@ -45,7 +53,6 @@ export interface AgentGuide {
   canContinue: boolean;
 }
 
-const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const MAX_STEPS = 5;
 
 function line(value: unknown, max: number): string {
@@ -80,18 +87,21 @@ function checkStep(raw: unknown): AgentStep | null {
     )
   );
   const done = line(item.line, 200);
-  if (!fields || (item.state === 'done' && !done)) return null;
+  const chosen = fields && checkChosen(spec, fields, item.chosen);
+  if (!fields || !chosen || (item.state === 'done' && !done)) return null;
   return {
     id: item.id,
     destination: item.destination as Destination,
     state: item.state,
     fields,
+    chosen,
     withheld: withheld as string[],
     sentence: line(item.sentence, 1000),
     line: done,
     position: position as number,
     total: total as number,
     move: item.move === true,
+    opens: item.opens === true,
   };
 }
 
@@ -127,6 +137,7 @@ export function stepSuggestion(
     id: step.id,
     destination: step.destination,
     draft: step.fields,
+    ...withChosen(step.chosen),
     revision,
   };
 }
@@ -150,6 +161,8 @@ export class AgentStepCard extends LitElement {
   @property({ attribute: false }) step!: AgentStep;
   /** Checking access, or opened once: the button then opens it again. */
   @property() state: 'ready' | 'checking' | 'opened' = 'ready';
+  /** The answer above already says what to do: the card stands alone. */
+  @property({ type: Boolean }) answered = false;
   /** A documentation page opens on its own site, from the console's index. */
   @state() private address = DOCS_SITE;
 
@@ -244,7 +257,7 @@ export class AgentStepCard extends LitElement {
     const left = leftToThePerson(step);
     const form = !!spec.form;
     return html`${
-        step.sentence
+        step.sentence && !this.answered
           ? html`<p
               class="sentence"
               data-testid="agent-step-sentence"

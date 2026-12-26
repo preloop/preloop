@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import agent_guide, flow_conversation
-from preloop.services import agent_openers, agent_plans
+from preloop.services import agent_choices, agent_openers, agent_plans
 from preloop.services.agent_guard import EMAIL_KIND, MONEY_KIND
 from preloop.services.agent_reads import scan_text
 from preloop.services.agent_setup import Setup
@@ -69,7 +69,7 @@ def _typed_kind(field: DestinationField) -> str:
 
 def _checked(
     db: Session,
-    account_id: UUID,
+    user: models.User,
     number: int,
     step: dict[str, Any],
     setup: Setup,
@@ -95,9 +95,8 @@ def _checked(
     sentence = " ".join(step["sentence"].split())
     if not sentence or scan_text(sentence) != sentence:
         raise ToolError(f"{where} needs one plain sentence without any secret.")
-    fields: dict[str, str] = {}
-    withheld: list[str] = []
-    for name, value in (step.get("fields") or {}).items():
+    given = step.get("fields") or {}
+    for name, value in given.items():
         field = spec.fields.get(name)
         if field is None:
             accepted = ", ".join(spec.fields) or "no fields"
@@ -108,7 +107,19 @@ def _checked(
         wrong = problem(field, value)
         if wrong:
             raise ToolError(f"{where}: the value for {name} {wrong}.")
-        if field.type in {"choice", "page"}:
+    try:
+        made = agent_choices.resolve(db, user, setup.allowed, destination, given)
+    except ToolError as exc:
+        raise ToolError(f"{where}: {exc}") from None
+    if not setup.opens(made.destination):
+        raise ToolError(f"{where} names a destination this person cannot open.")
+    destination, spec = made.destination, registry()[made.destination]
+    fields: dict[str, Any] = {}
+    withheld: list[str] = []
+    for name, value in made.fields.items():
+        field = spec.fields[name]
+        # A chosen object is the server's own record, not the agent's words.
+        if field.type in {"choice", "page"} or name in made.chosen:
             fields[name] = value
             continue
         if scan_text(value) != value:
@@ -117,7 +128,7 @@ def _checked(
                 "enters secrets themselves."
             )
         kinds = list(
-            agent_plans.withheld(db, account_id, {"body": {name: value}}, typed)
+            agent_plans.withheld(db, user.account_id, {"body": {name: value}}, typed)
         )
         if field.typed:
             said = typed.number(value) if field.type == "amount" else typed.has(value)
@@ -127,6 +138,8 @@ def _checked(
             withheld.extend(kind for kind in kinds if kind not in withheld)
         else:
             fields[name] = value
+    if made.chosen:
+        fields[agent_choices.CHOSEN] = made.chosen
     return {
         "destination": destination,
         "fields": fields,
@@ -138,8 +151,7 @@ def _checked(
 def propose(
     db: Session,
     *,
-    account_id: UUID,
-    user_id: UUID,
+    user: models.User,
     conversation_id: UUID,
     turn: int,
     steps: list[dict[str, Any]],
@@ -150,8 +162,7 @@ def propose(
 
     Args:
         db: A session whose transaction this call commits.
-        account_id: The person's account.
-        user_id: The person the steps are for.
+        user: The person the steps are for.
         conversation_id: The conversation that proposed them.
         turn: The admitted turn number.
         steps: One to five steps, already checked against the tool's schema.
@@ -163,13 +174,13 @@ def propose(
     """
     words = agent_plans.Typed(typed)
     checked = [
-        _checked(db, account_id, number, step, setup, words)
+        _checked(db, user, number, step, setup, words)
         for number, step in enumerate(steps, 1)
     ]
     rows = agent_guide.propose(
         db,
-        account_id=account_id,
-        user_id=user_id,
+        account_id=user.account_id,
+        user_id=user.id,
         conversation_id=conversation_id,
         turn=turn,
         steps=checked,
@@ -181,15 +192,20 @@ def propose(
             {
                 "destination": row.destination,
                 "opens": registry()[row.destination].label,
-                "filled": sorted(row.fields),
+                "filled": sorted(
+                    name for name in row.fields if name != agent_choices.CHOSEN
+                ),
                 "left_empty": list(row.withheld),
+                "left_for_the_person": registry()[row.destination].never,
             }
             for row in rows
         ],
         "note": (
-            "The person sees one card at a time and decides. Nothing was "
-            "submitted. The server says when a step is done. Values left empty "
-            "must be typed by the person. Do not say a step is done."
+            "The first form opens beside your answer, or from the card's button, "
+            "with these values in it. Do not say that it is open or that you "
+            "opened or filled it: the card says so. Name the one thing the "
+            "person still decides or types there. Nothing was submitted. The "
+            "server says when a step is done, so do not say it yourself."
         ),
     }
 

@@ -166,10 +166,16 @@ destinations:
     never: "the credential that posts the review"
     done: "flow.created"
     fields:
-      repository:
-        label: "Repository search"
+      tracker:
+        label: "Tracker"
         type: text
-        max: 80
+        max: 100
+        pick: tracker
+      repository:
+        label: "Repository"
+        type: text
+        max: 255
+        pick: repository
       trigger:
         label: "Review"
         type: choice
@@ -188,6 +194,7 @@ destinations:
         label: "Preset"
         type: text
         max: 100
+        pick: preset
       name:
         label: "Name"
         type: text
@@ -206,6 +213,12 @@ destinations:
         label: "Tracker"
         type: text
         max: 100
+        pick: tracker
+      repository:
+        label: "Repository"
+        type: text
+        max: 255
+        pick: repository
       prompt:
         label: "Prompt"
         type: multiline
@@ -276,7 +289,7 @@ destinations:
     label: "Set a budget"
     permissions: ["view_cost","manage_budgets"]
     form: "budget.set"
-    never: "the period, the effect and the warning"
+    never: "the period and the effect"
     done: "budget.saved"
     fields:
       applies_to:
@@ -290,6 +303,34 @@ destinations:
           "ai_model": "One model"
       limit_usd:
         label: "Limit in USD"
+        type: amount
+        max: 14
+        typed: true
+      warn_usd:
+        label: "Warn at, in USD"
+        type: amount
+        max: 14
+        typed: true
+  draft.budget.edit:
+    label: "Edit a budget"
+    permissions: ["view_cost","manage_budgets"]
+    form: "budget.edit"
+    never: "the review and the save"
+    done: "budget.saved"
+    fields:
+      budget:
+        label: "Budget"
+        type: text
+        max: 200
+        pick: budget
+        required: true
+      limit_usd:
+        label: "Limit in USD"
+        type: amount
+        max: 14
+        typed: true
+      warn_usd:
+        label: "Warn at, in USD"
         type: amount
         max: 14
         typed: true

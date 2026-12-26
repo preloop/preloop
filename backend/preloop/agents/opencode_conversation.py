@@ -65,6 +65,9 @@ START_DEADLINE_SECONDS = 60.0
 # A changed answer or step is sent at most this often, and the stop request is
 # read at least once a second.
 SNAPSHOT_SECONDS = 0.3
+# OpenCode asks the model to name a session that has no name of its own, next to
+# the first question. Nobody sees that name, so the session starts with one.
+SESSION_TITLE = "Preloop conversation"
 POLL_SECONDS = 1.0
 
 
@@ -502,7 +505,9 @@ def main() -> int:
                     "The restored OpenCode session identity does not match"
                 )
         else:
-            session_id = request(server_url + "/session", {})["id"]
+            session_id = request(server_url + "/session", {"title": SESSION_TITLE})[
+                "id"
+            ]
         SESSION_ID_FILE.write_text(session_id)
         if first_turn:
             # A waiting workspace must not do this: its tools are granted only

@@ -250,8 +250,8 @@ def read_request(
         return None
     if not agent_request.enabled() or not agent_request.plain(text):
         return None
-    if agent_openers.opens_only(text):
-        # A greeting asks for no change, so the first answer need not wait.
+    if agent_openers.opens_only(text) or not agent_request.worth_reading(text):
+        # Nothing to grant, so the first answer need not wait for a model.
         return None
     existing = crud.get(db, conversation_id, user.account_id)
     if existing is None and not starting:

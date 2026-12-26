@@ -7,6 +7,7 @@ import { invalidateApiCaches, invalidateUserProfileCache } from '../api';
 import { resetRunLocation } from '../utils/run-location';
 import { REVIEW_PERMISSIONS } from '../views/authed/flows-route';
 import './review-setup';
+import { startFill, stopFill } from './agent-fill';
 import { clearDraft, offerDraft } from './agent-suggestion';
 import {
   costSentence,
@@ -439,6 +440,48 @@ describe('Hosted review setup', () => {
       expect(root.querySelector('[data-testid="review-draft-note"]')).to.equal(
         null
       );
+    });
+
+    it('opens with the named repository ticked and marked', async () => {
+      offerDraft('review.setup', cache, { repository: 'example/api' });
+      history.replaceState(
+        null,
+        '',
+        '/console/flows/new?setup=reviews&trackerId=tracker&project=repo'
+      );
+      const root = await setup();
+      try {
+        expect(projects(root).querySelector('input')?.checked).to.be.true;
+        startFill(
+          'draft.review.setup',
+          { repository: 'example/api' },
+          { repository: 'repo' }
+        );
+        expect(root.querySelector('[data-agent-filled="repository"]')).to.exist;
+        expect(
+          root.querySelector<HTMLInputElement>('input[type="search"]')!.value
+        ).to.equal('');
+        expect(location.search).to.equal('?setup=reviews');
+        expect(enables).to.have.length(0);
+      } finally {
+        stopFill();
+      }
+    });
+
+    it('keeps a setup in progress over the repository of a new suggestion', async () => {
+      sessionStorage.setItem(
+        'review-setup:account:member:member',
+        JSON.stringify({ tracker: 'tracker', projects: ['repo'], step: 0 })
+      );
+      offerDraft('review.setup', cache, { repository: 'other' });
+      history.replaceState(
+        null,
+        '',
+        '/console/flows/new?setup=reviews&trackerId=tracker&project=other'
+      );
+      const root = await setup();
+      expect(projects(root).querySelector('input')?.checked).to.be.true;
+      expect(root.querySelector('[data-testid="review-draft-note"]')).to.exist;
     });
 
     it('keeps a setup in progress and says the suggestion was not applied', async () => {

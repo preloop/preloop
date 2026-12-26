@@ -122,6 +122,26 @@ def plain(text: str) -> bool:
     )
 
 
+# An order to go somewhere. "Show me how" asks for an answer instead.
+_GO = re.compile(
+    r"(?:(?:please|now|ok|okay|hi|hey|hello|can you|could you|would you)[\s,]+)*"
+    r"(?:open|go to|take me|bring me|navigate|jump to|switch to|"
+    r"show me (?!how\b|what\b|why\b|which\b|whether\b))",
+    re.I,
+)
+
+
+def worth_reading(text: str) -> bool:
+    """Whether a reading could change anything for this message.
+
+    It can grant only an action whose own verb the person used, and it can
+    tell that they asked to go somewhere. Any other message goes to the agent
+    at once instead of waiting for a model that could add nothing.
+    """
+    words = set(re.findall(r"[a-z]+", text.lower()))
+    return bool(words & _EVERY_VERB) or _GO.match(text.strip()) is not None
+
+
 def prompt(text: str) -> list[dict[str, str]]:
     """Build the reader's whole input: instructions, action list, message."""
     actions = [{"id": a.id, "title": a.title} for a in definitions().actions]

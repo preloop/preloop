@@ -194,9 +194,9 @@ def setup_counts(db: Session, account_id: UUID) -> dict[str, int]:
     """Count what an account has set up, by kind, up to ``MANY`` of each.
 
     Every table here holds configuration, not traffic, and each count stops
-    at its bound.
+    at its bound. Agents and flows are counted by ``account_inventory``, the
+    way the console lists them.
     """
-    flow = models.Flow
     kinds: dict[str, tuple[Any, list[Any]]] = {
         "trackers": (models.Tracker, [models.Tracker.is_deleted.is_(False)]),
         "github": (
@@ -204,21 +204,9 @@ def setup_counts(db: Session, account_id: UUID) -> dict[str, int]:
             [models.OAuthAppInstallation.provider == "github"],
         ),
         "models": (models.AIModel, []),
-        "agents": (
-            models.ManagedAgent,
-            [models.ManagedAgent.lifecycle_state != "decommissioned"],
-        ),
         "servers": (models.MCPServer, [models.MCPServer.status != "disabled"]),
         "chat": (models.ChatConnection, [models.ChatConnection.enabled.is_(True)]),
         "runners": (models.FlowRunner, [models.FlowRunner.retired_at.is_(None)]),
-        "flows": (
-            flow,
-            [
-                flow.is_preset.is_(False),
-                flow.builtin_agent.is_(False),
-                flow.retired_at.is_(None),
-            ],
-        ),
         "budgets": (models.BudgetPolicy, []),
         "rules": (models.ToolAccessRule, [models.ToolAccessRule.is_enabled.is_(True)]),
     }

@@ -1841,6 +1841,30 @@ describe('Preloop agent panel', () => {
         expect(opens).to.have.length(1);
       });
 
+      it('opens the form of the answer by itself where both fit, once', async () => {
+        snapshot = guided([step({ opens: true })]);
+        const narrow = await withCard();
+        await narrow.refresh();
+        expect(opens).to.have.length(0);
+        // The answer says what to do. The card does not say it again.
+        expect(inStep(narrow, 'agent-step-card')).to.exist;
+        expect(inStep(narrow, 'agent-step-sentence')).to.not.exist;
+        narrow.remove();
+        await setViewport({ width: 1440, height: 900 });
+        try {
+          const wide = await withCard();
+          await waitUntil(() => opens.length === 1);
+          expect(opens[0].suggestion.destination).to.equal(
+            'draft.tracker.connect'
+          );
+          expect(wide.open).to.equal(true);
+          await wide.refresh();
+          expect(opens).to.have.length(1);
+        } finally {
+          await setViewport({ width: 1280, height: 900 });
+        }
+      });
+
       it('does not move without the server’s word, over an open form or after a reload', async () => {
         snapshot = guided([step({ move: false })]);
         const el = await withCard();

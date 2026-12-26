@@ -165,6 +165,7 @@ def test_start_retries_a_lost_health_request_quickly(
     prompt = tmp_path / "prompt"
     prompt.write_text("Hello")
     monkeypatch.setattr(driver.sys, "argv", ["driver", "model", str(prompt), ""])
+    sessions: list[Any] = []
     waits: list[float] = []
     posted: list[dict[str, Any]] = []
 
@@ -174,6 +175,8 @@ def test_start_retries_a_lost_health_request_quickly(
             waits.append(timeout)
             if len(waits) < 3:
                 raise TimeoutError
+        if url.endswith("/session"):
+            sessions.append(body)
         return {"id": "ses_example"}
 
     def control(body: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -194,6 +197,8 @@ def test_start_retries_a_lost_health_request_quickly(
         launch.return_value.poll.return_value = None
         assert driver.main() == 0
     assert waits == [driver.HEALTH_TIMEOUT_SECONDS] * 3
+    # A session with a name is not named by an extra model request.
+    assert sessions == [{"title": driver.SESSION_TITLE}]
     assert driver.HEALTH_TIMEOUT_SECONDS <= 1
     environment = launch.call_args.kwargs["env"]
     assert environment["OPENCODE_DISABLE_AUTOUPDATE"] == "1"

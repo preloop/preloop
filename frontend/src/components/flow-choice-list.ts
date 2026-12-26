@@ -220,12 +220,23 @@ export class FlowChoiceList extends LitElement {
     }
   }
 
-  /** Choose the preset with exactly this name, once the list shows it. */
-  fillFromAgent(value: string): boolean {
-    if (this.kind !== 'preset' || this.busy || this.error) return false;
+  /**
+   * Choose the row with this id, or the preset with exactly this name, once
+   * the list shows it. A row the page already opened with counts as chosen.
+   */
+  fillFromAgent(value: string, id?: string): boolean {
+    if (id && this.selected.includes(id)) return true;
+    if (
+      !(this.kind === 'preset' || (this.kind === 'project' && id)) ||
+      this.busy ||
+      this.error
+    )
+      return false;
     const wanted = value.trim().toLowerCase();
-    const row = this.rows.find(
-      (item) => item.slug === wanted || item.name.toLowerCase() === wanted
+    const row = this.rows.find((item) =>
+      id
+        ? item.id === id
+        : item.slug === wanted || item.name.toLowerCase() === wanted
     );
     // The reviewer preset has its own setup page, with its own step.
     if (row && !reviewPreset(row)) {

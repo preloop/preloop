@@ -17,10 +17,14 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import aggregate_order_by, array
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import lazyload
 
 from preloop.models import models
-from preloop.models.crud import discovery_progress, discovery_rule, tool_inventory
+from preloop.models.crud import (
+    account_inventory,
+    discovery_progress,
+    discovery_rule,
+    tool_inventory,
+)
 from preloop.models.crud.api_usage import missing_price_condition
 from preloop.models.crud.briefing_traffic import (
     ERRORS,
@@ -30,7 +34,6 @@ from preloop.models.crud.briefing_traffic import (
     tool_status,
 )
 from preloop.models.crud.console_briefing import Read, Result, StalePageError
-from preloop.models.crud.flow_list import listing_scope
 from preloop.models.crud.managed_agent import crud_managed_agent
 from preloop.models.crud.spend_visibility import (
     _direct,
@@ -129,22 +132,6 @@ def _tools(read: Read) -> Any:
     )
 
 
-def _flows(read: Read) -> Any:
-    """Match the flows the Flows page lists, shared ones and presets included."""
-    condition = listing_scope(
-        read.db, read.account, include_shared=True, include_retired=False
-    )
-    if account_hooks.get_authorizer() is None:
-        return condition
-    shown = account_hooks.filter_viewable(
-        read.db,
-        read.user,
-        account_hooks.VISIBLE_FLOW,
-        read.db.scalars(select(F).where(condition).options(lazyload("*"))).all(),
-    )
-    return F.id.in_([flow.id for flow in shown])
-
-
 def _base(read: Read, tab: str) -> Any:
     """Identity queries also serve independent counts without fetching rows."""
     if tab == "agents":
@@ -155,7 +142,9 @@ def _base(read: Read, tab: str) -> Any:
             A.last_seen_at.label("last_active"),
         ).where(read.agents())
     if tab == "flows":
-        return select(F.id.cast(String).label("id"), F.name).where(_flows(read))
+        return select(F.id.cast(String).label("id"), F.name).where(
+            account_inventory.flow_scope(read.db, read.user)
+        )
     if tab == "models":
         model = models.AIModel
         return select(

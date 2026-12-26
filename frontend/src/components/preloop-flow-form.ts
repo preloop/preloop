@@ -7338,6 +7338,7 @@ export class PreloopFlowForm extends LitElement {
                                       >
                                       <flow-choice-list
                                         kind="project"
+                                        data-agent-field="repository"
                                         tabindex="-1"
                                         .tracker=${this.flow.trigger_event_source}
                                         .organization=${this.flow.trigger_organization_id}

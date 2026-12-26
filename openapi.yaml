@@ -63266,7 +63266,6 @@ components:
           - type: number
             exclusiveMinimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,19}0*$)\d{0,10}\.\d{0,8}0*$)
           - type: 'null'
           title: Daily Usd
         tools:
@@ -68415,6 +68414,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -68432,6 +68432,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -68467,6 +68468,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -68478,6 +68480,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -68560,6 +68563,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -68591,6 +68595,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -68607,6 +68612,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -68617,6 +68623,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -68627,6 +68634,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -68661,6 +68669,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -70063,6 +70072,7 @@ components:
           type: string
           enum:
           - draft.agent.add
+          - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
           - draft.emergency.stop
@@ -70110,6 +70120,12 @@ components:
             type: string
           type: object
           title: Fields
+        chosen:
+          additionalProperties:
+            type: string
+            format: uuid
+          type: object
+          title: Chosen
       type: object
       required:
       - destination
@@ -75659,13 +75675,11 @@ components:
         measured:
           anyOf:
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Measured
         reserved:
           anyOf:
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Reserved
         requests:
@@ -80370,20 +80384,24 @@ components:
           title: End
         q:
           type: string
+          maxLength: 500
           title: Q
           default: ''
         group_id:
           anyOf:
           - type: string
+            maxLength: 500
             minLength: 1
           - type: 'null'
           title: Group Id
         actor:
           type: string
+          maxLength: 500
           title: Actor
           default: ''
         agent:
           type: string
+          maxLength: 500
           title: Agent
           default: ''
         user_id:
@@ -80422,25 +80440,30 @@ components:
           default: false
         decision:
           type: string
+          maxLength: 500
           title: Decision
           default: ''
         decider:
           type: string
+          maxLength: 500
           title: Decider
           default: ''
         tool_name:
           type: string
+          maxLength: 500
           title: Tool Name
           default: ''
         tool:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 100
           title: Tool
         outcome:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 20
           title: Outcome
@@ -80454,6 +80477,7 @@ components:
         event_type:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 50
           title: Event Type
@@ -98252,7 +98276,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -98269,7 +98292,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -98572,6 +98594,7 @@ components:
           type: string
           enum:
           - draft.agent.add
+          - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
           - draft.emergency.stop
@@ -98754,6 +98777,7 @@ components:
           type: string
           enum:
           - draft.agent.add
+          - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
           - draft.emergency.stop
@@ -98801,6 +98825,12 @@ components:
             type: string
           type: object
           title: Fields
+        chosen:
+          additionalProperties:
+            type: string
+            format: uuid
+          type: object
+          title: Chosen
       type: object
       required:
       - id
@@ -98870,6 +98900,7 @@ components:
           type: string
           enum:
           - draft.agent.add
+          - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
           - draft.emergency.stop
@@ -98944,9 +98975,19 @@ components:
         total:
           type: integer
           title: Total
+        chosen:
+          additionalProperties:
+            type: string
+            format: uuid
+          type: object
+          title: Chosen
         move:
           type: boolean
           title: Move
+          default: false
+        opens:
+          type: boolean
+          title: Opens
           default: false
       type: object
       required:
@@ -98972,6 +99013,7 @@ components:
           type: string
           enum:
           - draft.agent.add
+          - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
           - draft.emergency.stop
@@ -99016,12 +99058,22 @@ components:
             type: string
           type: object
           title: Draft
+        chosen:
+          additionalProperties:
+            type: string
+            format: uuid
+          type: object
+          title: Chosen
         revision:
           type: string
           title: Revision
         move:
           type: boolean
           title: Move
+          default: false
+        opens:
+          type: boolean
+          title: Opens
           default: false
       type: object
       required:
@@ -99543,7 +99595,6 @@ components:
         prices:
           additionalProperties:
             type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           propertyNames:
             enum:
             - monthly
@@ -99554,7 +99605,6 @@ components:
           additionalProperties:
             items:
               type: string
-              pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
             type: array
           propertyNames:
             enum:
@@ -99566,7 +99616,6 @@ components:
           additionalProperties:
             additionalProperties:
               type: string
-              pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
             propertyNames:
               enum:
               - monthly
@@ -101443,7 +101492,6 @@ components:
         amount:
           anyOf:
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           - type: 'null'
           title: Amount
         basis:
@@ -102536,7 +102584,6 @@ components:
         price_override:
           anyOf:
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Price Override
         price:
@@ -102620,7 +102667,6 @@ components:
         monthly_cost:
           anyOf:
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Monthly Cost
         monthly_cost_reason:
@@ -111935,7 +111981,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           - type: 'null'
           title: Price Amount
       additionalProperties: false
@@ -117505,7 +117550,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           - type: 'null'
           title: Price Amount
         price_basis:
@@ -117601,7 +117645,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           - type: 'null'
           title: Price Amount
         price_basis:
@@ -117960,7 +118003,6 @@ components:
         monthly:
           additionalProperties:
             type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           type: object
           title: Monthly
         parent:
@@ -121732,7 +121774,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

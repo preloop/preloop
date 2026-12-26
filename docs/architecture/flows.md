@@ -1067,7 +1067,23 @@ steps. `preloop_propose_contribution` stores a private draft of a public issue.
 The console owns every place a step can name, in
 `frontend/src/services/console-destinations.ts`. After changing it, run
 `node scripts/build-destinations.mjs` in `frontend` to update the server's copy
-in `backend/preloop/catalog/destinations.yaml`, which holds no routes. A step is
+in `backend/preloop/catalog/destinations.yaml`, which holds no routes.
+
+A form field with `pick` names one object that exists: a preset, a tracker, a
+repository or a budget. The agent gives a name.
+`backend/preloop/services/agent_choices.py` looks for it among what the person
+may see, refuses a name that matches nothing or several things, and stores the id
+beside the step. The console puts that id under the query parameter the field
+declares, so the page opens with the object chosen. Steps, opening steps,
+suggestions and verdict cards all use this. A new form joins by adding `pick` to
+its field; a new kind of object also needs a lookup in `agent_choices.py`.
+
+When the panel stays beside the page (1440 pixels and wider), the form an answer
+is about opens by itself, once, for a turn sent from that view and never over a
+form in progress. Elsewhere the card's button opens it, unless the person asked
+to go there. The person always presses the final button.
+
+A step is
 done when the audit log, or the attached GitHub installation, shows that the
 person finished it after it was offered. Steps expire after 30 minutes without
 progress. The person hands finished steps back with Continue, which is an
@@ -1078,13 +1094,21 @@ account, chosen without a model (`services/agent_openers.py`). They come from
 counts, states and amounts in the person's own reach: agents connected and
 whether a rule covers them, this month's spend and whether a limit exists,
 decisions waiting for the person, the parts of setup that are missing, and the
-person's role. No name or text that a member typed is included. A greeting, or a
+person's role. The agent also gets the facts most questions need, so it can answer
+without a lookup: repositories by path and which already have a flow, trackers by
+provider, budgets with their amounts and spend, how many agents a rule covers and
+flows by shipped preset. Counts use the same scopes as Home
+(`models/crud/account_inventory.py`), and the facts say what is counted when a
+list also holds decommissioned agents or presets. Names and text that members
+type are left out, and so is a repository path that is not made of ordinary path
+characters. A greeting, or a
 question about what Preloop can do, also shows the steps as a card before the
 model answers. If the account cannot be read, the turn goes on without them.
 
 Each final answer is checked before it is shown (`services/agent_answer.py`).
 Sentences that name an operation, a tool or the agent's own permissions are
-dropped. When nothing useful is left, the server writes the answer: the flows
+dropped, and so are claims that a form is open or filled, because only the
+console knows that. When nothing useful is left, the server writes the answer: the flows
 the person can pause or resume, or where in the console to go on. The next turn
 tells the agent what the person read.
 

@@ -1,5 +1,9 @@
 """The last check on what the Preloop agent says to a person.
 
+The agent never sees the screen, so it cannot say what is open on it. Such a
+claim is left out and the instruction after it stays. The card beside the
+answer shows the real state of the form.
+
 A person never reads the name of an internal operation or tool, or that
 something is not "authorized". A sentence that says so is left out. When
 nothing useful remains, the server answers instead: with the things the
@@ -40,6 +44,32 @@ _INTERNAL = re.compile(
     r"|\boperations? (?:\w+ ){0,3}(?:exposed|available|authori[sz]ed|supported)\b",
     re.I,
 )
+_FORM = r"(?:form|dialog|editor|wizard)"
+_SCREEN = r"(?:form|dialog|editor|wizard|page|invite|invitation)"
+_PUT = r"(?:is|has\sbeen|should\sbe|should\snow\sbe)\s(?:now\s|already\s)?"
+# "The invite form is open." or "I've opened the budget editor for you" at the
+# start of a sentence, up to where the instruction to the person begins.
+_CLAIM = re.compile(
+    r"(?:(?:okay|ok|done|great|sure|perfect|all set|now)\s?[,.!:]?\s+)?"
+    r"(?:(?:the|an?|your|this)\s(?:[\w'’$.-]+\s){0,5}?"
+    rf"(?:{_SCREEN}\s{_PUT}(?:open(?:ed)?(?!\sto\b)|on\s(?:the|your)\sscreen)"
+    rf"|{_FORM}\s{_PUT}(?:up|ready|filled|prefilled|pre-filled))"
+    r"|i(?:\shave|['’]ve)?\s(?:just\s|now\s|already\s)?"
+    r"(?:opened|filled|prefilled|pre-filled|pulled\sup|brought\sup|selected|"
+    r"preselected|pre-selected|loaded)\b"
+    rf"(?=[^.!?;—\n]*(?:\b{_SCREEN}\b|\b(?:preset|repository|tracker|budget|"
+    r"fields?|limit|warning)\b|\$\d)))"
+    r"(?P<rest>(?:[^.!?:;—\n]|\.(?=\d))*)(?:[.!?:;—]+\s*|$)",
+    re.I,
+)
+# Where the instruction starts inside the claim's own sentence.
+_THEN = re.compile(r"(?:,\s*(?:so|and|then|just)|\s(?:so|and)(?:\sthen)?)\s+", re.I)
+_ORDER = re.compile(
+    r"(?:please\s+|you\s+(?:can|need\s+to|only\s+need\s+to|just\s+need\s+to)\s+)?"
+    r"(?:enter|type|choose|pick|select|press|click|check|review|add|set|confirm|"
+    r"save|send|fill|paste|name|give|decide)\b",
+    re.I,
+)
 # An aside that only names internals. The sentence around it can stay.
 _ASIDE = re.compile(r"\s{0,3}[(\[]\s?[`'\"]?([\w-]{1,200})[`'\"]?\s?[)\]]")
 _SENTENCE = re.compile(r"(?<=[.!?;])\s+")
@@ -67,6 +97,41 @@ def _internal(text: str, typed: str) -> bool:
     found = [match[0] for match in _INTERNAL.finditer(text)]
     found += [word for word in _WORD.findall(text) if word in _IDS]
     return any(term.casefold() not in said for term in found)
+
+
+def _unclaimed(sentence: str) -> str:
+    """Leave out a claim about the screen and keep the instruction after it."""
+    claim = _CLAIM.match(sentence)
+    if claim is None:
+        return sentence
+    rest = sentence[claim.end() :]
+    for joint in _THEN.finditer(claim["rest"]):
+        order = claim["rest"][joint.end() :]
+        if _ORDER.match(order):
+            end = sentence[claim.end("rest") : claim.end()]
+            rest = order + end + rest
+            break
+    return rest[:1].upper() + rest[1:]
+
+
+def grounded(answer: str) -> str:
+    """Leave out what an answer says about forms being open or filled."""
+    if not re.search(rf"\b{_SCREEN}\b|\bI\b", answer, re.I):
+        return answer
+    kept = []
+    for line in answer.split("\n"):
+        if not line.strip():
+            kept.append(line)
+            continue
+        marker = _MARKER.match(line)
+        lead = marker[0] if marker else ""
+        parts = _SENTENCE.split(line[len(lead) :])
+        clean = [text for part in parts if (text := _unclaimed(part))]
+        if clean == parts:
+            kept.append(line)
+        elif clean:
+            kept.append(lead + " ".join(clean))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
 
 
 def plain(answer: str, typed: str) -> tuple[str, int]:
@@ -180,7 +245,10 @@ def checked(
     if not answer.strip() or not found or found[0].turn != turn:
         return answer, False
     message = found[0]
-    text, dropped = plain(answer, message.text)
+    shown = grounded(answer)
+    text, dropped = plain(shown, message.text)
+    # What only claimed that a form is open leaves the card to say it.
+    dropped += shown != answer
     if not dropped:
         return text, False
     if not finished or sum(char.isalpha() for char in text) >= _ENOUGH:

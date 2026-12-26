@@ -163,6 +163,7 @@ import {
   SUGGESTION_OPEN_EVENT,
   clearDraft,
   destinationOf,
+  hrefFor,
   offerDraft,
   type OpenOutcome,
   type OpenRequest,
@@ -304,6 +305,7 @@ const FORM_HOSTS: Readonly<Record<string, string>> = {
   'key.issue': 'api-keys-view',
   'chat.connect': 'chat-connections-view',
   'budget.set': 'budget-policy-editor',
+  'budget.edit': 'budget-policy-editor',
 };
 
 /**
@@ -1757,7 +1759,8 @@ export class ConsoleShell extends LitElement {
     if (!this._newFrame || this._windowMode || !scope || scope !== this._scope)
       return 'denied';
     const spec = destinationOf(suggestion);
-    if (!spec.href) return 'failed';
+    const href = spec.href && hrefFor(suggestion);
+    if (!href) return 'failed';
     const origin = location.href;
     const [nav, catalogue] = await Promise.all([
       this._readNavigation(),
@@ -1773,13 +1776,20 @@ export class ConsoleShell extends LitElement {
     )
       return 'denied';
     const { form } = spec;
+    const fill = (): void =>
+      startFill(suggestion.destination, suggestion.draft, suggestion.chosen);
     const action = actions.find(
       (item) => item.id === spec.action || item.id === form
     );
     if (spec.action && !action) return 'denied';
     // The form of this step is already open: its values go into it as it is.
-    if (openForm(form)) {
-      startFill(suggestion.destination, suggestion.draft);
+    const open = openForm(form);
+    if (open) {
+      // Open for another object: what is in it belongs to that one.
+      const object = open.dataset.agentObject;
+      if (object && !Object.values(suggestion.chosen ?? {}).includes(object))
+        return 'busy';
+      fill();
       return 'opened';
     }
     if (action && form && LAUNCHED_FORMS.has(form)) {
@@ -1791,7 +1801,7 @@ export class ConsoleShell extends LitElement {
         )
           return 'failed';
       } else if (!(await mounted(() => openForm(form)))) return 'failed';
-      startFill(suggestion.destination, suggestion.draft);
+      fill();
       return 'opened';
     }
     if (form === 'review.setup') {
@@ -1801,7 +1811,7 @@ export class ConsoleShell extends LitElement {
     } else if (!form && !withinNavigation(spec.href, [...tree, ...foot]))
       return 'denied';
     const previous = router.location;
-    await router.render(spec.href, { history: 'push' });
+    await router.render(href, { history: 'push' });
     if (previous === router.location || location.pathname !== target.pathname) {
       clearDraft();
       return 'failed';
@@ -1813,10 +1823,15 @@ export class ConsoleShell extends LitElement {
       const { signal } = this._form;
       const view = await mounted(() => page(host) as FormHost | null);
       if (!view || signal.aborted || scope !== this._scope) return 'failed';
-      await view.openConsoleForm({ id: form, signal });
+      await view.openConsoleForm({
+        id: form,
+        chosen: suggestion.chosen,
+        fields: Object.keys(suggestion.draft),
+        signal,
+      });
       if (!(await mounted(() => openForm(form)))) return 'failed';
     }
-    if (form) startFill(suggestion.destination, suggestion.draft);
+    if (form) fill();
     return 'opened';
   }
 

@@ -25,8 +25,11 @@ const LOOK_EVERY_MS = 250;
 
 /** A control that is not one input sets this to take a value itself. */
 export interface FillTarget {
-  /** False while the value cannot be applied yet. */
-  fillFromAgent?: (value: string) => boolean;
+  /**
+   * False while the value cannot be applied yet. The id is there when the
+   * value names one object: it is that object and no other of the same name.
+   */
+  fillFromAgent?: (value: string, id?: string) => boolean;
 }
 
 type Control = HTMLElement & {
@@ -118,6 +121,8 @@ interface Fill {
   form: string;
   root: HTMLElement | null;
   values: Map<string, string>;
+  /** Ids of the objects some values name, by field. */
+  chosen: Readonly<Record<string, string>>;
   /** What was set, by field, to recognize it when a step shows it again. */
   filled: Map<string, string>;
   edited: Set<string>;
@@ -176,14 +181,17 @@ function announce(control: Control): void {
 }
 
 /** Set one control. False means: not now, look again later. */
-function set(control: Control, value: string): string | null {
-  if (control.fillFromAgent) return control.fillFromAgent(value) ? value : null;
+function set(control: Control, value: string, id?: string): string | null {
+  if (control.fillFromAgent)
+    return control.fillFromAgent(value, id) ? value : null;
   if (control.disabled || control.type === 'password') return null;
   // Already so: saying it changed would make the form reset what depends on it.
   if (text(control) === value) return value;
+  if (id && text(control) === id) return id;
   let next = value;
   if (isChoice(control)) {
-    const found = choice(control, value);
+    // With an id, a different object of the same name is not a match.
+    const found = choice(control, id ?? value);
     if (found === null) return null;
     next = found;
   } else if (control.localName === 'sl-radio-group') {
@@ -265,7 +273,7 @@ function look(): void {
       if (
         control.hasAttribute('data-agent-again') &&
         !marks.get(control)?.isConnected &&
-        !control.fillFromAgent?.(before)
+        !control.fillFromAgent?.(before, fill.chosen[field])
       )
         continue;
       if (control.fillFromAgent || text(control) === before)
@@ -276,7 +284,7 @@ function look(): void {
     applying = true;
     let result: string | null = null;
     try {
-      result = set(control, value);
+      result = set(control, value, fill.chosen[field]);
     } finally {
       applying = false;
     }
@@ -305,10 +313,12 @@ function look(): void {
  *
  * @param destination The step's destination.
  * @param values Values by field name. A field outside the registry is dropped.
+ * @param chosen Ids of the objects some of the values name, by field name.
  */
 export function startFill(
   destination: Destination,
-  values: Readonly<Record<string, string>>
+  values: Readonly<Record<string, string>>,
+  chosen: Readonly<Record<string, string>> = {}
 ): void {
   stopFill();
   const spec = DESTINATIONS[destination];
@@ -329,6 +339,7 @@ export function startFill(
         .filter((name) => typeof wanted[name] === 'string')
         .map((name) => [name, wanted[name]])
     ),
+    chosen,
     filled: new Map(),
     edited: new Set(),
     focus: true,

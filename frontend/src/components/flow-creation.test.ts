@@ -7,6 +7,7 @@ import { setNewConsoleForTest } from '../utils/console-preferences';
 import { Router } from '../router';
 import type { FlowView } from '../views/authed/flow-view';
 import '../views/authed/flow-view';
+import type { FlowChoiceList } from './flow-choice-list';
 import type { FlowCreation } from './flow-creation';
 import type { PreloopFlowForm } from './preloop-flow-form';
 
@@ -338,6 +339,14 @@ describe('New flow', () => {
     );
     expect(q(list, 'button[data-id="weekly"]')).to.exist;
     expect(q(wizard, '.flow-steps')!.children).length(4);
+  });
+  it('marks the preset the address opened with, by its id alone', async () => {
+    const wizard = await start('?preset_id=weekly');
+    await waitUntil(() => !!q(wizard, '[data-name]'));
+    const picker = q(wizard, 'flow-choice-list') as FlowChoiceList;
+    expect(picker.fillFromAgent('Any name', 'weekly')).to.equal(true);
+    await waitUntil(() => !picker.fillFromAgent('Weekly', 'not-there'));
+    expect(picker.selected).to.deep.equal(['weekly']);
   });
   describe('with the implementation preset', () => {
     const verification = (draft: Record<string, any>) =>

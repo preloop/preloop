@@ -786,9 +786,8 @@ export class ReviewSetup extends LitElement {
         )?.executor_eligibility?.hosted?.message ||
         `Add a model available for ${this.runLocation.installation ? 'review' : 'hosted review'}.`;
       const saved = this.restore();
-      // A draft opened from the Preloop agent fills only the repository
-      // search and the trigger, never a selection, and never replaces
-      // entries already in progress.
+      // A draft opened from the Preloop agent chooses the repository it
+      // names, or searches for it, and never replaces entries in progress.
       const offered = takeDraft('review.setup', currentConsoleSession()?.cache);
       const inProgress = !!(
         saved.step ||
@@ -801,7 +800,9 @@ export class ReviewSetup extends LitElement {
           : '';
       const url = new URL(location.href);
       const returned =
-        url.searchParams.get('setup') === 'reviews' && saved.step !== 3;
+        url.searchParams.get('setup') === 'reviews' &&
+        saved.step !== 3 &&
+        !(offered && inProgress);
       const modelId = returned ? url.searchParams.get('ai_model_id') : null;
       const trackerId = returned ? url.searchParams.get('trackerId') : null;
       const projectId = trackerId ? url.searchParams.get('project') : null;
@@ -836,7 +837,7 @@ export class ReviewSetup extends LitElement {
             : {},
       };
       this.preferred = tracker === trackerId ? projectId || '' : '';
-      if (offered && !inProgress && offered.repository)
+      if (offered && !inProgress && offered.repository && !projectId)
         this.query = offered.repository;
       if (tracker && saved.step !== 3) {
         void this.readChoices(preferredModel);
@@ -957,6 +958,21 @@ export class ReviewSetup extends LitElement {
       if (generation === this.pageGeneration) this.paging = false;
     }
   }
+
+  /** Tick the repository the agent named, or search for it by its name. */
+  private fillRepository = (name: string, id?: string): boolean => {
+    if (id && this.draft.projects.includes(id)) return true;
+    if (this.paging || this.pageError) return false;
+    if (id && this.projects.some((row) => row.id === id)) {
+      this.toggle(id, true);
+      return true;
+    }
+    if (this.query !== name) {
+      this.query = name;
+      void this.readPage();
+    }
+    return !id;
+  };
 
   private async selectAll(): Promise<void> {
     const generation = ++this.pageGeneration;
@@ -1492,6 +1508,7 @@ export class ReviewSetup extends LitElement {
                 <input
                   type="search"
                   data-agent-field="repository"
+                  .fillFromAgent=${this.fillRepository}
                   placeholder="Find a repository"
                   .value=${this.query}
                   @input=${(event: Event) => {
@@ -1506,6 +1523,7 @@ export class ReviewSetup extends LitElement {
                     );
                   }}
               /></label>
+              <div data-agent-mark="repository"></div>
               <div class="row-end">
                 <span class="meta grow"
                   >${selected.size} selected ·
