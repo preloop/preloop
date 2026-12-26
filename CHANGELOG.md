@@ -69,6 +69,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and flow failure pushes respect theirs from now on.
 - The flow failure push opens the newest failed run. Budget pushes carry the
   budget's name, spend, limit and reset time, and every push names its account.
+- New console: **Dismiss** closes an Inbox item without deciding it, on each row
+  of the Inbox and Home, with `E`, or for a selection of any kinds. It never
+  starts, resumes or prompts a session or a run. A waiting agent is told that
+  nobody decided, and a parked run ends as cancelled. The request records who
+  dismissed it, and an old link or Slack message then says so. An agent
+  credential cannot dismiss. API: `POST /api/v1/console/inbox/dismiss`.
+- New console: worker questions and failures that need nobody any more move to a
+  closed **Earlier** group with the reason on each row, and leave the badge and
+  Home. Requests that hold up a live agent come first. When a session ends, its
+  pending permission-hook calls expire with the reason "the session ended".
 - New console: supervised workers that need you are in the Inbox and on Home. A
   worker's question can be answered in the row. The answer goes to the worker
   while it runs, and to the session that started it after that; the row says
