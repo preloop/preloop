@@ -1,4 +1,5 @@
 import {
+  type AccessRule,
   fetchWithAuth,
   getUserProfile,
   hasPermission,
@@ -24,7 +25,24 @@ export interface RuleEffect {
   }>;
 }
 
+export interface ReopenRule {
+  ids: string[];
+  rule_id: string;
+  member_id?: string;
+  agent_id?: string;
+  client_id?: string;
+  action: AccessRule['action'];
+  condition_expression: string | null;
+  description: string | null;
+  is_enabled: boolean;
+  approval_behavior: AccessRule['approval_behavior'];
+  workflow_id: string | null;
+  member_decides: boolean;
+}
+
 export interface PolicyProposal {
+  rule_changed?: boolean;
+  reopen_rule?: ReopenRule;
   proposer_name?: string;
   decided_by?: string;
   effect?: RuleEffect;

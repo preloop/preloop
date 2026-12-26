@@ -65,8 +65,9 @@ through review before deleting a protected resource.
 
 ### Request a rule change
 
-Give a custom role **Propose rule changes** (`propose_rule_changes`),
-**View rules** and **View tools**. Include **View requests** to choose
+Selecting **Propose rule changes** (`propose_rule_changes`) in the role editor
+adds **View rules** and **View tools**. Removing either read permission also
+removes **Propose rule changes**. Include **View requests** to choose
 approval routes. Leave **Change rules** unchecked to require review.
 The **Applies to** picker offers all callers or one account member, connected
 MCP client or agent. The role can see the names of those callers and their
@@ -102,8 +103,9 @@ the current rules. Choose **Request an update** to tell the proposer what
 to check and ask them to resubmit.
 
 As the proposer, open the proposal in **Rules** and check any feedback.
-If the same change still fits, choose **Resubmit for review** and confirm.
-If the rule needs changes, reopen the editor and propose the revised rule.
+If someone edited the same caller rule, choose **Reopen the rule**. Check
+the prefilled change against the current rule and submit it for review.
+For a new rule, choose **Resubmit for review** if the change still fits.
 A different reviewer must approve the new proposal.
 
 ## System Roles

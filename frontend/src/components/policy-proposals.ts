@@ -5,6 +5,7 @@ import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import { consoleHref } from '../console-route-aliases';
 import { fetchWithAuth } from '../api';
 import {
   pendingPolicyProposals,
@@ -49,6 +50,8 @@ type Submission = Pick<
   | 'status'
   | 'summary'
   | 'can_withdraw'
+  | 'rule_changed'
+  | 'reopen_rule'
   | 'can_resubmit'
   | 'resubmitted_as'
   | 'reason'
@@ -594,8 +597,9 @@ export class PolicyProposals extends LitElement {
     reason.maxLength = 1000;
     reason.placeholder = 'Explain what should change';
     if (updating)
-      reason.value =
-        'Please check the current rules and resubmit your proposal for review.';
+      reason.value = row.rule_changed
+        ? 'Please reopen the rule, check your proposed change against the current rule and submit it for review.'
+        : 'Please check the current rules and resubmit your proposal for review.';
     const content = document.createElement('label');
     content.textContent =
       'Reason shared with the proposer and recorded in audit';
@@ -695,7 +699,11 @@ export class PolicyProposals extends LitElement {
             /^(?:Proposal already |Proposal )(applied|declined|expired|withdrawn)$/.exec(
               this.problem
             );
-          const changed = { ...row, status: terminal?.[1] ?? 'conflict' };
+          const changed = {
+            ...row,
+            rule_changed: response.headers.get('X-Rule-Changed') === 'true',
+            status: terminal?.[1] ?? 'conflict',
+          };
           if (this.proposal) this.conflict = changed;
           this.rows = this.rows.map((r) => (r === row ? changed : r));
         }
@@ -787,6 +795,26 @@ export class PolicyProposals extends LitElement {
   }
 
   private resubmitAction(row: Proposal, problem: string): unknown {
+    if (row.reopen_rule) {
+      const params = new URLSearchParams({
+        editor: 'advanced',
+        intent: 'propose',
+        rule: row.reopen_rule.rule_id,
+        reopen: row.id,
+      });
+      return html`<div class="actions">
+        <span
+          >The rule changed. Check your proposed change against the current rule
+          before submitting it again.</span
+        >
+        <sl-button
+          variant="primary"
+          ?disabled=${this.disabled}
+          href=${consoleHref('/console/rules/edit?' + params)}
+          >Reopen the rule</sl-button
+        >
+      </div>`;
+    }
     return html`<div class="actions">
       ${problem ? html`<div data-decision-error tabindex="-1" role="alert">${problem}</div>` : nothing}
       <span
@@ -849,7 +877,7 @@ export class PolicyProposals extends LitElement {
           <p>${row.id}</p>
           ${row.targets.map((t) => html`<p>${t}</p>`)}
         </details>
-        ${row.can_resubmit ? this.resubmitAction(row, problem) : problem ? html`<div data-decision-error tabindex="-1" role="alert">${problem}</div>` : nothing}
+        ${row.reopen_rule || row.can_resubmit ? this.resubmitAction(row, problem) : problem ? html`<div data-decision-error tabindex="-1" role="alert">${problem}</div>` : nothing}
         ${active && row.can_withdraw ? html`<div class="actions">${this.withdrawButton(row)}</div>` : nothing}
       </details>`;
     const { simulation, checks } = row;
@@ -977,7 +1005,7 @@ ${JSON.stringify({ proposer: row.proposer, decided_by: row.decided_by }, null, 2
       </details>
       ${row.reason ? html`<p>Reason · ${row.reason}</p>` : nothing}
       ${
-        row.can_resubmit
+        row.reopen_rule || row.can_resubmit
           ? this.resubmitAction(row, problem)
           : active && row.own_proposal
             ? html`<p>
@@ -986,7 +1014,7 @@ ${JSON.stringify({ proposer: row.proposer, decided_by: row.decided_by }, null, 2
                 ${row.can_withdraw ? html`<div class="actions">${this.withdrawButton(row)}</div>` : nothing}`
             : active || problem
               ? html`<div class="actions">
-                  ${conflict || problem ? html`<div tabindex="-1" role="alert" ?data-decision-error=${!!problem}>${problem || 'This proposal is out of date.'} ${conflict && active ? 'Ask the proposer to check the current rules and resubmit. Select “Request an update” to send them a message.' : nothing}</div>` : nothing}
+                  ${conflict || problem ? html`<div tabindex="-1" role="alert" ?data-decision-error=${!!problem}>${problem || 'This proposal is out of date.'} ${conflict && active ? (row.rule_changed ? 'Ask the proposer to reopen the rule and check their proposed change. Select “Request an update” to send them a message.' : 'Ask the proposer to check the current rules and resubmit. Select “Request an update” to send them a message.') : nothing}</div>` : nothing}
                   ${
                     active
                       ? html`${

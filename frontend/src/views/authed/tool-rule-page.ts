@@ -151,6 +151,7 @@ import {
   uniqueWorkflow,
   writableTools,
 } from '../../utils/rule-editor-review';
+import type { PolicyProposal } from '../../policy-proposals-api';
 import { EditorSession } from '../../utils/editor-session';
 import { rulePageStyles } from './tool-rule-page.styles';
 
@@ -612,6 +613,7 @@ export class ToolRulePage extends LitElement {
     const caller = params.get('caller');
     this.intent = takeIntent(params.get('draft'));
     const ruleId = params.get('rule');
+    const reopen = params.get('reopen');
     this.back = approvalId
       ? consoleHref('/console/approvals')
       : consoleHref(ruleReturnHref(params));
@@ -730,6 +732,7 @@ export class ToolRulePage extends LitElement {
       if (
         [
           'caller',
+          'reopen',
           'from_approval',
           'from_activity',
           'model',
@@ -738,7 +741,16 @@ export class ToolRulePage extends LitElement {
           'source',
         ].some((key) => params.getAll(key).length > 1) ||
         [approvalId, activityId, modelId, name].filter(Boolean).length > 1 ||
-        (ruleId && !name)
+        (ruleId && !name && !reopen) ||
+        (params.has('reopen') &&
+          (!reopen ||
+            !proposalLink ||
+            !ruleId ||
+            name ||
+            modelId ||
+            activityId ||
+            approvalId ||
+            !this.proposeTools))
       )
         throw new Error('Invalid rule link.');
       if (
@@ -751,9 +763,20 @@ export class ToolRulePage extends LitElement {
             ? 'You need permission to view and manage rules.'
             : 'You need permission to manage tools.'
         );
+      let proposed: PolicyProposal['reopen_rule'];
+      if (reopen) {
+        const [own] = await readCurrent<PolicyProposal[]>(
+          '/policies/proposals/mine?proposal=' + encodeURIComponent(reopen)
+        );
+        if (!this.current(version)) return;
+        proposed = own?.reopen_rule;
+        if (own?.id !== reopen || !proposed || proposed.rule_id !== ruleId)
+          throw new Error('This proposal is no longer available to reopen.');
+      }
       const allowModelFallback =
         this.proposeTools &&
         !caller &&
+        !reopen &&
         !name &&
         !approvalId &&
         !activityId &&
@@ -762,7 +785,10 @@ export class ToolRulePage extends LitElement {
       const [tools, servers, workflowList, defaults, request, models] =
         await Promise.all([
           this.canTools && !modelId
-            ? (getTools() as Promise<Tool[]>).catch((error) => {
+            ? (reopen
+                ? readCurrent<Tool[]>('/tools')
+                : (getTools() as Promise<Tool[]>)
+              ).catch((error) => {
                 if (!allowModelFallback) throw error;
                 inventoryFailed = true;
                 return [];
@@ -865,8 +891,11 @@ export class ToolRulePage extends LitElement {
             (request.tool_configuration_id
               ? t.config_id === request.tool_configuration_id
               : !request.server_name || t.source_name === request.server_name)
-          : t.name === name &&
-            (t.source_id || t.source) === params.get('source')
+          : proposed
+            ? proposed.ids[0] ===
+              (t.source_id || t.source) + '/' + (t.upstream_name || t.name)
+            : t.name === name &&
+              (t.source_id || t.source) === params.get('source')
       );
       const activity = activityId
         ? await activityCall(activityId, this.inventory)
@@ -884,6 +913,33 @@ export class ToolRulePage extends LitElement {
       const draft = initialDraft(tool, this.editing);
       draft.caller = this.editing?.caller;
       if (this.editing?.member_decides) draft.workflow = 'member';
+      if (proposed) {
+        const current = this.editing;
+        const scope = current?.caller;
+        if (
+          !scope ||
+          !current.rule_revision ||
+          proposed[`${scope.kind}_id`] !== scope.id ||
+          (!this.fullProposal &&
+            (scope.kind !== 'member' || scope.id !== profile.id))
+        )
+          throw new Error('The caller rule is no longer available.');
+        Object.assign(
+          draft,
+          initialDraft(tool, {
+            ...current,
+            action: proposed.action,
+            condition_expression: proposed.condition_expression,
+            description: proposed.description,
+            is_enabled: proposed.is_enabled,
+            approval_behavior: proposed.approval_behavior,
+            approval_workflow_id: proposed.workflow_id,
+          })
+        );
+        draft.workflow = proposed.member_decides
+          ? 'member'
+          : proposed.workflow_id || '';
+      }
       if (caller) {
         draft.caller =
           caller === 'me'
@@ -965,7 +1021,7 @@ export class ToolRulePage extends LitElement {
           : 'every';
         draft.reached = 2;
       }
-      if (!this.storedModel && !this.editing?.approval_workflow_id)
+      if (!proposed && !this.storedModel && !this.editing?.approval_workflow_id)
         draft.workflow ||= flows.find((w) => w.is_default)?.id || '';
       this.storageKey = [
         'preloop.rule.v3',
@@ -1807,6 +1863,7 @@ export class ToolRulePage extends LitElement {
     const target = this.editing ?? this.anchor;
     const body = d.caller
       ? {
+          replaces: this.params.get('reopen') || undefined,
           [this.fullProposal ? 'scoped_rule' : 'member_rule']: {
             ...this.scopedChange(description),
             remove,
@@ -3149,6 +3206,7 @@ ${visibleText(typeof value === 'string' ? value : JSON.stringify(value, null, 2)
       <div class="layout">
         <section class="editor">
           <h2 tabindex="-1" data-motion=${active}>${titles[active]}</h2>
+          ${this.params.has('reopen') && this.editing ? html`<p role="status">Your proposed change is prefilled. Current rule: ${this.editing.action === 'require_approval' ? 'Ask' : this.editing.action === 'deny' ? 'Deny' : 'Allow'} · <code>${this.editing.condition_expression || 'true'}</code></p>` : nothing}
           ${this.proposing ? html`<p class="help">${this.reviewer} must approve your proposal in the Inbox before the rule changes.</p>` : nothing}
           ${this.workflowsUnavailable && this.needsWorkflow && (active === 'decision' || active === 'check') ? html`<p role="status">Approval routes are unavailable. Ask requires View requests (view_approvals).</p>` : nothing}
           <fieldset ?disabled=${this.saving}>
