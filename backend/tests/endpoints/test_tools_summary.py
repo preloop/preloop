@@ -207,8 +207,10 @@ def test_rules_index_carries_policy_state_without_descriptions(
     index = tools.list_tool_rules(account=account, current_user=user, db=db)
     assert [row.name for row in index] == [row["name"] for row in full]
     row = next(r for r in index if r.name == "external_0").model_dump()
+    assert row["inspection_profile"] is None
     assert set(row) == {
         "name",
+        "inspection_profile",
         "upstream_name",
         "shadowed",
         "free_form_code",

@@ -1095,7 +1095,12 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     title: 'Inspect execute tool calls',
     section: 'Governance and approvals',
     url: 'https://docs.preloop.ai/guide/tools/code-call-inspection/',
-    headings: ['Add a rule', 'Write a condition', 'What the reviewer sees'],
+    headings: [
+      'Add a rule',
+      'Test as a caller',
+      'Write a condition',
+      'What the reviewer sees',
+    ],
     excerpt:
       'Some MCP servers expose a search tool and an execute tool. The agent sends the execute tool a JavaScript snippet. Preloop can read that snippet before dispatch and use the HTTP methods and paths it finds to decide the…',
   },
