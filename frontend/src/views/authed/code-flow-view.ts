@@ -660,6 +660,13 @@ export class CodeFlowView extends LitElement {
       return nothing;
     return html`
       ${
+        !this.executionId && !flow
+          ? html`<div class="page-top">
+              <header class="page-head"><h1>Code Mode flow</h1></header>
+            </div>`
+          : nothing
+      }
+      ${
         this.executionId
           ? flow
             ? html`<p>

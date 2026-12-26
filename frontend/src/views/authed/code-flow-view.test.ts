@@ -60,7 +60,9 @@ async function open(search = '') {
     params: { id },
     searchParams: new URLSearchParams(search),
   });
-  await waitUntil(() => !!el.shadowRoot!.querySelector('h1'));
+  await waitUntil(
+    () => el.shadowRoot!.querySelector('h1')?.textContent === flow.name
+  );
   return el;
 }
 
@@ -70,6 +72,19 @@ describe('Code Mode flow review', () => {
     setConsoleSession(null);
     sinon.restore();
     localStorage.removeItem('accessToken');
+  });
+
+  it('keeps the page title when a saved flow is unavailable', async () => {
+    permissions('view_flows');
+    const el = await fixture<CodeFlowView>(
+      html`<code-flow-view></code-flow-view>`
+    );
+    el.onAfterEnter({ params: { id: 'csp-sweep' } });
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('h1')?.textContent).to.equal(
+      'Code Mode flow'
+    );
+    expect(el.shadowRoot!.querySelector('[role=alert]')).to.exist;
   });
 
   it('opens Edit links with the stored inputs and schedule for editors', async () => {
