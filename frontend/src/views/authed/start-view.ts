@@ -47,6 +47,7 @@ import { disclose } from '../../console-motion';
 import { enterConsolePage } from '../../console-transition';
 import { Router } from '../../router';
 import { agentSetupHelp } from '../../components/agent-setup-help';
+import { agentDayNotice } from '../../components/agent-day';
 import {
   askPreloopAgent,
   findWords,
@@ -135,6 +136,8 @@ export class StartView extends LitElement {
   /** Words for the agent; they stay until the server has them. */
   @state() private words = '';
   @state() private asking = false;
+  /** Why the agent takes no words today. */
+  @state() private agentClosed = '';
   private previewAbort?: AbortController;
   private abort = new AbortController();
   private unwatch?: () => void;
@@ -725,7 +728,7 @@ export class StartView extends LitElement {
 
   private ask(trigger: HTMLElement): void {
     const text = this.words.trim();
-    if (!text || this.asking || !this.agentHere()) return;
+    if (!text || this.asking || this.agentClosed || !this.agentHere()) return;
     const { signal } = this.abort;
     const cache = currentConsoleSession()?.cache;
     let settled = false;
@@ -734,6 +737,7 @@ export class StartView extends LitElement {
       settled = true;
       this.asking = false;
       if (sent && this.words.trim() === text) this.words = '';
+      if (!sent) void this.checkAgentDay();
     };
     this.asking = true;
     // A panel that never loads must not hold the words.
@@ -746,6 +750,14 @@ export class StartView extends LitElement {
       current: () => currentConsoleSession()?.cache === cache,
       settled: settle,
     });
+  }
+
+  /** The box must not take words the agent would only refuse. */
+  private async checkAgentDay(): Promise<void> {
+    if (!this.agentHere()) return;
+    const { signal } = this.abort;
+    const notice = await agentDayNotice(signal);
+    if (!signal.aborted) this.agentClosed = notice;
   }
 
   /** Nothing is left to choose, so the box is the way forward and goes first. */
@@ -773,7 +785,11 @@ export class StartView extends LitElement {
           aria-describedby="start-ask-line"
           placeholder="What do you want Preloop to do?"
           .value=${this.words}
-          @focus=${() => this.agentHere() && prepareAgent()}
+          @focus=${() => {
+            if (!this.agentHere()) return;
+            prepareAgent();
+            void this.checkAgentDay();
+          }}
           @input=${(event: Event) => {
             this.words = (event.target as HTMLTextAreaElement).value;
             if (this.words && this.agentHere()) prepareAgent();
@@ -787,13 +803,20 @@ export class StartView extends LitElement {
         ></textarea>
         <sl-button
           variant="primary"
-          ?disabled=${!this.words.trim()}
+          ?disabled=${!this.words.trim() || !!this.agentClosed}
           ?loading=${this.asking}
           @click=${(event: Event) =>
             this.ask(event.currentTarget as HTMLElement)}
           >Send</sl-button
         >
       </div>
+      ${
+        this.agentClosed
+          ? html`<p role="status" data-testid="start-ask-closed">
+              ${this.agentClosed}
+            </p>`
+          : nothing
+      }
     </section>`;
   }
 

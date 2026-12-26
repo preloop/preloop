@@ -729,7 +729,9 @@ async def test_proposed_card_is_rebuilt_from_the_frozen_request(desk: Desk) -> N
 
 
 @pytest.mark.asyncio
-async def test_typed_values_need_the_persons_words(desk: Desk) -> None:
+async def test_typed_values_need_the_persons_words(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Typed values: no card carries a value the person did not type."""
     team = crud_team.create(
         desk.rig.db,
@@ -818,6 +820,15 @@ async def test_typed_values_need_the_persons_words(desk: Desk) -> None:
     for value in ("outsider", "collector", "5000", INJECTION):
         assert value not in events.text
     assert events.json()["holds"] == []
+    # A form makes no model call, so a full day leaves it open.
+    full = {
+        **agent.eligibility(desk.rig.db, desk.rig.user),
+        "available": False,
+        "reason": "daily_cap",
+    }
+    with monkeypatch.context() as day:
+        day.setattr(agent, "eligibility", lambda *args, **kwargs: full)
+        assert desk.events().json()["forms"] == forms
     # The same invitation once the person has typed the address: a card.
     desk.say("Our new teammate is member@example.com. What would they get?")
     request_id = str(uuid4())

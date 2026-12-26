@@ -424,6 +424,32 @@ describe('Start: What should Preloop do first?', () => {
       expect(field(view).value).to.equal('');
     });
 
+    it('takes no words once the day’s amount is used up', async () => {
+      offer();
+      const view = await mount();
+      fetchStub.callsFake(async () =>
+        json({
+          available: false,
+          reason: 'daily_cap',
+          limit_cause: 'spent',
+          model_source: 'built_in',
+          can_choose_model: true,
+          remaining_usd: '0',
+        })
+      );
+      field(view).dispatchEvent(new Event('focus'));
+      await waitUntil(
+        () => section(view)!.querySelector('[data-testid=start-ask-closed]'),
+        'the reason is shown'
+      );
+      expect(section(view)!.textContent).to.contain('is used up');
+      await type(view, 'Review our code');
+      expect(send(view).disabled).to.be.true;
+      press(view, {});
+      expect(takePendingAsk('')).to.equal(null);
+      expect(field(view).value).to.equal('Review our code');
+    });
+
     it('keeps the words when the agent could not take them', async () => {
       offer();
       const view = await mount();

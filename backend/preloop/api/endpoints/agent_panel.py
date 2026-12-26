@@ -294,7 +294,7 @@ def _suggestion(
     db: Session, user: models.User, state: dict[str, Any], message: PanelMessage
 ) -> PanelSuggestion | None:
     """Offer a destination for the latest answered turn, from its words only."""
-    if not state["available"] or message.status in {
+    if not agent.reachable(state) or message.status in {
         "pending",
         "failed",
         "stopping",
@@ -330,7 +330,7 @@ def _forms(
     a destination from the console's fixed list and server-worded kinds of
     value. Nothing the agent wrote and no value from its request is shown.
     """
-    if not state["available"]:
+    if not agent.reachable(state):
         return []
     offers = (getattr(message, "agent_usage", None) or {}).get("forms", [])
     result = []
@@ -454,7 +454,7 @@ def _openings(
         for message in turns
         if (steps := agent_openers.shown(message.agent_usage))
     ]
-    if not stored or not state["available"]:
+    if not stored or not agent.reachable(state):
         return []
     ways = agent_setup.access(db, user)
     registry = console_destinations.registry()
@@ -626,14 +626,16 @@ def conversation_events(
     guide = None
     # A turn failed, not the conversation: the next message goes on from here.
     restarts = bool(failure) or flow_conversation.restartable(thread)
-    live = state["available"] and (restarts or thread.state not in {"ended", "failed"})
+    live = agent.reachable(state) and (
+        restarts or thread.state not in {"ended", "failed"}
+    )
     if turns and live and not thread.end_requested:
         # The one place this read writes: a step is done when the server's own
         # records show it, and the next one opens without a model call.
         guide = _guide(state, turns[-1], agent_guide.advance(db, thread.id))
     verdicts = (
         _verdicts(agent_setup.read(db, current_user), turns)
-        if state["available"]
+        if agent.reachable(state)
         and any((m.agent_usage or {}).get(agent_verdict.VERDICTS) for m in turns)
         else []
     )

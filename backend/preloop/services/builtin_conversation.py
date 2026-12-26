@@ -655,6 +655,15 @@ def _unavailable(state: dict[str, Any]) -> HTTPException:
     )
 
 
+def reachable(state: dict[str, Any]) -> bool:
+    """Whether what the agent already offered still opens.
+
+    A page, a form or a finished step makes no model call, so a full day does
+    not close it. The amount is checked last, after every permission.
+    """
+    return bool(state["available"] or state["reason"] == "daily_cap")
+
+
 def _short_of(
     db: Session, row: models.FlowConversation, state: dict[str, Any]
 ) -> str | None:

@@ -986,15 +986,15 @@ async def test_new_workspace_is_told_the_earlier_turns(
     )
     rig.db.commit()
 
-    class Prepared(Exception):
+    class PreparedError(Exception):
         """Stop once the run's details are complete."""
 
     def prepare(db: Session, flow: Any, details: dict[str, Any], **_: Any) -> None:
         """Keep what the run would be told."""
-        raise Prepared(details["_conversation_message"])
+        raise PreparedError(details["_conversation_message"])
 
     monkeypatch.setattr(flow_trigger_service, "prepare_execution_routing", prepare)
-    with pytest.raises(Prepared) as told:
+    with pytest.raises(PreparedError) as told:
         await flow_trigger_service.FlowTriggerService(rig.db).trigger_flow(
             row.flow_id,
             trigger_event_data={"_resume": {"cli_session": {}}} if resumed else {},
