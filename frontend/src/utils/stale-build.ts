@@ -63,13 +63,16 @@ async function newerEntry(): Promise<string | null> {
   }
 }
 
-/** Walk the page through its shadow roots, skipping one subtree. */
-function* elements(root: ParentNode, skip?: Element): Generator<Element> {
+/**
+ * Walk the page through its shadow roots, without the children of the element
+ * whose page is replaced. That element stays: the console's shell draws the
+ * chat panel in its own shadow root, beside the page.
+ */
+function* elements(root: ParentNode, outlet?: Element): Generator<Element> {
   for (const child of root.children) {
-    if (child === skip) continue;
     yield child;
-    if (child.shadowRoot) yield* elements(child.shadowRoot, skip);
-    yield* elements(child, skip);
+    if (child.shadowRoot) yield* elements(child.shadowRoot, outlet);
+    if (child !== outlet) yield* elements(child, outlet);
   }
 }
 
@@ -79,16 +82,23 @@ function* elements(root: ParentNode, skip?: Element): Generator<Element> {
  * The page being left has already been asked by the router. What is left is
  * what stays beside every page: the chat panel, and any form that guards the
  * browser's own reload.
+ *
+ * @param outlet The element whose children the navigation replaces.
  */
-export function hasUnsavedInput(leaving?: Element): boolean {
+export function hasUnsavedInput(outlet?: Element): boolean {
   const ask = new Event('beforeunload', { cancelable: true });
   if (!window.dispatchEvent(ask)) return true;
-  for (const element of elements(document.body, leaving)) {
+  for (const element of elements(document.body, outlet)) {
     if (element instanceof HTMLTextAreaElement && element.value.trim())
       return true;
-    // The chat panel keeps its draft while it is closed.
-    const { draft } = element as { draft?: unknown };
+    // The chat panel keeps its draft while it is closed, and the words it
+    // set aside only in memory.
+    const { draft, setAside } = element as {
+      draft?: unknown;
+      setAside?: unknown;
+    };
     if (typeof draft === 'string' && draft.trim()) return true;
+    if (Array.isArray(setAside) && setAside.length) return true;
   }
   return false;
 }
@@ -101,12 +111,12 @@ export function hasUnsavedInput(leaving?: Element): boolean {
  * the person gets the choice instead of a loop.
  *
  * @param error What the import rejected with.
- * @param leaving The subtree the navigation replaces.
+ * @param outlet The element whose children the navigation replaces.
  * @param isCurrent Whether this navigation still owns the page.
  */
 export async function recoverStaleBuild(
   error: unknown,
-  leaving?: Element,
+  outlet?: Element,
   isCurrent: () => boolean = () => true
 ): Promise<StaleBuildOutcome> {
   if (!isMissingModule(error)) return 'failed';
@@ -114,7 +124,7 @@ export async function recoverStaleBuild(
   if (!served) return 'failed';
   // A newer navigation owns the page and will settle this for itself.
   if (!isCurrent()) return 'reloading';
-  if (hasUnsavedInput(leaving)) return 'unsaved';
+  if (hasUnsavedInput(outlet)) return 'unsaved';
   try {
     if (sessionStorage.getItem(TRIED) === served) return 'failed';
     sessionStorage.setItem(TRIED, served);

@@ -2,7 +2,8 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { recoverMissingRoute } from '../components/route-loading';
 import { consoleLoadingRenderer } from '../components/console-route-skeleton';
-import { Router } from '../router';
+import '../components/preloop-agent-panel';
+import { Router, type LoadingSlot } from '../router';
 import '../views/authed/attention-view';
 import {
   hasUnsavedInput,
@@ -87,8 +88,6 @@ describe('a page opened before a deploy', () => {
       expect(hasUnsavedInput()).to.equal(false);
       root.querySelector('textarea')!.value = 'Half a reply';
       expect(await recoverStaleBuild(MISSING)).to.equal('unsaved');
-      // The page being left was asked by the router before the import.
-      expect(hasUnsavedInput(panel)).to.equal(false);
       root.innerHTML = '';
       window.addEventListener('beforeunload', guard);
       expect(await recoverStaleBuild(MISSING)).to.equal('unsaved');
@@ -96,6 +95,52 @@ describe('a page opened before a deploy', () => {
     } finally {
       window.removeEventListener('beforeunload', guard);
       panel.remove();
+    }
+  });
+
+  it('keeps the words of the chat panel beside the page that is left', async () => {
+    // The shell draws the panel in its shadow root and holds the page as its
+    // child. A navigation replaces the page and nothing else.
+    const shell = document.createElement('div');
+    const root = shell.attachShadow({ mode: 'open' });
+    root.innerHTML = '<main><slot></slot></main>';
+    const panel = document.createElement(
+      'preloop-agent-panel'
+    ) as HTMLElementTagNameMap['preloop-agent-panel'];
+    root.append(panel);
+    const left = document.createElement('textarea');
+    left.value = 'The router asked about this page already';
+    shell.append(left);
+    document.body.append(shell);
+    const slot = {
+      parent: shell,
+      atOutlet: false,
+      pathname: '/console/runs/r1',
+    } as unknown as LoadingSlot;
+    const open = (): void =>
+      recoverMissingRoute({
+        pending: () => () => undefined,
+        failed: () => undefined,
+      }).failed(slot, MISSING);
+    try {
+      expect(hasUnsavedInput(shell)).to.equal(false);
+      panel.draft = 'Half a question';
+      open();
+      await waitUntil(() => shell.querySelector('route-load-error'));
+      expect(shell.querySelector('route-load-error')!.unsaved).to.equal(true);
+      expect(panel.draft).to.equal('Half a question');
+      // Words the panel set aside live in memory only.
+      panel.draft = '';
+      panel.setAside = [
+        { text: 'An earlier question' },
+      ] as unknown as typeof panel.setAside;
+      expect(hasUnsavedInput(shell)).to.equal(true);
+      expect(reload.called).to.equal(false);
+      panel.setAside = [];
+      open();
+      await waitUntil(() => reload.called);
+    } finally {
+      shell.remove();
     }
   });
 
