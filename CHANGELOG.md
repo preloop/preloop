@@ -269,6 +269,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arguments are unchanged.
 - When a session ends, a native call it left waiting stays open while a
   decision could still resume the session or start a new one in its place.
+- Preloop agent: its reads of session, approval, usage and audit rows carry a
+  member's text only for that member's own sessions. A session row keeps its
+  ids, state, times and links on every read. The title, alias and terminal
+  labels of a session, the question an agent asked and the answer it got are
+  sent only for the person's own sessions, decided from the stored owner. A
+  session's opening prompt and summary and the text a content rule matched are
+  not sent. The agent can read the names of your own sessions again. It does
+  not search or filter session lists by text, and a tool server's address is
+  shown without its path. Tool arguments and audit details stay readable, with
+  credentials masked.
 - The Preloop agent suggests first questions about approvals for risky actions,
   pull request reviews, token spend and limits, and the agents an account runs.
 - New hosted OpenCode conversations use OpenCode 1.18.32 from a pinned image. A
