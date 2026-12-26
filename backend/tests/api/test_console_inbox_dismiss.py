@@ -161,7 +161,7 @@ def test_an_old_link_cannot_approve_what_was_dismissed(
         "dismissed",
         "Test User",
     )
-    late = client.post(link + "/respond", params=token, json={"action": "approve"})
+    late = client.post(link + "/decide", params=token, json={"action": "approve"})
     assert late.status_code == 400
     assert late.json()["detail"] == "Approval request already dismissed by Test User"
     assert client.post(
