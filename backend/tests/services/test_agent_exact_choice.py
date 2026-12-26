@@ -15,6 +15,7 @@ from preloop.models import models
 from preloop.api.endpoints import console_briefing
 from preloop.models.crud import account_inventory
 from preloop.services import (
+    agent_request,
     agent_choices,
     agent_setup,
 )
@@ -501,3 +502,23 @@ async def test_a_need_outside_preloop_gets_a_short_no_and_the_nearest_thing(
     card = verdict["card"]
     assert card["scope"] == "out" and card["can_propose"] is False
     assert card["pages"] or card["actions"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Open the budgets page", True),
+        ("Hi, could you please take me to Spend?", True),
+        ("Show me the audit log", True),
+        ("Show me how approvals work", False),
+        ("Show me", False),
+        ("Pause the nightly flow", True),
+        ("Which repository can I start with?", False),
+        ("ok " + "can you\t" * 60, False),
+    ],
+)
+def test_only_an_order_or_a_known_action_waits_for_the_reader(
+    text: str, expected: bool
+) -> None:
+    """A plain question goes to the agent at once."""
+    assert agent_request.worth_reading(text) is expected
