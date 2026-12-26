@@ -359,15 +359,6 @@ def _settled(
     closed = session_supervision.closed_pull_requests(
         db, account_id, {key for keys in pulls.values() for key in keys if key}
     )
-    picked_up = session_supervision.picked_up_by_parent(
-        db,
-        account_id,
-        [
-            spawn.id
-            for spawn, outcome in rows
-            if outcome and outcome.state == "needs_owner" and spawn.parent_note_id
-        ],
-    )
     settled: dict[UUID, tuple[str, str]] = {}
     for spawn, outcome in rows:
         keys = pulls.get(spawn.id)
@@ -380,11 +371,6 @@ def _settled(
                 "Its pull request is merged or closed"
                 if one
                 else "Its pull requests are merged or closed",
-            )
-        elif spawn.id in picked_up:
-            settled[spawn.id] = (
-                "picked_up",
-                "The session that started it picked this up",
             )
         elif outcome is None and spawn.exit_code == 0 and not spawn.exit_signal:
             settled[spawn.id] = ("exited_normally", "Exited normally without a report")

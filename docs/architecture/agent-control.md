@@ -141,8 +141,8 @@ something newer, or its task is started again. Rows stay 30 days.
 Every waiting row says who asked (`asker`: `waiting`, `running`, `ended` or
 `unknown`) and whether the caller may close it without deciding (`can_dismiss`).
 A worker row that needs nobody any more carries `settled` with a reason: its
-pull requests are closed, the parent session took it up, the worker exited
-normally, or it is older than 7 days. Settled rows are in no count but
+pull requests are closed (`work_closed`), the worker exited normally
+(`exited_normally`), or it is older than 7 days (`old`). Settled rows are in no count but
 `earlier`, and the Inbox lists them under "Earlier".
 
 `POST /api/v1/console/inbox/dismiss` closes up to 200 rows, each named by its id

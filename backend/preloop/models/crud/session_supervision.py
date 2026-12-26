@@ -957,63 +957,6 @@ def closed_pull_requests(
     )
 
 
-def picked_up_by_parent(
-    db: Session, account_id: str, spawn_ids: Collection[UUID]
-) -> set[UUID]:
-    """Invocations whose news the parent handled with a person since.
-
-    The parent session took the note about this worker into a turn, and a
-    person has prompted that session after that. Reads one session from the
-    moment of the note on, and stops at the first prompt.
-
-    Args:
-        db: Database session.
-        account_id: Account of the invocations.
-        spawn_ids: Invocations to check.
-
-    Returns:
-        The ids of those that were picked up.
-    """
-    if not spawn_ids:
-        return set()
-    from .runtime_session_activity import prompt_boundary
-
-    spawn, note = models.SessionSpawn, models.AgentControlCommand
-    activity = models.RuntimeSessionActivity
-    prompted = (
-        select(activity.id)
-        .where(
-            activity.account_id == spawn.account_id,
-            activity.runtime_session_id == spawn.parent_session_id,
-            activity.timestamp > note.acked_at,
-            prompt_boundary(),
-            # A subagent that starts writes a prompt row as well.
-            func.coalesce(activity.metadata_["subagent"].astext, "false") != "true",
-        )
-        .correlate(spawn, note)
-        .exists()
-    )
-    return set(
-        db.scalars(
-            select(spawn.id)
-            .join(
-                note,
-                and_(
-                    note.account_id == spawn.account_id,
-                    note.command_id == spawn.parent_note_id,
-                ),
-            )
-            .where(
-                spawn.account_id == account_id,
-                spawn.id.in_(spawn_ids),
-                note.kind == "note",
-                note.acknowledged_turn_id.is_not(None),
-                prompted,
-            )
-        )
-    )
-
-
 def owned_sessions(
     db: Session, account_id: str, owner_id: UUID, session_ids: Sequence[UUID]
 ) -> set[UUID]:

@@ -385,7 +385,7 @@ def test_what_needs_nobody_any_more_moves_to_earlier(
     add: Callable[..., Worker],
     parent: models.RuntimeSession,
 ) -> None:
-    """Closed work, a picked up question and age settle a row, with a reason."""
+    """Closed work and age settle a row, with a reason."""
     now = utcnow()
     urls = [f"https://github.com/example/repo/pull/{n}" for n in (1, 2)]
     for number, state in ((1, "merged"), (2, "open")):

@@ -339,8 +339,8 @@ later session can still use stay open.
 
 Worker questions and failures that need nobody any more move to **Earlier**,
 below the Inbox list, each with its reason: the pull requests are closed, the
-parent session took the question up, the worker exited normally, or the item is
-older than seven days. They are in no other count.
+worker exited normally, or the item is older than seven days. They are in no
+other count.
 
 ---
 
