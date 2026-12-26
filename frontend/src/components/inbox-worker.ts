@@ -226,6 +226,11 @@ export class InboxWorker extends LitElement {
           align-items: center;
           min-height: 44px;
         }
+        /* Part of a sentence: it wraps with it, and stays easy to press. */
+        #reader a {
+          display: inline;
+          padding-block: 12px;
+        }
       }
     `,
   ];
