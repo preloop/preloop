@@ -130,7 +130,7 @@ policy. See [measurements and limitations](mcp-presentation-benchmark.md).
 
 ## Enable reviewed changes
 
-Writes are disabled by default. Start with a test tenant. Configure
+Writes are disabled by default. A write-only tenant can omit the read map. Start with a test tenant. Configure
 `PRELOOP_CODE_WRITES` as a JSON map of account to server to upstream
 operation to required version field. For example,
 
@@ -161,11 +161,14 @@ upstream. Use an agent API key or OAuth client with a human owner.
    for a write pauses until the owner decides. Only an approved operation
    can supply the next result. The console sends the current digest and
    decision to `POST /api/v1/mcp/executions/{execution_id}/decision`.
-4. Each decision has up to 60 seconds. The whole workflow has 100 seconds
+4. Each decision has up to 60 seconds. Once approved, revalidation and
+   dispatch can use the remaining workflow time. The whole workflow has 100 seconds
    and 32 operations including reads. The worker slot stays reserved during
    review. Disconnecting does not signal cancellation. Cancel explicitly.
    Process loss ends the live continuation. Poll status to reconcile it.
-5. The same request ID and inputs return a receipt. Conflicting requests
+5. A refreshed OAuth token for the same owner and client can retrieve or
+   cancel a receipt. Live calls still verify the original credential.
+   The same request ID and inputs return a receipt. Conflicting requests
    fail. Never retry an unknown write with a different ID. Inspect the
    destination and reconcile the affected rows using their correlation IDs.
    Earlier effects can remain after a denial, cancellation or failure.

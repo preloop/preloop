@@ -354,7 +354,7 @@ async def test_concurrent_admission_and_claim(
 
 
 @pytest.mark.asyncio
-async def test_expiry_during_dispatch_preserves_receipt(
+async def test_timely_decision_survives_late_poll_and_preflight(
     owner: UserContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     human = UserContext(owner.user_id, owner.account_id, "console")
@@ -362,22 +362,48 @@ async def test_expiry_during_dispatch_preserves_receipt(
     trace = await traces.begin(owner, "source", {}, str(request), mode="plan")
     calls = [_write(), _write()]
     digest = await trace.propose(calls)
-    await traces.decide(human, request, digest, True)
+    monkeypatch.setattr(traces, "datetime", _ReviewClock)
+    monkeypatch.setattr(_ReviewClock, "seconds", 59)
+    approved = await traces.decide(human, request, digest, True)
+    assert approved and approved.approval
+    monkeypatch.setattr(_ReviewClock, "seconds", 65)
+    assert await trace.decision() == "approved"
+    status = await traces.status(human, request)
+    assert status and status.state == "running" and status.approval == approved.approval
     child = await trace.claim_write(calls[0], index=0, digest=digest)
-    with monkeypatch.context() as clock:
-        clock.setattr(traces, "datetime", _AfterReview)
-        await trace.record(child)
-        with pytest.raises(traces.TraceExpiredError):
-            await trace.claim_write(calls[1], index=1, digest=digest)
-        assert await trace.finish("expired", {}) == "expired"
+    await trace.record(child)
+    monkeypatch.setattr(_ReviewClock, "seconds", 101)
+    assert await trace.decision() == "expired"
+    with pytest.raises(traces.TraceExpiredError):
+        await trace.claim_write(calls[1], index=1, digest=digest)
+    assert await trace.finish("expired", {}) == "expired"
     status = await traces.status(human, request)
     assert status and [c.state for c in status.children] == ["completed", "skipped"]
 
 
-class _AfterReview(datetime):
+@pytest.mark.asyncio
+async def test_late_decision_rejected_before_workflow_deadline(
+    owner: UserContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    human = UserContext(owner.user_id, owner.account_id, "console")
+    request = uuid4()
+    trace = await traces.begin(owner, "source", {}, str(request), mode="interactive")
+    digest = await trace.propose([_write()])
+    monkeypatch.setattr(traces, "datetime", _ReviewClock)
+    monkeypatch.setattr(_ReviewClock, "seconds", 61)
+    assert await trace.decision() == "expired"
+    with pytest.raises(traces.TraceConflictError):
+        await traces.decide(human, request, digest, True)
+    result = await traces.status(human, request)
+    assert result and result.state == "expired"
+
+
+class _ReviewClock(datetime):
+    seconds = 0
+
     @classmethod
-    def now(cls, tz: tzinfo | None = None) -> "_AfterReview":
-        return super().now(tz) + timedelta(seconds=65)
+    def now(cls, tz: tzinfo | None = None) -> "_ReviewClock":
+        return super().now(tz) + timedelta(seconds=cls.seconds)
 
 
 @pytest.mark.asyncio
@@ -397,3 +423,25 @@ async def test_hold_closed_before_claim(owner: UserContext, cancel: bool) -> Non
     with pytest.raises(traces.TraceConflictError):
         await traces.decide(human, request, digest, True)
     assert await trace.finish("denied", {}) == result.state
+
+
+@pytest.mark.asyncio
+async def test_oauth_rotation_for_receipts_only(owner: UserContext) -> None:
+    caller = UserContext(
+        owner.user_id, owner.account_id, "test", oauth_client_id="application"
+    )
+    caller.oauth_token_id = uuid4()
+    caller.requester_session_digest = "first"
+    key = uuid4()
+    await traces.begin(caller, "script", {}, str(key), mode="plan")
+    caller.oauth_token_id = uuid4()
+    caller.requester_session_digest = "second"
+    assert await traces.status(caller, key)
+    assert (await traces.begin(caller, "script", {}, str(key), mode="plan")).duplicate
+    caller.oauth_client_id = "other"
+    assert await traces.status(caller, key, cancel=True) is None
+    with pytest.raises(traces.TraceConflictError):
+        await traces.begin(caller, "script", {}, str(key), mode="plan")
+    caller.oauth_client_id = "application"
+    cancelled = await traces.status(caller, key, cancel=True)
+    assert cancelled and cancelled.cancel_requested

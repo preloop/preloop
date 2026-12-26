@@ -171,12 +171,10 @@ class Changes:
         from preloop.services import mcp_code_trace as traces
 
         digest = await self._trace.propose(calls, ttl_seconds=_REVIEW_SECONDS)
-        try:
-            async with asyncio.timeout(_REVIEW_SECONDS):
-                while (decision := await self._trace.decision()) == "pending":
-                    await asyncio.sleep(0.5)
-        except TimeoutError:
-            raise CodeWorkerError("expired") from None
+        # The locked decision timestamp determines timeliness. A final poll
+        # can land after the review window within the gateway's workflow limit.
+        while (decision := await self._trace.decision()) == "pending":
+            await asyncio.sleep(0.5)
         if decision == "cancelled":
             raise traces.TraceCancelledError
         if decision == "expired":
