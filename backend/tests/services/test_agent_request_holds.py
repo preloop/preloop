@@ -20,7 +20,7 @@ import anyio
 import pytest
 from fastapi import Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import agent_panel
@@ -36,7 +36,12 @@ from preloop.models.crud import (
 from preloop.plugins.base import get_plugin_manager
 from preloop.services import builtin_conversation as agent
 from preloop.services import model_gateway_budget_enforcer as budget
-from preloop.services import ai_model_provider, openai_gateway
+from preloop.services import (
+    agent_guide,
+    agent_plans,
+    ai_model_provider,
+    openai_gateway,
+)
 from preloop.services.flow_runtime_token import create_flow_runtime_token
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.model_gateway_budget_enforcer import ModelGatewayBudgetEnforcer
@@ -650,7 +655,7 @@ def test_unfinished_hold_expires_and_can_still_settle(
     assert longest < ledger.HOLD_SECONDS
     db, service = chat.fx.db, chat.service()
     key = budget.reserve_agent_request(
-        db, service.auth_context, chat.model, chat.body()
+        db, service.auth_context, chat.model, chat.body("x" * 30_000)
     )
     assert key
     (hold,) = chat.holds()
@@ -716,7 +721,26 @@ def _report(chat: Chat, **fields: Any) -> None:
     flow_conversation.runtime_turn(
         chat.fx.db,
         chat.fx.db.merge(chat.row),
-        **{"turn": 1, "answer": "", "finished": True, "error": True, **fields},
+        **{
+            "turn": 1,
+            "answer": "",
+            "finished": True,
+            "error": True,
+            "keep": True,
+            **fields,
+        },
+    )
+
+
+def _say(chat: Chat, text: str = "Go on") -> Any:
+    """Send a follow-up the way the panel does."""
+    body = {
+        "request_id": str(uuid4()),
+        "model_id": str(chat.model.id),
+        "message": text,
+    }
+    return chat.fx.client.post(
+        f"/api/v1/agent/conversations/{chat.row.id}/messages", json=body
     )
 
 
@@ -738,11 +762,17 @@ def test_failed_turn_leaves_room_for_the_next(chat: Chat) -> None:
     assert chat.totals()[1] == 0
     _report(chat, reason="model_unavailable")
     events = _events(chat)
-    assert events["state"] == "failed" and not events["pending_turn"]
+    assert events["state"] == "waiting" and not events["pending_turn"]
+    assert events["messages"][-1]["status"] == "failed"
     assert "could not be reached" in events["notice"]
     assert chat.fx.state()["available"]
-    second = Chat(chat.fx, chat.model, chat.provider)
-    answer = second.ask()
+    # The same conversation takes the next message, and its workspace answers.
+    before = chat.row.execution_id
+    sent = _say(chat)
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["state"] == "working" and sent.json()["turns"] == 2
+    assert sent.json()["execution_id"] == str(before)
+    answer = chat.ask()
     assert answer.status_code == 200 and "Hello" in answer.text
 
 
@@ -774,19 +804,111 @@ def test_full_day_is_refused_before_and_after_send(chat: Chat) -> None:
     assert refused.status_code == 403
     assert "resets at midnight UTC" in refused.json()["detail"]
     assert "Models" in refused.json()["detail"]
+    # Some of the amount is left, so nobody is told that it is used up.
+    assert "used up" not in refused.json()["detail"]
 
     running = chat.ask("x" * 40_000)
     assert running.status_code == 429
     assert 0 < int(running.headers["retry-after"]) <= 86_401
     _report(chat, reason="daily_cap")
     events = _events(chat)
-    assert events["state"] == "failed"
+    assert events["state"] == "waiting"
     assert events["notice"] == flow_conversation.TURN_FAILURES["daily_cap"]
     # The stopped run knows less than its turn and must not replace the reason.
     run = db.get(models.FlowExecution, chat.row.execution_id)
     run.status, run.error_message = "FAILED", "PRELOOP_CONVERSATION_FAILED OSError"
     db.commit()
     assert _events(chat)["notice"] == flow_conversation.TURN_FAILURES["daily_cap"]
+    refused = _say(chat)
+    assert refused.status_code == 403 and "midnight UTC" in refused.json()["detail"]
+    # The day has room again, for example after an admin raised the amount.
+    hold.measured = Decimal(0)
+    db.commit()
+    sent = _say(chat)
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["id"] == str(chat.row.id) and sent.json()["turns"] == 2
+
+
+def test_follow_up_the_day_cannot_fund_is_refused_before_it_is_admitted(
+    chat: Chat,
+) -> None:
+    """Room for a short first request is not room for a long conversation."""
+    db = chat.fx.db
+    chat.provider.details = {"prompt_tokens": 20_000}
+    assert chat.ask("x" * 60_000).status_code == 200
+    _report(chat, answer="Hello", error=False)
+    (hold,) = chat.holds()
+    opening = budget.opening_agent_cost(chat.model)
+    assert hold.maximum > opening
+    hold.measured = 1 - (hold.maximum + opening) / 2
+    db.commit()
+    assert chat.fx.state()["available"]
+    runs = db.scalar(select(func.count(models.FlowExecution.id)))
+    started = time.monotonic()
+    refused = _say(chat)
+    assert time.monotonic() - started < 1
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == flow_conversation.TURN_FAILURES["daily_cap"]
+    events = _events(chat)
+    assert (events["state"], events["turns"]) == ("waiting", 1)
+    assert events["messages"][0]["answer"] == "Hello"
+    assert db.scalar(select(func.count(models.FlowExecution.id))) == runs
+    # A new conversation sends less, and the amount still has room for it.
+    assert chat.fx.state()["available"]
+
+
+def test_turn_in_line_is_refused_once_the_day_is_full(chat: Chat) -> None:
+    """Nobody waits for a workspace that could only refuse them."""
+    db = chat.fx.db
+    assert chat.ask().status_code == 200
+    other = chat.fx.start("Name what waits for me")
+    db.commit()
+    run = db.get(models.FlowExecution, other.execution_id)
+    run.status, run.orchestrator_worker_id = "PENDING", None
+    run.launch_requested_at = run.agent_session_reference = None
+    db.commit()
+    first = db.merge(chat.row)
+    # Room is left: the turn keeps its place.
+    agent.release_unfunded(db, first)
+    db.refresh(other)
+    assert other.state == "starting"
+    (hold,) = chat.holds()
+    hold.measured = Decimal(1)
+    db.commit()
+    agent.release_unfunded(db, first)
+    db.refresh(other)
+    db.refresh(run)
+    assert other.state == "stopped" and not other.end_requested
+    assert other.notice == flow_conversation.TURN_FAILURES["daily_cap"]
+    assert run.status not in {"PENDING", "STARTING", "RUNNING", "INITIALIZING"}
+    (turn,) = flow_conversation.messages(db, other.id)
+    assert turn.status == "failed" and turn.text == "Name what waits for me"
+
+
+def test_last_request_of_a_turn_is_its_answer(chat: Chat) -> None:
+    """The person gets what was found and a next step, not a refusal."""
+    limit = agent_plans.LIMITS.model_requests
+    tool = {"type": "function", "function": {"name": "search", "parameters": {}}}
+    assert flow_conversation.count_turn(
+        chat.fx.db, chat.row.id, 1, "model_requests", limit=limit, amount=limit - 2
+    )
+    assert chat.ask(tools=[tool]).status_code == 200
+    earlier = chat.provider.bodies[-1]
+    assert len(earlier["messages"]) == 1 and "tool_choice" not in earlier
+    # A failed attempt is repeated as it was, without counting again.
+    chat.provider.script = [503]
+    assert chat.ask(tools=[tool]).status_code == 200
+    for sent in chat.provider.bodies[-2:]:
+        assert sent["tool_choice"] == "none" and sent["tools"] == [tool]
+        assert [m["content"] for m in sent["messages"]] == ["Help me", budget.LAST_STEP]
+    refused = chat.ask(tools=[tool])
+    assert refused.is_client_error
+    assert "limit of model requests" in refused.json()["error"]["message"]
+    _report(chat, reason="request_limit", answer="You have two agents.")
+    events = _events(chat)
+    assert events["state"] == "waiting"
+    assert events["messages"][-1]["answer"] == "You have two agents."
+    assert "Ask again to go on" in events["notice"]
 
 
 def test_run_that_dies_silently_is_shown_as_failed(chat: Chat) -> None:
@@ -798,11 +920,24 @@ def test_run_that_dies_silently_is_shown_as_failed(chat: Chat) -> None:
     run.runtime_launch_name = "example"
     db.commit()
     events = _events(chat)
-    assert events["state"] == "failed" and events["messages"][-1]["status"] == "failed"
-    assert "Start a new conversation" in events["notice"]
+    assert events["state"] == "stopped"
+    assert events["messages"][-1]["status"] == "failed"
+    assert "Ask again" in events["notice"]
     db.expire_all()
     # Reading changes nothing.
-    assert db.get(models.FlowConversation, chat.row.id).state != "failed"
+    row = db.get(models.FlowConversation, chat.row.id)
+    assert row.state in {"starting", "working"}
+    # The next message starts a new workspace that is told what came before.
+    lost = row.execution_id
+    sent = _say(chat, "And now?")
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["id"] == str(chat.row.id)
+    assert sent.json()["execution_id"] != str(lost)
+    assert [m["status"] for m in sent.json()["messages"]] == ["failed", "pending"]
+    db.expire_all()
+    told = agent_guide.history(db, db.get(models.FlowConversation, chat.row.id))
+    assert "Person: Help me\n\nYou: (no answer)" in told
+    assert "And now?" not in told
 
 
 @pytest.mark.parametrize(

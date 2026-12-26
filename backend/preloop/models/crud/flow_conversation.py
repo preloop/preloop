@@ -5,7 +5,16 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, case, func, or_, select, tuple_
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    case,
+    func,
+    or_,
+    select,
+    tuple_,
+    update,
+)
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
 
@@ -389,7 +398,7 @@ def count_turn(
     *,
     limit: int,
     amount: int = 1,
-) -> bool:
+) -> int:
     """Count against one bound of a turn, serialized across workers.
 
     Args:
@@ -401,20 +410,20 @@ def count_turn(
         amount: How much this call adds.
 
     Returns:
-        False, with nothing counted, when the turn is unknown or the amount
-        would pass the limit.
+        The new total. Zero, with nothing counted, when the turn is unknown
+        or the amount would pass the limit.
     """
     message = _turn(db, conversation_id, turn, lock=True)
     if message is None:
-        return False
+        return 0
     usage = dict(message.agent_usage or {})
     total = int(usage.get(key, 0)) + amount
     if total > limit:
-        return False
+        return 0
     usage[key] = total
     message.agent_usage = usage
     db.commit()
-    return True
+    return total
 
 
 def record_turn_entry(
@@ -553,6 +562,7 @@ def admit(
     model request that read the message.
     """
     row.broker_session = broker_session
+    row.stop_reason = None
     row.turns += 1
     row.state = "starting" if starting else "working"
     row.notice = (
@@ -670,43 +680,131 @@ def _apply(row: models.FlowConversation, changes: dict[str, object]) -> None:
 #: code the runtime reports. The runtime sends the code, never the words.
 TURN_FAILURES = {
     "daily_cap": (
-        "Today's amount for the Preloop agent is used up. It resets at midnight "
-        "UTC. To continue now, use a model with your own API key in Models and "
-        "start a new conversation."
+        "What is left of today's amount for the Preloop agent does not cover "
+        "another answer. It resets at midnight UTC. To continue now, set a model "
+        "with your own API key in Models and start a new conversation."
     ),
     "daily_held": (
         "Other requests in progress are using the rest of today's amount for the "
-        "Preloop agent. Start a new conversation in a few minutes."
+        "Preloop agent. Ask again in a few minutes."
     ),
     "allowance": (
-        "The account allowance and any prepaid credit cannot cover this turn. To "
-        "continue, add credit or set your own model in Models, then start a new "
+        "The account allowance and any prepaid credit cannot cover this turn. Add "
+        "credit and ask again, or set your own model in Models and start a new "
         "conversation."
     ),
     "budget": (
         "A budget on this account stopped this turn. An account admin can review "
-        "it in Budgets."
+        "it in Budgets. Then ask again."
     ),
     "request_limit": (
-        "This turn reached its limit of model requests. Start a new conversation "
-        "and ask for a smaller step."
+        "This question took more steps than one turn allows. Ask again to go on "
+        "from here, or ask for one part of it."
     ),
     "model_unavailable": (
-        "The model could not be reached. Start a new conversation to try again, "
-        "or choose another model in Models."
+        "The model could not be reached. Ask again in a moment, or choose another "
+        "model in Models."
     ),
 }
 
 
-def fail_dispatch(db: Session, row: models.FlowConversation, notice: str) -> None:
-    """Keep the admitted turn and any committed execution visible after refusal."""
+def restartable(row: models.FlowConversation) -> bool:
+    """Whether a private conversation without a workspace takes a new message.
+
+    Only the turn failed. A conversation that ended or used up its own limits
+    stays closed.
+    """
+    return (
+        row.state in {"stopped", "failed"}
+        and not row.end_requested
+        and row.stop_reason != "limit"
+        and row.turns < row.max_turns
+    )
+
+
+def fail_open_turn(db: Session, row: models.FlowConversation) -> None:
+    """Close a turn whose run is gone, uncommitted. No runtime will do it."""
+    message = models.FlowConversationMessage
+    db.execute(
+        update(message)
+        .where(
+            message.conversation_id == row.id,
+            message.status.in_(("pending", "working", STOPPING)),
+        )
+        .values(
+            status=case((message.status == STOPPING, "interrupted"), else_="failed")
+        )
+        .execution_options(synchronize_session="fetch")
+    )
+
+
+def waiting_in_line(
+    db: Session, row: models.FlowConversation
+) -> list[models.FlowConversation]:
+    """Lock this person's other turns whose run has not started yet."""
+    thread = models.FlowConversation
+    return list(
+        db.scalars(
+            select(thread)
+            .where(
+                thread.account_id == row.account_id,
+                thread.flow_id == row.flow_id,
+                thread.owner_user_id == row.owner_user_id,
+                thread.id != row.id,
+                thread.state == "starting",
+                thread.turns > 0,
+                thread.end_requested.is_(False),
+            )
+            .order_by(thread.created_at)
+            .limit(20)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+    )
+
+
+def refuse_unstarted(db: Session, row: models.FlowConversation, reason: str) -> bool:
+    """Fail a turn that still waits in line, and keep its conversation.
+
+    Args:
+        db: Database session.
+        row: The conversation, locked by the caller.
+        reason: Why it cannot run, a key of ``TURN_FAILURES``.
+
+    Returns:
+        False when a worker already has its run, which then reports itself.
+    """
+    if not _withdraw_run(db, row):
+        return False
+    fail_open_turn(db, row)
+    earlier = _turn(db, row.id, row.turns - 1, lock=False)
+    if earlier and earlier.execution_id:
+        row.execution_id = earlier.execution_id
+    save(
+        db,
+        row,
+        state="stopped",
+        notice=TURN_FAILURES[reason],
+        stop_reason=reason,
+        idle_deadline=None,
+    )
+    return True
+
+
+def fail_dispatch(
+    db: Session, row: models.FlowConversation, notice: str, *, keep: bool = False
+) -> None:
+    """Keep the admitted turn and any committed execution visible after refusal.
+
+    ``keep`` leaves the conversation open for the next message.
+    """
     db.query(models.FlowConversationMessage).filter_by(
         conversation_id=row.id, turn=row.turns, status="pending"
     ).update({"status": "failed"})
     save(
         db,
         row,
-        state="failed",
+        state="stopped" if keep else "failed",
         notice=notice,
         stop_reason="dispatch_failed",
         idle_deadline=None,
@@ -816,6 +914,7 @@ def runtime_turn(
     activity: Activity | None = None,
     tool: str | None = None,
     replaced: bool = False,
+    keep: bool = False,
 ) -> None:
     """Persist a retryable answer snapshot and release the input gate.
 
@@ -831,6 +930,7 @@ def runtime_turn(
         activity: The step the runtime reports.
         tool: The tool it uses at that step.
         replaced: The server wrote this answer, not the model.
+        keep: A failed turn leaves the conversation open for the next message.
 
     Raises:
         ValueError: The turn is not the active one, or cannot be interrupted.
@@ -866,13 +966,15 @@ def runtime_turn(
             close_holds(db, row)
         row.broker_session = None
     if error:
-        row.state = "failed"
         row.notice = TURN_FAILURES.get(
             reason or "",
-            "The agent could not finish this turn. Start a new conversation.",
+            "The agent could not finish this turn. "
+            + ("Ask again." if keep else "Start a new conversation."),
         )
         row.stop_reason = reason if reason in TURN_FAILURES else "failed"
-    elif finished:
+    if error and not keep:
+        row.state = "failed"
+    elif finished or error:
         if row.turns >= row.max_turns or row.end_requested:
             row.end_requested = True
             row.stop_reason = "turn_limit" if row.turns >= row.max_turns else "ended"
@@ -883,9 +985,10 @@ def runtime_turn(
             )
         else:
             row.state = "waiting"
-            row.notice = (
-                "Waiting for you. The container will stop after the idle timeout."
-            )
+            if not error:
+                row.notice = (
+                    "Waiting for you. The container will stop after the idle timeout."
+                )
             row.idle_deadline = datetime.now(UTC) + timedelta(
                 seconds=row.idle_timeout_seconds
             )

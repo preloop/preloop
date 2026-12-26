@@ -655,6 +655,54 @@ def _unavailable(state: dict[str, Any]) -> HTTPException:
     )
 
 
+def _short_of(
+    db: Session, row: models.FlowConversation, state: dict[str, Any]
+) -> str | None:
+    """Name what stands in the way of this conversation's next request.
+
+    A request sends the whole conversation, so the next one is bounded by at
+    least as much as the last one. Checking that before Send spares a person
+    the wait for a workspace that could only refuse them.
+    """
+    if state["remaining_usd"] is None or not state["model_capped"]:
+        return None
+    needed = agent_reservation.last_maximum(db, row)
+    if needed is None or needed <= state["remaining_usd"]:
+        return None
+    fits = state["spent_usd"] + needed <= state["daily_usd"]
+    return "daily_held" if fits else "daily_cap"
+
+
+def has_room(db: Session, row: models.FlowConversation, state: dict[str, Any]) -> bool:
+    """Whether the day can still hold the next request of this conversation."""
+    return _short_of(db, row, state) is None
+
+
+def require_room(
+    db: Session, row: models.FlowConversation, state: dict[str, Any]
+) -> None:
+    """Refuse a message at once when the day cannot hold its first request."""
+    if reason := _short_of(db, row, state):
+        raise HTTPException(403, flow_conversation.TURN_FAILURES[reason])
+
+
+def release_unfunded(db: Session, row: models.FlowConversation) -> None:
+    """Refuse this person's turns in line once a finished one filled the day.
+
+    Args:
+        db: A session with nothing uncommitted.
+        row: The conversation whose turn just ended.
+    """
+    waiting = flow_conversation.waiting_in_line(db, row)
+    user = crud_user.get(db, id=row.owner_user_id) if waiting else None
+    if user:
+        state = eligibility(db, user)
+        if state["reason"] == "daily_cap" and state["limit_cause"] == "spent":
+            for other in waiting:
+                flow_conversation.refuse_unstarted(db, other, "daily_cap")
+    db.commit()
+
+
 def start_host(db: Session, user: models.User, model_id: UUID) -> models.Flow:
     """Resolve the host under the account lock, materializing only on Send."""
     policy = agent_settings.get(db, user.account_id, lock=True)

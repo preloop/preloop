@@ -248,7 +248,7 @@ def test_owner_reservation_and_daily_refusal(
         reserve.assert_called_once_with(db, row, MAXIMUM, extend=None)
         override.assert_not_called()
         # Each request counts against the turn before any money is reserved.
-        count.assert_called_once_with(db, row.id, row.turns, "model_requests", limit=12)
+        count.assert_called_once_with(db, row.id, row.turns, "model_requests", limit=16)
         count.return_value = False
         with pytest.raises(BudgetDenialError, match="limit of model requests"):
             budget.reserve_agent_request(db, auth, model, {})

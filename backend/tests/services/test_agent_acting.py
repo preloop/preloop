@@ -1158,7 +1158,7 @@ async def test_direct_bound_read_size_and_daily_changes(
 def test_model_requests_and_money_stop_across_sessions(
     desk: Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Limits: twelve model requests a turn, and one daily amount for all."""
+    """Limits: a number of model requests a turn, and one daily amount for all."""
     _deployment_pays(desk)
     _reader(monkeypatch, {"kind": "question", "changes": []})
     desk.open("How many flows do I have?")
@@ -1176,12 +1176,12 @@ def test_model_requests_and_money_stop_across_sessions(
         ledger.settle(desk.rig.db, entry, Decimal("0.001"))
     with pytest.raises(BudgetDenialError, match="model requests"):
         reserve_agent_request(desk.rig.db, auth, desk.rig.model, {})
-    assert desk.usage()["model_requests"] == 12
+    assert desk.usage()["model_requests"] == agent_plans.LIMITS.model_requests
     # A second conversation shares the person's day.
     assert desk.row
     other = desk.rig.start("And how many runs?")
     spent, _ = ledger.day_totals(desk.rig.db, other.account_id, desk.rig.user.id)
-    assert Decimal(0) < spent < Decimal("0.02")
+    assert Decimal(0) < spent < Decimal("0.03")
     held = ledger.reserve(desk.rig.db, other, Decimal("0.95"))
     # Refused because of a reservation, and says so: nothing more was spent.
     with pytest.raises(ValueError) as reserved:
