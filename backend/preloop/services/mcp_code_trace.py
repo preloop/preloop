@@ -67,6 +67,7 @@ class _Review(Approval):
     """Encrypted record with canonical calls including the upstream binding."""
 
     frozen: list[str]
+    dispatch_deadline: datetime | None = None
     decided_at: datetime | None = None
     decided_by: str | None = None
 
@@ -202,6 +203,22 @@ def _project(
     return result
 
 
+def _receipt_identity(identity: dict[str, str | None]) -> dict[str, str | None]:
+    """Permit receipt recovery after OAuth rotation, never live dispatch."""
+    if (
+        identity.get("user_id")
+        and identity.get("oauth_client_id")
+        and identity.get("oauth_token_id")
+        and not identity.get("api_key_id")
+    ):
+        return {
+            key: value
+            for key, value in identity.items()
+            if key not in {"oauth_token_id", "requester_session_digest"}
+        }
+    return identity
+
+
 def _authorized(owner: dict[str, str | None], caller: UserContext) -> bool:
     current = _identity(caller)
     if current["user_id"] != owner["user_id"]:
@@ -210,11 +227,15 @@ def _authorized(owner: dict[str, str | None], caller: UserContext) -> bool:
     # credentials never acquire that broader authority via a shared owner.
     if _human(caller):
         return True
-    return all(
-        current[k] == owner.get(k)
-        for k in current
-        if k not in {"requester_session_digest", "tool_set_slug"}
-    )
+
+    def principal(data: dict[str, str | None]) -> dict[str, str | None]:
+        return {
+            k: v
+            for k, v in _receipt_identity(data).items()
+            if v is not None and k not in {"requester_session_digest", "tool_set_slug"}
+        }
+
+    return principal(current) == principal(owner)
 
 
 def _error(code: str | None) -> str | None:
@@ -290,10 +311,7 @@ def _recover(row: models.MCPCodeExecution) -> None:
             return
     now = datetime.now(UTC)
     if now >= _deadline(row) or (
-        row.reviews
-        and not any(c["state"] == "dispatched" for c in row.children)
-        and any(c["state"] == "planned" for c in row.children)
-        and now >= _reviews(row)[-1].expires_at
+        row.state == "awaiting_approval" and now >= _reviews(row)[-1].expires_at
     ):
         _complete(row, "expired" if row.mode != "read" else "unavailable")
 
@@ -399,7 +417,8 @@ class Trace:
             ):
                 raise TraceConflictError
             now = datetime.now(UTC)
-            expiry = min(_deadline(row), now + timedelta(seconds=ttl_seconds))
+            dispatch_deadline = _deadline(row)
+            expiry = min(dispatch_deadline, now + timedelta(seconds=ttl_seconds))
             frozen = [_canonical(call.model_dump(mode="json")) for call in calls]
             children = [
                 ChildReceipt(
@@ -425,6 +444,7 @@ class Trace:
                         row.mode,
                         row.limits,
                         expiry.isoformat(),
+                        dispatch_deadline.isoformat(),
                         [child.id for child in children],
                         frozen,
                     ]
@@ -433,6 +453,7 @@ class Trace:
             review = _Review(
                 digest=digest,
                 expires_at=expiry,
+                dispatch_deadline=dispatch_deadline,
                 state="pending",
                 frozen=frozen,
                 actor=row.identity["managed_agent_id"] or row.identity["user_id"] or "",
@@ -471,7 +492,10 @@ class Trace:
             if row.cancel_requested:
                 return "cancelled"
             review = _reviews(row)[-1]
-            if datetime.now(UTC) >= min(review.expires_at, _deadline(row)):
+            now = datetime.now(UTC)
+            if now >= _deadline(row) or (
+                review.state == "pending" and now >= review.expires_at
+            ):
                 return "expired"
             return review.state
 
@@ -489,6 +513,8 @@ class Trace:
             offset = len(row.children) - len(review.frozen) + index
             if (
                 review.state != "approved"
+                or review.decided_at is None
+                or review.decided_at >= review.expires_at
                 or review.digest != digest
                 or not 0 <= index < len(review.frozen)
                 or review.frozen[index] != _canonical(call.model_dump(mode="json"))
@@ -497,7 +523,11 @@ class Trace:
                 or row.children[offset]["approval_id"] != digest
             ):
                 raise TraceConflictError
-            if datetime.now(UTC) >= review.expires_at:
+            # Older reviews bound only the decision expiry. Do not extend
+            # their authority past the original signed window.
+            if datetime.now(UTC) >= min(
+                _deadline(row), review.dispatch_deadline or review.expires_at
+            ):
                 raise TraceExpiredError
             children = list(row.children)
             children[offset] = {
@@ -638,7 +668,8 @@ async def begin(
         if saved is None or (
             not created
             and (
-                saved.identity != _identity(caller)
+                _receipt_identity(saved.identity)
+                != _receipt_identity(_identity(caller))
                 or saved.mode != mode
                 or saved.source_digest != sha256(source.encode()).hexdigest()
                 or saved.limits != limits
@@ -713,8 +744,13 @@ async def decide(
             storage.save(db)
             raise TraceConflictError
         review = reviews[-1]
+        decided_at = datetime.now(UTC)
+        if decided_at >= min(review.expires_at, _deadline(row)):
+            _complete(row, "expired")
+            storage.save(db)
+            raise TraceConflictError
         review.state = "approved" if approved else "denied"
-        review.decided_at = datetime.now(UTC)
+        review.decided_at = decided_at
         review.decided_by = caller.user_id
         row.reviews = _REVIEWS.dump_json(reviews).decode()
         row.state = "running"

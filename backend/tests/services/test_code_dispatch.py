@@ -323,3 +323,22 @@ async def test_reviewed_changes(
         duplicate = await client.call_tool_mcp("execute", payload)
         assert json.loads(duplicate.content[0].text)["duplicate"]
         assert effects == [{"issue": 42, "version": 2}]
+
+
+def test_write_only_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from preloop.services.mcp_code_gateway import routes
+
+    account, server = str(uuid4()), str(uuid4())
+    monkeypatch.setenv(
+        "PRELOOP_CODE_WRITES",
+        json.dumps({account: {server: {"close_issue": "version"}}}),
+    )
+    monkeypatch.delenv("PRELOOP_CODE_READS", raising=False)
+    expected = {(server, "close_issue"): "versioned:version"}
+    assert routes(account) == expected
+    monkeypatch.setenv(
+        "PRELOOP_CODE_READS", json.dumps({"other": {"builtin": ["get_issue"]}})
+    )
+    assert routes(account) == expected
+    monkeypatch.setenv("PRELOOP_CODE_READS", json.dumps({account: []}))
+    assert not routes(account)
