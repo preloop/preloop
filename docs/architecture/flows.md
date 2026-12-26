@@ -1039,7 +1039,8 @@ direct upload for hosted checkpoints. A model that the deployment pays for also
 needs a price and a positive daily USD cap.
 
 Set `PRELOOP_AGENT_DEFAULT_ON=true` to enable accounts without a settings row.
-The first Send creates the policy and private flow under the account lock,
+The first Send, or the first workspace started ahead of it, creates the policy
+and private flow under the account lock,
 using `PRELOOP_AGENT_DAILY_USD` as the initial per-person cap on what the
 deployment pays. Reading eligibility
 creates neither. An explicit account setting always wins, including an admin's
@@ -1088,6 +1089,42 @@ gateway apply to both. The gateway first refuses any model other than the one
 bound to the conversation, then reads that stored row's owner and credentials, so nothing in a
 request can select the uncapped path. Calls without a price are recorded with an
 unknown cost.
+
+The container of a new conversation can start before the first Send. When a
+person focuses the panel's field or the box on Start, the console calls
+`POST /agent/workspace`. The server applies the same eligibility and model check
+as Send, and adds stricter capacity rules (`services/agent_workspace.py`): the
+account keeps a free slot, a worker keeps two, and at most
+`AGENT_WARM_WORKSPACES_MAX` unused workspaces wait on the instance (`0` turns
+this off). A refusal is not an error, because Send then starts the container.
+The row has the state `warm` and no turns, so conversation lists, sessions and
+open-work counts leave it out. It makes no model request, has no broker session
+and connects no tools until the first message claims it. The runtime ends it
+after two minutes without a message; writing on extends that to at most ten.
+Waiting time counts toward the conversation's wall-clock limit once claimed.
+
+The runtime reports the step of an open turn: connecting, thinking, a tool or
+writing. The server stores it as a fixed sentence in the conversation's notice
+(`services/conversation_progress.py`), and the panel's snapshot returns it as
+`progress` with the seconds since Send. No model or tool text enters it.
+
+`POST /agent/conversations/{id}/stop` gives up the open turn and keeps the
+conversation. The server marks the turn `stopping`, removes the person's broker
+session and closes its holds in one transaction, so the agent can no longer read
+or change the account in that turn. The runtime reads `interrupt` on its next
+poll, aborts the model request and reports the turn `interrupted`; the
+conversation then waits for the next message. A runtime from an earlier release
+ignores the request and finishes the turn without tools.
+
+A runtime takes one prompt at a time. A message sent during a turn is therefore
+queued in the panel, shown as waiting, and sent when the turn ends. The queue is
+in that view's memory only. It goes back to the draft when the conversation
+cannot take it, and it waits while a held call needs the person's decision.
+
+The conversation image is pinned by digest and already contains a tested
+OpenCode, so a start installs nothing. An operator's `OPENCODE_IMAGE`, an
+environment profile, a flow's own version pin and the version of a saved session
+still win; a missing version is then installed as before.
 
 Each turn binds the authenticated owner, thread, worker attempt and permitted
 effects before retrieval. The broker keeps the owner's encrypted session outside

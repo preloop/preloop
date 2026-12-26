@@ -39175,6 +39175,55 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agent/workspace:
+    post:
+      tags:
+      - Flow conversations
+      summary: Prepare Agent Workspace
+      description: 'Start a workspace while the person is still writing the first
+        message.
+
+
+        It makes no model request, is no conversation and stops by itself. A
+
+        refusal is not an error: Send works the same without it.'
+      operationId: prepare_agent_workspace_api_v1_agent_workspace_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentWorkspaceRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentWorkspace'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agent/conversations:
     post:
       tags:
@@ -39198,7 +39247,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AgentSend'
+              $ref: '#/components/schemas/AgentStart'
       responses:
         '200':
           description: Successful Response
@@ -39448,6 +39497,51 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ConversationSend'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agent/conversations/{conversation_id}/stop:
+    post:
+      tags:
+      - Flow conversations
+      summary: Stop Agent Turn
+      description: Stop the open turn; the conversation takes the next message after
+        it.
+      operationId: stop_agent_turn_api_v1_agent_conversations__conversation_id__stop_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: conversation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Conversation Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
       responses:
         '200':
           description: Successful Response
@@ -63088,6 +63182,43 @@ components:
       - onboarded
       title: AgentSighting
       description: One device where an agent type was seen.
+    AgentStart:
+      properties:
+        message:
+          type: string
+          maxLength: 65536
+          minLength: 1
+          title: Message
+        input_source:
+          type: string
+          enum:
+          - typed
+          - voice
+          title: Input Source
+          default: typed
+        request_id:
+          type: string
+          format: uuid
+          title: Request Id
+        model_id:
+          type: string
+          format: uuid
+          title: Model Id
+        workspace_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workspace Id
+      additionalProperties: false
+      type: object
+      required:
+      - message
+      - request_id
+      - model_id
+      title: AgentStart
+      description: The first message, and the workspace started for it if there is
+        one.
     AgentToolLimitView:
       properties:
         sets:
@@ -63201,6 +63332,32 @@ components:
       - device_count
       title: AgentVersionUse
       description: One version of an agent type in use, with its verdict.
+    AgentWorkspace:
+      properties:
+        workspace_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workspace Id
+      type: object
+      required:
+      - workspace_id
+      title: AgentWorkspace
+      description: The waiting workspace, or null when the first Send has to start
+        one.
+    AgentWorkspaceRequest:
+      properties:
+        model_id:
+          type: string
+          format: uuid
+          title: Model Id
+      additionalProperties: false
+      type: object
+      required:
+      - model_id
+      title: AgentWorkspaceRequest
+      description: Name the model whose payer the panel displayed.
     Allowance:
       properties:
         monthly:
@@ -97603,6 +97760,10 @@ components:
         pending_turn:
           type: boolean
           title: Pending Turn
+        progress:
+          anyOf:
+          - $ref: '#/components/schemas/PanelProgress'
+          - type: 'null'
         messages:
           items:
             $ref: '#/components/schemas/PanelMessage'
@@ -97731,6 +97892,36 @@ components:
       - status
       title: PanelMessage
       description: One admitted turn, keyed by its server id for merging across views.
+    PanelProgress:
+      properties:
+        phase:
+          type: string
+          enum:
+          - queued
+          - starting
+          - connecting
+          - thinking
+          - tool
+          - writing
+          - stopping
+          title: Phase
+        label:
+          type: string
+          title: Label
+        cold:
+          type: boolean
+          title: Cold
+        elapsed_seconds:
+          type: integer
+          title: Elapsed Seconds
+      type: object
+      required:
+      - phase
+      - label
+      - cold
+      - elapsed_seconds
+      title: PanelProgress
+      description: What the open turn is doing, in fixed words the server owns.
     PanelSuggestion:
       properties:
         id:
@@ -110003,6 +110194,22 @@ components:
           type: boolean
           title: Interrupted
           default: false
+        activity:
+          anyOf:
+          - type: string
+            enum:
+            - connecting
+            - thinking
+            - tool
+            - writing
+          - type: 'null'
+          title: Activity
+        tool:
+          anyOf:
+          - type: string
+            maxLength: 256
+          - type: 'null'
+          title: Tool
       type: object
       required:
       - turn

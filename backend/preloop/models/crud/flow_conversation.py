@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from preloop.models import models
 from preloop.schemas.flow_conversation import InteractiveSettings
+from preloop.services.conversation_progress import Activity, working_notice
 
 
 def _matching_execution() -> ColumnElement[bool]:
@@ -122,6 +123,7 @@ def list_conversations(
             thread.account_id == account_id,
             flow.account_id == account_id,
             visible,
+            started(),
             _matching_execution(),
         )
         .order_by(thread.created_at.desc(), thread.id.desc())
@@ -197,6 +199,71 @@ def page_checkpoints(
     }
 
 
+#: A workspace started before the person sent anything. It has no turns, so it
+#: is not a conversation: no list, count or limit of conversations includes it.
+WARM = "warm"
+#: The origin of such a row. The first message replaces it with the console.
+UNUSED = "workspace"
+WARM_READY = "The workspace is ready."
+#: How long an unused workspace waits, and the most one may be extended to.
+WARM_SECONDS = 120
+WARM_MAX_SECONDS = 600
+_LIVE_RUN = ("PENDING", "INITIALIZING", "STARTING", "RUNNING")
+
+
+def started() -> ColumnElement[bool]:
+    """Leave out workspaces nobody has written in, also after they ended."""
+    return models.FlowConversation.origin != UNUSED
+
+
+def warm_workspace(
+    db: Session, flow: models.Flow, owner_id: UUID
+) -> models.FlowConversation | None:
+    """Lock this person's unused, still running workspace, if there is one."""
+    thread, run = models.FlowConversation, models.FlowExecution
+    return db.scalar(
+        select(thread)
+        .join(run, run.id == thread.execution_id)
+        .where(
+            thread.account_id == flow.account_id,
+            thread.flow_id == flow.id,
+            thread.owner_user_id == owner_id,
+            thread.state == WARM,
+            thread.turns == 0,
+            thread.end_requested.is_(False),
+            thread.idle_deadline > datetime.now(UTC),
+            run.flow_id == flow.id,
+            run.stop_requested_at.is_(None),
+            run.status.in_(_LIVE_RUN),
+        )
+        .order_by(thread.created_at.desc())
+        .limit(1)
+        .with_for_update(of=thread)
+        .execution_options(populate_existing=True)
+    )
+
+
+def count_warm(db: Session) -> int:
+    """Count unused workspaces of every account, starting from active runs."""
+    thread, run = models.FlowConversation, models.FlowExecution
+    return (
+        db.scalar(
+            select(func.count())
+            .select_from(run)
+            .join(thread, and_(thread.execution_id == run.id, thread.state == WARM))
+            .where(run.status.in_(_LIVE_RUN))
+        )
+        or 0
+    )
+
+
+def extend_warm(db: Session, row: models.FlowConversation) -> None:
+    """Keep an unused workspace a little longer, within its fixed lifetime."""
+    limit = row.created_at.replace(tzinfo=UTC) + timedelta(seconds=WARM_MAX_SECONDS)
+    row.idle_deadline = min(limit, datetime.now(UTC) + timedelta(seconds=WARM_SECONDS))
+    db.commit()
+
+
 def messages(
     db: Session, conversation_id: UUID, *, after: int = 0, limit: int = 100
 ) -> list[models.FlowConversationMessage]:
@@ -232,8 +299,9 @@ def create(
     owner: models.User,
     policy: InteractiveSettings,
     origin: str = "console",
+    warm: bool = False,
 ) -> models.FlowConversation:
-    """Create a conversation in the caller's transaction."""
+    """Create a conversation, or a workspace that waits for one, uncommitted."""
     values = dict(
         id=conversation_id,
         account_id=flow.account_id,
@@ -242,10 +310,13 @@ def create(
         max_turns=policy.max_turns,
         idle_timeout_seconds=policy.idle_timeout_seconds,
         turns=0,
-        state="starting",
+        state=WARM if warm else "starting",
         notice="Starting your conversation.",
         end_requested=False,
-        origin=origin,
+        origin=UNUSED if warm else origin,
+        idle_deadline=datetime.now(UTC) + timedelta(seconds=WARM_SECONDS)
+        if warm
+        else None,
     )
     db.execute(
         insert(models.FlowConversation)
@@ -293,6 +364,43 @@ def admit(
     db.add(message)
     db.flush()
     return message
+
+
+def claim_warm(
+    db: Session,
+    row: models.FlowConversation,
+    *,
+    text: str,
+    request_id: UUID,
+    input_source: str,
+    broker_session: str | None,
+    intent: dict[str, object] | None,
+) -> None:
+    """Turn a waiting workspace into a conversation with its first turn.
+
+    The caller holds the row lock, so an idle stop and a Send cannot both win.
+    """
+    from .session_binding import bind_run
+
+    ready = row.notice == WARM_READY
+    row.origin = "console"
+    row.created_at = datetime.now(UTC).replace(tzinfo=None)
+    admit(
+        db,
+        row,
+        text=text,
+        request_id=request_id,
+        starting=False,
+        input_source=input_source,
+        broker_session=broker_session,
+        intent=intent,
+    )
+    if not ready:
+        row.state = "starting"
+        row.notice = "Starting your conversation."
+    db.flush()
+    bind_run(db, row.account_id, str(row.execution_id))
+    db.commit()
 
 
 def bind_execution(
@@ -359,6 +467,43 @@ def fail_dispatch(db: Session, row: models.FlowConversation, notice: str) -> Non
     )
 
 
+#: The person stopped this turn and its runtime has not confirmed it yet.
+STOPPING = "stopping"
+
+
+def stop_turn(db: Session, row: models.FlowConversation) -> bool:
+    """Ask the runtime to give up the open turn and keep the conversation.
+
+    The person's broker session goes first, so nothing the agent still attempts
+    in this turn can read or change the account.
+
+    Args:
+        db: Database session.
+        row: The conversation, locked by the caller.
+
+    Returns:
+        False when no turn is open, or it is already being stopped.
+    """
+    from .agent_settings import close_holds
+
+    if row.state not in {"starting", "working"} or row.end_requested:
+        return False
+    message = db.scalar(
+        select(models.FlowConversationMessage).where(
+            models.FlowConversationMessage.conversation_id == row.id,
+            models.FlowConversationMessage.turn == row.turns,
+            models.FlowConversationMessage.status.in_(("pending", "working")),
+        )
+    )
+    if message is None:
+        return False
+    message.status = STOPPING
+    close_holds(db, row)
+    row.broker_session = None
+    db.commit()
+    return True
+
+
 def runtime_turn(
     db: Session,
     row: models.FlowConversation,
@@ -368,6 +513,8 @@ def runtime_turn(
     finished: bool,
     error: bool,
     interrupted: bool = False,
+    activity: Activity | None = None,
+    tool: str | None = None,
 ) -> None:
     """Persist a retryable answer snapshot and release the input gate."""
     message = (
@@ -379,16 +526,17 @@ def runtime_turn(
         raise ValueError("This turn no longer belongs to the active runtime.")
     if message.status in {"completed", "failed", "interrupted"}:
         return
-    if interrupted and not row.end_requested:
-        raise ValueError("Only an ended conversation can interrupt its turn.")
+    stopping = message.status == STOPPING
+    if interrupted and not (row.end_requested or stopping):
+        raise ValueError("Nobody asked to interrupt this turn.")
     message.answer = answer
     message.status = "failed" if error else "completed" if finished else "working"
+    if stopping and not (finished or error):
+        message.status = STOPPING
     if interrupted:
         message.status = "interrupted"
     row.state = "working"
-    row.notice = (
-        "The agent is working. Wait for its answer before sending another message."
-    )
+    row.notice = working_notice(activity, tool)
     if finished or error:
         if row.broker_session and (
             error or row.turns >= row.max_turns or row.end_requested

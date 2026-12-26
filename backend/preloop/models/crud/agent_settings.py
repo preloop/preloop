@@ -287,6 +287,7 @@ def count_open_work(db: Session, person_id: UUID) -> tuple[int, int]:
     ).all()
     for user_id, account_id, flow_id in memberships:
         active, pending = _open_work(account_id, flow_id, user_id)
+        active = active.where(models.FlowConversation.origin != "workspace")
         conversations += (
             db.scalar(select(func.count()).select_from(active.subquery())) or 0
         )
@@ -332,7 +333,9 @@ def cancel(
             update(models.FlowConversationMessage)
             .where(
                 models.FlowConversationMessage.conversation_id == row.id,
-                models.FlowConversationMessage.status.in_(("pending", "working")),
+                models.FlowConversationMessage.status.in_(
+                    ("pending", "working", "stopping")
+                ),
             )
             .values(status="interrupted")
         )

@@ -136,6 +136,8 @@ def test_reviewed_console_writes_are_person_only() -> None:
         ("POST", "/api/v1/agent/conversations"),
         ("POST", "/api/v1/agent/conversations/{conversation_id}/messages"),
         ("POST", "/api/v1/agent/conversations/{conversation_id}/end"),
+        ("POST", "/api/v1/agent/conversations/{conversation_id}/stop"),
+        ("POST", "/api/v1/agent/workspace"),
         ("POST", "/api/v1/invitations/reviewed/create"),
         ("POST", "/api/v1/cost/reprice/reviewed"),
         ("POST", "/api/v1/mcp-servers/reviewed/create"),

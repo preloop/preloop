@@ -203,6 +203,20 @@ describe('Hosted conversation on Talk', () => {
     expect(indicator(root)!.textContent).to.contain('Working (1m 15s)');
   });
 
+  for (const [notice, words] of [
+    ['The agent is working. Using a tool: list issues.', 'Using a tool: list'],
+    ['The agent is working. Wait for its answer before sending.', 'Working ('],
+  ])
+    it(`names the step only when the notice carries one: ${words}`, async () => {
+      const el = await mount();
+      const root = await show(el, {
+        state: 'working',
+        notice,
+        idle_deadline: null,
+      });
+      expect(indicator(root)!.textContent).to.contain(words);
+    });
+
   it('shows Working with partial answer text as it streams and refuses sends', async () => {
     const el = await mount();
     const root = await show(el, {

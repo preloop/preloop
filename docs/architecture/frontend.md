@@ -316,6 +316,14 @@ exchange revision hints and reread the authorized thread. Held calls, reviewed
 examples and Undo receipts come from the server. Dictation fills a draft
 that the person can edit before sending.
 
+The box at the end of Start hands a person's own words to the panel with
+`askPreloopAgent({ fresh: true, send: true })`, the only Ask that is sent
+without a second press. Focusing the box or the panel's field also asks the
+server for a workspace (`prepareAgent()`), which carries no words. From Send to
+the last word the panel shows one line with the server's current step. It
+announces the step without the seconds and at most every four seconds, and
+reads a streamed answer to assistive technology once, when it is complete.
+
 The panel can suggest one page or one prefilled draft under the latest
 answered turn (`src/components/agent-suggestion.ts`,
 `backend/preloop/services/agent_suggestions.py`). The server derives it from

@@ -33,7 +33,9 @@ from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.services import action_inverse
 from preloop.services import agent_suggestions
 from preloop.services import builtin_conversation as agent
+from preloop.services import conversation_progress
 from preloop.services.contribution_status import current_status
+from preloop.services.execution_concurrency import QUEUED_REASON_ACCOUNT_CAP
 from preloop.utils.permissions import user_holds_permission
 
 router = APIRouter(prefix="/agent", tags=["Preloop agent"])
@@ -93,6 +95,25 @@ class PanelChange(BaseModel):
     expires_at: datetime | None = None
 
 
+class PanelProgress(BaseModel):
+    """What the open turn is doing, in fixed words the server owns."""
+
+    phase: Literal[
+        "queued",
+        "starting",
+        "connecting",
+        "thinking",
+        "tool",
+        "writing",
+        "stopping",
+    ]
+    label: str
+    #: The turn also starts or connects a workspace, which later turns skip.
+    cold: bool
+    #: Not part of ``revision``: a view counts on from the first one it reads.
+    elapsed_seconds: int
+
+
 class PanelEvents(BaseModel):
     """Bounded snapshot; ``revision`` changes whenever any part changes."""
 
@@ -104,6 +125,7 @@ class PanelEvents(BaseModel):
     max_turns: int
     idle_deadline: datetime | None
     pending_turn: bool
+    progress: PanelProgress | None = None
     messages: list[PanelMessage]
     holds: list[PanelHold]
     can_propose: bool = False
@@ -171,7 +193,12 @@ def _suggestion(
     db: Session, user: models.User, state: dict[str, Any], message: PanelMessage
 ) -> PanelSuggestion | None:
     """Offer a destination for the latest answered turn, from its words only."""
-    if not state["available"] or message.status in {"pending", "failed"}:
+    if not state["available"] or message.status in {
+        "pending",
+        "failed",
+        "stopping",
+        "interrupted",
+    }:
         return None
     authority = AuthorizationContext(account_id=user.account_id, db=db, user=user)
 
@@ -231,6 +258,22 @@ def _changes(
             )
         )
     return result
+
+
+def _progress(
+    db: Session,
+    thread: models.FlowConversation,
+    turns: list[models.FlowConversationMessage],
+) -> PanelProgress | None:
+    """Read the open turn's step, and whether its run still waits for a slot."""
+    queued = False
+    if thread.state == "starting":
+        run = flow_conversation.current_execution(db, thread)
+        queued = bool(run and run.queued_reason == QUEUED_REASON_ACCOUNT_CAP)
+    step = conversation_progress.progress(
+        thread, turns[-1] if turns else None, queued=queued
+    )
+    return PanelProgress(**step) if step else None
 
 
 @router.get("/conversations/{conversation_id}/events")
@@ -349,7 +392,8 @@ def conversation_events(
         turns=thread.turns,
         max_turns=thread.max_turns,
         idle_deadline=None if failed_start else thread.idle_deadline,
-        pending_turn=any(m.status == "pending" for m in messages),
+        pending_turn=any(m.status in {"pending", "stopping"} for m in messages),
+        progress=None if failed_start else _progress(db, thread, turns),
         messages=messages,
         holds=holds,
         plan=plan,
@@ -358,7 +402,9 @@ def conversation_events(
         revision="",
     )
     digest = hashlib.sha256(
-        snapshot.model_dump_json(exclude={"revision"}).encode()
+        snapshot.model_dump_json(
+            exclude={"revision": True, "progress": {"elapsed_seconds"}}
+        ).encode()
     ).hexdigest()
     return snapshot.model_copy(update={"revision": digest})
 

@@ -38,6 +38,10 @@
   send_agent_message_api_v1_agent_conversations__conversation_id__messages_post
 - H POST /api/v1/agent/conversations/{conversation_id}/end
   end_agent_conversation_api_v1_agent_conversations__conversation_id__end_post
+- H POST /api/v1/agent/conversations/{conversation_id}/stop
+  stop_agent_turn_api_v1_agent_conversations__conversation_id__stop_post
+- H POST /api/v1/agent/workspace
+  prepare_agent_workspace_api_v1_agent_workspace_post
 - H GET /api/v1/agent/conversations/{conversation_id}/events
   conversation_events_api_v1_agent_conversations__conversation_id__events_get
 - H POST /api/v1/agent/changes/{change_id}/undo/preview
