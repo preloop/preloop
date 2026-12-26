@@ -1646,7 +1646,7 @@ async def _spend_late_grant(
     managed_agent_id: Any,
     runtime_session_id: Any,
     tool_name: str,
-    tool_input: Dict[str, Any],
+    tool_input: Optional[Dict[str, Any]],
 ) -> Optional[str]:
     """Spend a late approval of exactly this call, unless tools are halted.
 
@@ -1672,7 +1672,7 @@ async def _spend_late_grant(
         logger.error("Halt state unreadable; a late grant was not considered")
         return None
     await db.run_sync(end_read_transaction)
-    return await run_db_off_loop(
+    spent: Optional[str] = await run_db_off_loop(
         lambda: session_grant.spend(
             account_id=account_id,
             managed_agent_id=managed_agent_id,
@@ -1681,6 +1681,7 @@ async def _spend_late_grant(
             tool_input=tool_input,
         )
     )
+    return spent
 
 
 #: Reason given while an external call waits for its first approval.

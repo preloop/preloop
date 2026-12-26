@@ -339,6 +339,45 @@ def test_a_batch_never_resumes_or_starts(
         assert db_session.get(models.ApprovalRequest, row.id).status == "approved"
 
 
+def test_a_chat_button_on_the_decision_route_starts_nothing(
+    client: TestClient,
+    db_session: Session,
+    pending: models.ApprovalRequest,
+    test_user: models.User,
+    sent: Sent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chat decides through this route, with a token bound to it."""
+    monkeypatch.setattr(test_user, "_auth_bound_channel_action", True, raising=False)
+    response = client.post(
+        f"{API}/{pending.id}/decide",
+        json={"approved": True, "comment": "Human chat decision (c0ffee)"},
+    )
+    assert response.status_code == 200, response.text
+    receipt = response.json()["continuation"]
+    assert (receipt["action"], receipt["state"]) == ("hold", "queued")
+    assert "Only a signed-in person can start a session." in receipt["reason"]
+    assert sent.calls == []
+    # The approval itself counts: the exact call is allowed once.
+    db_session.expire_all()
+    row = db_session.get(models.ApprovalRequest, pending.id)
+    assert row.status == "approved"
+    assert session_grant.granted_until(row) is not None
+
+
+def test_a_typed_comment_reaches_the_session_as_the_persons_words(
+    client: TestClient, pending: models.ApprovalRequest, sent: Sent
+) -> None:
+    """The route passes on what the person typed, unchanged."""
+    response = client.post(
+        f"{API}/{pending.id}/approve", json={"comment": "Only this once"}
+    )
+    assert response.status_code == 200, response.text
+    assert "The person's comment, in their own words: Only this once" in sent.text(
+        "resume"
+    )
+
+
 def test_a_decision_outside_a_decision_route_starts_nothing(
     db_session: Session,
     pending: models.ApprovalRequest,

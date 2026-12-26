@@ -1058,7 +1058,11 @@ def _after_failure(reasons: Sequence[str], then: str | None) -> str:
 
 def _attempt(step: Step, words: Words, delivery: Delivery, *, waiting: bool) -> Receipt:
     """Carry out one step, or raise :class:`DeliveryError`."""
-    common = {"session_id": step.session_id, "name": step.name, "host": step.host}
+    common: dict[str, Any] = {
+        "session_id": step.session_id,
+        "name": step.name,
+        "host": step.host,
+    }
     if step.action == REPLY:
         if waiting or step.session_id is None:
             return Receipt(REPLY, SENT, reason="The agent has it.", **common)
@@ -1871,7 +1875,7 @@ def _continue_claimed(
         return extra
 
     def compose(chosen: Step, text: str, extra: dict[str, Any]) -> str:
-        report_as = reports.get(extra.get(TICKET_KEY))
+        report_as = reports.get(str(extra.get(TICKET_KEY)))
         return text + report_line(report_as) if report_as else text
 
     delivery = control_delivery(

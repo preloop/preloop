@@ -2143,7 +2143,8 @@ async def keep_question_open(
     if request.expires_at is None or request.expires_at < until:
         request.expires_at = until
     await db.commit()
-    return request.expires_at
+    kept: Optional[datetime] = request.expires_at
+    return kept
 
 
 async def mark_wait_ended(

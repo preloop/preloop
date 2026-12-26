@@ -7,7 +7,18 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Union
 
-from sqlalchemy import ColumnElement, String, and_, func, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    String,
+    Text,
+    and_,
+    cast,
+    func,
+    or_,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -352,8 +363,8 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
             .values(
                 envelope=func.jsonb_set(
                     model.envelope,
-                    "{" + ",".join(path) + "}",
-                    func.to_jsonb(datetime.now(timezone.utc).isoformat()),
+                    cast(path, ARRAY(Text)),
+                    func.to_jsonb(cast(datetime.now(timezone.utc).isoformat(), Text)),
                     True,
                 )
             )

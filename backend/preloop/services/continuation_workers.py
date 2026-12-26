@@ -264,9 +264,13 @@ def mark_if_decided(db: Session, user: Any, entries: Sequence[InboxEntry]) -> No
         )
         if not same:
             # The answer goes elsewhere than the earlier rule said: name that.
-            label = session_supervision.session_labels(
-                db, account_id, [step.session_id]
-            ).get(step.session_id)
+            label = (
+                session_supervision.session_labels(
+                    db, account_id, [step.session_id]
+                ).get(step.session_id)
+                if step.session_id is not None
+                else None
+            )
             parent = facts.parent
             to_parent = parent is not None and step.session_id == parent.session_id
             if label is not None:
@@ -353,7 +357,7 @@ def answer_question(
 
     def compose(chosen: Step, text: str, extra: dict[str, Any]) -> str:
         words = plan_rules.worker_words(
-            spawn, outcome, answer, report_as=reports.get(extra.get(TICKET_KEY))
+            spawn, outcome, answer, report_as=reports.get(str(extra.get(TICKET_KEY)))
         )
         return words.resume if chosen.action == RESUME else words.start
 
@@ -625,7 +629,7 @@ def _start_again(
         return named
 
     def compose(chosen: Step, body: str, named: dict[str, Any]) -> str:
-        report_as = reports.get(named.get(TICKET_KEY))
+        report_as = reports.get(str(named.get(TICKET_KEY)))
         body = body.partition(plan_rules.REPORT_MARK)[0]
         return body + (plan_rules.report_line(report_as) if report_as else "")
 
@@ -744,6 +748,7 @@ def _retry_question(
     if found is None or found[1] is None:
         return
     spawn, outcome = found
+    assert outcome is not None
     item = worker_inbox.item_id(spawn.id)
     row = crud_attention_dismissal.get_by_item(db, account_id=account_id, item_id=item)
     stored = receipt_in(row.fingerprint if row else None, outcome.id)

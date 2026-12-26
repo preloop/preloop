@@ -268,3 +268,44 @@ async def test_flow_runs_and_filed_items_keep_their_own_rules() -> None:
     # The wait is not part of the question; its words are.
     assert digest(arguments={**QUESTION, "timeout_seconds": 60}) == digest()
     assert digest(arguments={"question": "Which branch?"}) != digest()
+
+
+async def test_a_question_asked_again_by_another_session_becomes_that_sessions(
+    approval_db_engine: Engine, asked: dict[str, Any]
+) -> None:
+    """The answer reaches who waits now, and must not also resume who asked first."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    first, second = uuid4(), uuid4()
+    with Session(approval_db_engine) as db:
+        for session_id in (first, second):
+            db.add(
+                models.RuntimeSession(
+                    id=session_id,
+                    account_id=asked["account_id"],
+                    session_source_type="claude_code",
+                    session_source_id=f"example:native-{session_id.hex[:8]}",
+                    runtime_principal_type="claude_code",
+                    runtime_principal_id="example",
+                    started_at=now,
+                    last_activity_at=now,
+                )
+            )
+        db.commit()
+
+    def caller(session_id: Any) -> CallerAttribution:
+        return CallerAttribution(
+            managed_agent_id=asked["agents"][0], runtime_session_id=session_id
+        )
+
+    await ask(asked, caller_attribution=caller(first))
+    [row] = requests(approval_db_engine, asked)
+    assert row.runtime_session_id == first
+    await ask(asked, caller_attribution=caller(second))
+    [row] = requests(approval_db_engine, asked)
+    assert (row.rule_context or {})["asked_count"] == 2
+    assert row.runtime_session_id == second
+    # A repeat that names no session leaves the question where it is.
+    await ask(asked)
+    [row] = requests(approval_db_engine, asked)
+    assert (row.rule_context or {})["asked_count"] == 3
+    assert row.runtime_session_id == second

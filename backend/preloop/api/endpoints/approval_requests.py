@@ -1213,7 +1213,7 @@ async def approve_request(
     # Required by @require_permission (fail-closed checks kwargs["db"]).
     # Handler body uses get_async_db_session() for ApprovalService work.
     db: Session = Depends(get_db_session),
-) -> ApprovalRequestResponse:
+) -> ApprovalRequestResponse | JSONResponse:
     """Approve an approval request.
 
     Args:
@@ -1331,7 +1331,7 @@ async def decline_request(
     # Required by @require_permission (fail-closed checks kwargs["db"]).
     # Handler body uses get_async_db_session() for ApprovalService work.
     db: Session = Depends(get_db_session),
-) -> ApprovalRequestResponse:
+) -> ApprovalRequestResponse | JSONResponse:
     """Decline an approval request.
 
     Args:
@@ -1441,7 +1441,7 @@ async def decide_request(
     # Required by @require_permission (fail-closed checks kwargs["db"]).
     # Handler body uses get_async_db_session() for ApprovalService work.
     db: Session = Depends(get_db_session),
-) -> ApprovalRequestResponse:
+) -> ApprovalRequestResponse | JSONResponse:
     """Approve or decline an approval request based on decision.approved.
 
     This is a convenience endpoint that calls approve or decline based on
