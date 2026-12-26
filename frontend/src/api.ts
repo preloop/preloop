@@ -7432,16 +7432,20 @@ export async function getFlowExecutionGatewayEvent(
 export async function triggerFlowExecution(
   flowId: string,
   triggerEventData?: Record<string, any>,
-  request: Pick<AuthFetchOptions, 'isCurrent' | 'noReplay'> = {}
+  options: Pick<AuthFetchOptions, 'isCurrent' | 'noReplay'> & {
+    revision?: number;
+  } = {}
 ): Promise<any> {
+  const { revision, ...request } = options;
+  const headers: Record<string, string> = {};
+  if (triggerEventData) headers['Content-Type'] = 'application/json';
+  if (revision !== undefined) headers['If-Match'] = '"' + revision + '"';
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/flows/${flowId}/trigger`,
     {
       ...request,
       method: 'POST',
-      headers: triggerEventData
-        ? { 'Content-Type': 'application/json' }
-        : undefined,
+      headers: Object.keys(headers).length ? headers : undefined,
       body: triggerEventData ? JSON.stringify(triggerEventData) : undefined,
     }
   );

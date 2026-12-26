@@ -1,6 +1,8 @@
 import { expect, fixture, html, waitUntil, nextFrame } from '@open-wc/testing';
 import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import { Router } from '../../router';
 import type { CodeFlowView } from './code-flow-view';
 import './code-executions-view';
@@ -36,11 +38,28 @@ const button = (root: ShadowRoot, text: string) =>
     el.textContent?.includes(text)
   );
 
-async function open() {
+function permissions(...permissions: string[]) {
+  setConsoleSession({
+    enabled: true,
+    permissions,
+    cache: new ConsoleReadCache({
+      account: 'account',
+      person: 'owner',
+      effectivePerson: 'owner',
+      scope: 'account',
+      accessRevision: permissions.join(','),
+    }),
+  });
+}
+
+async function open(search = '') {
   const el = await fixture<CodeFlowView>(
     html`<code-flow-view style="width:320px"></code-flow-view>`
   );
-  el.onAfterEnter({ params: { id } });
+  el.onAfterEnter({
+    params: { id },
+    searchParams: new URLSearchParams(search),
+  });
   await waitUntil(() => !!el.shadowRoot!.querySelector('h1'));
   return el;
 }
@@ -48,8 +67,113 @@ async function open() {
 describe('Code Mode flow review', () => {
   beforeEach(() => localStorage.setItem('accessToken', 'test'));
   afterEach(() => {
+    setConsoleSession(null);
     sinon.restore();
     localStorage.removeItem('accessToken');
+  });
+
+  it('opens Edit links with the stored inputs and schedule for editors', async () => {
+    permissions('view_flows', 'edit_flows');
+    const schedule = { type: 'daily', at: '09:00', timezone: 'UTC' };
+    const mock = sinon.stub(window, 'fetch');
+    mock
+      .onFirstCall()
+      .resolves(Response.json({ ...flow, schedule_config: schedule }));
+    mock.onSecondCall().resolves(Response.json(flow));
+    const el = await open('?edit=true');
+    const root = el.shadowRoot!;
+    expect(root.activeElement).to.equal(root.querySelector('textarea'));
+    expect(JSON.parse(root.querySelector('textarea')!.value)).to.deep.equal(
+      flow.inputs
+    );
+    expect(root.querySelector('schedule-config-editor')).to.have.deep.property(
+      'value',
+      schedule
+    );
+    expect(button(root, 'Save disabled')).to.exist;
+    button(root, 'Cancel')!.click();
+    await el.updateComplete;
+    expect(button(root, 'Activate')).not.to.exist;
+    el.onAfterEnter({ params: { id }, search: '?edit=false' });
+    await waitUntil(() => !!button(root, 'Edit inputs'));
+    expect(root.querySelector('textarea')).not.to.exist;
+    expect(button(root, 'Activate')).not.to.exist;
+  });
+
+  it('keeps read-only comparisons for a viewer and rejects the Edit query', async () => {
+    permissions('view_flows');
+    const mock = sinon.stub(window, 'fetch');
+    mock.onFirstCall().resolves(Response.json({ ...flow, is_enabled: true }));
+    mock
+      .onSecondCall()
+      .resolves(Response.json({ ...flow, version: 1, is_enabled: true }));
+    const el = await open('?edit=true');
+    const root = el.shadowRoot!;
+    expect(button(root, 'Edit inputs')).not.to.exist;
+    expect(button(root, 'Save disabled')).not.to.exist;
+    expect(button(root, 'Disable flow')).not.to.exist;
+    expect(button(root, 'Run now')).not.to.exist;
+    button(root, 'Compare')!.click();
+    await waitUntil(() => !!button(root, 'Close comparison'));
+    expect(button(root, 'Restore version')).not.to.exist;
+    expect(root.textContent).not.to.include('Restoring version');
+    expect(root.querySelectorAll('.comparison section')).to.have.length(2);
+  });
+
+  it('requires both editing and execution grants to activate, even after a role change', async () => {
+    const mock = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => Response.json(flow));
+    permissions('view_flows', 'execute_flows');
+    const viewer = await open();
+    expect(button(viewer.shadowRoot!, 'Activate')).not.to.exist;
+    permissions('view_flows', 'edit_flows', 'execute_flows');
+    const editor = await open();
+    const root = editor.shadowRoot!;
+    root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+    await editor.updateComplete;
+    const activate = button(root, 'Activate')!;
+    expect(activate.disabled).to.be.false;
+    permissions('view_flows', 'edit_flows');
+    activate.click();
+    await editor.updateComplete;
+    expect(mock.callCount).to.equal(2);
+    expect(button(root, 'Activate')).not.to.exist;
+    expect(button(root, 'Edit inputs')).to.exist;
+  });
+
+  it('hides promotion without create permission even for an eligible execution', async () => {
+    permissions('view_flows', 'edit_flows', 'execute_flows');
+    const mock = sinon.stub(window, 'fetch').resolves(
+      Response.json({
+        execution_id: executionId,
+        started_at: '2026-01-01T10:00:00Z',
+        finished_at: '2026-01-01T10:00:01Z',
+        state: 'completed',
+        mode: 'read',
+        usage: { calls: 1 },
+        limits: { calls: 10 },
+        source_digest: flow.source_digest,
+        children: [
+          {
+            sequence: 1,
+            started_at: '2026-01-01T10:00:00Z',
+            state: 'completed',
+            tool_name: 'get_report',
+            tool_id: 'report',
+            schema_digest: flow.schemas.report,
+            policy: 'allowed',
+          },
+        ],
+      })
+    );
+    const run = await fixture<CodeExecutionsView>(
+      html`<code-executions-view></code-executions-view>`
+    );
+    run.onAfterEnter({ params: { id: executionId } });
+    await waitUntil(() => !!run.shadowRoot!.querySelector('li'));
+    expect(run.shadowRoot!.querySelector('code-flow-view')).not.to.exist;
+    expect(mock.calledOnce).to.be.true;
   });
 
   it('requires matching source for a completed run and saves only selected draft settings', async () => {

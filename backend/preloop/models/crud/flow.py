@@ -721,6 +721,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
                     self.model.id,
                     self.model.account_id,
                     self.model.name,
+                    self.model.agent_type,
                     self.model.is_enabled,
                     self.model.is_preset,
                     self.model.retired_at,

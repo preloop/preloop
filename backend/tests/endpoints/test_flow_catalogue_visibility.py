@@ -466,3 +466,34 @@ def test_run_case_execute_veto(
                     assert row["retry_kind"] == "manual_repair"
                 assert row["can_retry"] == (run is stopped and not veto)
                 assert row["can_stop"] == (run is running and not veto)
+
+
+def test_code_run_cannot_be_retried(
+    db_session: Session,
+    readers: dict[str, models.User],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Group and case readers both withhold replay from an otherwise eligible user."""
+    reader = readers["executor"]
+    flow = _flow(db_session, reader, "Report", agent_type="mcp_code")
+    run = CRUDBase(models.FlowExecution).create(
+        db_session,
+        obj_in=dict(
+            flow_id=flow.id,
+            start_time=SINCE.replace(tzinfo=None),
+            status="FAILED",
+            trigger_event_details={
+                "_model_routing": {"agent_type": "mcp_code"},
+                "_code_flow_revision": 1,
+            },
+        ),
+        commit=False,
+    )
+    monkeypatch.setattr(work_cases, "_run_approval_evidence", Mock(return_value=[]))
+    client = _reader(db_session, reader)
+    group = client.get(f"/runs/groups/flow/{flow.id}/runs")
+    case = client.get(f"/cases/run/{run.id}")
+    assert group.status_code == case.status_code == 200
+    for row in (group.json()["items"][0], case.json()):
+        assert row["retry_kind"] == "blocked"
+        assert not row["can_retry"]

@@ -14,7 +14,7 @@ export interface FlowActionResource {
   id: string;
   name?: string;
   agent_type?: string;
-  trigger_event_source?: string;
+  trigger_event_source?: string | null;
   /** False means paused: the flow exists but no trigger starts it. */
   is_enabled: boolean;
   /**

@@ -2430,7 +2430,10 @@ export class FlowsView extends LitElement {
     try {
       const execution =
         row.source.agent_type === 'mcp_code'
-          ? await triggerFlowExecution(row.id, undefined, { noReplay: true })
+          ? await triggerFlowExecution(row.id, undefined, {
+              noReplay: true,
+              revision: row.source.revision,
+            })
           : await triggerFlowExecution(row.id);
       if (connection !== this.connection) return;
       this.paged?.invalidate();
@@ -2509,6 +2512,9 @@ export class FlowsView extends LitElement {
       // Retired flows are only ever restored, as in a retired group.
       const retired = picked.every((row) => !!row.source.retired_at);
       actions = editable && !retired ? [...FLAT_LIFECYCLE] : [];
+      if (picked.some((row) => row.source.agent_type === 'mcp_code')) {
+        actions = actions.filter(({ id }) => id !== 'pause' && id !== 'resume');
+      }
       const restore = sets
         .flat()
         .find(({ id, disabled }) => id === 'restore' && !disabled);

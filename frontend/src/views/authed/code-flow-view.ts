@@ -37,6 +37,18 @@ interface CodeFlow {
   effects: Record<string, string>;
 }
 
+export function canSaveCodeFlow(): boolean {
+  return hasPermission(currentConsoleSession()?.permissions, 'create_flows');
+}
+
+function canEdit(): boolean {
+  return hasPermission(currentConsoleSession()?.permissions, 'edit_flows');
+}
+
+function canExecute(): boolean {
+  return hasPermission(currentConsoleSession()?.permissions, 'execute_flows');
+}
+
 const base = REST_API_PREFIX + '/mcp/code-flows/';
 const json = (value: unknown) => visibleText(JSON.stringify(value, null, 2));
 
@@ -63,6 +75,7 @@ export class CodeFlowView extends LitElement {
   @state() private schedule: ScheduleConfig | null = null;
   @state() private busy = false;
   @state() private error = '';
+  private editOnLoad = false;
   private flowId = '';
   private request?: AbortController;
 
@@ -160,7 +173,7 @@ export class CodeFlowView extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener('auth-change', this.authChanged);
-    if (this.executionId) void this.checkAvailability();
+    if (this.executionId && canSaveCodeFlow()) void this.checkAvailability();
   }
 
   disconnectedCallback(): void {
@@ -196,11 +209,32 @@ export class CodeFlowView extends LitElement {
     }
   }
 
-  onAfterEnter({ params }: { params: { id?: string } }): void {
+  onAfterEnter({
+    params,
+    searchParams,
+    search,
+  }: {
+    params: { id?: string };
+    searchParams?: URLSearchParams;
+    search?: string;
+  }): void {
     this.clear();
+    this.editOnLoad =
+      (searchParams ?? new URLSearchParams(search)).get('edit') === 'true';
     this.flowId = auditActor(params.id);
     if (this.flowId) void this.load();
     else this.error = 'Invalid flow ID.';
+  }
+
+  private async edit(flow: CodeFlow): Promise<void> {
+    if (!canEdit() || this.flow !== flow) return;
+    this.previous = undefined;
+    this.reviewed = false;
+    this.editing = true;
+    this.schedule = flow.schedule_config;
+    await this.updateComplete;
+    if (this.flow === flow && this.editing)
+      this.renderRoot.querySelector('textarea')?.focus();
   }
 
   private async load(
@@ -209,6 +243,17 @@ export class CodeFlowView extends LitElement {
     version?: number
   ): Promise<void> {
     if (this.busy) return;
+    if (
+      body &&
+      (this.executionId
+        ? !canSaveCodeFlow()
+        : !canEdit() || (action === '/activate' && !canExecute()))
+    ) {
+      this.editing = this.reviewed = false;
+      this.error =
+        'Your flow permissions changed. Reload to review available actions.';
+      return;
+    }
     this.busy = true;
     this.error = '';
     this.reviewed = false;
@@ -246,6 +291,8 @@ export class CodeFlowView extends LitElement {
         this.previous = undefined;
         this.editing = false;
         this.schedule = null;
+        if (this.editOnLoad && !body) void this.edit(flow);
+        this.editOnLoad = false;
       }
       if (body)
         currentConsoleSession()?.cache.expire(
@@ -272,6 +319,7 @@ export class CodeFlowView extends LitElement {
     if (
       this.busy ||
       this.flow !== flow ||
+      !canExecute() ||
       flow.schedule_config ||
       !flow.is_enabled
     )
@@ -429,6 +477,8 @@ export class CodeFlowView extends LitElement {
   private manage(flow: CodeFlow) {
     const { revision, digest, version, is_enabled } = flow;
     const old = this.previous;
+    const editable = canEdit();
+    const editing = this.editing && editable;
     return html`
       <div class="page-top">
         <header class="page-head">
@@ -467,7 +517,7 @@ export class CodeFlowView extends LitElement {
           <code>${digest}</code>
         </details>
         ${
-          this.editing
+          editing
             ? nothing
             : html`
                 <p>
@@ -489,12 +539,7 @@ export class CodeFlowView extends LitElement {
                   is_enabled
                     ? html`<div class="row">
                         ${
-                          !flow.schedule_config &&
-                          !old &&
-                          hasPermission(
-                            currentConsoleSession()?.permissions,
-                            'execute_flows'
-                          )
+                          !flow.schedule_config && !old && canExecute()
                             ? html`<sl-button
                                 variant="primary"
                                 ?disabled=${this.busy}
@@ -503,13 +548,17 @@ export class CodeFlowView extends LitElement {
                               >`
                             : nothing
                         }
-                        <sl-button
-                          ?disabled=${this.busy}
-                          @click=${() => this.load('/disable', { revision })}
-                          >Disable flow</sl-button
-                        >
+                        ${
+                          editable
+                            ? html`<sl-button
+                                ?disabled=${this.busy}
+                                @click=${() => this.load('/disable', { revision })}
+                                >Disable flow</sl-button
+                              >`
+                            : nothing
+                        }
                       </div>`
-                    : !old
+                    : !old && editable && canExecute()
                       ? html`<label
                             ><input
                               type="checkbox"
@@ -531,19 +580,18 @@ export class CodeFlowView extends LitElement {
         }
       </div>
       ${
-        this.editing
+        editing
           ? this.editor()
           : html`<div class="row">
-              <sl-button
-                ?disabled=${this.busy}
-                @click=${() => {
-                  this.previous = undefined;
-                  this.reviewed = false;
-                  this.editing = true;
-                  this.schedule = flow.schedule_config;
-                }}
-                >Edit inputs or trigger</sl-button
-              >
+              ${
+                editable
+                  ? html`<sl-button
+                      ?disabled=${this.busy}
+                      @click=${() => this.edit(flow)}
+                      >Edit inputs or trigger</sl-button
+                    >`
+                  : nothing
+              }
               ${
                 version > 1
                   ? html`<form
@@ -579,16 +627,24 @@ export class CodeFlowView extends LitElement {
       }
       ${
         old
-          ? html`<p>
-                Restoring version ${old.version} creates a disabled draft.
-                ${is_enabled ? 'This disables the current version.' : ''}
-              </p>
+          ? html`${
+                editable
+                  ? html`<p>
+                      Restoring version ${old.version} creates a disabled draft.
+                      ${is_enabled ? 'This disables the current version.' : ''}
+                    </p>`
+                  : nothing
+              }
               <div class="row">
-                <sl-button
-                  ?disabled=${this.busy}
-                  @click=${() => this.load('/draft', { revision, version: old.version, inputs: old.inputs, schedule_config: old.schedule_config })}
-                  >Restore version ${old.version} as draft</sl-button
-                >
+                ${
+                  editable
+                    ? html`<sl-button
+                        ?disabled=${this.busy}
+                        @click=${() => this.load('/draft', { revision, version: old.version, inputs: old.inputs, schedule_config: old.schedule_config })}
+                        >Restore version ${old.version} as draft</sl-button
+                      >`
+                    : nothing
+                }
                 <sl-button @click=${() => (this.previous = undefined)}
                   >Close comparison</sl-button
                 >
@@ -600,16 +656,15 @@ export class CodeFlowView extends LitElement {
 
   render() {
     const flow = this.flow;
-    if (this.executionId && !this.available) return nothing;
+    if (this.executionId && (!this.available || !canSaveCodeFlow()))
+      return nothing;
     return html`
       ${
         this.executionId
           ? flow
             ? html`<p>
                 Draft saved.
-                <a href=${'/console/code-flows/' + flow.flow_id}
-                  >Review and activate ${visibleLine(flow.name)}</a
-                >
+                ${hasPermission(currentConsoleSession()?.permissions, 'view_flows') ? html`<a href=${'/console/code-flows/' + flow.flow_id}>Review ${visibleLine(flow.name)}</a>` : nothing}
               </p>`
             : this.editing
               ? this.editor()

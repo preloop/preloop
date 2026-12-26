@@ -48,6 +48,7 @@ export type ExecutionRetryKind = 'ordinary' | 'manual_repair' | 'blocked';
 export interface FlowExecutionActionResource {
   id: string;
   status: string;
+  agent_type?: string | null;
   /** Set once the run opened a runtime session worth linking to. */
   agent_session_reference?: string | null;
   flow_id?: string | null;
@@ -191,6 +192,17 @@ function executionSucceeded(status?: string): boolean {
   return status === 'SUCCEEDED' || status === 'COMPLETED';
 }
 
+/** The list projects the harness, while a detailed run also has its reviewed revision. */
+function isCodeExecution(execution: FlowExecutionActionResource): boolean {
+  const revision = execution.trigger_event_details?._code_flow_revision;
+  return (
+    execution.agent_type === 'mcp_code' ||
+    (typeof revision === 'number' &&
+      Number.isSafeInteger(revision) &&
+      revision > 0)
+  );
+}
+
 export function canRetryExecution(
   execution: FlowExecutionActionResource,
   readOnlyReview?: boolean
@@ -264,6 +276,9 @@ function retryUnavailableReason(
   execution: FlowExecutionActionResource,
   readOnlyReview?: boolean
 ): string | undefined {
+  if (isCodeExecution(execution)) {
+    return 'Start a new run from the reviewed Code Mode flow.';
+  }
   if (!RETRYABLE_EXECUTION_STATUSES.has(execution.status)) {
     return execution.status.startsWith('WAITING_')
       ? 'This execution is waiting. Let it finish before retrying.'
@@ -374,7 +389,7 @@ export function flowExecutionActions(
         icon: 'arrow-repeat',
         loading: busy,
         available: () => !busy && !retryReason,
-        visibleWhenUnavailable: true,
+        visibleWhenUnavailable: !isCodeExecution(execution),
         unavailableTooltip: retryReason,
         onClick: ctx.onRetry ? () => ctx.onRetry!(execution) : undefined,
       },
