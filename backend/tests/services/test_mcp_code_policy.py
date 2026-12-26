@@ -217,3 +217,39 @@ def test_model_permission_probe(
     legacy = CodePolicy("tenant")
     assert legacy.model_allowed()
     assert legacy.policy_id != invalid.policy_id
+
+
+@pytest.mark.asyncio
+async def test_cancelled_execution_keeps_policy_receipt(
+    monkeypatch: pytest.MonkeyPatch, config: dict[str, Any]
+) -> None:
+    """Cancellation during worker teardown retains the policy decision and usage."""
+    from unittest.mock import AsyncMock
+
+    from preloop.services import mcp_code_gateway as gateway
+    from preloop.services import mcp_code_trace as traces
+    from preloop.services.dynamic_mcp_server import UserContext
+    from preloop.services.mcp_code_contract import CodeExecute
+
+    policy = configured(monkeypatch, config)
+    monkeypatch.setattr(gateway, "CodePolicy", lambda account: policy)
+    trace = AsyncMock(duplicate=None)
+    monkeypatch.setattr(traces, "begin", AsyncMock(return_value=trace))
+
+    async def cancel(source: str, call: Any, *, tenant: str) -> None:
+        policy.dispatch(CRM, {})
+        policy.dispatch(REPORT, {}, approved=True)
+        with pytest.raises(PermissionError):
+            policy.output({})
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(gateway.worker, "run_code", cancel)
+    caller = UserContext("member", "tenant", "member")
+    with pytest.raises(asyncio.CancelledError):
+        await gateway.execute(AsyncMock(), caller, CodeExecute(source="async () => 1"))
+    trace.finish.assert_awaited_once_with(
+        "cancelled",
+        {"calls": 0, "policy_calls": 2, "policy_bytes": 4, "policy_approvals": 1},
+        policy_reason="transfer_denied",
+        model_allowed=False,
+    )
