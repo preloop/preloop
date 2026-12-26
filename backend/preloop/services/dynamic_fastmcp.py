@@ -69,6 +69,7 @@ from preloop.services.mcp_catalogue import (
 )
 from preloop.services import mcp_code_gateway
 from preloop.services.mcp_code_catalog import CodeCatalog, CodeEntry
+from preloop.services.mcp_code_outbound import current_write
 from preloop.services.mcp_discovery import (
     CallTool,
     SearchTools,
@@ -2536,7 +2537,7 @@ class DynamicFastMCP(FastMCP):
             if called is None and getattr(user_context, "code_mode", False) is True:
                 if not self._api_key_scope_allowed("mcp:write"):
                     return []
-                effects = mcp_code_gateway.reads(user_context.account_id)
+                effects = mcp_code_gateway.routes(user_context.account_id)
                 catalog = CodeCatalog.build(
                     user_context,
                     visible,
@@ -4163,6 +4164,14 @@ async def proxied_tool_wrapper({params_str}):
                 or snapshot.upstream_name != _code_child[0].upstream
             ):
                 return await _refuse("Code Mode route changed")
+            if _code_child and _code_child[0].effect == "write":
+                guard = current_write.get()
+                if (
+                    guard is None
+                    or guard.entry is not _code_child[0]
+                    or not guard.matches_route(snapshot)
+                ):
+                    return await _refuse("Code Mode write binding changed")
             _grant_dispatch_var.set(snapshot)
             if grant is not None:
                 grant_binding = grant.binding
@@ -5163,6 +5172,10 @@ async def proxied_tool_wrapper({params_str}):
         )
 
         replay = scope_replay.get()
+        write = current_write.get()
+        if write and (replay or not write.matches(snapshot, arguments)):
+            mcp_code_gateway.refuse_script()
+            return _wrapper_tool_error("Code Mode write changed", status="refused")
         if replay and (
             replay.get("server_id") != snapshot.client_config["server_id"]
             or replay.get("upstream_name") != snapshot.upstream_name
@@ -5206,25 +5219,41 @@ async def proxied_tool_wrapper({params_str}):
                 lambda db: check_dispatch(db, current, user_context, touch=True)
             )
 
+        async def verify_write() -> bool:
+            # Run after session setup, directly before the SDK sends tools/call.
+            assert write is not None
+            if snapshot.grant_revision and not await verify_dispatch(snapshot):
+                return False
+            if not write.matches(snapshot, arguments):
+                return False
+            write.dispatched = True
+            return True
+
         try:
             result = await client.call_tool(
                 snapshot.upstream_name,
                 arguments,
                 correlation_id=correlation_id,
                 **(
-                    {"read_only": True}
+                    {"reviewed_write": True, "before_dispatch": verify_write}
+                    if write
+                    else {"read_only": True}
                     if snapshot.read_only_arguments == arguments
                     else {}
                 ),
                 **(
                     {"before_dispatch": lambda: verify_dispatch(snapshot)}
-                    if snapshot.grant_revision
+                    if snapshot.grant_revision and not write
                     else {}
                 ),
             )
         except MCPConnectionChangedError as exc:
+            if write:
+                mcp_code_gateway.refuse_script()
             return _wrapper_tool_error(str(exc), status="refused")
         except Exception as exc:
+            if write:
+                raise
             if replay:
                 return _wrapper_tool_error(
                     outcome_error(
@@ -5246,7 +5275,7 @@ async def proxied_tool_wrapper({params_str}):
                         status="failed",
                     )
                 return result
-            if not scope_refusal(result):
+            if write or not scope_refusal(result):
                 return result
             refusal = result
 

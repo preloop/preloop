@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from dataclasses import replace
+from uuid import UUID
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
@@ -37,16 +39,28 @@ def refuse_script() -> bool:
     return True
 
 
+_live: set[asyncio.Task[ToolResult]] = set()
+
+
+def _finished(task: asyncio.Task[ToolResult]) -> None:
+    _live.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
 _BUILTINS = frozenset({"get_issue", "get_pull_request"})
 _LIMITS = {"calls": 16, "wall_seconds": 15, "result_bytes": 65536}
 
 
 def available() -> bool:
     """Probe only on deployments with an explicit read allowlist."""
-    return bool(os.getenv("PRELOOP_CODE_READS")) and worker.worker_available()
+    return (
+        bool(os.getenv("PRELOOP_CODE_READS") or os.getenv("PRELOOP_CODE_WRITES"))
+        and worker.worker_available()
+    )
 
 
-def reads(account: str) -> dict[tuple[str | None, str], str]:
+def routes(account: str) -> dict[tuple[str | None, str], str]:
     """Resolve the operator-reviewed set of mutually shareable reads per tenant."""
     try:
         scopes = json.loads(os.getenv("PRELOOP_CODE_READS", "{}"))
@@ -66,6 +80,25 @@ def reads(account: str) -> dict[tuple[str | None, str], str]:
                     effects[(None, name)] = "read"
                 else:
                     effects[(server, name)] = "read"
+        # Reviewed writes require an independently configured version argument.
+        writes = json.loads(os.getenv("PRELOOP_CODE_WRITES", "{}"))
+        if not isinstance(writes, dict):
+            return {}
+        account_writes = writes.get(str(account), {})
+        if not isinstance(account_writes, dict):
+            return {}
+        for server, routes in account_writes.items():
+            if str(UUID(server)) != server or not isinstance(routes, dict):
+                return {}
+            for name, field in routes.items():
+                if (
+                    not name
+                    or not isinstance(field, str)
+                    or not field.isidentifier()
+                    or (server, name) in effects
+                ):
+                    return {}
+                effects[(server, name)] = "versioned:" + field
         return effects
     except (ValueError, RecursionError):
         return {}
@@ -92,7 +125,7 @@ async def handle(
     ) or not gateway._api_key_scope_allowed("mcp:write"):
         return _error("denied")
     try:
-        effects = reads(caller.account_id)
+        effects = routes(caller.account_id)
         if not effects or not await asyncio.to_thread(available):
             return _error("unavailable")
         if await gateway._halt_dispatch_denial(caller.account_id):
@@ -108,7 +141,16 @@ async def handle(
         return _error("invalid_input")
     except Exception:
         return _error("unavailable")
-    return await execute(gateway, caller, request)
+    if request.mode == "read":
+        return await execute(gateway, caller, request)
+    if not caller.user_id or not (caller.api_key_id or caller.oauth_client_id):
+        return _error("denied")
+    # Keep a bounded continuation alive on transport loss. The execution ID
+    # is known to the client before dispatch. Explicit cancellation uses it.
+    task = asyncio.create_task(execute(gateway, caller, request))
+    _live.add(task)
+    task.add_done_callback(_finished)
+    return await asyncio.shield(task)
 
 
 async def execute(
@@ -119,10 +161,32 @@ async def execute(
 
     from preloop.services.dynamic_fastmcp_http import fresh_code_caller
 
+    reviewed = request.mode != "read"
+    if reviewed and not any(
+        v.startswith("versioned:") for v in routes(caller.account_id).values()
+    ):
+        return _error("denied")
+    limits = {**_LIMITS, "wall_seconds": 100, "calls": 32} if reviewed else _LIMITS
     try:
-        trace = await traces.begin(caller, request.source, _LIMITS, request.request_id)
+        trace = await traces.begin(
+            caller, request.source, limits, request.request_id, mode=request.mode
+        )
+    except traces.TraceCancelledError:
+        return _error("cancelled")
+    except traces.TraceConflictError:
+        return _error("conflict")
     except traces.TraceUnavailableError:
         return _error("unavailable")
+    if trace.duplicate is not None:
+        receipt = {
+            "execution_id": trace.execution_id,
+            "state": trace.duplicate.state,
+            "usage": trace.duplicate.usage,
+            "duplicate": True,
+            "truncated": False,
+            "links": {"status": f"/api/v1/mcp/executions/{trace.execution_id}"},
+        }
+        return ToolResult(content=json.dumps(receipt), structured_content=receipt)
     usage = {"calls": 0}
     error = None
     result = None
@@ -132,31 +196,17 @@ async def execute(
             return await dispatch(tool_id, args)
 
     async def dispatch(tool_id: str, args: dict[str, Any]) -> object:
-        effects = reads(caller.account_id)
+        effects = routes(caller.account_id)
         catalog = await gateway._code_catalog(effects)
         entry: CodeEntry | None = catalog.resolve(tool_id)
         child = await trace.claim(entry)
         usage["calls"] += 1
         failure = "tool_failed"
         try:
-            if not entry or usage["calls"] > _LIMITS["calls"]:
+            if not entry or entry.effect != "read" or usage["calls"] > _LIMITS["calls"]:
                 failure = "denied"
                 raise PermissionError
-            # Keep per-call context variables isolated. The worker serializes
-            # broker operations, even when the script uses Promise.all.
-            refused = asyncio.Event()
-            token = read_only_call.set(refused)
-            try:
-                reply = await asyncio.create_task(
-                    gateway.call_tool(
-                        entry.public_name, args, _code_child=(entry, child)
-                    )
-                )
-            finally:
-                read_only_call.reset(token)
-            if refused.is_set():
-                raise PermissionError
-            value = normalize_code_result(reply)
+            value = await send(entry, args, child)
             failure = None
             return value
         except PermissionError:
@@ -165,10 +215,106 @@ async def execute(
         finally:
             await trace.record(child, failure, audit_id=child if entry else None)
 
-    try:
-        result = await worker.run_code(
-            request.source, call, tenant=str(caller.account_id)
+    async def send(entry: CodeEntry, args: dict[str, Any], child: str) -> object:
+        # Keep each tool's policy context independent of the next one.
+        refused = asyncio.Event()
+        token = read_only_call.set(refused)
+        try:
+            reply = await asyncio.create_task(
+                gateway.call_tool(entry.public_name, args, _code_child=(entry, child))
+            )
+        finally:
+            read_only_call.reset(token)
+        if refused.is_set():
+            raise PermissionError
+        value = normalize_code_result(reply)
+        return value
+
+    async def current(
+        principal: UserContext, tool_id: str, args: dict[str, Any]
+    ) -> CodeEntry:
+        from jsonschema import Draft202012Validator
+        from referencing import Registry
+
+        entry = (await gateway._code_catalog(routes(caller.account_id))).resolve(
+            tool_id
         )
+        if not entry or not entry.server_id:
+            raise PermissionError
+        validator = Draft202012Validator(entry.tool.parameters, registry=Registry())
+        if not await asyncio.to_thread(validator.is_valid, args):
+            raise worker.CodeWorkerError("invalid_call")
+        if entry.effect == "write":
+            from preloop.services.mcp_code_preflight import preflight
+
+            revision = await preflight(gateway, principal, entry, args)
+            return replace(entry, identity_revision=revision)
+        return entry
+
+    async def resolve(
+        tool_id: str, args: dict[str, Any]
+    ) -> tuple[CodeEntry, str | None]:
+        async with fresh_code_caller(caller) as principal:
+            entry = await current(principal, tool_id, args)
+            return entry, entry.version_field
+
+    async def apply_one(entry: CodeEntry, args: dict[str, Any], child: str) -> object:
+        async with fresh_code_caller(caller) as principal:
+            actual = await current(principal, entry.id, args)
+            if (
+                actual.identity_revision != entry.identity_revision
+                or actual.describe() != entry.describe()
+                or actual.server_id != entry.server_id
+            ):
+                raise PermissionError
+            if await trace.cancelled():
+                raise traces.TraceCancelledError
+            if actual.effect != "write":
+                return await send(actual, args, child)
+            from preloop.services.mcp_code_outbound import bind_write
+
+            if request.mode == "interactive" and not worker.continuation_alive():
+                raise PermissionError
+            with bind_write(actual, args) as guard:
+                try:
+                    value = await send(actual, args, child)
+                except PermissionError:
+                    if guard.dispatched:
+                        raise worker.CodeWorkerError("result_withheld") from None
+                    raise
+                if not guard.dispatched:
+                    raise PermissionError
+                return value
+
+    async def run_reviewed() -> object:
+        from preloop.services.mcp_code_changes import Changes
+
+        changes = Changes(trace, request.mode, resolve, apply_one)
+
+        async def broker(tool_id: str, args: dict[str, Any]) -> object:
+            if tool_id.startswith("propose:"):
+                return await changes.propose(tool_id.removeprefix("propose:"), args)
+            return await changes.call(tool_id, args)
+
+        try:
+            async with asyncio.timeout(100):
+                output = await worker.run_code(
+                    request.source,
+                    broker,
+                    tenant=str(caller.account_id),
+                    apply=changes.apply,
+                )
+                return output
+        finally:
+            usage["calls"] = changes.calls
+
+    try:
+        if reviewed:
+            result = await run_reviewed()
+        else:
+            result = await worker.run_code(
+                request.source, call, tenant=str(caller.account_id)
+            )
         if await trace.cancelled():
             error = "cancelled"
     except traces.TraceCancelledError:
@@ -177,9 +323,15 @@ async def execute(
         error = "denied"
     except traces.TraceUnavailableError:
         error = "unavailable"
+    except traces.TraceExpiredError:
+        error = "expired"
+    except TimeoutError:
+        error = "timeout"
     except worker.CodeWorkerError as exc:
         error = {
             "worker_timeout": "timeout",
+            "expired": "expired",
+            "interactive_required": "interactive_required",
             "worker_unavailable": "unavailable",
             "worker_busy": "unavailable",
             "call_limit": "limit_exceeded",
@@ -195,10 +347,14 @@ async def execute(
         error = "tool_failed"
     try:
         state = await trace.finish(error, usage)
+        if reviewed:
+            final = await traces.status(caller, UUID(trace.execution_id))
+            if final:
+                usage.update(final.usage)
     except traces.TraceUnavailableError:
         return _error("unavailable")
-    if state == "cancelled":
-        error = "cancelled"
+    if state in {"cancelled", "expired", "unknown"}:
+        error = state
     path = f"/api/v1/mcp/executions/{trace.execution_id}"
     payload = {
         "execution_id": trace.execution_id,
