@@ -43,6 +43,7 @@ DISPATCHABLE_TASKS: tuple[str, ...] = (
     "send_optimization_digest",
     "reconcile_stripe_subscriptions",
     "sync_model_catalog",
+    "refresh_public_issues",
     "execute_flow",
     "resume_flow_execution",
     "cleanup_flow_workspaces",
@@ -547,6 +548,17 @@ async def ingest_anthropic_usage(account_id: str | None = None) -> object | None
         return None
 
 
+async def refresh_public_issues() -> int | None:
+    """Refresh the local copy of the public issue titles, where it is kept.
+
+    The switch is checked again here, so a queued task after it was turned
+    off makes no request.
+    """
+    from preloop.services.public_issues import refresh
+
+    return await refresh()
+
+
 async def sync_model_catalog(account_id: str | None = None) -> dict[str, int] | None:
     """Scheduled model-catalog sync: pull newly released provider models.
 
@@ -1047,6 +1059,7 @@ async def expire_stale_approvals() -> int:
 
     The list can already present the default expiry without writing it.
     Requests that can approve on timeout use the approval decision service.
+    Calls whose session ended are closed too: nobody can use a decision on them.
 
     Returns:
         The number of requests settled by this pass.
@@ -1063,7 +1076,11 @@ async def expire_stale_approvals() -> int:
 
     # The sweep is blocking database work; keep it off the worker event loop.
     expired = await asyncio.to_thread(_sweep)
-    return expired + await resolve_due_timeout_approvals()
+    from preloop.services.session_end_approvals import close_left_approvals
+
+    return (
+        expired + await resolve_due_timeout_approvals() + await close_left_approvals()
+    )
 
 
 async def resolve_due_timeout_approvals() -> int:

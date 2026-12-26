@@ -478,6 +478,27 @@ export class RulePicker extends LitElement {
   @state() private query = '';
   private list?: Directory<Tool & Destination>;
   private timer?: number;
+  /** Choose the one tool with exactly this name, or wait for the list. */
+  fillFromAgent(value: string): boolean {
+    const p = this.list?.pager;
+    if (!p?.ready || p.loading) return false;
+    const found = p.rows.filter(
+      (row) =>
+        !row.unavailable &&
+        row.ready !== false &&
+        (row.id === value || row.name === value)
+    );
+    if (found.length === 1) {
+      this.dispatchEvent(new CustomEvent('choose', { detail: found[0] }));
+      return true;
+    }
+    if (!found.length && p.hasMore && !this.query) {
+      this.query = value;
+      this.load();
+    }
+    return false;
+  }
+
   private load(): void {
     this.list?.pager.disconnect();
     this.offset = 0;

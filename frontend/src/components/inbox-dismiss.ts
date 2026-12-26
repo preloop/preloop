@@ -1,0 +1,115 @@
+import { css, html, LitElement, nothing } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import {
+  dismissalText,
+  dismissInboxItems,
+  inboxClosed,
+  isRequestRow,
+  undoDismissal,
+} from '../console-inbox-dismiss';
+import type { InboxRow } from '../console-inbox-item';
+import { requestTitle, type InboxDecidedDetail } from './inbox-decision';
+
+/** A press this soon after rows moved was aimed at what stood there before. */
+const SETTLE_MS = 600;
+
+/**
+ * Dismiss on one row of the Inbox or Home.
+ *
+ * The row stays until the server has answered. It then leaves the way a
+ * decided row does, through `inbox-decided`, with what happened in its place.
+ */
+@customElement('inbox-dismiss')
+export class InboxDismiss extends LitElement {
+  @property({ attribute: false }) row?: InboxRow;
+  /** When rows last moved, so a press aimed at another row is not one here. */
+  @property({ attribute: false }) movedAt = -Infinity;
+
+  @state() private busy = false;
+  @state() private message = '';
+
+  static styles = css`
+    :host {
+      display: inline-block;
+      flex: none;
+    }
+    [role='alert'] {
+      max-width: 18rem;
+      font-size: var(--console-text-meta);
+      color: var(--console-meta-color);
+    }
+    @media (max-width: 767px), (pointer: coarse) {
+      sl-button {
+        --sl-input-height-small: 44px;
+      }
+    }
+  `;
+
+  /** Close the row without deciding it. */
+  async dismiss(): Promise<void> {
+    const { row } = this;
+    if (!row?.can_dismiss || this.busy) return;
+    if (performance.now() - this.movedAt < SETTLE_MS) {
+      this.message = 'The list moved. Press Dismiss again.';
+      return;
+    }
+    this.busy = true;
+    this.message = '';
+    try {
+      const [outcome] = await dismissInboxItems([row]);
+      const text = dismissalText(outcome);
+      const gone = ['dismissed', 'already_decided', 'not_found'];
+      if (gone.includes(outcome.result) && this.isConnected)
+        this.dispatchEvent(
+          new CustomEvent<InboxDecidedDetail>('inbox-decided', {
+            detail: {
+              id: row.id,
+              approved: false,
+              text,
+              ...(isRequestRow(row) && {
+                href: `/console/approvals/${encodeURIComponent(row.id.slice('approval:'.length))}`,
+              }),
+              ...(outcome.can_restore && {
+                undo: () => undoDismissal(row.id),
+              }),
+            },
+            bubbles: true,
+            composed: true,
+          })
+        );
+      else this.message = text;
+      inboxClosed();
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      this.message =
+        status !== undefined && status < 500
+          ? 'You may not dismiss this item.'
+          : 'Could not confirm it. Check the Inbox before you try again.';
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  render(): unknown {
+    const { row } = this;
+    if (!row?.can_dismiss) return nothing;
+    return html`<sl-button
+        size="small"
+        variant="text"
+        data-dismiss
+        title="Closes it without a decision. Nothing is started."
+        aria-label=${`Dismiss: ${requestTitle(row)}`}
+        ?loading=${this.busy}
+        ?disabled=${this.busy}
+        @click=${() => void this.dismiss()}
+        >Dismiss</sl-button
+      >${this.message ? html`<div role="alert">${this.message}</div>` : nothing}`;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'inbox-dismiss': InboxDismiss;
+  }
+}

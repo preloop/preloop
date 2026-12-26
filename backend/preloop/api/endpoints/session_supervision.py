@@ -569,6 +569,10 @@ async def report_exit(
     if delay:
         await asyncio.sleep(delay)
     state = await run_db_off_loop(lambda: _finalize_exit(spawn_id, caller))
+    if state is not None:
+        from preloop.services.session_end_approvals import close_left_approvals
+
+        await close_left_approvals(account_id=caller.account_id)
     if state in {"needs_owner", "failed", "ended_without_outcome"}:
         _queue_owner_notification(tasks, caller.account_id, spawn_id)
 

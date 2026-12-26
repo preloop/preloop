@@ -2261,4 +2261,8 @@ async def agent_session_event(
         await run_db_off_loop(lambda: _record_session_event(identity, payload))
     except Exception:
         logger.warning("Could not record the session event")
+    if payload.hook_event_name == "SessionEnd":
+        from preloop.services.session_end_approvals import close_left_approvals
+
+        await close_left_approvals(account_id=identity.account_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -391,6 +391,24 @@ def link(number: int, kind: str) -> str:
     return f"https://github.com/preloop/preloop/{'pull' if kind == 'pull' else 'issues'}/{number}"
 
 
+def _browser(row: models.Contribution) -> dict[str, Any]:
+    """Describe an issue the person submits on GitHub themselves."""
+    review = row.review
+    if review["funding"].get("path") != runs.BROWSER:
+        return {}
+    reported = row.result.get("reported")
+    return dict(
+        path=runs.BROWSER,
+        prepared_by=review["prepared_by"],
+        blocked=review["blocked"],
+        flagged=review["flagged"],
+        keep=review["keep"],
+        handover=runs.handover(row) if row.status == runs.HANDED_OVER else None,
+        # Pasted by the person. This server has not read it from GitHub.
+        reported_url=link(reported, "issue") if reported else None,
+    )
+
+
 def project(row: models.Contribution, user: models.User) -> dict[str, Any]:
     """Expose the exact approved words and verified facts, never job credentials."""
     review = row.review
@@ -426,6 +444,7 @@ def project(row: models.Contribution, user: models.User) -> dict[str, Any]:
         installed=result.get("installed") if fresh else None,
         rolled_back=fresh and result.get("rolled_back", False),
         disabled=fresh and result.get("disabled", False),
+        **_browser(row),
     )
 
 

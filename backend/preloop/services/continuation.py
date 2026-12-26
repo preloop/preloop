@@ -487,6 +487,7 @@ def target_for(
     user: Any,
     spawn: Any = None,
     ended: bool | None = None,
+    for_anybody: bool = False,
 ) -> Target:
     """Read what can be done with one session for this person.
 
@@ -498,6 +499,9 @@ def target_for(
         spawn: The invocation of a supervised worker, if it is one.
         ended: Override for a worker whose process exited before its session
             was marked ended.
+        for_anybody: Leave out what depends on the person. Only for asking
+            whether a decision of somebody could continue the work; never for
+            a decision itself.
 
     Returns:
         The target. Every blocker is set when the session is of another
@@ -554,7 +558,8 @@ def target_for(
     if agent is None:
         none = "No managed agent runs this session, so Preloop cannot start it."
         return replace(base, resume_blocked=none, start_blocked=none)
-    shared = start_blocker(db, agent, user, session.id) or host_blocker(spawn, agent)
+    person = None if for_anybody else start_blocker(db, agent, user, session.id)
+    shared = person or host_blocker(spawn, agent)
     kind = str(agent.agent_kind or agent.session_source_type or "").lower()
     label = agent.display_name or kind or "The agent"
     if shared is not None:
@@ -1163,6 +1168,42 @@ class DecisionContext:
 decision_context: ContextVar[DecisionContext | None] = ContextVar(
     "continuation_decision", default=None
 )
+
+
+def usable_after_end(db: Session, request: Any, session: Any) -> bool:
+    """Whether a decision on a call can still continue its ended session.
+
+    The end of a session closes the calls its permission hook left behind,
+    because nobody can use a decision on them. This keeps a call open when
+    an approval would be worth something: the call is one that a late
+    approval allows once, and its session can be resumed or a new one can
+    start in its place. Who may do that is decided when a person decides;
+    here it is enough that somebody could.
+
+    Args:
+        db: Database session.
+        request: The pending approval request of a native call.
+        session: The session that made the call.
+
+    Returns:
+        True when the request should stay open.
+    """
+    from preloop.models.crud import session_supervision
+    from preloop.services import session_grant
+
+    if not session_grant.is_session_call(request):
+        # Nothing would allow the repeated call: it would only ask again.
+        return False
+    if not getattr(session, "start_directory", None):
+        return False
+    account_id = str(request.account_id)
+    spawn = session_supervision.latest_spawns(db, account_id, [session.id]).get(
+        session.id
+    )
+    target = target_for(
+        db, account_id, session, user=None, spawn=spawn, ended=True, for_anybody=True
+    )
+    return target.resume_blocked is None or target.start_blocked is None
 
 
 def is_flow_run(request: Any) -> bool:

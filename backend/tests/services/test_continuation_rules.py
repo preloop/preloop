@@ -773,3 +773,116 @@ def test_only_a_decision_can_be_claimed(
         claim={"state": "sending"},
         commit=False,
     )
+
+
+# --- The end of a session keeps open what a decision can still use -----------
+
+
+def _left(
+    db: Session, asker: models.RuntimeSession, owner: models.ManagedAgent, **values: Any
+) -> models.ApprovalRequest:
+    """A pending native call whose session is over."""
+    from preloop.utils.approval_origin import TOOL_ORIGIN_MARKER
+
+    asker.turn_state = "ended"
+    row = approval(db, asker, owner, status="pending", **values)
+    row.tool_args = {**row.tool_args, TOOL_ORIGIN_MARKER: "agent"}
+    db.flush()
+    return row
+
+
+def test_a_call_that_a_decision_can_continue_outlives_its_session(
+    db_session: Session,
+    test_user: models.User,
+    asker: models.RuntimeSession,
+    owner: models.ManagedAgent,
+) -> None:
+    """The session can be resumed, so an approval is still worth taking."""
+    from preloop.models.crud.session_end_approvals import left_by_ended_session
+
+    row = _left(db_session, asker, owner)
+    assert continuation.usable_after_end(db_session, row, asker)
+
+    def left(**bounds: Any) -> list[uuid.UUID]:
+        return list(
+            left_by_ended_session(db_session, account_id=test_user.account_id, **bounds)
+        )
+
+    assert left() == [row.id], "without the rule the end of the session closes it"
+    assert left(usable_after_end=continuation.usable_after_end) == []
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["no grant", "no directory", "other machine", "no plugin", "agent removed"],
+)
+def test_a_call_nobody_can_continue_closes_with_its_session(
+    db_session: Session,
+    test_user: models.User,
+    asker: models.RuntimeSession,
+    owner: models.ManagedAgent,
+    case: str,
+) -> None:
+    """Without a way to resume or start, the request is closed as before."""
+    from preloop.models.crud.session_end_approvals import left_by_ended_session
+
+    row = _left(db_session, asker, owner)
+    if case == "no grant":
+        row.tool_args = {
+            key: value
+            for key, value in row.tool_args.items()
+            if key != SESSION_GRANT_MARKER
+        }
+    elif case == "no directory":
+        asker.start_directory = None
+    elif case == "other machine":
+        spawn(db_session, asker, host="other-host.example.com")
+    elif case == "no plugin":
+        db_session.query(models.ManagedAgentEnrollment).filter_by(
+            managed_agent_id=owner.id
+        ).delete()
+    else:
+        owner.lifecycle_state = "removed"
+    db_session.flush()
+    assert not continuation.usable_after_end(db_session, row, asker)
+    assert list(
+        left_by_ended_session(
+            db_session,
+            account_id=test_user.account_id,
+            usable_after_end=continuation.usable_after_end,
+        )
+    ) == [row.id]
+
+
+def test_calls_that_stay_open_do_not_hide_the_ones_behind_them(
+    db_session: Session,
+    test_user: models.User,
+    asker: models.RuntimeSession,
+    owner: models.ManagedAgent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The search reads past the usable calls, oldest first, up to the limit."""
+    from preloop.models.crud import session_end_approvals
+
+    monkeypatch.setattr(session_end_approvals, "_PAGE", 2)
+    rows = [_left(db_session, asker, owner) for _ in range(5)]
+    for age, row in enumerate(rows):
+        row.requested_at = datetime.now(UTC) - timedelta(minutes=10 - age)
+    db_session.flush()
+    usable = {rows[0].id, rows[1].id, rows[3].id}
+    asked: list[uuid.UUID] = []
+
+    def keep(_: Session, row: models.ApprovalRequest, __: Any) -> bool:
+        asked.append(row.id)
+        return row.id in usable
+
+    found = session_end_approvals.left_by_ended_session(
+        db_session, account_id=test_user.account_id, limit=1, usable_after_end=keep
+    )
+    assert list(found) == [rows[2].id]
+    assert asked == [row.id for row in rows[:3]]
+    assert list(
+        session_end_approvals.left_by_ended_session(
+            db_session, account_id=test_user.account_id, usable_after_end=keep
+        )
+    ) == [rows[2].id, rows[4].id]

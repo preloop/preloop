@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270310_spawn_continued"
-down_revision = "20270309_activity_feed_idx"
+down_revision = "20270309_agent_guides"
 branch_labels = None
 depends_on = None
 

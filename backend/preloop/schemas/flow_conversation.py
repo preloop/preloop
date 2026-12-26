@@ -39,7 +39,7 @@ class ConversationMessage(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     turn: int
-    input_source: Literal["typed", "voice"] = "typed"
+    input_source: Literal["typed", "voice", "server"] = "typed"
     text: str
     answer: str
     status: str

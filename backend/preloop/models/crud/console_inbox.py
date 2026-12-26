@@ -734,6 +734,37 @@ def _asks(row: models.ApprovalRequest) -> bool:
     )
 
 
+def waiting_decisions(
+    db: Session, user: models.User, access: InboxAccess, *, limit: int
+) -> int | None:
+    """Count the approvals and questions only this person can move, bounded.
+
+    Args:
+        db: Session to read with.
+        user: The person whose decisions are counted.
+        access: Their rights, resolved by the caller.
+        limit: Counting stops here.
+
+    Returns:
+        The count, or None when they may not see approvals at all.
+    """
+    found = _approvals_query(
+        db,
+        user,
+        access,
+        state=WAITING,
+        kind=None,
+        search=None,
+        since=None,
+        now=datetime.now(UTC),
+    )
+    if found is None:
+        return None
+    query, mine, _ = found
+    rows = query.with_entities(models.ApprovalRequest.id).filter(mine.isnot(True))
+    return len(rows.limit(limit).all())
+
+
 def _requesters(
     db: Session, user: models.User, rows: Sequence[models.ApprovalRequest]
 ) -> dict[UUID, str]:

@@ -49,6 +49,10 @@ class Proposer(Protocol):
         """Return a plan that waits for the person, or refuse with a reason."""
         ...
 
+    @property
+    def typed(self) -> tuple[str, ...]:
+        """The person's own messages in this conversation, and nothing else."""
+
 
 class TurnLimits(Protocol):
     """Bounds the host sets for one admitted turn and one day."""

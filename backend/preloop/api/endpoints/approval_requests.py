@@ -33,7 +33,11 @@ from preloop.services.approval_attribution import (
     attributed_async,
 )
 from preloop.services.approval_service import ApprovalService
-from preloop.services.continuation import decided_by, stored_receipt
+from preloop.services.continuation import (
+    decided_by,
+    plan_for_request,
+    stored_receipt,
+)
 from preloop.services.human_items import (
     is_overrulable_default,
     provide_value_missing,
@@ -796,6 +800,10 @@ def get_approval_request(
         db, current_user.account_id, [approval_request.id]
     ).get(approval_request.id)
     _attach_dismissal(db, current_user, approval_request, item)
+    if item.status == "pending":
+        # What a decision of this reader would do next, as on the Inbox row.
+        plan = plan_for_request(db, approval_request, current_user)
+        item.if_decided = plan.to_dict() if plan is not None else None
     return item
 
 

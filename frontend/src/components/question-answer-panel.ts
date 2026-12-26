@@ -27,12 +27,12 @@ export interface QuestionAnswerDetail {
  * Shared UI for answering an agent question (`ask_user`).
  *
  * Renders the question, one button per offered option, and — when the agent
- * allows it — a free-text answer box. "Dismiss" maps to a DECLINE, mirroring
- * the iOS/Android apps.
+ * allows it — a free-text answer box. "Decline to answer" is an answer too:
+ * the agent is told no. It is not Dismiss, which closes a question unanswered.
  *
  * Events:
  *  - `question-answer` (detail: QuestionAnswerDetail) — operator answered.
- *  - `question-dismiss` — operator dismissed the question (decline).
+ *  - `question-dismiss` — the operator declined to answer.
  */
 @customElement('question-answer-panel')
 export class QuestionAnswerPanel extends LitElement {
@@ -43,6 +43,14 @@ export class QuestionAnswerPanel extends LitElement {
   /** Options the agent offered. May be empty. */
   @property({ type: Array })
   options: string[] = [];
+
+  /** The host offers Decline to answer itself, in its own menu. */
+  @property({ type: Boolean, attribute: 'decline-elsewhere' })
+  declineElsewhere = false;
+
+  /** The host shows the question already, so it is not repeated here. */
+  @property({ type: Boolean, attribute: 'question-shown' })
+  questionShown = false;
 
   /** Whether the agent accepts a typed answer. */
   @property({ type: Boolean })
@@ -278,12 +286,15 @@ export class QuestionAnswerPanel extends LitElement {
 
     return html`
       <div class="question-panel" part="panel">
-        <div class="question-label">
-          <sl-icon name="chat-left-quote"></sl-icon>
-          Agent question
-        </div>
-        <p class="question-text">${visibleText(this.question)}</p>
-
+        ${
+          this.questionShown
+            ? nothing
+            : html`<div class="question-label">
+                  <sl-icon name="chat-left-quote"></sl-icon>
+                  Agent question
+                </div>
+                <p class="question-text">${visibleText(this.question)}</p>`
+        }
         ${hasForm ? this.renderForm() : nothing}
         ${
           !hasForm && options.length > 0
@@ -346,23 +357,26 @@ export class QuestionAnswerPanel extends LitElement {
           !hasAnswerControl
             ? html`<div class="no-answer-hint">
                 This agent asked a question but offered no options and does not
-                accept free text. You can only dismiss it.
+                accept free text. You can only decline to answer.
               </div>`
             : ''
         }
-
-        <div class="dismiss-row">
-          <sl-button
-            class="dismiss-question"
-            size="small"
-            variant="text"
-            ?disabled=${this.submitting}
-            @click=${this.emitDismiss}
-          >
-            <sl-icon slot="prefix" name="x-circle"></sl-icon>
-            Dismiss
-          </sl-button>
-        </div>
+        ${
+          this.declineElsewhere
+            ? nothing
+            : html`<div class="dismiss-row">
+                <sl-button
+                  class="dismiss-question"
+                  size="small"
+                  variant="text"
+                  ?disabled=${this.submitting}
+                  @click=${this.emitDismiss}
+                >
+                  <sl-icon slot="prefix" name="x-circle"></sl-icon>
+                  Decline to answer
+                </sl-button>
+              </div>`
+        }
       </div>
     `;
   }
