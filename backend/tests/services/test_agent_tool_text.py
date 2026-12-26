@@ -54,6 +54,36 @@ def test_a_written_call_is_no_answer(call: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("before", "kept"),
+    [
+        ("Yes.", "Yes."),
+        ("Done.", "Done."),
+        ("3.", "3."),
+        ("Deleted 3 flows. Let me check the rest.", "Deleted 3 flows."),
+        ("Sure.", ""),
+        ("Okay. I'll look at the rules.", ""),
+        ("Here are the rules:", ""),
+    ],
+)
+def test_a_short_answer_before_a_call_is_one(before: str, kept: str) -> None:
+    """Its length does not matter. A word that only leads on is no answer."""
+    text, called = without_calls(f"{before}\n\n{DSML}", QUESTION, finished=True)
+    assert called and usable(text) == kept
+
+
+def test_an_indented_example_is_code_for_who_asked() -> None:
+    """Also with one of the agent's own tools. Nobody else gets the markup."""
+    call = "\n".join("    " + line for line in DSML.splitlines())
+    answer = f"Example:\n\n{call}\n\nThat is the format."
+    asked = "Show me a DSML markup example"
+    assert without_calls(answer, asked, finished=True) == (answer, False)
+    assert without_calls(answer, QUESTION, finished=True) == ("Example:", True)
+    # A real call after the example is still found.
+    text, called = without_calls(f"{answer}\n\n{DSML}", asked, finished=True)
+    assert (text, called) == (answer, True)
+
+
+@pytest.mark.parametrize(
     ("answer", "typed"),
     [
         (

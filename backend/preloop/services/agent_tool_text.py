@@ -42,6 +42,8 @@ _BEGUN = re.compile(rf"\s*<\s?{_BAR}[^>\n]{{0,40}}\Z")
 _CODE = re.compile(
     r"^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]{0,3}\1|\Z)", re.M | re.S
 )
+# Markdown also shows lines as code that are indented after an empty line.
+_INDENTED = re.compile(r"(?<=\n)[ \t]*\n(?:(?: {4}|\t)[^\n]*(?:\n|\Z)|[ \t]*\n)+", re.M)
 _INLINE = re.compile(r"(`{1,2})(?!`)[^`\n]{1,400}\1(?!`)")
 # The person asks about the notation itself.
 _ASKED = re.compile(
@@ -58,12 +60,23 @@ _PROMISE = re.compile(
     re.I,
 )
 _SENTENCE = re.compile(r"(?<=[.!?:\u2026])\s+|\n+")
-_ENOUGH = 20
+# "Sure." and "Here are the rules:" only lead to what never came.
+_LEAD_IN = re.compile(
+    r"(?:okay|ok|sure|great|good|alright|right|of course|certainly|absolutely)"
+    r"\s*[.!\u2026]*\Z|.*:\Z",
+    re.I | re.S,
+)
 
 
-def _code_spans(text: str) -> list[tuple[int, int]]:
-    """Find what the answer shows as code."""
+def _code_spans(text: str, asked: bool) -> list[tuple[int, int]]:
+    """Find what the answer shows as code.
+
+    Indented lines count only for a person who asked about the notation. In any
+    other answer they are more likely a call that the model indented.
+    """
     spans = [match.span() for match in _CODE.finditer(text)]
+    if asked:
+        spans += [match.span() for match in _INDENTED.finditer(text)]
     return spans + [
         match.span()
         for match in _INLINE.finditer(text)
@@ -73,12 +86,12 @@ def _code_spans(text: str) -> list[tuple[int, int]]:
 
 def _start(text: str, typed: str) -> int | None:
     """Find where a written-out call begins, or None when there is none."""
-    code = _code_spans(text)
+    asked = bool(_ASKED.search(typed))
+    code = _code_spans(text, asked)
 
     def shown(position: int) -> bool:
         return any(start <= position < end for start, end in code)
 
-    asked = bool(_ASKED.search(typed))
     found = []
     for match in _TOKENS.finditer(text):
         if shown(match.start()):
@@ -131,15 +144,12 @@ def usable(text: str) -> str:
         text: What the model wrote before the call.
 
     Returns:
-        The text without the promises to look something up at its end, or
-        nothing when it only promised.
+        The text without the promises and lead-ins at its end. A short answer
+        stays; nothing is left when the model only promised one.
     """
-    parts = [part for part in _SENTENCE.split(text) if part.strip()]
-    said = "".join(part for part in parts if not _PROMISE.match(part.strip()))
-    if sum(char.isalpha() for char in said) < _ENOUGH:
-        return ""
+    parts = [part.strip() for part in _SENTENCE.split(text) if part.strip()]
     for part in reversed(parts):
-        if not _PROMISE.match(part.strip()):
+        if not (_PROMISE.match(part) or _LEAD_IN.match(part)):
             break
         text = text[: text.rindex(part)].rstrip()
-    return text
+    return text if any(char.isalnum() for char in text) else ""
