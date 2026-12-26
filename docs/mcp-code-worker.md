@@ -146,7 +146,7 @@ Only allow operations that atomically reject stale versions, declare the
 version field, accept non-secret JSON arguments and can be reviewed from
 the exact proposed arguments. The gateway cannot verify the server's
 implementation. Never configure a write as a read. Exclude general-purpose
-executors, payments and tools needing a second approval workflow. Existing
+executors, payments and tools needing a second approval route. Existing
 policy remains authoritative. By default each mutation workflow is confined to one upstream.
 Use an explicit [transfer policy](mcp-code-policy.md) for cross-server
 changes and per-execution byte or call limits. Use an agent API key or OAuth client with a human owner.
