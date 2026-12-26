@@ -918,7 +918,9 @@ describe('inbox-decision', () => {
     expect(decidedText(facts, false, true, undefined, 'pending')).to.equal(
       'Your approval of stripe_create_refund is recorded. Waiting on others.'
     );
-    expect(decidedText(facts, true, false)).to.contain('Dismissed');
+    expect(decidedText(facts, true, false)).to.equal(
+      'Declined to answer. The agent was told.'
+    );
     // With several questions waiting the line says which one was answered.
     expect(
       decidedText(

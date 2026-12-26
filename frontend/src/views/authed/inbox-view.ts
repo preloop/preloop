@@ -47,6 +47,15 @@ import { resetInboxStats } from '../../components/inbox-summary';
 import '../../components/spend-outlier-settings-dialog.ts';
 import { isTypingTarget } from '../../components/list-selection';
 import '../../components/inbox-decision';
+import '../../components/inbox-dismiss';
+import type { InboxDismiss } from '../../components/inbox-dismiss';
+import '../../components/inbox-earlier';
+import {
+  dismissConsequence,
+  dismissInboxItems,
+  dismissSummary,
+  isRequestRow,
+} from '../../console-inbox-dismiss';
 import { heldCallNews, settledText } from '../../utils/approvals';
 import {
   decidedLine,
@@ -110,6 +119,7 @@ import {
   markNewSinceLastVisit,
   runBulk,
   saveLetterKeys,
+  selectable,
   type BulkChoice,
 } from '../../console-inbox-bulk';
 import {
@@ -353,7 +363,7 @@ function closedText(count: number, status?: string): string {
     approved: 'approved',
     declined: 'denied',
     expired: 'not answered',
-    cancelled: 'cancelled',
+    cancelled: 'dismissed or cancelled',
   };
   const word = words[status ?? ''] ?? 'closed';
   return count
@@ -995,6 +1005,15 @@ export class InboxView extends LitElement {
       .line > inbox-decision {
         max-width: 50%;
       }
+      .acts {
+        display: flex;
+        flex: none;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: flex-end;
+        gap: var(--sl-spacing-2x-small);
+        max-width: 60%;
+      }
       .pick {
         flex: 0 0 20px;
         display: inline-flex;
@@ -1147,6 +1166,7 @@ export class InboxView extends LitElement {
         .line > .chevron {
           grid-area: 1 / 3;
         }
+        .line > .acts,
         .line > inbox-decision,
         .line > .open-row {
           grid-area: 2 / 2;
@@ -2342,7 +2362,7 @@ export class InboxView extends LitElement {
   @state() private letterKeys = letterKeysOn();
 
   /**
-   * J, K, A, D and X work as soon as the list is open. Not while typing, in a
+   * J, K, A, D, E and X work as soon as the list is open. Not while typing, in a
    * menu or with a dialog open. The arrow keys move only from a row, because
    * elsewhere they scroll the page.
    */
@@ -2359,7 +2379,7 @@ export class InboxView extends LitElement {
     const arrow = key === 'ArrowDown' || key === 'ArrowUp';
     if (
       !arrow &&
-      (!this.letterKeys || !['j', 'k', 'a', 'd', 'x'].includes(key))
+      (!this.letterKeys || !['j', 'k', 'a', 'd', 'e', 'x'].includes(key))
     )
       return;
     const path = event
@@ -2392,10 +2412,19 @@ export class InboxView extends LitElement {
       return;
     }
     if (event.repeat) return;
-    const fits = key === 'x' ? bulkKind : canDecideByKey;
+    const fits =
+      key === 'x'
+        ? selectable
+        : key === 'e'
+          ? (item: InboxRow) => item.can_dismiss === true
+          : canDecideByKey;
     const row = index < 0 ? rows.find((item) => fits(item)) : rows[index];
     if (!row || !fits(row)) return;
     event.preventDefault();
+    if (key === 'e') {
+      void this.dismissByKey(row, focused);
+      return;
+    }
     if (key === 'd' && event.shiftKey) {
       void this.openRow(row, true);
       return;
@@ -2407,6 +2436,20 @@ export class InboxView extends LitElement {
     if (!focused) void this.focusRow(row.id);
     this.toggleSelected(row);
   };
+
+  /** E on a row. A row nobody looked at yet is only shown by the first press. */
+  private async dismissByKey(row: InboxRow, focused: boolean): Promise<void> {
+    if (!focused) {
+      await this.focusRow(row.id);
+      this.reviewSaid = 'Press E again to dismiss this item.';
+      return;
+    }
+    await this.renderRoot
+      .querySelector<InboxDismiss>(
+        `article[data-id="${CSS.escape(row.id)}"] inbox-dismiss`
+      )
+      ?.dismiss();
+  }
 
   /** Focus a row, and mount it first when it is outside the drawn window. */
   private async focusRow(id: string): Promise<boolean> {
@@ -2493,7 +2536,7 @@ export class InboxView extends LitElement {
 
   /** Select every decidable row in view, or clear when all already are. */
   private toggleAll(rows: readonly InboxRow[]): void {
-    const pickable = rows.filter((row) => bulkKind(row));
+    const pickable = rows.filter((row) => selectable(row));
     if (pickable.every((row) => this.selected.has(row.id))) {
       this.clearSelection();
       return;
@@ -2532,6 +2575,10 @@ export class InboxView extends LitElement {
       }
       this.reviewOpener = opener;
       this.reviewing = keys;
+      return;
+    }
+    if (choice === 'dismiss') {
+      await this.dismissSelection(rows);
       return;
     }
     const approve = choice === 'approve';
@@ -2616,6 +2663,56 @@ export class InboxView extends LitElement {
       if (done.length || lost.length) this.onChanged();
     } finally {
       this.bulkBusy = false;
+    }
+  }
+
+  /** Close the selection without deciding it, after saying what it affects. */
+  private async dismissSelection(rows: InboxRow[]): Promise<void> {
+    const controller = (this.confirmation = new AbortController());
+    const confirmed = await confirmDialog({
+      signal: controller.signal,
+      returnFocusOnCancel:
+        this.shadowRoot?.activeElement instanceof HTMLElement
+          ? this.shadowRoot.activeElement
+          : undefined,
+      title: `Dismiss ${rows.length.toLocaleString()} ${rows.length === 1 ? 'item' : 'items'}?`,
+      message: dismissConsequence(rows),
+      confirmLabel: 'Dismiss',
+      variant: rows.some(isRequestRow) ? 'danger' : 'primary',
+    });
+    if (this.confirmation === controller) this.confirmation = undefined;
+    if (
+      !confirmed ||
+      !this.isConnected ||
+      this.cache?.disposed ||
+      controller.signal.aborted
+    )
+      return;
+    this.bulkBusy = true;
+    this.bulkResult = '';
+    try {
+      const results = await dismissInboxItems(rows);
+      if (!this.isConnected || this.cache?.disposed) return;
+      this.bulkResult = dismissSummary(results);
+      const kept = new Set(
+        results
+          .filter(({ result }) => result === 'forbidden')
+          .map(({ id }) => id)
+      );
+      // A changed row is read again before anybody selects it again.
+      this.selected = new Map(
+        rows.filter((row) => kept.has(row.id)).map((row) => [row.id, row])
+      );
+    } catch {
+      this.bulkResult =
+        'Could not confirm all of them. The list is read again; check it before you try again.';
+      this.selected = new Map();
+    } finally {
+      this.bulkBusy = false;
+      if (this.isConnected && !this.cache?.disposed) {
+        this.cache?.invalidate('console.home.inbox');
+        window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+      }
     }
   }
 
@@ -2871,12 +2968,12 @@ export class InboxView extends LitElement {
     </nav>`;
   }
 
-  /** Whether any row in view can join a bulk decision. */
+  /** Whether any row in view can be decided or dismissed with others. */
   private get selectable(): boolean {
     if (this.filters.state !== 'waiting') return false;
     const folding = this.folding;
     return (this.pager?.rows ?? []).some(
-      (row) => bulkKind(row) && !(folding && row.kind === 'discoveries')
+      (row) => selectable(row) && !(folding && row.kind === 'discoveries')
     );
   }
 
@@ -2913,7 +3010,7 @@ export class InboxView extends LitElement {
         ? html`<div class="bulk quiet">${this.renderSelectSeveral()}</div>`
         : nothing;
     const count = this.selected.size;
-    const pickable = rows.filter((row) => bulkKind(row));
+    const pickable = rows.filter((row) => selectable(row));
     const all =
       pickable.length > 0 && pickable.every((row) => this.selected.has(row.id));
     const choices = bulkChoices([...this.selected.values()]);
@@ -2925,11 +3022,11 @@ export class InboxView extends LitElement {
             .indeterminate=${count > 0 && !all}
             @change=${() => this.toggleAll(rows)}
           />
-          ${count ? `${count.toLocaleString()} selected` : 'Select decidable rows'}
+          ${count ? `${count.toLocaleString()} selected` : 'Select all in view'}
         </label>
         ${
           count
-            ? html`${choices.length ? nothing : html`<span role="status">Review extensions separately from held calls.</span>`}${choices.map(
+            ? html`${choices.length ? nothing : html`<span role="status">These items cannot be decided together.</span>`}${choices.map(
                   (choice) =>
                     html`<sl-button
                       size="small"
@@ -2937,7 +3034,7 @@ export class InboxView extends LitElement {
                       ?loading=${this.bulkBusy}
                       ?disabled=${this.bulkBusy}
                       @click=${(e: Event) => this.decideSelection(choice, e.currentTarget as HTMLElement)}
-                      >${choice === 'review' ? 'Review' : choice === 'approve' ? 'Approve' : 'Deny'}
+                      >${{ dismiss: 'Dismiss', review: 'Review', approve: 'Approve', deny: 'Deny' }[choice]}
                       ${count.toLocaleString()}</sl-button
                     >`
                 )}
@@ -3154,10 +3251,10 @@ export class InboxView extends LitElement {
     const first = start + index === 0;
     const letters =
       title === DECISION_GROUP
-        ? 'J and K move · A approve · D deny · Shift+D deny with a reason · X select'
+        ? 'J and K move · A approve · D deny · Shift+D deny with a reason · E dismiss · X select'
         : this.filters.others
           ? 'J and K move'
-          : 'J and K move · X select';
+          : 'J and K move · E dismiss · X select';
     return html`<div class="group">
       <h2>${title}</h2>
       ${
@@ -3235,6 +3332,16 @@ export class InboxView extends LitElement {
   private order = '';
 
   /** What this person can do about a closed row, without opening it. */
+  /** Dismiss on every row that allows it, before the decision of the row. */
+  private renderActs(row: InboxRow, open: boolean): unknown {
+    const decision = open ? nothing : this.renderRowActions(row);
+    if (!row.can_dismiss) return decision;
+    return html`<div class="acts">
+      <inbox-dismiss .row=${row} .movedAt=${this.movedAt}></inbox-dismiss>
+      ${decision}
+    </div>`;
+  }
+
   private renderRowActions(row: InboxRow): unknown {
     if (!DECISION_KINDS.has(row.kind) || !needsReview(row)) return nothing;
     if (row.state !== 'waiting' || (row.evidence as { own?: boolean }).own)
@@ -3294,7 +3401,7 @@ export class InboxView extends LitElement {
       ></div>`;
     }
     const bodyId = `body-${row.id}`;
-    const pick = bulkKind(row);
+    const pick = selectable(row);
     const picked = this.selected.has(row.id);
     return html`<article
       data-id=${row.id}
@@ -3325,7 +3432,7 @@ export class InboxView extends LitElement {
           class=${row.state === 'decided' ? 'row history' : 'row'}
           aria-expanded=${open ? 'true' : 'false'}
           aria-controls=${bodyId}
-          aria-keyshortcuts=${canDecideByKey(row) ? 'A D Shift+D' : nothing}
+          aria-keyshortcuts=${[canDecideByKey(row) ? 'A D Shift+D' : '', row.can_dismiss ? 'E' : ''].filter(Boolean).join(' ') || nothing}
           @click=${() => this.toggle(row)}
         >
           <sl-icon
@@ -3346,7 +3453,7 @@ export class InboxView extends LitElement {
           </span>
           <span class="meta">${rowMeta(row)}</span>
         </button>
-        ${open ? nothing : this.renderRowActions(row)}
+        ${this.renderActs(row, open)}
         <sl-icon
           class="chevron"
           name="chevron-right"
@@ -3754,6 +3861,16 @@ export class InboxView extends LitElement {
     );
   }
 
+  /** Worker rows that need nobody any more, folded, on the whole list only. */
+  private renderEarlier(): unknown {
+    const { state, others, routed, kind, q } = this.filters;
+    if (state !== 'waiting' || others || routed || kind || q) return nothing;
+    return html`<inbox-earlier
+      .count=${this.counts?.earlier ?? 0}
+      .permissions=${this.permissions}
+    ></inbox-earlier>`;
+  }
+
   private renderDismissed(): unknown {
     if (
       this.filters.state !== 'waiting' ||
@@ -3902,7 +4019,7 @@ export class InboxView extends LitElement {
           : nothing
       }
       ${this.notice ? html`<div role="alert">${this.notice}</div>` : nothing}
-      ${this.renderList()} ${this.renderDismissed()}
+      ${this.renderList()} ${this.renderEarlier()} ${this.renderDismissed()}
       ${
         this.filters.state === 'waiting'
           ? html`<price-gap-dismissed

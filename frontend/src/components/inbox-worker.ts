@@ -326,7 +326,9 @@ export class InboxWorker extends LitElement {
    * settled elsewhere, or nobody may be left to read an answer.
    */
   private handledButton(): unknown {
+    // A newer server lets the row itself be dismissed, in one place for all.
     return !this.compact &&
+      this.row?.can_dismiss === undefined &&
       this.row?.fingerprint &&
       this.permissions !== undefined &&
       hasPermission(this.permissions, 'manage_agents')
@@ -474,8 +476,12 @@ export class InboxWorker extends LitElement {
           >
           ${this.links(evidence)}
         </div>`;
-    return html`<p class="words question">${evidence.question}</p>
-      ${this.renderReport(evidence)}${this.renderAnswer(evidence)}`;
+    // The row says a short question in full already.
+    const said =
+      !this.compact &&
+      (evidence.question ?? '').trim() === (this.row?.title ?? '').trim();
+    return html`${said ? nothing : html`<p class="words question">${evidence.question}</p>`}
+    ${this.renderReport(evidence)}${this.renderAnswer(evidence)}`;
   }
 
   /** What the worker wrote besides its question, and the links it declared. */

@@ -18,6 +18,11 @@ from preloop.models.crud import (
 )
 from preloop.models.crud.flow_runner import crud_flow_runner
 from preloop.models.db.session import release_transaction
+from preloop.utils.approval_closure import (
+    DISMISSED,
+    DISMISSED_RUN_MESSAGE,
+    STOP_SOURCE_DISMISSED,
+)
 from preloop.services.runner_service import (
     DEFAULT_QUEUE_TIMEOUT,
     HOST_EXEC_LEASE_KEY,
@@ -323,6 +328,17 @@ class RemoteRunnerExecutor(AgentExecutor):
             consent_status = poll_runner_execution(
                 self.db, account_id=self.account_id, execution_id=execution_id
             )
+            if consent_status == DISMISSED:
+                # The dismissal ends the run itself; this closes what it missed.
+                crud_flow_execution.mark_stopped(
+                    self.db,
+                    execution_id=execution_id,
+                    error_message=DISMISSED_RUN_MESSAGE,
+                    stop_reason=DISMISSED_RUN_MESSAGE,
+                    stop_source=STOP_SOURCE_DISMISSED,
+                    confirmed=True,
+                )
+                return AgentStatus.STOPPED
             if consent_status in {"declined", "expired", "cancelled", "consumed"}:
                 if execution is not None:
                     self._fail_owner_consent(execution)

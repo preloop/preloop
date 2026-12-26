@@ -812,6 +812,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       '3. Human Decides',
       '4. Agent Receives Result',
       'State Transitions',
+      'Dismiss a request without deciding it',
       'Client Configuration',
       'API Reference',
       'getapprovalstatus (MCP tool)',

@@ -510,6 +510,15 @@ def _row(**overrides: Any) -> SimpleNamespace:
             False,
         ),
         ({"item_kind": None, "tool_args": {"continuation": {"mode": "resume"}}}, False),
+        # A dismissal closes an item as cancelled. Nothing is delivered later.
+        (
+            {
+                "status": "cancelled",
+                "tool_args": {"continuation": {"mode": "resume"}},
+                "defaulted_at": NOW,
+            },
+            False,
+        ),
     ],
 )
 def test_answer_is_owed(overrides: dict[str, Any], owed: bool) -> None:

@@ -346,7 +346,7 @@ def with_approval(tool_func: Callable) -> Callable:
                     return f"Tool execution declined{comment}"
                 elif final_status == "cancelled":
                     logger.warning(f"Tool {tool_name} execution cancelled")
-                    return "Tool execution cancelled"
+                    return final_comment or "Tool execution cancelled"
                 elif final_status != "approved":
                     logger.error(
                         f"Unexpected approval status for tool {tool_name}: {final_status}"

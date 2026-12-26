@@ -941,6 +941,8 @@
   read_inbox_dismissed_api_v1_console_inbox_dismissed_get content
 - R GET /api/v1/console/inbox/home
   read_home_inbox_api_v1_console_inbox_home_get content
+- H POST /api/v1/console/inbox/dismiss
+  dismiss_inbox_items_api_v1_console_inbox_dismiss_post
 - H POST /api/v1/console/inbox/workers/{spawn_id}/answer
   answer_worker_api_v1_console_inbox_workers__spawn_id__answer_post
 - R GET /api/v1/console/me

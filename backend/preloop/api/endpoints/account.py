@@ -272,6 +272,7 @@ from preloop.utils.permissions import ensure_permission_in_oss, require_permissi
 from preloop.utils.redaction import redact_dict
 from preloop.schemas.gateway_usage import GatewayUsageBreakdown
 from preloop.api.heavy_routes import heavy_route
+from preloop.api.permission_dependencies import permission_checked
 
 from preloop.schemas.approval_readiness import ApprovalReadiness
 from preloop.services.approval_readiness import describe_readiness, native_workflow
@@ -5914,11 +5915,17 @@ async def update_account_runtime_session(
     db: Session = Depends(get_db_session),
 ) -> RuntimeSessionSummary:
     """Update runtime-session lifecycle controls for the current account."""
-    return await run_db_off_loop(
+    from preloop.services.session_end_approvals import close_left_approvals
+
+    ended = await run_db_off_loop(
         lambda: _end_runtime_session(
             db, current_user, account, runtime_session_id, update
         )
     )
+    await close_left_approvals(
+        account_id=account.id, runtime_session_id=runtime_session_id
+    )
+    return ended
 
 
 def _end_runtime_session(
@@ -6718,12 +6725,44 @@ def _require_worker_view(db: Session, current_user: UserModel, key: str) -> None
         raise HTTPException(404, "Worker not found")
 
 
+def _may_answer(db: Session, current_user: UserModel, item_id: str) -> bool:
+    """Whether this item is a worker's question that this person may answer."""
+    from preloop.api.endpoints.console_inbox import inbox_access
+    from preloop.models.crud import session_supervision
+    from preloop.services import worker_inbox
+
+    if not item_id.startswith(worker_inbox.ITEM_PREFIX):
+        return False
+    try:
+        spawn_id = UUID(item_id.removeprefix(worker_inbox.ITEM_PREFIX))
+    except ValueError:
+        return False
+    if not inbox_access(db, current_user).answer_workers:
+        return False
+    outcome = session_supervision.latest_outcome(db, spawn_id)
+    return outcome is not None and outcome.state == "needs_owner"
+
+
 def _require_dismissal_access(
     db: Session, current_user: UserModel, item_id: str
 ) -> None:
-    """Recheck visibility for a specific managed agent on dismiss and restore."""
-    ensure_permission_in_oss(db, current_user, "manage_agents")
+    """Check who may hide or restore this item, and that they may see it.
+
+    Whoever may answer a worker's question may also dismiss and restore it.
+    Every other item takes ``manage_agents``.
+    """
+    from preloop.api.endpoints.approval_requests import (
+        check_global_approval_permission,
+    )
+
     kind, _, key = item_id.partition(":")
+    try:
+        check_global_approval_permission(
+            "manage_agents", current_user=current_user, db=db
+        )
+    except HTTPException as denied:
+        if denied.status_code != 403 or not _may_answer(db, current_user, item_id):
+            raise
     if kind == "worker":
         _require_worker_view(db, current_user, key)
         return
@@ -6757,7 +6796,7 @@ def _require_dismissal_access(
     "/attention/dismissals/{item_id:path}",
     response_model=AttentionDismissalResponse,
 )
-@require_permission("manage_agents")
+@permission_checked
 async def upsert_attention_dismissal(
     # Bounded by the column (``String(255)``): an oversized id is a 422 rather
     # than a Postgres DataError behind a 500.
@@ -6775,8 +6814,15 @@ async def upsert_attention_dismissal(
     item that came back with a new fingerprint gets silenced again.
 
     Writing takes ``manage_agents``: an operator who may reconfigure the fleet
-    may also declare that one of its states is expected.
+    may also declare that one of its states is expected. Whoever may answer a
+    worker's question may dismiss that question too.
     """
+    if item_id.startswith("approval:"):
+        # A row here would hide nothing: a request waits until it is closed.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Dismiss a request with POST /api/v1/console/inbox/dismiss",
+        )
     await run_db_off_loop(lambda: _require_dismissal_access(db, current_user, item_id))
     if payload.reason == "snoozed" and not payload.snooze_days:
         raise HTTPException(
@@ -6814,7 +6860,7 @@ async def upsert_attention_dismissal(
     "/attention/dismissals/{item_id:path}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-@require_permission("manage_agents")
+@permission_checked
 async def delete_attention_dismissal(
     item_id: Annotated[str, Path(min_length=1, max_length=255)],
     account: Annotated[Account, Depends(get_account_for_user)],

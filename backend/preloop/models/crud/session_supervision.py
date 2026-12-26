@@ -1,6 +1,6 @@
 """Transactional access to supervised process runs."""
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -96,6 +96,21 @@ def lock_spawn(
         .with_for_update()
         .execution_options(populate_existing=True)
     )
+
+
+def lock_spawns(db: Session, account_id: str, spawn_ids: Iterable[UUID]) -> None:
+    """Lock several invocations in id order, so that two callers cannot deadlock."""
+    ids = sorted(set(spawn_ids))
+    if ids:
+        db.execute(
+            select(models.SessionSpawn.id)
+            .where(
+                models.SessionSpawn.account_id == account_id,
+                models.SessionSpawn.id.in_(ids),
+            )
+            .order_by(models.SessionSpawn.id)
+            .with_for_update()
+        )
 
 
 def claimable_spawn(
@@ -750,6 +765,93 @@ def attention_results(
         .limit(limit)
     )
     return [(run, declaration) for run, declaration in rows]
+
+
+def closed_pull_requests(
+    db: Session, account_id: str, keys: Collection[str]
+) -> set[str]:
+    """Which of these pull requests Preloop has recorded as merged or closed.
+
+    Args:
+        db: Database session.
+        account_id: Account the pull requests are recorded in.
+        keys: Normalized pull request URLs.
+
+    Returns:
+        The keys that need no more work. An unknown one is not among them.
+    """
+    if not keys:
+        return set()
+    pull = models.IssueCostPullRequest
+    return set(
+        db.scalars(
+            select(pull.pr_key).where(
+                pull.account_id == account_id,
+                pull.pr_key.in_(keys),
+                or_(
+                    pull.state.in_(("merged", "closed")),
+                    pull.merged_at.is_not(None),
+                ),
+            )
+        )
+    )
+
+
+def picked_up_by_parent(
+    db: Session, account_id: str, spawn_ids: Collection[UUID]
+) -> set[UUID]:
+    """Invocations whose news the parent handled with a person since.
+
+    The parent session took the note about this worker into a turn, and a
+    person has prompted that session after that. Reads one session from the
+    moment of the note on, and stops at the first prompt.
+
+    Args:
+        db: Database session.
+        account_id: Account of the invocations.
+        spawn_ids: Invocations to check.
+
+    Returns:
+        The ids of those that were picked up.
+    """
+    if not spawn_ids:
+        return set()
+    from .runtime_session_activity import prompt_boundary
+
+    spawn, note = models.SessionSpawn, models.AgentControlCommand
+    activity = models.RuntimeSessionActivity
+    prompted = (
+        select(activity.id)
+        .where(
+            activity.account_id == spawn.account_id,
+            activity.runtime_session_id == spawn.parent_session_id,
+            activity.timestamp > note.acked_at,
+            prompt_boundary(),
+            # A subagent that starts writes a prompt row as well.
+            func.coalesce(activity.metadata_["subagent"].astext, "false") != "true",
+        )
+        .correlate(spawn, note)
+        .exists()
+    )
+    return set(
+        db.scalars(
+            select(spawn.id)
+            .join(
+                note,
+                and_(
+                    note.account_id == spawn.account_id,
+                    note.command_id == spawn.parent_note_id,
+                ),
+            )
+            .where(
+                spawn.account_id == account_id,
+                spawn.id.in_(spawn_ids),
+                note.kind == "note",
+                note.acknowledged_turn_id.is_not(None),
+                prompted,
+            )
+        )
+    )
 
 
 def owned_sessions(

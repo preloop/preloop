@@ -18,6 +18,7 @@ from preloop.models.crud import (
     session_supervision,
 )
 from preloop.services import worker_inbox
+from preloop.services.flow_pr_binding import normalize_pr_url
 
 INBOX = "/api/v1/console/inbox"
 COUNT = INBOX + "/count"
@@ -156,18 +157,19 @@ def test_questions_and_failures_are_listed_and_counted(
         },
     )
     crashed, _ = add(None, exit_code=137, exit_signal=9)
-    silent, _ = add(None)
+    silent, _ = add(None, exit_code=None)
     clean, _ = add("clean", outcome={"summary": "Done"})
+    quiet, _ = add(None)
     running, _ = add("failed", running=True)
 
     rows = items(client)
     assert set(rows) == {key(asked), key(failed), key(crashed), key(silent)}
     question = rows[key(asked)]
     assert question["kind"] == "questions" and question["eligible"]
-    assert question["title"] == "Worker docs has a question"
-    assert question["detail"] == (
-        "Which branch? · Refresh docs · under Release conductor"
-    )
+    assert question["title"] == "Which branch?"
+    # A parent without an alias or an agent is not named by its first prompt.
+    assert question["detail"] == "docs · Refresh docs"
+    assert question["asker"]["state"] == "ended"
     evidence = question["evidence"]
     assert evidence["question"] == "Which branch?"
     assert evidence["can_answer"] is True
@@ -200,6 +202,15 @@ def test_questions_and_failures_are_listed_and_counted(
         key(silent),
     }
     assert not items(client, kind="limits")
+    assert counts["earlier"] - before["earlier"] == 1
+    [earlier] = items(client, group="earlier").values()
+    assert earlier["id"] == key(quiet)
+    assert earlier["settled"] == {
+        "reason": "exited_normally",
+        "text": "Exited normally without a report",
+    }
+    # A link to it still opens it.
+    assert set(items(client, q=key(quiet))) == {key(quiet)}
     assert set(items(client, q=key(failed))) == {key(failed)}
 
 
@@ -319,7 +330,7 @@ def test_items_leave_when_they_stop_being_true(
         summary="It was fine",
         pull_requests=[],
     )
-    add("failed", finalized_at=now - worker_inbox.FAILURE_WINDOW - timedelta(hours=1))
+    add("failed", finalized_at=now - worker_inbox.HISTORY_WINDOW - timedelta(hours=1))
     assert items(client) == {}
 
     # The same words under another parent are other work.
@@ -362,9 +373,50 @@ def test_a_failure_the_parent_took_up_leaves_unless_the_owner_was_alerted(
 
     told("failed")
     alerted = told("failed", owner_alert_state="failed")
-    silent = told(None)
+    silent = told(None, exit_code=None)
     question = told("needs_owner")
     assert set(items(client)) == {alerted, silent, question}
+
+
+def test_what_needs_nobody_any_more_moves_to_earlier(
+    db_session: Session,
+    client: TestClient,
+    test_user: models.User,
+    add: Callable[..., Worker],
+    parent: models.RuntimeSession,
+) -> None:
+    """Closed work, a picked up question and age settle a row, with a reason."""
+    now = utcnow()
+    urls = [f"https://github.com/example/repo/pull/{n}" for n in (1, 2)]
+    for number, state in ((1, "merged"), (2, "open")):
+        db_session.add(
+            models.IssueCostPullRequest(
+                account_id=test_user.account_id,
+                pr_key=normalize_pr_url(urls[number - 1]),
+                state=state,
+            )
+        )
+    db_session.flush()
+    merged, _ = add("needs_owner", outcome={"pull_requests": urls[:1]})
+    half, _ = add("needs_owner", outcome={"pull_requests": urls})
+    old, _ = add("failed", finalized_at=now - timedelta(days=8))
+    recent, _ = add("failed", finalized_at=now - timedelta(days=6))
+    before = client.get(COUNT).json()
+    assert before["earlier"] == 2
+    assert before["by_kind"]["questions"] == 1
+    assert set(items(client)) == {key(half), key(recent)}
+    reasons = {
+        found: row["settled"]["reason"]
+        for found, row in items(client, group="earlier").items()
+    }
+    assert reasons == {key(merged): "work_closed", key(old): "old"}
+    # A link to one item still opens it, whatever group the page asks for.
+    assert set(items(client, group="requests", q=key(merged))) == {key(merged)}
+    home = client.get(INBOX + "/home").json()
+    shown = {row["id"] for row in home["page"]["items"]}
+    behind = {row["id"] for rows in home["behind"].values() for row in rows}
+    assert not {key(merged), key(old)} & (shown | behind)
+    assert home["counts"]["waiting"] == before["waiting"]
 
 
 def test_visibility_is_that_of_worker_results(

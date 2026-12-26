@@ -1919,6 +1919,7 @@ export class ApprovalView extends AuthedElement {
       case 'expired':
         return 'clock-history';
       case 'cancelled':
+      case 'dismissed':
         return 'slash-circle';
       default:
         return 'dot';
@@ -3636,7 +3637,8 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
    */
   private renderResolvedHeader(request: ApprovalRequest) {
     const label = approvalOutcomeLabel(request);
-    const decider = this.decider();
+    // Nobody decided a closed request. The label names who put it away.
+    const decider = request.closed_reason ? null : this.decider();
     const elapsed = this.decisionElapsed(request);
     const parts: string[] = [
       decider ? `${label} by ${decider}` : label,
