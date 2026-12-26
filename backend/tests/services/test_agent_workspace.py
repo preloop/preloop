@@ -72,6 +72,25 @@ def test_unused_workspace_is_no_conversation(ready: Fixture) -> None:
     assert threads.count_warm(ready.db) == 1
 
 
+def test_only_running_workspaces_are_counted(ready: Fixture) -> None:
+    """Other runs, whatever their payload says, and finished ones do not count."""
+    row = row_of(ready, prepare(ready))
+    run = crud_flow_execution.get(ready.db, id=row.execution_id)
+    assert run
+    before = threads.count_warm(ready.db)
+    for payload in ({}, {"_conversation_id": "not an id"}):
+        ready.db.add(
+            models.FlowExecution(
+                flow_id=row.flow_id, status="RUNNING", trigger_event_details=payload
+            )
+        )
+    ready.db.flush()
+    assert threads.count_warm(ready.db) == before == 1
+    run.status = "SUCCEEDED"
+    ready.db.flush()
+    assert threads.count_warm(ready.db) == 0
+
+
 def test_asking_again_keeps_the_same_workspace(ready: Fixture) -> None:
     """Focus and typing repeat the request; one container serves them all."""
     first = prepare(ready)

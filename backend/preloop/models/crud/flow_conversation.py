@@ -244,17 +244,31 @@ def warm_workspace(
 
 
 def count_warm(db: Session) -> int:
-    """Count unused workspaces of every account, starting from active runs."""
+    """Count unused workspaces of every account, starting from active runs.
+
+    A run names its conversation, so rows are read by their primary key and the
+    cost follows the runs that are active now, not the conversations kept.
+    """
     thread, run = models.FlowConversation, models.FlowExecution
-    return (
-        db.scalar(
-            select(func.count())
-            .select_from(run)
-            .join(thread, and_(thread.execution_id == run.id, thread.state == WARM))
-            .where(run.status.in_(_LIVE_RUN))
+    named = db.execute(
+        select(run.id, run.trigger_event_details["_conversation_id"].astext).where(
+            run.status.in_(_LIVE_RUN)
         )
-        or 0
     )
+    runs: dict[UUID, UUID] = {}
+    for run_id, conversation_id in named:
+        try:
+            runs[UUID(conversation_id or "")] = run_id
+        except ValueError:
+            continue
+    if not runs:
+        return 0
+    rows = db.execute(
+        select(thread.id, thread.execution_id).where(
+            thread.id.in_(runs), thread.state == WARM
+        )
+    )
+    return sum(runs[row_id] == execution_id for row_id, execution_id in rows)
 
 
 def extend_warm(db: Session, row: models.FlowConversation) -> None:
