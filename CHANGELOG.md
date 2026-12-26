@@ -584,6 +584,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number leaves out decommissioned agents or presets.
 - The Preloop agent no longer says that a form is open. The console opens it and
   the card shows it.
+- A message to the Preloop agent no longer waits up to 30 seconds when the
+  workspace's own request for it gets lost. It asks again after five.
 - An answer to a waiting question is no longer lost when the caller
   disconnects (#3597). The question stays open and its answer is delivered to
   the session that asked or to the one that continues its work.

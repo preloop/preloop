@@ -209,6 +209,28 @@ def test_start_retries_a_lost_health_request_quickly(
     assert not (tmp_path / "session").exists()
 
 
+def test_a_lost_poll_does_not_hold_the_persons_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first attempt gives up in seconds; later ones allow for a slow server."""
+    waits: list[float] = []
+
+    def request(*args: Any, timeout: float) -> dict[str, Any]:
+        waits.append(timeout)
+        if len(waits) == 1:
+            raise TimeoutError
+        return {"stop": False, "turn": 1, "message": "Hello"}
+
+    monkeypatch.setenv("PRELOOP_CONVERSATION_URL", "http://example.com/runtime")
+    monkeypatch.setenv("PRELOOP_CONVERSATION_TOKEN", "synthetic")
+    monkeypatch.setattr(conversation_runtime, "request", request)
+    monkeypatch.setattr(conversation_runtime.time, "sleep", lambda _: None)
+
+    assert conversation_runtime.control()["message"] == "Hello"
+    assert waits[0] <= 5
+    assert waits[1] >= 30
+
+
 def test_a_waiting_workspace_takes_its_first_message_into_the_prompt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

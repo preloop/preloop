@@ -348,6 +348,19 @@ describe('New flow', () => {
     await waitUntil(() => !picker.fillFromAgent('Weekly', 'not-there'));
     expect(picker.selected).to.deep.equal(['weekly']);
   });
+  it('scrolls the list to the preset the address opened with', async () => {
+    const wizard = await start('?preset_id=row40');
+    const picker = q(wizard, 'flow-choice-list');
+    await waitUntil(() => {
+      const list = picker.shadowRoot?.querySelector('flow-choice-window');
+      const row = list?.shadowRoot?.querySelector('button[data-id="row40"]');
+      if (!row) return false;
+      const body = list!.shadowRoot!.querySelector('tbody')!;
+      const box = body.getBoundingClientRect();
+      const top = row.getBoundingClientRect().top;
+      return body.scrollTop > 0 && top >= box.top - 1 && top < box.bottom;
+    }, 'the chosen preset is in view');
+  });
   describe('with the implementation preset', () => {
     const verification = (draft: Record<string, any>) =>
       draft.git_clone_config.verification;

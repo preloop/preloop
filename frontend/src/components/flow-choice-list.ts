@@ -133,6 +133,8 @@ export class FlowChoiceList extends LitElement {
   @state() private busy = true;
   @state() private error = false;
   private generation = 0;
+  /** Show a choice the page or the agent made, once. Never move after a click. */
+  private reveal = true;
   private timer?: number;
   private release?: () => void;
   private read?: AbortController;
@@ -165,6 +167,15 @@ export class FlowChoiceList extends LitElement {
       this.search = '';
       void this.load();
     }
+  }
+  protected updated(): void {
+    if (!this.reveal || this.busy) return;
+    const chosen = this.rows.find((row) => this.selected.includes(row.id));
+    if (!chosen) return;
+    this.reveal = false;
+    void this.renderRoot
+      .querySelector<FlowChoiceWindow>('flow-choice-window')
+      ?.restore({ id: chosen.id, offset: 0 });
   }
   public async load(offset = 0): Promise<void> {
     this.stop();
@@ -305,7 +316,10 @@ export class FlowChoiceList extends LitElement {
       ?disabled=${blocked}
       @focus=${() => this.warm(row)}
       @pointerenter=${() => this.warm(row)}
-      @click=${() => this.dispatchEvent(new CustomEvent('choice', { detail: row }))}
+      @click=${() => {
+        this.reveal = false;
+        this.dispatchEvent(new CustomEvent('choice', { detail: row }));
+      }}
     >
       <span
         ><strong>${name}</strong>

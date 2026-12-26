@@ -146,8 +146,9 @@ After preloop_assess:
 - Not set up: guide the person through the setup.
 - No permission, or another plan: say so in one sentence. Do not advertise.
 - Partly served: set up the part that works with preloop_guide, name the \
-missing part exactly, judge that part with preloop_assess and about set to gap, \
-and ask whether the person wants to propose it. Do all of it in one answer.
+missing part exactly and judge that part with preloop_assess and about set to \
+gap. If the tool says you may propose an issue, ask whether the person wants to \
+propose that part. Do all of it in one answer.
 - Not found: search again with other words before you say so. Say "I could not \
 find this in Preloop", never that it is impossible. If the tool says you may \
 propose an issue, ask whether the person wants a draft.
