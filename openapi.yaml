@@ -14923,6 +14923,42 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/effective-access/inspect:
+    post:
+      tags:
+      - Tool sets
+      summary: Inspect Executor
+      description: Inspect one script against saved rules without running it or creating
+        a hold.
+      operationId: inspect_executor_api_v1_effective_access_inspect_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InspectRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InspectView'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/effective-access/preview:
     post:
       tags:
@@ -15018,6 +15054,20 @@ paths:
           type: boolean
           default: false
           title: Tools Only
+      - name: subjects_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Subjects Only
+      - name: include_keys
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Keys
       responses:
         '200':
           description: Successful Response
@@ -78280,6 +78330,24 @@ components:
       - ws_url
       title: DesktopViewResponse
       description: One desktop view, as every view route returns it.
+    DetectedRequest:
+      properties:
+        method:
+          type: string
+          title: Method
+        path:
+          type: string
+          title: Path
+        resolved:
+          type: boolean
+          title: Resolved
+      type: object
+      required:
+      - method
+      - path
+      - resolved
+      title: DetectedRequest
+      description: One potential request from static source inspection.
     DetectorTimeoutFailMode:
       type: string
       enum:
@@ -91067,6 +91135,67 @@ components:
       - name
       title: InheritedSet
       description: A set that applies to a client through its member or teams.
+    InspectRequest:
+      properties:
+        subject:
+          anyOf:
+          - $ref: '#/components/schemas/Subject'
+          - $ref: '#/components/schemas/KeySubject'
+          title: Subject
+        tool_id:
+          type: string
+          maxLength: 600
+          minLength: 3
+          title: Tool Id
+        source:
+          type: string
+          maxLength: 8192
+          minLength: 1
+          title: Source
+      additionalProperties: false
+      type: object
+      required:
+      - subject
+      - tool_id
+      - source
+      title: InspectRequest
+      description: Only a saved identity and the source. The tool defines the argument
+        name.
+    InspectView:
+      properties:
+        preview:
+          $ref: '#/components/schemas/PreviewView'
+        profile:
+          type: string
+          enum:
+          - cloudflare
+          - fetch
+          - unsupported
+          title: Profile
+        complete:
+          type: boolean
+          title: Complete
+        reason:
+          type: string
+          title: Reason
+        requests:
+          items:
+            $ref: '#/components/schemas/DetectedRequest'
+          type: array
+          title: Requests
+        redacted:
+          type: boolean
+          title: Redacted
+      type: object
+      required:
+      - preview
+      - profile
+      - complete
+      - reason
+      - requests
+      - redacted
+      title: InspectView
+      description: One saved-policy decision with a redaction-safe static reading.
     IntervalSchedule:
       properties:
         timezone:
@@ -119957,6 +120086,15 @@ components:
           type: boolean
           title: Missing Tool
           default: false
+        inspection_profile:
+          anyOf:
+          - type: string
+            enum:
+            - cloudflare
+            - fetch
+            - unsupported
+          - type: 'null'
+          title: Inspection Profile
         free_form_code:
           type: boolean
           title: Free Form Code
@@ -120089,6 +120227,15 @@ components:
           type: boolean
           title: Missing Tool
           default: false
+        inspection_profile:
+          anyOf:
+          - type: string
+            enum:
+            - cloudflare
+            - fetch
+            - unsupported
+          - type: 'null'
+          title: Inspection Profile
         free_form_code:
           type: boolean
           title: Free Form Code

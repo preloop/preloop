@@ -54,6 +54,7 @@ import { originalCase, type RuleSource } from './rule-from-call';
 import './approval-workflow-dialog';
 import './approval-intent-setting';
 import './code-rule-presets';
+import './code-protection-preview';
 
 const value = (e: Event): string => (e.target as HTMLInputElement).value;
 const checked = (e: Event): boolean => (e.target as HTMLInputElement).checked;
@@ -836,18 +837,32 @@ export class WriteRule extends LitElement {
     if (separator <= 0 || separator === tool.id.length - 1) return nothing;
     return keyed(
       tool.id,
-      html`<code-rule-presets
-        .session=${this.session}
-        .editorSession=${this.lifetime}
-        .serverId=${tool.id.slice(0, separator)}
-        .toolName=${tool.name}
-        .verify=${(preset: CodePreset) => this.verifyPreset(tool, preset)}
-        @code-rules-added=${() => {
-          this.patch({});
-          invalidateRules(this.session);
-          this.dispatchEvent(new CustomEvent('rule-saved'));
-        }}
-      ></code-rule-presets>`
+      html`${
+          tool.inspection_profile
+            ? keyed(
+                tool.revision,
+                html`<code-protection-preview
+                  .toolId=${tool.id}
+                  .toolName=${tool.name}
+                  .profile=${tool.inspection_profile}
+                  .session=${this.session}
+                ></code-protection-preview>`
+              )
+            : nothing
+        }
+        <code-rule-presets
+          .scriptProfile=${tool.inspection_profile}
+          .session=${this.session}
+          .editorSession=${this.lifetime}
+          .serverId=${tool.id.slice(0, separator)}
+          .toolName=${tool.name}
+          .verify=${(preset: CodePreset) => this.verifyPreset(tool, preset)}
+          @code-rules-added=${() => {
+            this.patch({});
+            invalidateRules(this.session);
+            this.dispatchEvent(new CustomEvent('rule-saved'));
+          }}
+        ></code-rule-presets>`
     );
   }
   private async verifyPreset(tool: Tool, preset: CodePreset): Promise<boolean> {
@@ -867,7 +882,7 @@ export class WriteRule extends LitElement {
       saved.tool.unavailable
     )
       return false;
-    const [hold, allow] = preset.rules.map((rule) =>
+    const positions = preset.rules.map((rule) =>
       saved.rules.findIndex(
         (r) =>
           !r.caller &&
@@ -876,7 +891,18 @@ export class WriteRule extends LitElement {
           r.condition_expression === rule.expression
       )
     );
-    if (hold < 0 || allow <= hold) return false;
+    if (
+      !positions.length ||
+      positions.some(
+        (position, i) => position < 0 || (i > 0 && position <= positions[i - 1])
+      )
+    )
+      return false;
+    if (
+      preset.rules.some((r) => r.enable_fetch_inspection) &&
+      saved.tool.inspection_profile !== 'fetch'
+    )
+      return false;
     this.detail = saved;
     this.selected = saved.tool;
     this.patch({ original_revision: saved.tool.revision });

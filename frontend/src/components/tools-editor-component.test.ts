@@ -30,6 +30,104 @@ describe('ToolsEditorComponent – MCP server actions', () => {
     access_rules: [],
   };
 
+  describe('Script protection after discovery', () => {
+    const permissions = [
+      'manage_policies',
+      'view_approvals',
+      'manage_tools',
+      'view_policies',
+      'view_tools',
+    ];
+    const executor: ToolWithRules = {
+      ...tool,
+      source: 'mcp',
+      name: 'edge_execute',
+      upstream_name: 'execute',
+      inspection_profile: 'cloudflare',
+    };
+
+    function discovered(directory = false): Promise<ToolsEditorComponent> {
+      return fixture<ToolsEditorComponent>(html`
+        <tools-editor-component
+          .permissions=${permissions}
+          .detailView=${!directory}
+          .serverDirectory=${directory}
+          .mcpServers=${[{ ...server, status: 'active' }]}
+          .tools=${[executor]}
+        ></tools-editor-component>
+      `);
+    }
+
+    it('opens the same review from the server card and server details', async () => {
+      for (const directory of [false, true]) {
+        const el = await discovered(directory);
+        const cta = el.shadowRoot!.querySelector<SlButton>(
+          '[data-protect-executor]'
+        )!;
+        expect(cta.textContent).to.contain('Protect scripts');
+        const open = sinon.spy();
+        el.addEventListener('protect-executor', open);
+        cta.click();
+        expect(open.calledOnce).to.equal(true);
+        expect(open.firstCall.args[0].detail).to.equal(server.id);
+      }
+    });
+
+    it('distinguishes inspection coverage from permission in server details', async () => {
+      const el = await discovered();
+      const text = () =>
+        el
+          .shadowRoot!.querySelector('[data-executor-coverage]')
+          ?.textContent?.replace(/\s+/g, ' ');
+      expect(text()).to.include('edge_execute');
+      expect(text()).to.include('whole script');
+      expect(text()).to.include('Search');
+      el.tools = [
+        {
+          ...executor,
+          inspection_profile: 'unsupported',
+          code_inspection: true,
+        },
+      ];
+      await el.updateComplete;
+      expect(text()).to.include('cannot identify requests');
+      el.permissions = ['view_tools'];
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('[data-protect-executor]')).to.be
+        .null;
+    });
+
+    it('omits unavailable tools, search, shared servers, and SQL executors', async () => {
+      const el = await discovered();
+      for (const candidate of [
+        { ...executor, is_enabled: false },
+        { ...executor, missing_tool: true },
+        { ...executor, shadowed: true },
+        {
+          ...executor,
+          free_form_code: true,
+          inspection_profile: undefined,
+          upstream_name: 'execute_sql',
+        },
+        { ...executor, inspection_profile: null, upstream_name: 'search' },
+      ]) {
+        el.tools = [candidate];
+        await el.updateComplete;
+        expect(el.shadowRoot!.querySelector('[data-protect-executor]')).to.be
+          .null;
+      }
+      el.tools = [
+        { ...executor, inspection_profile: undefined, free_form_code: true },
+      ];
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('[data-protect-executor]')).to.exist;
+      el.mcpServers = el.mcpServers.map((s) => ({ ...s, is_shared: true }));
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('[data-protect-executor]')).to.be
+        .null;
+    });
+  });
+
   it('requires both policy and tool management for direct writes', async () => {
     for (const permissions of [
       ['manage_tools'],

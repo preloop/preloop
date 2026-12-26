@@ -5,7 +5,7 @@ from uuid import UUID
 from dataclasses import replace
 from functools import cache
 from importlib.resources import files
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 from urllib.parse import urlsplit
 
 import yaml
@@ -97,6 +97,30 @@ def resolve_profile(
         if profile_name == setting:
             return replace(profile, argument=arg)
     return None
+
+
+JSProfileName: TypeAlias = Literal["cloudflare", "fetch", "unsupported"]
+
+
+def js_profile_name(profile: Profile | None) -> JSProfileName:
+    """Describe only the supported request patterns, never a provider URL."""
+    if profile is None:
+        return "unsupported"
+    return "cloudflare" if profile.client == "cloudflare" else "fetch"
+
+
+def inspection_profile_name(
+    url: str, name: str, schema: Any, custom_config: Any = None
+) -> JSProfileName | None:
+    """Expose coverage for upstream executors with a single source input."""
+    if not code_argument(name, schema):
+        return None
+    settings = custom_config if isinstance(custom_config, dict) else {}
+    if name in SQL_TOOLS or "sql_inspection" in settings:
+        return None
+    return js_profile_name(
+        resolve_profile(url, name, schema, settings.get("code_inspection"))
+    )
 
 
 InspectionProfile: TypeAlias = Profile | SqlProfile

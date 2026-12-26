@@ -22,6 +22,7 @@ from preloop.models.crud import (
     crud_user,
     oauth_mcp_connection,
     tool_sets,
+    tool_inventory,
 )
 from preloop.models.crud.access_request import digest
 from preloop.models.crud.approval_request import seeds_rule
@@ -406,7 +407,7 @@ def rule_directory(
     if count:
         return dict(total=total, matched=len(items), generated=folded)
     try:
-        return rules.page(
+        result = rules.page(
             items,
             cursor=cursor,
             sort=sort,
@@ -415,6 +416,15 @@ def rule_directory(
                 user.id, kind, q, states or state, sources or source, scope, items
             ),
         )
+        if kind == "tools":
+            items = result["items"]
+            profiles = tool_inventory.executor_profiles(
+                db, user, [item["id"] for item in items if item["source"] == "mcp"]
+            )
+            for item in items:
+                if item["id"] in profiles:
+                    item["inspection_profile"] = profiles[item["id"]]
+        return result
     except ValueError as exc:
         raise HTTPException(409, "Refresh to see the current list.") from exc
 
@@ -622,8 +632,13 @@ def rule_detail(
         if not approvals:
             for entry in entries:
                 entry.pop("approval_workflow_id", None)
+        selected = rules.project(t)
+        if t["source"] == "mcp" and not t["unavailable"]:
+            selected["inspection_profile"] = tool_inventory.executor_profiles(
+                db, current_user, [t["id"]]
+            ).get(t["id"])
         return dict(
-            tool=rules.project(t),
+            tool=selected,
             rules=entries,
             case=first.get(str(rule_id)),
         )

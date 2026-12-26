@@ -96,6 +96,7 @@ import { activityCall, journeyId } from '../../utils/rule-source';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import '../../components/approval-workflow-dialog';
 import '../../components/code-rule-presets';
+import '../../components/code-protection-preview';
 import {
   toolMatchStyles,
   toolMatchPreview,
@@ -210,6 +211,7 @@ export class ToolRulePage extends LitElement {
   @state() private catalog = new Map<string, CatalogServer | null>();
   private scoped = false;
   private canScope = false;
+  private canInspect = false;
   private canScopeAgent = false;
   private identity = '';
   private review?: EditorSession;
@@ -647,6 +649,7 @@ export class ToolRulePage extends LitElement {
       this.identity = editorIdentity(profile);
       this.selfName = profile.full_name || profile.username || 'you';
       this.canScope = canReviewToolRule(profile.permissions);
+      this.canInspect = hasPermission(profile.permissions, 'manage_account');
       this.canScopeAgent =
         hasPermission(profile.permissions, 'view_agents') &&
         hasPermission(profile.permissions, 'manage_own_agents');
@@ -2585,7 +2588,18 @@ ${visibleText(typeof value === 'string' ? value : JSON.stringify(value, null, 2)
                 !this.scoped &&
                 !d.caller &&
                 this.tools.length === 1
-                  ? html`<h3>Inspection presets</h3>
+                  ? html`${
+                        this.canInspect &&
+                        code.inspection_profile &&
+                        code.upstream_name
+                          ? html`<code-protection-preview
+                              .toolId=${code.source_id + '/' + code.upstream_name}
+                              .toolName=${code.name}
+                              .profile=${code.inspection_profile}
+                            ></code-protection-preview>`
+                          : nothing
+                      }
+                      <h3>Inspection presets</h3>
                       <code-rule-presets
                         .serverId=${code.source_id}
                         .toolName=${code.name}

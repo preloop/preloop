@@ -178,6 +178,58 @@ def _standalone_key(key: models.ApiKey) -> bool:
     return True
 
 
+def preview_key_candidates(db: Session, user: models.User) -> list[models.ApiKey]:
+    """List active owned key metadata, excluding stale machine bindings.
+
+    Standalone eligibility is checked in bulk. Managed credentials still
+    need the active agent and management permission checks at the endpoint.
+    Neither fingerprint nor prefix is needed for selection.
+    """
+    key = models.ApiKey
+    rows = (
+        db.query(key, key.managed_agent_credential.has())
+        .options(
+            load_only(
+                key.id,
+                key.name,
+                key.user_id,
+                key.account_id,
+                key.tool_set_id,
+                key.scopes,
+                key.context_data,
+                key.is_active,
+                key.expires_at,
+                key.credential_type,
+                key.credential_version,
+                key.ci_principal_id,
+                key.ci_actions,
+            )
+        )
+        .filter(
+            key.account_id == user.account_id,
+            key.user_id == user.id,
+            key.is_active.is_(True),
+            key.credential_type == "legacy",
+            or_(
+                key.expires_at.is_(None),
+                key.expires_at > datetime.now(timezone.utc).replace(tzinfo=None),
+            ),
+        )
+        .order_by(key.name)
+        .all()
+    )
+    return [
+        item
+        for item, linked in rows
+        if (not linked and _standalone_key(item))
+        or (
+            linked
+            and isinstance(item.context_data, dict)
+            and item.context_data.get("managed_agent_id")
+        )
+    ]
+
+
 def _personal_key(key: models.ApiKey) -> bool:
     """Only console-bound interactive keys act as a member."""
     return bool(
