@@ -184,6 +184,7 @@ def test_private_argument_names(
         policy_evaluator, "_evaluate_rule_condition", lambda **kwargs: True
     )
     for record in (False, True):
+        caplog.clear()
         marker = mcp_code_gateway.read_only_call.set(
             asyncio.Event() if record else None
         )
@@ -201,5 +202,7 @@ def test_private_argument_names(
             )
         finally:
             mcp_code_gateway.read_only_call.reset(marker)
-    assert caplog.text.count("Evaluating rule ") == 2
-    assert "private-name" not in caplog.text and "private-data" not in caplog.text
+        assert f"Evaluating rule {rule.id} " in caplog.text
+        for line in caplog.records:
+            assert "private-name" not in line.getMessage()
+            assert "private-data" not in line.getMessage()
