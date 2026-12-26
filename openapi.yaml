@@ -65222,16 +65222,12 @@ components:
           title: Server Name
         if_decided:
           anyOf:
-          - additionalProperties: true
-            type: object
+          - $ref: '#/components/schemas/IfDecided'
           - type: 'null'
-          title: If Decided
         continuation:
           anyOf:
-          - additionalProperties: true
-            type: object
+          - $ref: '#/components/schemas/ContinuationReceipt'
           - type: 'null'
-          title: Continuation
         can_dismiss:
           type: boolean
           title: Can Dismiss
@@ -75205,6 +75201,81 @@ components:
       - allowed_recovery_modes
       - warnings
       title: ContinuationPreview
+    ContinuationReceipt:
+      properties:
+        action:
+          type: string
+          enum:
+          - reply
+          - prompt_parent
+          - resume
+          - start
+          - hold
+          title: Action
+        session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Session Id
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        host:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Host
+        state:
+          type: string
+          enum:
+          - sent
+          - queued
+          - started
+          - failed
+          title: State
+          description: 'sent: a session has it. queued: it waits for a turn, a machine
+            or the next session. started: a session was resumed or started. failed:
+            nothing could be delivered and the item is open again.'
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+        fallback_from:
+          items:
+            type: string
+            enum:
+            - reply
+            - prompt_parent
+            - resume
+            - start
+            - hold
+          type: array
+          title: Fallback From
+          description: The actions tried first that failed, in order
+        until:
+          anyOf:
+          - type: string
+          - type: 'null'
+          format: date-time
+          title: Until
+          description: Until when a kept decision waits (ISO 8601)
+        command_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Command Id
+          description: The stored prompt or note, when one was written
+      type: object
+      required:
+      - action
+      - state
+      title: ContinuationReceipt
+      description: What a decision did next. A repeated decision returns the first
+        one.
     ContinueWith:
       properties:
         action:
@@ -90355,6 +90426,89 @@ components:
       title: HumanProposalReview
       description: Review document and durable human decision returned by the console
         API.
+    IfDecided:
+      properties:
+        action:
+          type: string
+          enum:
+          - reply
+          - prompt_parent
+          - resume
+          - start
+          - hold
+          title: Action
+        session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Session Id
+          description: The session it reaches, resumes or prompts, if one
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+          description: The session, the agent and machine, or 'Record only'
+        host:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Host
+          description: The machine it happens on
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+          description: Why this is the default, in words for a person
+        until:
+          anyOf:
+          - type: string
+          - type: 'null'
+          format: date-time
+          title: Until
+          description: 'For hold: until when the decision is kept (ISO 8601)'
+        alternatives:
+          items:
+            $ref: '#/components/schemas/IfDecidedAlternative'
+          type: array
+          title: Alternatives
+          description: The other ways, any of which continue_with may name
+      type: object
+      required:
+      - action
+      title: IfDecided
+      description: What a decision does next, shown before the person decides.
+    IfDecidedAlternative:
+      properties:
+        action:
+          type: string
+          enum:
+          - reply
+          - prompt_parent
+          - resume
+          - start
+          - hold
+          title: Action
+        session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Session Id
+          description: The session it reaches, resumes or prompts, if one
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+          description: The session, the agent and machine, or 'Record only'
+      type: object
+      required:
+      - action
+      title: IfDecidedAlternative
+      description: One other way a decision can continue the work.
     ImportedUsageByConversation:
       properties:
         conversation_id:
@@ -123289,12 +123443,9 @@ components:
           title: State
           description: Delivery state of the note or prompt.
         continuation:
-          additionalProperties: true
-          type: object
-          title: Continuation
-          description: 'What the answer did next: action (reply, prompt_parent, resume,
-            start, hold), session_id, name, host, state (sent, queued, started, failed),
-            reason, fallback_from, until. A repeated answer returns this same receipt.'
+          $ref: '#/components/schemas/ContinuationReceipt'
+          description: What the answer did next. A repeated answer returns this same
+            receipt.
       type: object
       required:
       - item_id

@@ -60,6 +60,8 @@ from preloop.models.schemas.approval_request import (
     ApprovalRequestResponse,
     ApprovalDecision,
     ApprovalEventResponse,
+    ContinuationReceipt,
+    IfDecided,
 )
 from preloop.services.question_schema import (
     AnswerValidationError,
@@ -617,6 +619,18 @@ async def _first_receipt(async_db: AsyncSession, row: Any) -> dict[str, Any] | N
     return continuation.stored_receipt(row)
 
 
+def _receipt_model(receipt: dict[str, Any] | None) -> ContinuationReceipt | None:
+    """Type a stored receipt for a response.
+
+    Args:
+        receipt: The receipt as stored on the request, or None.
+
+    Returns:
+        The receipt as the response schema, or None.
+    """
+    return ContinuationReceipt.model_validate(receipt) if receipt else None
+
+
 async def _already_decided(async_db: AsyncSession, row: Any) -> JSONResponse:
     """Refuse a decision on a decided request, with the first receipt.
 
@@ -694,7 +708,7 @@ async def _with_receipt(
     """
     if receipt is None and row.status in ("approved", "declined"):
         receipt = await _first_receipt(async_db, row)
-    item.continuation = receipt
+    item.continuation = _receipt_model(receipt)
     return item
 
 
@@ -718,7 +732,7 @@ def _for_caller(
     item = ApprovalRequestResponse.model_validate(row)
     item.closed_reason = closed_reason(row)
     item.decline_count = decline_count(row)
-    item.continuation = stored_receipt(row)
+    item.continuation = _receipt_model(stored_receipt(row))
     if review := policy_review(row):
         item.summary = review.question
     votes = getattr(row, "responses", None) or []
@@ -803,7 +817,9 @@ def get_approval_request(
     if item.status == "pending":
         # What a decision of this reader would do next, as on the Inbox row.
         plan = plan_for_request(db, approval_request, current_user)
-        item.if_decided = plan.to_dict() if plan is not None else None
+        item.if_decided = (
+            IfDecided.model_validate(plan.to_dict()) if plan is not None else None
+        )
     return item
 
 
@@ -1259,7 +1275,12 @@ async def approve_request(
         )
 
         # Approve (pass user_id for quorum tracking)
-        with decided_by(current_user, choice=choice, request=request) as deciding:
+        with decided_by(
+            current_user,
+            choice=choice,
+            request=request,
+            typed=decision.effective_comment if decision else None,
+        ) as deciding:
             updated = await approval_service.approve_request(
                 request_id,
                 comment,
@@ -1363,7 +1384,12 @@ async def decline_request(
         )
 
         # Decline (pass user_id for quorum tracking)
-        with decided_by(current_user, choice=choice, request=request) as deciding:
+        with decided_by(
+            current_user,
+            choice=choice,
+            request=request,
+            typed=decision.effective_comment if decision else None,
+        ) as deciding:
             updated = await approval_service.decline_request(
                 request_id,
                 decision.effective_comment,
@@ -1486,7 +1512,12 @@ async def decide_request(
         )
 
         # Approve or decline based on decision (pass user_id for quorum tracking)
-        with decided_by(current_user, choice=choice, request=request) as deciding:
+        with decided_by(
+            current_user,
+            choice=choice,
+            request=request,
+            typed=decision.effective_comment if decision else None,
+        ) as deciding:
             if decision.approved:
                 updated = await approval_service.approve_request(
                     request_id,

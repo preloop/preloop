@@ -360,6 +360,70 @@ def approval_question_context(
     }
 
 
+#: What a decision can do next (services/continuation).
+ContinuationAction = Literal["reply", "prompt_parent", "resume", "start", "hold"]
+
+
+class IfDecidedAlternative(BaseModel):
+    """One other way a decision can continue the work."""
+
+    action: ContinuationAction
+    session_id: Optional[UUID] = Field(
+        None, description="The session it reaches, resumes or prompts, if one"
+    )
+    name: Optional[str] = Field(
+        None, description="The session, the agent and machine, or 'Record only'"
+    )
+
+
+class IfDecided(IfDecidedAlternative):
+    """What a decision does next, shown before the person decides."""
+
+    host: Optional[str] = Field(None, description="The machine it happens on")
+    reason: Optional[str] = Field(
+        None, description="Why this is the default, in words for a person"
+    )
+    until: Optional[str] = Field(
+        None,
+        description="For hold: until when the decision is kept (ISO 8601)",
+        json_schema_extra={"format": "date-time"},
+    )
+    alternatives: list[IfDecidedAlternative] = Field(
+        default_factory=list,
+        description="The other ways, any of which continue_with may name",
+    )
+
+
+class ContinuationReceipt(BaseModel):
+    """What a decision did next. A repeated decision returns the first one."""
+
+    action: ContinuationAction
+    session_id: Optional[UUID] = None
+    name: Optional[str] = None
+    host: Optional[str] = None
+    state: Literal["sent", "queued", "started", "failed"] = Field(
+        ...,
+        description=(
+            "sent: a session has it. queued: it waits for a turn, a machine or "
+            "the next session. started: a session was resumed or started. "
+            "failed: nothing could be delivered and the item is open again."
+        ),
+    )
+    reason: Optional[str] = None
+    fallback_from: list[ContinuationAction] = Field(
+        default_factory=list,
+        description="The actions tried first that failed, in order",
+    )
+    until: Optional[str] = Field(
+        None,
+        description="Until when a kept decision waits (ISO 8601)",
+        json_schema_extra={"format": "date-time"},
+    )
+    command_id: Optional[str] = Field(
+        None, description="The stored prompt or note, when one was written"
+    )
+
+
 class ApprovalRequestResponse(ApprovalRequestBase):
     """Schema for approval request response."""
 
@@ -466,11 +530,11 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     # What a decision does next, for the reader. Set on the single-request
     # read of an open request; None on lists, and when a decision continues
     # nothing by itself (a flow run). Shape: services/continuation.Plan.
-    if_decided: Optional[Dict[str, Any]] = None
+    if_decided: Optional[IfDecided] = None
     # What the first decision did next: action, session_id, name, host,
     # state (sent, queued, started, failed), reason. None when it continued
     # nothing. A repeated decision returns this same receipt.
-    continuation: Optional[Dict[str, Any]] = None
+    continuation: Optional[ContinuationReceipt] = None
     can_dismiss: bool = Field(
         False,
         description=(
@@ -696,7 +760,7 @@ class ApprovalEventPublic(BaseModel):
 class ContinueWith(BaseModel):
     """How a decision continues the work, when not by the item's default."""
 
-    action: Literal["reply", "prompt_parent", "resume", "start", "hold"] = Field(
+    action: ContinuationAction = Field(
         ...,
         description=(
             "One of the actions the item lists in if_decided. 'hold' with no "

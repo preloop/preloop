@@ -34,7 +34,10 @@ from preloop.models.crud import (
 from preloop.models.crud.agent_control_command import is_hook_prompt
 from preloop.models.db.session import get_db_session
 from preloop.models.gateway_usage import PRICE_GAP_ITEM_ID_MAX_LENGTH
-from preloop.models.schemas.approval_request import ContinueWith
+from preloop.models.schemas.approval_request import (
+    ContinuationReceipt,
+    ContinueWith,
+)
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.plugins.base import get_plugin_manager
 from preloop.services import (
@@ -453,12 +456,9 @@ class WorkerAnswerReceipt(BaseModel):
         default=None, description="Why it is queued, or why it is a note."
     )
     state: str = Field(description="Delivery state of the note or prompt.")
-    continuation: dict[str, Any] = Field(
+    continuation: ContinuationReceipt = Field(
         description=(
-            "What the answer did next: action (reply, prompt_parent, resume, "
-            "start, hold), session_id, name, host, state (sent, queued, "
-            "started, failed), reason, fallback_from, until. A repeated answer "
-            "returns this same receipt."
+            "What the answer did next. A repeated answer returns this same receipt."
         )
     )
 
@@ -501,7 +501,7 @@ def _answer_receipt(
         queued=not note and receipt.get("state") == continuation.QUEUED,
         reason=receipt.get("reason"),
         state=operator_notes.note_state(record) if record is not None else "recorded",
-        continuation=receipt,
+        continuation=ContinuationReceipt.model_validate(receipt),
     )
 
 
