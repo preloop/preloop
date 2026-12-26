@@ -493,10 +493,8 @@ async def _decide_with_token(
         logger.warning(
             f"Approval request {request_id} already resolved: {approval_request.status}"
         )
-        raise HTTPException(
-            status_code=400,
-            detail=f"Approval request already {_ended_as(db, approval_request)}",
-        )
+        ended = await run_db_off_loop(lambda: _ended_as(db_sync, approval_request))
+        raise HTTPException(status_code=400, detail=f"Approval request already {ended}")
 
     if decision.action not in ("approve", "decline"):
         # The submitted action is not echoed back. This endpoint is
