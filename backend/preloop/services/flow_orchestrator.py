@@ -13343,7 +13343,7 @@ class FlowExecutionOrchestrator:
             # Backport flows (issue #961) run no agent: the control plane
             # cherry-picks the merged change and opens the pull requests, so
             # a conflict can never be "resolved" by a model.
-            code_flow = self.flow.agent_type == "mcp_code"
+            code_flow = getattr(self.flow, "agent_type", None) == "mcp_code"
             backport_plan = None if code_flow else self._resolve_backport_plan()
             report_run = None if code_flow else self._plan_delivery_report_run()
             if code_flow:
