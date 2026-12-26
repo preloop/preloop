@@ -136,8 +136,26 @@ The New console's Inbox derives its worker rows from the same records: a
 declaration is a notice. `GET /api/v1/console/inbox` returns them with the id
 `worker:<spawn id>` and `evidence.source: "worker"`, under the visibility rules
 of Worker results. A row leaves when the worker is stopped on purpose, declares
-something newer, or its task is started again. Questions stay 30 days and
-failures 7 days.
+something newer, or its task is started again. Rows stay 30 days.
+
+Every waiting row says who asked (`asker`: `waiting`, `running`, `ended` or
+`unknown`) and whether the caller may close it without deciding (`can_dismiss`).
+A worker row that needs nobody any more carries `settled` with a reason: its
+pull requests are closed, the parent session took it up, the worker exited
+normally, or it is older than 7 days. Settled rows are in no count but
+`earlier`, and the Inbox lists them under "Earlier".
+
+`POST /api/v1/console/inbox/dismiss` closes up to 200 rows, each named by its id
+and the revision the person saw. It never starts, resumes or prompts a session
+or a run. An approval or a question ends as `cancelled`, with the reason and the
+person in `rule_context["closure"]`; a parked run ends as cancelled, and a
+dismissed plan review ends the plan. Worker and advisory rows use the attention
+dismissals, so they can be restored. Agent credentials are refused.
+
+When the process of a session is known to be gone, its pending permission-hook
+calls expire with the reason `session_ended`. The end of the session does this
+at once, and the expiry sweep catches what it missed. Requests that a later
+session can still use stay open.
 
 `POST /api/v1/console/inbox/workers/{spawn_id}/answer` sends an answer. What
 it does is decided by the continuation plan (`services/continuation.py`, with

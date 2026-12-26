@@ -641,6 +641,48 @@ async def test_separate_routes(
 
 
 @pytest.mark.asyncio
+async def test_dismissal_ends_the_review(
+    panel: Fixture, approval_api: TestClient
+) -> None:
+    """A dismissed review ends the plan and its other routes, like a refusal."""
+    from preloop.models.db.session import SyncApprovalSession
+    from preloop.services.approval_service import ApprovalService
+    from preloop.utils.approval_closure import is_dismissed
+    from tests.services.test_agent_injection import INVITE
+
+    first, second = reviewer(panel), reviewer(panel)
+    pause = route(panel, [first])
+    invite = route(
+        panel, [second], priority=1, condition=f"args.operation_id == '{INVITE}'"
+    )
+    flow = _flow(panel)
+    result = await dry(panel, "Dry run: Pause Review and invite guest@example.com")
+    applied = panel.client.post(
+        path_for(result), json=dict(action="apply", digest=result["digest"])
+    )
+    assert applied.status_code == 200
+    plan = action_plan.get(
+        panel.db, panel.user.account_id, panel.user.id, UUID(result["plan_id"])
+    )
+    assert plan and plan.status == "awaiting"
+    rows = {
+        row.approval_workflow_id: row for row in action_plan.approvals(panel.db, plan)
+    }
+    service = ApprovalService(
+        cast(AsyncSession, SyncApprovalSession(panel.db)), "http://localhost"
+    )
+    await service.dismiss_request(rows[pause.id].id, user_id=first.id)
+
+    # Read from the database, before anything reconciles the plan.
+    panel.db.expire_all()
+    assert plan.status == "denied"
+    assert is_dismissed(rows[pause.id]) and rows[pause.id].status == "cancelled"
+    assert rows[invite.id].status == "cancelled" and not is_dismissed(rows[invite.id])
+    assert vote(approval_api, second, rows[invite.id]) != 200
+    assert panel.enabled(flow)
+
+
+@pytest.mark.asyncio
 async def test_changed_access_and_single_call(
     panel: Fixture, approval_api: TestClient
 ) -> None:

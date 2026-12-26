@@ -3152,6 +3152,10 @@ export interface ApprovalRequest {
   resolved_at: string | null;
   expires_at: string | null;
   approver_comment: string | null;
+  /** Why it ended without a decision: `dismissed` or `session_ended`. */
+  closed_reason?: string | null;
+  /** Who dismissed it, when this person may know. */
+  dismissed_by?: string | null;
   /** Set when an onboarded agent asked; links the request to its agent page. */
   managed_agent_id?: string | null;
   /** The runtime session the call came from, when the agent had one. */

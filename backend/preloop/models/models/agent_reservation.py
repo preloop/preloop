@@ -11,7 +11,11 @@ from .base import Base
 
 
 class AgentReservation(Base):
-    """Reserve once per request. A missing measurement retains the full bound."""
+    """Reserve once per attempt, and settle when that attempt ends.
+
+    A row left without a measurement (its gateway process died) holds its bound
+    only for ``crud.agent_reservation.HOLD_SECONDS``.
+    """
 
     __tablename__ = "agent_reservation"
     __table_args__ = (Index("ix_agent_day", "account_id", "owner_user_id", "day"),)

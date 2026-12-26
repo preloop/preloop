@@ -98,12 +98,16 @@ Slack, email, console).
   route the question to (defaults to the account default)
 
 **Returns:** a string containing the user's answer, e.g. `User answered:
-production`, or `No answer provided.` if the human dismissed the question.
+production`, or `No answer provided.` if the human declined to answer. If
+somebody dismissed the question instead, the text says that it was closed
+without a decision, that this is not an approval, and not to ask again.
 
-Dismissing a question declines it; it never answers or approves it. When the
-route names several approvers, one person's dismissal is recorded as their
-decline vote: the question leaves that person's inbox and approvals queue, and
-stays open for the other approvers until the route's quorum resolves it.
+**Decline to answer** is an answer: the agent receives it. When the route names
+several approvers, it is recorded as that person's decline vote: the question
+leaves their inbox and approvals queue, and stays open for the other approvers
+until the route's quorum resolves it. **Dismiss** closes the question for
+everyone without an answer, and starts or resumes nothing. See
+[Dismiss a request without deciding it](../approvals/async-approvals.md#dismiss-a-request-without-deciding-it).
 
 **Example:**
 

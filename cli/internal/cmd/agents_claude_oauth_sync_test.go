@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -1191,7 +1192,7 @@ func TestClaudeSessionStartUpdatesEnrolledPins(t *testing.T) {
 	}
 }
 
-func TestSessionStartSharesProbeDeadlineAcrossClaudePins(t *testing.T) {
+func TestClaudePinReconciliationPreservesConfirmedPinsAfterProbeDeadline(t *testing.T) {
 	f := newClaudeSyncFixture(t)
 	slowStarted := make(chan struct{})
 	slowCancelled := make(chan struct{})
@@ -1244,21 +1245,21 @@ func TestSessionStartSharesProbeDeadlineAcrossClaudePins(t *testing.T) {
 	if err := writeAgentConfigDocument(f.agent, state.ManagedConfig); err != nil {
 		t.Fatal(err)
 	}
-	oldURL, oldToken, oldSync := anthropicModelsURL, claudeLiveAccessToken, syncClaudeOAuthFromHook
-	defer func() { anthropicModelsURL, claudeLiveAccessToken, syncClaudeOAuthFromHook = oldURL, oldToken, oldSync }()
+	oldURL, oldToken := anthropicModelsURL, claudeLiveAccessToken
+	defer func() { anthropicModelsURL, claudeLiveAccessToken = oldURL, oldToken }()
 	anthropicModelsURL = gateway.URL
 	claudeLiveAccessToken = func() string { return "synthetic" }
-	syncClaudeOAuthFromHook = func(bool) string { return "" }
-	started := time.Now()
-	remaining := 1500 * time.Millisecond
-	runSessionSubscriptionSync(permissionSourceClaudeCode, started.Add(remaining-sessionSubscriptionSyncBudget), false)
-	if elapsed := time.Since(started); elapsed > remaining+150*time.Millisecond {
-		t.Fatalf("hook exceeded budget: %s", elapsed)
-	}
+
+	// Wait for reconciliation before reading the files. The session hook can
+	// return at its own deadline while reconciliation is still returning.
+	ctx := context.Background()
+	probes, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	defer cancel()
+	reconcileClaudeReleasePins(ctx, probes, f.agent, f.state())
 	select {
 	case <-slowCancelled:
 	case <-time.After(time.Second):
-		t.Fatal("slow probe outlived hook")
+		t.Fatal("slow probe was not cancelled when reconciliation finished")
 	}
 	doc, err := loadAgentConfigDocument(f.agent)
 	if err != nil {

@@ -10,7 +10,7 @@ import uuid
 from dataclasses import dataclass
 from functools import cache
 from datetime import UTC, datetime, timedelta
-from typing import Optional, Dict, Any, Callable, List, Set
+from typing import Optional, Dict, Any, Callable, List, Sequence, Set
 from urllib.parse import urljoin
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -2670,6 +2670,10 @@ class ApprovalService:
         if still_shown is not None and not still_shown(request):
             await self._end_read_transaction()
             return request
+        if (request.rule_context or {}).get("agent_plan"):
+            from preloop.services.plan_workflows import end_review
+
+            await self.db.run_sync(lambda db: end_review(db, request))
         request.rule_context = {
             **(request.rule_context or {}),
             CLOSURE_KEY: closure(DISMISSED, user_id),
@@ -2693,6 +2697,169 @@ class ApprovalService:
                 updated, "cancelled", {"closed_reason": DISMISSED}
             )
         return updated
+
+    #: Tools and context keys whose requests have an owner beside the caller.
+    _LINKED_TOOLS = frozenset(
+        {DESKTOP_CONTROL_TOOL, "owner_consent", "security_maintenance"}
+    )
+    _LINKED_CONTEXT = ("agent_plan", "registry_entry_id")
+
+    async def dismiss_plain_requests(
+        self,
+        revisions: Dict[uuid.UUID, str],
+        *,
+        account_id: uuid.UUID,
+        user_id: uuid.UUID,
+        channel: Optional[str] = None,
+        still_shown: Callable[[ApprovalRequest, str], bool],
+    ) -> tuple[Dict[uuid.UUID, str], List[ApprovalRequest]]:
+        """Close many ordinary requests in one transaction.
+
+        It records what :meth:`dismiss_request` records for each. A request
+        that is overdue, or that a run, a plan or another system depends on, is
+        not in the result: the caller closes it with :meth:`dismiss_request`.
+
+        Args:
+            revisions: The revision the person saw, by request.
+            account_id: The account that owns the requests.
+            user_id: The person who dismisses them.
+            channel: Surface the action came through.
+            still_shown: Whether a locked request is what the person saw.
+
+        Returns:
+            The outcome by request, and the requests this call closed. The
+            caller announces those with :meth:`announce_dismissed`.
+        """
+        from fastapi import HTTPException
+        from preloop.models.crud import crud_audit_log, crud_chat
+        from preloop.models.crud.approval_request import lock_plain_requests_async
+        from preloop.services.event_webhooks.emitters import emit_approval_event_async
+        from preloop.services.sensitive_data.reference import strip_sealed_original
+
+        outcomes: Dict[uuid.UUID, str] = {}
+        closed: List[ApprovalRequest] = []
+        allowed: Dict[tuple[uuid.UUID, bool], bool] = {}
+        now = datetime.utcnow()
+        detail = "Dismissed without a decision"
+        rows = await lock_plain_requests_async(
+            self.db, account_id=account_id, request_ids=list(revisions)
+        )
+        for key, row in rows.items():
+            context = row.rule_context or {}
+            if row.tool_name in self._LINKED_TOOLS or any(
+                context.get(name) for name in self._LINKED_CONTEXT
+            ):
+                continue
+            # The route decides, not the single request, so ask once for each.
+            route = (row.approval_workflow_id, row.escalation_triggered_at is not None)
+            if route not in allowed:
+                try:
+                    await self._require_decision_route(row, user_id, approving=False)
+                    allowed[route] = True
+                except HTTPException as error:
+                    if error.status_code != 403:
+                        raise
+                    allowed[route] = False
+            if not allowed[route]:
+                outcomes[key] = "forbidden"
+            elif row.status in self._TERMINAL_STATUSES:
+                outcomes[key] = "already_decided"
+            elif row.expires_at and now >= row.expires_at:
+                continue
+            elif not still_shown(row, revisions[key]):
+                outcomes[key] = "changed"
+            else:
+                outcomes[key] = "dismissed"
+                closed.append(row)
+        for row in closed:
+            row.status = "cancelled"
+            row.resolved_at = now
+            row.rule_context = {
+                **(row.rule_context or {}),
+                CLOSURE_KEY: closure(DISMISSED, user_id),
+            }
+            row.tool_args = strip_sealed_original(row.tool_args)[0]
+            self.db.add(
+                models.ApprovalEvent(
+                    approval_request_id=row.id,
+                    account_id=row.account_id,
+                    event_type="dismissed",
+                    detail=detail + self._channel_suffix(channel),
+                    actor_id=user_id,
+                )
+            )
+
+        def record(db: Session) -> None:
+            """Write what belongs to the same transaction as the closing."""
+            crud_chat.wake_approval_copies(db, account_id, [row.id for row in closed])
+            for row in closed:
+                source = recorded_tool_source(row.rule_context)
+                extra = {
+                    "closed_reason": DISMISSED,
+                    **({"tool_source": source} if source else {}),
+                }
+                if outbox_enabled():
+                    _log_approval_lifecycle_async(
+                        db=db,
+                        account_id=str(account_id),
+                        approval_id=row.id,
+                        event="cancelled",
+                        tool_name=row.tool_name,
+                        approver_id=user_id,
+                        reason=detail,
+                        extra_details=extra,
+                    )
+                    continue
+                # The background writer drops entries when many come at once.
+                crud_audit_log.log_action(
+                    db,
+                    account_id=account_id,
+                    user_id=user_id,
+                    action="approval_cancelled",
+                    resource_type="approval",
+                    resource_id=str(row.id),
+                    status="cancelled",
+                    details={
+                        "approval_id": str(row.id),
+                        "event": "cancelled",
+                        "tool_name": row.tool_name,
+                        "approver_id": str(user_id),
+                        "reason": detail,
+                        **extra,
+                    },
+                    commit=False,
+                )
+
+        if closed:
+            await self.db.run_sync(record)
+        await self.db.commit()
+        if closed and await self._decisions_have_webhooks(account_id):
+            for row in closed:
+                await emit_approval_event_async(self.db, row, "approval.decided")
+        await self._end_read_transaction()
+        return outcomes, closed
+
+    async def _decisions_have_webhooks(self, account_id: uuid.UUID) -> bool:
+        """Whether any endpoint of the account hears about decisions."""
+        from preloop.services.event_webhooks.outbox import select_endpoints_async
+
+        try:
+            return bool(
+                await select_endpoints_async(
+                    self.db, account_id=account_id, event_type="approval.decided"
+                )
+            )
+        except Exception as error:
+            # Webhooks never fail a decision.
+            logger.warning("Webhook lookup failed: %s", type(error).__name__)
+            return False
+
+    async def announce_dismissed(self, requests: Sequence[ApprovalRequest]) -> None:
+        """Tell every open client that these requests were closed."""
+        for request in requests:
+            await self._broadcast_approval_update(
+                request, "cancelled", {"closed_reason": DISMISSED}, webhook=False
+            )
 
     def _count_total_approvers(
         self, approval_workflow: ApprovalWorkflow

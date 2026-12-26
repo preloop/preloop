@@ -7,6 +7,11 @@ from uuid import UUID
 import jwt
 from sqlalchemy.orm import Session
 
+from preloop.agents.conversation_runtime import MESSAGE_SLOT
+from preloop.agents.images import (
+    OPENCODE_CONVERSATION_VERSION,
+    OPENCODE_CONVERSATION_VERSIONS,
+)
 from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import crud_flow, crud_flow_execution, flow_artifact
@@ -27,10 +32,15 @@ def interactive_settings(agent_type: str, config: Any) -> InteractiveSettings:
     if policy.enabled:
         if (
             agent_type == "opencode"
-            and (config or {}).get("opencode_cli_version", "1.18.29") != "1.18.29"
+            and (config or {}).get(
+                "opencode_cli_version", OPENCODE_CONVERSATION_VERSION
+            )
+            not in OPENCODE_CONVERSATION_VERSIONS
         ):
             raise ValueError(
-                "Interactive conversations require the tested OpenCode version 1.18.29."
+                "Interactive conversations require a tested OpenCode version: "
+                + ", ".join(OPENCODE_CONVERSATION_VERSIONS)
+                + "."
             )
         if agent_type not in {"opencode", "deepseek"}:
             raise ValueError(
@@ -136,7 +146,11 @@ def _needs_execution(row: models.FlowConversation) -> bool:
     return (
         row.execution_id is not None
         and row.state not in {"ended", "stopped"}
-        and not (row.state == "failed" and row.stop_reason == "dispatch_failed")
+        # The turn already says why it failed; the run knows less.
+        and not (
+            row.state == "failed"
+            and row.stop_reason in {"dispatch_failed", *crud.TURN_FAILURES}
+        )
     )
 
 
@@ -147,6 +161,28 @@ def reconcile(db: Session, row: models.FlowConversation) -> None:
     execution = crud.current_execution(db, row)
     if execution and (changes := _transition(db, row, execution)):
         crud.save(db, row, **changes)
+
+
+def failed_run(db: Session, row: models.FlowConversation) -> str | None:
+    """Explain a run that failed without telling its conversation.
+
+    Reads one execution by its key and changes nothing, so a polled view can
+    use it.
+
+    Args:
+        db: Database session.
+        row: A conversation its owner is reading.
+
+    Returns:
+        The notice to show, or None while the run can still report itself.
+    """
+    if row.state not in {"starting", "working"} or row.end_requested:
+        return None
+    execution = crud.current_execution(db, row) if row.execution_id else None
+    if execution is None or execution.status == "SUCCEEDED":
+        return None
+    notice = _transition(db, row, execution).get("notice")
+    return str(notice) if notice else None
 
 
 def reconcile_page(db: Session, rows: list[models.FlowConversation]) -> None:
@@ -238,6 +274,9 @@ def admission_notice(
         return "This conversation has ended or reached its turn limit. Start a new conversation."
     if row.state == "failed":
         return row.notice
+    if row.state == crud.WARM:
+        # Only a first message turns a workspace into a conversation.
+        return "This conversation has not started yet. Start a new conversation."
     if row.state in {"starting", "working"}:
         return BUSY_NOTICE
     if (
@@ -293,6 +332,7 @@ def runtime_environment(db: Session, context: dict[str, Any]) -> dict[str, str]:
     ):
         raise ValueError("Conversation runtime binding is no longer valid.")
     extra = {}
+    private: dict[str, str] = {}
     flow = crud_flow.get(db, id=row.flow_id)
     if flow and flow.builtin_agent is True:
         run = crud_flow_execution.get(
@@ -305,6 +345,7 @@ def runtime_environment(db: Session, context: dict[str, Any]) -> dict[str, str]:
         ):
             raise ValueError("Missing owner or runtime attempt.")
         extra["builtin_attempt"] = str(run.runtime_attempt_id)
+        private["PRELOOP_CONVERSATION_BOUNDED"] = "1"
     ttl = int(context.get("flow_timeout_seconds") or 86400) + 300
     token = jwt.encode(
         {
@@ -324,7 +365,13 @@ def runtime_environment(db: Session, context: dict[str, Any]) -> dict[str, str]:
         "PRELOOP_CONVERSATION_URL": settings.preloop_url.rstrip("/")
         + f"/api/v1/flow-conversations/{row.id}/runtime",
         "PRELOOP_CONVERSATION_TOKEN": token,
-        "PRELOOP_CONVERSATION_TURN": str(row.turns),
+        # A workspace started ahead of the first message always waits for it,
+        # also when the message was accepted before the container came up.
+        "PRELOOP_CONVERSATION_TURN": "0"
+        if details.get("_conversation_message") == MESSAGE_SLOT
+        else str(row.turns),
+        # A person waits for this agent, so its model retries are bounded.
+        **private,
     }
 
 

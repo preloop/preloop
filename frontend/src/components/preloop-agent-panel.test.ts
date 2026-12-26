@@ -22,12 +22,13 @@ import {
   fallbackCopy,
   payerCopy,
   SET_ASIDE_LIMIT,
+  STARTERS,
   spendCopy,
   uncappedCopy,
   unavailableCopy,
 } from './preloop-agent-panel';
 import './preloop-agent-panel';
-import { clearPendingAsk } from './agent-ask';
+import { clearPendingAsk, prepareAgent } from './agent-ask';
 import { agentSetupHelp } from './agent-setup-help';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import type { AgentApproval } from './agent-approval';
@@ -247,7 +248,10 @@ describe('Preloop agent panel', () => {
   }
 
   function writes(): Call[] {
-    return calls.filter((c) => c.method !== 'GET');
+    // Starting a workspace early carries no words and is tested on its own.
+    return calls.filter(
+      (c) => c.method !== 'GET' && !c.url.endsWith('/agent/workspace')
+    );
   }
 
   describe('payer on entry', () => {
@@ -659,15 +663,14 @@ describe('Preloop agent panel', () => {
     });
     expect(el.draft).to.equal('');
     await el.updateComplete;
-    // A pending turn locks Send in this view too.
+    // A pending turn takes one prompt; the next one waits in view.
     el.draft = 'And another';
+    await el.send();
     await el.updateComplete;
-    expect(q(el, '[data-testid="agent-notice"]')!.textContent).to.contain(
-      'Wait for this reply.'
+    expect(writes()).to.have.length(1);
+    expect(q(el, '[data-testid="agent-queued"] .words')!.textContent).to.equal(
+      'And another'
     );
-    expect(
-      q<HTMLElement>(el, '[data-testid="agent-send"]')!.hasAttribute('disabled')
-    ).to.be.true;
   });
 
   it('keeps a refused draft word for word with the reason', async () => {
@@ -764,6 +767,667 @@ describe('Preloop agent panel', () => {
       'An account admin can turn it on.'
     );
     expect(q(el, 'a[href*="tab=access"]')).to.equal(null);
+  });
+
+  describe('from Send to the answer', () => {
+    const turn = (extra: Record<string, unknown> = {}) => ({
+      id: 'm1',
+      turn: 1,
+      input_source: 'typed' as const,
+      text: 'Protect my tools',
+      answer: '',
+      status: 'pending',
+      ...extra,
+    });
+    const step = (
+      phase: 'starting' | 'connecting' | 'thinking' | 'tool' | 'writing',
+      label: string,
+      extra: Record<string, unknown> = {}
+    ) =>
+      events({
+        state: phase === 'starting' ? 'starting' : 'working',
+        notice: 'Starting your conversation.',
+        pending_turn: true,
+        messages: [
+          turn({ status: phase === 'starting' ? 'pending' : 'working' }),
+        ],
+        progress: {
+          phase,
+          label,
+          cold: phase === 'starting' || phase === 'connecting',
+          elapsed_seconds: 0,
+        },
+        revision: label,
+        ...extra,
+      });
+    const line = (el: Element) =>
+      q<HTMLElement>(el, '[data-testid="agent-progress"]');
+    const words = (el: Element) =>
+      line(el)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    const starts = () =>
+      calls.filter((c) => c.url.endsWith('/agent/workspace'));
+
+    async function sent(el: PreloopAgentPanel): Promise<void> {
+      el.draft = 'Protect my tools';
+      void el.send();
+      await el.updateComplete;
+    }
+
+    it('shows the words and a moving line before the server answers', async () => {
+      const el = await opened();
+      let accept!: (response: Response) => void;
+      route = (call) =>
+        call.method === 'POST' && call.url.endsWith('/agent/conversations')
+          ? new Promise<Response>((resolve) => (accept = resolve))
+          : null;
+      await sent(el);
+      expect(q(el, '[data-testid="agent-asked"] .words')!.textContent).to.equal(
+        'Protect my tools'
+      );
+      expect(words(el)).to.equal('Sending');
+      expect(getComputedStyle(q(el, '.progress .dot')!).animationName).to.equal(
+        'agent-progress'
+      );
+      snapshot = step('starting', 'Starting the workspace');
+      await waitUntil(() => accept);
+      accept(json({ id: THREAD }));
+      await waitUntil(() => words(el).startsWith('Starting the workspace'));
+      expect(words(el)).to.contain('The first message takes longer');
+      expect(q(el, '[data-testid="agent-asked"]')).to.equal(null);
+      expect(el.shadowRoot!.querySelectorAll('.turn')).to.have.length(1);
+      expect(el.shadowRoot!.textContent).not.to.contain(
+        'Starting your conversation.'
+      );
+    });
+
+    it('follows each server step and never leaves a working turn blank', async () => {
+      const el = await opened();
+      snapshot = step('connecting', 'Connecting Preloop’s tools');
+      await sent(el);
+      await waitUntil(() => words(el).startsWith('Connecting'));
+      for (const [phase, label] of [
+        ['thinking', 'Thinking'],
+        ['tool', 'Using a tool: find what Preloop can do'],
+      ] as const) {
+        snapshot = step(phase, label);
+        await el.refresh();
+        await el.updateComplete;
+        expect(words(el)).to.equal(label);
+      }
+      snapshot = step('writing', 'Writing the answer', {
+        messages: [turn({ status: 'working', answer: 'Start with a' })],
+      });
+      await el.refresh();
+      await el.updateComplete;
+      expect(q(el, '[data-testid="agent-answer"]')!.textContent).to.equal(
+        'Start with a'
+      );
+      expect(words(el)).to.equal('Writing the answer');
+      snapshot = events({
+        messages: [turn({ status: 'completed', answer: 'Start with a rule.' })],
+        revision: 'done',
+      });
+      await el.refresh();
+      await el.updateComplete;
+      expect(line(el)).to.equal(null);
+      expect(q(el, '[data-testid="agent-answer"]')!.textContent).to.equal(
+        'Start with a rule.'
+      );
+    });
+
+    it('counts seconds after a few and starts from the server’s count', async () => {
+      const el = await opened();
+      snapshot = step('thinking', 'Thinking');
+      snapshot.progress!.elapsed_seconds = 65;
+      el.conversationId = THREAD;
+      await el.refresh();
+      await waitUntil(() => words(el).includes('·'));
+      expect(words(el)).to.match(/^Thinking · 1m 0\ds /);
+      expect(words(el)).to.contain('longer than usual');
+    });
+
+    it('says a stopped workspace starts again on a later message', async () => {
+      const el = await opened();
+      snapshot = step('starting', 'Starting the workspace', {
+        turns: 2,
+        messages: [
+          turn({ status: 'completed', answer: 'Done' }),
+          turn({ id: 'm2', turn: 2 }),
+        ],
+      });
+      el.conversationId = THREAD;
+      await el.refresh();
+      await el.updateComplete;
+      expect(words(el)).to.contain('The workspace had stopped');
+    });
+
+    it('does not claim to work while a held call waits for the person', async () => {
+      const el = await opened();
+      snapshot = step('tool', 'Using a tool: read or change this account', {
+        holds: [
+          {
+            request_id: HOLD,
+            status: 'held',
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+            audit_ids: [],
+          },
+        ],
+      });
+      el.conversationId = THREAD;
+      await el.refresh();
+      await el.updateComplete;
+      expect(words(el)).to.equal('Waiting for your decision');
+    });
+
+    it('announces steps without the seconds, spaced apart, and the answer once', async () => {
+      const el = await opened();
+      const spoken = () =>
+        q(el, '[data-testid="agent-step"]')!.textContent!.trim();
+      snapshot = step('thinking', 'Thinking');
+      el.conversationId = THREAD;
+      await el.refresh();
+      await waitUntil(() => spoken() === 'Thinking');
+      expect(line(el)!.getAttribute('aria-hidden')).to.equal('true');
+      snapshot = step('writing', 'Writing the answer', {
+        messages: [turn({ status: 'working', answer: 'Part' })],
+      });
+      await el.refresh();
+      await el.updateComplete;
+      expect(spoken()).to.equal('Thinking');
+      const part = q<HTMLElement>(el, '[data-testid="agent-answer"]')!;
+      expect(part.getAttribute('aria-live')).to.equal('off');
+      expect(part.closest('.turn')!.getAttribute('aria-busy')).to.equal('true');
+      snapshot = events({
+        messages: [turn({ status: 'completed', answer: 'Part two' })],
+        revision: 'done',
+      });
+      await el.refresh();
+      await el.updateComplete;
+      const whole = q<HTMLElement>(el, '[data-testid="agent-answer"]')!;
+      expect(whole).not.to.equal(part);
+      expect(whole.hasAttribute('aria-live')).to.equal(false);
+      expect(spoken()).to.equal('');
+    });
+
+    const button = (el: Element, id: string) =>
+      q<HTMLElement>(el, `[data-testid="${id}"]`);
+    const queued = (el: Element) =>
+      [
+        ...el.shadowRoot!.querySelectorAll(
+          '[data-testid="agent-queued"] .words'
+        ),
+      ].map((node) => node.textContent);
+
+    async function busy(): Promise<PreloopAgentPanel> {
+      const el = await opened();
+      snapshot = step('thinking', 'Thinking');
+      el.conversationId = THREAD;
+      await el.refresh();
+      await el.updateComplete;
+      return el;
+    }
+
+    it('queues follow-ups during a turn and sends them in order after it', async () => {
+      const el = await busy();
+      el.draft = 'Only the ones that failed';
+      await el.updateComplete;
+      expect(
+        q<HTMLElement & { disabled: boolean }>(
+          el,
+          '[data-testid="agent-send"]'
+        )!.disabled
+      ).to.equal(false);
+      await el.send();
+      el.draft = 'And who owns them?';
+      await el.send();
+      el.draft = 'Still writing';
+      await el.updateComplete;
+      expect(writes()).to.have.length(0);
+      expect(queued(el)).to.deep.equal([
+        'Only the ones that failed',
+        'And who owns them?',
+      ]);
+      expect(el.shadowRoot!.textContent).to.contain(
+        'Will be sent when this reply finishes.'
+      );
+      // Answer the turn, and let each queued message open the next one.
+      route = (call) => {
+        if (!call.url.endsWith('/messages')) return null;
+        snapshot = events({ turns: 2, revision: String(calls.length) });
+        return json({ id: THREAD });
+      };
+      snapshot = events({ revision: 'done' });
+      await el.refresh();
+      await waitUntil(() => writes().length === 2);
+      expect(writes().map((call) => call.body!.message)).to.deep.equal([
+        'Only the ones that failed',
+        'And who owns them?',
+      ]);
+      await waitUntil(() => !el.sending);
+      await el.updateComplete;
+      expect(queued(el)).to.deep.equal([]);
+      expect(el.draft).to.equal('Still writing');
+    });
+
+    it('takes a queued follow-up back, and returns it when it cannot be sent', async () => {
+      const el = await busy();
+      el.draft = 'First';
+      await el.send();
+      await el.updateComplete;
+      q<HTMLElement>(el, '[data-testid="agent-queued"] button')!.click();
+      await el.updateComplete;
+      expect(queued(el)).to.deep.equal([]);
+      expect(el.draft).to.equal('First');
+      await el.send();
+      el.draft = 'Second';
+      snapshot = events({ state: 'failed', revision: 'failed' });
+      await el.refresh();
+      await waitUntil(() => el.draft === 'First\n\nSecond');
+      expect(writes()).to.have.length(0);
+    });
+
+    it('keeps the words in the field when one is taken back', async () => {
+      const el = await busy();
+      el.draft = 'First';
+      await el.send();
+      el.draft = 'Second';
+      await el.updateComplete;
+      q<HTMLElement>(el, '[data-testid="agent-queued"] button')!.click();
+      expect(el.draft).to.equal('First\n\nSecond');
+    });
+
+    it('never gives queued words to another account', async () => {
+      const el = await busy();
+      el.draft = 'Private words';
+      await el.send();
+      let answer!: (response: Response) => void;
+      route = (call) =>
+        call.url.endsWith('/messages')
+          ? new Promise<Response>((resolve) => (answer = resolve))
+          : null;
+      snapshot = events({ revision: 'done' });
+      await el.refresh();
+      await waitUntil(() => answer);
+      el.scope = 'acct-two:one';
+      await el.updateComplete;
+      answer(refuse('Busy', 409));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(el.draft).to.equal('');
+      expect(el.shadowRoot!.textContent).not.to.contain('Private words');
+    });
+
+    it('a new conversation does not inherit an unfinished Stop', async () => {
+      const el = await busy();
+      route = (call) =>
+        call.url.endsWith('/stop') ? new Promise<Response>(() => {}) : null;
+      button(el, 'agent-stop')!.click();
+      await el.updateComplete;
+      expect(words(el)).to.contain('Stopping');
+      button(el, 'agent-new')!.click();
+      el.draft = 'Something else';
+      snapshot = step('thinking', 'Thinking');
+      await el.send();
+      await el.updateComplete;
+      expect(words(el)).to.equal('Thinking');
+    });
+
+    it('uses a workspace that was still on its way when Send was pressed', async () => {
+      let ready!: (response: Response) => void;
+      route = (call) =>
+        call.url.endsWith('/agent/workspace')
+          ? new Promise<Response>((resolve) => (ready = resolve))
+          : null;
+      const el = await mount();
+      prepareAgent();
+      await waitUntil(() => ready);
+      askPreloopAgent({ text: 'Help me', fresh: true, send: true });
+      await el.updateComplete;
+      expect(writes()).to.have.length(0);
+      ready(json({ workspace_id: FLOW }));
+      await waitUntil(() => writes().length === 1);
+      expect(writes()[0].body!.workspace_id).to.equal(FLOW);
+      expect(starts()).to.have.length(1);
+    });
+
+    it('holds a queued follow-up while a decision waits', async () => {
+      const el = await busy();
+      el.draft = 'Next';
+      await el.send();
+      snapshot = events({
+        revision: 'held',
+        holds: [
+          {
+            request_id: HOLD,
+            status: 'held',
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+            audit_ids: [],
+          },
+        ],
+      });
+      await el.refresh();
+      await el.updateComplete;
+      expect(writes()).to.have.length(0);
+      expect(el.shadowRoot!.textContent).to.contain(
+        'Will be sent after your decision.'
+      );
+    });
+
+    it('counts a queued message from its own Send, not from the last turn', async () => {
+      const el = await opened();
+      snapshot = step('thinking', 'Thinking');
+      snapshot.progress!.elapsed_seconds = 30;
+      el.conversationId = THREAD;
+      await el.refresh();
+      await waitUntil(() => words(el).includes('30s'));
+      el.draft = 'Next';
+      await el.send();
+      let accept!: (response: Response) => void;
+      route = (call) =>
+        call.url.endsWith('/messages')
+          ? new Promise<Response>((resolve) => (accept = resolve))
+          : null;
+      snapshot = events({ revision: 'done', notice: 'Waiting for you.' });
+      await el.refresh();
+      await waitUntil(() => accept);
+      await el.updateComplete;
+      expect(words(el)).to.equal('Sending');
+      expect(el.shadowRoot!.textContent).not.to.contain('Waiting for you');
+      accept(json({ id: THREAD }));
+    });
+
+    it('stops the reply and leaves the conversation open', async () => {
+      const el = await busy();
+      route = (call) => {
+        if (!call.url.endsWith('/stop')) return null;
+        snapshot = events({
+          revision: 'stopped',
+          messages: [turn({ status: 'interrupted', answer: 'Part' })],
+        });
+        return json({ id: THREAD });
+      };
+      const stop = button(el, 'agent-stop')!;
+      expect(stop.closest('[aria-hidden="true"]')).to.equal(null);
+      stop.click();
+      await waitUntil(() => button(el, 'agent-outcome'));
+      expect(writes().map((call) => call.url.split('/').pop())).to.deep.equal([
+        'stop',
+      ]);
+      expect(line(el)).to.equal(null);
+      expect(button(el, 'agent-outcome')!.textContent).to.contain(
+        'Stopped before it finished.'
+      );
+      expect(el.conversationId).to.equal(THREAD);
+    });
+
+    it('says when Stop did not work and offers it again', async () => {
+      const el = await busy();
+      route = (call) =>
+        call.url.endsWith('/stop') ? refuse('Not now', 503) : null;
+      button(el, 'agent-stop')!.click();
+      await waitUntil(() => el.notice);
+      expect(el.notice).to.contain('Could not stop this reply');
+      await waitUntil(() => button(el, 'agent-stop'));
+      expect(words(el)).to.contain('Thinking');
+    });
+
+    for (const [name, change] of [
+      ['a pending turn without a step', { progress: null }],
+      ['a working turn without words', { progress: null, pending_turn: false }],
+    ] as const) {
+      it(`never shows an empty wait for ${name}, also after reopening`, async () => {
+        const el = await opened();
+        snapshot = step('thinking', 'Thinking', change);
+        el.conversationId = THREAD;
+        await el.refresh();
+        await el.updateComplete;
+        expect(words(el)).to.contain('Working');
+        el.close();
+        await el.show();
+        await el.updateComplete;
+        expect(words(el)).to.contain('Working');
+        expect(button(el, 'agent-stop')).to.exist;
+      });
+    }
+
+    for (const status of ['pending', 'working', 'failed'])
+      it(`says a turn left ${status} by a failed run was not answered`, async () => {
+        const el = await opened();
+        snapshot = events({
+          state: 'failed',
+          notice: 'The model provider refused the request.',
+          pending_turn: status === 'pending',
+          messages: [turn({ status })],
+          revision: status,
+        });
+        el.conversationId = THREAD;
+        await el.refresh();
+        await el.updateComplete;
+        expect(line(el)).to.equal(null);
+        const outcome = button(el, 'agent-outcome')!;
+        expect(outcome.textContent).to.contain('could not answer this');
+        expect(el.shadowRoot!.textContent).to.contain(
+          'The model provider refused the request.'
+        );
+        button(el, 'agent-ask-again')!.click();
+        await el.updateComplete;
+        expect(el.conversationId).to.equal('');
+        expect(el.draft).to.equal('Protect my tools');
+        expect(writes()).to.have.length(0);
+      });
+
+    it('says that Preloop cannot be reached instead of going quiet', async () => {
+      const el = await busy();
+      route = (call) =>
+        call.url.endsWith('/events') ? refuse('Down', 502) : null;
+      for (let read = 0; read < 3; read++) await el.refresh();
+      await el.updateComplete;
+      expect(words(el)).to.contain('Reconnecting');
+      route = () => null;
+      await el.refresh();
+      await el.updateComplete;
+      expect(words(el)).to.contain('Thinking');
+    });
+
+    it('starts a new conversation during a turn without ending this one', async () => {
+      const el = await busy();
+      el.draft = 'Queued words';
+      await el.send();
+      await el.updateComplete;
+      button(el, 'agent-new')!.click();
+      await el.updateComplete;
+      expect(el.conversationId).to.equal('');
+      expect(q(el, '[data-testid="agent-empty"]')).to.exist;
+      expect(el.setAside.map((entry) => entry.text)).to.deep.equal([
+        'Queued words',
+      ]);
+      expect(writes()).to.have.length(0);
+    });
+
+    it('a refused Send removes the line and keeps the draft', async () => {
+      const el = await opened();
+      route = (call) =>
+        call.method === 'POST' && call.url.endsWith('/agent/conversations')
+          ? refuse('Too many conversations are running.', 409)
+          : null;
+      await sent(el);
+      await waitUntil(() => !el.sending);
+      await el.updateComplete;
+      expect(line(el)).to.equal(null);
+      expect(q(el, '[data-testid="agent-empty"]')).to.exist;
+      expect(el.draft).to.equal('Protect my tools');
+    });
+
+    it('starts one workspace on opening and hands it to the first message only', async () => {
+      route = (call) =>
+        call.url.endsWith('/agent/workspace')
+          ? json({ workspace_id: FLOW })
+          : null;
+      const el = await opened();
+      await waitUntil(() => starts().length === 1);
+      expect(starts()[0].body).to.deep.equal({ model_id: 'm1' });
+      const input = q<HTMLTextAreaElement>(el, 'textarea')!;
+      input.value = 'Protect my tools';
+      input.dispatchEvent(new Event('input'));
+      input.dispatchEvent(new Event('focus'));
+      expect(starts()).to.have.length(1);
+      await el.send();
+      expect(writes()[0].body!.workspace_id).to.equal(FLOW);
+      el.draft = 'And a second one';
+      await el.send();
+      expect(writes()[1].url).to.contain('/messages');
+      expect(writes()[1].body).not.to.have.property('workspace_id');
+      expect(starts()).to.have.length(1);
+    });
+
+    it('names the same workspace again when the answer to Send was lost', async () => {
+      let lost = true;
+      route = (call) => {
+        if (call.url.endsWith('/agent/workspace'))
+          return json({ workspace_id: FLOW });
+        if (!call.url.endsWith('/agent/conversations') || !lost) return null;
+        lost = false;
+        return refuse('Gateway timeout', 504);
+      };
+      const el = await opened();
+      await waitUntil(() => starts().length === 1);
+      el.draft = 'Protect my tools';
+      await el.send();
+      expect(el.draft).to.equal('Protect my tools');
+      await el.send();
+      const [first, again] = writes();
+      expect(again.body).to.deep.equal(first.body);
+      expect(again.body!.workspace_id).to.equal(FLOW);
+    });
+
+    it('frees the field on Send, so a second press sends nothing twice', async () => {
+      let answer: (response: Response) => void = () => undefined;
+      const el = await opened('Protect my tools');
+      await el.updateComplete;
+      route = (call) =>
+        call.url.endsWith('/agent/conversations')
+          ? new Promise<Response>((resolve) => (answer = resolve))
+          : null;
+      const sending = el.send();
+      expect(el.draft).to.equal('');
+      await el.send();
+      expect(q(el, '[data-testid="agent-queued"]')).to.equal(null);
+      await waitUntil(() => writes().length === 1);
+      el.draft = 'And one more thing';
+      answer(refuse('Too many conversations are running.', 409));
+      await sending;
+      // Refused words come back ahead of the ones written meanwhile.
+      expect(el.draft).to.equal('Protect my tools\n\nAnd one more thing');
+      expect(writes()).to.have.length(1);
+    });
+
+    it('sets words on their way aside when a new conversation starts', async () => {
+      const el = await opened('Protect my tools');
+      await el.updateComplete;
+      route = (call) =>
+        call.url.endsWith('/agent/conversations')
+          ? new Promise<Response>(() => undefined)
+          : null;
+      void el.send();
+      await waitUntil(() => writes().length === 1);
+      askPreloopAgent({ text: 'Something else', fresh: true });
+      await el.updateComplete;
+      expect(el.draft).to.equal('Something else');
+      expect(el.setAside.map((entry) => entry.text)).to.deep.equal([
+        'Protect my tools',
+      ]);
+    });
+
+    it('does not report equal words from before as sent', async () => {
+      const el = await opened('Help me');
+      await el.send();
+      state = access({ available: false });
+      await el.show();
+      await waitUntil(() => el.access?.available === false);
+      const settled = sinon.spy();
+      askPreloopAgent({ text: 'Help me', fresh: true, send: true, settled });
+      await waitUntil(() => settled.called);
+      expect(settled.firstCall.args).to.deep.equal([false]);
+      expect(writes()).to.have.length(1);
+    });
+
+    it('sends without a workspace when none could start', async () => {
+      route = (call) =>
+        call.url.endsWith('/agent/workspace') ? refuse('Not now', 500) : null;
+      const el = await opened();
+      await waitUntil(() => starts().length === 1);
+      el.draft = 'Protect my tools';
+      await el.send();
+      expect(writes()[0].body).not.to.have.property('workspace_id');
+      expect(el.notice).to.equal('');
+    });
+
+    it('starts no workspace for a person who cannot ask', async () => {
+      state = access({ available: false, reason: 'account_off' });
+      await opened();
+      prepareAgent();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(starts()).to.have.length(0);
+    });
+
+    it('starts a workspace for words begun on another page, still closed', async () => {
+      const el = await mount();
+      prepareAgent();
+      await waitUntil(() => starts().length === 1);
+      expect(el.open).to.equal(false);
+      expect(writes()).to.have.length(0);
+    });
+
+    it('sends words whose Send was pressed elsewhere, as a new conversation', async () => {
+      const settled = sinon.spy();
+      const el = await mount();
+      askPreloopAgent({ text: 'Help me', fresh: true, send: true, settled });
+      await waitUntil(() => settled.called);
+      expect(settled.firstCall.args).to.deep.equal([true]);
+      expect(el.open).to.equal(true);
+      expect(writes()).to.have.length(1);
+      expect(writes()[0].body!.message).to.equal('Help me');
+      expect(el.draft).to.equal('');
+    });
+
+    for (const [why, setup] of [
+      ['the agent is off', () => (state = access({ available: false }))],
+      ['the session changed', () => undefined],
+    ] as const) {
+      it(`keeps words sent elsewhere as a draft when ${why}`, async () => {
+        setup();
+        const settled = sinon.spy();
+        const el = await mount();
+        askPreloopAgent({
+          text: 'Help me',
+          fresh: true,
+          send: true,
+          settled,
+          current: () => why !== 'the session changed',
+        });
+        await waitUntil(() => settled.called);
+        expect(settled.firstCall.args).to.deep.equal([false]);
+        expect(writes()).to.have.length(0);
+        expect(el.draft).to.equal('Help me');
+        expect(line(el)).to.equal(null);
+      });
+    }
+
+    it('offers first questions about what people come for', async () => {
+      const el = await opened();
+      const shown = [...el.shadowRoot!.querySelectorAll('.starter')].map((b) =>
+        b.textContent!.trim()
+      );
+      expect(shown).to.deep.equal([...STARTERS]);
+      expect(shown).to.have.length(4);
+      for (const topic of [
+        /ask before/i,
+        /pull requests/i,
+        /spend.*limit/i,
+        /agents.*run/i,
+      ])
+        expect(shown.some((words) => topic.test(words))).to.equal(true);
+      expect(shown.join()).not.to.match(/pause a flow|invite a person/i);
+    });
   });
 
   it('renders model text that imitates a card as plain text only', async () => {
@@ -1255,6 +1919,53 @@ describe('Preloop agent panel', () => {
           'model_id',
           'request_id',
         ]);
+      });
+
+      it('shows progress from Continue on and sends it once', async () => {
+        const done = guided(
+          [step({ state: 'done', line: 'Tracker added: Support' })],
+          { can_continue: true }
+        );
+        snapshot = done;
+        const el = await withCard();
+        q<HTMLElement>(el, '[data-testid=agent-continue]')!.click();
+        await el.updateComplete;
+        const turn = q(el, '[data-testid=agent-asked]')!;
+        expect(turn.querySelector('.eyebrow')!.textContent!.trim()).to.equal(
+          'Preloop'
+        );
+        expect(q(el, '[data-testid=agent-progress]')).to.not.equal(null);
+        const button = q<HTMLElement & { disabled: boolean }>(
+          el,
+          '[data-testid=agent-continue]'
+        )!;
+        expect(button.disabled).to.equal(true);
+        // Pressing again while it is on its way sends nothing more.
+        await el.continueSteps();
+        snapshot = { ...done, turns: done.turns + 1, revision: 'steps-3' };
+        await waitUntil(() => !q(el, '[data-testid=agent-asked]'));
+        await waitUntil(() => !button.disabled);
+        const sent = writes().filter((call) => call.url.endsWith('/continue'));
+        expect(sent).to.have.length(1);
+      });
+
+      it('moves nowhere after a stopped turn', async () => {
+        const moving = guided([
+          step({ destination: 'page.trackers', fields: [], move: true }),
+        ]);
+        snapshot = {
+          ...moving,
+          messages: moving.messages.map((message) => ({
+            ...message,
+            status: 'interrupted',
+          })),
+        };
+        const el = await withCard();
+        await el.refresh();
+        expect(opens).to.have.length(0);
+        expect(q(el, '[data-testid=agent-outcome]')!.textContent).to.contain(
+          'Stopped before it finished.'
+        );
       });
 
       it('marks a message Preloop wrote and never as the person’s words', async () => {
@@ -2505,6 +3216,30 @@ describe('who pays for a turn', () => {
     expect(member.body).to.not.contain('not the reason');
   });
 
+  it('says what fills the day, when it resets and what works until then', () => {
+    const day = { available: false, reason: 'daily_cap' };
+    const spent = unavailableCopy(
+      access({
+        ...day,
+        model_source: 'built_in',
+        can_choose_model: true,
+        cap_resets_at: '2026-01-02T00:00:00+00:00',
+      })
+    );
+    expect(spent.title).to.contain('built-in model is used up');
+    expect(spent.body).to.contain('resets at midnight UTC (');
+    expect(spent.action?.href).to.equal('/console/models');
+    const member = unavailableCopy(
+      access({ ...day, model_source: 'built_in', can_choose_model: false })
+    );
+    expect(member.body).to.equal(
+      'It resets at midnight UTC. Changes waiting for your review can still be approved.'
+    );
+    expect(member.action).to.equal(undefined);
+    const low = unavailableCopy(access({ ...day, cap_resets_at: null }));
+    expect(low.title).to.contain('lower than the price of one request');
+  });
+
   it('no longer treats an allowance reason as a known state', () => {
     const copy = unavailableCopy(
       access({ available: false, reason: 'allowance' })
@@ -2714,7 +3449,10 @@ describe('Preloop agent panel: Ask from Find and Start', () => {
   });
 
   const SCOPE = 'acct-one:one';
-  const writes = () => calls.filter((c) => c.method !== 'GET');
+  const writes = () =>
+    calls.filter(
+      (c) => c.method !== 'GET' && !c.url.endsWith('/agent/workspace')
+    );
   const q = <T extends Element>(el: Element, selector: string) =>
     el.shadowRoot!.querySelector<T>(selector);
 

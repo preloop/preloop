@@ -1903,6 +1903,51 @@ async def get_approval_request_for_update_async(
     return result.scalar_one_or_none()
 
 
+async def lock_plain_requests_async(
+    db: AsyncSession, *, account_id: UUID, request_ids: Sequence[UUID]
+) -> dict[UUID, models.ApprovalRequest]:
+    """Lock the named requests that nothing but their caller depends on.
+
+    The account is locked first, like for a single decision. A request of a
+    run, one that a run is parked on, a private consent and one that is handed
+    to another system are left out: closing those has effects of its own.
+
+    Args:
+        db: The async database session.
+        account_id: The account that owns the requests.
+        request_ids: The requests.
+
+    Returns:
+        The locked requests by id, with their workflow loaded.
+    """
+    from .account_halt import crud_account_halt
+
+    await db.run_sync(
+        lambda session: crud_account_halt.lock_account(session, account_id=account_id)
+    )
+    model = models.ApprovalRequest
+    result = await db.execute(
+        select(model)
+        .where(
+            model.account_id == account_id,
+            model.id.in_(request_ids),
+            model.execution_id.is_(None),
+            model.external_handoff_state.is_(None),
+            ~select(models.FlowExecution.id)
+            .where(models.FlowExecution.park_request_id == model.id)
+            .exists(),
+            ~select(models.OwnerConsent.id)
+            .where(models.OwnerConsent.approval_request_id == model.id)
+            .exists(),
+        )
+        .options(selectinload(model.approval_workflow))
+        .order_by(model.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return {row.id: row for row in result.scalars()}
+
+
 async def get_replay_events_async(
     db: AsyncSession, request_id: UUID
 ) -> list[models.ApprovalEvent]:

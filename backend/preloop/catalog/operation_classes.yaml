@@ -45,6 +45,10 @@
   continue_agent_conversation_api_v1_agent_conversations__conversation_id__continue_post
 - H POST /api/v1/agent/conversations/{conversation_id}/end
   end_agent_conversation_api_v1_agent_conversations__conversation_id__end_post
+- H POST /api/v1/agent/conversations/{conversation_id}/stop
+  stop_agent_turn_api_v1_agent_conversations__conversation_id__stop_post
+- H POST /api/v1/agent/workspace
+  prepare_agent_workspace_api_v1_agent_workspace_post
 - H GET /api/v1/agent/conversations/{conversation_id}/events
   conversation_events_api_v1_agent_conversations__conversation_id__events_get
 - H POST /api/v1/agent/changes/{change_id}/undo/preview
@@ -937,6 +941,8 @@
   read_inbox_dismissed_api_v1_console_inbox_dismissed_get content
 - R GET /api/v1/console/inbox/home
   read_home_inbox_api_v1_console_inbox_home_get content
+- H POST /api/v1/console/inbox/dismiss
+  dismiss_inbox_items_api_v1_console_inbox_dismiss_post
 - H POST /api/v1/console/inbox/workers/{spawn_id}/answer
   answer_worker_api_v1_console_inbox_workers__spawn_id__answer_post
 - R GET /api/v1/console/me

@@ -7,6 +7,7 @@ server. Control-plane messages and answers use an execution-scoped capability.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import queue
@@ -40,6 +41,31 @@ else:  # Standalone copy inside the hosted container.
 
 FINISHED = {"stop", "end_turn"}
 RESULT_WAIT_SECONDS = 10.0
+# OpenCode repeats a refused model request without end and waits as long as the
+# answer's Retry-After says. A person is waiting, so stop well before that.
+MODEL_ATTEMPTS = 3
+MODEL_WAIT_SECONDS = 20.0
+MODEL_RETRY_SECONDS = 60.0
+#: Words of the gateway's own refusals, and the code this driver reports.
+REFUSALS = (
+    ("exceed your daily preloop agent limit", "daily_cap"),
+    ("rest of your daily preloop agent limit", "daily_held"),
+    ("limit of model requests", "request_limit"),
+    ("cannot verify", "model_unavailable"),
+    ("allowance", "allowance"),
+    ("credit", "allowance"),
+    ("budget", "budget"),
+)
+SESSION_ID_FILE = Path("/tmp/preloop-cli-session-id")
+PLUGIN_PACKAGE = "@opencode-ai/plugin"
+# OpenCode accepts a request that arrives while it boots and never answers it.
+# A long client timeout turned that one lost request into the whole start-up.
+HEALTH_TIMEOUT_SECONDS = 0.5
+START_DEADLINE_SECONDS = 60.0
+# A changed answer or step is sent at most this often, and the stop request is
+# read at least once a second.
+SNAPSHOT_SECONDS = 0.3
+POLL_SECONDS = 1.0
 
 
 class OpenCodeRuntimeError(RuntimeError):
@@ -47,14 +73,24 @@ class OpenCodeRuntimeError(RuntimeError):
 
 
 def prepare_plugin_install() -> None:
-    """Keep the embedded npm audit off the live server's event loop.
+    """Keep package downloads out of the start of the live server.
 
-    OpenCode 1.18.29 installs its plugin in the config directory on cold
-    start. Scope this to that install, not npm commands in the checkout.
+    OpenCode downloads its plugin package into the config directory on every
+    cold start, for custom tools and plugins kept there. A fresh container has
+    none, so record the package as present and OpenCode leaves it alone. An
+    image that does keep some there still gets its install, without the audit.
     """
     config_home = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
     directory = Path(config_home) / "opencode"
     directory.mkdir(parents=True, exist_ok=True)
+    custom = ("package.json", "node_modules", "plugin", "plugins", "tool", "tools")
+    if not any((directory / name).exists() for name in custom):
+        needs = {"dependencies": {PLUGIN_PACKAGE: "*"}}
+        lock = {"lockfileVersion": 3, "packages": {"": needs}}
+        (directory / "node_modules").mkdir()
+        (directory / "package.json").write_text(json.dumps(needs))
+        (directory / "package-lock.json").write_text(json.dumps(lock))
+        return
     try:
         with (directory / ".npmrc").open("x") as npmrc:
             npmrc.write("audit=false\n")
@@ -74,6 +110,17 @@ def read_events(stream: Any, events: queue.Queue[dict[str, Any] | None]) -> None
         events.put(None)
 
 
+def connect_tools(server_url: str) -> None:
+    """Make the server connect its tools now instead of during the first turn.
+
+    Runs beside the first turn, so an unreachable tool server never delays it.
+    """
+    try:
+        request(server_url + "/mcp")
+    except (OSError, ValueError):
+        return
+
+
 class TurnText:
     """Assistant text for this turn, excluding user echoes and child sessions."""
 
@@ -82,6 +129,20 @@ class TurnText:
         self.user_message: str | None = None
         self.assistants: set[str] = set()
         self.parts: dict[str, str] = {}
+        #: What the agent does now, and the tool it uses while that is "tool".
+        self.activity = "connecting"
+        self.tool: str | None = None
+
+    def _step(self, part: dict[str, Any]) -> None:
+        """Follow the newest part of the reply: a tool, its text or neither."""
+        kind = part.get("type")
+        status = (part.get("state") or {}).get("status")
+        if kind == "tool" and status in {"pending", "running"}:
+            self.activity, self.tool = "tool", str(part.get("tool") or "")
+        elif kind == "text" and part.get("text"):
+            self.activity, self.tool = "writing", None
+        elif kind in {"tool", "reasoning", "step-start"}:
+            self.activity, self.tool = "thinking", None
 
     def accept(self, event: dict[str, Any]) -> None:
         """Apply a delta or authoritative snapshot without double appending."""
@@ -97,8 +158,12 @@ class TurnText:
                 info.get("role") == "assistant"
                 and info.get("parentID") == self.user_message
             ):
+                if info["id"] not in self.assistants:
+                    self.activity, self.tool = "thinking", None
                 self.assistants.add(info["id"])
         part = properties.get("part") or {}
+        if kind == "message.part.updated" and part.get("messageID") in self.assistants:
+            self._step(part)
         if (
             kind == "message.part.updated"
             and part.get("messageID") in self.assistants
@@ -112,11 +177,72 @@ class TurnText:
             and properties.get("partID") in self.parts
         ):
             self.parts[properties["partID"]] += properties.get("delta", "")
+            self.activity, self.tool = "writing", None
 
     @property
     def text(self) -> str:
         """Return text in the order its parts first appeared."""
         return "\n".join(self.parts.values())
+
+
+def progressed(event: dict[str, Any], session_id: str) -> bool:
+    """Whether this event shows that the model answered or a tool ran.
+
+    The start of a model request is not progress, so a request that is silent
+    or fails keeps the time it began to wait.
+    """
+    properties = event.get("properties") or {}
+    part = properties.get("part") or {}
+    if session_id != (properties.get("sessionID") or part.get("sessionID")):
+        return False
+    return event.get("type") == "message.part.delta" or (
+        event.get("type") == "message.part.updated"
+        and part.get("type") in {"text", "reasoning", "tool", "step-finish"}
+    )
+
+
+def refusal(event: dict[str, Any], session_id: str, waited: float) -> str | None:
+    """Say why the model request of this turn cannot succeed soon.
+
+    Args:
+        event: One event of the server's feed.
+        session_id: The turn's session. Child sessions report their own.
+        waited: Seconds since the turn was submitted or last made progress.
+
+    Returns:
+        A reason code, or None while the turn can still finish.
+    """
+    properties = event.get("properties") or {}
+    if properties.get("sessionID") != session_id:
+        return None
+    if event.get("type") == "session.status":
+        status = properties.get("status") or {}
+        if status.get("type") != "retry":
+            return None
+        wait = float(status.get("next") or 0) / 1000 - time.time()
+        if (
+            int(status.get("attempt") or 0) < MODEL_ATTEMPTS
+            and wait <= MODEL_WAIT_SECONDS
+            and waited < MODEL_RETRY_SECONDS
+        ):
+            return None
+        message = status.get("message")
+    elif event.get("type") == "session.error":
+        error = properties.get("error") or {}
+        if error.get("name") != "APIError":
+            return None
+        data = error.get("data") or {}
+        code = data.get("statusCode")
+        if code == 402:
+            return "allowance"
+        if code and code != 429 and code < 500:
+            # The model was reached and refused this request itself.
+            return None
+        message = data.get("message")
+    else:
+        return None
+    words = str(message).lower()
+    return next((code for text, code in REFUSALS if text in words), "model_unavailable")
 
 
 def last_message_id(server_url: str, session_id: str) -> str:
@@ -201,6 +327,8 @@ def run_turn(
         if events.get_nowait() is None:
             raise OpenCodeRuntimeError("OpenCode event stream disconnected")
     streamed = TurnText(session_id)
+    if turn > 1:
+        streamed.activity = "thinking"
     previous = last_message_id(server_url, session_id) if session_id else ""
     final_parts: dict[str, str] = {}
     with subprocess.Popen(
@@ -217,7 +345,11 @@ def run_turn(
         threading.Thread(target=drain, args=(process, lines), daemon=True).start()
         answer = ""
         interrupted = False
-        last_poll = 0.0
+        reason: str | None = None
+        waiting_since = time.monotonic()
+        bounded = os.environ.get("PRELOOP_CONVERSATION_BOUNDED") == "1"
+        last_poll = last_sent = 0.0
+        sent: tuple[str, str, str | None] | None = None
         while True:
             while not events.empty():
                 event = events.get_nowait()
@@ -225,12 +357,35 @@ def run_turn(
                     process.terminate()
                     raise OpenCodeRuntimeError("OpenCode event stream disconnected")
                 streamed.accept(event)
+                if progressed(event, session_id):
+                    waiting_since = time.monotonic()
+                if bounded and reason is None:
+                    waited = time.monotonic() - waiting_since
+                    reason = refusal(event, session_id, waited)
+            if reason is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    request(server_url + f"/session/{session_id}/abort", {})
+                process.terminate()
+                break
             answer = streamed.text or "\n".join(final_parts.values())
-            if time.monotonic() - last_poll >= 1:
-                last_poll = time.monotonic()
+            now = time.monotonic()
+            snapshot = (answer, streamed.activity, streamed.tool)
+            poll = now - last_poll >= POLL_SECONDS
+            if poll or (snapshot != sent and now - last_sent >= SNAPSHOT_SECONDS):
+                last_sent, sent = now, snapshot
                 try:
-                    control({"turn": turn, "answer": answer})
-                    if control()["stop"]:
+                    control(
+                        {
+                            "turn": turn,
+                            "answer": answer,
+                            "activity": streamed.activity,
+                            "tool": streamed.tool,
+                        }
+                    )
+                    if poll:
+                        last_poll = now
+                    asked = control() if poll else {}
+                    if asked.get("stop") or asked.get("interrupt"):
                         if session_id:
                             request(server_url + f"/session/{session_id}/abort", {})
                         process.terminate()
@@ -240,7 +395,7 @@ def run_turn(
                     process.terminate()
                     raise
             try:
-                line = lines.get(timeout=0.2)
+                line = lines.get(timeout=0.1)
             except queue.Empty:
                 continue
             if line is None:
@@ -261,14 +416,16 @@ def run_turn(
                 if session_id and session_id != current_id:
                     continue
                 session_id = current_id
-                Path("/tmp/preloop-cli-session-id").write_text(session_id)
+                SESSION_ID_FILE.write_text(session_id)
             if kind == "text":
                 text = (event.get("part") or {}).get("text", "")
                 final_parts[(event.get("part") or {})["id"]] = text
                 print(text, flush=True)
         code = process.wait(timeout=30)
     failed = False
-    if not interrupted:
+    if reason is not None:
+        failed = True
+    elif not interrupted:
         completed = False
         if session_id:
             stored, completed = finished_turn(server_url, session_id, previous)
@@ -277,6 +434,13 @@ def run_turn(
                     print(text, flush=True)
             final_parts = stored or final_parts
         failed = code != 0 or not completed
+        while failed and bounded and reason is None and not events.empty():
+            # The client can exit before its last event was read above.
+            reason = refusal(
+                events.get_nowait() or {},
+                session_id,
+                time.monotonic() - waiting_since,
+            )
     answer = "\n".join(final_parts.values()) or streamed.text
     control(
         {
@@ -285,6 +449,7 @@ def run_turn(
             "finished": True,
             "error": failed,
             "interrupted": interrupted,
+            **({"reason": reason} if reason else {}),
         }
     )
     if failed:
@@ -300,21 +465,29 @@ def main() -> int:
     server_url = "http://127.0.0.1:4096"
     server = None
     try:
+        first_turn = int(os.environ["PRELOOP_CONVERSATION_TURN"])
+        if first_turn:
+            control({"turn": first_turn, "activity": "connecting"})
         prepare_plugin_install()
         server = subprocess.Popen(
             ["opencode", "serve", "--hostname", "127.0.0.1", "--port", "4096"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env=child_environment(),
+            env={
+                **child_environment(),
+                "OPENCODE_DISABLE_AUTOUPDATE": "1",
+                "OPENCODE_DISABLE_MODELS_FETCH": "1",
+            },
         )
-        for _ in range(120):
+        deadline = time.monotonic() + START_DEADLINE_SECONDS
+        while time.monotonic() < deadline:
             if server.poll() is not None:
                 raise OpenCodeRuntimeError("OpenCode server exited during startup")
             try:
-                request(server_url + "/global/health")
+                request(server_url + "/global/health", timeout=HEALTH_TIMEOUT_SECONDS)
                 break
             except OSError:
-                time.sleep(0.25)
+                time.sleep(0.05)
         else:
             raise OpenCodeRuntimeError("OpenCode server did not become ready")
         if session_id:
@@ -330,18 +503,37 @@ def main() -> int:
                 )
         else:
             session_id = request(server_url + "/session", {})["id"]
-        Path("/tmp/preloop-cli-session-id").write_text(session_id)
+        SESSION_ID_FILE.write_text(session_id)
+        if first_turn:
+            # A waiting workspace must not do this: its tools are granted only
+            # while a turn is open, and the server keeps the list it reads first.
+            threading.Thread(
+                target=connect_tools, args=(server_url,), daemon=True
+            ).start()
         print("PRELOOP_AGENT_SESSION opencode " + session_id, flush=True)
         events: queue.Queue[dict[str, Any] | None] = queue.Queue()
         stream = urllib.request.urlopen(server_url + "/event", timeout=30)
         threading.Thread(target=read_events, args=(stream, events), daemon=True).start()
 
+        used = False
+        unread = ""
+
         def submit(prompt: str, turn: int) -> None:
             """Submit through the existing OpenCode transport."""
-            nonlocal session_id
+            nonlocal session_id, used, unread
+            used = True
+            before = last_message_id(server_url, session_id)
+            prompt = unread + prompt
             session_id = run_turn(server_url, model, prompt, turn, session_id, events)
+            # A turn stopped before the server stored it would take its words,
+            # and the first one the agent's instructions, out of the session.
+            kept = last_message_id(server_url, session_id) != before
+            unread = "" if kept else prompt + "\n\n"
 
         ConversationRuntime(control).run(Path(prompt_path).read_text(), submit)
+        if not used:
+            # Nobody wrote here, so there is no session worth a checkpoint.
+            SESSION_ID_FILE.unlink(missing_ok=True)
         print("FLOW_EXECUTION_SUCCESS", flush=True)
         return 0
     except OpenCodeRuntimeError as exc:

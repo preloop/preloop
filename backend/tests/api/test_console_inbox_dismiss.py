@@ -90,6 +90,7 @@ def work(db: Session) -> list[int]:
     return [db.scalar(select(func.count()).select_from(table)) or 0 for table in WORK]
 
 
+@pytest.mark.parametrize("of_a_run", [False, True])
 @pytest.mark.parametrize("question", [False, True])
 def test_a_request_closes_without_a_decision(
     client: TestClient,
@@ -97,6 +98,7 @@ def test_a_request_closes_without_a_decision(
     test_user: models.User,
     decisions: dict[str, AsyncMock],
     question: bool,
+    of_a_run: bool,
 ) -> None:
     """It ends as cancelled with who and why, and nobody is quoted."""
     asked = (
@@ -105,6 +107,10 @@ def test_a_request_closes_without_a_decision(
         else {}
     )
     row = request(db_session, test_user, workflow(db_session, test_user), **asked)
+    if not of_a_run:
+        # Closed in the shared transaction of the selection.
+        row.execution_id = None
+        db_session.flush()
     shown = rows(client)[f"approval:{row.id}"]
     assert shown["can_dismiss"] is True and shown["settled"] is None
     before = work(db_session)
@@ -144,6 +150,57 @@ def test_a_request_closes_without_a_decision(
         if found.event_type == "dismissed"
     ]
     assert event.actor_id == test_user.id
+
+
+def test_a_selection_closes_together_and_one_by_one(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Each request gets its own outcome, whichever way it is closed."""
+    route = workflow(db_session, test_user)
+    rows_by_name = {
+        name: request(db_session, test_user, route)
+        for name in ("plain", "second", "run", "changed", "decided", "third")
+    }
+    for name, row in rows_by_name.items():
+        if name != "run":
+            row.execution_id = None
+    db_session.flush()
+    shown = rows(client)
+    items = {name: shown[f"approval:{row.id}"] for name, row in rows_by_name.items()}
+    items["changed"] = {**items["changed"], "revision": "pending:9:9"}
+    rows_by_name["decided"].status = "approved"
+    db_session.flush()
+    before = work(db_session)
+    results = dismiss(client, *items.values())
+    assert [result["result"] for result in results] == [
+        "dismissed",
+        "dismissed",
+        "dismissed",
+        "changed",
+        "already_decided",
+        "dismissed",
+    ]
+    assert work(db_session) == before
+    for name in ("plain", "second", "run", "third"):
+        row = rows_by_name[name]
+        db_session.refresh(row)
+        assert (row.status, closed_by(row)) == ("cancelled", str(test_user.id))
+        assert row.resolved_at is not None and row.approver_comment is None
+        events = crud_approval_event.get_by_request(
+            db_session, approval_request_id=row.id
+        )
+        assert [event.event_type for event in events] == ["dismissed"]
+    db_session.refresh(rows_by_name["changed"])
+    assert rows_by_name["changed"].status == "pending"
+    audited = set(
+        db_session.scalars(
+            select(models.AuditLog.resource_id).where(
+                models.AuditLog.account_id == test_user.account_id,
+                models.AuditLog.action == "approval_cancelled",
+            )
+        )
+    )
+    assert {str(rows_by_name["plain"].id), str(rows_by_name["second"].id)} <= audited
 
 
 def test_an_old_link_cannot_approve_what_was_dismissed(

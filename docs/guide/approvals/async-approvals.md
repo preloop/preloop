@@ -169,8 +169,8 @@ Approver comments appear as `comment` entries in the event log. If declined, `st
 | `approved` | Human approved; tool result available |
 | `executing` | Computed status while another poll is running the approved tool: poll again |
 | `declined` | Human declined; tool not executed |
-| `cancelled` | Request was cancelled; tool not executed |
-| `expired` | Timeout reached without a decision |
+| `cancelled` | Request was cancelled or [dismissed](#dismiss-a-request-without-deciding-it); tool not executed |
+| `expired` | Timeout reached without a decision, or the session that asked ended |
 
 **Idempotency:** Once a tool result is cached on an approved request, subsequent polls return the same cached result without re-executing the tool.
 
@@ -314,6 +314,36 @@ decision could still resume the session or start a new one in its place.
 
 ---
 
+## Dismiss a request without deciding it
+
+A request can outlive its use. **Dismiss** in the Inbox and on Home closes it
+without an answer. Press `E` on a selected row, or choose **Select several** to
+dismiss many at once.
+
+- A dismissal never starts, resumes or prompts a session or a run.
+- An agent that still waits is told that nobody decided, that this is not an
+  approval, and not to ask again. A flow run that is parked on the request ends
+  as cancelled.
+- The request keeps the status `cancelled` and records who dismissed it. An old
+  link, email or Slack message can no longer approve it, and says so.
+- A closed approval or question cannot be reopened. A dismissed worker item or
+  notice can be restored under **Dismissed**.
+
+Whoever may decide a request may dismiss it. An agent credential cannot.
+**Decline** is different: it is an answer, and the agent receives it. For a
+question, use **Decline to answer** in the **More** menu.
+
+When a session ends, its pending permission-hook calls expire with the reason
+"the session ended", because nothing can use a decision on them. Requests that a
+later session can still use stay open.
+
+Worker questions and failures that need nobody any more move to **Earlier**,
+below the Inbox list, each with its reason: the pull requests are closed, the
+parent session took the question up, the worker exited normally, or the item is
+older than seven days. They are in no other count.
+
+---
+
 ## Client Configuration
 
 Because the tool call returns immediately in async mode, **no client timeout increase is needed**. The agent polls at its own pace.
@@ -340,6 +370,7 @@ Called by the agent to poll approval status.
 | `POST /api/v1/approval-requests/{id}/approve` | Approve a request (body optional: `{"comment": "..."}`) |
 | `POST /api/v1/approval-requests/{id}/decline` | Decline a request (body optional: `{"comment": "..."}`) |
 | `POST /api/v1/approval-requests/{id}/decide` | Approve or decline (`{"approved": true\|false}` required) |
+| `POST /api/v1/console/inbox/dismiss` | Close up to 200 Inbox items without deciding them (`{"items": [{"id": "approval:{id}", "revision": "..."}]}`). Each result is `dismissed`, `already_decided`, `changed`, `forbidden` or `not_found` |
 | `GET /approval/{id}/data?token={token}` | Public token-based access |
 | `POST /approval/{id}/approve?token={token}` | Public token-based approve (the webhook `decision.approve_url`) |
 | `POST /approval/{id}/decline?token={token}` | Public token-based decline (the webhook `decision.decline_url`) |

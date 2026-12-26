@@ -30,7 +30,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A worker that an answer resumes or starts again gets a new record under the
   same parent and task and is told how to report on it. The parent session is
   told that the worker runs again.
-
+- New console: Start ends with a box for the Preloop agent. Describe what you
+  need in your own words and press Send; the answer opens in the panel. When
+  every outcome is already chosen, the box comes first.
+- The Preloop agent shows what it is doing from Send to the answer: starting the
+  workspace, connecting tools, thinking, the tool it uses or writing, with the
+  seconds it has taken. The answer appears while it is written.
+- A reply of the Preloop agent can be stopped without ending the conversation. A
+  message sent while it works waits in view and is sent when the reply finishes,
+  and **New conversation** no longer needs **End** first. A question that was not
+  answered says so and offers to ask again.
+- The Preloop agent's workspace starts when you open its panel or select the box
+  on Start, not on Send. An unused one stops after two minutes, makes no model
+  request and is not a conversation. Operators can limit how many may wait with
+  `AGENT_WARM_WORKSPACES_MAX` (default 2, 0 turns this off).
 - New console, Preloop agent: the agent can now read what your role lets you
   read, and ask for any change you are allowed to make. Text written by other
   people or outside systems is labelled as outside content, secrets are masked
@@ -91,6 +104,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and flow failure pushes respect theirs from now on.
 - The flow failure push opens the newest failed run. Budget pushes carry the
   budget's name, spend, limit and reset time, and every push names its account.
+- New console: **Dismiss** closes an Inbox item without deciding it, on each row
+  of the Inbox and Home, with `E`, or for a selection of any kinds. It never
+  starts, resumes or prompts a session or a run. A waiting agent is told that
+  nobody decided, and a parked run ends as cancelled. The request records who
+  dismissed it, and an old link or Slack message then says so. An agent
+  credential cannot dismiss. API: `POST /api/v1/console/inbox/dismiss`.
+- New console: worker questions and failures that need nobody any more move to a
+  closed **Earlier** group with the reason on each row, and leave the badge and
+  Home. Requests that hold up a live agent come first. When a session ends, its
+  pending permission-hook calls expire with the reason "the session ended".
 - New console: supervised workers that need you are in the Inbox and on Home. A
   worker's question can be answered in the row. The answer goes to the worker
   while it runs, and to the session that started it after that; the row says
@@ -235,7 +258,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arguments are unchanged.
 - When a session ends, a native call it left waiting stays open while a
   decision could still resume the session or start a new one in its place.
-
+- The Preloop agent suggests first questions about approvals for risky actions,
+  pull request reviews, token spend and limits, and the agents an account runs.
+- New hosted OpenCode conversations use OpenCode 1.18.32 from a pinned image. A
+  flow that sets `opencode_cli_version` to 1.18.29 keeps it.
 - Models on the New console marks the account default with a chip, offers
   **Remove default** with a review of what follows it and Undo, and has a
   checkbox on each of the account's own rows instead of a selection mode.
@@ -521,7 +547,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An answer to a waiting question is no longer lost when the caller
   disconnects (#3597). The question stays open and its answer is delivered to
   the session that asked or to the one that continues its work.
-
+- Hosted conversations no longer wait about 30 seconds on every start. OpenCode
+  never answers a request it receives while it boots, and the runtime waited for
+  that answer. Starts also no longer download OpenCode or its plugin package.
+- The Preloop agent's panel no longer goes blank while the agent works.
 - New console, findings of a full walk through every page:
   - A tab that was open during a deploy opens the page you asked for with the new
     version, instead of "This page could not load". When something is typed and not
@@ -549,6 +578,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     kind of dropdown, and **Connection setup** is on the Tools page.
   - Phone: agents show when they were seen and their cost, sessions open on the
     conversation, and Home shows the whole name of the live task.
+- The Preloop agent answers again on the built-in model. A model request that
+  fails or loses its client no longer holds the person's daily amount for the
+  rest of the day. A request holds what it can cost itself instead of the
+  model's largest possible request, and its answer is limited to 8,192 tokens.
+- When the model refuses or cannot be reached, the agent's turn ends within
+  seconds and says why and what to do next. The panel reports a used-up day
+  before Send, with the time it resets.
 - Activity on Home answers quickly for an account with a very large audit log,
   for every period, filter, agent and further page. Each of these used to read
   every event of the period first. The upgrade builds two indexes on the audit
