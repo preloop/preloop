@@ -412,6 +412,13 @@ def test_review_all_never_introduces_exceptions(prompt: str) -> None:
     [
         "I want approval before anything runs",
         "Nothing runs without approval",
+        "Allow reads only after approval.",
+        "Allow all calls with approval.",
+        "Allow nothing without approval.",
+        "Allow reads with approval. Review everything else.",
+        "Allow reads if signed off and review everything else.",
+        "Allow reads. Require approval for all reads.",
+        "Only allow GET requests after I approve. Ask for everything else.",
         "Never allow calls without review",
     ],
 )
@@ -471,3 +478,37 @@ def test_partial_read_grant_preserves_existing_executor_hold() -> None:
         == ASK
     )
     assert [change["tool"] for change in result["changes"]] == ["list_items"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "text", "grant"),
+    [
+        (
+            "fetch",
+            "Allow GET requests only. Require approval for all other or unknown methods.",
+            {"intent": "get_only"},
+        ),
+        (
+            "sql",
+            "Allow read-only SQL. Ask for writes and functions that are not known to be safe.",
+            {"intent": "strict_sql"},
+        ),
+        (
+            "composio",
+            "Allow only batches where every action is SLACK_SEND_MESSAGE to channel C_SUPPORT. Require approval for everything else.",
+            {"intent": "slack_batch", "channel": "C_SUPPORT"},
+        ),
+        (
+            "cloudflare",
+            "Permit GET to /accounts. Block deletes and review other requests.",
+            {"intent": "get_only", "path": "/accounts", "deny_delete": True},
+        ),
+    ],
+)
+def test_review_grant_matches_supported_examples(
+    kind: str, text: str, grant: dict[str, Any]
+) -> None:
+    """Check the complete grant, including its scope, before model selection."""
+    from preloop.services.inspection_author import _requested_grant
+
+    assert _requested_grant(kind, text) == grant
