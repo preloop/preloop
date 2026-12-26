@@ -767,8 +767,10 @@ AGENT_UPSTREAM_SECONDS = 90
 AGENT_REQUEST_SECONDS = 420
 #: Fixed text a provider's chat template can add around a request.
 AGENT_FRAMING_TOKENS = 4096
-#: Body of a first turn: the pinned client's prompt and tools plus the message.
-AGENT_OPENING_BYTES = 16384
+#: Body of a first turn: the pinned client's prompt, the agent's instructions,
+#: its tools and the account's facts, plus the message. Too little would let a
+#: turn start, and wait for a workspace, that its first request cannot pay for.
+AGENT_OPENING_BYTES = 24576
 
 _OUTPUT_LIMIT_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 #: Request fields whose whole effect on the prompt is their own text.
@@ -961,10 +963,18 @@ def agent_request_bound(model: Any, payload: dict[str, Any]) -> tuple[int, int]:
     return agent_input_bound(payload, inputs), agent_output_limit(payload, outputs)
 
 
-def opening_agent_cost(model: Any, override: dict[str, Any] | None = None) -> Decimal:
-    """Bound the first request of a conversation, before its body exists."""
+def opening_agent_cost(
+    model: Any, override: dict[str, Any] | None = None, *, message: str = ""
+) -> Decimal:
+    """Bound the first request of a conversation, before its body exists.
+
+    Args:
+        model: The model that will answer.
+        override: The account's own price for it, if any.
+        message: The person's words, once they are known.
+    """
     return maximum_agent_cost(
-        model, {"instructions": " " * AGENT_OPENING_BYTES}, override
+        model, {"instructions": " " * AGENT_OPENING_BYTES + message}, override
     )
 
 
@@ -1044,6 +1054,26 @@ def agent_tariff_rates(model: Any) -> dict[str, float]:
     }
 
 
+def agent_request_rates(
+    db: Session, auth: ModelGatewayAuthContext, model: Any, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Return the rates that bound this request, to price what it used.
+
+    They are the ones ``maximum_agent_cost`` reads: an account's own alias
+    never prices what the deployment pays for.
+    """
+    from preloop.services.model_pricing import _get_configured_pricing
+
+    if uses_agent_hosted_tariff(model):
+        return agent_tariff_rates(model)
+    override = None
+    if model.account_id is not None:
+        override = ModelGatewayBudgetService(db, auth)._pricing_override_for_request(
+            model, payload
+        )
+    return dict(override or _get_configured_pricing(model) or {})
+
+
 def maximum_agent_cost(
     model: Any, payload: dict[str, Any], override: dict[str, Any] | None = None
 ) -> Decimal:
@@ -1107,6 +1137,36 @@ def maximum_agent_cost(
     return total.quantize(Decimal("0.000000000001"), rounding=ROUND_UP)
 
 
+#: Ends the last request a turn may make, so that it is an answer.
+LAST_STEP = (
+    "From the Preloop server: this is your last step for this message. Do not "
+    "call a tool. Answer now with what you found so far, say what you could not "
+    "check, and end with one concrete next step the person can take."
+)
+
+
+def _ask_for_the_answer(payload: dict[str, Any]) -> None:
+    """Turn the last request of a turn into its answer, in place.
+
+    A tool call here would leave the person with nothing: no request is left
+    to read its result.
+    """
+    if isinstance(payload.get("messages"), list):
+        payload["messages"].append({"role": "user", "content": LAST_STEP})
+    elif isinstance(payload.get("input"), list):
+        payload["input"].append(
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": LAST_STEP}],
+            }
+        )
+    else:
+        return
+    if payload.get("tools"):
+        payload["tool_choice"] = "none"
+
+
 def reserve_agent_request(
     db: Session,
     auth: ModelGatewayAuthContext,
@@ -1126,7 +1186,8 @@ def reserve_agent_request(
         db: Database session.
         auth: Authenticated gateway principal.
         model: The model the request resolved to.
-        payload: The gateway request body.
+        payload: The gateway request body. The last request of a turn is
+            changed in place to ask for the answer.
         extend: A reservation not dispatched yet, to raise for a larger body.
         repeat: The gateway tries a request again that it already counted.
 
@@ -1168,8 +1229,11 @@ def reserve_agent_request(
                 cancel_owner(db, row.account_id, row.owner_user_id)
             raise ValueError("This agent request is no longer authorized.") from exc
         own_key = pays_for_own_model(model, row.account_id)
-        maximum = None
-        if not own_key:
+
+        def bound() -> Decimal | None:
+            """Price what this body can cost, or None on the account's own key."""
+            if own_key:
+                return None
             pricing = (
                 None
                 if model.account_id is None
@@ -1177,7 +1241,9 @@ def reserve_agent_request(
                     model, payload
                 )
             )
-            maximum = maximum_agent_cost(model, payload, pricing)
+            return maximum_agent_cost(model, payload, pricing)
+
+        maximum = bound()
         from preloop.models.crud import flow_conversation
         from preloop.services.agent_plans import LIMITS
 
@@ -1185,13 +1251,19 @@ def reserve_agent_request(
         # counting the one that read it. The turn stops at that number,
         # whoever pays: this bound is not about money. Another attempt at the
         # same request does not count again.
-        if not (extend or repeat) and not flow_conversation.count_turn(
-            db, row.id, row.turns, "model_requests", limit=LIMITS.model_requests
-        ):
-            raise ValueError(
-                "This turn reached its limit of model requests. "
-                "Send a new message to continue."
+        if not (extend or repeat):
+            limit = LIMITS.model_requests
+            used = flow_conversation.count_turn(
+                db, row.id, row.turns, "model_requests", limit=limit
             )
+            if not used:
+                raise ValueError(
+                    "This turn reached its limit of model requests. "
+                    "Send a new message to continue."
+                )
+            if used == limit:
+                _ask_for_the_answer(payload)
+                maximum = bound()
         if maximum is None:
             # The account's own key pays: nothing is reserved or capped.
             return None

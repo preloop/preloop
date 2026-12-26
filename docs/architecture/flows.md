@@ -1217,7 +1217,11 @@ against the owner's UTC day before it sends the request:
 - **Output** is limited to 8,192 tokens, or less if the request or the model says
   so. The gateway sends that limit upstream.
 
-A hold ends with its request. A measured answer is charged at its measured cost.
+A hold ends with its request. An answer whose usage the provider reported is
+charged that usage at the tariff that bounded it, whoever the provider is and
+whether or not the hosted meter covers the account (`services/reported_usage.py`).
+The usage is read from the provider's own chunks, because the client library
+fills a missing report with an estimate, and an estimate settles nothing.
 A request that was never sent, or that the provider refused, costs nothing. If the
 provider may have generated text and nobody can confirm how much, the hold's own
 bound is charged, and the gateway does not repeat that request by itself. A gateway
@@ -1235,8 +1239,22 @@ The workspace driver limits model retries for this agent. It ends the turn when
 the gateway asks for a long wait, after three refused attempts, or when a request
 fails after a minute without progress. It reports a reason code (`daily_cap`,
 `daily_held`, `allowance`, `budget`, `request_limit` or `model_unavailable`), and
-the server owns the text the person reads. A run that fails without reporting is shown as failed
-from its execution status. Other conversations keep the harness's own retries.
+the server owns the text the person reads. A run that fails without reporting is
+shown as failed from its execution status. Other conversations keep the harness's
+own retries.
+
+A failed or refused turn never ends a conversation with this agent. The answers
+stay, the workspace waits for the next message when it still runs, and otherwise
+the next message starts a new one. If the saved session cannot be restored, the
+new workspace gets the last turns as text, marked as data. Send refuses at once
+when the day cannot hold the request that carries the message: at least the fixed
+opening and the new words, and in a conversation also its last request and answer. When a turn ends and the day is spent, the owner's turns
+that still wait for a slot are refused then, not after the wait.
+
+While the reason is `daily_cap`, the panel keeps the conversation, the pages and
+the forms, because none of them needs a model call. It disables Send, and Find
+and Start take no question for the agent. The panel reads eligibility again when
+it opens, when a turn ends or is refused, and once a minute while the day is full.
 
 #### What the agent may read and change
 
@@ -1360,10 +1378,12 @@ this call, so an enabled rule that names one skips the reading whatever the
 rule does when its classifier is unavailable. The call itself goes
 to the provider directly, not through the gateway.
 
-One turn is bounded at 30 tool calls, 12 model requests, 200 KB of read
+One turn is bounded at 30 tool calls, 16 model requests, 200 KB of read
 results, 3 direct writes and 3 review cards. One person is bounded at 200
 changes through the agent per UTC day. Each bound refuses at its number and
-keeps the receipts of what was already committed. A used-up daily amount
+keeps the receipts of what was already committed. The last model request of a
+turn carries no tools and asks for the answer: what was found and the next step.
+A used-up daily amount
 stops new turns but leaves an open card confirmable, because confirming makes
 no model call. Eligibility reports money spent and money reserved apart, and
 says which of the two refused.

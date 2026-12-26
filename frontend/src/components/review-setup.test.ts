@@ -468,6 +468,60 @@ describe('Hosted review setup', () => {
       }
     });
 
+    for (const ticked of [false, true])
+      it(`${ticked ? 'keeps the ticked repository over' : 'switches an open form to'} the tracker of a new suggestion`, async () => {
+        data.trackers = [
+          tracker,
+          { ...tracker, id: 'second', name: 'Second example' },
+        ];
+        history.replaceState(
+          null,
+          '',
+          '/console/flows/new?setup=reviews&trackerId=tracker' +
+            (ticked ? '&project=repo' : '')
+        );
+        const root = await setup();
+        const select = root.querySelector<HTMLSelectElement>(
+          'select[data-agent-field="tracker"]'
+        )!;
+        expect(select.value).to.equal('tracker');
+        const repository = (id: string, tracker_id: string) => ({
+          matched: 1,
+          nextCursor: null,
+          items: [
+            {
+              id,
+              name: id,
+              tracker_id,
+              organization: 'example',
+              state: 'pending',
+            },
+          ],
+        });
+        try {
+          if (!ticked)
+            data['work/trackers'] = repository('second-repo', 'second');
+          startFill(
+            'draft.review.setup',
+            { tracker: 'Second example', repository: 'example/second-repo' },
+            { tracker: 'second', repository: 'second-repo' }
+          );
+          if (ticked) {
+            await new Promise((done) => setTimeout(done, 400));
+            expect(select.value).to.equal('tracker');
+            expect(root.textContent).to.include('1 selected');
+          } else {
+            await waitUntil(
+              () => projects(root).querySelector('input')?.checked,
+              'the repository of the second tracker is ticked'
+            );
+            expect(select.value).to.equal('second');
+          }
+        } finally {
+          stopFill();
+        }
+      });
+
     it('keeps a setup in progress over the repository of a new suggestion', async () => {
       sessionStorage.setItem(
         'review-setup:account:member:member',

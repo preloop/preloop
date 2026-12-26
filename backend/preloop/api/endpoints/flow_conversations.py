@@ -167,6 +167,8 @@ async def dispatch(
 ) -> None:
     """Dispatch through ordinary flow authorization, concurrency and gateway policy."""
     details: dict[str, Any] = {}
+    # Only a turn of the private agent failed, never its conversation.
+    keep = bool(await run_db_off_loop(lambda: crud_flow.private_ids(db, [row.flow_id])))
     previous = row.execution_id if native else None
     if previous:
         details["_resume"] = {
@@ -188,18 +190,22 @@ async def dispatch(
             conversation_id=row.id,
         )
     except FlowHaltActiveError as exc:
-        notice = (
-            FLOW_DENIAL_MESSAGE + ". Start a new conversation after the halt is lifted."
+        notice = FLOW_DENIAL_MESSAGE + (
+            ". Ask again after the halt is lifted."
+            if keep
+            else ". Start a new conversation after the halt is lifted."
         )
-        await run_db_off_loop(lambda: crud.fail_dispatch(db, row, notice))
+        await run_db_off_loop(lambda: crud.fail_dispatch(db, row, notice, keep=keep))
         raise HTTPException(403, notice) from exc
     except FlowDispatchError as exc:
         notice = (
-            f"Execution {exc.execution_id} was created but dispatch failed. "
+            "The agent could not start this turn. Ask again."
+            if keep
+            else f"Execution {exc.execution_id} was created but dispatch failed. "
             "This conversation cannot continue. Inspect the execution "
             "before starting a new conversation."
         )
-        await run_db_off_loop(lambda: crud.fail_dispatch(db, row, notice))
+        await run_db_off_loop(lambda: crud.fail_dispatch(db, row, notice, keep=keep))
         raise HTTPException(503, notice) from exc
     except PermissionError as exc:
         db.rollback()
@@ -272,11 +278,19 @@ def read_request(
         or existing.flow_id != state["flow_id"]
         or existing.end_requested
         or existing.turns >= existing.max_turns
-        or existing.state not in ({crud.WARM} if starting else {"waiting", "stopped"})
+        or existing.state
+        not in ({crud.WARM} if starting else {"waiting", "stopped", "failed"})
         or crud.find_request(db, existing.id, request_id) is not None
-        or (not starting and admission_notice(existing))
+        or (
+            not starting
+            and not crud.restartable(existing)
+            and admission_notice(existing)
+        )
         or _over_limit(db, existing)
     ):
+        return None
+    if not agent.has_room(db, user, existing, state, text):
+        # The send is refused for the day's amount. It costs no reading.
         return None
     try:
         if agent.fixed_intent(db, user, text):
@@ -470,6 +484,7 @@ def _claim(
             )
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
+    agent.require_room(db, user, None, body.message)
     crud.claim_warm(
         db,
         row,
@@ -581,6 +596,9 @@ def _start(
                 409, "This request ID was already used for a different first message."
             )
         return response(db, existing, user=current_user)
+    if session:
+        # Before a workspace starts for a message the day cannot pay for.
+        agent.require_room(db, current_user, None, body.message)
     try:
         row = crud.create(
             db,
@@ -794,9 +812,15 @@ def _send(
                 409, "This request ID was already used for a different message."
             )
         return response(db, row, user=current_user)
+    private = bool(session and flow.builtin_agent)
+    if private and crud.restartable(row):
+        row.state = "stopped"
     notice = admission_notice(row)
     if notice:
         raise HTTPException(409, notice)
+    if private:
+        # Before anything waits in line for an answer the day cannot pay for.
+        agent.require_room(db, current_user, row, body.message)
     if not (session and flow.builtin_agent and agent.everyone()):
         try:
             from_thread.run(
@@ -820,12 +844,18 @@ def _send(
         )
         raise HTTPException(409, limit)
     native = None
+    fresh = False
     if row.state == "stopped":
         try:
             native = resume_checkpoint(db, row)
         except ValueError as exc:
-            crud.save(db, row, state="failed", notice=str(exc))
-            raise HTTPException(410, str(exc)) from exc
+            if not private:
+                crud.save(db, row, state="failed", notice=str(exc))
+                raise HTTPException(410, str(exc)) from exc
+            # A new workspace reads the earlier turns from this conversation.
+            fresh = True
+    if private:
+        crud.fail_open_turn(db, row)
     usage = _usage(reading) if session else None
     if session:
         # What the server saw since the last answer goes with this turn.
@@ -836,14 +866,14 @@ def _send(
         if told:
             usage = {**(usage or {}), "facts": told}
         if not server:
-            opening = agent_openers.prepare(db, current_user, body.message, first=False)
+            opening = agent_openers.prepare(db, current_user, body.message, first=fresh)
             usage = {**(usage or {}), **opening} or None
     crud.admit(
         db,
         row,
         text=body.message,
         request_id=body.request_id,
-        starting=native is not None,
+        starting=native is not None or fresh,
         input_source=source,
         intent=agent.turn_intent(db, current_user, body.message, reading)
         if session and not server
@@ -851,7 +881,7 @@ def _send(
         usage=usage,
         broker_session=session,
     )
-    if native:
+    if native or fresh:
         from_thread.run(dispatch, db, row, current_user, native)
     else:
         db.commit()
@@ -1058,7 +1088,9 @@ def runtime_update(
     flow = crud_flow.get(
         db, id=row.flow_id, account_id=row.account_id, include_builtin=True
     )
-    if flow and flow.builtin_agent is True:
+    private = bool(flow and flow.builtin_agent is True)
+    if private:
+        update["keep"] = True
         update["answer"], update["replaced"] = agent_answer.checked(
             db,
             row,
@@ -1071,7 +1103,10 @@ def runtime_update(
         crud.runtime_turn(db, row, **update)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
-    return {"stop": row.end_requested}
+    stop = row.end_requested
+    if private and (body.finished or body.error):
+        agent.release_unfunded(db, row)
+    return {"stop": stop}
 
 
 @router.get("/flow-conversations/{conversation_id}/turns")

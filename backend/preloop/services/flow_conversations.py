@@ -110,8 +110,13 @@ def _native_session(
     return session
 
 
-def _failure_notice(error: str) -> str:
+#: A private conversation whose workspace is gone starts another one by itself.
+WORKSPACE_STOPPED = "The workspace stopped. Send a message to go on."
+
+
+def _failure_notice(error: str, *, private: bool = False) -> str:
     """Describe driver failures without echoing adjacent log or transcript text."""
+    advice = "Ask again." if private else "Start a new conversation."
     marker = "PRELOOP_CONVERSATION_FAILED "
     if error.startswith(marker):
         reason = error.splitlines()[0].removeprefix(marker)
@@ -132,7 +137,9 @@ def _failure_notice(error: str) -> str:
                 detail = "OpenCode could not restore the saved session."
             case _:
                 detail = "The conversation runtime failed."
-        return f"{detail} Start a new conversation."
+        return f"{detail} {advice}"
+    if private:
+        return f"The agent stopped before it finished. {advice}"
     if any(word in error.lower() for word in ("resume", "checkpoint")):
         return (
             "The saved session could not be resumed. Start a new conversation; "
@@ -159,7 +166,12 @@ def reconcile(db: Session, row: models.FlowConversation) -> None:
     if not _needs_execution(row):
         return
     execution = crud.current_execution(db, row)
-    if execution and (changes := _transition(db, row, execution)):
+    if execution is None:
+        return
+    private = row.flow_id in crud_flow.private_ids(db, [row.flow_id])
+    if changes := _transition(db, row, execution, private=private):
+        if private:
+            crud.fail_open_turn(db, row)
         crud.save(db, row, **changes)
 
 
@@ -181,7 +193,8 @@ def failed_run(db: Session, row: models.FlowConversation) -> str | None:
     execution = crud.current_execution(db, row) if row.execution_id else None
     if execution is None or execution.status == "SUCCEEDED":
         return None
-    notice = _transition(db, row, execution).get("notice")
+    private = row.flow_id in crud_flow.private_ids(db, [row.flow_id])
+    notice = _transition(db, row, execution, private=private).get("notice")
     return str(notice) if notice else None
 
 
@@ -200,11 +213,15 @@ def reconcile_page(db: Session, rows: list[models.FlowConversation]) -> None:
         and row.stop_reason != "limit"
     ]
     checkpoints = crud.page_checkpoints(db, stopped) if stopped else {}
+    private = crud_flow.private_ids(db, list({row.flow_id for row in pending}))
     changes = {}
     for row in pending:
         run = runs.get(row.execution_id) if row.execution_id else None
-        if run and (transition := _transition(db, row, run, checkpoints)):
+        own = row.flow_id in private
+        if run and (transition := _transition(db, row, run, checkpoints, private=own)):
             changes[row.id] = transition
+            if own:
+                crud.fail_open_turn(db, row)
     if changes:
         crud.save_page(db, rows, changes)
 
@@ -214,8 +231,14 @@ def _transition(
     row: models.FlowConversation,
     execution: models.FlowExecution | ConversationRun,
     checkpoints: dict[tuple[str, str], UUID] | None = None,
+    *,
+    private: bool = False,
 ) -> dict[str, object]:
-    """Use the same recovery rules for a detail read and a paged read."""
+    """Use the same recovery rules for a detail read and a paged read.
+
+    A ``private`` conversation never fails as a whole: without its workspace
+    or its checkpoint, the next message starts a new workspace.
+    """
     if execution.status not in {
         "SUCCEEDED",
         "FAILED",
@@ -227,6 +250,16 @@ def _transition(
     ended = "You ended this conversation. Start a new conversation to continue."
     if row.end_requested and row.stop_reason == "ended":
         return dict(state="ended", idle_deadline=None, notice=ended)
+    if execution.status != "SUCCEEDED" and private:
+        idle = row.state == "waiting"
+        return dict(
+            state="stopped",
+            idle_deadline=None,
+            # A turn that already said why it failed knows more than its run.
+            notice=(row.notice if row.stop_reason else WORKSPACE_STOPPED)
+            if idle
+            else _failure_notice(str(execution.error_message or ""), private=True),
+        )
     if execution.status != "SUCCEEDED":
         return dict(
             state="failed",
@@ -242,6 +275,12 @@ def _transition(
             notice="The turn limit was reached. Start a new conversation."
             if row.stop_reason == "turn_limit"
             else ended,
+        )
+    if private:
+        return dict(
+            state="stopped",
+            idle_deadline=None,
+            notice=WORKSPACE_STOPPED,
         )
     try:
         if checkpoints is None:

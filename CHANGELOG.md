@@ -57,7 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   description, schedule and on/off state are made in the console. What another
   person typed to an agent, a session or a run is not sent to it, nor are
   session titles, aliases, search matches and other people's notes.
-- Preloop agent: a turn stops at 30 tool calls, 12 model requests and 3 review
+- Preloop agent: a turn stops at 30 tool calls, 16 model requests and 3 review
   cards, and a person at 200 changes a day. The panel shows money spent apart
   from money reserved by requests in progress, labels amounts on your own
   model as an estimate, and says when a request was refused because of a
@@ -586,6 +586,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the card shows it.
 - A message to the Preloop agent no longer waits up to 30 seconds when the
   workspace's own request for it gets lost. It asks again after five.
+- Preloop agent: an answer counts toward the day's amount at what it cost. Some
+  answers on the built-in model were counted at the most they could have cost,
+  so the day was used up after a few questions.
+- Preloop agent: a question that fails or is refused no longer ends the
+  conversation. The answers stay, and "Ask again" works in place. A message the
+  day's amount cannot cover is refused at once instead of after waiting in line.
+- Preloop agent: when the day's amount is used up, the conversation, pages and
+  forms stay in reach. The panel, Find and Start say when it resets in your time
+  and how to continue with your own model. The amounts shown are read again after
+  each answer.
+- Preloop agent: a setup question no longer stops at the limit of model requests.
+  At the limit the agent says what it found and what to do next.
 - An answer to a waiting question is no longer lost when the caller
   disconnects (#3597). The question stays open and its answer is delivered to
   the session that asked or to the one that continues its work.

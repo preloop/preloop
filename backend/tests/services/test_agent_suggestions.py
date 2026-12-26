@@ -18,6 +18,7 @@ from preloop.models import models
 from preloop.models.crud import console_preference, crud_role, crud_user
 from preloop.models.crud import crud_user_role
 from preloop.models.crud import flow_conversation as threads
+from preloop.services import builtin_conversation as agent
 from preloop.utils import permissions
 from preloop.services.agent_suggestions import Suggestion, suggest
 
@@ -257,6 +258,21 @@ async def test_seeded_roles_get_the_review_draft_only_when_permitted(
     assert offer["destination"] == "draft.review.setup"
     assert offer["draft"] == {}
     assert _events(panel, row).json()["messages"][-1]["suggestion"] == offer
+    # The page needs no model call: a full day keeps it, a closed agent does not.
+    read = agent.eligibility
+    for reason, kept in (("daily_cap", offer), ("account_off", None)):
+        with monkeypatch.context() as day:
+            day.setattr(
+                agent,
+                "eligibility",
+                lambda *args, reason=reason, **kwargs: {
+                    **read(*args, **kwargs),
+                    "available": False,
+                    "reason": reason,
+                },
+            )
+            shown = _events(panel, row).json()["messages"][-1]["suggestion"]
+        assert shown == kept
     # Reading the offer created nothing and decided nothing.
     assert panel.db.query(models.Flow).count() == flows_before
     message = agent_panel.PanelMessage.model_validate(

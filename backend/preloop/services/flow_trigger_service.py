@@ -4083,6 +4083,10 @@ class FlowTriggerService:
                     self.db, conversation.id, after=conversation.turns - 1, limit=1
                 )[0]
                 first_message = agent_guide.message(turn.text, turn.agent_usage)
+                if builtin and "_resume" not in trigger_details:
+                    first_message = (
+                        agent_guide.history(self.db, conversation) + first_message
+                    )
             else:
                 # The runtime puts the person's words here when they arrive.
                 first_message = MESSAGE_SLOT

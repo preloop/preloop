@@ -56,6 +56,7 @@ REFUSALS = (
     ("credit", "allowance"),
     ("budget", "budget"),
 )
+SESSION_TITLE = "Preloop agent"
 SESSION_ID_FILE = Path("/tmp/preloop-cli-session-id")
 PLUGIN_PACKAGE = "@opencode-ai/plugin"
 # OpenCode accepts a request that arrives while it boots and never answers it.
@@ -65,9 +66,6 @@ START_DEADLINE_SECONDS = 60.0
 # A changed answer or step is sent at most this often, and the stop request is
 # read at least once a second.
 SNAPSHOT_SECONDS = 0.3
-# OpenCode asks the model to name a session that has no name of its own, next to
-# the first question. Nobody sees that name, so the session starts with one.
-SESSION_TITLE = "Preloop conversation"
 POLL_SECONDS = 1.0
 
 
@@ -455,8 +453,9 @@ def run_turn(
             **({"reason": reason} if reason else {}),
         }
     )
-    if failed:
+    if failed and not bounded:
         raise OpenCodeRuntimeError("OpenCode did not finish the conversation turn")
+    # Where a person waits, only the turn failed: the live server takes the next.
     print("PRELOOP_AGENT_SESSION opencode " + session_id, flush=True)
     return session_id
 
@@ -505,9 +504,11 @@ def main() -> int:
                     "The restored OpenCode session identity does not match"
                 )
         else:
-            session_id = request(server_url + "/session", {"title": SESSION_TITLE})[
-                "id"
-            ]
+            # OpenCode asks the model to name an unnamed session. Here every
+            # request counts against the person's turn, and nobody sees the name.
+            named = os.environ.get("PRELOOP_CONVERSATION_BOUNDED") == "1"
+            title = {"title": SESSION_TITLE} if named else {}
+            session_id = request(server_url + "/session", title)["id"]
         SESSION_ID_FILE.write_text(session_id)
         if first_turn:
             # A waiting workspace must not do this: its tools are granted only

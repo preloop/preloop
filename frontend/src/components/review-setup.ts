@@ -959,6 +959,18 @@ export class ReviewSetup extends LitElement {
     }
   }
 
+  /** Switch to the tracker with this id, unless that drops a choice made here. */
+  private fillTracker = (_name: string, id?: string): boolean => {
+    if (!id || this.draft.tracker === id) return !!id;
+    if (
+      this.draft.projects.length ||
+      !this.trackers.some((tracker) => tracker.id === id)
+    )
+      return false;
+    this.update_({ tracker: id, projects: [] });
+    return true;
+  };
+
   /** Tick the repository the agent named, or search for it by its name. */
   private fillRepository = (name: string, id?: string): boolean => {
     if (id && this.draft.projects.includes(id)) return true;
@@ -1483,6 +1495,8 @@ export class ReviewSetup extends LitElement {
       <label class="field"
         >Tracker
         <select
+          data-agent-field="tracker"
+          .fillFromAgent=${this.fillTracker}
           @change=${(event: Event) =>
             this.update_({
               tracker: (event.target as HTMLSelectElement).value,

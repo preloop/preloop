@@ -1731,6 +1731,46 @@ describe('launchers in the console shell', () => {
     expect(el.shadowRoot!.activeElement).to.equal(button);
   });
 
+  it('takes no question in Find once the day’s amount is used up', async () => {
+    features = { policies_console: true, preloop_agent: true };
+    const day = fetchStub.withArgs(
+      sinon.match(/\/api\/v1\/agent\/eligibility$/)
+    );
+    const answer = (available: boolean) => () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            available,
+            reason: available ? 'available' : 'daily_cap',
+            limit_cause: available ? null : 'spent',
+            model_source: 'built_in',
+            can_choose_model: true,
+            remaining_usd: '0',
+            cap_resets_at: '2026-01-02T00:00:00+00:00',
+          }),
+          { headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    day.callsFake(answer(false));
+    const el = await mount(true);
+    const find = findIn(el)! as unknown as {
+      ask: boolean;
+      askUnavailable: string;
+      open(): Promise<void>;
+      close(): void;
+    };
+    await waitUntil(() => find.ask, 'Ask offered');
+    await find.open();
+    await waitUntil(() => !find.ask, 'Ask withdrawn');
+    expect(find.askUnavailable).to.contain('is used up');
+    expect(find.askUnavailable).to.match(/midnight UTC \(.+ your time\)/);
+    find.close();
+    day.callsFake(answer(true));
+    await find.open();
+    await waitUntil(() => find.ask, 'Ask is back');
+    expect(find.askUnavailable).to.equal('');
+  });
+
   it('keeps the old frame without Ask or a reason', async () => {
     features = { policies_console: true, preloop_agent: true };
     const el = await mount(false);

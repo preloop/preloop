@@ -125,6 +125,12 @@ def lookup(
     if "capabilities" in sources:
         hits = catalogue.find_capabilities(query)
         result["capabilities"] = [_state(setup, key) for key in hits]
+        if not hits:
+            # Other words would only guess at these names one search at a time.
+            result["all_capabilities"] = [
+                {"id": item.id, "title": item.title}
+                for item in catalogue.capabilities().values()
+            ]
         found += len(hits)
     nothing = "capabilities" in sources and not hits
     if "documentation" in sources:

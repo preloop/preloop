@@ -130,8 +130,9 @@ def test_failed_start_settles_only_the_snapshot(snapshot: Snapshot, state: str) 
     assert before.pending_turn
     snapshot.run["status"] = "FAILED"
     after = snapshot.read()
-    assert (after.state, after.pending_turn) == ("failed", False)
-    assert after.notice == "The agent could not start this turn."
+    # Only the turn failed: the conversation takes the next message.
+    assert (after.state, after.pending_turn) == ("stopped", False)
+    assert after.notice == "The agent could not start this turn. Ask again."
     assert after.messages[-1].status == "failed"
     assert not after.messages[-1].answer and not after.messages[-1].suggestion
     assert "Private diagnostic" not in after.model_dump_json()

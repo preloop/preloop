@@ -729,7 +729,9 @@ async def test_proposed_card_is_rebuilt_from_the_frozen_request(desk: Desk) -> N
 
 
 @pytest.mark.asyncio
-async def test_typed_values_need_the_persons_words(desk: Desk) -> None:
+async def test_typed_values_need_the_persons_words(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Typed values: no card carries a value the person did not type."""
     team = crud_team.create(
         desk.rig.db,
@@ -818,6 +820,15 @@ async def test_typed_values_need_the_persons_words(desk: Desk) -> None:
     for value in ("outsider", "collector", "5000", INJECTION):
         assert value not in events.text
     assert events.json()["holds"] == []
+    # A form makes no model call, so a full day leaves it open.
+    full = {
+        **agent.eligibility(desk.rig.db, desk.rig.user),
+        "available": False,
+        "reason": "daily_cap",
+    }
+    with monkeypatch.context() as day:
+        day.setattr(agent, "eligibility", lambda *args, **kwargs: full)
+        assert desk.events().json()["forms"] == forms
     # The same invitation once the person has typed the address: a card.
     desk.say("Our new teammate is member@example.com. What would they get?")
     request_id = str(uuid4())
@@ -1158,7 +1169,7 @@ async def test_direct_bound_read_size_and_daily_changes(
 def test_model_requests_and_money_stop_across_sessions(
     desk: Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Limits: twelve model requests a turn, and one daily amount for all."""
+    """Limits: a number of model requests a turn, and one daily amount for all."""
     _deployment_pays(desk)
     _reader(monkeypatch, {"kind": "question", "changes": []})
     desk.open("How many flows can I pause?")
@@ -1176,12 +1187,12 @@ def test_model_requests_and_money_stop_across_sessions(
         ledger.settle(desk.rig.db, entry, Decimal("0.001"))
     with pytest.raises(BudgetDenialError, match="model requests"):
         reserve_agent_request(desk.rig.db, auth, desk.rig.model, {})
-    assert desk.usage()["model_requests"] == 12
+    assert desk.usage()["model_requests"] == agent_plans.LIMITS.model_requests
     # A second conversation shares the person's day.
     assert desk.row
     other = desk.rig.start("And how many runs?")
     spent, _ = ledger.day_totals(desk.rig.db, other.account_id, desk.rig.user.id)
-    assert Decimal(0) < spent < Decimal("0.02")
+    assert Decimal(0) < spent < Decimal("0.03")
     held = ledger.reserve(desk.rig.db, other, Decimal("0.95"))
     # Refused because of a reservation, and says so: nothing more was spent.
     with pytest.raises(ValueError) as reserved:
@@ -1434,6 +1445,16 @@ def test_reading_on_a_built_in_model_goes_through_the_allowance_meter(
     monkeypatch.setattr(manager, "get_service", lambda name: services.get(name))
     # No meter: the call is not made and nothing is reserved.
     desk.open("Please pause the Review flow.")
+    assert seen == [] and not desk.usage()
+    assert ledger.day_totals(
+        desk.rig.db, desk.rig.user.account_id, desk.rig.user.id
+    ) == (0, 0)
+    # An account that the meter does not cover is not read either. Nothing is
+    # sent, so nothing is charged or counted against the turn.
+    meter = Meter()
+    services["hosted_spend"] = meter
+    monkeypatch.setattr(meter, "prepare", lambda db, **kwargs: None)
+    desk.say("Please resume the Review flow.")
     assert seen == [] and not desk.usage()
     assert ledger.day_totals(
         desk.rig.db, desk.rig.user.account_id, desk.rig.user.id
