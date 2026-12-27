@@ -34,6 +34,9 @@ const (
 	// codexOAuthSyncAttemptTimeout bounds each sync request so a stalled API
 	// cannot hold a Codex permission decision for the client's 30s default.
 	codexOAuthSyncAttemptTimeout = 3 * time.Second
+	// codexOAuthKeeperTimeout bounds each request of a background service,
+	// where nobody waits for the answer.
+	codexOAuthKeeperTimeout = 15 * time.Second
 	// codexOAuthSyncRetryAfter is how long the hook waits after a failed
 	// push or pull before trying again.
 	codexOAuthSyncRetryAfter = time.Minute
@@ -84,6 +87,22 @@ var readCodexKeychainBlobForSync = defaultReadCodexKeychainBlobForSync
 var writeCodexKeychainBlobForSync = defaultWriteCodexKeychainBlobForSync
 
 const codexOAuthSyncRemedy = "Run codex login, then send your prompt again. Preloop picks up the new login."
+
+// codexOAuthNotSentText is shown when Preloop did not answer in time. The
+// login on this machine works, so nobody is asked to sign in again.
+const codexOAuthNotSentText = "Preloop has not received your new Codex login yet. If this prompt fails, send it again."
+
+// codexOAuthSyncOptions says who waits for a sync.
+type codexOAuthSyncOptions struct {
+	// force is the manual command: it always reads and, unless Preloop's copy
+	// wins, pushes.
+	force bool
+	// beforePrompt is a prompt that fails unless this sync succeeds. It never
+	// waits out an earlier failure.
+	beforePrompt bool
+	// timeout bounds each request; 0 keeps the client's own.
+	timeout time.Duration
+}
 
 type codexOAuthSyncOutcome struct {
 	// Direction is codexOAuthDirectionPush, codexOAuthDirectionPull, or
@@ -216,6 +235,47 @@ func maybeSyncCodexOAuthFromPermissionHook() {
 	}
 }
 
+// codexLoginPending reports whether the next prompt depends on a sync: this
+// machine has a login Preloop did not get (unsent), or the shared login is
+// over. It reads local state only.
+func codexLoginPending() (pending, unsent bool) {
+	if os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") == "1" {
+		return false, false
+	}
+	_, state, ok := codexEnrollmentForPermissionHook()
+	if !ok || (state.SubscriptionSeat != nil && state.SubscriptionSeat.Choice == "stored") {
+		return false, false
+	}
+	unsent = evaluateCodexOAuthLocalBundle(state, false).Newer
+	return unsent || codexOAuthLoginOver(state), unsent
+}
+
+// syncCodexOAuthBeforePrompt syncs a login the prompt depends on, with all the
+// time the hook has. It returns what to tell the person when Preloop could not
+// be reached.
+func syncCodexOAuthBeforePrompt(budget time.Duration, unsent bool) (notice string) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			logCodexOAuthSyncFailure(fmt.Errorf("internal error: %v", recovered))
+		}
+	}()
+	agent, state, ok := codexEnrollmentForPermissionHook()
+	if !ok {
+		return ""
+	}
+	_, err := syncCodexOAuthCredentialsWith(agent, state, codexOAuthSyncOptions{beforePrompt: true, timeout: budget})
+	if err == nil {
+		return ""
+	}
+	logCodexOAuthSyncFailure(err)
+	var refused *api.APIError
+	var network *url.Error
+	if unsent && (errors.As(err, &network) || (errors.As(err, &refused) && refused.StatusCode >= 500)) {
+		return codexOAuthNotSentText
+	}
+	return ""
+}
+
 func codexEnrollmentForPermissionHook() (AgentConfig, *localEnrollmentState, bool) {
 	configPath := defaultCodexConfigPath()
 	if cred, err := resolvePermissionHookCredential(permissionSourceCodexCLI); err == nil {
@@ -256,6 +316,19 @@ func syncCodexOAuthCredentials(
 	state *localEnrollmentState,
 	force bool,
 ) (codexOAuthSyncOutcome, error) {
+	options := codexOAuthSyncOptions{force: force}
+	if !force {
+		options.timeout = codexOAuthSyncAttemptTimeout
+	}
+	return syncCodexOAuthCredentialsWith(agent, state, options)
+}
+
+func syncCodexOAuthCredentialsWith(
+	agent AgentConfig,
+	state *localEnrollmentState,
+	options codexOAuthSyncOptions,
+) (codexOAuthSyncOutcome, error) {
+	force := options.force
 	if state == nil {
 		loaded, err := loadLocalEnrollmentState(agent)
 		if err != nil {
@@ -279,15 +352,16 @@ func syncCodexOAuthCredentials(
 		}
 		// Preloop is the only holder here. Nothing is synced, but the runs of
 		// this host still depend on that login.
-		if checkDue && !codexOAuthSyncBackoffActive(state) {
-			return checkCodexSoleHolder(agent, state)
+		if checkDue && (options.beforePrompt || !codexOAuthSyncBackoffActive(state)) {
+			return checkCodexSoleHolder(agent, state, options)
 		}
 		return codexOAuthSyncOutcome{Unchanged: true}, nil
 	}
 	if !force && !bundle.Newer && !checkDue {
 		return codexOAuthSyncOutcome{Unchanged: true}, nil
 	}
-	if !force && codexOAuthSyncBackoffActive(state) && !codexOAuthChangedSinceAttempt(state, bundle) {
+	if !force && !options.beforePrompt && codexOAuthSyncBackoffActive(state) &&
+		!codexOAuthChangedSinceAttempt(state, bundle) {
 		return codexOAuthSyncOutcome{Unchanged: true}, nil
 	}
 	client, err := newCodexOAuthSyncClient()
@@ -299,18 +373,24 @@ func syncCodexOAuthCredentials(
 			"codex oauth sync: CLI session is missing or stale; run preloop login",
 		))
 	}
-	client.SetTimeout(codexOAuthSyncAttemptTimeout)
+	if options.timeout > 0 {
+		client.SetTimeout(options.timeout)
+	}
 	return reconcileCodexOAuthBundle(client, agent, state, bundle, force)
 }
 
 // checkCodexSoleHolder reads whether Preloop's copy ended on a host that keeps
 // no login of its own. It never writes a login.
-func checkCodexSoleHolder(agent AgentConfig, state *localEnrollmentState) (codexOAuthSyncOutcome, error) {
+func checkCodexSoleHolder(
+	agent AgentConfig, state *localEnrollmentState, options codexOAuthSyncOptions,
+) (codexOAuthSyncOutcome, error) {
 	client, err := newCodexOAuthSyncClient()
 	if err != nil || client == nil || !client.IsAuthenticated() {
 		return codexOAuthSyncOutcome{Unchanged: true}, nil
 	}
-	client.SetTimeout(codexOAuthSyncAttemptTimeout)
+	if options.timeout > 0 {
+		client.SetTimeout(options.timeout)
+	}
 	view, err := loadCodexOAuthServerView(client, agent, state, false)
 	if err == nil {
 		err = view.markerErr

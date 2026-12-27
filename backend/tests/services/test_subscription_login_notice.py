@@ -95,10 +95,10 @@ def _outcome(
 
 
 @pytest.mark.parametrize(
-    ("provider", "error_class", "sign_in"),
+    ("provider", "status_code", "error_class", "sign_in"),
     [
-        ("anthropic", CLAUDE_SUBSCRIPTION_RECONNECT_ERROR, "claude auth login"),
-        ("openai-codex", SUBSCRIPTION_RECONNECT_ERROR, "codex login"),
+        ("anthropic", 401, CLAUDE_SUBSCRIPTION_RECONNECT_ERROR, "claude auth login"),
+        ("openai-codex", 403, SUBSCRIPTION_RECONNECT_ERROR, "codex login"),
     ],
 )
 def test_expired_login_is_announced_once_until_a_new_sign_in(
@@ -106,13 +106,18 @@ def test_expired_login_is_announced_once_until_a_new_sign_in(
     test_user: models.User,
     notices: MagicMock,
     provider: str,
+    status_code: int,
     error_class: str,
     sign_in: str,
 ) -> None:
     model = _model(db_session, test_user, provider)
     for hours in (0, 1, 30):
         _outcome(
-            db_session, model, after=timedelta(hours=hours), error_class=error_class
+            db_session,
+            model,
+            after=timedelta(hours=hours),
+            status=status_code,
+            error_class=error_class,
         )
     assert notices.call_count == 1
     assert model.credentials_status == "error"

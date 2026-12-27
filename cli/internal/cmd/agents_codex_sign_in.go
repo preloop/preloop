@@ -40,6 +40,7 @@ const (
 	codexSignInBrowserWait  = 10 * time.Minute
 	codexSignInStartTimeout = 4 * time.Second
 	codexLoginKeepInterval  = time.Minute
+	codexOAuthUploadTimeout = 30 * time.Second
 )
 
 // codexSignInAttempt is ~/.preloop/codex-sign-in.json: the one sign-in
@@ -65,12 +66,21 @@ func init() {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runCodexSignInWorker(cmd.Context())
 		},
+	}, &cobra.Command{
+		Use:              "codex-login-upload",
+		Hidden:           true,
+		Args:             cobra.NoArgs,
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) { initializeCommandSelection(cmd) },
+		RunE: func(*cobra.Command, []string) error {
+			return runCodexLoginUpload()
+		},
 	})
 }
 
 // These seams keep tests away from browsers, OpenAI and detached processes.
 var (
-	startCodexSignInWorker = defaultStartCodexSignInWorker
+	startCodexSignInWorker = func() error { return startCodexWorker("codex-sign-in") }
+	startCodexLoginUpload  = func() error { return startCodexWorker("codex-login-upload") }
 	runCodexBrowserSignIn  = defaultRunCodexBrowserSignIn
 	codexHostHasBrowser    = defaultCodexHostHasBrowser
 	codexSignInPollPause   = func(attempt codexSignInAttempt) time.Duration {
@@ -257,12 +267,13 @@ func requestCodexSignInCode(attempt *codexSignInAttempt, budget time.Duration) e
 	return nil
 }
 
-func defaultStartCodexSignInWorker() error {
+// startCodexWorker runs one hidden agents command that outlives the hook.
+func startCodexWorker(command string) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	args := []string{"agents", "codex-sign-in"}
+	args := []string{"agents", command}
 	if cfgFile != "" {
 		args = append(args, "--config", cfgFile)
 	}
@@ -331,6 +342,20 @@ func runCodexSignInWorker(ctx context.Context) error {
 	return nil
 }
 
+// runCodexLoginUpload finishes a sync the prompt hook had no time left for.
+// Codex retries a failed request for several seconds, so the same prompt can
+// still succeed.
+func runCodexLoginUpload() error {
+	agent, state, ok := codexEnrollmentForPermissionHook()
+	if !ok {
+		return nil
+	}
+	_, err := syncCodexOAuthCredentialsWith(agent, state, codexOAuthSyncOptions{
+		beforePrompt: true, timeout: codexOAuthUploadTimeout,
+	})
+	return err
+}
+
 func waitForCodexSignInCode(ctx context.Context, attempt codexSignInAttempt) error {
 	client, err := newCodexOAuthSyncClient()
 	if err != nil {
@@ -380,7 +405,7 @@ func keepCodexLogin(ctx context.Context, nudge <-chan struct{}, after func(signI
 			state.CodexOAuthServerCheckedAt = ""
 		}
 		failure := ""
-		if _, err := syncCodexOAuthCredentials(agent, state, false); err != nil {
+		if _, err := syncCodexOAuthCredentialsWith(agent, state, codexOAuthSyncOptions{timeout: codexOAuthKeeperTimeout}); err != nil {
 			failure = err.Error()
 			// Offline for hours is one line, not one per minute.
 			if failure != lastFailure {

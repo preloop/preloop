@@ -1657,7 +1657,10 @@ class SecretService:
                 "OpenAI Codex token refresh returned invalid JSON", provider="openai"
             )
         # Codex's own client keeps the old refresh token when none is returned.
-        login = self.openai_codex_login({"refresh_token": refresh_token, **payload})
+        returned = str(payload.get("refresh_token") or "").strip()
+        login = self.openai_codex_login(
+            {**payload, "refresh_token": returned or refresh_token}
+        )
         if login is None:
             raise CredentialRefreshError(
                 "OpenAI Codex token refresh response missing fields",

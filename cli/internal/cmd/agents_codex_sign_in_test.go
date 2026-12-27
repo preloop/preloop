@@ -412,3 +412,75 @@ func TestWorkingLocalLoginOpensNoBrowser(t *testing.T) {
 		t.Fatalf("workers %d notice %q", seams.workers, notice)
 	}
 }
+
+// newCodexLogin is the state right after codex login: Preloop's copy ended, and
+// a check failed a moment ago in another session.
+func (f *codexPullFixture) newCodexLogin() {
+	f.t.Helper()
+	expired := time.Now().Add(-24 * time.Hour)
+	f.endServerLogin(expired.UnixMilli())
+	state := f.saveState(codexPullLocalLastRefresh, expired.UnixMilli(), time.Now().UTC().Format(time.RFC3339Nano))
+	f.localAccess = codexTestJWT(f.t, map[string]interface{}{"exp": time.Now().Add(240 * time.Hour).Unix()})
+	f.writeAuth(time.Now().UTC().Format(time.RFC3339Nano))
+	state.CodexOAuthSyncLastAttempt = time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)
+	if err := saveLocalEnrollmentState(state); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// A slow model list used up the three seconds of one request, and the failure
+// then kept every other session from trying for a minute.
+func TestPromptUploadsANewLoginDespiteASlowAnswerAndAnEarlierFailure(t *testing.T) {
+	f := newCodexPullFixture(t)
+	f.newCodexLogin()
+	f.listDelay = codexOAuthSyncAttemptTimeout + 500*time.Millisecond
+	if notice := runSessionSubscriptionSync(permissionSourceCodexCLI, time.Now(), true); notice != "" {
+		t.Fatalf("notice %q", notice)
+	}
+	if len(f.putBodies) != 1 || f.reload().CodexOAuthSignInSince != "" {
+		t.Fatalf("uploads %d", len(f.putBodies))
+	}
+}
+
+// When Preloop cannot be reached, the person hears that and is not told to
+// sign in again: the login on this machine works.
+func TestPromptSaysThatTheNewLoginWasNotSent(t *testing.T) {
+	for name, stop := range map[string]func(*codexPullFixture) time.Time{
+		"unreachable": func(f *codexPullFixture) time.Time { f.server.Close(); return time.Now() },
+		"slow": func(f *codexPullFixture) time.Time {
+			f.listDelay = 5 * time.Second
+			return time.Now().Add(-(sessionSubscriptionSyncBudget - 1500*time.Millisecond))
+		},
+		"no time left": func(*codexPullFixture) time.Time { return time.Now().Add(-sessionSubscriptionSyncBudget) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCodexPullFixture(t)
+			f.newCodexLogin()
+			uploads, previous := 0, startCodexLoginUpload
+			startCodexLoginUpload = func() error { uploads++; return nil }
+			defer func() { startCodexLoginUpload = previous }()
+			if notice := runSessionSubscriptionSync(permissionSourceCodexCLI, stop(f), true); notice != codexOAuthNotSentText || uploads != 1 {
+				t.Fatalf("notice %q, uploads started %d", notice, uploads)
+			}
+		})
+	}
+}
+
+// The upload that outlives the hook also ignores the pause after a failure.
+func TestLateUploadFinishesTheSync(t *testing.T) {
+	f := newCodexPullFixture(t)
+	f.newCodexLogin()
+	if err := runCodexLoginUpload(); err != nil || len(f.putBodies) != 1 {
+		t.Fatalf("err %v uploads %d", err, len(f.putBodies))
+	}
+}
+
+// A tool call does not wait for Preloop: it keeps the pause after a failure.
+func TestToolCallKeepsThePauseAfterAFailure(t *testing.T) {
+	f := newCodexPullFixture(t)
+	f.newCodexLogin()
+	maybeSyncSubscriptionOAuthFromHook(permissionSourceCodexCLI, false)
+	if len(f.requestLog()) != 0 {
+		t.Fatalf("requests %v", f.requestLog())
+	}
+}

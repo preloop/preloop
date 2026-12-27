@@ -410,7 +410,9 @@ for protocol boundaries, cancellation and the serialized OAuth rotation exceptio
 Claude/Codex subscription recovery preserves agent enrollment through
 `preloop agents reconnect`. Credential imports serialize with rotation and reject
 recently consumed refresh tokens; provider-declared invalid grants require fresh
-authorization. See [OAuth credential recovery](#gateway-database-ownership).
+authorization. A Codex login that ended is answered with 403 and a Claude one with
+401: Codex reacts to every 401 by spending the refresh token of its own login.
+See [OAuth credential recovery](#gateway-database-ownership).
 
 ### Provider policy refusals
 

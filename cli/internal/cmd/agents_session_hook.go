@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -553,22 +554,45 @@ const sessionSubscriptionSyncMax = 4 * time.Second
 
 // runSessionSubscriptionSync runs the subscription sync with a deadline of
 // whatever remains of the session hook budget (at most
-// sessionSubscriptionSyncMax). When the deadline passes the hook returns and
-// the next hook retries; every write the sync makes is atomic, and an
-// unsaved stamp only means the next pass reconciles again.
-func runSessionSubscriptionSync(source string, started time.Time, prompt bool) string {
+// sessionSubscriptionSyncMax, unless this prompt needs the sync). When the
+// deadline passes the hook returns and the next hook retries; every write the
+// sync makes is atomic, and an unsaved stamp only means the next pass
+// reconciles again.
+func runSessionSubscriptionSync(source string, started time.Time, prompt bool) (notice string) {
+	defer func() {
+		if notice == codexOAuthNotSentText {
+			_ = startCodexLoginUpload()
+		}
+	}()
 	budget := sessionSubscriptionSyncBudget - time.Since(started)
-	if budget > sessionSubscriptionSyncMax {
+	// A new Codex login, or one that ended, decides whether this prompt works:
+	// a slow answer is then worth all the time the hook has.
+	codexPending, codexUnsent := false, false
+	if source == permissionSourceCodexCLI {
+		codexPending, codexUnsent = codexLoginPending()
+	}
+	late := ""
+	if codexUnsent {
+		late = codexOAuthNotSentText
+	}
+	if budget > sessionSubscriptionSyncMax && !codexPending {
 		budget = sessionSubscriptionSyncMax
 	}
 	if budget < time.Second {
-		return ""
+		return late
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	done := make(chan string, 1)
+	var sent atomic.Bool
 	go func() {
-		notice := maybeSyncSubscriptionOAuthFromHook(source, prompt)
+		var notice string
+		if codexPending {
+			notice = syncCodexOAuthBeforePrompt(budget, codexUnsent)
+			sent.Store(notice == "")
+		} else {
+			notice = maybeSyncSubscriptionOAuthFromHook(source, prompt)
+		}
 		if !prompt && ctx.Err() == nil && os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") != "1" {
 			switch {
 			case source == permissionSourceClaudeCode && os.Getenv("PRELOOP_CLAUDE_RECOVERY_ACTIVE") == "":
@@ -587,6 +611,9 @@ func runSessionSubscriptionSync(source string, started time.Time, prompt bool) s
 	case notice := <-done:
 		return notice
 	case <-ctx.Done():
-		return ""
+		if sent.Load() {
+			return ""
+		}
+		return late
 	}
 }

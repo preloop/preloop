@@ -241,6 +241,20 @@ def test_a_lost_reply_is_unknown_and_the_login_keeps_working(
     notices.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "answer", [{}, {"refresh_token": None}, {"refresh_token": " "}]
+)
+def test_a_renewal_without_a_new_refresh_token_keeps_the_old_one(
+    answer: dict[str, Any],
+) -> None:
+    body = {"access_token": access_token(now_ms()), "expires_in": 9}
+    with patch.object(module.urllib_request, "urlopen") as urlopen:
+        reply = urlopen.return_value.__enter__.return_value
+        reply.read.return_value = json.dumps({**body, **answer}).encode()
+        renewed = SecretService()._refresh_openai_codex_token("synthetic-old")
+    assert renewed["refresh"] == "synthetic-old"
+
+
 def test_a_read_timeout_is_unknown(
     db_engine: Engine, openai: FakeOpenAIAuth, login: UUID
 ) -> None:

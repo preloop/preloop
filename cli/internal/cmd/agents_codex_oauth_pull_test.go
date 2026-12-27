@@ -50,6 +50,7 @@ type codexPullFixture struct {
 	putBodies     []json.RawMessage
 	exportsServed int
 	onExport      func()
+	listDelay     time.Duration
 }
 
 func newCodexPullFixture(t *testing.T) *codexPullFixture {
@@ -119,6 +120,13 @@ func (f *codexPullFixture) writeAuth(lastRefresh string) string {
 }
 
 func (f *codexPullFixture) handle(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/v1/ai-models" {
+		select {
+		case <-time.After(f.listDelay):
+		case <-r.Context().Done():
+			return
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, r.Method+" "+r.URL.Path)

@@ -136,7 +136,10 @@ account, and a host with no local login never gets one.
 
 **When only you can restore it, it takes one sign-in.** Run `codex login`, then
 send your prompt again. That is all: the next prompt sends the new login to
-Preloop, also in a session that was already open. A sign-in is needed when
+Preloop, also in a session that was already open. The prompt waits up to eight
+seconds for that. If Preloop does not answer in time, Codex says that the new login
+was not received yet, and the upload goes on in the background: send the prompt
+again. A sign-in is needed when
 neither copy can be renewed, for example after a laptop slept past the end of
 its own access token and Codex then tried the used refresh token.
 
@@ -151,6 +154,9 @@ its own access token and Codex then tried the used refresh token.
   the ChatGPT account that the subscription belongs to.
 - Account owners get one Inbox item and one notice that name how many flows
   wait. Failures that the expired login caused are counted in that item.
+- Model requests are answered with `403` and the same instruction meanwhile. It is
+  not a `401`, because Codex answers each of those by renewing the login on your
+  machine, which spends a single-use token and helps nothing.
 - A runner reports Codex as signed out until the login is repaired. Codex runs
   that are routed to it stay queued and start afterwards, within the flow's
   queue timeout. A run that uses a hand-written host profile is not held.

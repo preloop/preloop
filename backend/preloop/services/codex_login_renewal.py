@@ -147,11 +147,8 @@ async def run_codex_login_renewal() -> None:
                 except Exception as exc:
                     # Credential and provider exceptions can carry sensitive data.
                     outcome = type(exc).__name__
-                logger.info(
-                    "Codex login renewal: %s",
-                    outcome,
-                    extra={"secret_reference_id": str(secret_id)},
-                )
+                # The audit log names the login; this line only says what happened.
+                logger.info("Codex login renewal: %s", outcome)
         except Exception as exc:
             logger.warning("Could not load Codex logins (%s)", type(exc).__name__)
         await asyncio.sleep(POLL_SECONDS)

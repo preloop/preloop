@@ -608,6 +608,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   times out or is refused no longer ends a login whose access token still works.
   A newer login on the enrolled machine repairs an ended one, and the Codex
   sidecar and the runner check for that every minute.
+- A model request on a Codex login that ended is answered with 403, not 401. Codex
+  answered each 401 by renewing the login on its machine, which spent a single-use
+  token every time.
+- A new local Codex login reaches Preloop also when Preloop answers slowly or an
+  earlier attempt failed within the last minute. When it did not arrive in time,
+  Codex says so and the upload finishes in the background.
 - After Stop during the start of a conversation, the Preloop agent has its tools
   again in the next turn.
 - A tool call that the model wrote out as text is no longer shown as an answer.
