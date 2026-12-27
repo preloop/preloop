@@ -24,7 +24,10 @@ INDEXES = {
         "(account_id, user_id, timestamp, id) "
         "WHERE action = 'tool_call' AND user_id IS NOT NULL "
         "AND (details ->> 'runtime_session_id') IS NULL "
-        "AND (details ->> 'preview') IS NULL"
+        "AND (details ->> 'preview') IS NULL "
+        "AND COALESCE(NULLIF(details ->> 'runtime_principal_type', ''), "
+        "CASE WHEN (details ->> 'managed_agent_id') IS NULL THEN 'user' END) "
+        "IN ('user', 'api_key', 'mcp_oauth')"
     ),
 }
 

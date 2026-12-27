@@ -188,7 +188,12 @@ ACTIVITY_COUNT_LIMIT = 10_000
 #: The rows of ``ix_audit_log_member_call``. Keep the predicate identical.
 MEMBER_CALL_PREDICATE = (
     "action = 'tool_call' AND user_id IS NOT NULL AND "
-    "(details ->> 'runtime_session_id') IS NULL AND (details ->> 'preview') IS NULL"
+    "(details ->> 'runtime_session_id') IS NULL AND (details ->> 'preview') IS NULL "
+    # An agent or flow run acts with its creator's key, so the row names that
+    # person. The call is still the agent's and belongs on the agent's page.
+    "AND COALESCE(NULLIF(details ->> 'runtime_principal_type', ''), "
+    "CASE WHEN (details ->> 'managed_agent_id') IS NULL THEN 'user' END) "
+    "IN ('user', 'api_key', 'mcp_oauth')"
 )
 
 
@@ -258,7 +263,7 @@ def _direct_calls(user: models.User) -> Any:
     ).where(
         log.account_id == user.account_id,
         log.user_id == user.id,
-        text(MEMBER_CALL_PREDICATE.replace("(details", "(audit_log.details")),
+        text(MEMBER_CALL_PREDICATE.replace("(details ->>", "(audit_log.details ->>")),
         or_(
             log.status != "pending_approval",
             ~select(later.id)

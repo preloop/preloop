@@ -469,13 +469,23 @@ def test_member_calls_without_a_session_are_listed(
             )
         )
 
-    call(0, "list_orders", "executed", api_key_name="Laptop")
+    call(
+        0,
+        "list_orders",
+        "executed",
+        api_key_name="Laptop",
+        runtime_principal_type="api_key",
+    )
     call(1, "refund", "pending_approval", correlation_id="call-1")
     call(2, "refund", "declined", correlation_id="call-1")
     call(3, "held", "pending_approval", correlation_id="call-2")
     # Its session row is the one listed; the audit copy must not repeat it.
     call(4, "in_session", "executed", runtime_session_id=str(uuid4()))
     call(5, "someone_else", "executed", actor=other)
+    # An agent and a flow run use this member's key; the calls are not theirs.
+    for kind in ("managed_agent", "flow_execution"):
+        call(6, kind, "denied", runtime_principal_type=kind)
+    call(7, "older_agent_row", "denied", managed_agent_id=str(uuid4()))
     db.commit()
 
     path = f"/api/v1/person-access/{user.id}/activity"
