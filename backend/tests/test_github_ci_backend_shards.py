@@ -70,14 +70,42 @@ def test_backend_shards_partition_before_collection() -> None:
     assert any(step.get("id") == "setup-python" for step in backend["steps"])
     assert "scripts/ci_postgres.py drop" in drop["run"]
     assert backend["services"]["postgres"]["ports"] == ["20000-29999:5432"]
-    # A hang bound sized for the slower self-hosted pool, not a speed target.
-    assert backend["timeout-minutes"] == 10
+    # A hang bound for whole-suite shards (FULL_JOB_BUDGET), not a speed target.
+    assert backend["timeout-minutes"] == 40
     coverage_upload = next(
         step for step in backend["steps"] if step.get("name") == "Upload coverage data"
     )
     assert "always()" not in str(coverage_upload.get("if", ""))
     assert backend["env"]["COVERAGE_FILE"] == "coverage-data.${{ matrix.group }}"
     assert backend["env"]["PRELOOP_DISABLE_TELEMETRY"] == "true"
+
+
+def test_shards_load_one_prepared_schema_and_can_do_without_it() -> None:
+    """One job migrates; a failure there must not stop or skip the shards."""
+    jobs = load_ci_jobs()
+    schema, backend = jobs["backend-schema"], jobs["test-backend"]
+    steps = [step.get("name") for step in backend["steps"]]
+
+    assert "backend-schema" in backend["needs"]
+    assert "backend-schema" not in backend["if"]
+    download = backend["steps"][steps.index("Download the prepared schema")]
+    assert download["continue-on-error"] is True
+    assert download["with"]["name"] == "backend-schema"
+    assert (
+        steps.index("Prepare Postgres")
+        < steps.index("Download the prepared schema")
+        < steps.index("Restore initialised schema template")
+    )
+
+    dump = schema["env"]["PRELOOP_CI_SCHEMA_DUMP"]
+    assert backend["env"]["PRELOOP_CI_SCHEMA_DUMP"] == dump
+    upload = next(
+        s for s in schema["steps"] if s.get("with", {}).get("name") == "backend-schema"
+    )
+    assert upload["with"]["path"] == dump
+    # The same server version has to write and read the dump.
+    images = {job["services"]["postgres"]["image"] for job in (schema, backend)}
+    assert len(images) == 1
 
 
 def test_backend_coverage_job_combines_shards_before_floor() -> None:
