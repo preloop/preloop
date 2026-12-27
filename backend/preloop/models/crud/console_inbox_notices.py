@@ -457,6 +457,7 @@ def agent_entries(
     from preloop.services.agent_connection_state import (
         _managed_agent_live_validation_state,
         _managed_agent_onboarding_flags,
+        onboarding_with_calls,
     )
 
     model = models.ManagedAgent
@@ -520,16 +521,31 @@ def agent_entries(
     own_key = agent_access.key_agents(
         db, user.account_id, [agent.id for agent in visible]
     )
+    summaries = {
+        key: enrollments._to_summary(row) if row is not None else None
+        for key, row in latest.items()
+    }
+    onboarding = {
+        str(agent.id): _managed_agent_onboarding_flags(
+            summaries.get(str(agent.id)),
+            session_source_type=agent.session_source_type,
+            gateway_traffic_verified=(row := latest.get(str(agent.id))) is not None
+            and str(row.id) in verified,
+        )
+        for agent in visible
+    }
+    routes = enrollments.recorded_routes(
+        db,
+        account_id=account,
+        agent_ids=[
+            key for key, flags in onboarding.items() if flags[2] == "incomplete"
+        ],
+    )
     entries = []
     for agent in visible:
         aid = str(agent.id)
-        row = latest.get(aid)
-        summary = enrollments._to_summary(row) if row is not None else None
-        _, _, state = _managed_agent_onboarding_flags(
-            summary,
-            session_source_type=agent.session_source_type,
-            gateway_traffic_verified=row is not None and str(row.id) in verified,
-        )
+        summary = summaries.get(aid)
+        _, _, state = onboarding_with_calls(onboarding[aid], routes.get(aid))
         if state == "incomplete" and agent.id in own_key:
             state = "own_key"
         _, _, live, checked = _managed_agent_live_validation_state(summary)

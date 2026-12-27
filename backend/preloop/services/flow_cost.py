@@ -47,15 +47,19 @@ def review_cost(
     since = until - timedelta(days=days)
     window = Window(since.replace(tzinfo=UTC), until.replace(tzinfo=UTC))
     verified: set[UUID] = set()
-    first: tuple[models.ReviewPublicationReceipt, UUID] | None = None
+    first: tuple[models.ReviewPublicationReceipt, UUID | None] | None = None
     latest = None
-    if tracker and reviewer:
-        kind = str(getattr(tracker.tracker_type, "value", tracker.tracker_type)).lower()
+    if reviewer:
+        kind = (
+            str(getattr(tracker.tracker_type, "value", tracker.tracker_type)).lower()
+            if tracker
+            else None
+        )
         candidates = review_scope.cost_publications(
             db,
             account_id=account_id,
             flow_id=flow_id,
-            tracker_id=tracker.id,
+            tracker_id=tracker.id if tracker else None,
             provider="bitbucket" if kind == "bitbucket_dc" else kind,
             since=since,
             until=until,
@@ -66,9 +70,14 @@ def review_cost(
             except (AttributeError, TypeError, ValueError):
                 # Malformed historical inputs cannot prove a delivery.
                 continue
+            source = str(event.get("source") or "").lower()
+            expected = kind or receipt.provider.lower()
+            if expected == "bitbucket" and source == "bitbucket_dc" and kind is None:
+                expected = source
             if (
-                str(event.get("source")).lower() != kind
-                or receipt.repository != repository_name(project)
+                source != expected
+                # CI and API starts name no project, only the pull request.
+                or (project and receipt.repository != repository_name(project))
                 or target["repository"] != receipt.repository
                 or not target["number"].isdigit()
                 or target["number"] != receipt.pull_request
@@ -77,7 +86,7 @@ def review_cost(
             ):
                 continue
             verified.add(receipt.execution_id)
-            latest = (receipt, project.id)
+            latest = (receipt, project.id if project else None)
             if first is None:
                 first = latest
 
@@ -86,11 +95,19 @@ def review_cost(
     visible: dict[UUID, bool] = {}
 
     def link(
-        ref: tuple[models.ReviewPublicationReceipt, UUID] | None,
+        ref: tuple[models.ReviewPublicationReceipt, UUID | None] | None,
     ) -> dict[str, Any] | None:
-        if ref is None or tracker is None:
+        if ref is None:
             return None
         row, project_id = ref
+        if project_id is None or tracker is None:
+            # Without a project there is no visibility rule to pass.
+            return {
+                "execution_id": str(row.execution_id),
+                "repository": None,
+                "pull_request": None,
+                "created_at": row.created_at.isoformat(),
+            }
         if project_id not in visible:
             visible[project_id] = (
                 can_view_projects

@@ -601,6 +601,59 @@ def test_partial_review_average(
         assert client.get(path).status_code == 403
 
 
+@pytest.mark.parametrize("with_tracker", [True, False])
+def test_reviews_started_from_ci_are_counted(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    model: models.AIModel,
+    preset: models.Flow,
+    with_tracker: bool,
+) -> None:
+    """A CI start names the pull request, never the tracker or its project."""
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    flow_id = _enable(client, tracker, project, model).json()["flow_id"]
+    flow = db_session.get(models.Flow, uuid.UUID(flow_id))
+    if not with_tracker:
+        flow.trigger_event_source = None
+    runs = []
+    for number in range(1, 6):
+        run = _attempt(db_session, flow_id)
+        _usage(db_session, test_user, run, 0.1)
+        _post(db_session, test_user, run, number, tracker, project, review=number)
+        event = dict(run.trigger_event_details)
+        del event["tracker_id"], event["project_id"]
+        run.trigger_event_details = event
+        runs.append(run)
+    # A receipt for another commit is no proof, and no "posted nothing" either.
+    event = {**runs[4].trigger_event_details}
+    event["payload"] = {
+        **event["payload"],
+        "pull_request": {"number": 5, "head": {"sha": "b" * 40}},
+    }
+    runs[4].trigger_event_details = event
+    _usage(db_session, test_user, _attempt(db_session, flow_id, "FAILED"), 0.3)
+    skipped = _attempt(db_session, flow_id)
+    skipped.result = {"review_publication": {"status": "already_reviewed"}}
+    _usage(db_session, test_user, skipped, 0.2)
+    lost = _attempt(db_session, flow_id)
+    lost.result = {"review_publication": {"status": "unverified"}}
+    _usage(db_session, test_user, lost, 0.4)
+    _finish_runs(db_session, flow_id)
+
+    body = client.get(f"/api/v1/flows/{flow_id}/review-cost").json()
+    summary = body["summary"]["per_review"]
+    assert summary["of"] == 4 and body["posted"] == 4
+    assert summary["no_review"]["attempts"] == 2
+    assert summary["no_review"]["amount"] == pytest.approx(0.5)
+    assert summary["unknown"]["attempts"] == 2
+    assert summary["unknown"]["amount"] == pytest.approx(0.5)
+    assert body["latest_posted"]["execution_id"] == str(runs[3].id)
+    # Nothing here proves the reader may see the repository.
+    assert body["latest_posted"]["repository"] is None
+
+
 def test_cost_per_review_divides_metered_attempts_by_distinct_posts(
     client, db_session, test_user, model, preset
 ):

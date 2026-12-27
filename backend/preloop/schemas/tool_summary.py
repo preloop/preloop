@@ -17,6 +17,7 @@ class ToolSummaryResponse(RouteFields):
     code_inspection: bool = False
     in_tool_sets: bool | None = None
     missing_tool: bool = False
+    inspection_profile: Literal["cloudflare", "fetch", "unsupported"] | None = None
     free_form_code: bool = False
     read_only_hint: bool | None = None
     destructive_hint: bool | None = None
@@ -62,6 +63,7 @@ class ToolRuleIndexRow(RouteFields):
     shadowed: bool = False
     managed_agent_name: str | None = None
     missing_tool: bool = False
+    inspection_profile: Literal["cloudflare", "fetch", "unsupported"] | None = None
     free_form_code: bool = False
     upstream_name: str | None = None
     name: str

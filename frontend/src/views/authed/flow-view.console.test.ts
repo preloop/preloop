@@ -956,6 +956,7 @@ describe('FlowView in the new console', () => {
             per_review: {
               ...average,
               no_review: { attempts: 1, amount: 0.13 },
+              unknown: { attempts: 3, amount: 0.4 },
             },
             per_run: { ...average, of: 12, counted: 10 },
           },
@@ -970,6 +971,9 @@ describe('FlowView in the new console', () => {
     expect(text(q(card, 'section'))).to.include('Partial');
     expect(text(q(card, 'section'))).to.include(
       'Attempts that posted no review: 1'
+    );
+    expect(text(q(card, 'section'))).to.include(
+      'Cannot count 3 attempts, $0.40 est.: no matching record'
     );
     expect(text(q(card, 'section'))).to.include('Cost per run');
     // Spend reads `flow`; `flow_id` was dropped on arrival.

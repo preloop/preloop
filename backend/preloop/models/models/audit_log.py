@@ -91,9 +91,29 @@ class AuditLog(Base):
                 "ix_audit_case_runtime_session_id": "details ->> 'runtime_session_id'",
                 "ix_audit_case_runtime_principal_id": "details ->> 'runtime_principal_id'",
                 "ix_audit_case_server": "COALESCE(details ->> 'mcp_server_id', details -> 'grant' ->> 'server_id', details ->> 'server_id', details -> 'upstream_identity' ->> 'server_id')",
+                # A shared connection names its server as the owner, a personal
+                # one only itself. Tools > server reads both forms.
+                "ix_audit_case_identity": "COALESCE(details -> 'upstream_identity' ->> 'connection_id', CASE WHEN details -> 'upstream_identity' ->> 'owner_kind' = 'server' THEN details -> 'upstream_identity' ->> 'owner_id' END)",
             }.items()
         ),
         Index("ix_audit_log_account_time_id", "account_id", "timestamp", "id"),
+        # A person's calls from a signed-in app or personal key, by time. They
+        # have no session, so People can read them only here.
+        Index(
+            "ix_audit_log_member_call",
+            "account_id",
+            "user_id",
+            "timestamp",
+            "id",
+            postgresql_where=text(
+                "action = 'tool_call' AND user_id IS NOT NULL AND "
+                "(details ->> 'runtime_session_id') IS NULL AND "
+                "(details ->> 'preview') IS NULL "
+                "AND COALESCE(NULLIF(details ->> 'runtime_principal_type', ''), "
+                "CASE WHEN (details ->> 'managed_agent_id') IS NULL THEN 'user' END) "
+                "IN ('user', 'api_key', 'mcp_oauth')"
+            ),
+        ),
         # The few rows a timeline groups with others (a change, an approval or
         # a call), by time. A busy day has tens of thousands of unlinked rows;
         # without it every timeline page reads each of them to find these.

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Describe executor rules in English and review sample decisions for JavaScript,
+  SQL, PostHog discovery and Composio Slack batches before saving.
+
+- Administrators can test saved rules for an upstream MCP executor as a
+  specific caller and review detected requests before sending a script.
+
 - Inbox: a decision continues the work (#3597). An open approval, question or
   worker question says what your decision will do: the session that asked reads
   it, the session that started a worker takes it as a prompt, the session that
@@ -615,6 +621,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   created or its schedule changes, and a flow that has one says so.
 - Dialog steps move the focus to their heading, and closing a dialog returns it
   to the button that opened it.
+- A tool server's page lists its recorded calls again, also calls recorded
+  before this version, and names held, expired and cancelled calls as such.
+- The Cost tab of a pull request reviewer counts reviews started from CI. An
+  attempt whose review Preloop cannot match says "Cannot count", never "posted
+  no review".
+- A review run shows its verdict and findings under "What it reported" instead
+  of the model's closing notes, which stay under Output and Transcript. The
+  Report tab reads findings kept in the result, and says so when a run stored
+  none instead of drawing an empty table.
+- Retire on several selected flows no longer fails with an error.
+- A request link in Spend > Breakdowns opens Gateway traffic with the same
+  range, agent or flow. `GET /api/v1/account/gateway-usage/requests` and its
+  `/count` take `agent_id` and `flow_id`.
+- A person's page lists calls made through a signed-in app or a personal key. An
+  agent added with a key is no longer shown as waiting for its first call after
+  a call worked.
 - After Stop during the start of a conversation, the Preloop agent has its tools
   again in the next turn.
 - A tool call that the model wrote out as text is no longer shown as an answer.

@@ -732,6 +732,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
                     self.model.id,
                     self.model.account_id,
                     self.model.name,
+                    # Retirement matches dependents on this name too.
+                    self.model.chat_alias,
                     self.model.is_enabled,
                     self.model.is_preset,
                     self.model.retired_at,

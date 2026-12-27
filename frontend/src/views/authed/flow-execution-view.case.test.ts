@@ -654,6 +654,41 @@ describe('FlowExecutionView in the new console', () => {
     expect(frame.shadowRoot!.querySelector('run-investigation')).to.not.exist;
   });
 
+  it('reports a review by its verdict, not by the model thinking aloud', async () => {
+    stubFetch(
+      execution({
+        model_output_summary: 'Let me scroll up. Maybe a marker is expected.',
+        trigger_subject_url: 'https://example.com/example/api/pull/7',
+        result: {
+          review_posted: true,
+          review_action: 'request_changes',
+          findings_count: 3,
+          review_publication: {
+            status: 'published',
+            review_action: 'request_changes',
+          },
+        },
+      }),
+      runCase()
+    );
+    const { view, frame } = await mount();
+    const answer = text(
+      frame.shadowRoot!.querySelector('[data-testid="run-answer"]')
+    );
+    expect(answer).to.contain('Changes requested · 3 findings');
+    expect(answer).to.contain('did not store its findings here');
+    expect(answer).to.not.contain('scroll up');
+    view['selectCaseTab']('output');
+    await view.updateComplete;
+    const root = view.shadowRoot!;
+    expect(text(root.querySelector('[data-testid="reported"]'))).to.not.contain(
+      'scroll up'
+    );
+    expect(
+      text(root.querySelector('[data-testid="output-summary"]'))
+    ).to.contain('scroll up');
+  });
+
   it('shows the last message of an event log as Markdown, without its markup', async () => {
     const message =
       '**Two** differences\n\n| Item | Count |\n| --- | --- |\n| lamp | 2 |\n\n' +

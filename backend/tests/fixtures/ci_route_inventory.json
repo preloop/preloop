@@ -839,6 +839,7 @@
   "POST /api/v1/desktop/endpoints/{endpoint_id}/views": "deny",
   "POST /api/v1/desktop/views/{view_id}/control": "deny",
   "POST /api/v1/desktop/views/{view_id}/control/release": "deny",
+  "POST /api/v1/effective-access/inspect": "deny",
   "POST /api/v1/effective-access/preview": "deny",
   "POST /api/v1/effective-access/samples": "deny",
   "POST /api/v1/employee-events/{flow_id}": "deny",
