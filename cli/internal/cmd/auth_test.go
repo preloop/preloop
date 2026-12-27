@@ -388,6 +388,9 @@ func TestMain(m *testing.M) {
 		_ = os.Unsetenv(key)
 	}
 
+	// The real one would start this test binary again.
+	startCodexLoginUpload = func() error { return nil }
+
 	code := m.Run()
 
 	restoreHome()

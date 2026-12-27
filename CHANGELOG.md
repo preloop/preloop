@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A Codex subscription login that ended is restored in one step. The next Codex
+  session or prompt says so and opens the sign-in once, or shows a code on a host
+  without a browser. Plain `codex login` is enough: the next prompt sends the new
+  login to Preloop, also in a session that was already open. **Settings >
+  Subscriptions** and the Inbox item have **Sign in again**, which works from any
+  device.
+- One Inbox item and one notice say "Codex sign-in expired" with the number of
+  waiting flows. Failures the expired login caused are counted there. A runner
+  reports Codex as signed out meanwhile, so routed runs wait and then start.
+- API: `POST /api/v1/account/subscriptions/logins/{id}/sign-in` and `/check`
+  renew a Codex login with OpenAI's device code. Subscriptions carry `sign_in`
+  and the credential marker carries `login_id` and `sign_in_required_since`.
 - Describe executor rules in English and review sample decisions for JavaScript,
   SQL, PostHog discovery and Composio Slack batches before saving.
 
@@ -609,6 +621,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Codex subscription logins survive sleep and lost connections. Preloop renews
+  its copy at half the token's lifetime, also without traffic. A renewal that
+  times out or is refused no longer ends a login whose access token still works.
+  A newer login on the enrolled machine repairs an ended one, and the Codex
+  sidecar and the runner check for that every minute.
+- A model request on a Codex login that ended is answered with 403, not 401. Codex
+  answered each 401 by renewing the login on its machine, which spent a single-use
+  token every time.
+- A new local Codex login reaches Preloop also when Preloop answers slowly or an
+  earlier attempt failed within the last minute. When it did not arrive in time,
+  Codex says so and the upload finishes in the background.
 - The screen with an agent's one-time key no longer closes on Escape or an
   outside click before the key is copied. Done still closes it.
 - "Finish setup" for a tools-only agent shows its tool endpoint and MCP snippet

@@ -83,7 +83,8 @@ func rejectedSubscriptionLoginAdvice(agent AgentConfig, source string) []string 
 	if isCodexCLIAgent(agent) {
 		return []string{
 			"The provider rejected the ChatGPT login Preloop imported from this machine's Codex auth store.",
-			"Sign in again with `codex login`, then run: " + subscriptionReconnectCommand(agent),
+			"Sign in again with `codex login`. The next Codex prompt sends the new login to Preloop.",
+			"If Codex runs without the Preloop hooks, run: " + subscriptionReconnectCommand(agent),
 		}
 	}
 	lines := []string{

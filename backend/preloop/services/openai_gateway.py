@@ -1412,7 +1412,9 @@ def _refresh_failure_error(
 ) -> ModelGatewayAPIError:
     """Turn a failed subscription refresh into the answer an agent can act on.
 
-    A rejected grant needs a new sign-in, so it stays a 401. A refresh that got
+    A rejected Claude grant needs a new sign-in, so it stays a 401. A rejected
+    Codex grant is a 403: Codex answers every 401 by renewing its own login, and
+    each renewal spends a single-use token without helping. A refresh that got
     no answer, was throttled, or waits for Claude Code to renew its own login
     says nothing about the sign-in: a 401 there makes an agent ask its user to
     log in again minutes after they enrolled, so it is a 503 worth retrying.
@@ -1425,18 +1427,24 @@ def _refresh_failure_error(
         The gateway error to raise.
     """
     retry_after = None
+    error_type = ""
     if exc.claude_login_renewing or (exc.status_code is None and exc.code is None):
         status_code, retry_after = 503, 1 if exc.claude_login_renewing else 5
     elif exc.status_code == 429:
         status_code, retry_after = 503, 30
     elif exc.status_code is not None and exc.status_code >= 500:
         status_code = 502
+    elif exc.provider == "openai":
+        status_code = 403
+        if provider != "gemini":
+            error_type = "authentication_error"
     else:
         status_code = 401
     return ModelGatewayAPIError(
         provider=provider,
         status_code=status_code,
         message=exc.recovery_message(),
+        error_type=error_type,
         code=exc.code,
         error_class=_refresh_failure_class(exc),
         retry_after_seconds=retry_after,
