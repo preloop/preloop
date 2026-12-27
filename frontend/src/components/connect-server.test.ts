@@ -204,6 +204,40 @@ describe('Connecting a server by its address', () => {
       await waitUntil(() => words(el).includes('Step 2 of 4'));
     });
 
+    it('leaves no draft after Start over on a saved server', async () => {
+      const server = {
+        id: 's1',
+        name: 'Documents',
+        url: ADDRESS,
+        tool_prefix: 'docs',
+        status: 'active',
+        auth_type: 'none',
+        connection_mode: 'shared',
+      } as any;
+      const edit = async () => {
+        const el = await fixture<ConnectServer>(
+          html`<connect-server .server=${server}></connect-server>`
+        );
+        await waitUntil(() => find(el, '[name="url"]'));
+        return el;
+      };
+      const first = await edit();
+      type(first, 'name', 'Typed name');
+      await first.updateComplete;
+      expect(Object.values(sessionStorage).join()).to.contain('Typed name');
+      first.remove();
+      const el = await edit();
+      find(el, '[data-draft-notice] sl-button').click();
+      await waitUntil(
+        () => find<HTMLInputElement>(el, '[name="name"]')?.value === 'Documents'
+      );
+      await el.updateComplete;
+      expect(Object.keys(sessionStorage).join()).not.to.contain('form-draft');
+      el.remove();
+      const again = await edit();
+      expect(find(again, '[data-draft-notice]')).to.equal(null);
+    });
+
     it('forgets the draft on Start over', async () => {
       (await refused()).remove();
       const el = await reopen();

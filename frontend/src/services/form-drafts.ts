@@ -14,11 +14,62 @@ const FORM_KEYS = ['flow-creation:', 'preloop.rule.v3:'];
 /** Shown in place of a value that must not be stored. */
 export const LEFT_OUT = '[left out: enter this again]';
 
-const SECRET_NAME =
-  /(?:^|_)(?:password|passphrase|secret|token|key_material|api_?key|credentials?|private_?key|authorization|webhook_?url)$/i;
+/** A restored condition cannot be used before its value is entered again. */
+export function complete(condition: string): string {
+  if (condition.includes(LEFT_OUT))
+    throw new Error(
+      'Enter the value again where the condition says it was left out.'
+    );
+  return condition;
+}
 
-/** Whether the name of a field says that its value is a secret. */
-export const isSecretName = (name: string): boolean => SECRET_NAME.test(name);
+const SECRET_NAME = new RegExp(
+  '(?:^|_)(?:' +
+    'token|(?:access|auth|refresh|bearer|session|id|api)_?tokens?|' +
+    '(?:password|passwd|pwd|passphrase|secret|credential|authorization|cookie|' +
+    '(?:api|access|secret|private|signing|encryption)_?key|webhook_?url)s?|' +
+    'key_material)(?:_(?:value|text|\\d+))?$'
+);
+
+/**
+ * Whether the name of a field says that its value is a secret. Reads
+ * `client_secret`, `clientSecret`, `X-Api-Key` and `headers.authorization`.
+ */
+export function isSecretName(name: string): boolean {
+  const words = name
+    .replace(/([a-z\d])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
+    .replace(/[^A-Za-z\d]+/g, '_')
+    .replace(/_+$/, '')
+    .toLowerCase();
+  return SECRET_NAME.test(words);
+}
+
+/** In `{ field: 'password', value: '…' }` the name is itself a value. */
+const NAMES = ['field', 'key', 'name', 'header', 'argument_name'];
+const VALUES = ['value', 'values', 'argument', 'text'];
+
+const QUOTED = String.raw`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'`;
+const LIST = String.raw`\[(?:${QUOTED}|[^\]"'])*\]`;
+/** A draft is stored while the closing quote or bracket is still missing. */
+const LITERAL = String.raw`${LIST}|${QUOTED}|["'[][^\n]*`;
+// Lengths are bounded so that a long text stays quick to read.
+const PATH = String.raw`(?<![\w-])[A-Za-z_][\w-]{0,63}(?:\.[A-Za-z_][\w-]{0,63}|\[(?:${QUOTED})\]){0,8}`;
+/** `args.password == "…"`, `"password": "…"` and `password=…` */
+const COMPARED = new RegExp(
+  String.raw`(${PATH})(["']?\s*(?:[=!]=|[:=])\s*)(${LITERAL}|(?!args\b)[^\s"',}()[\]]{6,})`,
+  'g'
+);
+/** `args["password"].contains("…")` and `args.password in ["…"]` */
+const TESTED = new RegExp(
+  String.raw`(${PATH})(\s*\.\s*\w{1,32}\(\s*|\s+in\s+(?=\[))(${LITERAL})`,
+  'g'
+);
+/** `"…" == args.password` */
+const REVERSED = new RegExp(
+  String.raw`(${QUOTED})(\s*[=!]=\s*|\s+in\s+)(${PATH})`,
+  'g'
+);
 
 const SECRET_VALUES = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
@@ -29,7 +80,6 @@ const SECRET_VALUES = [
   /\b(?:Bearer|Basic)\s+(?=[\w.~+/-]*\d)[\w.~+/-]{12,}=*/gi,
   /https?:\/\/[^\s/:@"']+:[^\s/@"']+@[^\s"']*/gi,
   /https:\/\/(?:hooks\.slack\.com|[\w.-]*discord(?:app)?\.com\/api\/webhooks|[\w.-]*webhook\.office\.com)\/[^\s"']*/gi,
-  /\b(?:password|passphrase|secret|token|api[_-]?key)["']?\s*(?:==|[:=])\s*["']?[^\s"',}]{6,}/gi,
 ];
 
 export interface DraftOwner {
@@ -96,13 +146,49 @@ export function forStorage<T>(value: T): StoredDraft<T> {
           leftOut = true;
           return LEFT_OUT;
         });
-      return text;
+      const hide = (literal: string): string => {
+        const quote = /^["']/.exec(literal)?.[0] ?? '';
+        if (!literal.replace(/[\s"'[\]]/g, '')) return literal;
+        leftOut = true;
+        return literal.startsWith('[')
+          ? `["${LEFT_OUT}"]`
+          : quote + LEFT_OUT + quote;
+      };
+      const hideAfter = (
+        whole: string,
+        path: string,
+        between: string,
+        literal: string
+      ): string =>
+        !isSecretName(path) || literal === LEFT_OUT
+          ? whole
+          : path + between + hide(literal);
+      return text
+        .replace(COMPARED, hideAfter)
+        .replace(TESTED, hideAfter)
+        .replace(REVERSED, (whole, literal, between, path) =>
+          isSecretName(path) ? hide(literal) + between + path : whole
+        );
     }
     if (Array.isArray(item)) return item.map(copy);
     if (!item || typeof item !== 'object') return item;
+    const about = item as Record<string, unknown>;
+    const secret = NAMES.some(
+      (name) => typeof about[name] === 'string' && isSecretName(about[name])
+    );
     return Object.fromEntries(
       Object.entries(item).flatMap(([key, inner]) => {
-        if (!SECRET_NAME.test(key)) return [[key, copy(inner)]];
+        // Blank, not a placeholder: the form then asks for the value again.
+        if (secret && VALUES.includes(key)) {
+          if (inner) leftOut = true;
+          return [[key, '']];
+        }
+        if (!isSecretName(key)) return [[key, copy(inner)]];
+        // How an argument of that name is matched is kept, not its text.
+        if (inner && typeof inner === 'object' && 'operator' in inner) {
+          leftOut = true;
+          return [[key, { operator: inner.operator, text: '' }]];
+        }
         if (inner) leftOut = true;
         return [];
       })

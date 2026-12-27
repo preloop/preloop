@@ -499,6 +499,35 @@ describe('Shared rule page', () => {
     expect(stored()).to.deep.equal([]);
   });
 
+  it('does not store what a secret argument is compared with', async () => {
+    const page = await mount(url + '&step=check');
+    const draft = (page as any).draft;
+    (page as any).patch({
+      mode: 'conditions',
+      description: 'Kept words',
+      rows: [
+        { field: 'password', operator: '==', value: 'hunter2', type: 'string' },
+      ],
+      expression: 'args.password == "hunter2"',
+      matches: { password: { operator: 'contains', text: 'hunter2' } },
+    });
+    expect((page as any).draft).not.to.equal(draft);
+    const stored = () => Object.values(sessionStorage).join();
+    await waitUntil(() => stored().includes('Kept words'));
+    expect(stored()).to.contain('password');
+    expect(stored()).not.to.contain('hunter2');
+
+    page.remove();
+    const again = await mount(url + '&step=check');
+    await waitUntil(() =>
+      again.shadowRoot!.textContent!.includes('Passwords and keys are never')
+    );
+    expect((again as any).draft.rows[0].value).to.equal('');
+    (again as any).patch({ mode: 'expression' });
+    await again.updateComplete;
+    expect(again.shadowRoot!.textContent).to.contain('Enter the value again');
+  });
+
   it('finishes verification once after membership renewal during the profile read', async () => {
     localStorage.setItem('accessToken', memberToken(1, 'viewer'));
     const page = await mount(url + '&step=check');

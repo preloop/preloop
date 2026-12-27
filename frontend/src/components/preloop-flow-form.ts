@@ -1361,7 +1361,7 @@ export class PreloopFlowForm extends LitElement {
 
   /**
    * True for a new or changed schedule that has no run time at all. A check
-   * that fails is not proof, and the save itself still validates the schedule.
+   * that fails is not proof. The save refuses such a schedule as well.
    */
   private async scheduleNeverFires(): Promise<boolean> {
     const schedule = this.flow.schedule_config || defaultScheduleConfig();

@@ -30,7 +30,7 @@ import {
 } from '../utils/rule-page-draft';
 import { confirmDialog } from './confirm-dialog';
 import { FormDraft } from '../controllers/form-draft';
-import { isSecretName } from '../services/form-drafts';
+import { complete } from '../services/form-drafts';
 import { failureText, gotNoAnswer } from '../utils/save-failure';
 import { ruleConflict, sameSavedRule } from './rule-conflict';
 import { DirectoryError, request, focusTitle } from './tool-directory';
@@ -234,7 +234,7 @@ export class WriteRule extends LitElement {
             amount: this.amount,
             field: this.field,
             operator: this.operator,
-            argument: isSecretName(this.field) ? '' : this.argument,
+            argument: this.argument,
             sample: this.sample,
             caller: this.callerChoice,
             memberName: this.memberName,
@@ -779,7 +779,7 @@ export class WriteRule extends LitElement {
     if (this.mode === 'expression') {
       if (!this.data.condition_expression.trim())
         throw Error('Enter a condition or choose Every call.');
-      return this.data.condition_expression.trim();
+      return complete(this.data.condition_expression.trim());
     }
     return 'true';
   }

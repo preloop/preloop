@@ -318,10 +318,12 @@ export class ConnectServer extends MCPServerForm {
     this.draft.finish();
     this.draftEntry = '';
     if (this.server) {
-      this.draft.begin('edit:' + this.server.id);
+      // The saved settings are not typed work, so they come first.
       this.fillFromServer();
       this.bearerToken = '';
+      this.oauthClientSecret = '';
       this.checkedUrl = '';
+      this.draft.begin('edit:' + this.server.id);
       this.go(0);
     } else {
       this._pickCatalog(null);

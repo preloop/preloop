@@ -11,6 +11,7 @@ import {
   plainAddress,
   readDraft,
   forStorage,
+  isSecretName,
   writeDraft,
 } from './form-drafts';
 
@@ -203,8 +204,110 @@ describe('form drafts', () => {
     dropDraft('test', 'new');
   });
 
+  it('drops the value beside a secret argument name', () => {
+    writeDraft('test', 'new', {
+      rows: [
+        { field: 'password', operator: '==', value: 'hunter2' },
+        { field: 'headers', key: 'authorization', value: 'hunter2' },
+        { field: 'amount', operator: '>', value: '100' },
+      ],
+      matches: {
+        clientSecret: { operator: 'contains', text: 'hunter2' },
+        memo: { operator: 'contains', text: 'invoice' },
+      },
+      typed: { field: 'args.accessKey', argument: 'hunter2' },
+    });
+    const raw = sessionStorage.getItem('form-draft:v1:test:new')!;
+    expect(raw).not.to.contain('hunter2');
+    const stored = readDraft<Record<string, any>>('test', 'new')!;
+    expect(stored.leftOut).to.equal(true);
+    expect(stored.data.rows[0]).to.deep.equal({
+      field: 'password',
+      operator: '==',
+      value: '',
+    });
+    expect(stored.data.rows[2].value).to.equal('100');
+    // An exact comparison must not take the place of the chosen one.
+    expect(stored.data.matches).to.deep.equal({
+      clientSecret: { operator: 'contains', text: '' },
+      memo: { operator: 'contains', text: 'invoice' },
+    });
+  });
+
+  it('drops the text a condition compares a secret argument with', () => {
+    for (const text of [
+      'args.password == "hunter2"',
+      'args.amount > 5 && args["password"] != "hunter2"',
+      "args.login.clientSecret == 'hunter2'",
+      'args.password.startsWith("hunter2")',
+      'args.headers["Authorization"].contains("hunter2")',
+      'args.access_key in ["hunter2", "other"]',
+      'args.access_key in ["a]b", "hunter2"]',
+      '"hunter2" == args.refreshToken',
+      // Stored on every key press, so also before the quote is closed.
+      'args.password == "hunter2',
+      'args.password.contains("hunter2',
+      'args.password in ["other", "hunter2',
+      '{"clientSecret": "hunter2"}',
+      'X-Api-Key: hunter2',
+    ]) {
+      const stored = forStorage({ text });
+      expect(stored.data.text, text).not.to.contain('hunter2');
+      expect(stored.data.text, text).to.contain(LEFT_OUT);
+      expect(stored.leftOut).to.equal(true);
+      // Storing a restored draft again changes nothing.
+      expect(forStorage(stored.data).data).to.deep.equal(stored.data);
+    }
+  });
+
+  it('knows a secret by its name in any spelling', () => {
+    for (const name of [
+      'password',
+      'clientSecret',
+      'client_secret',
+      'accessKey',
+      'access_key',
+      'accessToken',
+      'refreshToken',
+      'accesstoken',
+      'APIKey',
+      'X-Api-Key',
+      'headers.authorization',
+      'args["privateKey"]',
+      'credentials',
+      'webhookUrl',
+    ])
+      expect(isSecretName(name), name).to.equal(true);
+    for (const name of [
+      'max_tokens',
+      'maxTokens',
+      'tokenizer',
+      'secretary',
+      'key',
+      'keys',
+      'monkey',
+      'idempotency_key',
+      'authorizationType',
+      'webhook_config',
+      'name',
+    ])
+      expect(isSecretName(name), name).to.equal(false);
+  });
+
+  it('reads a long text quickly', () => {
+    const started = performance.now();
+    forStorage({
+      text: 'a'.repeat(100_000),
+      path: 'a.'.repeat(50_000),
+      open: 'password=["'.repeat(10_000),
+    });
+    expect(performance.now() - started).to.be.below(1000);
+  });
+
   it('leaves ordinary words alone', () => {
     for (const text of [
+      'args.password != "" && args.token == args.previous_token',
+      'Ask first when there is a password in plaintext',
       'Basic authentication for the sk-learn-pipelines tool',
       'args.currency == "gbp" && args.max_tokens > 1000',
     ])

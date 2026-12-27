@@ -94,7 +94,8 @@ after Cancel or a save. New create and edit forms should use this controller.
   nothing.
 - A form lists the fields it keeps and leaves its secret fields out. The store
   also drops fields with secret names and replaces values that look like a key,
-  token or webhook address. Addresses that carry a query, fragment or user
+  token or webhook address. In a condition it blanks what an argument with a
+  secret name is compared with. Addresses that carry a query, fragment or user
   information are not kept.
 - When a session ends, `signOut()` asks the open form for its address, so
   sign-in returns there. `services/session-end-notice.ts` keeps the reason.

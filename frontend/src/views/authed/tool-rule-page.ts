@@ -998,9 +998,12 @@ export class ToolRulePage extends LitElement {
         const raw = sessionStorage.getItem(this.storageKey);
         if (raw) {
           const recovery = JSON.parse(raw);
-          if (recovery.review === this.reviewKey(recovery.draft))
+          if (recovery.review === this.reviewKey(recovery.draft)) {
             saved = recovery.draft;
-          else
+            if (recovery.leftOut)
+              this.storageWarning =
+                'Your draft is back. Passwords and keys are never kept. Enter them again.';
+          } else
             this.storageWarning =
               'The saved draft is out of date. Review the current rule.';
         }
@@ -1202,17 +1205,19 @@ export class ToolRulePage extends LitElement {
     }
   }
   private reviewKey(draft: RuleDraft): string {
-    return JSON.stringify([
+    const seen = [
       this.identity,
       this.anchor?.id,
       draft.target === 'tool'
         ? draft.keys.map((key) => {
             const tool = this.byKey.get(key);
-            return tool && toolSnapshot(tool);
+            return tool && JSON.parse(toolSnapshot(tool));
           })
         : this.storedModel,
       this.workflows.find((flow) => flow.id === draft.workflow)?.name,
-    ]);
+    ];
+    // Saved conditions are stored with the draft, so they are filtered too.
+    return JSON.stringify(forStorage(seen).data);
   }
 
   private persist(): void {
@@ -1225,10 +1230,12 @@ export class ToolRulePage extends LitElement {
         return;
       }
       claimDrafts();
+      const { data, leftOut } = forStorage(this.draft);
       sessionStorage.setItem(
         this.storageKey,
         JSON.stringify({
-          draft: forStorage(this.draft).data,
+          draft: data,
+          leftOut,
           review: this.reviewKey(this.draft),
         })
       );

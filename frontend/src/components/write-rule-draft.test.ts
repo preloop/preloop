@@ -225,6 +225,26 @@ describe('Write a rule · what a person typed', () => {
     expect(stored).not.to.include(key);
   });
 
+  it('asks again for the value a secret argument is compared with', async () => {
+    const node = await mount();
+    await toDecision(node);
+    await type(node, 'No old password');
+    (node as any).mode = 'expression';
+    (node as any).patch({ condition_expression: 'args.password == "hunter2"' });
+    await node.updateComplete;
+    expect(Object.values(sessionStorage).join()).not.to.include('hunter2');
+    node.remove();
+    const again = await mount();
+    expect(
+      root(again).querySelector('[data-draft-notice]')!.textContent
+    ).to.include('never kept');
+    await click(again, 'Review rule');
+    await waitUntil(() =>
+      root(again).textContent!.includes('Enter the value again')
+    );
+    expect(root(again).textContent).not.to.include('Step 3 of 4');
+  });
+
   it('stays on the review with a plain sentence when a save gets no answer', async () => {
     const node = await mount();
     await toDecision(node);
