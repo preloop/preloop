@@ -1,3 +1,10 @@
+import {
+  claimDrafts,
+  draftsOutliveSession,
+  trackOwnDraft,
+  withoutSecrets,
+} from '../../services/form-drafts';
+import { failureText } from '../../utils/save-failure';
 import { visibleLine, visibleText } from '../../utils/visible-text';
 import { disclose } from '../../console-motion';
 import { routeChoiceLabel } from '../../utils/approval-route-choice';
@@ -419,6 +426,8 @@ export class ToolRulePage extends LitElement {
 
   async onBeforeLeave(location: RouterLocation, commands: RouterCommands) {
     if (this.saving) return commands.prevent();
+    // The session ended: the same person can go on after signing in.
+    if (draftsOutliveSession()) return;
     if (
       legacyConsolePath(location.pathname) === '/console/rule-editor' &&
       journeyId(location.searchParams) === this.session
@@ -486,6 +495,7 @@ export class ToolRulePage extends LitElement {
   }
 
   private storageKey = '';
+  private untrack?: () => void;
   private storageWarning = '';
   private params = new URLSearchParams();
   @state() private builtin = false;
@@ -553,6 +563,8 @@ export class ToolRulePage extends LitElement {
   disconnectedCallback(): void {
     this.review?.dispose();
     this.releaseScope?.();
+    this.untrack?.();
+    this.untrack = undefined;
     this.ready = false;
     window.removeEventListener('beforeunload', this.beforeUnload);
     this.loadVersion++;
@@ -562,6 +574,7 @@ export class ToolRulePage extends LitElement {
 
   private async load(renewed = false): Promise<void> {
     const version = ++this.loadVersion;
+    this.untrack ??= trackOwnDraft(() => this.storageKey);
     this.bindReview();
     const cache = currentConsoleSession()?.cache;
     this.ready = false;
@@ -1211,10 +1224,11 @@ export class ToolRulePage extends LitElement {
         sessionStorage.removeItem(this.storageKey);
         return;
       }
+      claimDrafts();
       sessionStorage.setItem(
         this.storageKey,
         JSON.stringify({
-          draft: this.draft,
+          draft: withoutSecrets(this.draft).data,
           review: this.reviewKey(this.draft),
         })
       );
@@ -2054,7 +2068,7 @@ export class ToolRulePage extends LitElement {
       this.error =
         (completed.size
           ? completed.size + ' saved. Only the remaining tools are selected. '
-          : '') + (error instanceof Error ? error.message : String(error));
+          : '') + failureText(error);
     } finally {
       if (this.current(version)) this.saving = false;
     }

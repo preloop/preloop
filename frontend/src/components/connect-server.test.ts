@@ -5,6 +5,7 @@ import './connect-server';
 import type { ConnectServer } from './connect-server';
 import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
+import { memberToken } from '../test-helpers/member-token';
 
 const ADDRESS = 'http://10.0.0.5:8080/mcp';
 const FAILURE = 'The server refused the connection.';
@@ -128,6 +129,89 @@ describe('Connecting a server by its address', () => {
     primary(el).click();
     await waitUntil(() => words(el).includes('Step 4 of 4'));
   }
+
+  describe('what a person typed', () => {
+    const escape = (el: Element, source = 'keyboard'): void => {
+      find(el, 'sl-dialog').dispatchEvent(
+        new CustomEvent('sl-request-close', {
+          detail: { source },
+          cancelable: true,
+        })
+      );
+    };
+    const reopen = async (): Promise<ConnectServer> =>
+      fixture<ConnectServer>(
+        html`<connect-server
+          .canList=${true}
+          .canScan=${true}
+        ></connect-server>`
+      );
+    beforeEach(() => localStorage.setItem('accessToken', memberToken(1)));
+
+    it('comes back after Escape, without the credential', async () => {
+      const el = await refused();
+      find(el, '[data-unchecked]').click();
+      await waitUntil(() => find(el, '[name="auth_type"]'));
+      (el as unknown as { bearerToken: string }).bearerToken = 'plain-words';
+      await el.updateComplete;
+      expect(Object.values(sessionStorage).join()).to.contain('10.0.0.5');
+      expect(Object.values(sessionStorage).join()).not.to.contain(
+        'plain-words'
+      );
+      escape(el);
+      el.remove();
+      const again = await reopen();
+      expect(find<HTMLInputElement>(again, '[name="url"]').value).to.equal(
+        ADDRESS
+      );
+      expect(words(again)).to.contain('Keys and secret addresses are never');
+    });
+
+    it('never keeps an address that can carry a key', async () => {
+      const el = await custom();
+      type(el, 'name', 'Private tools');
+      type(el, 'url', 'https://mcp.example.test/mcp?key=abc');
+      await el.updateComplete;
+      const stored = Object.values(sessionStorage).join();
+      expect(stored).to.contain('Private tools');
+      expect(stored).not.to.contain('key=abc');
+    });
+
+    it('stays open for the second click of a double click', async () => {
+      const el = await refused();
+      let closed = false;
+      el.addEventListener('close-modal', () => (closed = true));
+      find(el, '[data-unchecked]').click();
+      await waitUntil(() => find(el, '[name="auth_type"]'));
+      escape(el, 'overlay');
+      expect(closed).to.equal(false);
+    });
+
+    it('says what to change after a refusal, and keeps the step', async () => {
+      const el = await refused();
+      find(el, '[data-unchecked]').click();
+      await waitUntil(() => find(el, '[name="auth_type"]'));
+      primary(el).click();
+      await waitUntil(() => words(el).includes('Step 3 of 4'));
+      const stub = window.fetch as sinon.SinonStub;
+      stub
+        .withArgs(sinon.match('/mcp-servers/reviewed/create'))
+        .resolves(Response.json({}, { status: 409 }));
+      primary(el).click();
+      await waitUntil(() => words(el).includes('Go back and choose'));
+      expect(words(el)).to.contain('Step 3 of 4');
+      find(el, 'footer sl-button').click();
+      await waitUntil(() => words(el).includes('Step 2 of 4'));
+    });
+
+    it('forgets the draft on Start over', async () => {
+      (await refused()).remove();
+      const el = await reopen();
+      find(el, '[data-draft-notice] sl-button').click();
+      await waitUntil(() => find(el, '[data-catalog-id="custom"]'));
+      expect(Object.keys(sessionStorage).join()).not.to.contain('form-draft');
+    });
+  });
 
   it('says a private address was not checked, and offers to connect it anyway', async () => {
     const el = await refused();

@@ -56,6 +56,53 @@ def key_agents(db: Session, account_id: UUID, agent_ids: list[UUID]) -> set[UUID
     )
 
 
+def tool_setup(
+    db: Session, user: models.User, agent: models.ManagedAgent
+) -> dict[str, Any] | None:
+    """What a tools-only agent still needs to connect, without any key material.
+
+    Args:
+        db: Request session.
+        user: The reader. Only the person who started the setup gets its
+            operation id, because only that person can reopen it.
+        agent: An agent the reader may manage.
+
+    Returns:
+        The slug of the tool set the agent uses now, when its key was last used
+        and the operation id. None for an agent created any other way. The slug
+        is None once the agent no longer uses the tool set it was created with.
+    """
+    row, selected = models.AgentAccess, models.ToolSet
+    found = db.execute(
+        select(row.user_id, row.operation_id, selected.slug)
+        .outerjoin(
+            selected,
+            (selected.id == row.tool_set_id)
+            & (selected.account_id == row.account_id)
+            & (selected.id == agent.tool_set_id)
+            & selected.enabled,
+        )
+        .where(row.agent_id == agent.id, row.account_id == agent.account_id)
+    ).first()
+    if not found:
+        return None
+    link, key = models.ManagedAgentCredential, models.ApiKey
+    used = db.scalar(
+        select(func.max(key.last_used_at))
+        .join(link, link.api_key_id == key.id)
+        .where(
+            link.managed_agent_id == agent.id,
+            link.account_id == agent.account_id,
+            key.account_id == agent.account_id,
+        )
+    )
+    return dict(
+        slug=found.slug,
+        last_used_at=_utc(used) if used else None,
+        operation_id=found.operation_id if found.user_id == user.id else None,
+    )
+
+
 def name_taken(db: Session, account_id: UUID, name: str) -> bool:
     """Check all identities, without returning details about hidden rows."""
     agent = models.ManagedAgent

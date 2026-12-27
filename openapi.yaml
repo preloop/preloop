@@ -94000,6 +94000,12 @@ components:
           description: Session and activity access denied. Clear previously loaded
             pages.
           default: false
+        tool_setup:
+          anyOf:
+          - $ref: '#/components/schemas/ManagedAgentToolSetup'
+          - type: 'null'
+          description: Only on identity reads of a tools-only agent the reader may
+            manage.
         session_total:
           anyOf:
           - type: integer
@@ -95119,6 +95125,33 @@ components:
       type: object
       title: ManagedAgentToolActivitySummary
       description: Historical tool activity grouped by MCP server and tool name.
+    ManagedAgentToolSetup:
+      properties:
+        endpoint:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Endpoint
+          description: Relative address of the agent's tools. Null when the agent
+            no longer uses the tool set it was created with.
+        last_used_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Used At
+          description: When any key of this agent was last used.
+        operation_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Operation Id
+          description: Only for the person who created the agent.
+      type: object
+      title: ManagedAgentToolSetup
+      description: How a tools-only agent connects. Never the key, which is shown
+        once.
     ManagedAgentUpdateRequest:
       properties:
         access_revision:

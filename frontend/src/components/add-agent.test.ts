@@ -225,6 +225,7 @@ describe('add-agent', () => {
   let logs: sinon.SinonSpy[];
 
   beforeEach(() => {
+    sessionStorage.clear();
     localStorage.setItem('accessToken', 'test-token');
     // A reopenable check lives in the address; start each test without one.
     const url = new URL(location.href);
@@ -1489,5 +1490,110 @@ describe('add-agent', () => {
     const panel =
       dialog.shadowRoot!.querySelector<HTMLElement>('[part="panel"]')!;
     expect(panel.scrollWidth).to.be.at.most(panel.clientWidth + 1);
+  });
+
+  describe('what a person typed, and the one-time key', () => {
+    const requestClose = (el: AddAgent, source = 'keyboard'): void => {
+      $(el, 'sl-dialog')!.dispatchEvent(
+        new CustomEvent('sl-request-close', {
+          detail: { source },
+          cancelable: true,
+        })
+      );
+    };
+    const later = (): void => {
+      const now = Date.now();
+      sinon.stub(Date, 'now').returns(now + 5000);
+    };
+    let closed: number;
+    const watch = (el: AddAgent): void => {
+      closed = 0;
+      el.addEventListener('setup-close', () => (closed += 1));
+    };
+    const toKey = async (): Promise<AddAgent> => {
+      const el = await mount();
+      watch(el);
+      await toReview(el);
+      primary(el).click();
+      await waitUntil(() => $(el, '[data-key]'), 'key');
+      await waitUntil(() => el.shadowRoot!.activeElement !== null);
+      later();
+      return el;
+    };
+    beforeEach(() => localStorage.setItem('accessToken', memberToken(1)));
+
+    for (const source of ['keyboard', 'overlay'])
+      it(`keeps the name and tools when it closes by ${source}`, async () => {
+        const el = await mount();
+        watch(el);
+        await waitUntil(() => $(el, 'input[name="display_name"]'));
+        await type(el, 'input[name="display_name"]', 'support-agent');
+        primary(el).click();
+        await waitUntil(() => $(el, '[data-list="reads"]'));
+        await check(el, `[data-tool="${SERVER}/read_customer"]`);
+        later();
+        requestClose(el, source);
+        expect(closed).to.equal(1);
+        el.remove();
+        const again = await mount();
+        await waitUntil(() => $(again, '[data-draft-notice]'));
+        expect($(again, '.steps')!.textContent).to.contain('Step 2 of 4');
+        expect(
+          $<HTMLInputElement>(
+            again,
+            `input[data-tool="${SERVER}/read_customer"]`
+          )!.checked
+        ).to.equal(true);
+        $(again, '[data-back]')!.click();
+        await again.updateComplete;
+        expect(
+          $<HTMLInputElement>(again, 'input[name="display_name"]')!.value
+        ).to.equal('support-agent');
+        $(again, '[data-back]')!.click();
+        await again.updateComplete;
+        expect(Object.keys(sessionStorage).join()).not.to.contain('form-draft');
+      });
+
+    for (const source of ['keyboard', 'overlay', 'close-button'])
+      it(`shows the key until it is copied, on ${source}`, async () => {
+        const el = await toKey();
+        requestClose(el, source);
+        await el.updateComplete;
+        expect(closed).to.equal(0);
+        expect($(el, '[data-keep-key]')!.textContent).to.contain(
+          'Copy the key first'
+        );
+        sinon.stub(navigator.clipboard, 'writeText').resolves();
+        $(el, '[data-copy="key"]')!.click();
+        await waitUntil(() => !$(el, '[data-keep-key]'));
+        requestClose(el, source);
+        expect(closed).to.equal(1);
+      });
+
+    it('still counts the key as copied after another value was copied', async () => {
+      const el = await toKey();
+      sinon.stub(navigator.clipboard, 'writeText').resolves();
+      $(el, '[data-copy="endpoint"]')!.click();
+      await el.updateComplete;
+      requestClose(el);
+      expect(closed).to.equal(0);
+      $(el, '[data-copy="key"]')!.click();
+      await waitUntil(
+        () => $(el, '[data-copy="key"]')!.textContent === 'Copied'
+      );
+      $(el, '[data-copy="endpoint"]')!.click();
+      await el.updateComplete;
+      requestClose(el);
+      expect(closed).to.equal(1);
+    });
+
+    it('closes on Done, and never stores the key', async () => {
+      const el = await toKey();
+      expect(JSON.stringify({ ...sessionStorage })).not.to.contain(FAKE_KEY);
+      primary(el).click();
+      expect(closed).to.equal(1);
+      expect(JSON.stringify({ ...sessionStorage })).not.to.contain(FAKE_KEY);
+      expect(Object.keys(sessionStorage).join()).not.to.contain('form-draft');
+    });
   });
 });

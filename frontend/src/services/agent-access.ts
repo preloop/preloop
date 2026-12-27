@@ -6,6 +6,7 @@
  * component's memory. Nothing here logs, caches or stores a request or a
  * response body, and a mutation is never retried automatically.
  */
+import { NOT_REACHED } from '../utils/save-failure';
 import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import type { EffectiveAccess } from '../components/effective-access-preview';
@@ -151,7 +152,9 @@ async function send<T>(
     if ((error as Error)?.name === 'AbortError') throw error;
     // The request may have reached the server. Only a receipt can tell.
     throw new AgentAccessError(
-      'The reply was lost. Checking what the server saved.',
+      mutation
+        ? 'The reply was lost. Checking what the server saved.'
+        : NOT_REACHED,
       0,
       mutation
     );

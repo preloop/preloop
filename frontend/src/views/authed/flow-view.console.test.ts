@@ -1877,6 +1877,17 @@ describe('FlowView in the new console', () => {
     expect(text(empty.querySelector('a'))).to.equal('Check trigger');
   });
 
+  it('says so when the saved schedule never fires', async () => {
+    fetch = stubApi({ runs: () => ({ rows: [], total: 0 }) });
+    const el = await mount();
+    await waitUntil(() => (el as any).cases !== null);
+    (el as any).scheduleNever = true;
+    await el.updateComplete;
+    expect(text(q(el, '[data-testid="cases-empty"]')!)).to.contain(
+      'The schedule of this flow never fires'
+    );
+  });
+
   it('says a flow outside your access is outside your access', async () => {
     fetch = stubApi({ flow: () => json({ detail: 'Flow not found' }, 404) });
     const el = await mount();

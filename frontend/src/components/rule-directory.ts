@@ -803,6 +803,14 @@ export class RuleDirectory extends LitElement {
       history.replaceState(history.state, '', url);
     }
     const previous = this.dialog;
+    this.dialog = '';
+    this.plan = undefined;
+    this.selected = undefined;
+    this.policy = null;
+    this.secret = '';
+    this.error = '';
+    this.workflow = '';
+    // Only after the dialog left the page: until then it pulls the focus back.
     void this.updateComplete.then(() => {
       if (!this.isConnected || this.dialog || !previous) return;
       const root = this.renderRoot.querySelector(
@@ -814,13 +822,6 @@ export class RuleDirectory extends LitElement {
       );
       (active || fallback)?.focus({ preventScroll: true });
     });
-    this.dialog = '';
-    this.plan = undefined;
-    this.selected = undefined;
-    this.policy = null;
-    this.secret = '';
-    this.error = '';
-    this.workflow = '';
   }
   private generation = 0;
   private changed(): void {

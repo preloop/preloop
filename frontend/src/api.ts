@@ -26,7 +26,16 @@ import { DEFAULT_SIMILARITY_THRESHOLD } from './config';
 import { PermissionError, permissionErrorFromResponse } from './permissions';
 import { ATTENTION_SUMMARY_STORAGE_KEY } from './utils/attention-summary';
 import { historyUnavailableError } from './utils/history-window';
-import { rememberSessionEnd } from './services/session-end-notice';
+import {
+  rememberLostSession,
+  rememberSessionEnd,
+  sessionEndPending,
+} from './services/session-end-notice';
+import {
+  dropAllDrafts,
+  dropForeignDrafts,
+  openFormAddress,
+} from './services/form-drafts';
 import { memberLimitMessage } from './services/plan-limit';
 import type {
   ApprovalBypass,
@@ -326,7 +335,10 @@ export async function cachedCostRead<T>(
 }
 
 export function invalidateApiCaches(reason?: 'refresh'): void {
-  if (reason !== 'refresh') setBuiltinPrefix(false);
+  if (reason !== 'refresh') {
+    setBuiltinPrefix(false);
+    dropForeignDrafts();
+  }
   resetConsoleSnapshotScopes();
   for (const reset of apiCacheResetHooks) reset(reason);
   clearCostReadCache();
@@ -763,12 +775,16 @@ export async function signOut(options: SignOutOptions = {}): Promise<string> {
       ? requestServerSignOut(token)
       : Promise.resolve(null);
 
+  // The pages clear their forms below, so read the open one first.
+  const form = rememberLocation ? openFormAddress() : undefined;
   localStorage.removeItem('accessToken');
   localStorage.removeItem('refreshToken');
   // The synchronous auth-change listener invalidates the caches once.
   window.dispatchEvent(
     new CustomEvent('auth-change', { bubbles: true, composed: true })
   );
+  // Somebody chose to sign out: leave nothing for the next person.
+  if (!rememberLocation) dropAllDrafts();
 
   if (
     rememberLocation &&
@@ -777,8 +793,10 @@ export async function signOut(options: SignOutOptions = {}): Promise<string> {
   ) {
     localStorage.setItem(
       'loginRedirect',
-      window.location.pathname + window.location.search + window.location.hash
+      form?.address ||
+        window.location.pathname + window.location.search + window.location.hash
     );
+    rememberLostSession(form?.kept ?? false);
   }
 
   void Promise.resolve(fetch('/logout', { method: 'GET' })).catch(() => {
@@ -947,7 +965,9 @@ async function sendWithAuth(
     if (
       typeof window !== 'undefined' &&
       !window.location.pathname.startsWith('/login') &&
-      !window.location.pathname.startsWith('/register')
+      !window.location.pathname.startsWith('/register') &&
+      // The session end already named the form to return to.
+      !sessionEndPending()
     ) {
       localStorage.setItem(
         'loginRedirect',

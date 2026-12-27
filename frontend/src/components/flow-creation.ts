@@ -1,3 +1,9 @@
+import {
+  claimDrafts,
+  draftsOutliveSession,
+  trackOwnDraft,
+  withoutSecrets,
+} from '../services/form-drafts';
 import { pageCrumb } from './page-crumb';
 import { pageFrameStyles } from '../styles/page-frame';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
@@ -172,6 +178,7 @@ export class FlowCreation extends LitElement {
   private generation = 0;
   private abort = new AbortController();
   private release?: () => void;
+  private untrack?: () => void;
   private leaving = false;
   private dirty = false;
 
@@ -188,6 +195,7 @@ export class FlowCreation extends LitElement {
     this.release = currentConsoleSession()?.cache.onDispose(() =>
       this.revoke()
     );
+    this.untrack = trackOwnDraft(() => this.key);
     window.addEventListener('beforeunload', this.warn);
     document.addEventListener('visibilitychange', this.visible);
     void this.start();
@@ -196,6 +204,7 @@ export class FlowCreation extends LitElement {
     this.generation++;
     this.abort.abort();
     this.release?.();
+    this.untrack?.();
     clearTimeout(this.timer);
     window.removeEventListener('beforeunload', this.warn);
     document.removeEventListener('visibilitychange', this.visible);
@@ -218,7 +227,9 @@ export class FlowCreation extends LitElement {
     this.snapshot = undefined;
     this.error = '';
     this.dirty = false;
-    this.forget();
+    // Lost access removes the draft. A session that only ended keeps it for
+    // the same person, who comes back to this page after signing in.
+    if (!draftsOutliveSession()) this.forget();
   }
   private warn = (event: BeforeUnloadEvent): void => {
     if (this.dirty && !this.leaving) {
@@ -243,7 +254,7 @@ export class FlowCreation extends LitElement {
     return active instanceof HTMLElement ? active : undefined;
   }
   async confirmLeave(): Promise<boolean> {
-    if (this.leaving) return true;
+    if (this.leaving || this.revoked) return true;
     if (this.pending) return true;
     if (
       this.dirty &&
@@ -284,7 +295,15 @@ export class FlowCreation extends LitElement {
           pending: this.pending,
         };
     try {
-      sessionStorage.setItem(this.key, JSON.stringify(state));
+      if (state.editor)
+        state.editor = JSON.stringify(
+          withoutSecrets(JSON.parse(state.editor)).data
+        );
+      claimDrafts();
+      sessionStorage.setItem(
+        this.key,
+        JSON.stringify(withoutSecrets(state).data)
+      );
       this.storageError = false;
     } catch {
       this.storageError = true;

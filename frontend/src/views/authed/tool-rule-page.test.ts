@@ -6,7 +6,7 @@ import {
   endTestSession,
 } from '../../test-helpers/console-session';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
-import { invalidateApiCaches } from '../../api';
+import { invalidateApiCaches, signOut } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { Router, type RouterLocation } from '../../router';
@@ -456,6 +456,47 @@ describe('Shared rule page', () => {
     expect(await saved('/access-rules')).to.include({
       description: 'Review this action',
     });
+  });
+
+  it('keeps the draft when the session ends, without its secrets', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const page = await mount(url + '&step=check');
+    const secret = 'sk-' + 'example1'.repeat(3);
+    input(
+      page.shadowRoot!.querySelector('textarea')!,
+      'Ask first. Bearer ' + secret
+    );
+    await page.updateComplete;
+    const stored = () =>
+      Object.keys(sessionStorage)
+        .filter((key) => key.startsWith('preloop.rule.v3:'))
+        .map((key) => sessionStorage.getItem(key)!);
+    await waitUntil(() => stored().some((raw) => raw.includes('Ask first.')));
+    expect(stored().join()).not.to.contain(secret);
+
+    const prevent = sinon.stub().returns('stay');
+    const leaving = {
+      pathname: '/login',
+      searchParams: new URLSearchParams(),
+    } as unknown as Parameters<ToolRulePage['onBeforeLeave']>[0];
+    const commands = { prevent } as unknown as Parameters<
+      ToolRulePage['onBeforeLeave']
+    >[1];
+    void signOut({
+      destination: '/login',
+      rememberLocation: true,
+      serverSignOut: false,
+      navigate: () => undefined,
+    });
+    await page.onBeforeLeave(leaving, commands);
+    expect(prevent.called, 'nothing to ask: the draft is kept').to.equal(false);
+    page.remove();
+    expect(stored().join()).to.contain('Ask first.');
+
+    // Somebody else signs in on this tab.
+    localStorage.setItem('accessToken', memberToken(1, 'somebody-else'));
+    invalidateApiCaches();
+    expect(stored()).to.deep.equal([]);
   });
 
   it('finishes verification once after membership renewal during the profile read', async () => {
