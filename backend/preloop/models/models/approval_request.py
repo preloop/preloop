@@ -578,6 +578,11 @@ class ApprovalRequest(Base):
                     "agent tries the call again, it asks for a new approval."
                 )
         if self.awaiting_poll:
+            if self.status == "pending" and context.get("caller_left_at"):
+                return (
+                    "The caller disconnected. If you approve, the call runs when "
+                    "the agent asks again."
+                )
             if self.status == "pending":
                 return (
                     "The agent is not waiting on the line. If you approve, the "

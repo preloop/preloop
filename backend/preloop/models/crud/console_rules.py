@@ -14,6 +14,7 @@ from sqlalchemy import (
     or_,
     select,
     true,
+    tuple_,
     update,
 )
 from sqlalchemy.orm import Session, aliased
@@ -83,7 +84,7 @@ def _visible_rules(
         ).label("copy_key"),
     ]
     if include_pins:
-        live = aliased(r)
+        live, earlier = aliased(r), aliased(r)
         fields += [
             c.is_enabled.label("tool_enabled"),
             c.approval_workflow_id.is_not(None).label("pinned"),
@@ -91,6 +92,24 @@ def _visible_rules(
             .where(live.tool_configuration_id == c.id, live.is_enabled)
             .exists()
             .label("tool_has_rules"),
+            select(earlier.id)
+            .where(
+                earlier.tool_configuration_id == c.id,
+                earlier.is_enabled,
+                tuple_(earlier.priority, earlier.id) < tuple_(r.priority, r.id),
+                func.coalesce(
+                    func.nullif(func.trim(earlier.condition_expression), ""), "true"
+                ).in_(
+                    (
+                        "true",
+                        func.coalesce(
+                            func.nullif(func.trim(r.condition_expression), ""), "true"
+                        ),
+                    )
+                ),
+            )
+            .exists()
+            .label("answered_first"),
         ]
     query = (
         select(*fields)
@@ -170,6 +189,7 @@ def _effect(row: dict[str, Any]) -> tuple[str, str | None]:
 
     A tool that is off is refused before any rule. A route on a tool without
     an enabled rule holds every call, but native permission checks ignore it.
+    The first match wins, so a rule after one for every call decides nothing.
     """
     if not row["tool_enabled"]:
         return "refused", "tool_off"
@@ -180,6 +200,8 @@ def _effect(row: dict[str, Any]) -> tuple[str, str | None]:
         if row["tool_source"] == "agent":
             return "none", "native_route"
         return "held", "tool_route"
+    if row["answered_first"]:
+        return "none", "earlier_rule"
     return {"require_approval": "held", "deny": "refused"}.get(
         row["action"], "allowed"
     ), None
@@ -378,7 +400,13 @@ def rule_index(
         # Several tools can meet different ends; their own rows say which.
         if row.get("copies", 1) == 1:
             row["effect"], row["effect_reason"] = _effect(row)
-        for key in ("copy_key", "tool_enabled", "pinned", "tool_has_rules"):
+        for key in (
+            "copy_key",
+            "tool_enabled",
+            "pinned",
+            "tool_has_rules",
+            "answered_first",
+        ):
             del row[key]
     return result
 

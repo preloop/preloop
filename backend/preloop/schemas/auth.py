@@ -393,6 +393,17 @@ class ApiKeyCount(BaseModel):
     active: int = Field(..., description="Keys that are active and not expired.")
 
 
+class DeletedApiKeyInUse(BaseModel):
+    """A deleted key that something still tries. Every attempt is refused."""
+
+    id: UUID
+    name: str
+    deleted_at: datetime
+    refused_count: int
+    first_refused_at: datetime
+    last_refused_at: datetime
+
+
 class ApiKeySummary(BaseModel):
     """Summary model for API key data (without the key itself)."""
 

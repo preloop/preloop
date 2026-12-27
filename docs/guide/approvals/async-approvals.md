@@ -89,12 +89,42 @@ this example.
 
 Note the agent-facing status string is `pending_approval`; on subsequent polls the stored request status is `pending`.
 
+A script does not have to read that text. The same result carries the pending
+state in the metadata where decided calls carry their decision,
+`_meta["preloop.dev/approval-outcomes"]`:
+
+```json
+[
+  {
+    "required": true,
+    "request_id": "8f14e45f-…",
+    "status": "pending",
+    "poll_tool": "get_approval_status",
+    "poll_interval_seconds": 15,
+    "timeout_seconds": 600
+  }
+]
+```
+
+If any entry has `status: "pending"`, the call has not run, although the result
+is not an error. The text of the result is the same as before, so clients that
+read it need no change.
+
 ### 2. Agent Polls for Decision
 
 Call `get_approval_status(request_id)` with the original credential and session
 at the returned interval while the status is `pending` or `executing`. If
 polling becomes unavailable, stop and ask an operator to check the request.
-Resubmitting the operation can create a duplicate.
+
+If the caller disconnects while it waits, the call does not run on its own. The
+request stays open, says that the caller disconnected, and the call runs when
+the agent asks again. It can do so in two ways: poll with the `request_id`, or
+make the same call again. An identical call from the same agent and session,
+with the same tool, arguments and route, joins the open request instead of
+creating a second one, and the approved call runs once. This holds for one
+hour after the approval. A call that differs in any of these asks for its own
+approval. When an agent's key is replaced, the agent's new key can poll the
+requests that its old key made. No other key can.
 
 Restricted runtimes receive their own status and, on completion, the stored
 result or execution error. The pending message omits approver identities and
@@ -128,6 +158,14 @@ a decline stop the request.
 An approval does not run the call. It runs when the agent polls again. Until
 then the new console shows **Approved, not run yet**, and API responses for the
 request carry `awaiting_poll: true`.
+
+In the console, an approval from the Inbox or a request's page is held for five
+seconds, with **Undo** beside it. The server has no decision until then, so
+nothing runs and nobody is told. Leaving or closing the page sends the approval
+at once. If the browser crashes in those seconds, the request stays open. A
+denial is sent at once, and so is an approval of a request that is about to
+expire. Approvals from a phone, a notification, Slack or the command line, and
+approvals by a rule or a timeout, are never held.
 
 ### 4. Agent Receives Result
 

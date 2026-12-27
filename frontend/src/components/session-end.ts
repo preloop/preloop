@@ -4,8 +4,15 @@
  * promise different things about the same action. The server decides who may:
  * `manage_runtime_sessions` to end, `execute_flows` to stop a runner.
  */
-import { stopRunnerSession, updateAccountRuntimeSession } from '../api';
-import { confirmDialog } from './confirm-dialog';
+import {
+  getRuntimeSessionEndEffect,
+  stopRunnerSession,
+  updateAccountRuntimeSession,
+  updateAccountAgent,
+} from '../api';
+import { agentLifecycleReason } from '../actions/agent-actions';
+import type { RuntimeSessionEndEffect } from '../types';
+import { confirmDialog, showToast } from './confirm-dialog';
 
 export interface EndableSession {
   id: string;
@@ -14,15 +21,45 @@ export interface EndableSession {
   source: string | null | undefined;
 }
 
+type OutlivingAgent = NonNullable<RuntimeSessionEndEffect['agent']>;
+
+/** What came of the question. A changed mind is null. */
+export type SessionEnding =
+  | {
+      done: 'ended';
+      /** The agent whose key keeps working, so the session may open again. */
+      agent: OutlivingAgent | null;
+      message: string;
+    }
+  | { done: 'paused'; agent: OutlivingAgent; message: string };
+
+/** Pause an agent from a session, and say what that does. */
+export async function pauseAgent(
+  agent: OutlivingAgent,
+  surface: string
+): Promise<string> {
+  await updateAccountAgent(agent.id, {
+    lifecycle_action: 'suspend',
+    reason: agentLifecycleReason('suspend', surface),
+  });
+  return `${agent.name} is paused. Preloop refuses its calls until someone resumes it.`;
+}
+
 /**
- * Ask, then end the session.
+ * Ask, then end the session. When the agent has a key of its own, ending
+ * stops nothing: the next call opens the session again. The dialog says so
+ * and offers to pause the agent instead.
  *
- * @returns False when the person changed their mind. A refusal throws.
+ * @returns Null when the person changed their mind. A refusal throws.
  */
 export async function confirmEndSession(
   session: EndableSession,
   reason: string
-): Promise<boolean> {
+): Promise<SessionEnding | null> {
+  const effect = await getRuntimeSessionEndEffect(session.id).catch(() => null);
+  const keeps = effect?.key_keeps_working ?? null;
+  const agent = keeps ? (effect?.agent ?? null) : null;
+  let pause = false;
   // DESIGN "Destructive actions": the shared dialog, never window.confirm.
   const confirmed = await confirmDialog({
     title: 'End session',
@@ -35,14 +72,39 @@ export async function confirmEndSession(
     // that for runner sessions.
     detail:
       session.source === 'runner_session'
-        ? 'The agent on your runner is asked to stop and the session ends. Its runtime keys are revoked. What it did so far stays.'
-        : 'Its runtime keys are revoked and nothing more is recorded. What it did so far stays.',
+        ? 'The agent on your runner is asked to stop and the session ends. Keys issued for this session are revoked. What it did so far stays.'
+        : agent
+          ? `This does not stop ${agent.name}. Its own key keeps working, and its next call opens the session again. ${
+              agent.can_pause
+                ? 'Pause the agent to refuse every call it makes through Preloop.'
+                : 'To stop it, ask someone who manages this agent to pause it.'
+            }`
+          : keeps === false
+            ? 'Keys issued for this session are revoked, so the agent cannot call Preloop with them again. What it did so far stays.'
+            : 'Keys issued for this session are revoked. Any other key the agent uses keeps working, and its next call opens the session again.',
     confirmLabel: 'End session',
     variant: 'danger',
+    alternative: agent?.can_pause
+      ? { label: 'Pause agent', onChoose: () => (pause = true) }
+      : undefined,
   });
-  if (!confirmed) return false;
+  if (pause && agent)
+    return {
+      done: 'paused',
+      agent,
+      message: await pauseAgent(agent, 'the End session question'),
+    };
+  if (!confirmed) return null;
   await updateAccountRuntimeSession(session.id, { action: 'end', reason });
-  return true;
+  return {
+    done: 'ended',
+    agent,
+    message: agent
+      ? `Session ended. ${agent.name} can still call: its own key keeps working.`
+      : keeps === false
+        ? 'Session ended.'
+        : 'Session ended. A key of its own would keep working.',
+  };
 }
 
 /**

@@ -75,6 +75,7 @@ from preloop.schemas.auth import (
     ApiKeyCreate,
     ApiKeyResponse,
     ApiKeySummary,
+    DeletedApiKeyInUse,
     ApiUsageStatistics,
     CliSessionResponse,
     EmailVerificationRequest,
@@ -127,6 +128,7 @@ from preloop.models.crud import (
     crud_user,
     crud_person,
     crud_api_key,
+    crud_refused_credential,
     crud_api_usage,
     crud_managed_agent,
     crud_managed_agent_enrollment,
@@ -2620,6 +2622,37 @@ def count_api_keys(
     return ApiKeyCount(
         active=crud_api_key.count_usable_by_user(db, username=current_user.username)
     )
+
+
+@router.get("/api-keys/deleted-in-use", response_model=List[DeletedApiKeyInUse])
+def list_deleted_api_keys_in_use(
+    current_user: AuthUserResponse = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> List[DeletedApiKeyInUse]:
+    """List the current user's deleted keys that something still tries.
+
+    Declared before ``/api-keys/{key_id}`` so the literal path wins.
+
+    Args:
+        current_user: The current authenticated user.
+        db: The database session.
+
+    Returns:
+        At most 20 keys, the one tried last first.
+    """
+    return [
+        DeletedApiKeyInUse(
+            id=row.api_key_id,
+            name=row.key_name,
+            deleted_at=row.deleted_at,
+            refused_count=row.refused_count,
+            first_refused_at=row.first_refused_at,
+            last_refused_at=row.last_refused_at,
+        )
+        for row in crud_refused_credential.deleted_in_use(
+            db, account_id=current_user.account_id, user_id=current_user.id
+        )
+    ]
 
 
 @router.get("/api-keys/{key_id}", response_model=ApiKeySummary)

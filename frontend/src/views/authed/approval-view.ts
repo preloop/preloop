@@ -13,6 +13,8 @@ import {
   reportRefusal,
 } from '../../components/inbox-decision';
 import '../../components/work-case';
+import { holdApproval, isHeld, undoHeld } from '../../approval-hold';
+import { deliberatePressesOnly } from '../../utils/deliberate-press';
 import type { CaseStep, ChipTone } from '../../components/work-case';
 import {
   invalidateCase,
@@ -168,6 +170,32 @@ export interface ApprovalTimelineEntry {
 @customElement('approval-view')
 export class ApprovalView extends AuthedElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
+
+  constructor() {
+    super();
+    deliberatePressesOnly(this);
+  }
+
+  /** An approval given here that was not sent yet. */
+  @state()
+  private undoable = false;
+
+  /** In place of Approve and Deny while Undo is offered. */
+  private renderUndo(slot?: string) {
+    return html`<span
+        slot=${slot ?? nothing}
+        role="status"
+        data-testid="approving"
+        >Approving. Nothing has run yet.</span
+      ><sl-button
+        slot=${slot ?? nothing}
+        size="small"
+        data-undo
+        @click=${() => undoHeld(`approval:${this.requestId}`)}
+        >Undo</sl-button
+      >`;
+  }
+
   @property({ type: String })
   requestId: string = '';
 
@@ -902,7 +930,6 @@ export class ApprovalView extends AuthedElement {
     // The decision keys work wherever focus is, so the listener sits on the
     // document rather than on the host: a key pressed before anything inside
     // the page is focused never reaches the host element.
-    document.addEventListener('keydown', this.handleKeyDown);
     this.startTicking();
     void this.loadPermissions();
   }
@@ -935,7 +962,6 @@ export class ApprovalView extends AuthedElement {
     super.disconnectedCallback();
     // Disconnect from WebSocket when view is destroyed
     this.unsubscribe?.();
-    document.removeEventListener('keydown', this.handleKeyDown);
     this.stopTicking();
   }
 
@@ -967,8 +993,7 @@ export class ApprovalView extends AuthedElement {
 
   /**
    * Whether Approve and Deny are on offer at all: pending, unexpired and not
-   * a question. One rule, from the shared registry, used by the decision bar
-   * and by the keyboard shortcuts that stand in for it.
+   * a question. One rule, from the shared registry.
    */
   private get caseAllowsDecision(): boolean {
     return (
@@ -991,38 +1016,6 @@ export class ApprovalView extends AuthedElement {
       isDecidableRequest(this.approvalRequest, this.nowMs)
     );
   }
-
-  private handleKeyDown = (event: KeyboardEvent) => {
-    // The keys reach for the same actions the decision bar shows, so they
-    // ask the registry the same question (src/actions/approval-actions.ts).
-    if (!this.canDecide || this.submitting) return;
-    // A confirmation is a question in its own right: answer it with the mouse
-    // or the dialog's own keys, not with the page shortcuts underneath it.
-    if (this.confirming) return;
-    // Holding the key down would re-ask the confirmation on every repeat.
-    if (event.repeat) return;
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
-    const target = event.composedPath()[0] as HTMLElement | undefined;
-    const tag = target?.tagName?.toLowerCase() ?? '';
-    if (
-      ['input', 'textarea', 'select', 'sl-input', 'sl-textarea'].includes(
-        tag
-      ) ||
-      target?.isContentEditable
-    ) {
-      return;
-    }
-    const key = event.key.toLowerCase();
-    // Founder call: Approve fires immediately; Deny confirms, from the key and
-    // from the button. No undo window.
-    if (key === 'a' && this.caseData?.can_approve !== false) {
-      event.preventDefault();
-      void this.handleApprove();
-    } else if (key === 'd') {
-      event.preventDefault();
-      void this.handleDeny();
-    }
-  };
 
   private connectWebSocket() {
     const unsubscribe = unifiedWebSocketManager.subscribe(
@@ -1486,16 +1479,42 @@ export class ApprovalView extends AuthedElement {
       return;
     }
 
+    if (action === 'approve' && !this.isQuestion) {
+      const waiting = holdApproval(
+        [`approval:${requestId}`],
+        this.approvalRequest.expires_at ?? null
+      );
+      this.undoable = isHeld(`approval:${requestId}`);
+      if (this.undoable) {
+        await this.updateComplete;
+        this.renderRoot
+          .querySelector<HTMLElement>('[data-undo]')
+          ?.focus({ preventScroll: true });
+      }
+      const going = await waiting;
+      // The page may show another request by now. This one still goes out.
+      if (
+        generation === this.requestGeneration &&
+        requestId === this.requestId
+      ) {
+        this.undoable = false;
+        if (!going.size) this.submitting = false;
+      }
+      if (!going.size) return;
+    }
+
     try {
+      const sent = JSON.stringify(body);
       const response = await fetch(
         `${REST_API_PREFIX}/approval-requests/${requestId}/${action}`,
         {
           method: 'POST',
+          keepalive: sent.length < 30_000,
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${localStorage.getItem('accessToken')}`,
           },
-          body: JSON.stringify(body),
+          body: sent,
         }
       );
 
@@ -1504,8 +1523,16 @@ export class ApprovalView extends AuthedElement {
         if (
           generation !== this.requestGeneration ||
           requestId !== this.requestId
-        )
+        ) {
+          // The person moved on and would not learn that it did not count.
+          if (action === 'approve' && isNewConsole())
+            void reportRefusal(
+              asked,
+              true,
+              refusedStatus(this.decisionErrorMessage(error, action))
+            );
           return;
+        }
         if (
           this.canDecide &&
           response.status === 403 &&
@@ -1916,6 +1943,8 @@ export class ApprovalView extends AuthedElement {
         return 'check-circle';
       case 'escalation_triggered':
         return 'arrow-up-circle';
+      case 'asked_again':
+        return 'arrow-repeat';
       case 'expired':
         return 'clock-history';
       case 'cancelled':
@@ -3090,48 +3119,50 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
           };
     const primary = decidable
       ? html`${
-            command || (this.hiddenCallLines && !isQuestion)
-              ? html`<span
+          command || (this.hiddenCallLines && !isQuestion)
+            ? html`<span
+                slot="actions"
+                class="hidden-call"
+                data-testid="hidden-call"
+                >${
+                  command
+                    ? html`<code class=${titled ? 'titled' : nothing}
+                        >${callLabel(request)}: ${command.text}</code
+                      >`
+                    : nothing
+                }${
+                  this.hiddenCallLines && !isQuestion
+                    ? html`<span
+                        >${hiddenLinesText(this.hiddenCallLines)}.
+                        <button type="button" @click=${this.showWholeCall}>
+                          Show everything
+                        </button></span
+                      >`
+                    : nothing
+                }</span
+              >`
+            : nothing
+        }${
+          this.undoable
+            ? this.renderUndo('actions')
+            : html`<sl-button
                   slot="actions"
-                  class="hidden-call"
-                  data-testid="hidden-call"
-                  >${
-                    command
-                      ? html`<code class=${titled ? 'titled' : nothing}
-                          >${callLabel(request)}: ${command.text}</code
-                        >`
-                      : nothing
-                  }${
-                    this.hiddenCallLines && !isQuestion
-                      ? html`<span
-                          >${hiddenLinesText(this.hiddenCallLines)}.
-                          <button type="button" @click=${this.showWholeCall}>
-                            Show everything
-                          </button></span
-                        >`
-                      : nothing
-                  }</span
+                  size="small"
+                  class="deny"
+                  ?disabled=${this.submitting}
+                  @click=${this.handleDeny}
+                  >Deny</sl-button
+                ><sl-button
+                  slot="actions"
+                  size="small"
+                  variant="primary"
+                  class="approve"
+                  ?loading=${this.submitting}
+                  ?disabled=${this.submitting || data?.can_approve === false}
+                  @click=${this.handleApprove}
+                  >Approve</sl-button
                 >`
-              : nothing
-          }<sl-button
-            slot="actions"
-            size="small"
-            class="deny"
-            ?disabled=${this.submitting}
-            title="Deny (D)"
-            @click=${this.handleDeny}
-            >Deny</sl-button
-          ><sl-button
-            slot="actions"
-            size="small"
-            variant="primary"
-            class="approve"
-            title="Approve (A)"
-            ?loading=${this.submitting}
-            ?disabled=${this.submitting || data?.can_approve === false}
-            @click=${this.handleApprove}
-            >Approve</sl-button
-          >`
+        }`
       : data?.own_refusal && !requested && editRule
         ? html`<sl-button
             slot="actions"
@@ -3784,28 +3815,30 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
             : ''
         }
         <div class="decision-buttons">
-          <sl-button
-            class="approve"
-            variant="success"
-            title="Approve (A)"
-            @click=${this.handleApprove}
-            ?loading=${this.submitting}
-            ?disabled=${this.submitting}
-          >
-            <sl-icon slot="prefix" name="check-circle"></sl-icon>
-            Approve<kbd aria-hidden="true">A</kbd>
-          </sl-button>
-          <sl-button
-            class="deny"
-            variant="danger"
-            outline
-            title="Deny (D)"
-            @click=${this.handleDeny}
-            ?disabled=${this.submitting}
-          >
-            <sl-icon slot="prefix" name="x-circle"></sl-icon>
-            Deny<kbd aria-hidden="true">D</kbd>
-          </sl-button>
+          ${
+            this.undoable
+              ? this.renderUndo()
+              : html`<sl-button
+                    class="approve"
+                    variant="success"
+                    @click=${this.handleApprove}
+                    ?loading=${this.submitting}
+                    ?disabled=${this.submitting}
+                  >
+                    <sl-icon slot="prefix" name="check-circle"></sl-icon>
+                    Approve
+                  </sl-button>
+                  <sl-button
+                    class="deny"
+                    variant="danger"
+                    outline
+                    @click=${this.handleDeny}
+                    ?disabled=${this.submitting}
+                  >
+                    <sl-icon slot="prefix" name="x-circle"></sl-icon>
+                    Deny
+                  </sl-button>`
+          }
         </div>
         ${
           this.requesterCredentialError

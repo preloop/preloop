@@ -8,6 +8,9 @@
  * version choice is decided one at a time.
  */
 import { visibleLine } from './utils/visible-text';
+import { visibleApprovalArguments } from './utils/approval-identity';
+import { mustReview, type ApprovalEvidence } from './components/inbox-decision';
+import { isHeld } from './approval-hold';
 import { decideApprovalsBatch } from './api';
 import { hasDecisionFacts, type InboxRow } from './console-inbox-item';
 import type { Selection } from './components/extension-evidence';
@@ -41,7 +44,94 @@ interface DiscoveryLike {
 /** Whether a row can be selected: to decide it, or to dismiss it. */
 export function selectable(row: InboxRow): boolean {
   return (
-    row.state === 'waiting' && (!!row.can_dismiss || bulkKind(row) !== null)
+    row.state === 'waiting' &&
+    !isHeld(row.id) &&
+    (!!row.can_dismiss || bulkKind(row) !== null)
+  );
+}
+
+/**
+ * Whether Select all takes a row. A call whose own row offers Review, not
+ * Approve, has to be read first, so only its own checkbox selects it.
+ */
+export function selectedByAll(row: InboxRow): boolean {
+  return (
+    selectable(row) &&
+    !(
+      bulkKind(row) === 'approval' &&
+      mustReview(row.evidence as unknown as ApprovalEvidence)
+    )
+  );
+}
+
+export interface BulkGroup {
+  rows: InboxRow[];
+  /** The arguments every call of the group has in common. */
+  same: Record<string, unknown>;
+  /** The names of the arguments that differ, all of them identifiers. */
+  differ: string[];
+  /** The row of each call offers Review, not Approve. */
+  review: boolean;
+}
+
+/**
+ * Calls that ask for the same, together. What stands out comes first: calls
+ * to read before approving, then the smallest groups with the largest numbers.
+ *
+ * Two calls are alike when they use the same tool on the same server for the
+ * same agent and their arguments match. A text that is different in every one
+ * of them, like a customer, names the call and does not set it apart. A
+ * different number always does.
+ */
+export function bulkGroups(rows: readonly InboxRow[]): BulkGroup[] {
+  const facts = rows.map((row) => {
+    const evidence = row.evidence as unknown as ApprovalEvidence;
+    const args = visibleApprovalArguments(evidence.arguments ?? {});
+    const kind = JSON.stringify([
+      evidence.agent,
+      evidence.server,
+      evidence.tool,
+      Object.keys(args).sort(),
+    ]);
+    return { row, args, kind, review: mustReview(evidence) };
+  });
+  const kinds = new Map<string, typeof facts>();
+  for (const fact of facts)
+    kinds.set(fact.kind, [...(kinds.get(fact.kind) ?? []), fact]);
+  const groups: BulkGroup[] = [];
+  for (const alike of kinds.values()) {
+    const names = Object.keys(alike[0].args).filter(
+      (key) =>
+        alike.length > 1 &&
+        alike.every(({ args }) => typeof args[key] === 'string') &&
+        new Set(alike.map(({ args }) => args[key])).size === alike.length
+    );
+    const bySame = new Map<string, BulkGroup>();
+    for (const { row, args, review } of alike) {
+      const same = Object.fromEntries(
+        Object.entries(args)
+          .filter(([key]) => !names.includes(key))
+          .sort(([a], [b]) => a.localeCompare(b))
+      );
+      const key = JSON.stringify([review, same]);
+      const group = bySame.get(key);
+      if (group) group.rows.push(row);
+      else bySame.set(key, { rows: [row], same, differ: names, review });
+    }
+    groups.push(...bySame.values());
+  }
+  const largest = ({ same }: BulkGroup): number =>
+    Math.max(
+      0,
+      ...Object.values(same)
+        .map((value) => Math.abs(Number(value)))
+        .filter(Number.isFinite)
+    );
+  return groups.sort(
+    (a, b) =>
+      Number(b.review) - Number(a.review) ||
+      a.rows.length - b.rows.length ||
+      largest(b) - largest(a)
   );
 }
 
@@ -186,7 +276,7 @@ export function seenKey(row: InboxRow): string {
 
 const KEYS_STORAGE_KEY = 'preloop.inbox.letterKeys';
 
-/** Whether J, K, A, D, E and X act in the Inbox. On until turned off here. */
+/** Whether J, K and X act in the Inbox. On until turned off here. */
 export function letterKeysOn(): boolean {
   try {
     return window.localStorage.getItem(KEYS_STORAGE_KEY) !== 'off';

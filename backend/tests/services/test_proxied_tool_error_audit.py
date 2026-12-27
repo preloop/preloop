@@ -741,15 +741,14 @@ async def test_proxy_caller_stops_and_repeats_expired_request(
             await call
         with Session(db_engine) as db:
             request = db.get(models.ApprovalRequest, first)
-            assert request.rule_context["caller_stopped_at"]
+            assert request.rule_context["caller_left_at"]
             assert request.summary == "Allow safe_tool with amount=50?"
             assert request.status == "pending"
-            assert "this call will not run" in request.execution_notice
+            assert "runs when the agent asks again" in request.execution_notice
         async with get_async_db_session() as db:
             service = ApprovalService(db, "https://example.com")
-            decided = await service.approve_request(first, channel="console")
-            assert decided.status == "approved"
-            assert decided.execution_notice == "Approved, not executed: agent stopped."
+            decided = await service.decline_request(first, channel="console")
+            assert decided.status == "declined"
         upstream.call_tool.assert_not_awaited()
         assert call.cancelled()
         assert _audit_kwargs(audit)["result"] == "cancelled"

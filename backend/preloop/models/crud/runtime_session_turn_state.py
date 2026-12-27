@@ -152,6 +152,7 @@ def holds_agent_up() -> ColumnElement[bool]:
             and_(
                 ApprovalRequest.rule_context["caller_stopped_at"].astext.is_(None),
                 ApprovalRequest.rule_context["wait_ended_at"].astext.is_(None),
+                ApprovalRequest.rule_context["caller_left_at"].astext.is_(None),
             ),
         ),
     )

@@ -87,6 +87,7 @@ from .account_milestone import CRUDAccountMilestone, crud_account_milestone
 from .agent_control_command import CRUDAgentControlCommand
 from .ai_model import CRUDAIModel
 from .api_key import CRUDApiKey
+from .refused_credential import crud_refused_credential
 from .gateway_subject import CRUDGatewaySubject
 from .telemetry_ingest import CRUDTelemetryIngest
 from .claude_org_connection import CRUDClaudeOrgConnection
@@ -525,6 +526,7 @@ __all__ = [
     "crud_embedding_model",
     "crud_issue_embedding",
     "crud_api_key",
+    "crud_refused_credential",
     "crud_gateway_subject",
     "crud_telemetry_ingest",
     "crud_gateway_identity_provider",

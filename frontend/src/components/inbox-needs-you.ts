@@ -284,6 +284,7 @@ function sameItem(a: InboxRow, b: InboxRow): boolean {
     const {
       votes: _votes,
       awaiting_poll: _later,
+      caller_left: _left,
       caller_stopped: _stopped,
       ...rest
     } = evidence;
@@ -1290,17 +1291,23 @@ export class InboxNeedsYou extends LitElement {
     const news = heldCallNews(message);
     if (!news) return;
     const { id } = news;
-    const { awaiting_poll, caller_stopped } = news.evidence;
+    const { awaiting_poll, caller_left, caller_stopped } = news.evidence;
     const old = this.pool.find((row) => row.id === id);
     if (
       old?.kind === 'approvals' &&
       (!!old.evidence.awaiting_poll !== awaiting_poll ||
+        !!old.evidence.caller_left !== caller_left ||
         !!old.evidence.caller_stopped !== caller_stopped)
     ) {
       // One new object for all lists, so the card keeps its slot.
       const row: InboxRow = {
         ...old,
-        evidence: { ...old.evidence, awaiting_poll, caller_stopped },
+        evidence: {
+          ...old.evidence,
+          awaiting_poll,
+          caller_left,
+          caller_stopped,
+        },
       };
       const swap = <T extends Slot>(slot: T): T | InboxRow =>
         'id' in slot && slot.id === id ? row : slot;

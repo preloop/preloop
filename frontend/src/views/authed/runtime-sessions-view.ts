@@ -1,3 +1,5 @@
+import { showToast } from '../../components/confirm-dialog';
+import { confirmEndSession } from '../../components/session-end';
 import { disclose } from '../../console-motion';
 import { Router } from '../../router';
 import { SessionsRoute } from './sessions-route';
@@ -63,7 +65,6 @@ import {
   getAccountRuntimeSessionActivityTimeline,
   getAccountRuntimeSessionInteractions,
   findRuntimeSessions,
-  updateAccountRuntimeSession,
   type RuntimeSessionDetailParams,
   type RuntimeSessionInteractionsParams,
   type RuntimeSessionListParams,
@@ -2444,15 +2445,21 @@ export class RuntimeSessionsView extends LitElement {
       return;
     }
     const session = this.detail.session;
-    const confirmed = window.confirm(
-      `End session "${this.getSessionDisplayName(session)}"?`
-    );
-    if (!confirmed) {
-      return;
-    }
     this.actionLoading = true;
     try {
-      await updateAccountRuntimeSession(session.id, { action: 'end' });
+      const done = await confirmEndSession(
+        {
+          id: session.id,
+          title: this.getSessionDisplayName(session),
+          source: session.session_source_type,
+        },
+        'Ended from the sessions list'
+      );
+      if (!done) return;
+      showToast(
+        done.message,
+        done.done === 'ended' && done.agent ? 'warning' : 'success'
+      );
       await this.loadSessions();
     } catch (error) {
       console.error('Failed to end session:', error);

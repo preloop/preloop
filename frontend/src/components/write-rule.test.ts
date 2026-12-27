@@ -58,6 +58,9 @@ describe('Write a rule · inspection and account settings', () => {
   let profilePending: Promise<void> | undefined;
   let detailPending: Promise<void> | undefined;
   let refused: boolean;
+  /** An older rule that answers every call, unless the draft goes first. */
+  let blocked: boolean;
+  let decidedBy: string | null | undefined;
   let pending: Promise<void> | undefined;
   let calls: { path: string; method: string; body: Record<string, unknown> }[];
   const changes = () =>
@@ -103,7 +106,8 @@ describe('Write a rule · inspection and account settings', () => {
     renewedAccess = true;
     profilePending = undefined;
     detailPending = undefined;
-    refused = false;
+    refused = blocked = false;
+    decidedBy = undefined;
     mode = undefined;
     pending = undefined;
     sinon.stub(window, 'fetch').callsFake(async (url, init) => {
@@ -139,14 +143,44 @@ describe('Write a rule · inspection and account settings', () => {
         return Response.json({
           ids: body.copies ? ['general', 'other'] : ['scoped'],
         });
-      if (path.endsWith('/verify')) return Response.json({ results: [] });
+      if (path.endsWith('/verify'))
+        return Response.json({
+          results:
+            decidedBy === undefined
+              ? []
+              : [{ outcome: 'blocked', reason: 'Test', rule_id: decidedBy }],
+        });
       if (path.endsWith('/review'))
         return Response.json({
           revision: 'reviewed',
           items: [],
           totals: { Matched: body.copies ? 40 : 1 },
-          comparison: [],
+          comparison:
+            decidedBy === undefined
+              ? []
+              : [
+                  {
+                    saved: { outcome: 'blocked', reason: 'Test' },
+                    proposed: { outcome: 'blocked', reason: 'Test' },
+                  },
+                ],
           nextCursor: null,
+          sample: tool.name,
+          sample_id: tool.id,
+          never_applies:
+            blocked && body.position !== 0
+              ? {
+                  rule: { id: 'old', description: 'Old rule', action: 'allow' },
+                  tool: tool.name,
+                  tool_id: tool.id,
+                  tools: 1,
+                  of: 1,
+                }
+              : null,
+          silences:
+            blocked && body.position === 0
+              ? [{ id: 'old', description: 'Old rule', action: 'allow' }]
+              : [],
         });
       if (path.endsWith('/directory'))
         return Response.json({
@@ -1012,4 +1046,82 @@ describe('Write a rule · inspection and account settings', () => {
           node.shadowRoot!.textContent?.includes('2 rules deleted.')
         );
     });
+
+  describe('behind a rule that answers every call', () => {
+    const words = (node: WriteRule) =>
+      node.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    const reviewed = async () => {
+      const old = {
+        id: 'old',
+        description: 'Old rule',
+        rule_revision: 'one',
+        action: 'allow',
+        expression: 'true',
+      } as unknown as (typeof ordered)[number];
+      ordered = [
+        old,
+        {
+          id: 'scoped',
+          description: 'New rule',
+          rule_revision: 'one',
+          action: 'deny',
+          expression: 'true',
+        } as unknown as (typeof ordered)[number],
+      ];
+      const node = await mount('?rule=scoped');
+      await waitUntil(() => words(node).includes('Save rule'));
+      return node;
+    };
+
+    it('says the rule will never apply, and never calls it verified', async () => {
+      blocked = true;
+      decidedBy = 'old';
+      const node = await reviewed();
+      const warning = node.shadowRoot!.querySelector('[data-never-applies]')!;
+      expect(warning.textContent).to.contain('This rule will never apply.');
+      expect(warning.textContent).to.contain(
+        '“Old rule” answers its calls first.'
+      );
+      expect(
+        warning.querySelector('[data-edit-existing]')!.getAttribute('href')
+      ).to.equal('/console/rules/edit?rule=old');
+      click(node, 'Save rule');
+      await waitUntil(() => words(node).includes('Rule saved.'));
+      await waitUntil(() => !(node as unknown as { saving: boolean }).saving);
+      expect(words(node)).to.contain('This rule will never apply.');
+      expect(words(node)).not.to.contain('verified');
+    });
+
+    it('puts the rule first on request, and says what that silences', async () => {
+      blocked = true;
+      const node = await reviewed();
+      node.shadowRoot!.querySelector<HTMLElement>('[data-put-first]')!.click();
+      await waitUntil(() =>
+        node.shadowRoot!.querySelector('[data-rule-silences]')
+      );
+      expect(node.shadowRoot!.querySelector('[data-never-applies]')).to.equal(
+        null
+      );
+      expect(words(node)).to.contain('Old rule will never apply.');
+      expect(
+        calls.filter((c) => c.path.endsWith('/review')).pop()!.body
+      ).to.include({ position: 0 });
+      expect(changes()).to.be.empty;
+    });
+
+    for (const [decided, text] of [
+      ['other', 'Another rule decided the test call'],
+      [null, 'It did not decide the test call'],
+      ['scoped', 'Rule saved and verified.'],
+    ] as const)
+      it('says verified only when this rule decided · ' + decided, async () => {
+        decidedBy = decided;
+        const node = await reviewed();
+        click(node, 'Save rule');
+        await waitUntil(() => words(node).includes(text));
+        await waitUntil(() => !(node as unknown as { saving: boolean }).saving);
+        expect(words(node)).to.contain(text);
+        expect(words(node).includes('verified')).to.equal(decided === 'scoped');
+      });
+  });
 });

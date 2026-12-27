@@ -45,6 +45,7 @@ The **Event type** list has these options:
 - Approval decisions (approved, denied and expired requests)
 - Gateway requests
 - Sessions started, Sessions updated and Sessions ended
+- Stopped keys still tried (the first refused attempt with each stopped key)
 - Tool enabled or disabled, Rule changes, Approval route changes, MCP
   server changes, Tracker changes and Flow changes
 

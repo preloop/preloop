@@ -1190,10 +1190,25 @@ class ManagedAgentToolSetup(BaseModel):
     )
 
 
+class RefusedAttempts(BaseModel):
+    """Attempts with the keys of an agent since it was stopped."""
+
+    count: int
+    first_at: datetime
+    last_at: datetime
+
+
 class ManagedAgentDetailResponse(BaseModel):
     """Restricted sections have empty arrays and null totals."""
 
     agent: ManagedAgentSummary
+    refused_attempts: Optional[RefusedAttempts] = Field(
+        None,
+        description=(
+            "Attempts refused since the agent was paused or decommissioned. "
+            "Null while it is active, and when nothing tried."
+        ),
+    )
     devices: List[ManagedAgentDeviceSummary] = Field(default_factory=list)
     aggregate: Optional[ManagedAgentUsageAggregate] = None
     usage_by_model: List[ManagedAgentUsageByModel] = Field(default_factory=list)
@@ -1334,6 +1349,27 @@ class RuntimeSessionUpdateRequest(BaseModel):
 
     action: str = Field(pattern="^(end)$")
     reason: Optional[str] = None
+
+
+class RuntimeSessionEndAgent(BaseModel):
+    """The agent whose key outlives a session, and who may pause it."""
+
+    id: str
+    name: str
+    can_pause: bool = False
+
+
+class RuntimeSessionEndEffect(BaseModel):
+    """What ending a session would leave running, read before it is ended."""
+
+    key_keeps_working: Optional[bool] = Field(
+        default=None,
+        description=(
+            "True when the agent holds a key this session does not own, so its "
+            "next call opens the session again. Null when no agent is known."
+        ),
+    )
+    agent: Optional[RuntimeSessionEndAgent] = None
 
 
 class RuntimeSessionActivityItem(BaseModel):

@@ -16,6 +16,7 @@ from .agent_hold import AgentHold
 from .agent_settings import AgentSettings
 from .agent_reservation import AgentReservation
 from .api_key import ApiKey
+from .refused_credential import RefusedCredential
 from .gateway_subject import GatewaySubject
 from .telemetry_ingest import TelemetryIngestDedup, TelemetryMetricSeries
 from .enterprise_sso import (
@@ -397,6 +398,7 @@ __all__ = [
     "IssueEmbedding",
     "IssueDuplicate",
     "ApiKey",
+    "RefusedCredential",
     "GatewaySubject",
     "TelemetryIngestDedup",
     "TelemetryMetricSeries",

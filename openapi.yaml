@@ -1495,6 +1495,36 @@ paths:
       security:
       - OAuth2PasswordBearer: []
       x-restricted-ci: deny
+  /api/v1/auth/api-keys/deleted-in-use:
+    get:
+      tags:
+      - Auth
+      summary: List Deleted Api Keys In Use
+      description: "List the current user's deleted keys that something still tries.\n\
+        \nDeclared before ``/api-keys/{key_id}`` so the literal path wins.\n\nArgs:\n\
+        \    current_user: The current authenticated user.\n    db: The database session.\n\
+        \nReturns:\n    At most 20 keys, the one tried last first."
+      operationId: list_deleted_api_keys_in_use_api_v1_auth_api_keys_deleted_in_use_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/DeletedApiKeyInUse'
+                type: array
+                title: Response List Deleted Api Keys In Use Api V1 Auth Api Keys
+                  Deleted In Use Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - OAuth2PasswordBearer: []
+      x-restricted-ci: deny
   /api/v1/auth/api-keys/{key_id}:
     get:
       tags:
@@ -11405,6 +11435,42 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RuntimeSessionSummary'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/runtime-sessions/{runtime_session_id}/end-effect:
+    get:
+      tags:
+      - Account
+      summary: Get Account Runtime Session End Effect
+      description: Say what ending a session would not stop, before anyone ends it.
+      operationId: get_account_runtime_session_end_effect_api_v1_runtime_sessions__runtime_session_id__end_effect_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runtime_session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Runtime Session Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeSessionEndEffect'
         '422':
           description: Validation Error
           content:
@@ -69518,6 +69584,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -69535,6 +69602,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -69570,6 +69638,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -69581,6 +69650,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -69663,6 +69733,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -69694,6 +69765,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -69710,6 +69782,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -69720,6 +69793,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -69730,6 +69804,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -69764,6 +69839,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -78399,6 +78475,40 @@ components:
       - name
       title: DefaultPoolImpactFlow
       description: An enabled flow that names no pool and follows the account default.
+    DeletedApiKeyInUse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        deleted_at:
+          type: string
+          format: date-time
+          title: Deleted At
+        refused_count:
+          type: integer
+          title: Refused Count
+        first_refused_at:
+          type: string
+          format: date-time
+          title: First Refused At
+        last_refused_at:
+          type: string
+          format: date-time
+          title: Last Refused At
+      type: object
+      required:
+      - id
+      - name
+      - deleted_at
+      - refused_count
+      - first_refused_at
+      - last_refused_at
+      title: DeletedApiKeyInUse
+      description: A deleted key that something still tries. Every attempt is refused.
     Delivery:
       properties:
         request_id:
@@ -81706,20 +81816,24 @@ components:
           title: End
         q:
           type: string
+          maxLength: 500
           title: Q
           default: ''
         group_id:
           anyOf:
           - type: string
+            maxLength: 500
             minLength: 1
           - type: 'null'
           title: Group Id
         actor:
           type: string
+          maxLength: 500
           title: Actor
           default: ''
         agent:
           type: string
+          maxLength: 500
           title: Agent
           default: ''
         user_id:
@@ -81758,25 +81872,30 @@ components:
           default: false
         decision:
           type: string
+          maxLength: 500
           title: Decision
           default: ''
         decider:
           type: string
+          maxLength: 500
           title: Decider
           default: ''
         tool_name:
           type: string
+          maxLength: 500
           title: Tool Name
           default: ''
         tool:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 100
           title: Tool
         outcome:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 20
           title: Outcome
@@ -81790,6 +81909,7 @@ components:
         event_type:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 50
           title: Event Type
@@ -95450,6 +95570,12 @@ components:
       properties:
         agent:
           $ref: '#/components/schemas/ManagedAgentSummary'
+        refused_attempts:
+          anyOf:
+          - $ref: '#/components/schemas/RefusedAttempts'
+          - type: 'null'
+          description: Attempts refused since the agent was paused or decommissioned.
+            Null while it is active, and when nothing tried.
         devices:
           items:
             $ref: '#/components/schemas/ManagedAgentDeviceSummary'
@@ -105704,6 +105830,26 @@ components:
       - refresh_token
       title: RefreshRequest
       description: Model for token refresh requests.
+    RefusedAttempts:
+      properties:
+        count:
+          type: integer
+          title: Count
+        first_at:
+          type: string
+          format: date-time
+          title: First At
+        last_at:
+          type: string
+          format: date-time
+          title: Last At
+      type: object
+      required:
+      - count
+      - first_at
+      - last_at
+      title: RefusedAttempts
+      description: Attempts with the keys of an agent since it was stopped.
     RegistrationOptionsResponse:
       properties:
         options:
@@ -112075,6 +112221,40 @@ components:
       - linked
       title: RuntimeSessionDesktopLinkOut
       description: Stored link and whether it matches an endpoint in the account now.
+    RuntimeSessionEndAgent:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        can_pause:
+          type: boolean
+          title: Can Pause
+          default: false
+      type: object
+      required:
+      - id
+      - name
+      title: RuntimeSessionEndAgent
+      description: The agent whose key outlives a session, and who may pause it.
+    RuntimeSessionEndEffect:
+      properties:
+        key_keeps_working:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Key Keeps Working
+          description: True when the agent holds a key this session does not own,
+            so its next call opens the session again. Null when no agent is known.
+        agent:
+          anyOf:
+          - $ref: '#/components/schemas/RuntimeSessionEndAgent'
+          - type: 'null'
+      type: object
+      title: RuntimeSessionEndEffect
+      description: What ending a session would leave running, read before it is ended.
     RuntimeSessionInteraction:
       properties:
         api_usage_id:

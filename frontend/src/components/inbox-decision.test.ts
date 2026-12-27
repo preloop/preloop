@@ -1,3 +1,5 @@
+import { heldCallNews } from '../utils/approvals';
+import { setUndoWindowForTest } from '../approval-hold';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
@@ -14,6 +16,7 @@ import {
 import type { InboxDecision } from './inbox-decision';
 import {
   askedBy,
+  clearTypedReasonsForTest,
   decidedBy,
   decidedLine,
   decidedState,
@@ -130,6 +133,8 @@ describe('inbox-decision', () => {
     buttons(el).find((b) => b.textContent!.trim() === label)!;
 
   beforeEach(() => {
+    setUndoWindowForTest(0);
+    clearTypedReasonsForTest();
     localStorage.setItem('accessToken', 'test-only');
     posts.length = 0;
     resetInboxCountForTest();
@@ -743,6 +748,24 @@ describe('inbox-decision', () => {
       );
       expect(line('x'.repeat(300))).to.contain('x'.repeat(79) + '…”');
       expect(line('Fine', 'approved')).not.to.contain('Fine');
+    });
+
+    it('says the caller disconnected, from a live message too', async () => {
+      const news = heldCallNews({
+        type: 'approval_updated',
+        approval_request_id: 'req-1',
+        status: 'pending',
+        tool_name: 'pay_refund',
+        awaiting_poll: true,
+        rule_context: { caller_left_at: '2027-01-01T00:00:00Z' },
+      })!;
+      expect(news.evidence.caller_left).to.equal(true);
+      const el = await fixture<InboxDecision>(
+        html`<inbox-decision
+          .row=${row({ ...news.evidence })}
+        ></inbox-decision>`
+      );
+      expect(el.shadowRoot!.textContent).to.contain('The caller disconnected');
     });
 
     it('keeps the arguments that tell two calls apart', () => {

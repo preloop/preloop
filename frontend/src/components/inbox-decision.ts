@@ -45,6 +45,8 @@ import {
   type InboxRow,
 } from '../console-inbox-item';
 import { keepRefusal, refusedDecisions } from '../console-refusals';
+import { holdApproval, isHeld, onHeld, undoHeld } from '../approval-hold';
+import { deliberatePressesOnly } from '../utils/deliberate-press';
 import { currentConsoleSession } from '../console-session';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
@@ -120,6 +122,8 @@ export interface ApprovalEvidence {
   status: string;
   /** The agent stopped waiting: approving no longer runs the call. */
   caller_stopped?: boolean;
+  /** The caller disconnected. The call runs when its agent asks again. */
+  caller_left?: boolean;
   /** The agent got the answer "pending": the call runs when it asks again. */
   awaiting_poll?: boolean;
   /** Approved after the agent had gone, so nothing ran. */
@@ -256,6 +260,7 @@ export const STOPPED_WAITING =
   'The agent stopped waiting, so this call will not run';
 
 const RUNS_LATER = 'Runs when the agent asks again';
+const CALLER_LEFT = 'The caller disconnected';
 
 /** Who took part in a decision, as far as this reader may know. */
 function voter(vote: Vote): string {
@@ -362,6 +367,9 @@ export function decidedState(
     : status;
 }
 
+/** A request that left the list, before it is known who decided it. */
+export const GONE = 'gone';
+
 /** One literal chip per decision state; the chip check reads each variant. */
 export function decisionChip(
   status: string,
@@ -419,6 +427,10 @@ export function decisionChip(
     case 'pending':
       return html`<sl-badge class="chip" variant="neutral" pill
         >Your vote</sl-badge
+      >`;
+    case GONE:
+      return html`<sl-badge class="chip" variant="neutral" pill
+        >No longer waiting</sl-badge
       >`;
     case 'waiting':
       return html`<sl-badge class="chip" variant="neutral" pill
@@ -625,8 +637,10 @@ export function requestLine(row: InboxRow): string {
   }
   // Once nobody waits, the deadline ends nothing.
   if (row.state === 'waiting' && !stopped) {
-    if (row.kind === 'approvals' && evidence.awaiting_poll)
+    if (row.kind === 'approvals' && evidence.awaiting_poll) {
+      if (evidence.caller_left) parts.push(CALLER_LEFT);
       parts.push(RUNS_LATER);
+    }
     const left = timeLeft(row.deadline);
     if (left) parts.push(left);
   }
@@ -706,7 +720,7 @@ export function decisionAbout(row: InboxRow): string {
 }
 
 /** Who decided instead, as far as this person may know. */
-async function outcomeOf(row: InboxRow): Promise<InboxRow | undefined> {
+export async function outcomeOf(row: InboxRow): Promise<InboxRow | undefined> {
   try {
     const page = await readInboxPage(
       {
@@ -806,6 +820,26 @@ function refusal(error: unknown): string {
 /** A press this soon after rows moved was aimed at what stood there before. */
 const SETTLE_MS = 600;
 
+let reasons: {
+  cache?: NonNullable<ReturnType<typeof currentConsoleSession>>['cache'];
+  byRow: Map<string, string>;
+} = { byRow: new Map() };
+
+/**
+ * Reasons typed and not sent, one for each request. They outlive the row that
+ * was open, but not the page or the signed-in person.
+ */
+function typedReasons(): Map<string, string> {
+  const cache = currentConsoleSession()?.cache;
+  if (reasons.cache !== cache) reasons = { cache, byRow: new Map() };
+  return reasons.byRow;
+}
+
+/** Test seam: a page that was just opened holds no typed reasons. */
+export function clearTypedReasonsForTest(): void {
+  reasons.byRow.clear();
+}
+
 /** Whether Home shows this row with its actions, and so with a More menu. */
 export function hasMoreMenu(row: InboxRow): boolean {
   return (
@@ -861,6 +895,17 @@ export class InboxDecision extends LitElement {
   @state() private stalePlan = false;
 
   private releaseScope?: () => void;
+  private unwatch?: () => void;
+
+  constructor() {
+    super();
+    deliberatePressesOnly(this);
+  }
+
+  /** An approval given here or on the open row, while Undo is offered. */
+  private get undoable(): boolean {
+    return isHeld(this.row?.id);
+  }
 
   /** Nothing can be pressed: a decision is on its way, or the plan is stale. */
   private get held(): boolean {
@@ -874,6 +919,8 @@ export class InboxDecision extends LitElement {
     if (changed.has('row') && before?.id !== this.row?.id) {
       this.reviewed = false;
       this.way = null;
+      this.reason = typedReasons().get(this.row?.id ?? '') ?? '';
+      this.reasonOpen = !!this.reason;
     }
   }
 
@@ -892,6 +939,7 @@ export class InboxDecision extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.unwatch = onHeld(() => this.requestUpdate());
     this.releaseScope = currentConsoleSession()?.cache.onDispose(() => {
       this.row = undefined;
       this.reason = this.message = this.said = '';
@@ -901,6 +949,7 @@ export class InboxDecision extends LitElement {
 
   disconnectedCallback(): void {
     this.releaseScope?.();
+    this.unwatch?.();
     super.disconnectedCallback();
   }
 
@@ -984,6 +1033,16 @@ export class InboxDecision extends LitElement {
         z-index: 1;
         padding-block: var(--sl-spacing-x-small);
         background: var(--console-surface);
+      }
+      /* On a short screen it would cover the call it is about. */
+      @media (max-height: 500px) {
+        .decision {
+          position: static;
+        }
+      }
+      .undo {
+        font-size: var(--console-text-meta);
+        color: var(--sl-color-neutral-900);
       }
       bounded-content {
         --bounded-content-height: min(38vh, 22rem);
@@ -1182,6 +1241,7 @@ export class InboxDecision extends LitElement {
       !this.isConnected ||
       !evidence ||
       this.busy ||
+      this.undoable ||
       this.stalePlan ||
       !this.row?.eligible ||
       this.reviewOnly ||
@@ -1202,8 +1262,19 @@ export class InboxDecision extends LitElement {
       this.review();
       return;
     }
-    if (approved && !question && performance.now() - this.movedAt < SETTLE_MS) {
-      this.message = 'Check the call, then approve.';
+    // A typed reason is read again before it goes out with a decision.
+    if (!question && this.closed && this.reason.trim()) {
+      await this.askReason();
+      return;
+    }
+    if (
+      !question &&
+      (approved || this.bar) &&
+      performance.now() - this.movedAt < SETTLE_MS
+    ) {
+      this.message = approved
+        ? 'Check the call, then approve.'
+        : 'The list moved. Press Deny again.';
       return;
     }
     const reason = (answer?.comment ?? this.reason).trim();
@@ -1216,13 +1287,22 @@ export class InboxDecision extends LitElement {
     }
     this.busy = approved ? 'approve' : 'deny';
     this.message = '';
+    const chosen = this.chosen;
+    const picked = continueWith(chosen);
     // The place around the row keeps it until the server has answered.
     this.dispatchEvent(
       new CustomEvent('inbox-deciding', { bubbles: true, composed: true })
     );
+    if (approved && !question) {
+      const waiting = holdApproval([id], row.deadline);
+      if (this.undoable) await this.focusUndo();
+      if (!(await waiting).size) {
+        this.busy = null;
+        await this.undone(id);
+        return;
+      }
+    }
     const settle = pendingDecision();
-    const chosen = this.chosen;
-    const picked = continueWith(chosen);
     const options = {
       comment: reason || null,
       selected_option: answer?.selectedOption,
@@ -1239,6 +1319,7 @@ export class InboxDecision extends LitElement {
         rule_context?: { caller_stopped_at?: string } | null;
         continuation?: unknown;
       } | null;
+      typedReasons().delete(id);
       const receipt = receiptOf(result?.continuation);
       // A session that goes on with the decision is not "nothing ran".
       const goesOn =
@@ -1387,6 +1468,42 @@ export class InboxDecision extends LitElement {
     }
   }
 
+  /** Undo takes the place of the pressed button, and its focus. */
+  private async focusUndo(): Promise<void> {
+    if (!this.matches(':focus-within')) return;
+    await this.updateComplete;
+    this.renderRoot
+      .querySelector<HTMLElement>('[data-undo]')
+      ?.focus({ preventScroll: true });
+  }
+
+  /** The approval was taken back before it was sent: all is as before. */
+  private async undone(id: string): Promise<void> {
+    if (!this.isConnected || this.row?.id !== id) return;
+    const event = new CustomEvent('inbox-undone', {
+      detail: { id },
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    if (!this.dispatchEvent(event)) return;
+    await this.updateComplete;
+    this.focusDecision({ preventScroll: true });
+  }
+
+  /** In place of the controls while an approval was not sent yet. */
+  private renderUndo(): unknown {
+    return html`<span class="undo" role="status"
+        >Approving. Nothing has run yet.</span
+      ><sl-button
+        data-undo
+        size="small"
+        aria-label=${`Undo: ${requestTitle(this.row!)}`}
+        @click=${() => undoHeld(this.row!.id)}
+        >Undo</sl-button
+      >`;
+  }
+
   /** The closed row, on Home until it is opened and always in the Inbox. */
   private get closed(): boolean {
     return this.bar || (this.compact && !this.reviewed);
@@ -1419,7 +1536,9 @@ export class InboxDecision extends LitElement {
       needed > 1
         ? `Approve counts as one of the ${needed} approvals it needs.${evidence.awaiting_poll ? ' The call then runs when the agent asks again.' : ''}`
         : evidence.awaiting_poll
-          ? 'Approve lets this call run once, when the agent asks again.'
+          ? evidence.caller_left
+            ? 'The caller disconnected. If you approve, the call runs once, when the agent asks again.'
+            : 'Approve lets this call run once, when the agent asks again.'
           : 'Approve lets this call run once.';
     const plan = this.plan;
     const gone = this.row ? callerGone(this.row, evidence, plan) : '';
@@ -1585,11 +1704,21 @@ export class InboxDecision extends LitElement {
     </button>`;
   }
 
-  private renderReason(evidence: ApprovalEvidence): unknown {
-    if (!this.reasonOpen && !evidence.require_reason) return nothing;
+  /**
+   * The same field before and after somebody else decides, so whoever types
+   * keeps the cursor and the text.
+   */
+  private renderReason(evidence: ApprovalEvidence, late: boolean): unknown {
+    if (
+      late ? !this.reason.trim() : !this.reasonOpen && !evidence.require_reason
+    )
+      return nothing;
     return html`<label for="reason"
-        >Reason
-        ${evidence.require_reason ? '(required)' : '(optional). The agent reads it if you deny.'}</label
+        >${
+          late
+            ? 'Your reason. It was not sent.'
+            : `Reason ${evidence.require_reason ? '(required)' : '(optional). The agent reads it if you deny.'}`
+        }</label
       >
       <textarea
         id="reason"
@@ -1597,6 +1726,7 @@ export class InboxDecision extends LitElement {
         maxlength="2000"
         @input=${(event: Event) => {
           this.reason = (event.target as HTMLTextAreaElement).value;
+          if (this.row) typedReasons().set(this.row.id, this.reason);
           if (this.reason.trim()) this.message = '';
         }}
       ></textarea>`;
@@ -1845,9 +1975,11 @@ export class InboxDecision extends LitElement {
    * focus order matches what is on screen.
    */
   private renderActions(evidence: ApprovalEvidence): unknown {
+    if (this.undoable) return this.renderUndo();
     // The closed row names the step it takes: a call that must be read
     // first offers Review here and Approve only once it is open.
-    const review = this.closed && mustReview(evidence);
+    const review =
+      this.closed && (mustReview(evidence) || !!this.reason.trim());
     const chosen = this.chosen;
     const approve = review
       ? html`<sl-button data-decide size="small" @click=${() => this.review()}
@@ -1931,6 +2063,15 @@ export class InboxDecision extends LitElement {
           The request details are incomplete. Review the case before deciding.
         </p>
         ${evidence.request_id ? html`<div class="actions"><a data-case href=${'/console/approvals/' + encodeURIComponent(evidence.request_id)}>Open case</a></div>` : nothing}`;
+    // A held call that can still be decided here, with everything on show.
+    const open =
+      !decided &&
+      !question &&
+      !this.closed &&
+      row.eligible &&
+      !evidence.own &&
+      !evidence.for_others;
+    const late = decided && this.done === null && !question;
     return html`
       ${
         question
@@ -1950,9 +2091,14 @@ export class InboxDecision extends LitElement {
                 }
               </div>`
       }
+      ${open && !this.compact ? html`<p class="consequence">${this.consequence(evidence)}</p>` : nothing}
+      ${late ? this.renderReadback(evidence) : nothing}
+      ${open || late ? this.renderReason(evidence, late) : nothing}
       ${
         decided
-          ? this.renderReadback(evidence)
+          ? late
+            ? nothing
+            : this.renderReadback(evidence)
           : evidence.own || evidence.for_others
             ? html`<p class="consequence">
                   ${evidence.own ? 'You asked for this call.' : nothing}
@@ -1980,15 +2126,11 @@ export class InboxDecision extends LitElement {
                         ${this.renderActions(evidence)}
                       </div>
                       ${this.renderNext()}`
-                  : html`${this.compact ? nothing : html`<p class="consequence">${this.consequence(evidence)}</p>`}
-                      ${this.renderReason(evidence)}
-                      <div class="decision">
-                        ${this.renderCall(evidence)}
-                        <div class="actions">
-                          ${this.renderActions(evidence)}
-                        </div>
-                        ${this.renderNext()}
-                      </div>`
+                  : html`<div class="decision">
+                      ${this.renderCall(evidence)}
+                      <div class="actions">${this.renderActions(evidence)}</div>
+                      ${this.renderNext()}
+                    </div>`
       }
       ${this.closed || !evidence.prompt_agent_id ? nothing : html`<p class="consequence" data-prompt-line>${claudePromptSettingLink(evidence.prompt_agent_id, currentConsoleSession()?.permissions)}</p>`}
       ${this.message ? html`<div role="alert">${this.message}</div>` : nothing}

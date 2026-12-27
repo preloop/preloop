@@ -87,6 +87,8 @@ import type {
   SessionSearchMode,
   SessionSearchResponse,
   RuntimeSessionSummary,
+  DeletedKeyInUse,
+  RuntimeSessionEndEffect,
   RuntimeSessionUpdateRequest,
   RuntimeSessionActivityListResponse,
   ArtifactSearchResponse,
@@ -4933,6 +4935,17 @@ export async function updateAccountRuntimeSession(
   return response.json();
 }
 
+/** What ending this session would not stop. Read before asking. */
+export async function getRuntimeSessionEndEffect(
+  runtimeSessionId: string
+): Promise<RuntimeSessionEndEffect> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/runtime-sessions/${encodeURIComponent(runtimeSessionId)}/end-effect`
+  );
+  if (!response.ok) throw new Error('Could not check what keeps working');
+  return response.json();
+}
+
 export async function getRuntimeSessionGatewayEvents(
   sessionId: string,
   options:
@@ -5809,6 +5822,16 @@ export async function getApiKeys(): Promise<ApiKey[]> {
     throw new Error('Failed to fetch API keys');
   }
   return response.json();
+}
+
+/** The person's deleted keys that something still tries. */
+export async function getDeletedKeysInUse(): Promise<DeletedKeyInUse[]> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/auth/api-keys/deleted-in-use'
+  );
+  if (!response.ok) throw new Error('Failed to fetch deleted keys');
+  const keys: unknown = await response.json();
+  return Array.isArray(keys) ? keys : [];
 }
 
 /** One server page of API keys, with the counts the list footer needs. */
@@ -10093,16 +10116,23 @@ export function buildApprovalDecisionBody(
 // Refresh a waiting total even when the live connection is unavailable.
 export const APPROVAL_DECIDED = 'preloop-approval-decided';
 
+/** The browser finishes a small request even when the page goes away. */
+const OUTLIVES_PAGE_BYTES = 30_000;
+
 export async function approveRequest(
   requestId: string,
   commentOrOptions?: string | ApprovalDecisionOptions
 ): Promise<any> {
+  const body = JSON.stringify(
+    buildApprovalDecisionBody(true, commentOrOptions)
+  );
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/approval-requests/${requestId}/approve`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildApprovalDecisionBody(true, commentOrOptions)),
+      body,
+      keepalive: body.length < OUTLIVES_PAGE_BYTES,
     }
   );
   if (!response.ok) {
@@ -10180,6 +10210,7 @@ export async function decideApprovalsBatch(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids, approved, comment: comment ?? null }),
+      keepalive: ids.length <= 500,
     }
   );
   if (!response.ok) {

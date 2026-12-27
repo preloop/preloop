@@ -102,7 +102,8 @@ interface Entry extends Tool, Destination {
   copies_on?: number;
   /** What a call really meets because of this row. Absent for several tools. */
   effect?: Effect;
-  effect_reason?: 'tool_off' | 'tool_route' | 'native_route' | null;
+  effect_reason?:
+    'tool_off' | 'tool_route' | 'native_route' | 'earlier_rule' | null;
   mode: string;
   rule?: string;
   rule_id?: string;
@@ -153,6 +154,10 @@ const effects: Record<Effect, string> = {
   none: 'No effect',
 };
 const reasons = {
+  earlier_rule: [
+    'never applies',
+    'An earlier rule of this tool answers every call first. Open the tool to change the order.',
+  ],
   tool_off: ['tool is off', 'The tool is off, so every call is refused.'],
   tool_route: [
     "by the tool's route",
@@ -169,7 +174,8 @@ const outcome = (row: Entry): unknown => {
   if (!row.effect) return wanted;
   const text = effects[row.effect];
   const [note, title] = row.effect_reason
-    ? reasons[row.effect_reason]
+    ? // A newer server may know a reason this page does not.
+      (reasons[row.effect_reason] ?? ['', ''])
     : row.is_enabled
       ? ['', '']
       : [

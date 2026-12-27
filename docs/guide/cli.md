@@ -282,6 +282,8 @@ requests outside the console, configure a notification destination.
 
 **Pause** in the console blocks remote Preloop access and releases the local
 native-tool gate to the editor's own permissions. **Resume** restores that gate.
+While the agent is paused, its page says how many attempts were refused since
+and when the last one was, or that nothing has tried its keys.
 **Decommission** and **Remove** revoke remote access and also release the local
 gate, with instructions to run `preloop agents offboard <agent>`. They cannot
 edit files on your machine. Offboarding restores those files and removes the

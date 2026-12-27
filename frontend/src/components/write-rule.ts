@@ -52,6 +52,7 @@ import {
   type Destination,
   type Draft,
   type Review,
+  type NeverApplies,
   type Result,
   type Rule,
   type Tool,
@@ -173,6 +174,24 @@ export class WriteRule extends LitElement {
         margin-block: 0;
         border-top: 1px solid var(--console-hairline);
         padding-block-start: var(--sl-spacing-medium);
+      }
+      .order-note {
+        margin: 0;
+        padding: var(--sl-spacing-small);
+        border: 1px solid var(--console-hairline);
+        border-radius: var(--sl-border-radius-medium);
+        line-height: 1.55;
+        overflow-wrap: anywhere;
+      }
+      .order-note strong {
+        font-weight: 600;
+        color: var(--sl-color-warning-700);
+      }
+      .order-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        margin-top: var(--sl-spacing-x-small);
       }
       h2:focus {
         outline: none;
@@ -1053,6 +1072,8 @@ export class WriteRule extends LitElement {
         this.receipt = 'Client override saved. Waiting for a real call.';
       else if (!draft.remove && draft.agent_only)
         this.receipt = 'Agent override saved. Waiting for a real call.';
+      const blocked = draft.remove ? null : reviewed.never_applies;
+      if (blocked) this.receipt = 'Rule saved. ' + this.neverApplies(blocked);
       const verified = await send<{ results: Result[] }>(
         '/verify',
         { ...draft, sample_id: reviewed.sample_id },
@@ -1061,12 +1082,25 @@ export class WriteRule extends LitElement {
       if (!(await this.lifetime?.verified()) || signal.aborted) return;
       this.readback = verified.results;
       if (
-        this.readback.length !== reviewed.comparison.length ||
-        this.readback.some(
-          (row, i) =>
-            row.outcome !== reviewed.comparison[i].proposed.outcome ||
-            row.workflow?.id !== reviewed.comparison[i].proposed.workflow?.id
-        )
+        !blocked &&
+        this.readback.length &&
+        this.receipt.includes('verified') &&
+        // A native tool has no test call that could name its rule.
+        this.readback.every((row) => row.rule_id !== undefined) &&
+        !this.readback.some((row) => row.rule_id === this.savedId)
+      )
+        // Read back, but the test call met another rule or none.
+        this.receipt = this.readback.some((row) => row.rule_id)
+          ? 'Rule saved. Another rule decided the test call below, so this one is not tested yet.'
+          : 'Rule saved. It did not decide the test call below, so it is not tested yet.';
+      if (
+        !blocked &&
+        (this.readback.length !== reviewed.comparison.length ||
+          this.readback.some(
+            (row, i) =>
+              row.outcome !== reviewed.comparison[i].proposed.outcome ||
+              row.workflow?.id !== reviewed.comparison[i].proposed.workflow?.id
+          ))
       ) {
         this.receipt =
           'Saved. The current result differs from the preview. Check the active rules and routing.';
@@ -1083,6 +1117,53 @@ export class WriteRule extends LitElement {
     } finally {
       if (!signal.aborted) this.saving = false;
     }
+  }
+  /** Why this rule would not decide any call, in one sentence each. */
+  private neverApplies(blocked: NeverApplies): string {
+    const where =
+      blocked.of > 1
+        ? ` on ${blocked.tools} of ${blocked.of} tools, such as ${blocked.tool}`
+        : '';
+    return `This rule will never apply${where}. “${blocked.rule.description}” answers its calls first.`;
+  }
+  private get canGoFirst(): boolean {
+    return !this.caller && !this.copies;
+  }
+  /** The warning, with the two ways to make the rule count. */
+  private order(review: Review): unknown {
+    const blocked = review.never_applies;
+    if (!blocked)
+      return review.silences?.length
+        ? html`<p class="order-note" data-rule-silences>
+            This rule answers first, so
+            ${review.silences.map((rule) => rule.description).join(', ')} will
+            never apply.
+          </p>`
+        : nothing;
+    return html`<div class="order-note" role="alert" data-never-applies>
+      <strong>${this.neverApplies(blocked)}</strong>
+      <div class="order-actions">
+        ${
+          this.canGoFirst
+            ? html`<sl-button
+                size="small"
+                data-put-first
+                @click=${() => {
+                  this.patch({ position: 0 });
+                  void this.check();
+                }}
+                >Put mine first</sl-button
+              >`
+            : nothing
+        }
+        <sl-button
+          size="small"
+          data-edit-existing
+          href=${'/console/rules/edit?rule=' + encodeURIComponent(blocked.rule.id)}
+          >Edit the existing rule</sl-button
+        >
+      </div>
+    </div>`;
   }
   private async proposal(close = false): Promise<void> {
     if (this.saving || !this.source || this.controller?.signal.aborted) return;
@@ -1688,6 +1769,7 @@ export class WriteRule extends LitElement {
                   ${this.data.approval_behavior && this.data.action === 'require_approval' ? approvalLabels[this.data.approval_behavior] : actions[this.data.action]}${this.source ? ' · Original case ' + this.source.outcome + ' and unchanged' : ''}</small
                 >
                 ${this.caller ? html`<small>${scopedPrecedence}</small>` : nothing}
+                ${this.order(review)}
                 ${this.data.member_decides && this.data.action === 'require_approval' ? html`<small>Decided by ${this.caller?.label === 'Me' ? review.route?.reviewers || 'you' : this.caller?.label}</small>` : nothing}
                 ${review.route ? html`<small>${approvalRouteLabel(review.route.name)} · ${routeText(review.route)}</small>` : nothing}
                 <rule-matches

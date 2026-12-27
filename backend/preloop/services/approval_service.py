@@ -649,6 +649,31 @@ async def _send_android_push_transport(
     return {"success": False, "error": "no_push_transport_configured"}
 
 
+def mcp_call_digest(account_id: Any, arguments: Dict[str, Any]) -> str:
+    """Keyed digest of one call's arguments, to find the same call again.
+
+    Args:
+        account_id: Account of the caller.
+        arguments: The arguments as the agent sent them.
+
+    Returns:
+        The digest. The arguments cannot be read or guessed from it.
+    """
+    from preloop.config import settings
+
+    canonical = json.dumps(
+        [str(account_id), arguments],
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hmac.new(
+        settings.security.secret_key.encode(),
+        b"mcp-approval-call\0" + canonical.encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
 class ApprovalService:
     """Service for handling approval requests."""
 
@@ -1247,19 +1272,7 @@ class ApprovalService:
                 previous_expired_mcp_request,
             )
 
-            from preloop.config import settings
-
-            canonical = json.dumps(
-                [str(account_id), tool_args],
-                sort_keys=True,
-                separators=(",", ":"),
-                ensure_ascii=False,
-            )
-            digest = hmac.new(
-                settings.security.secret_key.encode(),
-                b"mcp-approval-call\0" + canonical.encode(),
-                hashlib.sha256,
-            ).hexdigest()
+            digest = mcp_call_digest(account_id, tool_args)
             rule_context = {**(rule_context or {}), "mcp_call_digest": digest}
             approval_request.rule_context = rule_context
             previous = await previous_expired_mcp_request(
@@ -1919,6 +1932,8 @@ class ApprovalService:
                 )
                 and not approval_request.responses
                 and not (approval_request.rule_context or {}).get("caller_stopped_at")
+                # Nobody waits: the next identical call asks a person again.
+                and not (approval_request.rule_context or {}).get("caller_left_at")
                 and not await self._approvals_frozen(approval_request.account_id)
             ):
                 return await self._auto_approve_without_review(

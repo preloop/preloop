@@ -20,9 +20,21 @@ from preloop.services.external_approval import hide_agent_comment
 logger = logging.getLogger(__name__)
 
 # A list belongs to one MCP call, including any gates in its middleware chain.
-mcp_approval_outcomes: ContextVar[list["ApprovalOutcome"] | None] = ContextVar(
-    "mcp_approval_outcomes", default=None
+mcp_approval_outcomes: ContextVar[list["ApprovalOutcome | PendingApproval"] | None] = (
+    ContextVar("mcp_approval_outcomes", default=None)
 )
+
+
+class PendingApproval(BaseModel):
+    """A call that returned before anybody decided. It has not run."""
+
+    required: Literal[True] = True
+    request_id: str
+    status: Literal["pending"] = "pending"
+    #: The tool that returns the decision and, once approved, runs the call.
+    poll_tool: Literal["get_approval_status"] = "get_approval_status"
+    poll_interval_seconds: int
+    timeout_seconds: int
 
 
 class ApprovalOutcome(BaseModel):

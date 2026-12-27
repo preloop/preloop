@@ -332,6 +332,7 @@ const AUDIT_ACTIONS: Record<string, [string, string]> = {
   runtime_session_created: ['started a session', 'Session start'],
   runtime_session_updated: ['updated a session', 'Session update'],
   runtime_session_ended: ['ended a session', 'Session end'],
+  stopped_key_refused: ['tried a stopped key', 'Refused key'],
   pull_request_opened: ['opened a pull request', 'Pull request'],
   session_content_search: ['searched session content', 'Session search'],
   artifact_search: ['searched artifacts', 'Artifact search'],

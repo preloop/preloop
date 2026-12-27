@@ -1413,7 +1413,11 @@ def caller_waits(request: Any, session_ended: bool, now: datetime) -> bool:
     from preloop.models.crud.console_inbox import POLLING_WINDOW
 
     context = getattr(request, "rule_context", None) or {}
-    if context.get("caller_stopped_at") or context.get("wait_ended_at"):
+    if (
+        context.get("caller_stopped_at")
+        or context.get("caller_left_at")
+        or context.get("wait_ended_at")
+    ):
         return False
     if is_flow_run(request):
         return True
@@ -1452,6 +1456,8 @@ def facts_for_request(
         The facts, or None when a decision continues nothing (a flow run, a
         request without a session).
     """
+    from preloop.models.crud.approval_request import RETRY_WINDOW, joined_by_retry
+
     from preloop.models.crud import crud_runtime_session, session_supervision
     from preloop.services import session_grant
 
@@ -1496,6 +1502,13 @@ def facts_for_request(
             "it is allowed once."
         )
         hold_until = datetime.now(UTC) + timedelta(seconds=session_grant.GRANT_SECONDS)
+        hold_session = target
+    elif joined_by_retry(request):
+        hold_reason = (
+            "If this session comes back and makes the same call within an hour, "
+            "it is allowed once."
+        )
+        hold_until = datetime.now(UTC) + RETRY_WINDOW
         hold_session = target
     else:
         hold_reason = RECORDED_WORDS
@@ -1907,6 +1920,7 @@ def _continue_claimed(
     db: Session, request: Any, user: Any, context: DecisionContext
 ) -> Receipt:
     """Plan and carry out the continuation of a claimed request."""
+    from preloop.models.crud.approval_request import RETRY_WINDOW, joined_by_retry
     from preloop.models.crud import session_supervision
     from preloop.services import human_items, session_grant
 
@@ -1923,6 +1937,9 @@ def _continue_claimed(
     granted_until = None
     if approved and not waiting and not step.record_only:
         granted_until = session_grant.mint(db, request)
+        if granted_until is None and joined_by_retry(request):
+            # The same call takes the approval, without a separate grant.
+            granted_until = datetime.now(UTC) + RETRY_WINDOW
     spawn = None
     if facts.asker is not None and step.action in (RESUME, START):
         spawn = session_supervision.latest_spawns(

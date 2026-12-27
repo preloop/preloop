@@ -693,6 +693,8 @@
   update_api_key_governance_api_v1_auth_api_keys__key_id__governance_put
 - R GET /api/v1/auth/api-keys/count
   count_api_keys_api_v1_auth_api_keys_count_get closed
+- R GET /api/v1/auth/api-keys/deleted-in-use
+  list_deleted_api_keys_in_use_api_v1_auth_api_keys_deleted_in_use_get closed
 - R GET /api/v1/auth/api-usage
   get_api_usage_api_v1_auth_api_usage_get closed
 - P POST /api/v1/auth/complete-onboarding
@@ -1699,6 +1701,8 @@
   search_account_runtime_session_identity_api_v1_runtime_sessions_post closed
 - R GET /api/v1/runtime-sessions/{runtime_session_id}
   get_account_runtime_session_detail_api_v1_runtime_sessions__runtime_session_id__get plain
+- R GET /api/v1/runtime-sessions/{runtime_session_id}/end-effect
+  get_account_runtime_session_end_effect_api_v1_runtime_sessions__runtime_session_id__end_effect_get closed
 - W PATCH /api/v1/runtime-sessions/{runtime_session_id}
   update_account_runtime_session_api_v1_runtime_sessions__runtime_session_id__patch
 - R GET /api/v1/runtime-sessions/{runtime_session_id}/activity

@@ -121,6 +121,34 @@ describe('ConsolePager', () => {
     expect(count.callCount).to.equal(4);
   });
 
+  it('keeps a row somebody is reading in its place once it is gone', async () => {
+    type Row = { id: string; state?: string };
+    let items: Row[] = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+    const pager = new ConsolePager<Row>(
+      cache,
+      { resource: 'agents', sort: 'id' },
+      {
+        page: async () => ({ items, nextCursor: null }),
+        count: async () => ({ total: 3, matched: 3 }) as ConsoleCount,
+      },
+      () => undefined
+    );
+    await pager.refresh();
+    pager.keep = (row) => row.id === 'b';
+    items = [{ id: 'a' }, { id: 'd' }];
+    await pager.refresh();
+    expect(pager.rows.map((row) => row.id)).to.deep.equal(['a', 'b', 'd']);
+    expect(pager.isKept('b')).to.equal(true);
+    expect(pager.isKept('a')).to.equal(false);
+    pager.settleKept('b', { state: 'decided' });
+    expect(pager.rows[1]).to.deep.equal({ id: 'b', state: 'decided' });
+    // Nobody reads it any more.
+    pager.keep = () => false;
+    await pager.refresh();
+    expect(pager.rows.map((row) => row.id)).to.deep.equal(['a', 'd']);
+    pager.disconnect();
+  });
+
   it('ignores a superseded generation and prevents a looping continuation', async () => {
     type Page = CursorPage<{ id: string }>;
     let finish!: (page: Page) => void;

@@ -443,6 +443,100 @@ def test_review_and_order(
         upstream.assert_not_called()
 
 
+def test_a_rule_behind_an_every_call_rule_never_applies(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Review names the rule that answers first, and first place fixes it."""
+    server = _server(db_session, test_user.account_id)
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+    base = dict(ids=[f"{server.id}/refund"], samples=[{}])
+
+    def review(**change: Any) -> dict[str, Any]:
+        read = editor.post(ROOT + "/review", json={**base, **change})
+        assert read.status_code == 200, read.text
+        return read.json()
+
+    def save(**change: Any) -> str:
+        checked = review(**change)
+        done = editor.post(
+            ROOT + "/apply",
+            json={**base, **change, "revision": checked["revision"]},
+        )
+        assert done.status_code == 200, done.text
+        return done.json()["ids"][0]
+
+    allow = dict(action="allow", description="Allow every refund")
+    assert review(**allow)["never_applies"] is None
+    old = save(**allow)
+    hold = dict(
+        action="require_approval",
+        workflow_id=str(flow.id),
+        description="Hold every refund",
+    )
+    behind = review(**hold)
+    assert behind["never_applies"] == {
+        "rule": {"id": old, "description": "Allow every refund", "action": "allow"},
+        "tool": "pay_refund",
+        "tool_id": f"{server.id}/refund",
+        "tools": 1,
+        "of": 1,
+    }
+    assert behind["silences"] == []
+    assert behind["comparison"][0]["proposed"]["rule_id"] == old
+    first = review(**hold, position=0)
+    assert first["never_applies"] is None
+    assert [row["id"] for row in first["silences"]] == [old]
+    # A narrower rule in front leaves the one behind it something to answer.
+    narrow = review(**{**hold, "condition_expression": "args.amount > 5"}, position=0)
+    assert narrow["never_applies"] is None
+    assert narrow["silences"] == []
+
+    new = save(**hold)
+    rows = {r["id"]: r for r in editor.get(ROOT + "/index").json()["items"]}
+    assert (rows[new]["effect"], rows[new]["effect_reason"]) == (
+        "none",
+        "earlier_rule",
+    )
+    assert rows[old]["effect"] == "allowed"
+    assert "answered_first" not in rows[new]
+    # Off or removed, the first rule answers nothing.
+    save(**allow, rule_id=old, is_enabled=False)
+    assert review(**hold, rule_id=new)["never_applies"] is None
+    rows = {r["id"]: r for r in editor.get(ROOT + "/index").json()["items"]}
+    assert rows[new]["effect"] == "held"
+
+
+def test_a_callers_own_rule_is_checked_against_its_own_order(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """General rules come after a caller's rules, so they never silence one."""
+    server = _server(db_session, test_user.account_id)
+    db_session.commit()
+    base: dict[str, Any] = dict(ids=[f"{server.id}/refund"], samples=[{}])
+    mine = dict(member_only=True, member_id=str(test_user.id))
+
+    def save(**change: Any) -> dict[str, Any]:
+        read = editor.post(ROOT + "/review", json={**base, **change})
+        assert read.status_code == 200, read.text
+        done = editor.post(
+            ROOT + "/apply",
+            json={**base, **change, "revision": read.json()["revision"]},
+        )
+        assert done.status_code == 200, done.text
+        return read.json()
+
+    save(action="allow", description="Everybody")
+    assert save(action="allow", description="Mine", **mine)["never_applies"] is None
+    narrow = save(
+        action="deny",
+        description="Large",
+        condition_expression="args.amount > 5",
+        **mine,
+    )
+    assert narrow["never_applies"]["rule"]["description"] == "Mine"
+
+
 def test_class_and_cursor(
     editor: TestClient, db_session: Session, test_user: models.User
 ) -> None:
