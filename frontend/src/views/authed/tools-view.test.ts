@@ -5467,6 +5467,34 @@ describe('ToolsView – suggested rules', () => {
     expect(accessButton(dialog, 'Apply preset')).to.be.undefined;
   });
 
+  it('opens protection for an executor even without a catalog match', async () => {
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
+        connection_state: 'connected',
+      },
+    ];
+    tools = [
+      {
+        ...makeTool('srv-1', 'edge_execute'),
+        upstream_name: 'execute',
+        free_form_code: true,
+        inspection_profile: 'unsupported',
+      },
+    ];
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !(el as any).loading);
+    el.shadowRoot!.querySelector('tools-editor-component')!.dispatchEvent(
+      new CustomEvent('protect-executor', { detail: 'srv-1' })
+    );
+    await waitUntil(
+      () => !!accessDialog(el)?.querySelector('code-rule-presets')
+    );
+    expect(
+      (accessDialog(el)!.querySelector('code-rule-presets') as any).toolName
+    ).to.equal('edge_execute');
+  });
+
   it('waits for explicit inspection after a code-mode OAuth return', async () => {
     servers = [
       {

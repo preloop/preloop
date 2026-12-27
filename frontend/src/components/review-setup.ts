@@ -2550,7 +2550,9 @@ export class ReviewCostCard extends LitElement {
     return html`<div>
       ${
         !a.of
-          ? `No ${review ? 'confirmed reviews' : 'runs'} in the last ${this.days} days.`
+          ? review && a.unknown?.attempts
+            ? `Cannot count the reviews of the last ${this.days} days.`
+            : `No ${review ? 'confirmed reviews' : 'runs'} in the last ${this.days} days.`
           : a.mean == null
             ? subtotal(a, unit)
             : html`<strong style="font-size:var(--console-stat-value)"
@@ -2579,6 +2581,7 @@ export class ReviewCostCard extends LitElement {
                 ${fact('Reviewed pull requests', a.of)}${fact('Attempts', cost.attempts)}${fact('All attempts', estimated(cost.cost))}
               </div>
               ${a.no_review?.attempts ? html`<p class="meta">Attempts that posted no review: ${a.no_review.attempts}, ${estimated(a.no_review.amount)}. They are not in the figure. <a href=${consoleHref('/console/runs?flow_id=' + encodeURIComponent(this.flowId))}>Open runs</a></p>` : nothing}
+              ${a.unknown?.attempts ? html`<p class="meta">Cannot count ${a.unknown.attempts} ${a.unknown.attempts === 1 ? 'attempt' : 'attempts'}, ${estimated(a.unknown.amount)}: no matching record of the posted review. They are not in the figure.</p>` : nothing}
               <p class="meta">
                 One review per pull request, with its retries. Skipped runs cost
                 nothing and are not counted. The setup estimate is separate.

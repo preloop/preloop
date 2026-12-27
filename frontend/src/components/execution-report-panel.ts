@@ -24,6 +24,7 @@ import {
   type FindingRow,
   type ReportHeading,
 } from '../utils/evidence-report';
+import { claimedFindings, renderMissingFindings } from '../utils/review-report';
 import { markdownBodyCss } from '../utils/markdown';
 import {
   EVIDENCE_STATUS_LABEL,
@@ -45,9 +46,15 @@ export class ExecutionReportPanel extends LitElement {
   @property({ attribute: false })
   evidence: EvidenceStatus | null = null;
 
+  /** Where the review was posted, for a run that kept no findings. */
+  @property({ attribute: false })
+  subjectUrl: string | null = null;
+
   @state() private reportHtml = '';
   @state() private headings: ReportHeading[] = [];
   @state() private findings: FindingRow[] = [];
+  /** The run stored a list of findings, even an empty one. */
+  @state() private findingsRead = false;
   @state() private registerHtml = '';
   @state() private members: EvidenceMember[] = [];
   @state() private error: string | null = null;
@@ -186,7 +193,11 @@ export class ExecutionReportPanel extends LitElement {
         : { html: '', headings: [] };
       this.headings = rendered.headings;
       this.reportHtml = rendered.html;
-      this.findings = findings ? parseFindings(JSON.parse(findings)) : [];
+      // Some runs keep their findings in the result, not in a file.
+      this.findings = parseFindings(
+        findings ? JSON.parse(findings) : this.result
+      );
+      this.findingsRead = !!findings || Array.isArray(this.result?.findings);
       this.registerHtml = '';
       if (!parseRegister(this.result).length) {
         const registerPath = this.artifactPath('register');
@@ -277,6 +288,20 @@ export class ExecutionReportPanel extends LitElement {
       ),
     ];
     const summary = findingsSummaryLabel(this.result?.findings_summary);
+    if (!this.findings.length) {
+      const claimed = claimedFindings(this.result);
+      // Nothing is known until the pack has been read.
+      const note =
+        this.loading || this.error
+          ? nothing
+          : claimed === 0 || (this.findingsRead && !claimed)
+            ? html`<p data-testid="findings-none">No findings reported.</p>`
+            : renderMissingFindings(claimed, this.subjectUrl);
+      return html`
+        <h2>Findings</h2>
+        ${note}
+      `;
+    }
     const rows = this.visibleFindings();
     const sortButton = (key: SortKey, label: string) => html`
       <button type="button" @click=${() => this.toggleSort(key)}>

@@ -53,7 +53,7 @@ from preloop.schemas.tool_approval_condition import (
     ConditionTestResponse,
 )
 from preloop.services.mcp_tool_discovery import takes_free_form_code
-from preloop.services.code_call_profiles import resolve_profile
+from preloop.services.code_call_profiles import inspection_profile_name
 from preloop.services.mcp_tool_collisions import (
     warnings_from_loaded,
     exposed_tool_name,
@@ -1137,6 +1137,12 @@ def _list_tools(
             read_only = hints.get("readOnlyHint")
             destructive = hints.get("destructiveHint")
             description = mcp_tool.description or ""
+            profile = inspection_profile_name(
+                server.url,
+                mcp_tool.name,
+                mcp_tool.input_schema,
+                getattr(config, "custom_config", None),
+            )
             tools.append(
                 {
                     "name": exposed_name,
@@ -1152,15 +1158,8 @@ def _list_tools(
                     "destructive_hint": destructive
                     if isinstance(destructive, bool)
                     else None,
-                    "code_inspection": resolve_profile(
-                        server.url,
-                        mcp_tool.name,
-                        mcp_tool.input_schema,
-                        (getattr(config, "custom_config", None) or {}).get(
-                            "code_inspection"
-                        ),
-                    )
-                    is not None,
+                    "code_inspection": profile in {"cloudflare", "fetch"},
+                    "inspection_profile": profile,
                     "free_form_code": takes_free_form_code(
                         mcp_tool.name,
                         mcp_tool.input_schema,

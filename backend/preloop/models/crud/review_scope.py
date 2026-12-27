@@ -366,27 +366,32 @@ def cost_publications(
     *,
     account_id: UUID,
     flow_id: UUID,
-    tracker_id: UUID,
-    provider: str,
+    tracker_id: UUID | None,
+    provider: str | None,
     since: datetime,
     until: datetime,
     limit: int | None = None,
 ) -> Iterable[Any]:
     """Stream publication candidates and their tracker projects in one query.
 
+    A tracker event names its tracker and project, and both must match. A run
+    started from CI or the API names neither, so its row has no project and
+    the caller compares the receipt with the recorded pull request alone.
+
     Args:
         db: Request session.
         account_id: Authorized account.
         flow_id: Visible flow.
-        tracker_id: Account-scoped event source.
-        provider: Expected receipt provider.
+        tracker_id: Account-scoped event source, or None for a flow without one.
+        provider: Expected receipt provider, or None for any.
         since: Earliest case start and publication in the range.
         until: Latest case start and publication in the range.
         limit: Optional candidate bound for legacy readers.
 
     Returns:
-        Matching receipt, trigger event and project rows, oldest first.
+        Matching receipt, trigger event and project (or None), oldest first.
     """
+    from sqlalchemy import and_
     from sqlalchemy.orm import Load, contains_eager
 
     run, receipt = models.FlowExecution, models.ReviewPublicationReceipt
@@ -397,8 +402,8 @@ def cost_publications(
         db.query(receipt, event, project)
         .join(run, run.id == receipt.execution_id)
         .join(models.Flow, models.Flow.id == run.flow_id)
-        .join(project, cast(project.id, String) == event["project_id"].as_string())
-        .join(org, org.id == project.organization_id)
+        .outerjoin(project, cast(project.id, String) == event["project_id"].as_string())
+        .outerjoin(org, org.id == project.organization_id)
         .options(
             contains_eager(project.organization).load_only(org.name),
             Load(project).load_only(project.slug, project.meta_data, project.name),
@@ -408,13 +413,21 @@ def cost_publications(
             run.flow_id == flow_id,
             run.status != "SKIPPED",
             run.start_time.between(since, until),
-            org.tracker_id == tracker_id,
-            event["tracker_id"].as_string() == str(tracker_id),
+            or_(
+                and_(
+                    org.tracker_id == tracker_id,
+                    event["tracker_id"].as_string() == str(tracker_id),
+                ),
+                and_(
+                    event["tracker_id"].as_string().is_(None),
+                    event["project_id"].as_string().is_(None),
+                ),
+            ),
             receipt.account_id == account_id,
             receipt.created_at.between(since, until),
             publication["status"].as_string() == "published",
             publication["receipt_id"].as_string() == cast(receipt.id, String),
-            func.lower(receipt.provider) == provider,
+            func.lower(receipt.provider) == provider if provider else True,
             func.length(func.trim(receipt.provider_review_id)) > 0,
         )
         .order_by(receipt.created_at, receipt.id)

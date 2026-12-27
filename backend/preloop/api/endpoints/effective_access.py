@@ -20,6 +20,8 @@ from preloop.models import models
 from preloop.models.crud import (
     access_samples,
     crud_api_key,
+    crud_mcp_tool,
+    agent_access,
     crud_tool_access_rule,
     managed_agent_auth,
     upstream_connections,
@@ -27,6 +29,9 @@ from preloop.models.crud import (
 )
 from preloop.models.db.session import get_db_session
 from preloop.services.agent_guard import secret_field
+from preloop.services.code_call_inspection import MAX_SOURCE
+from preloop.services.code_call_profiles import JSProfileName, code_argument
+from preloop.services.code_preview import CodePreview
 from preloop.services.draft_access import Example
 from preloop.services.effective_access import (
     MAX_SAMPLES,
@@ -415,6 +420,20 @@ def _subject(
         username=user.username,
         account_id=str(user.account_id),
     )
+    subject, binding = _key_subject(db, user, key)
+    if subject.kind == "member":
+        try:
+            # Always recheck the selected key, even if it appeared in choices.
+            upstream_connections.standalone_principal(db, user.account_id, binding.id)
+        except upstream_connections.ConnectionUnavailableError:
+            raise HTTPException(403, "Choose an active tool-call key.") from None
+    return subject, binding
+
+
+def _key_subject(
+    db: Session, user: models.User, key: models.ApiKey | None
+) -> tuple[Subject, IssuedKey]:
+    """Apply identical ownership and runtime checks to selection and simulation."""
     if key is None or key.account_id != user.account_id or key.user_id != user.id:
         raise HTTPException(404, "API key not found")
     context = key.context_data or {}
@@ -444,11 +463,6 @@ def _subject(
         return Subject(kind="agent", id=str(agent.principal_id)), binding
     if context.get("credential_kind") or context.get("runtime_principal"):
         raise HTTPException(403, "Choose a personal tool-call key.")
-    try:
-        # A detached credential link cannot be treated as a personal key.
-        upstream_connections.standalone_principal(db, user.account_id, key.id)
-    except upstream_connections.ConnectionUnavailableError:
-        raise HTTPException(403, "Choose an active tool-call key.") from None
     return Subject(kind="member", id=str(user.id)), binding
 
 
@@ -532,6 +546,78 @@ def validate_call(
             raise HTTPException(
                 422, "Supply the missing arguments and check their types."
             )
+
+
+class InspectRequest(BaseModel):
+    """Only a saved identity and the source. The tool defines the argument name."""
+
+    model_config = ConfigDict(extra="forbid")
+    subject: Subject | KeySubject
+    tool_id: str = Field(min_length=3, max_length=600)
+    source: str = Field(min_length=1, max_length=MAX_SOURCE, repr=False)
+
+
+class DetectedRequest(BaseModel):
+    """One potential request from static source inspection."""
+
+    method: str
+    path: str
+    resolved: bool
+
+
+class InspectView(BaseModel):
+    """One saved-policy decision with a redaction-safe static reading."""
+
+    preview: PreviewView
+    profile: JSProfileName
+    complete: bool
+    reason: str
+    requests: list[DetectedRequest]
+    redacted: bool
+
+
+@router.post("/inspect")
+def inspect_executor(
+    payload: InspectRequest,
+    request: Request,
+    response: Response,
+    user: models.User = Depends(admin),
+    db: Session = Depends(get_db_session),
+) -> InspectView:
+    """Inspect one script against saved rules without running it or creating a hold."""
+    response.headers["Cache-Control"] = "no-store"
+    if payload.subject.kind == "invitee" or not payload.source.strip():
+        raise HTTPException(422, "Choose an existing caller and supply a script.")
+    subject, issued_key = _subject(
+        db, user, request, SamplesRequest(subject=payload.subject)
+    )
+    try:
+        server_id, name = parse_tool_id(payload.tool_id)
+        if server_id is None:
+            raise PreviewNotFoundError()
+        agent_access.server_metadata(db, user.account_id, server_id)
+        tool = crud_mcp_tool.get_by_server_and_name(db, server_id=server_id, name=name)
+        if tool is None or tool.shadowed:
+            raise PreviewNotFoundError()
+        argument = code_argument(name, tool.input_schema)
+        if not argument:
+            raise HTTPException(409, "The tool no longer accepts a single script.")
+        reading = CodePreview()
+        result = preview_access(
+            db,
+            account_id=user.account_id,
+            subject_kind=subject.kind,
+            subject_id=subject.id,
+            issued_key=issued_key,
+            tool_id=payload.tool_id,
+            arguments={argument: payload.source},
+            inspection=reading,
+        )
+    except LookupError:
+        raise HTTPException(404, "Caller or tool unavailable.") from None
+    except ValueError:
+        raise HTTPException(422, "Unable to preview this call.") from None
+    return InspectView(preview=_view(db, user, result), **asdict(reading))
 
 
 @router.post("/preview")
@@ -663,11 +749,16 @@ def samples(
 
 @router.get("/choices")
 def choices(
+    request: Request,
+    response: Response,
     user: models.User = Depends(admin),
     db: Session = Depends(get_db_session),
     tools_only: bool = False,
+    subjects_only: bool = False,
+    include_keys: bool = False,
 ) -> Choices:
     """List the account's members, agents, clients and discovered tools."""
+    response.headers["Cache-Control"] = "no-store"
     kinds = {"users": "member", "agents": "agent", "clients": "client"}
     subjects = []
     for row in [] if tools_only else tool_sets.assignment_choices(db, user.account_id):
@@ -676,6 +767,18 @@ def choices(
             continue
         subject_id = f"{row['user_id']}:{row['id']}" if kind == "client" else row["id"]
         subjects.append(Choice(kind=kind, id=subject_id, name=row["name"]))
+    if include_keys and not tools_only:
+        require_person(request, user)
+        for key in upstream_connections.preview_key_candidates(db, user):
+            try:
+                _key_subject(db, user, key)
+            except HTTPException as exc:
+                if exc.status_code not in {403, 404}:
+                    raise
+                continue
+            subjects.append(Choice(kind="key", id=str(key.id), name=key.name))
+    if subjects_only:
+        return Choices(subjects=subjects, tools=[])
     tools = [
         Choice(kind="builtin", id=f"builtin/{t['name']}", name=t["name"])
         for t in sorted(BUILTIN_TOOLS, key=lambda t: t["name"])

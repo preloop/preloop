@@ -130,6 +130,9 @@ import {
 import type { SavedSuggestedRule } from '../../api';
 import '../../components/server-rule-suggestions';
 import '../../components/code-rule-presets';
+import '../../components/code-protection-preview';
+import { isUpstreamExecutor } from '../../utils/upstream-executor';
+import { canReviewToolRule } from '../../utils/rule-authority';
 import '../../components/tools-editor-component';
 import {
   clientServers,
@@ -2268,7 +2271,7 @@ export class ToolsView extends LitElement {
 
   private _chooseAccess(
     server: MCPServer,
-    entry: 'choice' | 'preset' | 'return' = 'choice'
+    entry: 'choice' | 'preset' | 'return' | 'protect' = 'choice'
   ) {
     this.accessError = '';
     this.presetOnly = entry === 'preset';
@@ -2279,6 +2282,11 @@ export class ToolsView extends LitElement {
     if (this.presetOnly) {
       this.presetReady = false;
       void this._readInventory(review);
+      return;
+    }
+    if (entry === 'protect') {
+      this.showInspection = true;
+      this.codeModeServerId = server.id;
       return;
     }
     // Code inspection fetches its own suggestions when mounted.
@@ -2658,18 +2666,30 @@ export class ToolsView extends LitElement {
                 .filter((tool) => tool.free_form_code)
                 .map(
                   (tool) =>
-                    html` <code-rule-presets
-                      .editorSession=${this.review}
-                      .serverId=${server.id}
-                      .toolName=${tool.name}
-                      @code-rules-added=${(event: CustomEvent) => {
-                        this._endReview();
-                        if (
-                          this._reportSavedRules(event.detail.results, server)
-                        )
-                          void this.loadData();
-                      }}
-                    ></code-rule-presets>`
+                    html`${
+                        isUpstreamExecutor(tool) &&
+                        tool.upstream_name &&
+                        this.canManageConnections
+                          ? html`<code-protection-preview
+                              .toolId=${server.id + '/' + tool.upstream_name}
+                              .toolName=${tool.name}
+                              .profile=${tool.inspection_profile}
+                              .inspection=${tool.code_inspection === true}
+                            ></code-protection-preview>`
+                          : nothing
+                      }
+                      <code-rule-presets
+                        .editorSession=${this.review}
+                        .serverId=${server.id}
+                        .toolName=${tool.name}
+                        @code-rules-added=${(event: CustomEvent) => {
+                          this._endReview();
+                          if (
+                            this._reportSavedRules(event.detail.results, server)
+                          )
+                            void this.loadData();
+                        }}
+                      ></code-rule-presets>`
                 )
           : nothing
       }
@@ -4499,6 +4519,19 @@ export class ToolsView extends LitElement {
           const server = this.mcpServers.find((row) => row.id === event.detail);
           if (server && this._presetServers().has(server.id))
             this._chooseAccess(server, 'preset');
+        }}
+        @protect-executor=${(e: CustomEvent<string>) => {
+          const server = this.mcpServers.find((item) => item.id === e.detail);
+          if (
+            server &&
+            server.status === 'active' &&
+            this.canConfigure(server) &&
+            canReviewToolRule(this.permissions) &&
+            this.can('view_tools') &&
+            this.can('view_policies') &&
+            this._enabledServerTools(server.id).some(isUpstreamExecutor)
+          )
+            this._chooseAccess(server, 'protect');
         }}
         @choose-access=${(e: CustomEvent<string>) => {
           const server = this.mcpServers.find((item) => item.id === e.detail);

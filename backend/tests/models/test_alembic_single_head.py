@@ -1035,6 +1035,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270309_agent_guides",
         # One nullable self-reference on session_spawn, with its index.
         "20270310_spawn_continued",
+        # Two partial audit log indexes built without blocking writes, again.
+        "20270311_audit_identity",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

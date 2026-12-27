@@ -641,6 +641,32 @@ def test_gateway_requests_list_every_request_with_its_own_count(
     assert literal == []
 
 
+def test_gateway_requests_open_the_same_agent_and_flow_as_breakdowns(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """A Breakdowns count links here, so both must select the same requests."""
+    when = NOW - timedelta(hours=1)
+    reviewer = flow(db_session, test_user)
+    mine = _log(db_session, test_user, when=when, cost=1.0, principal="writer")
+    _log(db_session, test_user, when=when, cost=1.0, principal="other")
+    execution = models.FlowExecution(flow_id=reviewer.id, status="SUCCEEDED")
+    db_session.add(execution)
+    db_session.flush()
+    run = _log(db_session, test_user, when=when, cost=1.0, principal=str(execution.id))
+    run.runtime_principal_type = "flow_execution"
+    run.flow_id, run.flow_execution_id = reviewer.id, execution.id
+    db_session.flush()
+    path = "/api/v1/account/gateway-usage/requests"
+    for params, row in (
+        ({"agent_id": "writer"}, mine),
+        ({"agent_id": "flow_runs"}, run),
+        ({"flow_id": str(reviewer.id)}, run),
+    ):
+        items = client.get(path, params=params).json()["items"]
+        assert [item["api_usage_id"] for item in items] == [str(row.id)], params
+        assert client.get(path + "/count", params=params).json()["count"] == 1
+
+
 def test_gateway_requests_page_newest_first_without_repeats(
     client: Any, db_session: Any, test_user: Any
 ) -> None:

@@ -8,12 +8,15 @@ from sqlalchemy import (
     String,
     and_,
     case,
+    cast,
     func,
     literal,
     literal_column,
     or_,
     select,
     tuple_,
+    union,
+    union_all,
 )
 from sqlalchemy.orm import Session, defer
 
@@ -423,6 +426,10 @@ def inventory(
         columns = {
             "coverage": rows.c.coverage,
             "server": rows.c.source_name,
+            "executors": case(
+                (rows.c.upstream_name.in_(EXECUTOR_NAMES), "0"), else_="1"
+            )
+            + func.lower(rows.c.name).cast(String),
             "kind": rank + func.lower(rows.c.name).cast(String),
         }
     else:
@@ -528,12 +535,60 @@ def inventory(
             row["personal_sign_in_error"] = personal.sign_in_error if personal else None
     if tools:
         about = descriptions(db, [item["id"] for item in result["items"]])
-        # Offer conditional decisions without loading schemas for every row.
-        # Dispatch checks the configured profile and requires approval otherwise.
+        # Only script candidates on this page need schema inspection.
+        profiles = executor_profiles(
+            db,
+            user,
+            [f"{i['source_id']}/{i['upstream_name']}" for i in result["items"]],
+        )
         for item in result["items"]:
+            key = f"{item['source_id']}/{item['upstream_name']}"
+            if key in profiles:
+                item["inspection_profile"] = profiles[key]
             item["code_executor"] = item["upstream_name"] in EXECUTOR_NAMES
             item["description"] = about.get(item["id"], "")
     return {**result, "rules_available": rules}
+
+
+def executor_profiles(
+    db: Session, user: models.User, keys: Sequence[str]
+) -> dict[str, str]:
+    """Resolve public coverage for executors on one page of visible routes."""
+    from preloop.services.code_call_profiles import (
+        EXECUTOR_NAMES,
+        inspection_profile_name,
+    )
+
+    wanted = []
+    for key in keys:
+        server_id, _, name = key.partition("/")
+        if name in EXECUTOR_NAMES and server_id not in {"builtin", "agent"}:
+            wanted.append((UUID(server_id), name))
+    if not wanted:
+        return {}
+    _, routes = _routes(db, user, None, False)
+    server, tool, config = models.MCPServer, models.MCPTool, models.ToolConfiguration
+    rows = db.execute(
+        select(
+            server.id, server.url, tool.name, tool.input_schema, config.custom_config
+        )
+        .select_from(routes)
+        .join(server, server.id == routes.c.source_id)
+        .join(tool, tool.id == routes.c.id)
+        .outerjoin(config, config.id == routes.c.config_id)
+        .where(
+            tuple_(routes.c.source_id, routes.c.upstream_name).in_(wanted),
+            server.account_id == user.account_id,
+        )
+    )
+    profiles = {}
+    for row in rows:
+        profile = inspection_profile_name(
+            row.url, row.name, row.input_schema, row.custom_config
+        )
+        if profile:
+            profiles[f"{row.id}/{row.name}"] = profile
+    return profiles
 
 
 def tool_detail(db: Session, user: models.User, tool_id: UUID) -> dict[str, Any] | None:
@@ -571,8 +626,10 @@ def tool_detail(db: Session, user: models.User, tool_id: UUID) -> dict[str, Any]
         )
         .order_by(r.priority, r.id)
     )
+    key = f"{row['source_id']}/{row['upstream_name']}"
     return {
         **row,
+        "inspection_profile": executor_profiles(db, user, [key]).get(key),
         "access_rules": [dict(item) for item in db.execute(checks).mappings()],
     }
 
@@ -580,9 +637,71 @@ def tool_detail(db: Session, user: models.User, tool_id: UUID) -> dict[str, Any]
 def recent_calls(
     db: Session, user: models.User, server_id: UUID
 ) -> list[dict[str, Any]]:
-    """Never infer source identity from the exposed tool name alone."""
-    log, server = models.AuditLog, models.MCPServer
+    """Read the newest calls recorded for one visible server.
+
+    Never infers source identity from the exposed tool name alone. A shared
+    connection records the server as the owner of the identity it used, a
+    personal one records its connection. Each recorded form is its own bounded
+    index read, so a server without calls costs the same on any log.
+
+    Args:
+        db: Request session.
+        user: Reader; the server must be visible to them.
+        server_id: Server to look up.
+
+    Returns:
+        At most five calls, newest first, without arguments or credentials.
+    """
+    log, server, link = models.AuditLog, models.MCPServer, models.UpstreamConnection
     details = log.details
+    identity = details.op("->")(literal_column("'upstream_identity'"))
+
+    def newest(*match: Any) -> Any:
+        return (
+            select(log.id, log.timestamp)
+            .where(
+                log.account_id == user.account_id,
+                log.action.in_(("tool_call", "policy_deny", "policy_require_approval")),
+                *match,
+            )
+            .order_by(log.timestamp.desc(), log.id.desc())
+            .limit(5)
+        )
+
+    if not db.scalar(
+        select(server.id).where(_visible(db, user), server.id == server_id)
+    ):
+        return []
+    named = func.coalesce(
+        details.op("->>")(literal_column("'mcp_server_id'")),
+        details.op("->")(literal_column("'grant'")).op("->>")(
+            literal_column("'server_id'")
+        ),
+        details.op("->>")(literal_column("'server_id'")),
+        identity.op("->>")(literal_column("'server_id'")),
+    )
+    # Matches ix_audit_case_identity: one expression for both identity forms.
+    route = func.coalesce(
+        identity.op("->>")(literal_column("'connection_id'")),
+        case(
+            (
+                identity.op("->>")(literal_column("'owner_kind'"))
+                == literal_column("'server'"),
+                identity.op("->>")(literal_column("'owner_id'")),
+            )
+        ),
+    )
+    keys = union_all(
+        select(literal(str(server_id)).label("key")),
+        select(cast(link.id, String)).where(link.server_id == server_id),
+    ).cte("keys")
+    routed = newest(route == keys.c.key).correlate(keys).lateral("routed")
+    found = union(
+        select(newest(named == str(server_id)).subquery()),
+        select(routed.c.id, routed.c.timestamp).select_from(
+            keys.join(routed, literal(True))
+        ),
+    ).subquery("found")
     query = (
         select(
             log.id,
@@ -592,31 +711,14 @@ def recent_calls(
             log.resource_id,
             models.User.username.label("actor"),
         )
+        .join(found, found.c.id == log.id)
         .outerjoin(
             models.User,
             and_(
                 models.User.id == log.user_id, models.User.account_id == user.account_id
             ),
         )
-        .where(
-            log.account_id == user.account_id,
-            select(server.id)
-            .where(_visible(db, user), server.id == server_id)
-            .exists(),
-            log.action.in_(("tool_call", "policy_deny", "policy_require_approval")),
-            func.coalesce(
-                details.op("->>")(literal_column("'mcp_server_id'")),
-                details.op("->")(literal_column("'grant'")).op("->>")(
-                    literal_column("'server_id'")
-                ),
-                details.op("->>")(literal_column("'server_id'")),
-                details.op("->")(literal_column("'upstream_identity'")).op("->>")(
-                    literal_column("'server_id'")
-                ),
-            )
-            == str(server_id),
-        )
-        .order_by(log.timestamp.desc(), log.id.desc())
+        .order_by(found.c.timestamp.desc(), log.id.desc())
         .limit(5)
     )
     return [dict(row) for row in db.execute(query).mappings()]
