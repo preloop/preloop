@@ -8,12 +8,15 @@ from sqlalchemy import (
     String,
     and_,
     case,
+    cast,
     func,
     literal,
     literal_column,
     or_,
     select,
     tuple_,
+    union,
+    union_all,
 )
 from sqlalchemy.orm import Session, defer
 
@@ -634,9 +637,71 @@ def tool_detail(db: Session, user: models.User, tool_id: UUID) -> dict[str, Any]
 def recent_calls(
     db: Session, user: models.User, server_id: UUID
 ) -> list[dict[str, Any]]:
-    """Never infer source identity from the exposed tool name alone."""
-    log, server = models.AuditLog, models.MCPServer
+    """Read the newest calls recorded for one visible server.
+
+    Never infers source identity from the exposed tool name alone. A shared
+    connection records the server as the owner of the identity it used, a
+    personal one records its connection. Each recorded form is its own bounded
+    index read, so a server without calls costs the same on any log.
+
+    Args:
+        db: Request session.
+        user: Reader; the server must be visible to them.
+        server_id: Server to look up.
+
+    Returns:
+        At most five calls, newest first, without arguments or credentials.
+    """
+    log, server, link = models.AuditLog, models.MCPServer, models.UpstreamConnection
     details = log.details
+    identity = details.op("->")(literal_column("'upstream_identity'"))
+
+    def newest(*match: Any) -> Any:
+        return (
+            select(log.id, log.timestamp)
+            .where(
+                log.account_id == user.account_id,
+                log.action.in_(("tool_call", "policy_deny", "policy_require_approval")),
+                *match,
+            )
+            .order_by(log.timestamp.desc(), log.id.desc())
+            .limit(5)
+        )
+
+    if not db.scalar(
+        select(server.id).where(_visible(db, user), server.id == server_id)
+    ):
+        return []
+    named = func.coalesce(
+        details.op("->>")(literal_column("'mcp_server_id'")),
+        details.op("->")(literal_column("'grant'")).op("->>")(
+            literal_column("'server_id'")
+        ),
+        details.op("->>")(literal_column("'server_id'")),
+        identity.op("->>")(literal_column("'server_id'")),
+    )
+    # Matches ix_audit_case_identity: one expression for both identity forms.
+    route = func.coalesce(
+        identity.op("->>")(literal_column("'connection_id'")),
+        case(
+            (
+                identity.op("->>")(literal_column("'owner_kind'"))
+                == literal_column("'server'"),
+                identity.op("->>")(literal_column("'owner_id'")),
+            )
+        ),
+    )
+    keys = union_all(
+        select(literal(str(server_id)).label("key")),
+        select(cast(link.id, String)).where(link.server_id == server_id),
+    ).cte("keys")
+    routed = newest(route == keys.c.key).correlate(keys).lateral("routed")
+    found = union(
+        select(newest(named == str(server_id)).subquery()),
+        select(routed.c.id, routed.c.timestamp).select_from(
+            keys.join(routed, literal(True))
+        ),
+    ).subquery("found")
     query = (
         select(
             log.id,
@@ -646,31 +711,14 @@ def recent_calls(
             log.resource_id,
             models.User.username.label("actor"),
         )
+        .join(found, found.c.id == log.id)
         .outerjoin(
             models.User,
             and_(
                 models.User.id == log.user_id, models.User.account_id == user.account_id
             ),
         )
-        .where(
-            log.account_id == user.account_id,
-            select(server.id)
-            .where(_visible(db, user), server.id == server_id)
-            .exists(),
-            log.action.in_(("tool_call", "policy_deny", "policy_require_approval")),
-            func.coalesce(
-                details.op("->>")(literal_column("'mcp_server_id'")),
-                details.op("->")(literal_column("'grant'")).op("->>")(
-                    literal_column("'server_id'")
-                ),
-                details.op("->>")(literal_column("'server_id'")),
-                details.op("->")(literal_column("'upstream_identity'")).op("->>")(
-                    literal_column("'server_id'")
-                ),
-            )
-            == str(server_id),
-        )
-        .order_by(log.timestamp.desc(), log.id.desc())
+        .order_by(found.c.timestamp.desc(), log.id.desc())
         .limit(5)
     )
     return [dict(row) for row in db.execute(query).mappings()]

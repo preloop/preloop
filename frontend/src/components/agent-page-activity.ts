@@ -232,7 +232,7 @@ export class AgentPageActivity extends LitElement {
       </li>`;
     } else if (!activity?.cases.length) {
       body = html`<li class="ap-empty" data-testid="agent-cases-empty">
-        Once this agent acts, its cases appear here.
+        ${activity?.totals?.tool_calls ? html`No call needed a decision in this range. Tool calls: ${activity.totals.tool_calls}.` : 'No calls that needed a decision in this range.'}
       </li>`;
     } else {
       body = html`${activity.cases.map((row) => {

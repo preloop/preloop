@@ -597,6 +597,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A tool server's page lists its recorded calls again, also calls recorded
+  before this version, and names held, expired and cancelled calls as such.
+- The Cost tab of a pull request reviewer counts reviews started from CI. An
+  attempt whose review Preloop cannot match says "Cannot count", never "posted
+  no review".
+- A review run shows its verdict and findings under "What it reported" instead
+  of the model's closing notes, which stay under Output and Transcript. The
+  Report tab reads findings kept in the result, and says so when a run stored
+  none instead of drawing an empty table.
+- Retire on several selected flows no longer fails with an error.
+- A request link in Spend > Breakdowns opens Gateway traffic with the same
+  range, agent or flow. `GET /api/v1/account/gateway-usage/requests` and its
+  `/count` take `agent_id` and `flow_id`.
+- A person's page lists calls made through a signed-in app or a personal key. An
+  agent added with a key is no longer shown as waiting for its first call after
+  a call worked.
 - After Stop during the start of a conversation, the Preloop agent has its tools
   again in the next turn.
 - A tool call that the model wrote out as text is no longer shown as an answer.

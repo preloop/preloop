@@ -8,6 +8,7 @@ import {
   setNewConsoleForTest,
 } from '../utils/console-preferences';
 import '../views/authed/tools-view';
+import { callOutcome } from './server-inventory';
 import type { EffectiveAccessPreview } from './effective-access-preview';
 
 const original = location.href;
@@ -312,5 +313,19 @@ describe('Tool outcomes on a server page', () => {
       )
     );
     expect(deep(host())).to.include('Nothing runs.');
+  });
+});
+
+describe('recorded call outcomes', () => {
+  it('names what happened to each call', () => {
+    const outcome = (status: string, action = 'tool_call') =>
+      callOutcome({ action, status });
+    expect(outcome('success')).to.equal('Allowed');
+    expect(outcome('pending_approval')).to.equal('Held');
+    expect(outcome('success', 'policy_require_approval')).to.equal('Held');
+    expect(outcome('declined')).to.equal('Refused');
+    expect(outcome('success', 'policy_deny')).to.equal('Refused');
+    expect(outcome('expired')).to.equal('Expired');
+    expect(outcome('error')).to.equal('Failed');
   });
 });

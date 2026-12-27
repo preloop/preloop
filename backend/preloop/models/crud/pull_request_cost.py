@@ -256,6 +256,7 @@ def facts(
             func.coalesce(f.is_review, posted).label("review"),
             func.coalesce(rec.confirmed, False).label("posted"),
             rec.created_at.label("posted_at"),
+            posted.label("receipted"),
             flow.name,
             key.label("key"),
             p.state,
@@ -295,6 +296,14 @@ def facts(
         )
     if flow_id:
         q = q.where(f.flow_id == flow_id)
+        if not aggregate:
+            # The gate's own outcome separates "posted nothing" from "no proof".
+            # Read it for one flow only: results are large.
+            outcome = run.result["review_publication"]
+            q = q.outerjoin(run, run.id == f.execution_id).add_columns(
+                outcome["status"].as_string().label("outcome"),
+                outcome["reason"].as_string().label("outcome_reason"),
+            )
     elif not run_id and project_ids is None:
         q = q.where(or_(f.pr_key.is_not(None), posted))
     if project_ids is not None:

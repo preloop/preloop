@@ -247,6 +247,55 @@ def test_current_credential_only(
     assert result["mcp_succeeded"] is False
 
 
+@pytest.mark.parametrize("route", ["tools", "models"])
+def test_a_recorded_call_ends_setup(
+    app: FastAPI,
+    db_session: Session,
+    receipt: models.ManagedAgentCredential,
+    test_user: models.User,
+    route: str,
+) -> None:
+    """An agent added with a key has no enrollment; its calls prove the setup."""
+    from preloop.models.crud import crud_managed_agent_enrollment as enrollments
+
+    client = TestClient(app)
+    path = f"/api/v1/agents/{receipt.managed_agent_id}"
+    account, agent = str(receipt.account_id), str(receipt.managed_agent_id)
+
+    def routes() -> dict[str, set[str]]:
+        return enrollments.recorded_routes(
+            db_session, account_id=account, agent_ids=[agent]
+        )
+
+    _tool(db_session, receipt, False)
+    _usage(db_session, receipt, status_code=404)
+    assert routes() == {}
+    assert client.get(path).json()["agent"]["onboarding_state"] == "incomplete"
+    if route == "tools":
+        _tool(db_session, receipt, True)
+    else:
+        _usage(db_session, receipt)
+        db_session.flush()
+    assert routes() == {agent: {route}}
+    body = client.get(path).json()["agent"]
+    assert body["onboarding_state"] == (
+        "mcp_proxy_only" if route == "tools" else "gateway_only"
+    )
+    assert body["mcp_proxy_configured"] is (route == "tools")
+    # A setup started after those calls has to prove itself again.
+    db_session.add(
+        models.ManagedAgentEnrollment(
+            account_id=receipt.account_id,
+            managed_agent_id=receipt.managed_agent_id,
+            enrollment_type="cli_managed_config",
+            status="cancelled",
+            created_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=1),
+        )
+    )
+    db_session.flush()
+    assert routes() == {}
+
+
 def test_unavailable_binding(
     app: FastAPI,
     db_session: Session,
