@@ -12689,6 +12689,8 @@ export interface SubscriptionRow {
   provider_label: string;
   plan: string | null;
   credential_status: string;
+  /** Whether a person can sign this login in again here, and must. */
+  sign_in?: 'required' | 'available' | null;
   owners: SubscriptionPerson[];
   models: { id: string; name: string }[];
   agents: {
@@ -12744,6 +12746,52 @@ export interface SubscriptionMergePlan {
   keep: SubscriptionMergeLogin;
   retire: SubscriptionMergeLogin[];
   revision: string;
+}
+
+/** A code for OpenAI's sign-in page, and the state that asks about it. */
+export interface CodexSignInCode {
+  verification_url: string;
+  user_code: string;
+  interval: number;
+  expires_at: string;
+  handle: string;
+}
+
+async function postCodexSignIn<T>(
+  loginId: string,
+  suffix = '',
+  body?: unknown
+): Promise<T> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/account/subscriptions/logins/${encodeURIComponent(loginId)}/sign-in${suffix}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }
+  );
+  const answer = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      typeof answer.detail === 'string'
+        ? answer.detail
+        : 'The sign-in could not continue. Try again.'
+    );
+  }
+  return answer as T;
+}
+
+/** Ask OpenAI for a code that signs a stored Codex login in again. */
+export function startCodexSignIn(loginId: string): Promise<CodexSignInCode> {
+  return postCodexSignIn(loginId);
+}
+
+/** Whether the person entered the code; `done` means the login is stored. */
+export function checkCodexSignIn(
+  loginId: string,
+  handle: string
+): Promise<{ status: 'pending' | 'done' }> {
+  return postCodexSignIn(loginId, '/check', { handle });
 }
 
 export async function mergeSubscriptionLogins(

@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/preloop/preloop/cli/internal/api"
 	"github.com/preloop/preloop/cli/internal/testenv"
 	"github.com/spf13/cobra"
 )
@@ -50,6 +49,7 @@ type codexPullFixture struct {
 	serverAccess  string
 	putBodies     []json.RawMessage
 	exportsServed int
+	onExport      func()
 }
 
 func newCodexPullFixture(t *testing.T) *codexPullFixture {
@@ -146,6 +146,9 @@ func (f *codexPullFixture) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(f.marker)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ai-models/model-alpha/credentials/export":
+		if f.onExport != nil {
+			f.onExport()
+		}
 		if f.exportStatus != http.StatusOK {
 			http.Error(w, `{"detail":"unavailable"}`, f.exportStatus)
 			return
@@ -759,17 +762,24 @@ func TestCodexOAuthPullSkipsSingleHolderHost(t *testing.T) {
 	if err := os.Remove(f.authPath); err != nil {
 		t.Fatal(err)
 	}
-	calls := 0
-	prev := newCodexOAuthSyncClient
-	newCodexOAuthSyncClient = func() (*api.Client, error) {
-		calls++
-		return nil, fmt.Errorf("client must not be opened")
+	// The first check reads the marker, to learn whether a sign-in is needed.
+	// Until the next one is due nothing is asked.
+	for range 2 {
+		outcome, err := syncCodexOAuthCredentials(f.agent, f.reload(), false)
+		if err != nil || !outcome.Unchanged {
+			t.Fatalf("outcome=%+v err=%v", outcome, err)
+		}
 	}
-	t.Cleanup(func() { newCodexOAuthSyncClient = prev })
-
-	outcome, err := syncCodexOAuthCredentials(f.agent, f.reload(), false)
-	if err != nil || !outcome.Unchanged || calls != 0 {
-		t.Fatalf("outcome=%+v err=%v calls=%d", outcome, err, calls)
+	markers := 0
+	for _, request := range f.requestLog() {
+		if strings.HasSuffix(request, "/credentials/marker") {
+			markers++
+		} else if !strings.HasPrefix(request, http.MethodGet) {
+			t.Fatalf("unexpected request %s", request)
+		}
+	}
+	if markers != 1 || f.exportsServed != 0 || len(f.putBodies) != 0 {
+		t.Fatalf("markers=%d exports=%d puts=%d", markers, f.exportsServed, len(f.putBodies))
 	}
 	if _, err := os.Stat(f.authPath); !os.IsNotExist(err) {
 		t.Fatal("a host without a local login must not get one written back")

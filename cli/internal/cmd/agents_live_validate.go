@@ -1751,7 +1751,7 @@ func isTerminalSubscriptionValidationError(agent AgentConfig, err error) bool {
 		strings.Contains(message, "subscription authorization is no longer valid")
 }
 
-var terminalSubscriptionRefreshCode = regexp.MustCompile(`\b(invalid_grant|refresh_token_reused|refresh_token_expired|invalid_refresh_token|revoked|token_revoked)\b`)
+var terminalSubscriptionRefreshCode = regexp.MustCompile(`\b(invalid_grant|refresh_token_reused|refresh_token_expired|refresh_token_invalidated|invalid_refresh_token|revoked|token_revoked)\b`)
 
 func subscriptionReconnectCommand(agent AgentConfig) string {
 	name := "Claude Code"

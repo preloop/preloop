@@ -154,6 +154,15 @@ credential Session and close it even on preparation failure. Already-loaded
 usage/runtime rows remain local to the same synchronous accounting worker;
 credential-bearing model rows are replaced with snapshots before summary I/O.
 
+The API process also renews stored Codex logins without traffic
+(`services/codex_login_renewal.py`), once half the access token's lifetime is
+left. It uses the same row lock and at most one attempt per hour while the token
+works. A renewal without an answer leaves the login `active`. A terminal refusal
+is recorded and not repeated, and the secret turns to `error` only when the
+access token no longer works. `services/codex_device_sign_in.py` replaces a login
+through OpenAI's device code. Its state is an encrypted handle held by the
+caller, so any replica can finish the sign-in.
+
 Credential replacement takes the same account-scoped secret row lock and reloads
 committed state before writing. Successful Claude/Codex rotations retain a bounded
 history of 64 consumed refresh-token HMAC-SHA-256 fingerprints in secret metadata,

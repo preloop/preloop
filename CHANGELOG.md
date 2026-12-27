@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A Codex subscription login that ended is restored in one step. The next Codex
+  session or prompt says so and opens the sign-in once, or shows a code on a host
+  without a browser. Plain `codex login` is enough: the next prompt sends the new
+  login to Preloop, also in a session that was already open. **Settings >
+  Subscriptions** and the Inbox item have **Sign in again**, which works from any
+  device.
+- One Inbox item and one notice say "Codex sign-in expired" with the number of
+  waiting flows. Failures the expired login caused are counted there. A runner
+  reports Codex as signed out meanwhile, so routed runs wait and then start.
+- API: `POST /api/v1/account/subscriptions/logins/{id}/sign-in` and `/check`
+  renew a Codex login with OpenAI's device code. Subscriptions carry `sign_in`
+  and the credential marker carries `login_id` and `sign_in_required_since`.
 - Inbox: a decision continues the work (#3597). An open approval, question or
   worker question says what your decision will do: the session that asked reads
   it, the session that started a worker takes it as a prompt, the session that
@@ -591,6 +603,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Codex subscription logins survive sleep and lost connections. Preloop renews
+  its copy at half the token's lifetime, also without traffic. A renewal that
+  times out or is refused no longer ends a login whose access token still works.
+  A newer login on the enrolled machine repairs an ended one, and the Codex
+  sidecar and the runner check for that every minute.
 - After Stop during the start of a conversation, the Preloop agent has its tools
   again in the next turn.
 - A tool call that the model wrote out as text is no longer shown as an answer.

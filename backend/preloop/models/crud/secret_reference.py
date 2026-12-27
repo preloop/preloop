@@ -164,6 +164,35 @@ class CRUDSecretReference(CRUDBase[models.SecretReference]):
                 savepoint.rollback()
             return payload
 
+    def logins_in_use(
+        self, db: Session, *, credential_type: str, account_id: Optional[UUID] = None
+    ) -> list[models.SecretReference]:
+        """List the stored logins of one type that some model uses.
+
+        Args:
+            db: Database session.
+            credential_type: The subscription credential type.
+            account_id: Only this account; None reads every account.
+
+        Returns:
+            Locally stored logins that were not handed back, oldest first.
+        """
+        return (
+            db.query(self.model)
+            .filter(
+                self.model.account_id == account_id
+                if account_id is not None
+                else self.model.account_id.is_not(None),
+                self.model.backend_type == "local_encrypted",
+                self.model.secret_kind == "ai_model_credentials",
+                self.model.meta_data["credential_type"].astext == credential_type,
+                self.model.status.not_in(("return_pending", "handed_back", "revoked")),
+                self.model.ai_models.any(models.AIModel.account_id.is_not(None)),
+            )
+            .order_by(self.model.created_at.asc(), self.model.id.asc())
+            .all()
+        )
+
     def get_for_account(
         self, db: Session, *, secret_id: str, account_id: str
     ) -> Optional[models.SecretReference]:

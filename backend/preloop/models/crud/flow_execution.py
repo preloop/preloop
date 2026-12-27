@@ -7483,6 +7483,32 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
     #: Statuses of runs that wait for a runner and have not started yet.
     WAITING_FOR_RUNNER_STATUSES = ("PENDING", "QUEUED", "INITIALIZING")
 
+    def flows_waiting_for_sign_in(
+        self, db: Session, *, account_id: Any, agent_type: str
+    ) -> int:
+        """Count flows whose queued runs wait for a signed-in agent.
+
+        Args:
+            db: Database session.
+            account_id: Account of the flows.
+            agent_type: The agent the flows run, for example ``codex``.
+
+        Returns:
+            Distinct flows with a run that no runner takes for that reason.
+        """
+        return (
+            db.query(func.count(func.distinct(FlowExecution.flow_id)))
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .filter(
+                Flow.account_id == account_id,
+                Flow.agent_type == agent_type,
+                FlowExecution.status.in_(self.WAITING_FOR_RUNNER_STATUSES),
+                FlowExecution.routing_reason == "harness_signed_out",
+            )
+            .scalar()
+            or 0
+        )
+
     def count_waiting_by_flow(
         self, db: Session, *, flow_ids: List[Any]
     ) -> Dict[str, int]:

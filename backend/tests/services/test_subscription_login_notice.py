@@ -121,6 +121,8 @@ def test_expired_login_is_announced_once_until_a_new_sign_in(
     message = build_credential_rejection_message(notices.call_args.kwargs["data"])
     assert message["subject"] == (
         "Subscription login expired for model 'Subscription model'"
+        if provider == "anthropic"
+        else "Codex sign-in expired."
     )
     assert sign_in in message["text"]
     assert "API key" not in message["text"]

@@ -1,6 +1,8 @@
 import { repeat } from 'lit/directives/repeat.js';
+import '../../../components/codex-sign-in';
 import {
   SOURCE_LABELS,
+  needsSignIn,
   subscriptionMoney,
   subscriptionState,
   windowTone,
@@ -13,6 +15,7 @@ import {
   consoleSessionReady,
   currentConsoleSession,
 } from '../../../console-session';
+import { refreshInboxCount } from '../../../console-inbox-item';
 import { settingsPager, settingsRows } from './settings-list';
 import type { ConsolePager } from '../../../console-paging';
 
@@ -73,6 +76,7 @@ export class SubscriptionsView extends LitElement {
   @state() private loading = true;
 
   @state() private canMerge = false;
+  @state() private canSignIn = false;
   @state() private mergeSeat: string | null = null;
   @state() private preview: SubscriptionMergePlan | null = null;
   @state() private applying = false;
@@ -219,12 +223,14 @@ export class SubscriptionsView extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.addEventListener('signed-in', this.signedIn);
     void this.load();
     const generation = this.generation;
     void getUserProfile()
       .then((profile) => {
         if (this.generation !== generation) return;
         this.canManage = hasPermission(profile.permissions, 'manage_budgets');
+        this.canSignIn = hasPermission(profile.permissions, 'edit_ai_models');
         this.canMerge =
           hasPermission(profile.permissions, 'manage_agents') &&
           hasPermission(profile.permissions, 'manage_budgets');
@@ -246,12 +252,13 @@ export class SubscriptionsView extends LitElement {
     this.editor = undefined;
     this.canManage = false;
     this.opened = this.search = this.mergeError = '';
-    this.canMerge = this.applying = false;
+    this.canMerge = this.canSignIn = this.applying = false;
     this.mergeSeat = this.preview = this.data = null;
     this.error = 'Unavailable in this scope.';
   };
 
   disconnectedCallback(): void {
+    this.removeEventListener('signed-in', this.signedIn);
     this.clear();
     super.disconnectedCallback();
   }
@@ -321,6 +328,19 @@ export class SubscriptionsView extends LitElement {
       this.loading = false;
     }
   }
+
+  /** The one step that restores a Codex login, where this person may do it. */
+  private renderSignIn(row: SubscriptionRow) {
+    return this.canSignIn && row.sign_in
+      ? html`<codex-sign-in login-id=${row.id}></codex-sign-in>`
+      : nothing;
+  }
+
+  private signedIn = async (): Promise<void> => {
+    currentConsoleSession()?.cache.invalidate('seats', 'seats.count');
+    await this.load();
+    void refreshInboxCount();
+  };
 
   private async previewMerge(seatId: string): Promise<void> {
     const generation = this.generation;
@@ -648,12 +668,13 @@ export class SubscriptionsView extends LitElement {
                 : nothing
             }
             ${
-              row.credential_status !== 'active'
+              needsSignIn(row)
                 ? html`<sl-badge class="chip" variant="danger" pill
                     >Needs sign-in again</sl-badge
                   >`
                 : nothing
             }
+            ${this.renderSignIn(row)}
           </div>
         </td>
         <td data-label="Used by">${this.renderUsedBy(row)}</td>
@@ -794,9 +815,7 @@ export class SubscriptionsView extends LitElement {
 
   private renderSeat(row: SeatRow) {
     const { id, group, seat, logins } = row;
-    const active = logins.filter(
-      (login) => login.credential_status === 'active'
-    ).length;
+    const active = logins.filter((login) => !needsSignIn(login)).length;
     const title =
       seat.email ||
       seat.assigned_user?.name ||
@@ -852,8 +871,9 @@ export class SubscriptionsView extends LitElement {
                 html`<section>
                   <strong
                     >${login.models[0]?.name || 'Stored login'} ·
-                    ${login.credential_status === 'active' ? 'Active' : 'Needs sign-in again'}</strong
+                    ${needsSignIn(login) ? 'Needs sign-in again' : 'Active'}</strong
                   >
+                  ${this.renderSignIn(login)}
                   ${login.is_idle ? html`<p>No traffic for ${login.idle_days} days</p>` : nothing}
                   <p>
                     Used by
@@ -903,6 +923,7 @@ export class SubscriptionsView extends LitElement {
         .logins=${logins}
         .manage=${this.canManage}
         .merge=${this.canMerge}
+        .signIn=${this.canSignIn}
         @edit=${(e: CustomEvent<SubscriptionEditor>) => {
           this.editor = e.detail;
         }}

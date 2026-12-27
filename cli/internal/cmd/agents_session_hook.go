@@ -80,6 +80,7 @@ type sessionHookEvent struct {
 	ConversationID string `json:"conversation_id"`
 	Cwd            string `json:"cwd"`
 	Prompt         string `json:"prompt"`
+	TranscriptPath string `json:"transcript_path"`
 }
 
 type sessionStartRequest struct {
@@ -295,6 +296,10 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 	if !sessionHookRegisterOnly(cmd) {
 		defer func() {
 			notice := runSessionSubscriptionSync(source, started, isPrompt)
+			if remaining := sessionSubscriptionSyncBudget - time.Since(started); notice == "" &&
+				source == permissionSourceCodexCLI && remaining >= time.Second {
+				notice = codexSignInNotice(event, remaining)
+			}
 			if compatibilityNotice != "" {
 				notice = compatibilityNotice
 			}

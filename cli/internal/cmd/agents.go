@@ -928,6 +928,10 @@ type localEnrollmentState struct {
 	// OAuth secret for this enrollment, so a marker check is one request.
 	CodexOAuthMergedLoginID string   `json:"codex_oauth_merged_login_id,omitempty"`
 	CodexOAuthSyncModelIDs  []string `json:"codex_oauth_sync_model_ids,omitempty"`
+	// CodexOAuthSignInSince is when Preloop's copy ended, as of the last
+	// marker check, and "" while it works or this machine repaired it.
+	CodexOAuthSignInSince   string `json:"codex_oauth_sign_in_since,omitempty"`
+	CodexOAuthSignInLoginID string `json:"codex_oauth_sign_in_login_id,omitempty"`
 	// ClaudeOAuthCredentialSource identifies the local store selected during
 	// enrollment or sync, without retaining any credential contents.
 	ClaudeOAuthCredentialSource string `json:"claude_oauth_credential_source,omitempty"`
