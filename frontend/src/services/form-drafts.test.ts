@@ -10,7 +10,7 @@ import {
   openFormAddress,
   plainAddress,
   readDraft,
-  withoutSecrets,
+  forStorage,
   writeDraft,
 } from './form-drafts';
 
@@ -174,7 +174,7 @@ describe('form drafts', () => {
 
   it('never stores secrets, keys or credentials', () => {
     // Synthetic values, assembled so that no scanner takes them for real.
-    const secrets = [
+    const samples = [
       'sk-' + 'test0123456789abcdef',
       'ghp_' + '0123456789abcdefghij',
       'xoxb-' + '0123456789-abcdef',
@@ -184,10 +184,10 @@ describe('form drafts', () => {
       '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----',
       '"password": ' + '"correct-horse"',
     ];
-    for (const secret of secrets) {
-      writeDraft('test', 'new', { note: 'before ' + secret + ' after' });
+    for (const sample of samples) {
+      writeDraft('test', 'new', { note: 'before ' + sample + ' after' });
       const raw = sessionStorage.getItem('form-draft:v1:test:new')!;
-      expect(raw, secret).to.not.contain(secret.slice(-9, -1));
+      expect(raw, sample).to.not.contain(sample.slice(-9, -1));
       expect(raw).to.contain(LEFT_OUT);
       expect(readDraft('test', 'new')!.leftOut).to.equal(true);
     }
@@ -208,7 +208,7 @@ describe('form drafts', () => {
       'Basic authentication for the sk-learn-pipelines tool',
       'args.currency == "gbp" && args.max_tokens > 1000',
     ])
-      expect(withoutSecrets({ text })).to.deep.equal({
+      expect(forStorage({ text })).to.deep.equal({
         data: { text },
         leftOut: false,
       });

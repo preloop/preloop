@@ -86,7 +86,7 @@ export function sameOwner(
 }
 
 /** Copy a value without anything that is, or looks like, a secret. */
-export function withoutSecrets<T>(value: T): StoredDraft<T> {
+export function forStorage<T>(value: T): StoredDraft<T> {
   let leftOut = false;
   const copy = (item: unknown): unknown => {
     if (typeof item === 'string') {
@@ -133,7 +133,7 @@ export function writeDraft(
 ): boolean {
   const owner = draftOwner();
   if (!owner) return false;
-  const safe = withoutSecrets(data);
+  const safe = forStorage(data);
   const envelope: Envelope = { owner, data: safe.data };
   if (safe.leftOut) envelope.leftOut = true;
   try {

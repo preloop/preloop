@@ -2,7 +2,7 @@ import {
   claimDrafts,
   draftsOutliveSession,
   trackOwnDraft,
-  withoutSecrets,
+  forStorage,
 } from '../services/form-drafts';
 import { pageCrumb } from './page-crumb';
 import { pageFrameStyles } from '../styles/page-frame';
@@ -297,13 +297,10 @@ export class FlowCreation extends LitElement {
     try {
       if (state.editor)
         state.editor = JSON.stringify(
-          withoutSecrets(JSON.parse(state.editor)).data
+          forStorage(JSON.parse(state.editor)).data
         );
       claimDrafts();
-      sessionStorage.setItem(
-        this.key,
-        JSON.stringify(withoutSecrets(state).data)
-      );
+      sessionStorage.setItem(this.key, JSON.stringify(forStorage(state).data));
       this.storageError = false;
     } catch {
       this.storageError = true;

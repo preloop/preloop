@@ -2,7 +2,7 @@ import {
   claimDrafts,
   draftsOutliveSession,
   trackOwnDraft,
-  withoutSecrets,
+  forStorage,
 } from '../../services/form-drafts';
 import { failureText } from '../../utils/save-failure';
 import { visibleLine, visibleText } from '../../utils/visible-text';
@@ -1228,7 +1228,7 @@ export class ToolRulePage extends LitElement {
       sessionStorage.setItem(
         this.storageKey,
         JSON.stringify({
-          draft: withoutSecrets(this.draft).data,
+          draft: forStorage(this.draft).data,
           review: this.reviewKey(this.draft),
         })
       );
