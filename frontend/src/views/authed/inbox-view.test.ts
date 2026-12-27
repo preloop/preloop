@@ -1,5 +1,9 @@
 import { setUndoWindowForTest } from '../../approval-hold';
-import { bulkGroups } from '../../console-inbox-bulk';
+import {
+  bulkGroups,
+  selectable,
+  selectedByAll,
+} from '../../console-inbox-bulk';
 import { clearTypedReasonsForTest } from '../../components/inbox-decision';
 import { INBOX_CHANGED_EVENT } from '../../console-inbox-item';
 import { putAwayRefusal, refusedDecisions } from '../../console-refusals';
@@ -3616,6 +3620,22 @@ describe('Inbox, the routed queue', () => {
       ).to.include('1 left out: read it first.');
       // Its own checkbox still takes it.
       expect(checkboxes(view)).to.have.length(3);
+    });
+
+    it('leaves every approval that offers Review out of Select all', () => {
+      const plain = refund(1, 12);
+      expect(selectedByAll(plain)).to.equal(true);
+      for (const extra of [
+        { require_reason: true },
+        { can_approve: false },
+        { own: true, can_approve: false },
+        { arguments: { note: 'x'.repeat(2000) } },
+        { question: 'Which region?', high_risk: undefined },
+      ]) {
+        const row = { ...refund(2, 12, extra), can_dismiss: true };
+        expect(selectable(row), JSON.stringify(extra)).to.equal(true);
+        expect(selectedByAll(row), JSON.stringify(extra)).to.equal(false);
+      }
     });
 
     it('puts what stands out first and alike calls together', () => {

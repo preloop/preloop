@@ -13,7 +13,7 @@ import {
   reportRefusal,
 } from '../../components/inbox-decision';
 import '../../components/work-case';
-import { holdApproval, isHeld, undoHeld } from '../../approval-hold';
+import { holdApproval, isHeld, onHeld, undoHeld } from '../../approval-hold';
 import { deliberatePressesOnly } from '../../utils/deliberate-press';
 import type { CaseStep, ChipTone } from '../../components/work-case';
 import {
@@ -176,9 +176,12 @@ export class ApprovalView extends AuthedElement {
     deliberatePressesOnly(this);
   }
 
-  /** An approval given here that was not sent yet. */
-  @state()
-  private undoable = false;
+  private stopHeld?: () => void;
+
+  /** An approval of the shown request that was not sent yet. */
+  private get undoable(): boolean {
+    return isHeld(`approval:${this.requestId}`);
+  }
 
   /** In place of Approve and Deny while Undo is offered. */
   private renderUndo(slot?: string) {
@@ -908,6 +911,7 @@ export class ApprovalView extends AuthedElement {
 
   connectedCallback() {
     super.connectedCallback();
+    this.stopHeld = onHeld(() => this.requestUpdate());
     if (isNewConsole() && !this.publicOnly)
       document.title = pageTitle('Approval case');
     // Extract requestId from URL if not set. The console route
@@ -962,6 +966,7 @@ export class ApprovalView extends AuthedElement {
     super.disconnectedCallback();
     // Disconnect from WebSocket when view is destroyed
     this.unsubscribe?.();
+    this.stopHeld?.();
     this.stopTicking();
   }
 
@@ -1374,6 +1379,7 @@ export class ApprovalView extends AuthedElement {
           !this.isPendingQuestionOrCall() ||
           (action === 'approve' && this.caseData?.can_approve === false))) ||
       this.submitting ||
+      this.undoable ||
       this.reconciliationRequired
     )
       return;
@@ -1479,27 +1485,23 @@ export class ApprovalView extends AuthedElement {
       return;
     }
 
+    let held = false;
     if (action === 'approve' && !this.isQuestion) {
       const waiting = holdApproval(
         [`approval:${requestId}`],
         this.approvalRequest.expires_at ?? null
       );
-      this.undoable = isHeld(`approval:${requestId}`);
-      if (this.undoable) {
+      held = this.undoable;
+      if (held) {
         await this.updateComplete;
         this.renderRoot
           .querySelector<HTMLElement>('[data-undo]')
           ?.focus({ preventScroll: true });
       }
       const going = await waiting;
-      // The page may show another request by now. This one still goes out.
-      if (
-        generation === this.requestGeneration &&
-        requestId === this.requestId
-      ) {
-        this.undoable = false;
-        if (!going.size) this.submitting = false;
-      }
+      // The page may show another request by now, or this one again. The
+      // approval still goes out.
+      if (requestId === this.requestId) this.submitting = going.size > 0;
       if (!going.size) return;
     }
 
@@ -1594,6 +1596,9 @@ export class ApprovalView extends AuthedElement {
     } finally {
       if (generation === this.requestGeneration && requestId === this.requestId)
         this.submitting = false;
+      // The person left and came back meanwhile: read what became of it.
+      else if (held && requestId === this.requestId && this.isConnected)
+        void this.loadApprovalRequest();
     }
   }
 

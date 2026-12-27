@@ -2089,8 +2089,6 @@ HANDED_OFF_AT = "handed_off_at"
 CALL_DIGEST = "mcp_call_digest"
 #: How long after an approval the repeated call may still collect it.
 RETRY_WINDOW = timedelta(hours=1)
-#: No approval window is longer, so older requests are never still open.
-_RETRY_LOOKBACK = timedelta(days=8)
 
 
 def joined_by_retry(request: Any) -> bool:
@@ -2247,13 +2245,18 @@ async def left_call(
     asker = [row.managed_agent_id.is_not_distinct_from(managed_agent_id)]
     if managed_agent_id is None or same_key:
         asker.append(row.api_key_id == api_key_id)
+    from preloop.config import settings
+
     now = datetime.utcnow()
+    # No request is open for longer than this, so none that still counts is
+    # older. It keeps the search within the index on the time asked.
+    oldest = timedelta(seconds=int(settings.approval_max_window_seconds)) + RETRY_WINDOW
     found: Optional[UUID] = await db.scalar(
         select(row.id)
         .where(
             row.account_id == account_id,
             row.status.in_(("pending", "approved")),
-            row.requested_at >= now - _RETRY_LOOKBACK,
+            row.requested_at >= now - oldest,
             row.tool_name == tool_name,
             row.tool_configuration_id == tool_configuration_id,
             row.approval_workflow_id == approval_workflow_id,

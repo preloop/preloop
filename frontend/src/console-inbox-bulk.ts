@@ -51,14 +51,15 @@ export function selectable(row: InboxRow): boolean {
 }
 
 /**
- * Whether Select all takes a row. A call whose own row offers Review, not
- * Approve, has to be read first, so only its own checkbox selects it.
+ * Whether Select all takes a row. An approval whose own row offers Review, not
+ * Approve, has to be read first, so only its own checkbox selects it. That is
+ * also true when the selection can only be dismissed.
  */
 export function selectedByAll(row: InboxRow): boolean {
   return (
     selectable(row) &&
     !(
-      bulkKind(row) === 'approval' &&
+      row.kind === 'approvals' &&
       mustReview(row.evidence as unknown as ApprovalEvidence)
     )
   );

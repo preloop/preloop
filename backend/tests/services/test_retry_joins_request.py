@@ -246,6 +246,28 @@ async def test_an_old_approval_is_not_used(
     assert await hang_up(shop) != first
 
 
+@pytest.mark.parametrize("approved", [False, True])
+async def test_a_retry_joins_a_request_with_a_long_window(
+    approval_db_engine: Engine, shop: dict[str, Any], approved: bool
+) -> None:
+    """A window may last 30 days, and its request is found until the end."""
+    first = await hang_up(shop)
+    if approved:
+        await approve(first)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with Session(approval_db_engine) as db:
+        row = db.get(models.ApprovalRequest, first)
+        row.requested_at = now - timedelta(days=29, hours=23)
+        row.expires_at = now + timedelta(hours=1)
+        db.commit()
+    retry = call(shop)
+    if not approved:
+        await asyncio.sleep(0.5)
+        await approve(first)
+    assert (await asyncio.wait_for(retry, 10))[0] is True
+    assert len(rows(approval_db_engine, shop)) == 1
+
+
 async def test_a_call_told_to_ask_again_is_joined_by_its_retry(
     approval_db_engine: Engine, shop: dict[str, Any]
 ) -> None:

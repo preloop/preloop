@@ -1101,6 +1101,63 @@ describe('ApprovalView', () => {
       await waitUntil(() => !!decisionCall('approve'));
     });
 
+    it('keeps Undo with its own request when another one opens', async () => {
+      setUndoWindowForTest(400);
+      const element = await renderRequest(pendingRequest());
+      const root = element.shadowRoot!;
+      fetchStub
+        .withArgs('/api/v1/approval-requests/req-2')
+        .resolves(json(pendingRequest({ id: 'req-2' })));
+      const show = async (id: string) => {
+        element.requestId = id;
+        await element.updateComplete;
+        await waitUntil(() => !(element as any).loading);
+        await element.updateComplete;
+      };
+      root.querySelector<HTMLElement>('.approve')!.click();
+      await waitUntil(() => root.querySelector('[data-undo]'));
+
+      await show('req-2');
+      expect(root.querySelector('[data-undo]'), 'on the other').to.equal(null);
+      expect(root.querySelector('.approve')).to.not.equal(null);
+
+      await show('req-1');
+      expect(root.querySelector('[data-undo]'), 'back again').to.not.equal(
+        null
+      );
+      expect(root.querySelector('.approve')).to.equal(null);
+      const reads = () =>
+        fetchStub
+          .getCalls()
+          .filter((c) => /approval-requests\/req-1$/.test(String(c.args[0])))
+          .length;
+      const before = reads();
+      await waitUntil(() => !!decisionCall('approve'));
+      await waitUntil(() => reads() > before, 'the outcome was not read');
+      await waitUntil(() => !root.querySelector('[data-undo]'));
+    });
+
+    it('takes it back after the person left and returned', async () => {
+      setUndoWindowForTest(400);
+      const element = await renderRequest(pendingRequest());
+      const root = element.shadowRoot!;
+      root.querySelector<HTMLElement>('.approve')!.click();
+      await waitUntil(() => root.querySelector('[data-undo]'));
+      fetchStub
+        .withArgs('/api/v1/approval-requests/req-2')
+        .resolves(json(pendingRequest({ id: 'req-2' })));
+      for (const id of ['req-2', 'req-1']) {
+        element.requestId = id;
+        await element.updateComplete;
+        await waitUntil(() => !(element as any).loading);
+      }
+      await waitUntil(() => root.querySelector('[data-undo]'));
+      root.querySelector<HTMLElement>('[data-undo]')!.click();
+      await waitUntil(() => root.querySelector('.approve'));
+      await aTimeout(450);
+      expect(decisionCall('approve')).to.equal(undefined);
+    });
+
     it('still sends it when the person opens another page', async () => {
       setUndoWindowForTest(100);
       const element = await renderRequest(pendingRequest());
