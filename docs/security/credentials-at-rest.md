@@ -157,6 +157,9 @@ tracked as follow-up work.
 | `api_key.key_prefix` | Not a secret: display prefix | `20260307_add_hashed_api_key_support` |
 | `api_key.credential_type` | Not a secret: metadata | `20261004_ci_principal` |
 | `api_key.credential_version` | Not a secret: metadata | `20261004_ci_principal` |
+| `refused_credential.key_hash` | SHA-256 hash of a stopped or deleted key, the same as `api_key.key_hash`. Used only to count refused attempts | `20270311_refused_credential` |
+| `refused_credential.api_key_id` | Not a secret: identifier | `20270311_refused_credential` |
+| `refused_credential.key_name` | Not a secret: the name its owner gave the key | `20270311_refused_credential` |
 | `api_usage.api_key_id` | Not a secret: foreign key | `20260309_add_gateway_usage_fields` |
 | `api_usage.prompt_tokens` | Not a secret: count, type or timestamp | `20260309_add_gateway_usage_fields` |
 | `api_usage.completion_tokens` | Not a secret: count, type or timestamp | `20260309_add_gateway_usage_fields` |

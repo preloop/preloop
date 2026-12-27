@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270311_refused_credential"
-down_revision = "20270310_spawn_continued"
+down_revision = "20270313_mcp_code_flows"
 branch_labels = None
 depends_on = None
 
