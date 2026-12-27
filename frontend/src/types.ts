@@ -1263,6 +1263,15 @@ export interface AccountManagedAgentListResponse {
   items: ManagedAgentSummary[];
 }
 
+/** How a tools-only agent connects. Never its key, which is shown once. */
+export interface ManagedAgentToolSetup {
+  /** Relative address; null once the agent left the tool set it came with. */
+  endpoint: string | null;
+  last_used_at: string | null;
+  /** Only for the person who created the agent: reopens the setup check. */
+  operation_id: string | null;
+}
+
 export interface ManagedAgentDetailResponse {
   agent: ManagedAgentSummary;
   /** A runtime access refusal applies to previously loaded pages too. */
@@ -1280,6 +1289,8 @@ export interface ManagedAgentDetailResponse {
    * fleet read access.
    */
   devices?: ManagedAgentDevice[];
+  /** Only for a tools-only agent the reader may manage. */
+  tool_setup?: ManagedAgentToolSetup | null;
 }
 
 export interface ManagedAgentDevice {

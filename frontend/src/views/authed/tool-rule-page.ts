@@ -1,3 +1,10 @@
+import {
+  claimDrafts,
+  draftsOutliveSession,
+  trackOwnDraft,
+  forStorage,
+} from '../../services/form-drafts';
+import { failureText } from '../../utils/save-failure';
 import { visibleLine, visibleText } from '../../utils/visible-text';
 import { disclose } from '../../console-motion';
 import { routeChoiceLabel } from '../../utils/approval-route-choice';
@@ -423,6 +430,8 @@ export class ToolRulePage extends LitElement {
 
   async onBeforeLeave(location: RouterLocation, commands: RouterCommands) {
     if (this.saving) return commands.prevent();
+    // The session ended: the same person can go on after signing in.
+    if (draftsOutliveSession()) return;
     if (
       legacyConsolePath(location.pathname) === '/console/rule-editor' &&
       journeyId(location.searchParams) === this.session
@@ -490,6 +499,7 @@ export class ToolRulePage extends LitElement {
   }
 
   private storageKey = '';
+  private untrack?: () => void;
   private storageWarning = '';
   private params = new URLSearchParams();
   @state() private builtin = false;
@@ -557,6 +567,8 @@ export class ToolRulePage extends LitElement {
   disconnectedCallback(): void {
     this.review?.dispose();
     this.releaseScope?.();
+    this.untrack?.();
+    this.untrack = undefined;
     this.ready = false;
     window.removeEventListener('beforeunload', this.beforeUnload);
     this.loadVersion++;
@@ -566,6 +578,7 @@ export class ToolRulePage extends LitElement {
 
   private async load(renewed = false): Promise<void> {
     const version = ++this.loadVersion;
+    this.untrack ??= trackOwnDraft(() => this.storageKey);
     this.bindReview();
     const cache = currentConsoleSession()?.cache;
     this.ready = false;
@@ -991,9 +1004,12 @@ export class ToolRulePage extends LitElement {
         const raw = sessionStorage.getItem(this.storageKey);
         if (raw) {
           const recovery = JSON.parse(raw);
-          if (recovery.review === this.reviewKey(recovery.draft))
+          if (recovery.review === this.reviewKey(recovery.draft)) {
             saved = recovery.draft;
-          else
+            if (recovery.leftOut)
+              this.storageWarning =
+                'Your draft is back. Passwords and keys are never kept. Enter them again.';
+          } else
             this.storageWarning =
               'The saved draft is out of date. Review the current rule.';
         }
@@ -1195,17 +1211,19 @@ export class ToolRulePage extends LitElement {
     }
   }
   private reviewKey(draft: RuleDraft): string {
-    return JSON.stringify([
+    const seen = [
       this.identity,
       this.anchor?.id,
       draft.target === 'tool'
         ? draft.keys.map((key) => {
             const tool = this.byKey.get(key);
-            return tool && toolSnapshot(tool);
+            return tool && JSON.parse(toolSnapshot(tool));
           })
         : this.storedModel,
       this.workflows.find((flow) => flow.id === draft.workflow)?.name,
-    ]);
+    ];
+    // Saved conditions are stored with the draft, so they are filtered too.
+    return JSON.stringify(forStorage(seen).data);
   }
 
   private persist(): void {
@@ -1217,10 +1235,13 @@ export class ToolRulePage extends LitElement {
         sessionStorage.removeItem(this.storageKey);
         return;
       }
+      claimDrafts();
+      const { data, leftOut } = forStorage(this.draft);
       sessionStorage.setItem(
         this.storageKey,
         JSON.stringify({
-          draft: this.draft,
+          draft: data,
+          leftOut,
           review: this.reviewKey(this.draft),
         })
       );
@@ -2060,7 +2081,7 @@ export class ToolRulePage extends LitElement {
       this.error =
         (completed.size
           ? completed.size + ' saved. Only the remaining tools are selected. '
-          : '') + (error instanceof Error ? error.message : String(error));
+          : '') + failureText(error);
     } finally {
       if (this.current(version)) this.saving = false;
     }

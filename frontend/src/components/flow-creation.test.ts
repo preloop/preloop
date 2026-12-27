@@ -1,6 +1,8 @@
 import { expect, fixture, html, waitUntil, nextFrame } from '@open-wc/testing';
 import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { invalidateApiCaches } from '../api';
+import { memberToken } from '../test-helpers/member-token';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
 import { setNewConsoleForTest } from '../utils/console-preferences';
@@ -135,6 +137,7 @@ describe('New flow', () => {
   let read: () => Response;
   let preview: () => Response;
   let failChoices: boolean;
+  let runs: string[];
   let reviewState: string;
   let empty = false;
   let profile: string[] | null;
@@ -152,6 +155,7 @@ describe('New flow', () => {
     writes = [];
     drafts = [];
     failChoices = false;
+    runs = ['2027-01-04T09:00:00Z'];
     reviewState = 'uncovered';
     empty = false;
     profile = null;
@@ -235,7 +239,7 @@ describe('New flow', () => {
           return json({
             description: 'Weekly',
             timezone: 'UTC',
-            next_run_times: [],
+            next_run_times: runs,
           });
         if (path.endsWith('/agents')) return json({ items: [] });
         if (path.endsWith('/trackers'))
@@ -478,6 +482,26 @@ describe('New flow', () => {
       wizard.shadowRoot!.textContent!.includes('Saved paused.')
     );
     expect(writes).length(1);
+  });
+  it('does not go on with a schedule that can never fire', async () => {
+    runs = [];
+    const wizard = await start('?preset_id=weekly');
+    const form = await editor(wizard);
+    next(wizard);
+    await waitUntil(() =>
+      form.shadowRoot!.textContent!.includes('This schedule never fires.')
+    );
+    // The form's own message is far below: say it beside the schedule too.
+    const schedule = q(form, 'schedule-config-editor');
+    await waitUntil(() => !!q(schedule, '[role=alert]'));
+    expect(q(schedule, '[role=alert]').textContent).to.contain(
+      'Choose a day and time that exist.'
+    );
+    expect(q(wizard, 'preloop-flow-form')).to.exist;
+    expect(drafts).empty;
+    runs = ['2027-01-04T09:00:00Z'];
+    await review(wizard);
+    expect(drafts).length(1);
   });
   it('keeps schedule payload and the same editor on Back, then resumes a changed prompt on reload', async () => {
     const wizard = await start('?preset_id=weekly');
@@ -781,6 +805,26 @@ describe('New flow', () => {
     await nextFrame();
     expect(q(wizard, 'flow-choice-list')).not.to.exist;
     expect(JSON.stringify(sessionStorage)).not.contains('Draft name');
+  });
+  it('keeps the draft for the same person when the session ends', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const wizard = await start('?preset_id=weekly');
+    const form = await editor(wizard);
+    const key = 'sk-' + 'test0123456789abcdef';
+    input(q(form, '.prompt'), 'Resume my edits with ' + key);
+    await nextFrame();
+    expect(JSON.stringify(sessionStorage)).not.contains(key);
+    localStorage.removeItem('accessToken');
+    cache.dispose();
+    expect(await wizard.confirmLeave()).true;
+    wizard.remove();
+    expect(JSON.stringify(sessionStorage)).contains('Resume my edits');
+    localStorage.setItem('accessToken', memberToken(2));
+    invalidateApiCaches();
+    expect(JSON.stringify(sessionStorage)).contains('Resume my edits');
+    localStorage.setItem('accessToken', memberToken(3, 'somebody-else'));
+    invalidateApiCaches();
+    expect(JSON.stringify(sessionStorage)).not.contains('Resume my edits');
   });
   it('refuses a reader without fetching hidden choices', async () => {
     profile = ['view_flows'];

@@ -1,3 +1,4 @@
+import '@shoelace-style/shoelace/dist/components/input/input.js';
 import { selectArrowStyles } from '../styles/page-frame';
 import { approvalRouteLabel } from '../utils/approval-route-label';
 import { toolLabel } from '../utils/tool-label';
@@ -461,7 +462,54 @@ export class RuleMatches extends LitElement {
 /** A bounded, searchable selector sharing the collection's authorized pages. */
 @customElement('rule-picker')
 export class RulePicker extends LitElement {
-  static styles = ruleStyles;
+  static styles = [
+    ...ruleStyles,
+    css`
+      [data-results] {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        max-height: 16rem;
+        overflow: auto;
+        border: 1px solid var(--console-hairline);
+        border-radius: var(--sl-border-radius-medium);
+      }
+      [data-results] li + li {
+        border-top: 1px solid var(--console-hairline);
+      }
+      [data-result] {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        width: 100%;
+        min-height: var(--target);
+        padding-inline: var(--sl-spacing-small);
+        text-align: start;
+        overflow-wrap: anywhere;
+        background: none;
+        border: 0;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      [data-result]:disabled {
+        cursor: default;
+        opacity: 0.6;
+      }
+      [data-result]:focus-visible {
+        outline: var(--sl-focus-ring);
+        outline-offset: -3px;
+      }
+      [data-result]:hover:not(:disabled) {
+        background: var(--console-hover-tint);
+      }
+      [data-found] {
+        margin-block: var(--sl-spacing-2x-small);
+        color: var(--console-meta-color);
+      }
+    `,
+  ];
   @property({ attribute: false }) session!: ConsoleSession;
   @property() kind = 'tools';
   @property() label = 'Tool';
@@ -500,8 +548,103 @@ export class RulePicker extends LitElement {
     return false;
   }
 
+  /** One result: what the search text found, chosen like an option above. */
+  private pick(row: Tool & Destination): void {
+    if (row.unavailable || row.ready === false) return;
+    clearTimeout(this.timer);
+    this.query = '';
+    this.dispatchEvent(new CustomEvent('choose', { detail: row }));
+    this.load();
+    void this.updateComplete.then(() =>
+      this.renderRoot.querySelector('select')?.focus()
+    );
+  }
+
+  /** Arrow keys walk from the search text through the results and back. */
+  private walk(event: KeyboardEvent): void {
+    if (!['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return;
+    const results = [
+      ...this.renderRoot.querySelectorAll<HTMLButtonElement>(
+        '[data-result]:not(:disabled)'
+      ),
+    ];
+    const input = this.renderRoot.querySelector('sl-input');
+    const at = results.indexOf(event.target as HTMLButtonElement);
+    // Enter on a result is its own click.
+    if (event.key === 'Enter' && at >= 0) return;
+    event.preventDefault();
+    if (event.key === 'Enter') {
+      if (this.found && results.length === 1) results[0].click();
+      else results[0]?.focus();
+    } else if (event.key === 'ArrowDown')
+      results[Math.min(at + 1, results.length - 1)]?.focus();
+    else if (at > 0) results[at - 1].focus();
+    else input?.focus();
+  }
+
+  /** The rows shown belong to the text in the search field. */
+  private get found(): boolean {
+    const p = this.list?.pager;
+    return !!p?.ready && !p.loading && this.searched === this.query;
+  }
+
+  private results(
+    rows: (Tool & Destination)[],
+    label: (name: string) => string
+  ): unknown {
+    const p = this.list?.pager;
+    if (!this.query.trim()) return nothing;
+    const noun = this.kind === 'workflows' ? 'route' : this.kind.slice(0, -1);
+    const count = rows.length;
+    const more = p?.hasMore || (p?.rows.length ?? 0) > this.offset + 50;
+    const said = p?.pageFailed
+      ? ''
+      : !this.found
+        ? 'Searching…'
+        : !count
+          ? `No ${noun} matches.`
+          : more
+            ? `More than ${count} ${noun}s match. Type more to narrow them.`
+            : `${count} ${noun}${count === 1 ? ' matches' : 's match'}.`;
+    return html`<p role="status" data-found>${said}</p>
+      ${
+        this.found && count
+          ? html`<ul
+              aria-label=${'Matching ' + noun + 's'}
+              data-results
+              @keydown=${this.walk}
+            >
+              ${rows.map(
+                (r) =>
+                  html`<li>
+                    <button
+                      type="button"
+                      data-result
+                      ?disabled=${r.unavailable || r.ready === false}
+                      @click=${() => this.pick(r)}
+                    >
+                      ${this.kind === 'tools' ? toolLabel(r) : label(r.name)}
+                      ${
+                        this.kind === 'tools'
+                          ? html`<small>${r.source_name}</small>`
+                          : r.ready === false
+                            ? html`<small>Needs setup</small>`
+                            : nothing
+                      }
+                    </button>
+                  </li>`
+              )}
+            </ul>`
+          : nothing
+      }`;
+  }
+
+  /** The text the loaded rows were asked for. */
+  private searched = '';
+
   private load(): void {
     this.list?.pager.disconnect();
+    this.searched = this.query;
     this.offset = 0;
     this.offered = false;
     if (this.session?.enabled)
@@ -575,6 +718,7 @@ export class RulePicker extends LitElement {
                 placeholder=${'Search ' + this.kind}
                 aria-label=${'Search ' + this.kind}
                 .value=${this.query}
+                @keydown=${this.walk}
                 @sl-input=${(e: Event) => {
                   this.query = (e.target as HTMLInputElement).value;
                   clearTimeout(this.timer);
@@ -603,6 +747,7 @@ export class RulePicker extends LitElement {
             </div>`
           : nothing
       }
+      ${this.results(rows ?? [], label)}
       ${this.kind === 'workflows' && this.selected ? html`<small>${selected ? routeText(selected) : p?.loading ? 'Checking routing…' : 'Review the selected route.'}</small>` : nothing}
     </div>`;
   }

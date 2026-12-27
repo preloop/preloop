@@ -1035,6 +1035,10 @@ export class FlowView extends LitElement {
   @state()
   private scheduleNextRuns: string[] = [];
 
+  /** The saved schedule has no run time at all. */
+  @state()
+  private scheduleNever = false;
+
   @state()
   private showTestRunModal = false;
 
@@ -3613,8 +3617,7 @@ export class FlowView extends LitElement {
                             First page
                           </button>`
                       : filter.id === 'all'
-                        ? html`This flow is waiting for its first matching
-                            event.
+                        ? html`${this.scheduleNever ? 'The schedule of this flow never fires, so it will not start on its own.' : 'This flow is waiting for its first matching event.'}
                             <a
                               href=${flowTabHref(window.location.pathname, this._routeSearch, 'setup')}
                               @click=${(event: MouseEvent) => {
@@ -5079,6 +5082,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
   /** Fetch the next few run times for a schedule-triggered flow. */
   private async loadScheduleNextRuns() {
     const generation = this.flowLoadGeneration;
+    this.scheduleNever = false;
     if (
       this.flow?.trigger_event_source !== 'schedule' ||
       !this.flow.schedule_config
@@ -5090,6 +5094,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       const preview = await previewFlowSchedule(this.flow.schedule_config);
       if (generation !== this.flowLoadGeneration) return;
       this.scheduleNextRuns = preview.next_run_times.slice(0, 3);
+      this.scheduleNever = preview.next_run_times.length === 0;
     } catch (error) {
       if (generation !== this.flowLoadGeneration) return;
       console.error('Failed to preview flow schedule:', error);

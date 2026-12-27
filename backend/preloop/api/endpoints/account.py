@@ -120,6 +120,7 @@ from preloop.schemas.gateway_usage import (
     ManagedAgentCredentialFirstUse,
     ManagedAgentCredentialSummary,
     ManagedAgentDetailResponse,
+    ManagedAgentToolSetup,
     ManagedAgentEnrollmentCancelRequest,
     ManagedAgentEnrollmentCancelResponse,
     ManagedAgentEnrollmentCreateRequest,
@@ -1031,6 +1032,34 @@ def _agent_event_payload(summary: dict) -> dict:
     }
 
 
+def _agent_tool_setup(
+    db: Session, user: UserModel, agent: models.ManagedAgent
+) -> ManagedAgentToolSetup | None:
+    """The address and state of a tools-only agent, for whoever may manage it.
+
+    Args:
+        db: Request session.
+        user: The reader.
+        agent: The agent on the page.
+
+    Returns:
+        The setup details, or None for another kind of agent or a reader who
+        may only look at it.
+    """
+    from preloop.models.crud import agent_access as store
+
+    own = agent.owner_user_id is not None and agent.owner_user_id == user.id
+    if not own and not can_manage_any_agent(db, user):
+        return None
+    found = store.tool_setup(db, user, agent)
+    if found is None:
+        return None
+    slug = found.pop("slug")
+    return ManagedAgentToolSetup(
+        endpoint=f"/mcp/v1/sets/{slug}" if slug else None, **found
+    )
+
+
 def _build_managed_agent_detail_response(
     db: Session,
     *,
@@ -1210,6 +1239,9 @@ def _build_managed_agent_detail_response(
         ],
         session_total=sessions.get("total"),
         sessions_withheld=not can_see_sessions,
+        tool_setup=(
+            _agent_tool_setup(db, current_user, agent_row) if include_identity else None
+        ),
         credentials=[
             ManagedAgentCredentialSummary(**item)
             for item in (
