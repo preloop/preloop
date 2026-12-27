@@ -8723,6 +8723,7 @@ export async function getCurrentSubscription() {
 export interface ToolSummary {
   read_only_hint?: boolean;
   free_form_code?: boolean;
+  inspection_profile?: 'cloudflare' | 'fetch' | 'unsupported' | null;
   name: string;
   description: string;
   source: 'builtin' | 'mcp' | 'agent';
@@ -8800,6 +8801,7 @@ export async function getToolsSummaryPage(params: {
 /** One tool's identity and policy state, as the Policies page needs it. */
 export interface ToolRuleIndexRow {
   free_form_code?: boolean;
+  inspection_profile?: 'cloudflare' | 'fetch' | 'unsupported' | null;
   shadowed?: boolean;
   name: string;
   source: 'builtin' | 'mcp' | 'agent';

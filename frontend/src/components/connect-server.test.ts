@@ -19,10 +19,14 @@ describe('Connecting a server by its address', () => {
   let check: () => Response;
   let saved: Record<string, unknown>;
   let scan: () => Response;
+  let inventorySort: string | null;
+  let tools: Record<string, unknown>[];
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test');
     sent = [];
+    inventorySort = null;
+    tools = [];
     saved = {};
     check = () => Response.json({ detail: PRIVATE }, { status: 422 });
     scan = () => Response.json({ detail: 'Scan failed.' }, { status: 502 });
@@ -68,11 +72,13 @@ describe('Connecting a server by its address', () => {
       }
       if (path === '/mcp-servers/s1/scan') return scan();
       if (path === '/mcp-servers/s1') return Response.json(saved);
+      if (path === '/mcp-servers/inventory' && url.searchParams.has('limit'))
+        inventorySort = url.searchParams.get('sort');
       if (path === '/mcp-servers/inventory')
         return Response.json(
           url.searchParams.has('count')
             ? { total: 5, no_rule: 5, matched: 5 }
-            : { items: [], nextCursor: null }
+            : { items: tools, nextCursor: null }
         );
       if (path === '/mcp-servers') return Response.json([]);
       return Response.json({});
@@ -188,6 +194,46 @@ describe('Connecting a server by its address', () => {
     const el = await refused();
     await save(el);
     await waitUntil(() => words(el).includes('5 tools'));
+  });
+
+  it('links only the verified executor to the rule editor with its original route', async () => {
+    saved = { last_scan_at: '2026-12-24T08:00:00' };
+    const executor = {
+      name: 'edge_execute',
+      upstream_name: 'execute',
+      source_id: 's1',
+      code_executor: true,
+      is_enabled: true,
+      shared: false,
+      shadowed: false,
+    };
+    tools = [
+      {
+        ...executor,
+        name: 'edge_search',
+        upstream_name: 'search',
+        code_executor: false,
+      },
+      { ...executor, name: 'edge_disabled', is_enabled: false },
+      { ...executor, source_id: 'other' },
+      executor,
+    ];
+    const el = await refused();
+    await save(el);
+    await waitUntil(() => words(el).includes('5 tools'));
+    expect(find(el, '[data-protect-executor]')).to.be.null;
+    el.canWrite = true;
+    await el.updateComplete;
+    const links = el.shadowRoot!.querySelectorAll<HTMLAnchorElement>(
+      '[data-protect-executor]'
+    );
+    expect(inventorySort).to.equal('executors');
+    expect(links.length).to.equal(1);
+    expect(links[0].getAttribute('href')).to.equal(
+      '/console/rules/edit?server=s1&source=s1&tool=s1%2Fexecute'
+    );
+    expect(words(el)).to.include('whole script');
+    expect(sent.length).to.equal(2);
   });
 
   it('can still edit a saved server on a private address', async () => {

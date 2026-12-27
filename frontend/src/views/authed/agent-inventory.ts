@@ -815,7 +815,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
         )}
       </div>
       ${this.bulk()}${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
-      ${d.render('Agents', columns, (r) => this.row(r), this.sort, this.empty('Add an agent to see what it can use and what it did.'))}
+      ${d.render('Agents', columns, (r) => this.row(r), this.sort, this.empty(html`Add an agent to see what it can use and what it did. Apps signed in only for tools are under <a href=${connections}>Connections</a>.`))}
       ${this.features.copilot_seat_activity === true && opts?.copilot_seat_activity === true && this.can('view_cost') ? html`<copilot-activity-panel enabled inventory></copilot-activity-panel>` : nothing}
     </div>`;
   }

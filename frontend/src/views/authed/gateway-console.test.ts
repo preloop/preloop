@@ -559,6 +559,61 @@ describe('gateway-console', () => {
     expect(readTrafficFilters('?range=bogus').range).to.equal('24h');
   });
 
+  it('opens the period and agent a Breakdowns link names', async () => {
+    const asOf = '2026-12-15T10:05:00.000Z';
+    items = [row({ runtime_principal_name: 'Writer' })];
+    history.replaceState(
+      {},
+      '',
+      `/console/spend/gateway?range=last-30&as_of=${asOf}&tab=agents&agent=agent-7`
+    );
+    const element = await mount();
+    const query = searches().at(-1)!.searchParams;
+    expect(query.get('agent_id')).to.equal('agent-7');
+    expect(query.get('end_date')).to.equal(asOf);
+    expect(query.get('start_date')).to.equal('2026-11-15T10:05:00.000Z');
+    expect(counts().at(-1)!.searchParams.get('agent_id')).to.equal('agent-7');
+    const range = element.shadowRoot!.querySelector<HTMLSelectElement>(
+      'select[aria-label="Range"]'
+    )!;
+    expect(range.value).to.equal('30d');
+
+    const remove = element.shadowRoot!.querySelector<HTMLElement>(
+      '[aria-label="Remove Agent Writer"]'
+    )!;
+    remove.click();
+    await element.updateComplete;
+    expect(searches().at(-1)!.searchParams.has('agent_id')).to.equal(false);
+    expect(new URLSearchParams(location.search).has('agent')).to.equal(false);
+  });
+
+  it('keeps exact and calendar dates of a link until a range is chosen', async () => {
+    const start = '2026-11-01T00:00:00Z';
+    const end = '2026-12-01T00:00:00Z';
+    history.replaceState(
+      {},
+      '',
+      `/console/spend/gateway?start_date=${start}&end_date=${end}&flow=flow-1`
+    );
+    const element = await mount();
+    const query = searches().at(-1)!.searchParams;
+    expect(query.get('start_date')).to.equal(start);
+    expect(query.get('end_date')).to.equal(end);
+    expect(query.get('flow_id')).to.equal('flow-1');
+    const range = element.shadowRoot!.querySelector<HTMLSelectElement>(
+      'select[aria-label="Range"]'
+    )!;
+    expect(range.selectedOptions[0].textContent).to.contain('2026-11-01');
+    range.value = '7d';
+    range.dispatchEvent(new Event('change'));
+    await element.updateComplete;
+    expect(location.search).to.contain('range=7d');
+    expect(location.search).not.to.contain('start_date');
+
+    expect(readTrafficFilters('?range=this-month').period).not.to.equal(null);
+    expect(readTrafficFilters('?range=nonsense').range).to.equal('24h');
+  });
+
   it('knows every period of Home, so its links keep the period', () => {
     for (const range of BRIEFING_RANGES)
       expect(
@@ -602,7 +657,7 @@ describe('gateway-console', () => {
     element.openExport();
     await element.updateComplete;
     expect(text(element)).to.contain(
-      'Search, state, model, provider and key filters do not apply.'
+      'Search, state, model, provider, key, agent and flow filters do not apply.'
     );
   });
 

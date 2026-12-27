@@ -204,6 +204,26 @@ def _managed_agent_onboarding_flags(
     return False, False, "incomplete"
 
 
+def onboarding_with_calls(
+    flags: tuple[bool, bool, str], routes: set[str] | None
+) -> tuple[bool, bool, str]:
+    """End an unproven setup once the agent's own key carried a call.
+
+    Args:
+        flags: Result of :func:`_managed_agent_onboarding_flags`.
+        routes: What the key already reached, from ``recorded_routes``.
+
+    Returns:
+        The flags unchanged when setup is proven or nothing was recorded.
+    """
+    if flags[2] != "incomplete" or not routes:
+        return flags
+    tools, gateway = "tools" in routes, "models" in routes
+    if tools and gateway:
+        return True, True, "fully_onboarded"
+    return tools, gateway, "mcp_proxy_only" if tools else "gateway_only"
+
+
 def _managed_agent_live_validation_state(
     latest_enrollment: Optional[dict],
 ) -> tuple[bool, Optional[bool], str, Optional[datetime]]:

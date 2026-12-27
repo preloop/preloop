@@ -206,6 +206,7 @@ from preloop.models.crud.managed_agent_enrollment import (
 from preloop.services.agent_connection_state import (
     _enrollment_section,
     _managed_agent_onboarding_flags,
+    onboarding_with_calls,
     _managed_agent_live_validation_state,
 )
 from preloop.services import managed_agent_onboarding_cleanup as onboarding_cleanup
@@ -841,6 +842,26 @@ def _enrich_managed_agent_summaries(
         ],
     )
     unresolved_model_summaries: list[tuple[dict, str, str]] = []
+    onboarding = {
+        str(summary["id"]): _managed_agent_onboarding_flags(
+            enrollment_summaries[str(summary["id"])][0],
+            session_source_type=summary.get("session_source_type"),
+            gateway_traffic_verified=bool(
+                (latest := enrollment_summaries[str(summary["id"])][0])
+                and str(latest["id"]) in verified_enrollments
+            ),
+        )
+        for summary in summaries
+    }
+    recorded_routes = crud_managed_agent_enrollment.recorded_routes(
+        db,
+        account_id=account_id,
+        agent_ids=[
+            agent_id
+            for agent_id, flags in onboarding.items()
+            if flags[2] == "incomplete"
+        ],
+    )
     for summary in summaries:
         agent_id = str(summary["id"])
         latest_enrollment_summary, control_enrollment_summary = enrollment_summaries[
@@ -850,14 +871,7 @@ def _enrich_managed_agent_summaries(
             summary["mcp_proxy_configured"],
             summary["model_gateway_configured"],
             summary["onboarding_state"],
-        ) = _managed_agent_onboarding_flags(
-            latest_enrollment_summary,
-            session_source_type=summary.get("session_source_type"),
-            gateway_traffic_verified=bool(
-                latest_enrollment_summary
-                and str(latest_enrollment_summary["id"]) in verified_enrollments
-            ),
-        )
+        ) = onboarding_with_calls(onboarding[agent_id], recorded_routes.get(agent_id))
         summary["model_routing_disabled"] = _managed_agent_model_routing_disabled(
             latest_enrollment_summary, summary["model_gateway_configured"]
         )
@@ -1864,6 +1878,8 @@ def list_account_gateway_requests(
     model_alias: Optional[str] = Query(None),
     provider_name: Optional[str] = Query(None),
     api_key_id: Optional[str] = Query(None),
+    agent_id: Optional[str] = Query(None, max_length=200),
+    flow_id: Optional[str] = Query(None, max_length=64),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> TrafficPageResponse:
@@ -1890,6 +1906,8 @@ def list_account_gateway_requests(
         model_alias=model_alias,
         provider_name=provider_name,
         api_key_id=api_key_id,
+        agent_id=agent_id,
+        flow_id=flow_id,
         limit=limit,
         offset=offset,
     )
@@ -1920,6 +1938,8 @@ def count_account_gateway_requests(
     model_alias: Optional[str] = Query(None),
     provider_name: Optional[str] = Query(None),
     api_key_id: Optional[str] = Query(None),
+    agent_id: Optional[str] = Query(None, max_length=200),
+    flow_id: Optional[str] = Query(None, max_length=64),
 ) -> TrafficCountResponse:
     """Count the requests of a Gateway traffic selection, as its own read."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -1940,6 +1960,8 @@ def count_account_gateway_requests(
             model_alias=model_alias,
             provider_name=provider_name,
             api_key_id=api_key_id,
+            agent_id=agent_id,
+            flow_id=flow_id,
         )
     )
 

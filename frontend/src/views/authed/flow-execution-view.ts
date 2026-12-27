@@ -164,6 +164,7 @@ import '../../components/execution-refinalize';
 import '../../components/run-investigation';
 import '../../components/execution-routing-receipt';
 import { hasPermission } from '../../permissions';
+import { renderReviewReport, reviewReport } from '../../utils/review-report';
 import type { PlatformReviewRecord } from '../../utils/platform-review';
 import { getEvidenceStatus, type EvidenceStatus } from '../../records-api';
 import {
@@ -5256,10 +5257,18 @@ ${execution.model_output_summary}</pre>
   /** The report in readable form; the recorded output stays below it. */
   private renderReported(execution: FlowExecution) {
     const { text, events } = this.runAnswer(execution);
-    if (!text && !events) return nothing;
+    const review = reviewReport(execution.result);
+    if (!text && !events && !review) return nothing;
     return html`<section class="output-section" data-testid="reported">
       <h2 class="section-title">What it reported</h2>
-      ${text ? agentText(text) : html`<p>It recorded no final message.</p>`}
+      ${review ? renderReviewReport(review, executionSubjectUrl(execution)) : nothing}
+      ${
+        text
+          ? agentText(text)
+          : review
+            ? nothing
+            : html`<p>It recorded no final message.</p>`
+      }
     </section>`;
   }
 
@@ -6538,6 +6547,7 @@ ${execution.resolved_input_prompt}</pre>
                       execution-id=${execution.id}
                       .result=${execution.result || null}
                       .evidence=${this.evidenceStatus}
+                      .subjectUrl=${executionSubjectUrl(execution)}
                     ></execution-report-panel>
                   </sl-tab-panel>`
                 : ''
@@ -7056,12 +7066,15 @@ ${execution.resolved_input_prompt}</pre>
   /** The run's own words for what it produced, whatever its result shape. */
   private runAnswer(execution: FlowExecution): RunOutput {
     const result = execution.result;
+    // A review's closing output is the model thinking aloud. Its verdict is
+    // in the result; the output stays under "Output as recorded".
+    const review = !!reviewReport(result);
     return readRunOutput(
       [
         result?.summary,
         result?.review,
         result?.overview,
-        execution.model_output_summary,
+        review ? null : execution.model_output_summary,
       ].find(
         (value): value is string =>
           typeof value === 'string' && value.trim().length > 0
@@ -7090,6 +7103,7 @@ ${execution.resolved_input_prompt}</pre>
         : message;
     const termination = containerTerminationNotice(execution.result);
     const answer = this.runAnswer(execution);
+    const review = reviewReport(execution.result);
     const box = (id: string, text: string) =>
       html`<pre
         data-testid=${id}
@@ -7113,9 +7127,9 @@ ${text}</pre>`;
         ${this.renderPublishedPrs(execution)}
       </div>
       ${
-        answer.text || answer.events
+        answer.text || answer.events || review
           ? html`<div style="margin-top:var(--sl-spacing-small)">
-                ${answer.text ? 'What it reported' : 'It recorded no final message.'}
+                ${answer.text || review ? 'What it reported' : 'It recorded no final message.'}
                 <sl-button
                   variant="text"
                   size="small"
@@ -7125,7 +7139,7 @@ ${text}</pre>`;
                 >
               </div>
               ${
-                answer.text
+                answer.text || review
                   ? html`<div
                       data-testid="run-answer"
                       tabindex="0"
@@ -7133,7 +7147,15 @@ ${text}</pre>`;
                       aria-label="What it reported"
                       style="margin-top:var(--sl-spacing-x-small);padding:var(--sl-spacing-small);max-height:360px;overflow:auto;border-radius:var(--sl-border-radius-medium);background:var(--sl-color-neutral-100)"
                     >
-                      ${agentText(answer.text)}
+                      ${
+                        review
+                          ? renderReviewReport(
+                              review,
+                              executionSubjectUrl(execution)
+                            )
+                          : nothing
+                      }
+                      ${answer.text ? agentText(answer.text) : nothing}
                     </div>`
                   : nothing
               }`
@@ -7274,6 +7296,7 @@ ${text}</pre>`;
             execution-id=${execution.id}
             .result=${execution.result || null}
             .evidence=${this.evidenceStatus}
+            .subjectUrl=${executionSubjectUrl(execution)}
           ></execution-report-panel>`;
         case 'transcript':
           return this.renderTranscriptPanel(running);

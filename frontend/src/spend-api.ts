@@ -569,6 +569,8 @@ export interface TrafficQuery {
   providerName?: string;
   modelAlias?: string;
   apiKeyId?: string;
+  agentId?: string;
+  flowId?: string;
   offset?: number;
   limit?: number;
 }
@@ -583,6 +585,8 @@ function trafficParams(value: TrafficQuery): URLSearchParams {
   if (value.providerName) params.set('provider_name', value.providerName);
   if (value.modelAlias) params.set('model_alias', value.modelAlias);
   if (value.apiKeyId) params.set('api_key_id', value.apiKeyId);
+  if (value.agentId) params.set('agent_id', value.agentId);
+  if (value.flowId) params.set('flow_id', value.flowId);
   return params;
 }
 

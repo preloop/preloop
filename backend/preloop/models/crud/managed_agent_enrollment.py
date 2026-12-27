@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
-from sqlalchemy import String, cast, func, literal_column, tuple_
+from sqlalchemy import String, cast, func, literal_column, select, tuple_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -318,6 +318,91 @@ class CRUDManagedAgentEnrollment(CRUDBase[ManagedAgentEnrollment]):
             .order_by(self.model.created_at.desc())
             .first()
         )
+
+    def recorded_routes(
+        self, db: Session, *, account_id: str, agent_ids: list[str]
+    ) -> dict[str, set[str]]:
+        """Find what each agent already reached with its own key.
+
+        An agent added with a key has no enrollment to validate, so a call
+        that worked is the only evidence that it is connected. Calls from
+        before the newest enrollment was applied or restored prove nothing
+        about the current setup and are left out.
+
+        Args:
+            db: Active database session.
+            account_id: Owning account.
+            agent_ids: Agents whose setup is otherwise not proven.
+
+        Returns:
+            Agent ids mapped to ``"tools"``, ``"models"`` or both. Agents
+            without a recorded call are absent.
+        """
+        if not agent_ids:
+            return {}
+        agent, usage = models.ManagedAgent, models.ApiUsage
+        credential, key = models.ManagedAgentCredential, models.ApiKey
+        total = models.AgentUsageTotal
+        since = func.coalesce(
+            select(
+                func.max(
+                    func.greatest(
+                        self.model.created_at,
+                        self.model.last_applied_at,
+                        self.model.last_restored_at,
+                    )
+                )
+            )
+            .where(
+                self.model.account_id == account_id,
+                self.model.managed_agent_id == agent.id,
+            )
+            .correlate(agent)
+            .scalar_subquery(),
+            agent.created_at,
+        )
+        # One stored row per agent, written with the authenticated call.
+        tools = (
+            select(total.id)
+            .where(
+                total.account_id == account_id,
+                total.principal_type == "mcp_tool_call",
+                total.principal_id == cast(agent.id, String),
+                total.session_id.is_(None),
+                total.success_count > 0,
+                total.last_request_at >= since,
+            )
+            .correlate(agent)
+            .exists()
+        )
+        reached = (
+            select(usage.id)
+            .join(key, key.id == usage.api_key_id)
+            .join(credential, credential.api_key_id == key.id)
+            .where(
+                credential.account_id == account_id,
+                credential.managed_agent_id == agent.id,
+                key.account_id == account_id,
+                key.is_active.is_(True),
+                usage.account_id == account_id,
+                usage.action_type == "model_gateway",
+                usage.status_code >= 200,
+                usage.status_code < 300,
+                usage.timestamp >= since,
+            )
+            .correlate(agent)
+            .exists()
+        )
+        rows = db.execute(
+            select(agent.id, tools.label("tools"), reached.label("models")).where(
+                agent.account_id == account_id, agent.id.in_(agent_ids)
+            )
+        )
+        found = {
+            str(row.id): {name for name in ("tools", "models") if getattr(row, name)}
+            for row in rows
+        }
+        return {agent_id: routes for agent_id, routes in found.items() if routes}
 
     def list_latest_by_agents(
         self,

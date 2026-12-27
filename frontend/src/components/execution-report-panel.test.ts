@@ -200,6 +200,35 @@ describe('ExecutionReportPanel', () => {
     expect(remaining[0]).to.contain('correctness');
   });
 
+  it('says what is missing instead of an empty findings table', async () => {
+    install();
+    const review = { review_posted: true, artifacts: {} };
+    const el = await mount(EVIDENCE, { ...review, findings_count: 3 });
+    el.subjectUrl = 'https://example.com/example/api/pull/7';
+    const note = () =>
+      el.shadowRoot!.querySelector('[data-testid="findings-not-stored"]');
+    await waitUntil(note);
+    await el.updateComplete;
+    const words = note()!.textContent!.replace(/\s+/g, ' ');
+    expect(words).to.contain('The run reported 3 findings.');
+    expect(words).to.contain('This run did not store its findings here.');
+    expect(note()!.querySelector('a')!.href).to.equal(el.subjectUrl);
+    expect(el.shadowRoot!.querySelector('[data-testid="findings-table"]')).to
+      .not.exist;
+    const clean = await mount(EVIDENCE, { ...review, findings_count: 0 });
+    await waitUntil(() =>
+      clean.shadowRoot!.querySelector('[data-testid="findings-none"]')
+    );
+  });
+
+  it('lists findings kept in the result', async () => {
+    install();
+    const el = await mount(EVIDENCE, { ...FINDINGS, findings_count: 2 });
+    await waitUntil(() =>
+      (el.shadowRoot?.textContent || '').includes('src/b.ts:9')
+    );
+  });
+
   it('shows a member error inline', async () => {
     install({ memberStatus: 404 });
     const el = await mount();

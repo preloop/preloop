@@ -2025,6 +2025,7 @@ def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
         ) or section in {
             "ai-models",
             "auth",
+            "effective-access",
             "invitations",
             "mcp-servers",
             "oauth",
