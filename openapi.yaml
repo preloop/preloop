@@ -81816,24 +81816,20 @@ components:
           title: End
         q:
           type: string
-          maxLength: 500
           title: Q
           default: ''
         group_id:
           anyOf:
           - type: string
-            maxLength: 500
             minLength: 1
           - type: 'null'
           title: Group Id
         actor:
           type: string
-          maxLength: 500
           title: Actor
           default: ''
         agent:
           type: string
-          maxLength: 500
           title: Agent
           default: ''
         user_id:
@@ -81872,30 +81868,25 @@ components:
           default: false
         decision:
           type: string
-          maxLength: 500
           title: Decision
           default: ''
         decider:
           type: string
-          maxLength: 500
           title: Decider
           default: ''
         tool_name:
           type: string
-          maxLength: 500
           title: Tool Name
           default: ''
         tool:
           items:
             type: string
-            maxLength: 500
           type: array
           maxItems: 100
           title: Tool
         outcome:
           items:
             type: string
-            maxLength: 500
           type: array
           maxItems: 20
           title: Outcome
@@ -81909,7 +81900,6 @@ components:
         event_type:
           items:
             type: string
-            maxLength: 500
           type: array
           maxItems: 50
           title: Event Type
