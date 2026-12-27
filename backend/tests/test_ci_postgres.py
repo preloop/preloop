@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,9 @@ def isolate_runner_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
         "PRELOOP_CI_POSTGRES_USER",
         "PRELOOP_CI_POSTGRES_PASSWORD",
         "PRELOOP_CI_MAINTENANCE_DB",
+        "PRELOOP_CI_POSTGRES_CONTAINER",
+        "PRELOOP_CI_SCHEMA_DUMP",
+        "GITHUB_OUTPUT",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -368,3 +372,139 @@ def test_ephemeral_postgres_uses_disk_for_bulk_test_data(
     )
     assert "--tmpfs" not in calls[1]
     assert "127.0.0.1:15433:5432" in calls[1]
+
+
+JOB_DATABASE = "preloop_ci_15_1_3"
+
+
+@pytest.fixture
+def service_job(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """A prepared job whose server is its own service container."""
+    monkeypatch.setenv("PRELOOP_CI_POSTGRES_CONTAINER", "svc")
+    marker = tmp_path / "preloop-ci-postgres.json"
+    marker.write_text(
+        json.dumps(
+            {
+                "database": JOB_DATABASE,
+                "host": "127.0.0.1",
+                "port": 5432,
+                "user": "test_user",
+                "maintenance_db": "postgres",
+                "container": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return marker
+
+
+def _fake_docker(
+    monkeypatch: pytest.MonkeyPatch, fail: str | None = None
+) -> list[list[str]]:
+    """Record docker commands; fail the first one that contains ``fail``."""
+    calls: list[list[str]] = []
+
+    def run(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        if args[1] == "cp" and args[2].startswith("svc:"):
+            Path(args[3]).write_bytes(b"dump")
+        code = 1 if fail is not None and fail in args else 0
+        return subprocess.CompletedProcess(args, code, "", "boom" if code else "")
+
+    monkeypatch.setattr(ci_postgres.subprocess, "run", run)
+    return calls
+
+
+def test_schema_dump_comes_from_the_servers_own_client(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, service_job: Path
+) -> None:
+    calls = _fake_docker(monkeypatch)
+    dump = tmp_path / "schema.dump"
+    monkeypatch.setenv("PRELOOP_CI_SCHEMA_DUMP", str(dump))
+
+    assert ci_postgres.main(["ci_postgres.py", "dump-schema"]) == 0
+
+    assert calls[0][:4] == ["docker", "exec", "svc", "pg_dump"]
+    assert calls[0][-1] == JOB_DATABASE
+    assert dump.read_bytes() == b"dump"
+
+
+def test_shard_loads_the_dump_and_reports_the_schema_ready(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, service_job: Path
+) -> None:
+    calls = _fake_docker(monkeypatch)
+    dump = tmp_path / "schema.dump"
+    dump.write_bytes(b"dump")
+    output = tmp_path / "output"
+    monkeypatch.setenv("PRELOOP_CI_SCHEMA_DUMP", str(dump))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+
+    assert ci_postgres.main(["ci_postgres.py", "restore-template"]) == 0
+
+    assert calls[0] == ["docker", "cp", str(dump), "svc:/tmp/preloop-schema.dump"]
+    assert calls[1][:4] == ["docker", "exec", "svc", "pg_restore"]
+    assert "--exit-on-error" in calls[1]
+    assert output.read_text(encoding="utf-8") == "hit=true\n"
+
+
+def test_failed_load_leaves_an_empty_database_to_migrate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, service_job: Path
+) -> None:
+    """Half a schema would make the migrations fail on existing tables."""
+    _fake_docker(monkeypatch, fail="pg_restore")
+    dump = tmp_path / "schema.dump"
+    dump.write_bytes(b"dump")
+    connection = _Connection({JOB_DATABASE})
+
+    assert not ci_postgres.load_schema(dump, opener=lambda *_a: connection)
+
+    statements = [sql for sql, _ in connection.cursor_impl.statements]
+    dropped = statements.index(f"DROP DATABASE IF EXISTS {JOB_DATABASE}")
+    assert dropped < statements.index(f"CREATE DATABASE {JOB_DATABASE}")
+    assert connection.databases == {JOB_DATABASE}
+    assert connection.closed
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_missing_dump_falls_back_to_migrating(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    service_job: Path,
+    configured: bool,
+) -> None:
+    calls = _fake_docker(monkeypatch)
+    if configured:
+        monkeypatch.setenv("PRELOOP_CI_SCHEMA_DUMP", str(tmp_path / "absent"))
+    assert not ci_postgres.restore_template(opener=lambda *_a: pytest.fail("opened"))
+    assert not ci_postgres.save_template(opener=lambda *_a: pytest.fail("opened"))
+    assert calls == []
+
+
+def test_drop_leaves_a_service_container_to_github(service_job: Path) -> None:
+    ci_postgres.drop(opener=lambda *_a: pytest.fail("opened"))
+    assert not service_job.exists()
+
+
+@pytest.mark.parametrize("throwaway", [True, False])
+def test_only_a_service_container_stops_syncing_to_disk(
+    monkeypatch: pytest.MonkeyPatch, throwaway: bool
+) -> None:
+    """A persistent server may hold data that has to survive a crash."""
+    monkeypatch.setenv("GITHUB_RUN_ID", "15")
+    monkeypatch.setenv("PRELOOP_CI_SHARD", "3")
+    if throwaway:
+        monkeypatch.setenv("PRELOOP_CI_POSTGRES_CONTAINER", "svc")
+    connection = _Connection(set())
+    ci_postgres.prepare(opener=lambda *_a: connection)
+    statements = [sql for sql, _ in connection.cursor_impl.statements]
+    assert ("ALTER SYSTEM SET fsync = off" in statements) is throwaway
+
+
+def test_publish_hands_the_container_to_later_steps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env_file = tmp_path / "github.env"
+    monkeypatch.setenv("GITHUB_ENV", str(env_file))
+    monkeypatch.setenv("PRELOOP_CI_POSTGRES_CONTAINER", "svc")
+    ci_postgres.publish("postgresql://x")
+    assert "PRELOOP_CI_POSTGRES_CONTAINER=svc" in env_file.read_text().splitlines()

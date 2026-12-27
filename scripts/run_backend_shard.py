@@ -163,8 +163,13 @@ _PARAMS = re.compile(r"\[.*\]$")
 # At the former 2.0 (calibrated on 4-vCPU hosted runners) every private shard
 # ran 8-10.5 minutes and about half hit the ten-minute timeout; hosted shards
 # finished in about seven. Reserve time for setup, collection and teardown
-# independently; the job timeout stays at ten minutes.
+# independently. Applies to pull request pushes.
 JOB_BUDGET = 540
+# The whole suite (main, nightly, approval reruns) packs into fewer, longer
+# jobs. At nine minutes each it needed 172, and on our own runners a job spent
+# more time on setup and cleanup than on tests. This is a prediction for the
+# slowest runner: a shard planned to it takes roughly 13 minutes on ours.
+FULL_JOB_BUDGET = 1900
 WORKER_RATE = 1.3
 # A pull request push (ci_select's "direct" tier) runs at most this many
 # shards. Files past the cap are left to main and the nightly run, and to
@@ -367,6 +372,7 @@ def budget_plan(
     durations: dict[str, float],
     root: Path,
     max_shards: int = 0,
+    job_budget: int = JOB_BUDGET,
 ) -> dict:
     """Pack every selected file into jobs within the predicted wall-time budget.
 
@@ -377,6 +383,7 @@ def budget_plan(
         max_shards: When positive, never plan more regular shards than this
             (serial groups included); the shards then run over budget rather
             than multiply.
+        job_budget: Predicted seconds one job may take, setup included.
 
     Returns:
         The plan: shards with files, node slices, predicted seconds, the serial
@@ -391,7 +398,7 @@ def budget_plan(
         overhead = HOSTED_OVERHEAD
         # Leave space for the compatibility check on at least one group,
         # including a selective run that has only one group.
-        capacity = (JOB_BUDGET - overhead - SQLALCHEMY_CHECK) * rate
+        capacity = (job_budget - overhead - SQLALCHEMY_CHECK) * rate
         items: dict[str, tuple[str, list[str] | None, float]] = {}
         for path in sorted(files):
             if (path in SERIAL_FILES) != serial:
@@ -415,7 +422,7 @@ def budget_plan(
 
         for path, _, seconds in items.values():
             if seconds > capacity:
-                raise ValueError(f"{path} exceeds the {JOB_BUDGET}s shard budget")
+                raise ValueError(f"{path} exceeds the {job_budget}s shard budget")
         if not items:
             continue
         costs = {key: item[2] for key, item in items.items()}
@@ -517,11 +524,14 @@ def command_plan(args: argparse.Namespace, root: Path) -> int:
         deferred: list[str] = []
         if cap:
             files, deferred = cap_files(order, durations, root, cap)
-        planned = budget_plan(files, durations, root, cap)
+        # Only a pull request push carries a cap; it keeps its short shards.
+        whole_suite = selection is not None and not cap
+        job_budget = FULL_JOB_BUDGET if whole_suite else JOB_BUDGET
+        planned = budget_plan(files, durations, root, cap, job_budget)
         planned["deferred"] = deferred
         args.out.write_text(json.dumps(planned, indent=1) + "\n")
         count = len(planned["shards"])
-        lines = [f"Predicted job seconds ({JOB_BUDGET}s budget):"]
+        lines = [f"Predicted job seconds ({job_budget}s budget):"]
         if deferred:
             lines.insert(
                 0,

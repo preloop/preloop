@@ -192,6 +192,9 @@ def publish(url: str) -> None:
             "CHAT_TEST_DATABASE_URL",
         ):
             handle.write(f"{name}={url}\n")
+        if container := service_container():
+            # The job context is only readable in steps; later steps need it.
+            handle.write(f"PRELOOP_CI_POSTGRES_CONTAINER={container}\n")
 
 
 def _ensure_database(connection: Any, name: str) -> None:
@@ -288,6 +291,21 @@ def _sweep_stale_databases(connection: Any, keep: str) -> None:
             print(f"could not drop stale database {datname}: {exc}", file=sys.stderr)
 
 
+def _skip_disk_syncs(connection: Any) -> None:
+    """Stop a throwaway server from waiting for the disk.
+
+    Nothing in a service container outlives its job, so a crash has nothing to
+    recover. Failures are logged: the server only stays slower.
+    """
+    try:
+        with connection.cursor() as cursor:
+            for setting in ("fsync", "synchronous_commit", "full_page_writes"):
+                cursor.execute(f"ALTER SYSTEM SET {setting} = off")
+            cursor.execute("SELECT pg_reload_conf()")
+    except Exception as exc:
+        print(f"could not turn off disk syncs: {exc}", file=sys.stderr)
+
+
 def prepare(
     *,
     opener: Connect = connect,
@@ -346,7 +364,10 @@ def prepare(
             )
     else:
         print(f"reusing Postgres at {host}:{listen_port}")
-        _sweep_stale_databases(connection, name)
+        if service_container():
+            _skip_disk_syncs(connection)
+        else:
+            _sweep_stale_databases(connection, name)
 
     try:
         _ensure_database(connection, name)
@@ -436,6 +457,12 @@ def drop(*, opener: Connect = connect) -> None:
     if marker is None:
         print("no CI Postgres marker; nothing to drop")
         return
+    if service_container():
+        # GitHub deletes the whole server next. Dropping each worker database
+        # first took a median of 23 s per shard.
+        print("the service container is deleted with this job; nothing to drop")
+        _marker_path().unlink(missing_ok=True)
+        return
     name = str(marker["database"])
     host = str(marker["host"])
     port = int(marker["port"])
@@ -461,9 +488,14 @@ def drop(*, opener: Connect = connect) -> None:
     _marker_path().unlink(missing_ok=True)
 
 
-# Initialised schemas are kept on a persistent server as template databases,
-# keyed by everything ``init_db.py`` reads, so later shards on the same runner
-# copy the schema instead of migrating (about 25 s per shard).
+# An initialised schema is reused in one of two ways, so that shards do not each
+# run every migration (about 140 s per shard).
+#
+# A persistent server keeps it as a template database, keyed by everything
+# ``init_db.py`` reads. A service container is deleted with its job, so a
+# template saved there is never seen again. Those jobs name their container in
+# ``PRELOOP_CI_POSTGRES_CONTAINER`` and load the dump that one job made for the
+# whole run (``PRELOOP_CI_SCHEMA_DUMP``).
 _TEMPLATE_NAME = re.compile(r"^preloop_tpl_[0-9a-f]{16}$")
 TEMPLATE_TTL_SECONDS = 6 * 60 * 60
 TEMPLATE_INPUTS = (
@@ -570,6 +602,85 @@ def _sweep_stale_templates(connection: Any, keep: str) -> None:
             print(f"could not drop stale template {datname}: {exc}", file=sys.stderr)
 
 
+def service_container() -> str | None:
+    """Return the id of the job's own service container, if it uses one."""
+    return os.environ.get("PRELOOP_CI_POSTGRES_CONTAINER") or None
+
+
+def _docker(*args: str) -> None:
+    """Run one docker command and raise with its error output on failure."""
+    done = subprocess.run(
+        ["docker", *args], check=False, capture_output=True, text=True
+    )
+    if done.returncode:
+        raise RuntimeError(f"docker {args[0]} failed: {done.stderr.strip()[-2000:]}")
+
+
+def dump_schema(path: Path) -> None:
+    """Dump the initialised job database for the shards of this run.
+
+    The server's own ``pg_dump`` is used, so the runner needs no client tools
+    and the versions always match.
+
+    Raises:
+        ValueError: No job database or no service container is set.
+        RuntimeError: Docker or ``pg_dump`` failed.
+    """
+    marker, container = _read_marker(), service_container()
+    if marker is None or container is None:
+        raise ValueError("dump-schema needs a prepared database in a service container")
+    inside = "/tmp/preloop-schema.dump"
+    _docker(
+        *("exec", container, "pg_dump", "-U", str(marker["user"]), "-Fc"),
+        *("--no-owner", "-f", inside, str(marker["database"])),
+    )
+    _docker("cp", f"{container}:{inside}", str(path))
+    print(f"dumped {marker['database']} ({path.stat().st_size} bytes)")
+
+
+def load_schema(path: Path, *, opener: Connect = connect) -> bool:
+    """Fill the empty job database from the run's dump.
+
+    A failed restore can leave half a schema behind, so the database is then
+    recreated empty and the caller migrates as before.
+
+    Returns:
+        Whether the job database now holds the initialised schema.
+    """
+    marker, container = _read_marker(), service_container()
+    if marker is None or container is None:
+        return False
+    if not path.is_file():
+        print(f"no schema dump at {path}")
+        return False
+    job, user = str(marker["database"]), str(marker["user"])
+    inside = "/tmp/preloop-schema.dump"
+    try:
+        _docker("cp", str(path), f"{container}:{inside}")
+        _docker(
+            *("exec", container, "pg_restore", "-U", user, "-d", job),
+            *("--no-owner", "--exit-on-error", "-j", "4", inside),
+        )
+    except (OSError, RuntimeError) as exc:
+        print(f"schema dump not loaded, migrating instead: {exc}", file=sys.stderr)
+        password = os.environ.get("PRELOOP_CI_POSTGRES_PASSWORD", DEFAULT_PASSWORD)
+        connection = opener(
+            str(marker["host"]),
+            int(marker["port"]),
+            user,
+            password,
+            str(marker["maintenance_db"]),
+        )
+        try:
+            _drop_database(connection, job)
+            _ensure_database(connection, job)
+        finally:
+            connection.close()
+        return False
+    print(f"loaded {job} from {path}")
+    return True
+
+
 def restore_template(*, opener: Connect = connect, name: str | None = None) -> bool:
     """Replace the empty job database with a copy of a finished template.
 
@@ -581,6 +692,9 @@ def restore_template(*, opener: Connect = connect, name: str | None = None) -> b
     Returns:
         Whether the job database now holds the initialised schema.
     """
+    if service_container():
+        dump = os.environ.get("PRELOOP_CI_SCHEMA_DUMP")
+        return bool(dump) and load_schema(Path(dump), opener=opener)
     opened = _marker_connection(opener)
     if opened is None:
         return False
@@ -618,6 +732,9 @@ def save_template(*, opener: Connect = connect, name: str | None = None) -> bool
         Whether a template was written; a concurrent writer winning the race
         or any other failure only logs.
     """
+    if service_container():
+        # Deleted with the job: nothing could read the template.
+        return False
     opened = _marker_connection(opener)
     if opened is None:
         return False
@@ -639,8 +756,11 @@ def save_template(*, opener: Connect = connect, name: str | None = None) -> bool
 
 
 def main(argv: list[str]) -> int:
-    """Run ``prepare``, ``drop``, ``restore-template`` or ``save-template``."""
-    commands = {"prepare", "drop", "restore-template", "save-template"}
+    """Run one of the commands listed in ``commands``."""
+    commands = {
+        *("prepare", "drop", "restore-template", "save-template"),
+        *("schema-key", "dump-schema"),
+    }
     if len(argv) != 2 or argv[1] not in commands:
         print("usage: ci_postgres.py " + "|".join(sorted(commands)), file=sys.stderr)
         return 2
@@ -659,6 +779,10 @@ def main(argv: list[str]) -> int:
     try:
         if argv[1] == "prepare":
             publish(prepare())
+        elif argv[1] == "schema-key":
+            _write_output("key", template_name())
+        elif argv[1] == "dump-schema":
+            dump_schema(Path(os.environ["PRELOOP_CI_SCHEMA_DUMP"]))
         else:
             drop()
     except (PostgresRejectedError, PostgresUnavailableError, ValueError) as exc:

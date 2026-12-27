@@ -546,9 +546,11 @@ A missing `CI_RUNNER_READ_TOKEN` disables offline-runner inference.
 `ci_select.py` records affected test files and the selection reason in the
 `ci-selection` artifact. Security and CI paths widen the job set.
 `scripts/run_backend_shard.py plan --budget` discovers test files from the
-pytest configuration and packs them longest first. The plan includes a
-four-minute predicted wall-time cap with allowances for setup, collection and
-cleanup. Most files run whole. When a file exceeds the budget, the planner
+pytest configuration and packs them longest first. A pull request push plans
+each shard to at most nine minutes (`JOB_BUDGET`), with allowances for setup,
+collection and cleanup. The whole suite uses fewer, longer shards
+(`FULL_JOB_BUDGET`), because setup took longer than the tests when it was split
+into 172 jobs. Most files run whole. When a file exceeds the budget, the planner
 assigns its recorded test nodes to groups and distributes unseen nodes
 across those groups. Regular shards run pytest-xdist with
 `--dist worksteal` and a database clone per worker. Subprocess-heavy files run
@@ -582,6 +584,11 @@ The planner uses the newest cache entry or the committed
 `.github/backend-shard-durations.json` fallback. The CI summary shows actual
 pytest wall time for each group. Backend shards use disposable PostgreSQL services for fixtures, worker
 databases and write-ahead logs.
+
+The `backend-schema` job runs the migrations once and uploads a dump of the
+empty schema. It is cached by the content of everything `init_db.py` reads, so
+most runs only copy it. Each shard loads the dump into its own PostgreSQL
+service. A shard that finds no dump, or cannot load it, migrates as before.
 
 `install-ci-python-deps` installs the hashed dependency lock into a
 job-local environment with pinned uv and installs the checkout separately
