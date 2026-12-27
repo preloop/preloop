@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import account_inventory, account_opening, crud_account
-from preloop.services import agent_choices, agent_setup
+from preloop.services import agent_choices, agent_setup, capabilities
 from preloop.services.agent_reads import scan_text
 from preloop.services.console_destinations import Destination
 from preloop.services.member_scope import own_work_user_id
@@ -77,11 +77,14 @@ CHANGES: Mapping[str, str] = {
 # to open where it leads. Checked when a step is chosen and at every later read.
 SEES: Mapping[str, tuple[str, ...]] = {
     "waiting": ("view_approvals",),
+    "inbox": (),
     "rules": ("view_agents", "view_policies"),
+    "rule": ("view_policies",),
     "limit": ("view_cost",),
     "agent": ("view_agents",),
     "tracker": ("view_trackers",),
     "review": ("view_trackers", "view_flows"),
+    "reviews": ("view_trackers", "view_flows"),
     "server": ("view_agents", "view_mcp_servers"),
     "budget": ("view_agents", "view_cost"),
     "implementation": ("view_trackers", "view_flows"),
@@ -90,6 +93,33 @@ SEES: Mapping[str, tuple[str, ...]] = {
     "access": (),
 }
 
+# The same choices, as the facts name them.
+GOALS: Mapping[str, str] = {
+    "approve": "approve risky tool calls",
+    "review": "have pull requests reviewed",
+    "govern": "see and govern the agents they already run",
+    "automate": "automate work with flows",
+    "team": "roll out to a team",
+}
+# The steps that serve each choice on Start or at sign-up, best first.
+SERVES: Mapping[str, tuple[str, ...]] = {
+    "approve": ("rules", "rule", "server", "agent"),
+    "review": ("tracker", "review", "reviews"),
+    "govern": ("agent", "rules", "rule", "limit", "budget", "spend"),
+    "automate": ("tracker", "implementation", "review"),
+    "team": ("agent", "limit", "budget", "spend", "rules"),
+}
+
+_WAITING = re.compile(
+    r"(?:(?:is|are) (?:there )?|do i have )?"
+    r"(?:any ?thing|something|what(?:'s| is)?|any (?:requests?|approvals?|decisions?))"
+    r"(?: (?:is|are))?(?: still| currently)? ?"
+    r"(?:waiting (?:for|on) (?:me|us|my (?:approval|decision|review))"
+    r"|waiting|pending|needs? (?:me|my (?:approval|decision|attention|review))"
+    r"|for me to (?:approve|decide|review)|to (?:approve|decide|review))"
+    r"(?: (?:now|right now|today|here|for me|on me))?",
+    re.I,
+)
 _GREETING = (
     r"(?:hi|hiya|hello|hey|yo|howdy|greetings|good (?:morning|afternoon|evening)|"
     r"hi there|hello there|hey there)"
@@ -119,6 +149,12 @@ def opens_only(text: str) -> bool:
     """Whether a message greets or asks what to do, and asks for nothing else."""
     words = " ".join(text.replace("’", "'").split()).strip(" .!?")
     return len(words) <= 120 and _OPEN.fullmatch(words) is not None
+
+
+def asks_what_waits(text: str) -> bool:
+    """Whether a message only asks what needs this person's decision."""
+    words = " ".join(text.replace("’", "'").split()).strip(" .!?")
+    return len(words) <= 120 and _WAITING.fullmatch(words) is not None
 
 
 @dataclass(frozen=True)
@@ -177,10 +213,17 @@ class Account:
     # Whether any rule or approval applies to tool calls.
     guarded: bool | None
     spent: float | None
+    # Requests that need their decision, as Home counts them.
     waiting: int | None
     has: Inventory = field(default_factory=Inventory)
     # The repository to start with, when there is only one.
     repository: agent_choices.Choice | None = None
+    # Of those waiting, the ones the Approvals page does not list.
+    elsewhere: int = 0
+    # Proposed rule changes. Home lists them beside the requests.
+    reviews: int = 0
+    # What this person came for, one of the choices on Start.
+    goals: tuple[str, ...] = ()
 
 
 def visible(setup: agent_setup.Setup, step: str, destination: str) -> bool:
@@ -309,13 +352,22 @@ def read(db: Session, user: models.User) -> Account:
     setup = agent_setup.read(db, user)
     facts = account_opening.read(db, user, now=datetime.now(UTC))
     kinds, has = _inventory(db, user, setup)
+    waits = account_opening.waiting(
+        db,
+        user,
+        inbox_access(db, user),
+        review_rules=setup.allowed("manage_policies"),
+    )
     return Account(
         setup=setup,
         role=facts.role,
         kinds=kinds,
         guarded=facts.guarded if setup.allowed("view_policies") else None,
         spent=facts.spent_usd if setup.allowed("view_cost") else None,
-        waiting=account_opening.waiting(db, user, inbox_access(db, user)),
+        waiting=waits.decisions,
+        elsewhere=waits.access,
+        reviews=waits.reviews,
+        goals=account_opening.goals(db, user),
         has=has,
         repository=agent_choices.only_repository(db, user, setup.allowed),
     )
@@ -339,8 +391,10 @@ def _starting(found: Account, preset: str | None = None) -> dict[str, Any]:
 def steps(found: Account) -> list[Step]:
     """Pick two to four next steps, the most useful first.
 
-    A step is offered only when its fact is known to this person and they may
-    open where it leads.
+    What waits for a decision comes first, then what serves the reason this
+    person came for, then what the account has not set up yet. A step is
+    offered only when its fact is known to this person and they may open where
+    it leads.
     """
     counts = found.setup.counts
     agents, flows = counts.get("agents"), counts.get("flows")
@@ -355,14 +409,34 @@ def steps(found: Account) -> list[Step]:
 
     waiting = found.waiting or 0
     add(
-        waiting > 0,
+        waiting > found.elsewhere,
         Step(
             "waiting",
             "approvals",
             f"{_many(waiting, 'request')} {'waits' if waiting == 1 else 'wait'} "
             "for your decision.",
             "Decide what may run.",
-            "page.approvals",
+            "page.inbox" if found.elsewhere else "page.approvals",
+        ),
+    )
+    other = [
+        text
+        for count, text in (
+            (found.elsewhere, _many(found.elsewhere, "access request")),
+            (found.reviews, _many(found.reviews, "rule change")),
+        )
+        if count
+    ]
+    add(
+        bool(other) and waiting <= found.elsewhere,
+        Step(
+            "inbox",
+            "approvals",
+            f"{' and '.join(other)} "
+            f"{'waits' if found.elsewhere + found.reviews == 1 else 'wait'} "
+            "for your decision.",
+            "Decide in your Inbox.",
+            "page.inbox",
         ),
     )
     gone, presets = found.has.decommissioned, found.has.presets
@@ -383,6 +457,16 @@ def steps(found: Account) -> list[Step]:
             if agents != 1
             else f"{connected} and no rule says what it may do.",
             "Write a rule that holds risky tool calls until you approve them.",
+            "draft.rule.create",
+        ),
+    )
+    add(
+        found.guarded is True and bool({"approve", "govern"} & set(found.goals)),
+        Step(
+            "rule",
+            "rules",
+            "Rules or approvals already apply to tool calls.",
+            "Add one for the next call you want to decide yourself.",
             "draft.rule.create",
         ),
     )
@@ -430,6 +514,18 @@ def steps(found: Account) -> list[Step]:
             f"{'is' if trackers == 1 else 'are'} connected and no flow uses "
             f"{'it' if trackers == 1 else 'them'} yet.",
             "Have an agent review every new pull request.",
+            "draft.review.setup",
+            **_starting(found),
+        ),
+    )
+    add(
+        bool(trackers) and bool(flows) and "review" in found.goals,
+        Step(
+            "reviews",
+            "review",
+            f"{_many(trackers or 0, 'tracker')} "
+            f"{'is' if trackers == 1 else 'are'} connected.",
+            "Choose the repositories where an agent reviews every pull request.",
             "draft.review.setup",
             **_starting(found),
         ),
@@ -500,6 +596,14 @@ def steps(found: Account) -> list[Step]:
                 "page.settings.access",
             ),
         )
+    serving = list(
+        dict.fromkeys(name for goal in found.goals for name in SERVES.get(goal, ()))
+    )
+    first = ["waiting", "inbox", *serving]
+    # Sorting is stable: what serves no known goal keeps the order from above.
+    wanted.sort(
+        key=lambda step: first.index(step.id) if step.id in first else len(first)
+    )
     return wanted[:MOST]
 
 
@@ -549,6 +653,13 @@ def lines(found: Account) -> list[str]:
         if found.waiting is None
         else str(found.waiting or "none")
     )
+    counted = (
+        f"Requests that wait for this person's decision, as Home counts them "
+        f"(approvals, questions and access requests): {waiting}. Rule changes to "
+        f"review, listed beside them: {found.reviews or 'none'}. Both are in the "
+        "Inbox."
+    )
+    came = [GOALS[goal] for goal in found.goals if goal in GOALS]
     agent_line = f"Agents connected: {said('agents')}{f' ({named})' if named else ''}."
     if has.decommissioned:
         agent_line += (
@@ -596,7 +707,8 @@ def lines(found: Account) -> list[str]:
         flow_line,
         f"Runners: {said('runners')}. Models: {said('models')}. MCP servers: "
         f"{said('servers')}. Chat connections: {said('chat')}.",
-        f"Waiting for this person's decision: {waiting}.",
+        counted,
+        *([f"This person came to: {'; '.join(came)}."] if came else []),
     ]
 
 
@@ -615,7 +727,7 @@ def prepare(db: Session, user: models.User, text: str, *, first: bool) -> dict:
         Entries for the turn's server-kept record, empty when not needed.
     """
     opening = opens_only(text)
-    if not first and not opening:
+    if not first and not opening and not asks_what_waits(text):
         return {}
     try:
         with db.begin_nested():
@@ -645,6 +757,7 @@ def brief(usage: Mapping[str, Any] | None) -> str:
     if not kept:
         return ""
     facts = "\n".join(f"- {line}" for line in kept["account"])
+    exact = "\n".join(f"- {line}" for line in capabilities.settled())
     offered = "\n".join(
         f"{number}. {step['fact']} {step['action']} ({step['destination']})"
         for number, step in enumerate(kept["next"], 1)
@@ -661,5 +774,7 @@ def brief(usage: Mapping[str, Any] | None) -> str:
     return (
         "What the Preloop server knows about this account, as this person may "
         "see it. Answer from it, with its names and numbers, and do not look the "
-        f"same things up again:\n{facts}\n\nBest next steps for this account:\n{offered}\n{how}"
+        f"same things up again:\n{facts}\n\n"
+        "What Preloop does exactly. This is settled, so give the same answer "
+        f"every time:\n{exact}\n\nBest next steps for this account:\n{offered}\n{how}"
     )

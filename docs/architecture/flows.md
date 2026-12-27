@@ -1070,7 +1070,7 @@ The console owns every place a step can name, in
 in `backend/preloop/catalog/destinations.yaml`, which holds no routes.
 
 A form field with `pick` names one object that exists: a preset, a tracker, a
-repository or a budget. The agent gives a name.
+repository, a budget or a tool. The agent gives a name.
 `backend/preloop/services/agent_choices.py` looks for it among what the person
 may see, refuses a name that matches nothing or several things, and stores the id
 beside the step. The console puts that id under the query parameter the field
@@ -1078,10 +1078,25 @@ declares, so the page opens with the object chosen. Steps, opening steps,
 suggestions and verdict cards all use this. A new form joins by adding `pick` to
 its field; a new kind of object also needs a lookup in `agent_choices.py`.
 
+A rule draft carries one condition, such as `state == closed`. The server checks
+the argument, the comparison and the value against the tool, and leaves out a
+number the person did not type. What the editor cannot express goes into
+`not_covered`. The rule editor shows it beside **When**, together with the
+sentence that the draft covers every call. A rule draft without a condition
+always carries the note, and the answer says the same.
+
+`next`, `last` and `steps` in the console's list are the form's own buttons and
+its number of steps. The agent gets them with each step it proposes, the card
+shows what saves, and the answer check replaces an invented button name.
+
 When the panel stays beside the page (1440 pixels and wider), the form an answer
-is about opens by itself, once, for a turn sent from that view and never over a
-form in progress. Elsewhere the card's button opens it, unless the person asked
-to go there. The person always presses the final button.
+is about opens by itself, once, for a turn sent from that view. If another form
+is open, the panel says so at once and offers to keep it or replace it. If it is
+the same form, the values go into it. Elsewhere the card's button opens it, unless the person asked
+to go there. The person always presses the final button. The tab keeps the id of
+the step whose form is open, never a value: after a reload the proposed values go
+into the form again, or the panel says that the form closed. When the person
+closes the form, the card says that no change was recorded.
 
 A step is
 done when the audit log, or the attached GitHub installation, shows that the
@@ -1094,7 +1109,9 @@ account, chosen without a model (`services/agent_openers.py`). They come from
 counts, states and amounts in the person's own reach: agents connected and
 whether a rule covers them, this month's spend and whether a limit exists,
 decisions waiting for the person, the parts of setup that are missing, and the
-person's role. The agent also gets the facts most questions need, so it can answer
+person's role. What waits for a decision comes first, then the steps that serve
+what the person chose on Start or at sign-up, then the rest. The number of
+waiting requests is the one Home shows. The agent also gets the facts most questions need, so it can answer
 without a lookup: repositories by path and which already have a flow, trackers by
 provider, budgets with their amounts and spend, how many agents a rule covers and
 flows by shipped preset. Counts use the same scopes as Home
@@ -1108,12 +1125,18 @@ model answers. If the account cannot be read, the turn goes on without them.
 Each final answer is checked before it is shown (`services/agent_answer.py`).
 Sentences that name an operation, a tool or the agent's own permissions are
 dropped, and so are claims that a form is open or filled, because only the
-console knows that. When nothing useful is left, the server writes the answer: the flows
+console knows that. Notes about looking something up are left out, except for one
+line while nothing else is written yet. A request to pause or resume a flow that
+names none is always answered by the server with the flows it can apply to. When
+nothing useful is left, the server writes the answer: the flows
 the person can pause or resume, or where in the console to go on. The next turn
 tells the agent what the person read.
 
 Every console action, destination, documentation page and API area needs a home
 in `backend/preloop/catalog/capabilities.yaml`. A test fails until it has one.
+`exactly` holds what is settled about a capability and is often asked, such as
+where reports are delivered or what a rule can match. It is sent with the first
+message, so the same question gets the same answer. Change it with the feature.
 
 A scheduled task copies the titles of open public issues of `preloop/preloop`
 every six hours, without sending anything about the account. Set

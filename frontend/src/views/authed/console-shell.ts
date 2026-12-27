@@ -174,7 +174,9 @@ import {
   openForm,
   page,
   startFill,
+  stopFill,
 } from '../../components/agent-fill';
+import type { ReviewSetup } from '../../components/review-setup';
 
 /** Longest wait for `confirmAccess` before another page is built. */
 const ACCESS_PATIENCE_MS = 1000;
@@ -1798,6 +1800,16 @@ export class ConsoleShell extends LitElement {
       (item) => item.id === spec.action || item.id === form
     );
     if (spec.action && !action) return 'denied';
+    // Set up review is open with another repository chosen: the page keeps it
+    // and offers the suggested one beside it.
+    const setup = page('review-setup') as ReviewSetup | null;
+    if (
+      form === 'review.setup' &&
+      setup?.suggest?.(suggestion.draft, suggestion.chosen)
+    ) {
+      stopFill();
+      return 'opened';
+    }
     // The form of this step is already open: its values go into it as it is.
     const open = openForm(form);
     if (open) {

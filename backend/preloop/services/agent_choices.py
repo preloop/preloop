@@ -1,7 +1,7 @@
 """Turn a name the Preloop agent gives into one object this person can choose.
 
-A form can open with a choice already made: a preset, a tracker, a repository
-or a budget. The agent only ever names it. The server looks among what this
+A form can open with a choice already made: a preset, a tracker, a repository,
+a budget or a tool. The agent only ever names it. The server looks among what this
 person may see, keeps the id beside the step and hands it to the console,
 which adds it to its own route. A name that matches nothing, or more than one
 thing, is refused with the names that would work, so an answer never promises
@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from preloop.flow_presets import PRESET_SLUGS, PRESET_SLUGS_BY_NAME
 from preloop.models import models
 from preloop.models.crud import account_inventory, flow_creation
-from preloop.services.console_destinations import PickKind, registry
+from preloop.services.console_destinations import PickKind, condition, registry
 
 # Beside the values of a stored step: the chosen ids, by field.
 CHOSEN = "@chosen"
@@ -31,6 +31,7 @@ REVIEWER = "pull-request-reviewer"
 # What the console calls the reviewer in its list of presets.
 REVIEWER_LABEL = "review every pull request"
 FLOW, REVIEW = "draft.flow.create", "draft.review.setup"
+RULE = "draft.rule.create"
 BUDGET_NEW, BUDGET_EDIT = "draft.budget.set", "draft.budget.edit"
 # Trackers that hold repositories an agent can review.
 CODE_HOSTS: Mapping[str, str] = {
@@ -63,6 +64,7 @@ SEES: Mapping[str, tuple[str, ...]] = {
     "tracker": ("view_trackers",),
     "repository": ("view_trackers", "view_organizations", "view_projects"),
     "budget": ("view_cost",),
+    "tool": ("manage_tools",),
 }
 # The most names a refusal repeats, and the most budgets that are compared.
 NAMED = 12
@@ -70,6 +72,7 @@ MOST_BUDGETS = 200
 # A repository path as code hosts allow it. Anything else is counted, not said.
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 _WORD = re.compile(r"[a-z0-9]+")
+_NUMBER = re.compile(r"-?\d{1,15}(?:\.\d{1,6})?")
 _BUDGET_WORDS: Mapping[str, str] = {
     "month": "monthly",
     "week": "weekly",
@@ -87,13 +90,16 @@ _BUDGET_FILLER = frozenset(
 class Choice:
     """One object a form opens with."""
 
-    id: UUID
+    # A tool is known by its source and name, everything else by a UUID.
+    id: UUID | str
     # As the console shows it.
     name: str
     # A repository names the tracker it belongs to.
     tracker: "Choice | None" = None
     # The shipped reviewer, which has a setup page of its own.
     reviewer: bool = False
+    # The arguments of a tool a rule can compare, with the type of each.
+    arguments: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -197,7 +203,7 @@ def _repository(
         db,
         user.account_id,
         wanted,
-        tracker_id=tracker.id if tracker else None,
+        tracker_id=UUID(str(tracker.id)) if tracker else None,
         limit=NAMED,
     )
     text = wanted.strip().casefold()
@@ -265,6 +271,78 @@ def _budget(db: Session, user: models.User, wanted: str) -> Choice:
     row = named[0]
     shown = row.name if row.scope != "account" else "Account"
     return Choice(row.id, f"{shown}, {PERIODS[row.period]}")
+
+
+def _tool(db: Session, user: models.User, wanted: str) -> Choice:
+    """Find the one tool with this name among those the rule editor lists."""
+    from preloop.api.endpoints.console_rules import inventory
+
+    text = wanted.strip()
+    rows = [row for row in inventory(db, user) if not row["unavailable"]]
+    named = [row for row in rows if text in (row["id"], row["name"])]
+    if len(named) == 1:
+        row = named[0]
+        return Choice(row["id"], row["name"], arguments=row["fields"])
+    words = set(_WORD.findall(text.casefold()))
+    close = sorted(
+        {row["name"] for row in rows if words & set(_WORD.findall(row["name"].lower()))}
+    )[:NAMED]
+    raise ToolError(
+        (
+            "More than one source has a tool with this name. "
+            if named
+            else "No tool the rule editor lists has this name. "
+            + (f"Close names: {', '.join(close)}. " if close else "")
+        )
+        + "Use an exact name, or leave tool and condition out and say in "
+        "not_covered what the person still has to choose."
+    )
+
+
+_NUMBERS = frozenset({"integer", "number"})
+_ORDERED = frozenset({">", ">=", "<", "<="})
+_PLAIN = frozenset({"==", "!="})
+
+
+def _condition(text: str, tool: Choice | None) -> str:
+    """Check a condition against the arguments of the tool it is for.
+
+    Raises:
+        ToolError: The editor cannot express it for this tool. It says what
+            the tool can be asked about.
+    """
+    found = condition(registry()[RULE].fields["condition"], text)
+    if tool is None or tool.arguments is None or found is None:
+        raise ToolError("A condition needs the tool it is about. Send both.")
+    otherwise = (
+        " If none fits, leave condition out and say in not_covered what the "
+        "person asked for."
+    )
+    kind = tool.arguments.get(found.argument)
+    if kind is None:
+        known = ", ".join(sorted(tool.arguments)[:NAMED])
+        raise ToolError(
+            "This tool has no such argument a rule can compare. "
+            + (f"It has: {known}." if known else "It has none.")
+            + otherwise
+        )
+    fits = _PLAIN
+    if kind in _NUMBERS:
+        fits = _PLAIN | _ORDERED
+    elif kind == "string":
+        fits = frozenset(registry()[RULE].fields["condition"].choices) - _ORDERED
+    if found.comparison not in fits:
+        raise ToolError(
+            f"This argument is a {kind}. It takes: {', '.join(sorted(fits))}."
+            + otherwise
+        )
+    if (kind in _NUMBERS and not _NUMBER.fullmatch(found.value)) or (
+        kind == "integer" and "." in found.value
+    ):
+        raise ToolError(f"This argument is a {kind}. The value is not.")
+    if kind == "boolean" and found.value not in {"true", "false"}:
+        raise ToolError("This argument is true or false.")
+    return found.text()
 
 
 def _account_budget(db: Session, user: models.User) -> Choice | None:
@@ -335,7 +413,7 @@ def resolve(
     """
     values = dict(fields)
     picks: dict[str, Choice] = {}
-    for kind in ("preset", "tracker", "repository", "budget"):
+    for kind in ("preset", "tracker", "repository", "budget", "tool"):
         for name, field in registry()[destination].fields.items():
             if field.pick != kind or name not in values:
                 continue
@@ -357,8 +435,12 @@ def resolve(
                 picks[name] = _repository(
                     db, user, wanted, picks.get("tracker"), review
                 )
-            else:
+            elif kind == "budget":
                 picks[name] = _budget(db, user, wanted)
+            else:
+                picks[name] = _tool(db, user, wanted)
+    if "condition" in values:
+        values["condition"] = _condition(values["condition"], picks.get("tool"))
     if destination == FLOW and (preset := picks.get("preset")) and preset.reviewer:
         destination = REVIEW
         del picks["preset"]

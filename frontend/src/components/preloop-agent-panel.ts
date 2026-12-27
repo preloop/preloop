@@ -70,6 +70,9 @@ import {
   destinationOf,
   formSuggestion,
   formInProgress,
+  blockingDialog,
+  leaveForm,
+  pageAsked,
   requestOpen,
   type AgentForm,
   type AgentSuggestion,
@@ -83,6 +86,7 @@ import {
   type AgentStep,
 } from './agent-guide';
 import './agent-guide';
+import { stopFormWatch, watchForm } from './agent-form-watch';
 import {
   checkVerdict,
   verdictSuggestion,
@@ -95,7 +99,15 @@ import {
   type AgentOpening,
 } from './agent-opening';
 import './agent-opening';
-import { formName, startFill, stopFill } from './agent-fill';
+import {
+  formName,
+  mounted,
+  openForm,
+  page,
+  startFill,
+  stopFill,
+  unfilled,
+} from './agent-fill';
 
 // ---------------------------------------------------------------------------
 // Server shapes
@@ -485,11 +497,23 @@ function openingOf(events: AgentEvents, turn: number): AgentOpening | null {
  * tab, for one account and person. The server still checks who reads it.
  */
 const THREAD_KEY = 'preloop-agent-thread';
+/** How long a reloaded page may take to show its form again. */
+const REFILL_WAIT_MS = 10_000;
+/** When a value still missing from an open form is worth saying. */
+const UNFILLED_AFTER_MS = 4000;
 
 interface KeptThread {
   scope: string;
   conversation: string;
   open: boolean;
+  /** The step or suggestion whose form is open. Its id only, no value. */
+  form?: string;
+}
+
+/** An offer that met another open form, until the person decides. */
+interface BlockedOffer {
+  label: string;
+  replace: () => void;
 }
 
 function keepThread(thread: KeptThread | null): void {
@@ -920,6 +944,14 @@ export class PreloopAgentPanel extends LitElement {
   private carried = new Set<string>();
   /** Suggestions being checked or already opened in this view, by id. */
   @state() private suggestions: Record<string, 'checking' | 'opened'> = {};
+  /** Steps whose form was opened here and closed without a record of a save. */
+  @state() private closedForms: ReadonlySet<string> = new Set();
+  /** An offer that waits for the person to keep or replace the open form. */
+  @state() private blockedOffer: BlockedOffer | null = null;
+  /** The step or suggestion the open form belongs to. */
+  @state() private formOf = '';
+  /** The same after a reload, until its values are back in the form. */
+  private refill = '';
 
   @query('textarea') private input?: HTMLTextAreaElement;
   @query('agent-dictation') private dictation?: AgentDictation;
@@ -1330,7 +1362,9 @@ export class PreloopAgentPanel extends LitElement {
       if (kept && !this.open && !this.draft) this.restore(kept);
     } else if (
       this.scope &&
-      (changed.has('conversationId') || changed.has('open'))
+      (changed.has('conversationId') ||
+        changed.has('open') ||
+        (changed as ReadonlyMap<PropertyKey, unknown>).has('formOf'))
     )
       keepThread(
         this.conversationId
@@ -1338,6 +1372,7 @@ export class PreloopAgentPanel extends LitElement {
               scope: this.scope,
               conversation: this.conversationId,
               open: this.open,
+              ...(this.formOf ? { form: this.formOf } : {}),
             }
           : null
       );
@@ -1695,6 +1730,10 @@ export class PreloopAgentPanel extends LitElement {
   /** Bring the conversation back after a full page load, without focus. */
   private restore(kept: KeptThread): void {
     this.conversationId = kept.conversation;
+    this.formOf = this.refill =
+      typeof kept.form === 'string' && /^[0-9a-f-]{32,36}$/iu.test(kept.form)
+        ? kept.form
+        : '';
     if (kept.open) {
       this.open = true;
       void this.loadAccess();
@@ -1918,6 +1957,10 @@ export class PreloopAgentPanel extends LitElement {
   private reset(): void {
     keepThread(null);
     stopFill();
+    stopFormWatch();
+    this.formOf = this.refill = '';
+    this.closedForms = new Set();
+    this.blockedOffer = null;
     this.restoreSetup?.();
     this.returnFocus = null;
     this.seenReply = '';
@@ -2116,8 +2159,11 @@ export class PreloopAgentPanel extends LitElement {
       this.events = mergeEvents(this.events, next);
       // What the turn cost, or why it was refused, changes today's amounts.
       if (answering && !this.working && this.open) void this.loadAccess(true);
+      // The other form is gone: the card's own button opens this one now.
+      if (this.blockedOffer && !formInProgress()) this.blockedOffer = null;
       this.carryOver();
       void this.goThere();
+      void this.fillAgain();
     } catch (error) {
       if (read !== this.readNumber) return;
       const status = (error as { status?: number }).status;
@@ -2190,7 +2236,8 @@ export class PreloopAgentPanel extends LitElement {
   private async openOffer(
     suggestion: AgentSuggestion,
     find: (fresh: AgentEvents) => AgentSuggestion | null,
-    unasked = false
+    unasked = false,
+    replace?: HTMLElement | null
   ): Promise<void> {
     const id = suggestion.id;
     const conversation = this.conversationId;
@@ -2199,6 +2246,7 @@ export class PreloopAgentPanel extends LitElement {
     if (this.suggestions[id] === 'checking' || !conversation) return;
     this.suggestions = { ...this.suggestions, [id]: 'checking' };
     this.notice = '';
+    this.blockedOffer = null;
     let outcome: OpenOutcome | 'changed' = 'failed';
     try {
       const fresh = await recordRead<AgentEvents>(eventsPath(conversation));
@@ -2216,27 +2264,72 @@ export class PreloopAgentPanel extends LitElement {
         current.revision !== suggestion.revision
       )
         outcome = 'changed';
-      else if (formInProgress(document, destinationOf(current).form))
-        outcome = 'busy';
-      else outcome = await requestOpen(current, scope);
+      else outcome = await this.openChecked(current, scope, replace);
     } catch {
       outcome = 'failed';
     }
     if (generation !== this.generation || scope !== this.scope) return;
+    this.opened(suggestion, outcome, unasked, (blocking) => {
+      void this.openOffer(suggestion, find, false, blocking);
+    });
+  }
+
+  /** Leave another form only after the person chose to replace it. */
+  private async openChecked(
+    current: AgentSuggestion,
+    scope: string,
+    replace?: HTMLElement | null
+  ): Promise<OpenOutcome> {
+    const { form } = destinationOf(current);
+    if (replace === undefined) {
+      if (formInProgress(document, form)) return 'busy';
+    } else if (!(await leaveForm(replace, form))) return 'busy';
+    if (form) this.formOf = current.id;
+    const outcome = await requestOpen(current, scope);
+    // A page that did not load keeps the id: a reload brings the form back.
+    if (outcome === 'busy' || outcome === 'denied') this.formOf = '';
+    return outcome;
+  }
+
+  /** Say what came of opening it, and what the person can do about it. */
+  private opened(
+    suggestion: AgentSuggestion,
+    outcome: OpenOutcome | 'changed',
+    unasked: boolean,
+    replace: (blocking: HTMLElement | null) => void
+  ): void {
+    const { id } = suggestion;
+    const spec = destinationOf(suggestion);
     const next = { ...this.suggestions };
     if (outcome === 'opened') next[id] = 'opened';
     else delete next[id];
     this.suggestions = next;
+    if (outcome === 'busy') {
+      // Said on the screen at once, also when nobody pressed a button.
+      const blocking = blockingDialog();
+      this.blockedOffer = {
+        label: spec.label,
+        replace: () => replace(blocking),
+      };
+      this.stream.resume();
+      return;
+    }
+    const unloaded = outcome === 'failed' && !!page('route-load-error');
+    if (outcome === 'failed' && !unloaded) this.formOf = '';
     // A move nobody pressed fails quietly: the card with its button stays.
-    this.notice = unasked
-      ? ''
-      : {
-          opened: '',
-          changed: 'This suggestion changed. Ask again.',
-          busy: 'Finish or close the open form first. Your entries stay.',
-          denied: 'You cannot open this here. Ask an admin about access.',
-          failed: 'Could not open this. Try again.',
-        }[outcome];
+    this.notice = unloaded
+      ? spec.form
+        ? 'This page did not load. Reload it to go on with this draft.'
+        : 'This page did not load. Reload it to try again.'
+      : unasked
+        ? ''
+        : {
+            opened: '',
+            changed: 'This suggestion changed. Ask again.',
+            denied: 'You cannot open this here. Ask an admin about access.',
+            failed: 'Could not open this. Try again.',
+          }[outcome];
+    if (outcome === 'opened' && spec.form) this.follows(suggestion, spec.form);
     // Show the opened page or form; the push layout keeps both in view.
     if (outcome === 'opened' && this.layout !== 'push') {
       this.returnFocus = null;
@@ -2244,12 +2337,101 @@ export class PreloopAgentPanel extends LitElement {
     }
   }
 
+  /** Keep the card true while the form is open, and once it is closed. */
+  private follows(suggestion: AgentSuggestion, form: string): void {
+    const { id } = suggestion;
+    const { generation } = this;
+    const closed = new Set(this.closedForms);
+    closed.delete(id);
+    this.closedForms = closed;
+    this.formOf = id;
+    watchForm(form, () => {
+      if (generation !== this.generation) return;
+      this.formOf = '';
+      // The server may have the record of a save: it is asked first.
+      void this.refresh().then(() => {
+        if (generation !== this.generation) return;
+        const { [id]: _gone, ...rest } = this.suggestions;
+        this.suggestions = rest;
+        this.closedForms = new Set([...this.closedForms, id]);
+      });
+    });
+    window.setTimeout(() => {
+      if (generation !== this.generation || this.formOf !== id) return;
+      const spec = destinationOf(suggestion);
+      const left = unfilled().map((name) => spec.fields[name].label);
+      if (left.length)
+        this.notice = `Not filled in: ${left.join(', ')}. The form has another entry there, or the value is not in its list.`;
+    }, UNFILLED_AFTER_MS);
+  }
+
+  /**
+   * After a reload the page may open the form again, with what is stored in
+   * it. The values of the step it was opened for go back in. When the form
+   * did not come back, the person reads where the values still are.
+   */
+  private async fillAgain(): Promise<void> {
+    const id = this.refill;
+    const { events, generation } = this;
+    if (!id || !events) return;
+    this.refill = '';
+    const guide = checkGuide(events.guide);
+    const step = guide?.steps.find(
+      (item) => item.id === id && item.state === 'open'
+    );
+    const found =
+      guide && step
+        ? stepSuggestion(step, guide.revision)
+        : checkSuggestion(last(events.messages)?.suggestion);
+    const form = found?.id === id ? destinationOf(found).form : undefined;
+    if (!found || !form) {
+      this.formOf = '';
+      return;
+    }
+    const root = await mounted(() => openForm(form), REFILL_WAIT_MS);
+    if (generation !== this.generation || this.formOf !== id) return;
+    const object = root?.dataset.agentObject;
+    if (
+      !root ||
+      (object && !Object.values(found.chosen ?? {}).includes(object))
+    ) {
+      this.formOf = '';
+      this.notice =
+        'The form closed when the page reloaded. Its values are still on the card. Open it from there to fill them in again.';
+      return;
+    }
+    startFill(found.destination, found.draft, found.chosen);
+    this.suggestions = { ...this.suggestions, [id]: 'opened' };
+    this.follows(found, form);
+  }
+
+  /** Open a page the person named. No turn is used and no model answers. */
+  private async openNamed(
+    asked: AgentSuggestion,
+    replace?: HTMLElement | null
+  ): Promise<void> {
+    const { generation, scope } = this;
+    this.notice = '';
+    this.blockedOffer = null;
+    const outcome = await this.openChecked(asked, scope, replace).catch(
+      (): OpenOutcome => 'failed'
+    );
+    if (generation !== this.generation || scope !== this.scope) return;
+    if (outcome === 'opened') this.setDraft('', 'typed');
+    this.opened(
+      asked,
+      outcome,
+      false,
+      (blocking) => void this.openNamed(asked, blocking)
+    );
+  }
+
   /**
    * Go where the person's own words asked to go, once, when the answer to a
    * turn sent from this view arrives. A form the answer is about opens too,
    * where the panel stays beside it: the answer and the screen then say the
-   * same. Never after a reload, never in another
-   * view, never over a form in progress.
+   * same. Never after a reload and never in another
+   * view. Over another open form the person chooses first.
    */
   private async goThere(): Promise<void> {
     const events = this.events;
@@ -2259,7 +2441,7 @@ export class PreloopAgentPanel extends LitElement {
     this.sentHere = false;
     // A stopped turn moves nothing.
     if (turn.status === 'interrupted') return;
-    if (!this.open || document.hidden || formInProgress()) return;
+    if (!this.open || document.hidden) return;
     const guide = checkGuide(events.guide);
     const step = guide?.steps.find((item) => item.state === 'open');
     if (guide && step && this.goes(step)) {
@@ -2334,6 +2516,9 @@ export class PreloopAgentPanel extends LitElement {
       dryRun && draft && !/^dry run:/i.test(draft)
         ? 'Dry run: ' + draft
         : draft;
+    // On a used-up day a page still opens from the words that name it.
+    const asked = this.resting && !dryRun ? pageAsked(draft) : null;
+    if (asked) return this.openNamed(asked);
     if (!text || !this.access?.available || this.blocked) return;
     if (this.working || this.sending) {
       // One prompt at a time reaches the agent, in the order they were sent.
@@ -2685,6 +2870,7 @@ export class PreloopAgentPanel extends LitElement {
               ${text}
             </button>`
         )}
+        ${this.renderBlockedOffer()}
       </div>`;
     const guide = events ? checkGuide(events.guide) : null;
     // Unfinished steps follow the conversation, so they stay in reach.
@@ -2748,7 +2934,38 @@ export class PreloopAgentPanel extends LitElement {
           : nothing
       }
       ${guide && later ? html`<div class="turn">${this.renderGuide(guide)}</div>` : nothing}
-      ${this.renderQueue()} ${events ? this.renderActivity(events) : nothing}
+      ${this.renderBlockedOffer()} ${this.renderQueue()}
+      ${events ? this.renderActivity(events) : nothing}
+    </div>`;
+  }
+
+  /** Another form is open: the person keeps it or lets the new one in. */
+  private renderBlockedOffer(): unknown {
+    const offer = this.blockedOffer;
+    if (!offer) return nothing;
+    return html`<div
+      class="turn"
+      role="status"
+      data-testid="agent-blocked-offer"
+    >
+      <p
+        class="words"
+        .textContent=${`Another form is still open, so “${offer.label}” did not open. Replacing the open form drops what is not saved in it.`}
+      ></p>
+      <div class="continue">
+        <sl-button
+          size="small"
+          data-testid="agent-keep-form"
+          @click=${() => (this.blockedOffer = null)}
+          >Keep the open form</sl-button
+        >
+        <sl-button
+          size="small"
+          data-testid="agent-replace-form"
+          @click=${offer.replace}
+          >Replace it</sl-button
+        >
+      </div>
     </div>`;
   }
 
@@ -2893,6 +3110,7 @@ export class PreloopAgentPanel extends LitElement {
           html`<agent-step
             .step=${step}
             ?answered=${answered && guide.steps.length === 1}
+            ?closed=${this.closedForms.has(step.id)}
             state=${this.suggestions[step.id] ?? 'ready'}
             @step-open=${() => void this.openStep(step, guide.revision)}
           ></agent-step>`
@@ -3151,7 +3369,7 @@ export class PreloopAgentPanel extends LitElement {
           variant=${this.events?.holds.some((h) => h.status === 'held') || ['preview', 'awaiting', 'applying'].includes(events?.plan?.status ?? '') ? 'default' : 'primary'}
           size="small"
           data-testid="agent-send"
-          ?disabled=${!this.draft.trim() || !!blocked || ended || this.resting}
+          ?disabled=${this.resting ? !pageAsked(this.draft) : !this.draft.trim() || !!blocked || ended}
           @click=${() => void this.send()}
           >Send</sl-button
         >

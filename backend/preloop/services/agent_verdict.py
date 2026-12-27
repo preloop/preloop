@@ -90,6 +90,7 @@ def _state(setup: Setup, key: str) -> dict[str, Any]:
         "id": item.id,
         "title": item.title,
         "summary": item.summary,
+        **({"exactly": item.exactly} if item.exactly else {}),
         "in_the_way": list(setup.reasons(item)),
         "set_up_at": item.start,
         "open_at": item.open,
@@ -429,7 +430,7 @@ def _open(
             destination=destination,
             label=label or f"Open {registry()[destination].label}",
             fields={"preset": made.name} if made else {},
-            chosen={"preset": made.id} if made else {},
+            chosen={"preset": UUID(str(made.id))} if made else {},
         )
     ]
 

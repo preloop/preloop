@@ -146,7 +146,7 @@ class PanelStep(BaseModel):
     position: int
     total: int
     # The object behind a value, by field, so the form opens with it chosen.
-    chosen: dict[str, UUID] = Field(default_factory=dict)
+    chosen: dict[str, str] = Field(default_factory=dict)
     # The person asked to go here, so every view moves without a click.
     move: bool = False
     # The form this turn's answer is about. A view that stays beside the page

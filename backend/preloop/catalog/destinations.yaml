@@ -120,7 +120,10 @@ destinations:
     form: "tracker.connect"
     action: "tracker.connect"
     never: "the token and the server address"
+    next: "Continue"
+    last: "Connect tracker"
     done: "tracker.created"
+    steps: 4
     fields:
       provider:
         label: "Provider"
@@ -151,7 +154,10 @@ destinations:
     form: "person.invite"
     action: "person.invite"
     never: "the role"
+    next: "Continue"
+    last: "Send invite"
     done: "invitation.created"
+    steps: 4
     fields:
       email:
         label: "Email"
@@ -163,8 +169,11 @@ destinations:
     permissions: ["create_flows","view_flows","view_trackers","view_organizations","view_projects","view_ai_models"]
     form: "review.setup"
     action: "flow.create"
-    never: "the credential that posts the review"
+    never: "the reviewer’s model and your OK for posting reviews"
+    next: "Continue"
+    last: "Enable reviews"
     done: "flow.created"
+    steps: 4
     fields:
       tracker:
         label: "Tracker"
@@ -188,7 +197,10 @@ destinations:
     form: "flow.create"
     action: "flow.create"
     never: "credentials and limits"
+    next: "Continue"
+    last: "Create flow"
     done: "flow.created"
+    steps: 4
     fields:
       preset:
         label: "Preset"
@@ -229,7 +241,10 @@ destinations:
     form: "model.add"
     action: "model.create"
     never: "the key and the endpoint address"
+    next: "Next"
+    last: "Add model"
     done: "model.created"
+    steps: 4
     fields:
       provider:
         label: "Provider"
@@ -261,7 +276,10 @@ destinations:
     form: "agent.add"
     action: "agent.create"
     never: "the enrolment secret"
+    next: "Continue"
+    last: "Create agent and key"
     done: "agent.created"
+    steps: 4
     fields:
       name:
         label: "Name"
@@ -272,6 +290,8 @@ destinations:
     permissions: []
     form: "key.issue"
     never: "the key itself and its scopes"
+    next: "Review access"
+    last: "Create API key"
     done: "key.created"
     fields:
       name:
@@ -290,6 +310,8 @@ destinations:
     permissions: ["view_cost","manage_budgets"]
     form: "budget.set"
     never: "the period and the effect"
+    next: "Review"
+    last: "Set a budget"
     done: "budget.saved"
     fields:
       applies_to:
@@ -316,6 +338,8 @@ destinations:
     permissions: ["view_cost","manage_budgets"]
     form: "budget.edit"
     never: "the review and the save"
+    next: "Review"
+    last: "Edit budget"
     done: "budget.saved"
     fields:
       budget:
@@ -340,13 +364,38 @@ destinations:
     feature: "policies_console"
     form: "rule.create"
     action: "rule.create"
-    never: "the approvers and the condition"
+    never: "the approvers"
+    next: "Review rule"
+    last: "Save rule"
     done: "rule.created"
     fields:
       tool:
         label: "Tool"
         type: text
-        max: 120
+        max: 300
+        pick: tool
+      condition:
+        label: "When"
+        type: condition
+        max: 300
+        choices:
+          "empty": "is empty"
+          "==": "is"
+          "!=": "is not"
+          ">": "is over"
+          ">=": "is at least"
+          "<": "is under"
+          "<=": "is at most"
+          "startsWith": "starts with"
+          "contains": "contains"
+          "endsWith": "ends with"
+          "in": "is one of"
+          "matches": "matches regex"
+          "glob": "matches path pattern"
+      not_covered:
+        label: "Not in this draft"
+        type: text
+        max: 200
       description:
         label: "Rule name"
         type: text
