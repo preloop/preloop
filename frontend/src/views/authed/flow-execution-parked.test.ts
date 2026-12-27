@@ -95,6 +95,25 @@ describe('FlowExecutionView, parked on a human decision', () => {
     expect(text).to.contain('expires in');
   });
 
+  it('says that a held run waits for a sign-in', async () => {
+    const element = await loadParked();
+    (element as any).execution = {
+      ...(element as any).execution,
+      status: 'PENDING',
+      routing_reason: 'harness_signed_out',
+      agent_type: 'codex',
+      park: null,
+    };
+    await element.updateComplete;
+    const line = element.shadowRoot?.querySelector(
+      '[data-testid="waiting-line"]'
+    );
+    expect(line?.textContent).to.contain('Waiting for a sign-in');
+    expect(line?.querySelector('a')?.getAttribute('href')).to.equal(
+      '/console/settings/subscriptions'
+    );
+  });
+
   it('shows the question the human is being asked', async () => {
     const element = await loadParked();
     const text =

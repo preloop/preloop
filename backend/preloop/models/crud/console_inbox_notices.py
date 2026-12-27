@@ -338,6 +338,144 @@ def model_failure_entries(
     return entries
 
 
+def sign_in_entries(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
+) -> list[InboxEntry]:
+    """One row per Codex login that ended and only a sign-in can restore.
+
+    Read from the login itself, so a repair from any side removes the row. A
+    later lapse has a new fingerprint and shows again after a dismissal.
+    """
+    if not access.manage_models:
+        return []
+    from preloop.models.crud import crud_flow_execution
+    from preloop.models.crud.console_inbox import PRIORITY, InboxEntry
+    from preloop.models.crud.secret_reference import crud_secret_reference
+    from preloop.services.model_credential_alerts import codex_sign_in_title
+    from preloop.services.secret_service import (
+        OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE,
+        SecretService,
+    )
+
+    ended = [
+        (secret, since)
+        for secret in crud_secret_reference.logins_in_use(
+            db,
+            credential_type=OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE,
+            account_id=user.account_id,
+        )
+        if (since := SecretService.sign_in_required_since(secret)) is not None
+    ]
+    if not ended:
+        return []
+    waiting = (
+        crud_flow_execution.flows_waiting_for_sign_in(
+            db, account_id=user.account_id, agent_type="codex"
+        )
+        if access.view_flows
+        else 0
+    )
+    entries = []
+    for secret, since in bounded(ended, SOURCE_LIMIT, coverage):
+        used_by = [m for m in secret.ai_models if m.account_id == user.account_id]
+        fingerprint = f"ended:{int(since.timestamp() * 1000)}"
+        entries.append(
+            InboxEntry(
+                id=f"sign_in:{secret.id}",
+                kind="failures",
+                priority=PRIORITY["failures"],
+                deadline=None,
+                requested=since,
+                revision=f"{fingerprint}:{waiting}",
+                eligible=True,
+                title=codex_sign_in_title(waiting),
+                detail=(
+                    "Codex models cannot run until somebody signs in to ChatGPT again."
+                ),
+                evidence={
+                    "source": "sign_in",
+                    "login_id": str(secret.id),
+                    "ai_model_ids": sorted(str(m.id) for m in used_by),
+                    "models": sorted({m.name for m in used_by}),
+                    "waiting_flows": waiting,
+                    "failed_runs": 0,
+                    "failed_requests": 0,
+                    "newest_at": since.isoformat(),
+                },
+                fingerprint=fingerprint,
+            )
+        )
+    return entries
+
+
+def fold_sign_in_failures(
+    db: Session, user: models.User, entries: list[InboxEntry]
+) -> list[InboxEntry]:
+    """Leave out failures that an expired Codex login on the list explains.
+
+    Only a group that began with the lapse and records nothing but the ended
+    login is folded; its number moves to the login's own row. Any other
+    failure of the same model or flow stays.
+
+    Args:
+        db: Database session.
+        user: The person asking.
+        entries: Every row this person may see, before dismissals.
+
+    Returns:
+        The rows without the folded ones.
+    """
+    logins = [e for e in entries if e.evidence.get("source") == "sign_in"]
+    if not logins:
+        return entries
+    from preloop.models.crud import crud_api_usage
+
+    by_model = {
+        model_id: login
+        for login in logins
+        for model_id in login.evidence["ai_model_ids"]
+    }
+    runs = [e for e in entries if e.id.startswith("failure:")]
+    failed_by: dict[str, str] = {}
+    execution_ids = [
+        UUID(str(e.evidence["execution_id"]))
+        for e in runs
+        if e.evidence.get("execution_id")
+    ]
+    if execution_ids:
+        failed_by = crud_api_usage.runs_failed_by_login(
+            db,
+            account_id=user.account_id,
+            since=min(login.requested for login in logins),
+            ai_model_ids=[UUID(model_id) for model_id in by_model],
+            execution_ids=execution_ids,
+        )
+    kept = []
+    for entry in entries:
+        login, counter = None, "failed_runs"
+        if entry.evidence.get("source") == "model":
+            groups = entry.evidence["failures"]
+            if len(groups) < GROUPS_PER_MODEL and all(
+                group["cause"] == "sign_in" for group in groups
+            ):
+                login = by_model.get(str(entry.evidence.get("ai_model_id")))
+                counter = "failed_requests"
+        elif entry.id.startswith("failure:"):
+            model_id = failed_by.get(str(entry.evidence.get("execution_id")))
+            login = by_model.get(model_id or "")
+        # A run starts moments before the request that finds the login ended.
+        if login is None or entry.requested < login.requested - timedelta(hours=1):
+            kept.append(entry)
+            continue
+        login.evidence[counter] += entry.count
+        login.count += entry.count
+    return kept
+
+
 def session_summary_entries(
     db: Session,
     user: models.User,
@@ -626,6 +764,7 @@ def notice_entries(
         ("spend", spend_outlier_entries),
         ("delivery_report", report_entries),
         ("model", model_failure_entries),
+        ("sign_in", sign_in_entries),
         ("session_summaries", session_summary_entries),
         ("pricing", zero_price_entries),
     ):
@@ -655,12 +794,14 @@ def notice_entries(
 __all__ = [
     "InboxSource",
     "InboxSourcePage",
+    "fold_sign_in_failures",
     "model_failure_entries",
     "notice_entries",
     "policy_entries",
     "register_inbox_source",
     "report_entries",
     "session_summary_entries",
+    "sign_in_entries",
     "spend_outlier_entries",
     "unregister_inbox_source",
 ]

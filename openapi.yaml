@@ -22594,6 +22594,100 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/account/subscriptions/logins/{secret_id}/sign-in:
+    post:
+      tags:
+      - Subscriptions
+      summary: Start Login Sign In
+      description: 'Start a new sign-in for a stored Codex login and return OpenAI''s
+        code.
+
+
+        The person enters the code on OpenAI''s page. The stored login keeps its
+
+        place until the sign-in is done, so an abandoned one changes nothing.'
+      operationId: start_login_sign_in_api_v1_account_subscriptions_logins__secret_id__sign_in_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: secret_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Secret Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionSignIn'
+        '404':
+          description: Codex login not found
+        '502':
+          description: OpenAI did not start a sign-in
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/subscriptions/logins/{secret_id}/sign-in/check:
+    post:
+      tags:
+      - Subscriptions
+      summary: Check Login Sign In
+      description: Store the new login once the person has entered the code.
+      operationId: check_login_sign_in_api_v1_account_subscriptions_logins__secret_id__sign_in_check_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: secret_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Secret Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionSignInCheck'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionSignInState'
+        '404':
+          description: Codex login not found
+        '409':
+          description: Expired code, other ChatGPT account, or refused
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/account/subscriptions/members:
     get:
       tags:
@@ -57402,6 +57496,21 @@ components:
           title: Account Id
           description: Provider account the bundle belongs to (the ChatGPT account
             id for Codex), so the CLI never pulls another account's login
+        login_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Login Id
+          description: Credential secret id, as the sign-in endpoints take it
+        sign_in_required_since:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Sign In Required Since
+          description: When the login ended and only a new sign-in can restore it.
+            Null while it works. A new value is a new lapse.
       type: object
       required:
       - credential_type
@@ -94165,6 +94274,12 @@ components:
           description: Session and activity access denied. Clear previously loaded
             pages.
           default: false
+        tool_setup:
+          anyOf:
+          - $ref: '#/components/schemas/ManagedAgentToolSetup'
+          - type: 'null'
+          description: Only on identity reads of a tools-only agent the reader may
+            manage.
         session_total:
           anyOf:
           - type: integer
@@ -95284,6 +95399,33 @@ components:
       type: object
       title: ManagedAgentToolActivitySummary
       description: Historical tool activity grouped by MCP server and tool name.
+    ManagedAgentToolSetup:
+      properties:
+        endpoint:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Endpoint
+          description: Relative address of the agent's tools. Null when the agent
+            no longer uses the tool set it was created with.
+        last_used_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Used At
+          description: When any key of this agent was last used.
+        operation_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Operation Id
+          description: Only for the person who created the agent.
+      type: object
+      title: ManagedAgentToolSetup
+      description: How a tools-only agent connects. Never the key, which is shown
+        once.
     ManagedAgentUpdateRequest:
       properties:
         access_revision:
@@ -118405,6 +118547,17 @@ components:
         credential_status:
           type: string
           title: Credential Status
+        sign_in:
+          anyOf:
+          - type: string
+            enum:
+            - required
+            - available
+          - type: 'null'
+          title: Sign In
+          description: 'Whether a person can sign this login in again from the console.
+            `required`: it ended. `available`: it still works, but its last renewal
+            was refused. Null when there is nothing to do here.'
         owners:
           items:
             $ref: '#/components/schemas/SubscriptionPerson'
@@ -118474,6 +118627,59 @@ components:
       - is_idle
       title: SubscriptionRead
       description: One subscription login stored on the account.
+    SubscriptionSignIn:
+      properties:
+        verification_url:
+          type: string
+          title: Verification Url
+        user_code:
+          type: string
+          title: User Code
+        interval:
+          type: integer
+          title: Interval
+          description: Seconds between two checks.
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+        handle:
+          type: string
+          title: Handle
+          description: Opaque state for the check request.
+      type: object
+      required:
+      - verification_url
+      - user_code
+      - interval
+      - expires_at
+      - handle
+      title: SubscriptionSignIn
+      description: A code to enter on the provider's own sign-in page.
+    SubscriptionSignInCheck:
+      properties:
+        handle:
+          type: string
+          maxLength: 4000
+          title: Handle
+      type: object
+      required:
+      - handle
+      title: SubscriptionSignInCheck
+      description: Ask whether the person has entered the code.
+    SubscriptionSignInState:
+      properties:
+        status:
+          type: string
+          enum:
+          - pending
+          - done
+          title: Status
+      type: object
+      required:
+      - status
+      title: SubscriptionSignInState
+      description: Progress of one sign-in.
     SubscriptionUsageSummary:
       properties:
         request_count:

@@ -223,6 +223,7 @@ describe('Write a rule · inspection and account settings', () => {
   afterEach(() => {
     resetConfirmDialogForTests();
     sinon.restore();
+    sessionStorage.clear();
     setConsoleSession(null);
     localStorage.removeItem('accessToken');
   });

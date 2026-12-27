@@ -268,7 +268,7 @@ def test_codex_terminal_error_names_credential_only_recovery() -> None:
     )
     message = error.recovery_message()
     assert "codex login" in message
-    assert 'reconnect "Codex CLI" --from-local' in message
+    assert "preloop agents" not in message
     assert "enrollment is preserved" in message
     assert "onboarding" not in message
 
@@ -317,15 +317,15 @@ def test_token_fingerprint_is_bound_to_instance_secret(
     assert first != SecretService._refresh_token_fingerprint("synthetic-provider-token")
 
 
-def test_codex_terminal_error_names_sync_credentials_first() -> None:
-    """A lineage rotated by the local login is recovered by a sync, not a login."""
+def test_codex_terminal_error_needs_no_second_command() -> None:
+    """The hooks upload a new local login, so signing in is the whole repair."""
     error = CredentialRefreshError(
         "synthetic", provider="openai", code="refresh_token_reused", status_code=401
     )
     message = error.recovery_message()
-    sync = 'preloop agents sync-credentials "Codex CLI"'
-    assert sync in message
-    assert message.index(sync) < message.index("--from-local")
+    assert "Run `codex login` on the enrolled machine and send your prompt" in message
+    assert "Settings > Subscriptions" in message
+    assert "preloop agents" not in message
 
 
 @pytest.mark.parametrize(

@@ -2202,6 +2202,10 @@ def read_ai_model_credential_marker(
         last_refresh=_credential_last_refresh(db_model),
         credentials_status=status_raw if isinstance(status_raw, str) else None,
         account_id=str(payload.get("account_id") or "").strip() or None,
+        login_id=secret.id if isinstance(secret, models.SecretReference) else None,
+        sign_in_required_since=service.sign_in_required_since(secret)
+        if isinstance(secret, models.SecretReference)
+        else None,
     )
 
 

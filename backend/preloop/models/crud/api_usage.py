@@ -750,6 +750,48 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             query = query.filter(self.model.account_id == account_id)
         return query.all()
 
+    def runs_failed_by_login(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        since: datetime,
+        ai_model_ids: Sequence[uuid.UUID],
+        execution_ids: Sequence[uuid.UUID],
+    ) -> dict[str, str]:
+        """Find the runs whose requests an ended subscription login refused.
+
+        Args:
+            db: Database session.
+            account_id: Account of the runs.
+            since: When the login ended; nothing older is read.
+            ai_model_ids: Models that use the login.
+            execution_ids: The runs to look at.
+
+        Returns:
+            One of the models by execution id, for the runs it explains.
+        """
+        from preloop.services.model_gateway_errors import SUBSCRIPTION_RECONNECT_ERROR
+
+        if not ai_model_ids or not execution_ids:
+            return {}
+        rows = (
+            db.query(ApiUsage.flow_execution_id, ApiUsage.ai_model_id)
+            .filter(
+                ApiUsage.account_id == account_id,
+                ApiUsage.ai_model_id.in_(ai_model_ids),
+                ApiUsage.timestamp
+                >= (since - timedelta(hours=1))
+                .astimezone(timezone.utc)
+                .replace(tzinfo=None),
+                ApiUsage.error_class == SUBSCRIPTION_RECONNECT_ERROR,
+                ApiUsage.flow_execution_id.in_(execution_ids),
+            )
+            .distinct()
+            .all()
+        )
+        return {str(execution): str(model) for execution, model in rows}
+
     def log_request(
         self,
         db: Session,

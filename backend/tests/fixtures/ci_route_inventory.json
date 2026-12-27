@@ -646,6 +646,8 @@
   "POST /api/v1/account/kill-switch/deactivate": "deny",
   "POST /api/v1/account/kill-switch/preview": "deny",
   "POST /api/v1/account/subscriptions": "deny",
+  "POST /api/v1/account/subscriptions/logins/{secret_id}/sign-in": "deny",
+  "POST /api/v1/account/subscriptions/logins/{secret_id}/sign-in/check": "deny",
   "POST /api/v1/account/subscriptions/seats/{seat_id}/merge-logins": "deny",
   "POST /api/v1/account/subscriptions/{subscription_id}/seats": "deny",
   "POST /api/v1/agent-deployments": "deny",

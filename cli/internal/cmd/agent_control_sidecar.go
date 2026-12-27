@@ -865,6 +865,15 @@ func launchdExitStatusText(raw string) string {
 
 func runAgentControlSidecarForeground(spec agentControlSidecarSpec, cmd *cobra.Command, _ []string) error {
 	autoPrepareSidecar(cmd.Context(), spec, cmd.ErrOrStderr())
+	if spec.Command == "codex" {
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		ctx, stop := context.WithCancel(ctx)
+		defer stop()
+		go keepCodexLogin(ctx, nil, nil)
+	}
 	for {
 		invocation, err := resolveAgentControlSidecarInvocation(spec)
 		if err != nil {

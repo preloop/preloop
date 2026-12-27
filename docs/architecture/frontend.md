@@ -80,6 +80,31 @@ signing out or changing scope clears the launcher data and cancels pending reads
 The [management bridge](mcp.md#management-bridge) reviews API operations
 independently of these menu entries.
 
+### Drafts of open forms
+
+`services/form-drafts.ts` stores what a person typed in `sessionStorage`, so a
+draft lives in one browser tab. `controllers/form-draft.ts` connects a form to
+it: `begin(target)` returns a kept draft, every update saves the fields that
+`read()` names, `setAside()` keeps the draft on close and `finish()` deletes it
+after Cancel or a save. New create and edit forms should use this controller.
+
+- A draft names its person, account and the operator acting for them. Nobody
+  else reads it. Signing in as another person removes foreign drafts and
+  signing out removes all of them. Credentials that cannot name a person store
+  nothing.
+- A form lists the fields it keeps and leaves its secret fields out. The store
+  also drops fields with secret names and replaces values that look like a key,
+  token or webhook address. In a condition it blanks what an argument with a
+  secret name is compared with. Addresses that carry a query, fragment or user
+  information are not kept.
+- When a session ends, `signOut()` asks the open form for its address, so
+  sign-in returns there. `services/session-end-notice.ts` keeps the reason.
+- The flow form and the full rule editor keep their own storage keys. They
+  share the owner note, the secret filter and the return address.
+
+`utils/save-failure.ts` holds the sentences for a save without an answer. It
+says "Nothing was saved" only when no request can have reached the server.
+
 ### Route loading and refreshes
 
 The console uses the in-house router in `src/router` rather than

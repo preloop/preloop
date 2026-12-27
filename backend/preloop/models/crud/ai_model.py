@@ -1331,6 +1331,28 @@ class CRUDAIModel(CRUDBase[AIModel]):
         self._delete_unreferenced_credential_secret(db, secret.id)
         db.commit()
 
+    def first_using_login(
+        self, db: Session, *, secret_id: uuid.UUID
+    ) -> Optional[AIModel]:
+        """Return one account-owned model that uses the given login, if any.
+
+        Args:
+            db: Database session.
+            secret_id: The credential secret.
+
+        Returns:
+            The oldest model, so every pass names the same one.
+        """
+        return (
+            db.query(self.model)
+            .filter(
+                self.model.credentials_secret_id == secret_id,
+                self.model.account_id.is_not(None),
+            )
+            .order_by(self.model.created_at.asc(), self.model.id.asc())
+            .first()
+        )
+
     def count_sharing_secret(
         self, db: Session, *, secret_id: uuid.UUID, account_id: uuid.UUID
     ) -> int:

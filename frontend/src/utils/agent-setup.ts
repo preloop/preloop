@@ -8,11 +8,14 @@ export interface SetupAgent {
   lifecycle_state?: string;
   is_shared?: boolean;
   read_only?: boolean;
+  /** A tools-only agent whose key was used: it has nothing left to set up. */
+  tools_connected?: boolean;
 }
 
 export function needsAgentSetup(agent: SetupAgent): boolean {
   if (agent.onboarding_state === 'waiting_for_local_config') return true;
   if (agent.onboarding_state !== 'incomplete') return false;
+  if (agent.tools_connected) return false;
   // SDK registrations do not have a CLI enrollment. Their state can stay
   // incomplete even after the gateway recorded a request.
   return !(
@@ -50,4 +53,37 @@ reply = client.chat.completions.create(
     extra_headers={"X-Preloop-Session-Id": str(uuid4())},
 )
 print(reply.choices[0].message.content)`;
+}
+
+/**
+ * Copy-ready connection snippets. Neither contains the key: a snippet gets
+ * pasted into chats and tickets, and the key is shown once beside it.
+ */
+export function connectSnippets(endpoint: string): {
+  client: string;
+  terminal: string;
+} {
+  const client = JSON.stringify(
+    {
+      mcpServers: {
+        preloop: {
+          type: 'http',
+          url: endpoint,
+          headers: { Authorization: 'Bearer ${PRELOOP_API_KEY}' },
+        },
+      },
+    },
+    null,
+    2
+  );
+  const quoted = endpoint.replace(/'/g, `'\\''`);
+  const terminal = [
+    `export PRELOOP_API_KEY='paste the key here'`,
+    `curl -sS '${quoted}' \\`,
+    `  -H "Authorization: Bearer $PRELOOP_API_KEY" \\`,
+    `  -H 'Content-Type: application/json' \\`,
+    `  -H 'Accept: application/json, text/event-stream' \\`,
+    `  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`,
+  ].join('\n');
+  return { client, terminal };
 }

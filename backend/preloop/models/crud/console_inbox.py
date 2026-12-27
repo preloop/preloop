@@ -61,6 +61,7 @@ from preloop.models.crud.console_inbox_notices import (
     InboxCoverage,
     agent_entries,
     bounded,
+    fold_sign_in_failures,
     notice_entries,
 )
 from preloop.models.crud.console_inbox_usage import (
@@ -2214,6 +2215,8 @@ def _grouped(
         )
     if kind in (None, "limits"):
         entries.extend(_linked_price_gap(db, user, access, search, entries))
+    # Before dismissals: hiding the login must not bring its failures back.
+    entries = fold_sign_in_failures(db, user, entries)
     entries = _without_dismissed(db, user, entries, now)
     for entry in entries:
         entry.can_dismiss = _dismissable_notice(entry, access)

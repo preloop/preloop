@@ -1,5 +1,10 @@
 import { expect } from '@open-wc/testing';
-import { rememberSessionEnd, takeSessionEndNotice } from './session-end-notice';
+import {
+  rememberLostSession,
+  rememberSessionEnd,
+  sessionEndPending,
+  takeSessionEndNotice,
+} from './session-end-notice';
 
 describe('Session end notice', () => {
   afterEach(() => sessionStorage.clear());
@@ -18,5 +23,22 @@ describe('Session end notice', () => {
     );
     rememberSessionEnd('<b>anything</b>');
     expect(takeSessionEndNotice()).to.equal('');
+  });
+
+  it('says that a session ended, and whether a draft was kept', () => {
+    expect(sessionEndPending()).to.equal(false);
+    rememberLostSession(true);
+    expect(sessionEndPending()).to.equal(true);
+    expect(takeSessionEndNotice()).to.equal(
+      'Your session ended. Sign in to continue. Your draft is kept.'
+    );
+    rememberLostSession(false);
+    expect(takeSessionEndNotice()).to.equal(
+      'Your session ended. Sign in to continue.'
+    );
+    // The reason the server gave is closer to the truth.
+    rememberSessionEnd('sign_in_policy');
+    rememberLostSession(true);
+    expect(takeSessionEndNotice()).to.contain('Your administrator');
   });
 });

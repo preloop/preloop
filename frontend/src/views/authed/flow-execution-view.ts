@@ -259,6 +259,7 @@ interface FlowExecution {
   runtime_session_id?: string | null;
   error_message?: string;
   queued_reason?: string | null;
+  routing_reason?: string | null;
   /**
    * Why an automatic stop ended this run, e.g. its pull request was merged
    * (#1032). Absent on a run an operator stopped and on older servers.
@@ -3702,6 +3703,22 @@ export class FlowExecutionView extends LitElement {
           >Queued because the account has reached its running execution
           limit.</span
         >
+      </div>`;
+    }
+    if (
+      execution.routing_reason === 'harness_signed_out' &&
+      ['PENDING', 'QUEUED', 'INITIALIZING'].includes(execution.status)
+    ) {
+      return html`<div class="waiting-line" data-testid="waiting-line">
+        <sl-icon name="hourglass-split"></sl-icon>
+        <div class="waiting-text">
+          <span>Waiting for a sign-in</span>
+          <span class="waiting-question"
+            >The agent this run needs is signed out on the runner. The run
+            starts by itself after the sign-in.
+            ${execution.agent_type === 'codex' ? html`<a href="/console/settings/subscriptions">Open subscriptions</a>` : ''}</span
+          >
+        </div>
       </div>`;
     }
     if (isWaitingForRunnerOwner(execution)) {

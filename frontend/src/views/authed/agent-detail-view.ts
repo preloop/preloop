@@ -175,6 +175,7 @@ import {
 import type {
   AgentToolLimit,
   ManagedAgentDetailResponse,
+  ManagedAgentToolSetup,
   ManagedAgentDevice,
   ManagedAgentModelBindingSummary,
   ManagedAgentServerActivitySummary,
@@ -231,6 +232,7 @@ import '../../components/extension-inventory';
 import '../../components/extension-context';
 import {
   canResumeSetup,
+  connectSnippets,
   gatewayExample,
   setupUrl,
 } from '../../utils/agent-setup';
@@ -407,6 +409,10 @@ export class AgentDetailView extends LitElement {
   /** Machines the agent is reported on; empty when unknown. */
   @state()
   private devices: ManagedAgentDevice[] = [];
+
+  /** The address of a tools-only agent; null for every other agent. */
+  @state()
+  private toolSetup: ManagedAgentToolSetup | null = null;
 
   @state()
   private usageByModel: ManagedAgentUsageByModel[] = [];
@@ -1057,6 +1063,18 @@ export class AgentDetailView extends LitElement {
       .manual-setup pre {
         white-space: pre-wrap;
         overflow-wrap: anywhere;
+      }
+      .setup-snippet {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+      }
+      [data-tool-check] {
+        margin-inline-start: var(--sl-spacing-small);
+      }
+      .setup-snippet h4 {
+        margin: 0;
+        font-size: inherit;
       }
       .manual-setup h3 {
         font-size: var(--console-text-card-title);
@@ -1965,6 +1983,7 @@ export class AgentDetailView extends LitElement {
     if (kept) {
       this.agent = kept.agent;
       this.devices = kept.devices ?? [];
+      this.toolSetup = kept.tool_setup ?? null;
       this.selectedOwnerUserId = kept.agent.owner_user_id ?? '';
       this.editableDisplayName = kept.agent.display_name;
       this.loading = false;
@@ -1988,6 +2007,7 @@ export class AgentDetailView extends LitElement {
           this.checkAccess(detail, verified);
           this.agent = visibleAgent(detail.agent, !this.spendWithheld);
           this.devices = detail.devices ?? [];
+          this.toolSetup = detail.tool_setup ?? null;
           this.selectedOwnerUserId = detail.agent.owner_user_id ?? '';
           // Keep a name the person began to edit on the kept copy.
           if (
@@ -3066,7 +3086,9 @@ export class AgentDetailView extends LitElement {
     `;
   }
 
-  private setupSummary(agent: ManagedAgentSummary): ManagedAgentSummary {
+  private setupSummary(
+    agent: ManagedAgentSummary
+  ): ManagedAgentSummary & { tools_connected: boolean } {
     // The lightweight header omits usage. Reuse the separately loaded
     // aggregate or a live call as evidence for SDK agents.
     return {
@@ -3075,6 +3097,10 @@ export class AgentDetailView extends LitElement {
         agent.total_requests || 0,
         this.aggregate?.total_requests ?? 0,
         this.liveActivity.modelCalls
+      ),
+      tools_connected: !!(
+        this.toolSetup &&
+        (this.toolSetup.last_used_at || this.liveActivity.toolCalls)
       ),
     };
   }
@@ -3090,6 +3116,7 @@ export class AgentDetailView extends LitElement {
       agent.enrolled_via === 'operator_registration' &&
       agent.onboarding_state === 'incomplete'
     ) {
+      if (this.toolSetup) return this.renderToolSetup(agent, this.toolSetup);
       const setup = this.setupSummary(agent);
       if (setup.total_requests || setup.last_request_at) {
         return html`<p role="status">
@@ -3143,6 +3170,69 @@ export class AgentDetailView extends LitElement {
         example in a container: the change to apply by hand.
       </p>
       ${this.renderOnboardResume(agent, readOnly)} ${panel}
+    </section>`;
+  }
+
+  /**
+   * A tools-only agent has no model to call: it needs the address of its tools
+   * and a client that reads its key, the same two things Add agent showed.
+   */
+  private renderToolSetup(
+    agent: ManagedAgentSummary,
+    setup: ManagedAgentToolSetup
+  ): TemplateResult | typeof nothing {
+    if (!this.canManageAgents || agent.is_shared || agent.read_only)
+      return nothing;
+    if (!setup.endpoint)
+      return html`<section class="manual-setup" data-tool-setup>
+        <h3>Connect the agent to its tools</h3>
+        <p>
+          This agent no longer uses the tools it was created with, or they are
+          turned off. Check its tools on this page before connecting it.
+        </p>
+      </section>`;
+    const url = window.location.origin + setup.endpoint;
+    const snippets = connectSnippets(url);
+    const copyable = (id: string, title: string, text: string) =>
+      html`<div class="setup-snippet">
+          <h4>${title}</h4>
+          <sl-copy-button
+            .value=${text}
+            copy-label=${'Copy ' + id}
+          ></sl-copy-button>
+        </div>
+        <pre data-tool-snippet=${id} tabindex="0">${text}</pre>`;
+    return html`<section class="manual-setup" data-tool-setup>
+      <h3>Connect the agent to its tools</h3>
+      <p role="status" data-tool-state>
+        ${
+          this.liveActivity.toolCalls
+            ? 'Connected. A tool call arrived.'
+            : setup.last_used_at
+              ? `Connected. The key was used ${this.formatDateTime(setup.last_used_at)}.`
+              : 'Waiting for the first tool call.'
+        }
+      </p>
+      ${copyable('endpoint', 'Tool endpoint', url)}
+      ${copyable('client', 'MCP client', snippets.client)}
+      ${copyable('check', 'Terminal check', snippets.terminal)}
+      <p>
+        The snippets read the key from PRELOOP_API_KEY. The key was shown once.
+        If you lost it, create a replacement above and revoke the old key.
+      </p>
+      <sl-button @click=${() => this.loadData(true)}>Check again</sl-button>
+      ${
+        setup.operation_id
+          ? html`<a
+              data-tool-check
+              href=${consoleHref(
+                '/console/agents?dialog=add&operation=' +
+                  encodeURIComponent(setup.operation_id)
+              )}
+              >Open the setup check</a
+            >`
+          : nothing
+      }
     </section>`;
   }
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hmac
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -16,6 +16,7 @@ from preloop.api.common import get_account_for_user
 from preloop.models import models
 from preloop.models.crud import (
     claude_org_seat,
+    crud_ai_model,
     crud_copilot_import_connection,
     crud_user,
     provider_seat_quota,
@@ -42,6 +43,9 @@ from preloop.schemas.subscription_quota import (
     SubscriptionQuotaRead,
     SubscriptionQuotaWindow,
     SubscriptionRead,
+    SubscriptionSignIn,
+    SubscriptionSignInCheck,
+    SubscriptionSignInState,
     WindowState,
 )
 from preloop.schemas.provider_subscription import (
@@ -50,8 +54,14 @@ from preloop.schemas.provider_subscription import (
     SubscriptionEdit,
     SubscriptionChange,
 )
+from preloop.services import codex_device_sign_in
 from preloop.services import provider_plans as plans
+from preloop.services.secret_service import (
+    OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE,
+    get_secret_service,
+)
 from preloop.services.subscription_quota import anthropic_window_label
+from preloop.utils.audit import log_config_change
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
@@ -102,6 +112,18 @@ def _person(user: Optional[models.User]) -> Optional[SubscriptionPerson]:
     return SubscriptionPerson(
         id=str(user.id), name=user.full_name or user.username or str(user.id)
     )
+
+
+def _sign_in_state(
+    secret: models.SecretReference, provider: str
+) -> Literal["required", "available"] | None:
+    """Offer a sign-in only for Codex: Claude renews on the enrolled machine."""
+    if provider != "openai-codex" or secret.subscription_return_started:
+        return None
+    service = get_secret_service()
+    if service.sign_in_required_since(secret) is not None:
+        return "required"
+    return "available" if service.refresh_refused(secret) else None
 
 
 def _read_window(
@@ -453,6 +475,7 @@ def _project(
                     status=login.identity_status,
                 ),
                 credential_status=secret.status,
+                sign_in=_sign_in_state(secret, provider),
                 owners=list(owners.values()),
                 models=[
                     SubscriptionModel(id=str(m.id), name=m.name)
@@ -642,6 +665,119 @@ def get_login_identity(
     return SubscriptionLoginIdentity(
         masked_email=masked, subscription_label=plan, matches_local=matches
     )
+
+
+def _codex_login(db: Session, user: models.User, secret_id: UUID) -> models.AIModel:
+    """Return a model of this account that uses the given Codex login."""
+    ensure_permission_in_oss(db, user, "edit_ai_models")
+    model = crud_ai_model.first_using_login(db, secret_id=secret_id)
+    if (
+        model is None
+        or model.account_id != user.account_id
+        or model.credential_type != OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE
+        or model.credentials_secret is None
+        or model.credentials_secret.subscription_return_started
+    ):
+        raise HTTPException(404, detail="Codex login not found")
+    return model
+
+
+@router.post(
+    "/logins/{secret_id}/sign-in",
+    responses={
+        404: {"description": "Codex login not found"},
+        502: {"description": "OpenAI did not start a sign-in"},
+    },
+)
+@require_permission("edit_ai_models")
+def start_login_sign_in(
+    secret_id: UUID,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SubscriptionSignIn:
+    """Start a new sign-in for a stored Codex login and return OpenAI's code.
+
+    The person enters the code on OpenAI's page. The stored login keeps its
+    place until the sign-in is done, so an abandoned one changes nothing.
+    """
+    _codex_login(db, current_user, secret_id)
+    db.rollback()
+    try:
+        started = codex_device_sign_in.start(secret_id, current_user.id)
+    except codex_device_sign_in.DeviceSignInError as exc:
+        raise HTTPException(502, detail=str(exc)) from exc
+    return SubscriptionSignIn(
+        verification_url=started.verification_url,
+        user_code=started.user_code,
+        interval=started.interval,
+        expires_at=started.expires_at,
+        handle=started.handle,
+    )
+
+
+@router.post(
+    "/logins/{secret_id}/sign-in/check",
+    responses={
+        404: {"description": "Codex login not found"},
+        409: {"description": "Expired code, other ChatGPT account, or refused"},
+    },
+)
+@require_permission("edit_ai_models")
+def check_login_sign_in(
+    secret_id: UUID,
+    body: SubscriptionSignInCheck,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SubscriptionSignInState:
+    """Store the new login once the person has entered the code."""
+    model = _codex_login(db, current_user, secret_id)
+    current = get_secret_service().resolve_ai_model_credentials(model, db=db)
+    expected = str(((current.payload if current else None) or {}).get("account_id", ""))
+    user_id, model_id = current_user.id, model.id
+    db.rollback()
+    try:
+        login = codex_device_sign_in.check(body.handle, secret_id, user_id)
+    except codex_device_sign_in.DeviceSignInError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    if login is None:
+        return SubscriptionSignInState(status="pending")
+    if expected and login["account_id"] and login["account_id"] != expected:
+        raise HTTPException(
+            409,
+            detail=(
+                "That is a different ChatGPT account. Sign in with the account "
+                "this subscription belongs to."
+            ),
+        )
+    model = _codex_login(db, current_user, secret_id)
+    if expected and not login["account_id"]:
+        login["account_id"] = expected
+    credential_type = login.pop("type")
+    try:
+        crud_ai_model.update(
+            db,
+            db_obj=model,
+            obj_in={
+                "credential_type": credential_type,
+                "credential_payload": login,
+                "expected_login_id": secret_id,
+            },
+        )
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="secret_reference",
+        action="replaced",
+        old_value={"id": str(secret_id)},
+        new_value={
+            "id": str(secret_id),
+            "ai_model_id": str(model_id),
+            "by": "codex_device_sign_in",
+        },
+    )
+    return SubscriptionSignInState(status="done")
 
 
 @router.get("/members")

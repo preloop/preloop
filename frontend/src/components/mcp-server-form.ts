@@ -480,25 +480,27 @@ export class MCPServerForm extends LitElement {
           })
           .catch(() => undefined);
       }
-      this.agentKeyHeader = this.server.agent_key_header || 'Authorization';
-      this.connectionMode = this.server.connection_mode || 'shared';
-      this.serverName = this.server.name;
-      this.serverUrl = this.server.url;
-      this.transport = this.server.transport || 'http-streaming';
-      this.authType = this.useApiKey
-        ? 'bearer'
-        : this.server.auth_type || 'none';
-      this.bearerToken =
-        this.server.auth_config?.token ||
-        this.server.auth_config?.api_key ||
-        '';
-      this.toolPrefix = this.server.tool_prefix || '';
-      this.oauthClientId = this.server.auth_config?.client_id || '';
-      this.oauthIssuer = this.server.auth_config?.issuer || '';
-      const scope =
-        this.server.auth_config?.scope ?? this.server.auth_config?.scopes ?? '';
-      this.oauthScope = Array.isArray(scope) ? scope.join(' ') : scope;
+      this.fillFromServer();
     }
+  }
+
+  /** Show the settings as they are saved. */
+  protected fillFromServer(): void {
+    if (!this.server) return;
+    this.agentKeyHeader = this.server.agent_key_header || 'Authorization';
+    this.connectionMode = this.server.connection_mode || 'shared';
+    this.serverName = this.server.name;
+    this.serverUrl = this.server.url;
+    this.transport = this.server.transport || 'http-streaming';
+    this.authType = this.useApiKey ? 'bearer' : this.server.auth_type || 'none';
+    this.bearerToken =
+      this.server.auth_config?.token || this.server.auth_config?.api_key || '';
+    this.toolPrefix = this.server.tool_prefix || '';
+    this.oauthClientId = this.server.auth_config?.client_id || '';
+    this.oauthIssuer = this.server.auth_config?.issuer || '';
+    const scope =
+      this.server.auth_config?.scope ?? this.server.auth_config?.scopes ?? '';
+    this.oauthScope = Array.isArray(scope) ? scope.join(' ') : scope;
   }
 
   updated(changedProperties: Map<string, unknown>) {

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from base64 import urlsafe_b64decode
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 import json
 import logging
 import hmac
@@ -57,6 +58,7 @@ TERMINAL_OAUTH_REFRESH_CODES = frozenset(
         "invalid_grant",
         "refresh_token_reused",
         "refresh_token_expired",
+        "refresh_token_invalidated",
         "invalid_refresh_token",
         "revoked",
         "token_revoked",
@@ -77,6 +79,16 @@ OPENAI_CODEX_JWT_CLAIM_PATH = "https://api.openai.com/auth"
 # 5-minute window plus the CLI's 2-minute marker poll, so a holder that pulls
 # Preloop's rotated bundle never refreshes the consumed token itself.
 OPENAI_CODEX_REFRESH_SKEW_MS = 600_000
+# Without model traffic nobody reaches that window, so a background pass renews
+# a login once half its lifetime is left. An access token lives ten days: a
+# laptop then has five days to wake up and pull the new login before its own
+# client offers the used token, and an outage has five days to end. Renewing
+# earlier only spends more single-use tokens; later leaves less room for sleep.
+OPENAI_CODEX_DEFAULT_LIFETIME_MS = 10 * 86_400_000
+# One background attempt per hour while the access token works. Requests in the
+# last ten minutes, and logins that already ended, try again after a minute.
+OPENAI_CODEX_EARLY_RETRY = timedelta(hours=1)
+OPENAI_CODEX_LATE_RETRY = timedelta(minutes=1)
 ANTHROPIC_CLAUDE_CODE_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 ANTHROPIC_CLAUDE_CODE_TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 ANTHROPIC_CLAUDE_CODE_REFRESH_SKEW_MS = 600_000
@@ -160,20 +172,26 @@ class CredentialRefreshError(ValueError):
                 prefix
                 + "The provider refresh failed; retry later. Your enrollment is preserved."
             )
-        if self.provider == "openai":
-            agent, login = "Codex CLI", "codex login"
-        else:
+        if self.provider != "openai":
             return (
                 prefix
                 + "Reconnect the subscription authorization. Your enrollment is preserved."
             )
         return (
             prefix
-            + "The subscription authorization is no longer valid. If the local "
-            + "login is still signed in, run `preloop agents sync-credentials "
-            + f'"{agent}"` first. Otherwise run `{login}`, '
-            + f'then `preloop agents reconnect "{agent}" --from-local` '
-            + "with an updated Preloop CLI. Your enrollment is preserved."
+            + "The subscription authorization is no longer valid. Run "
+            + "`codex login` on the enrolled machine and send your prompt again, "
+            + "or sign in again under Settings > Subscriptions in the console. "
+            + "Your enrollment is preserved."
+        )
+
+    @property
+    def is_verdict(self) -> bool:
+        """Whether the provider answered about this login, not about itself."""
+        return self.code in TERMINAL_OAUTH_REFRESH_CODES or (
+            self.status_code is not None
+            and 400 <= self.status_code < 500
+            and self.status_code not in {408, 429}
         )
 
     @property
@@ -392,8 +410,10 @@ class SecretService:
             if secret_ref:
                 if secret_ref.subscription_return_started is True:
                     raise ValueError("Subscription login is being handed back")
-                if preserve_healthy_oauth and not self.oauth_repair_required(
-                    secret_ref
+                if (
+                    preserve_healthy_oauth
+                    and not self.oauth_repair_required(secret_ref)
+                    and not self.refresh_refused(secret_ref)
                 ):
                     return secret_ref
                 history = self._validate_oauth_replacement(secret_ref, secret_value)
@@ -573,16 +593,59 @@ class SecretService:
         )
 
     @staticmethod
+    def refresh_refused(secret_ref: SecretReference) -> bool:
+        """Whether the provider refused the stored refresh token for good.
+
+        The login itself can still work: its access token stays valid until it
+        expires, and ``status`` turns to ``error`` only then.
+        """
+        metadata = secret_ref.meta_data
+        return (
+            isinstance(metadata, dict)
+            and metadata.get("last_refresh_code") in TERMINAL_OAUTH_REFRESH_CODES
+        )
+
+    @staticmethod
+    def sign_in_required_since(secret_ref: SecretReference) -> Optional[datetime]:
+        """When a login ended that only a person can restore.
+
+        Args:
+            secret_ref: A stored subscription login.
+
+        Returns:
+            Start of the lapse, or None while the login works or renews itself.
+        """
+        rejection = secret_ref.upstream_auth_rejection
+        if rejection is None and not SecretService.oauth_repair_required(secret_ref):
+            return None
+        metadata = secret_ref.meta_data or {}
+        raw = metadata.get(UPSTREAM_AUTH_REJECTION_KEY)
+        first = raw.get("first_rejected_at") if isinstance(raw, dict) else None
+        for value in (first, metadata.get("last_refresh_failed_at")):
+            try:
+                since = datetime.fromisoformat(str(value))
+            except ValueError:
+                continue
+            return since if since.tzinfo else since.replace(tzinfo=timezone.utc)
+        changed = secret_ref.updated_at
+        if changed is None:
+            return datetime.now(timezone.utc)
+        return changed if changed.tzinfo else changed.replace(tzinfo=timezone.utc)
+
+    @staticmethod
     def subscription_repair_message(credential_type: str) -> str:
         """Give older clients an actionable repair without requiring an upgrade."""
-        agent = (
-            "Claude Code"
-            if credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
-            else "Codex CLI"
-        )
+        if credential_type != ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE:
+            return (
+                "The shared subscription credential is no longer valid. "
+                "Run `codex login` and send one Codex prompt, then retry "
+                "onboarding. If Codex has no Preloop hooks, run "
+                '`preloop agents reconnect "Codex CLI" --from-local` instead. '
+                "The existing enrollment is preserved."
+            )
         return (
             "The shared subscription credential is no longer valid. "
-            f'Run `preloop agents reconnect "{agent}" --from-local` '
+            'Run `preloop agents reconnect "Claude Code" --from-local` '
             "from a working local login, then retry onboarding. "
             "The existing enrollment is preserved."
         )
@@ -639,22 +702,38 @@ class SecretService:
                 )
         # Existing installations have no token history yet. A terminal failure
         # still proves that the currently stored refresh token cannot be reused.
-        if self.oauth_repair_required(secret_ref) and secret_ref.encrypted_value:
+        refused = self.refresh_refused(secret_ref)
+        if (
+            refused or self.oauth_repair_required(secret_ref)
+        ) and secret_ref.encrypted_value:
             try:
                 current = json.loads(decrypt_value(secret_ref.encrypted_value))
             except (TypeError, ValueError):
                 current = None
             if isinstance(current, dict):
                 failed_refresh = str(current.get("refresh") or "").strip()
-                if failed_refresh:
+                # Uploading the refused login again while its access token works
+                # changes nothing, so it is not an error either.
+                if failed_refresh and not (
+                    failed_refresh == refresh
+                    and not self.oauth_repair_required(secret_ref)
+                ):
                     failed_hash = self._refresh_token_fingerprint(failed_refresh)
                     if failed_hash not in history:
                         history.append(failed_hash)
         if refresh and self._refresh_token_fingerprint(refresh) in history:
+            codex = (secret_ref.meta_data or {}).get(
+                "credential_type"
+            ) == OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE
             raise ValueError(
                 "This subscription refresh token has already been consumed or revoked. "
-                "Sign in again and run preloop agents reconnect with --from-local; "
-                "the existing enrollment is preserved."
+                + (
+                    "Run codex login; "
+                    if codex
+                    else "Sign in again and run preloop agents reconnect with "
+                    "--from-local; "
+                )
+                + "the existing enrollment is preserved."
             )
         return history[-OAUTH_REFRESH_HISTORY_LIMIT:]
 
@@ -1044,6 +1123,118 @@ class SecretService:
             + OPENAI_CODEX_REFRESH_SKEW_MS
         )
 
+    def openai_codex_renewal_due(self, payload: Dict[str, Any]) -> bool:
+        """Whether half the lifetime of a stored Codex login has passed.
+
+        Args:
+            payload: The decrypted login.
+
+        Returns:
+            True once the login should be renewed without waiting for traffic.
+        """
+        expires_ms = self._coerce_epoch_millis(payload.get("expires"))
+        if expires_ms is None:
+            return False
+        claims = self._access_token_claims(str(payload.get("access") or ""))
+        issued, ends = claims.get("iat"), claims.get("exp")
+        lifetime_ms = OPENAI_CODEX_DEFAULT_LIFETIME_MS
+        if (
+            isinstance(issued, (int, float))
+            and isinstance(ends, (int, float))
+            and ends > issued
+        ):
+            lifetime_ms = int((ends - issued) * 1000)
+        margin = max(lifetime_ms // 2, OPENAI_CODEX_REFRESH_SKEW_MS)
+        return expires_ms <= int(datetime.now(timezone.utc).timestamp() * 1000) + margin
+
+    def _openai_codex_access_works(
+        self,
+        secret_ref: SecretReference,
+        payload: Dict[str, Any],
+        rejected_access: Optional[str] = None,
+    ) -> bool:
+        """Whether the stored access token is unexpired and not known rejected."""
+        access = str(payload.get("access") or "").strip()
+        expires_ms = self._coerce_epoch_millis(payload.get("expires"))
+        metadata = secret_ref.meta_data
+        return (
+            bool(access)
+            and access != rejected_access
+            and expires_ms is not None
+            and expires_ms > int(datetime.now(timezone.utc).timestamp() * 1000)
+            and not (
+                isinstance(metadata, dict) and metadata.get(UPSTREAM_AUTH_REJECTION_KEY)
+            )
+        )
+
+    @staticmethod
+    def _attempted_within(secret_ref: SecretReference, window: timedelta) -> bool:
+        """Whether a renewal failed inside the window, by the stored time."""
+        metadata = secret_ref.meta_data
+        if not isinstance(metadata, dict):
+            return False
+        try:
+            failed = datetime.fromisoformat(str(metadata["last_refresh_failed_at"]))
+        except (KeyError, ValueError):
+            return False
+        if failed.tzinfo is None:
+            failed = failed.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) - failed < window
+
+    def openai_codex_renewal_waits(
+        self,
+        secret_ref: SecretReference,
+        payload: Dict[str, Any],
+        *,
+        early: bool,
+        rejected_access: Optional[str] = None,
+    ) -> bool:
+        """Whether a due renewal should not be attempted now.
+
+        While the access token works, a refused refresh token is not offered
+        again and an unanswered attempt is not repeated inside its window. A
+        login that ended is retried in the background once a minute, and by
+        every request.
+
+        Args:
+            secret_ref: The credential row.
+            payload: The decrypted login.
+            early: The background pass asks, not a model request.
+            rejected_access: Access token the provider just rejected.
+
+        Returns:
+            True to keep the stored login as it is.
+        """
+        if self._openai_codex_access_works(secret_ref, payload, rejected_access):
+            return self.refresh_refused(secret_ref) or self._attempted_within(
+                secret_ref,
+                OPENAI_CODEX_EARLY_RETRY if early else OPENAI_CODEX_LATE_RETRY,
+            )
+        return (
+            early
+            and not self.refresh_refused(secret_ref)
+            and self._attempted_within(secret_ref, OPENAI_CODEX_LATE_RETRY)
+        )
+
+    def renew_openai_codex_login(
+        self, ai_model: AIModel, *, db: Session
+    ) -> Dict[str, Any]:
+        """Renew a stored Codex login at half its lifetime, without traffic.
+
+        Args:
+            ai_model: A model that uses the login.
+            db: Session that owns the renewal transaction.
+
+        Returns:
+            The current login, renewed or not.
+
+        Raises:
+            CredentialRefreshError: The login ended and could not be renewed.
+        """
+        return self._refresh_openai_codex_ai_model_credentials(
+            ai_model, {}, db=db, early=True
+        )
+
     def _anthropic_claude_code_refresh_required(
         self, payload: Dict[str, Any], *, proactive: bool = False
     ) -> bool:
@@ -1118,26 +1309,41 @@ class SecretService:
         *,
         db: Optional[Session] = None,
         rejected_access: Optional[str] = None,
+        early: bool = False,
     ) -> Dict[str, Any]:
+        # Set only when the renewed login can be saved under its row lock.
+        secret = ai_model.credentials_secret if db is not None else None
+        if secret is not None and secret.backend_type != LOCAL_ENCRYPTED_BACKEND:
+            secret = None
+
         # Check the rejected token again under lock. A concurrent request
         # may already have rotated this single-use grant.
         def refresh_required(current: Dict[str, Any]) -> bool:
-            return self._openai_codex_refresh_required(current, rejected_access)
+            due = self._openai_codex_refresh_required(current, rejected_access) or (
+                early and self.openai_codex_renewal_due(current)
+            )
+            return due and not (
+                secret is not None
+                and self.openai_codex_renewal_waits(
+                    secret, current, early=early, rejected_access=rejected_access
+                )
+            )
 
-        if (
-            db is not None
-            and ai_model.credentials_secret is not None
-            and ai_model.credentials_secret.backend_type == LOCAL_ENCRYPTED_BACKEND
-        ):
+        if db is not None and secret is not None:
             payload = self._lock_and_reload_oauth_payload(
-                db,
-                ai_model.credentials_secret,
-                refresh_required=refresh_required,
+                db, secret, refresh_required=refresh_required
             )
             if not refresh_required(payload):
                 return payload
 
-            self._raise_terminal_refresh_error(ai_model.credentials_secret, "openai")
+            self._raise_terminal_refresh_error(secret, "openai")
+            if self.refresh_refused(secret):
+                # Refused earlier, while the access token still worked. Now it
+                # does not, and offering the used token again cannot help.
+                secret.status = "error"
+                db.add(secret)
+                db.commit()
+                self._raise_terminal_refresh_error(secret, "openai")
 
         refresh_token = str(payload.get("refresh") or "").strip()
         if not refresh_token:
@@ -1146,26 +1352,32 @@ class SecretService:
         try:
             refreshed = self._refresh_openai_codex_token(refresh_token)
         except CredentialRefreshError as exc:
-            if (
-                db is not None
-                and ai_model.credentials_secret is not None
-                and ai_model.credentials_secret.backend_type == LOCAL_ENCRYPTED_BACKEND
-            ):
-                ai_model.credentials_secret.status = "error"
-                ai_model.credentials_secret.meta_data = {
-                    **(
-                        ai_model.credentials_secret.meta_data
-                        if isinstance(ai_model.credentials_secret.meta_data, dict)
-                        else {}
-                    ),
-                    "credential_type": OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE,
-                    "last_refresh_error": exc.safe_summary(),
-                    "last_refresh_status_code": exc.status_code,
-                    "last_refresh_code": exc.code,
-                    "last_refresh_failed_at": datetime.now(timezone.utc).isoformat(),
-                }
-                db.add(ai_model.credentials_secret)
-                db.commit()
+            if db is None or secret is None:
+                raise
+            works = self._openai_codex_access_works(secret, payload, rejected_access)
+            failure = {
+                "last_refresh_error": exc.safe_summary(),
+                "last_refresh_status_code": exc.status_code,
+                "last_refresh_code": exc.code,
+                "last_refresh_failed_at": datetime.now(timezone.utc).isoformat(),
+            }
+            # No answer, an overloaded provider and a rate limit say nothing
+            # about the login. Only the provider's refusal ends it, and not
+            # before the access token stops working.
+            if exc.is_verdict and not works:
+                secret.status = "error"
+            secret.meta_data = {
+                **(secret.meta_data if isinstance(secret.meta_data, dict) else {}),
+                "credential_type": OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE,
+                **failure,
+            }
+            crud_secret_reference.record_subscription_event(
+                db, secret=secret, action="refresh_failed", failure=failure
+            )
+            db.add(secret)
+            db.commit()
+            if works:
+                return payload
             raise
 
         account_id = refreshed.get("account_id") or payload.get("account_id")
@@ -1178,36 +1390,24 @@ class SecretService:
         if account_id:
             next_payload["account_id"] = account_id
 
-        if (
-            db is not None
-            and ai_model.credentials_secret is not None
-            and ai_model.credentials_secret.backend_type == LOCAL_ENCRYPTED_BACKEND
-        ):
-            self._record_consumed_refresh(
-                ai_model.credentials_secret, refresh_token, refreshed["refresh"]
-            )
-            ai_model.credentials_secret.encrypted_value = encrypt_value(
-                json.dumps(next_payload)
-            )
+        if db is not None and secret is not None:
+            self._record_consumed_refresh(secret, refresh_token, refreshed["refresh"])
+            secret.encrypted_value = encrypt_value(json.dumps(next_payload))
             now = datetime.now(timezone.utc)
-            self._mark_rotated(ai_model.credentials_secret, now)
-            ai_model.credentials_secret.last_verified_at = now
-            ai_model.credentials_secret.meta_data = {
-                **(
-                    ai_model.credentials_secret.meta_data
-                    if isinstance(ai_model.credentials_secret.meta_data, dict)
-                    else {}
-                ),
+            self._mark_rotated(secret, now)
+            secret.last_verified_at = now
+            secret.meta_data = {
+                **(secret.meta_data if isinstance(secret.meta_data, dict) else {}),
                 "credential_type": OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE,
             }
-            ai_model.credentials_secret.status = "active"
-            self._clear_refresh_failure_metadata(ai_model.credentials_secret)
+            secret.status = "active"
+            self._clear_refresh_failure_metadata(secret)
             crud_secret_reference.record_subscription_event(
-                db, secret=ai_model.credentials_secret, action="refreshed"
+                db, secret=secret, action="refreshed"
             )
-            db.add(ai_model.credentials_secret)
+            db.add(secret)
             db.commit()
-            db.refresh(ai_model.credentials_secret)
+            db.refresh(secret)
 
         return next_payload
 
@@ -1430,7 +1630,10 @@ class SecretService:
             with urllib_request.urlopen(req, timeout=30) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except urllib_error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "ignore")
+            try:
+                detail = exc.read().decode("utf-8", "ignore")
+            except (OSError, HTTPException):
+                detail = ""
             code = self._extract_oauth_error_code(detail)
             logger.warning("OpenAI OAuth refresh failed: status=%s", exc.code)
             raise CredentialRefreshError(
@@ -1439,41 +1642,80 @@ class SecretService:
                 status_code=exc.code,
                 code=code,
             ) from exc
-        except urllib_error.URLError as exc:
+        except (OSError, HTTPException) as exc:
+            # Includes a reply that never finished arriving. The provider may
+            # have used the token, so this is unknown rather than failed.
             raise CredentialRefreshError(
-                f"OpenAI Codex token refresh failed: {exc.reason}",
+                f"OpenAI Codex token refresh got no answer: {type(exc).__name__}",
                 provider="openai",
             ) from exc
+        except ValueError:
+            payload = None
 
-        access = str(payload.get("access_token") or "").strip()
-        refresh = str(payload.get("refresh_token") or "").strip()
-        expires_in = payload.get("expires_in")
-        if not access or not refresh or not isinstance(expires_in, (int, float)):
+        if not isinstance(payload, dict):
+            raise CredentialRefreshError(
+                "OpenAI Codex token refresh returned invalid JSON", provider="openai"
+            )
+        # Codex's own client keeps the old refresh token when none is returned.
+        returned = str(payload.get("refresh_token") or "").strip()
+        login = self.openai_codex_login(
+            {**payload, "refresh_token": returned or refresh_token}
+        )
+        if login is None:
             raise CredentialRefreshError(
                 "OpenAI Codex token refresh response missing fields",
                 provider="openai",
             )
+        return login
+
+    def openai_codex_login(self, tokens: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Read a token response of OpenAI into the fields Preloop stores.
+
+        Args:
+            tokens: The JSON answer of the token endpoint.
+
+        Returns:
+            Access and refresh token, expiry and ChatGPT account, or None when
+            the answer has no usable access token.
+        """
+        access = str(tokens.get("access_token") or "").strip()
+        expires_in = tokens.get("expires_in")
+        ends = self._access_token_claims(access).get("exp")
+        if isinstance(expires_in, (int, float)):
+            expires = int(
+                (datetime.now(timezone.utc).timestamp() + float(expires_in)) * 1000
+            )
+        elif isinstance(ends, (int, float)):
+            expires = int(ends * 1000)
+        else:
+            return None
+        if not access:
+            return None
         return {
             "access": access,
-            "refresh": refresh,
-            "expires": int(datetime.now(timezone.utc).timestamp() * 1000)
-            + int(expires_in * 1000),
+            "refresh": str(tokens.get("refresh_token") or "").strip(),
+            "expires": expires,
             "account_id": self._extract_openai_codex_account_id(access),
         }
 
-    def _extract_openai_codex_account_id(self, access_token: str) -> Optional[str]:
+    @staticmethod
+    def _access_token_claims(access_token: str) -> Dict[str, Any]:
+        """Read the claims of a JWT access token without verifying it."""
         parts = access_token.split(".")
         if len(parts) != 3:
-            return None
+            return {}
         payload = parts[1]
         padding = "=" * (-len(payload) % 4)
         try:
             decoded = json.loads(
                 urlsafe_b64decode((payload + padding).encode("utf-8")).decode("utf-8")
             )
-        except (ValueError, json.JSONDecodeError):
-            return None
-        auth = decoded.get(OPENAI_CODEX_JWT_CLAIM_PATH)
+        except ValueError:
+            return {}
+        return decoded if isinstance(decoded, dict) else {}
+
+    def _extract_openai_codex_account_id(self, access_token: str) -> Optional[str]:
+        auth = self._access_token_claims(access_token).get(OPENAI_CODEX_JWT_CLAIM_PATH)
         if not isinstance(auth, dict):
             return None
         account_id = auth.get("chatgpt_account_id")

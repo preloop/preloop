@@ -86,3 +86,113 @@ describe('The approval route a new rule starts with', () => {
     expect(await chosen(false)).to.eql([]);
   });
 });
+
+describe('Searching the tools for a rule', () => {
+  let session: ConsoleSession;
+  let asked: string[];
+  const tools = ['lookup_30', 'lookup_31', 'refund'].map((name) => ({
+    id: 'desk/' + name,
+    source: 'mcp',
+    source_name: 'Desk',
+    name,
+    fields: {},
+    unavailable: false,
+  }));
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test');
+    asked = [];
+    session = {
+      enabled: true,
+      permissions: ['view_tools'],
+      cache: new ConsoleReadCache({
+        person: 'viewer',
+        effectivePerson: 'viewer',
+        account: 'workspace',
+        scope: 'account',
+        accessRevision: '1',
+      }),
+    };
+    setConsoleSession(session);
+    sinon.stub(window, 'fetch').callsFake(async (url) => {
+      const q = new URL(String(url), location.origin).searchParams.get('q');
+      asked.push(q ?? '');
+      const items = tools.filter((tool) => tool.name.includes(q ?? ''));
+      return Response.json({
+        items,
+        nextCursor: q ? null : 'more',
+        total: 120,
+        matched: items.length,
+      });
+    });
+  });
+  afterEach(() => {
+    sinon.restore();
+    setConsoleSession(null);
+    localStorage.removeItem('accessToken');
+  });
+
+  async function search(text: string) {
+    const picked: string[] = [];
+    const el = await fixture<HTMLElement>(
+      html`<rule-picker
+        .session=${session}
+        @choose=${(e: CustomEvent) => picked.push(e.detail?.id)}
+      ></rule-picker>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('sl-input'));
+    const input = root.querySelector('sl-input')!;
+    input.value = text;
+    input.dispatchEvent(new CustomEvent('sl-input'));
+    const said = (): string =>
+      root.querySelector('[data-found]')?.textContent ?? '';
+    await waitUntil(() => said().includes('match'));
+    const key = (name: string, target: Element = input): void => {
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: name,
+          bubbles: true,
+          composed: true,
+          cancelable: true,
+        })
+      );
+    };
+    return { root, picked, said, key, input };
+  }
+
+  it('shows and announces what the text found', async () => {
+    const { root, said, picked } = await search('lookup');
+    expect(said()).to.equal('2 tools match.');
+    expect(root.querySelector('[role=status][data-found]')).to.exist;
+    const results = root.querySelectorAll<HTMLElement>('[data-result]');
+    expect(results).to.have.length(2);
+    expect(results[1].textContent).to.include('Desk');
+    results[1].click();
+    expect(picked).to.eql(['desk/lookup_31']);
+    await waitUntil(() => !root.querySelector('[data-found]'));
+  });
+
+  it('chooses the only match on Enter and walks several with arrows', async () => {
+    const one = await search('lookup_30');
+    expect(one.said()).to.equal('1 tool matches.');
+    one.key('Enter');
+    expect(one.picked).to.eql(['desk/lookup_30']);
+
+    const many = await search('lookup');
+    const results = many.root.querySelectorAll<HTMLElement>('[data-result]');
+    many.key('ArrowDown');
+    expect(many.root.activeElement === results[0]).to.equal(true);
+    many.key('ArrowDown', results[0]);
+    expect(many.root.activeElement === results[1]).to.equal(true);
+    many.key('ArrowUp', results[1]);
+    many.key('ArrowUp', results[0]);
+    expect(many.root.activeElement === many.input).to.equal(true);
+  });
+
+  it('says when nothing matches', async () => {
+    const { said, root } = await search('zzz');
+    expect(said()).to.equal('No tool matches.');
+    expect(root.querySelector('[data-result]')).not.to.exist;
+  });
+});
