@@ -54,6 +54,7 @@ import { originalCase, type RuleSource } from './rule-from-call';
 import './approval-workflow-dialog';
 import './approval-intent-setting';
 import './code-rule-presets';
+import './policy-generate-dialog';
 import './code-protection-preview';
 
 const value = (e: Event): string => (e.target as HTMLInputElement).value;
@@ -809,6 +810,12 @@ export class WriteRule extends LitElement {
     if (this.overlay) this.dispatchEvent(new CustomEvent('close'));
     else Router.go(this.back);
   }
+  private verifyAuthor = async (): Promise<boolean> =>
+    !!(await this.lifetime?.verified()) &&
+    this.manager &&
+    !this.caller &&
+    !this.saving;
+
   private inspection(): unknown {
     const tool = this.selected;
     const d = this.data;
@@ -819,6 +826,7 @@ export class WriteRule extends LitElement {
       !tool.name ||
       this.params.has('rule') ||
       this.caseId ||
+      this.caller ||
       d.agent_id ||
       d.agent_only ||
       d.client_id ||
@@ -838,6 +846,26 @@ export class WriteRule extends LitElement {
     return keyed(
       tool.id,
       html`${
+          tool.source_name &&
+          !d.member_id &&
+          !this.params.has('tool_of') &&
+          !this.saving
+            ? html`<policy-generate-dialog
+                .scopeServer=${tool.source_name}
+                .scopeTool=${tool.name}
+                .freeFormCode=${!!tool.inspection_profile || (['execute_sql', 'run_sql', 'execute_query', 'run_query', 'query'].includes(tool.id.slice(separator + 1)) && ['query', 'sql', 'statement'].some((field) => field in tool.fields))}
+                .verifyEditor=${this.verifyAuthor}
+                @policy-saved=${() => {
+                  this.dirty = false;
+                  this.step = 3;
+                  this.receipt = 'Reviewed rules saved.';
+                  invalidateRules(this.session);
+                  this.dispatchEvent(new CustomEvent('rule-saved'));
+                }}
+              ></policy-generate-dialog>`
+            : nothing
+        }
+        ${
           tool.inspection_profile
             ? keyed(
                 tool.revision,

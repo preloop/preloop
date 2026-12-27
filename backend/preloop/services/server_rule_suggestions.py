@@ -754,24 +754,6 @@ def approval_class(instruction: Optional[str]) -> Optional[str]:
     return subject
 
 
-def _read_inspection_settings(
-    db: Session, account_id: str, server_id: Any, server: InventoryServer
-) -> None:
-    from preloop.models.crud import crud_tool_configuration
-
-    # Custom SQL mappings can apply to any name. Read once for the server.
-    for config in crud_tool_configuration.get_by_mcp_server(db, server_id):
-        if (
-            str(config.account_id) != str(account_id)
-            or config.managed_agent_id is not None
-        ):
-            continue
-        tool = server.tools.get(config.tool_name)
-        if tool and isinstance(config.custom_config, dict):
-            tool.inspection_setting = config.custom_config.get("code_inspection")
-            tool.sql_setting = config.custom_config.get("sql_inspection")
-
-
 def _sql_presets(
     tool: InventoryTool, profile: SqlProfile, plan: SuggestionPlan
 ) -> list[CodePreset]:
@@ -855,7 +837,6 @@ class RuleSuggestionService:
         inventory = build_tool_inventory(self.db, self.account_id)
         server = inventory._server(server_row.name)
         if server is not None:
-            _read_inspection_settings(self.db, self.account_id, server_row.id, server)
             inventory = ToolInventory(servers={server.name: server})
         existing: Dict[str, List[ToolCondition]] = {}
         if server is not None and server.tools:
@@ -983,8 +964,27 @@ class RuleSuggestionService:
     ) -> RuleSuggestions:
         """Build the complete preview for explicit, unconditional tool classes."""
         assert plan.server is not None
+        split = actions == {"read": "allow", "write": "require_approval"}
+        inspected = {}
+        if split:
+            for preset in self.code_presets(plan):
+                # Only use the two trusted pairs. Fetch inspection must already
+                # be enabled on this route, and SQL functions must be verified.
+                if len(preset.rules) != 2:
+                    continue
+                hold, allow = preset.rules
+                pair = (hold.expression, allow.expression)
+                tool = plan.server.tools[preset.tool]
+                if (
+                    pair == ("code.writes", "code.read_only")
+                    and not hold.enable_fetch_inspection
+                    and tool.sql_setting is None
+                ) or pair == ("!sql.strict_read_only", "sql.strict_read_only"):
+                    inspected[preset.tool] = preset
         candidates = []
         for name, action in plan.server.class_decisions(actions).items():
+            if name in inspected:
+                continue
             if action:
                 candidates.append(
                     self._suggested(plan, DraftRule(tool=name, action=action), True)
@@ -997,6 +997,26 @@ class RuleSuggestionService:
             origin_line="Based on server annotations and tool names",
             require_examples=False,
         )
+        # Keep model proposals on the normal free-form-code rejection path.
+        # Only the curated presets above can supply conditional executor rules.
+        for preset in inspected.values():
+            ids = {}
+            for rule in preset.rules:
+                suggested = self._suggested(plan, rule, True)
+                ids[rule.id] = suggested.id
+                result.rules.append(suggested)
+            for check in preset.checks:
+                check.label = f"{preset.tool} · {check.label}"
+                for match in check.matches:
+                    if match.rule != "existing":
+                        match.rule = ids[match.rule]
+                result.checks.append(check)
+        if inspected:
+            result.origin_line = (
+                "Based on tool metadata and active inspection profiles. Keep both "
+                "rules for each inspected tool. Removing one can leave calls to "
+                "your existing rules or account defaults."
+            )
         result.otherwise_line = (
             "Other calls follow your existing rules and account defaults."
         )
@@ -1662,7 +1682,6 @@ def save_rules(
     server = inventory._server(server_row.name)
     if server is None:
         raise ValueError("This server has no tools yet.")
-    _read_inspection_settings(db, account_id, server_row.id, server)
     scoped = ToolInventory(servers={server.name: server})
     for rule in rules:
         problem = rule_problem(rule, server, scoped)
