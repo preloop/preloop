@@ -1,3 +1,5 @@
+import { FormDraft } from '../../../controllers/form-draft';
+import { failureText } from '../../../utils/save-failure';
 import { SettingsSections, settingsStyles } from './settings-sections';
 import { consoleHref } from '../../../console-route-aliases';
 import { isNewConsole } from '../../../utils/console-preferences';
@@ -70,8 +72,25 @@ export class AccountView extends LitElement {
   @state() private _sessionArtifactUsage?: SessionArtifactUsage | null;
   @state() private _artifactSettings?: SessionArtifactSettings | null;
   @state() private _audioRetentionDraft = '';
+  /** A retention from the draft, until the saved one has been read. */
+  private typedDays = '';
   @state() private _artifactSettingsSaving = false;
   @state() private _artifactSettingsError = '';
+
+  /** The name as it is saved, to tell what a person typed from it. */
+  private savedName = '';
+  private readonly draft = new FormDraft<{ name: string; days: string }>(this, {
+    kind: 'account',
+    read: () => ({
+      name: this.organizationName,
+      days:
+        this._audioRetentionDraft ===
+        String(this._artifactSettings?.audio_retention_days ?? '')
+          ? ''
+          : this._audioRetentionDraft,
+    }),
+    address: () => location.pathname + location.search,
+  });
 
   private generation = 0;
   private billingRequest = 0;
@@ -132,6 +151,7 @@ export class AccountView extends LitElement {
     this._error = null;
     this.permissionsLoading = true;
     this.permissions = undefined;
+    this.draft.stop();
     this.organizationName = '';
     this.isSavingOrg = false;
     this.orgSuccessMessage = '';
@@ -156,7 +176,15 @@ export class AccountView extends LitElement {
     try {
       const account = await getAccountOrganization();
       if (generation === this.generation) {
-        this.organizationName = account.organization_name ?? '';
+        this.organizationName = this.savedName =
+          account.organization_name ?? '';
+        const typed = this.draft.begin('settings');
+        if (typed) {
+          this.organizationName = typed.name;
+          this.typedDays = typed.days;
+          if (typed.days && this._artifactSettings)
+            this._audioRetentionDraft = typed.days;
+        }
       }
     } catch (error) {
       if (generation === this.generation) {
@@ -237,20 +265,47 @@ export class AccountView extends LitElement {
         organization_name: this.organizationName || null,
       });
       if (generation !== this.generation) return;
+      this.savedName = this.organizationName;
+      this.settled();
       this.orgSuccessMessage = 'Account name saved successfully';
       setTimeout(() => {
         if (generation === this.generation) this.orgSuccessMessage = '';
       }, 3000);
     } catch (error) {
       if (generation === this.generation) {
-        this.orgErrorMessage =
-          error instanceof Error
-            ? error.message
-            : 'Could not save the account name.';
+        this.orgErrorMessage = failureText(
+          error,
+          true,
+          'Could not save the account name.'
+        );
       }
     } finally {
       if (generation === this.generation) this.isSavingOrg = false;
     }
+  }
+
+  /** After a save only what is still not saved stays a draft. */
+  private settled(): void {
+    this.typedDays = '';
+    const kept =
+      this._audioRetentionDraft !==
+      String(this._artifactSettings?.audio_retention_days ?? '');
+    if (this.organizationName === this.savedName && !kept) {
+      this.draft.finish();
+      this.draft.begin('settings');
+    }
+  }
+
+  private startOver(): void {
+    this.draft.finish();
+    this.typedDays = '';
+    this.organizationName = this.savedName;
+    if (this._artifactSettings)
+      this._audioRetentionDraft = String(
+        this._artifactSettings.audio_retention_days
+      );
+    this.draft.begin('settings');
+    this.requestUpdate();
   }
 
   /** Format a byte count with binary units. */
@@ -312,7 +367,8 @@ export class AccountView extends LitElement {
         typeof body.audio_retention_max_days === 'number'
       ) {
         this._artifactSettings = body;
-        this._audioRetentionDraft = String(body.audio_retention_days);
+        this._audioRetentionDraft =
+          this.typedDays || String(body.audio_retention_days);
       } else {
         this._artifactSettings = null;
       }
@@ -351,6 +407,7 @@ export class AccountView extends LitElement {
         // A toggle must not clobber a retention the user is still typing.
         if (change.audio_retention_days !== undefined) {
           this._audioRetentionDraft = String(body.audio_retention_days);
+          this.settled();
         }
         return true;
       } else if (res.status === 403) {
@@ -897,12 +954,13 @@ export class AccountView extends LitElement {
                                   >Retry</sl-button
                                 >
                               </p>`
-                            : html` <sl-input
-                                label="Account name"
-                                .value=${this.organizationName}
-                                ?disabled=${this._loading || this.isSavingOrg}
-                                @sl-input=${(event: Event) => (this.organizationName = (event.target as HTMLInputElement).value)}
-                              ></sl-input>`
+                            : html` ${this.draft.notice(() => this.startOver())}
+                                <sl-input
+                                  label="Account name"
+                                  .value=${this.organizationName}
+                                  ?disabled=${this._loading || this.isSavingOrg}
+                                  @sl-input=${(event: Event) => (this.organizationName = (event.target as HTMLInputElement).value)}
+                                ></sl-input>`
                         }
                         <div role="status">
                           ${this.orgSuccessMessage || this.orgErrorMessage}
@@ -1014,6 +1072,7 @@ export class AccountView extends LitElement {
                     : html`<div
                         style="display: flex; flex-direction: column; gap: 1rem;"
                       >
+                        ${this.draft.notice(() => this.startOver())}
                         <sl-input
                           label="Account name"
                           placeholder="Enter your account name"

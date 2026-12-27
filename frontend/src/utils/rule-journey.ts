@@ -10,6 +10,7 @@ import {
   expressionFor,
   parseConditions,
 } from './rule-page-draft';
+import { complete } from '../services/form-drafts';
 import { schemaPaths, type SchemaPath } from './rule-words';
 
 export const steps = ['scope', 'when', 'decision', 'check'] as const;
@@ -139,6 +140,15 @@ export function isToolDecision(action: Decision): action is RuleAction {
 
 /** Keep call arguments out of history and storage. Resolve them against the fresh sample. */
 export function expressionForDraft(
+  d: RuleDraft,
+  tools: Tool[],
+  call?: RecentToolCall
+): string | null {
+  const expression = draftExpression(d, tools, call);
+  return expression && complete(expression);
+}
+
+function draftExpression(
   d: RuleDraft,
   tools: Tool[],
   call?: RecentToolCall

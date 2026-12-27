@@ -1,3 +1,5 @@
+import { FormDraft } from '../controllers/form-draft';
+import { NOT_REACHED } from '../utils/save-failure';
 import { routeChoiceLabel } from '../utils/approval-route-choice';
 import { approvalRouteLabel } from '../utils/approval-route-label';
 /**
@@ -19,6 +21,7 @@ import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import type { ConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
+import { connectSnippets } from '../utils/agent-setup';
 import { toolSetRequest, type Caller } from '../services/tool-sets';
 import {
   AgentAccessError,
@@ -61,39 +64,6 @@ export const OPERATION_PARAM = 'operation';
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * Copy-ready connection snippets. Neither contains the key: a snippet gets
- * pasted into chats and tickets, and the key is shown once beside it.
- */
-export function connectSnippets(endpoint: string): {
-  client: string;
-  terminal: string;
-} {
-  const client = JSON.stringify(
-    {
-      mcpServers: {
-        preloop: {
-          type: 'http',
-          url: endpoint,
-          headers: { Authorization: 'Bearer ${PRELOOP_API_KEY}' },
-        },
-      },
-    },
-    null,
-    2
-  );
-  const quoted = endpoint.replace(/'/g, `'\\''`);
-  const terminal = [
-    `export PRELOOP_API_KEY='paste the key here'`,
-    `curl -sS '${quoted}' \\`,
-    `  -H "Authorization: Bearer $PRELOOP_API_KEY" \\`,
-    `  -H 'Content-Type: application/json' \\`,
-    `  -H 'Accept: application/json, text/event-stream' \\`,
-    `  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`,
-  ].join('\n');
-  return { client, terminal };
-}
-
 const ARRIVAL_WORDS: Record<AgentArrival['result'], string> = {
   allowed: 'Allowed',
   held: 'Held',
@@ -111,6 +81,19 @@ function clock(value: string | Date): string {
 interface Workflow {
   id: string;
   name: string;
+}
+
+/** What a person entered. Service sign-ins and the new key are never kept. */
+interface TypedAgent {
+  name: string;
+  owner: string;
+  expires: number;
+  reads: string[];
+  writes: string[];
+  trusted: string[];
+  allowWrites: boolean;
+  workflowId: string;
+  step: number;
 }
 
 type Phase =
@@ -201,6 +184,27 @@ export class AddAgent extends LitElement {
   @state() private resumeFailed = '';
   /** A reopened address whose setup is not this person's or is gone. */
   @state() private foreign = false;
+
+  /** The key shown now was copied, so closing no longer loses it. */
+  @state() private keyCopied = false;
+  /** Somebody tried to close before the key was copied. */
+  @state() private keepKey = false;
+
+  private readonly draft = new FormDraft<TypedAgent>(this, {
+    kind: 'agent',
+    read: () => ({
+      name: this.name,
+      owner: this.owner,
+      expires: this.expires,
+      reads: [...this.reads],
+      writes: [...this.writes],
+      trusted: [...this.trusted],
+      allowWrites: this.allowWrites,
+      workflowId: this.workflowId,
+      step: Math.min(this.step, 1),
+    }),
+    address: () => '/console/agents?dialog=add',
+  });
 
   private operationId = newOperationId();
   /** When Verify started waiting, for the slower and final checks. */
@@ -477,7 +481,17 @@ export class AddAgent extends LitElement {
     this.release = this.session?.cache.onDispose(this.retire);
     window.addEventListener('auth-change', this.authChanged);
     document.addEventListener('visibilitychange', this.visibility);
+    window.addEventListener('beforeunload', this.beforeUnload);
   }
+
+  /** The key is shown and only this page has it. */
+  private get keyAtRisk(): boolean {
+    return this.step === 3 && !!this.token && !this.keyCopied;
+  }
+
+  private readonly beforeUnload = (event: BeforeUnloadEvent): void => {
+    if (this.live && this.keyAtRisk) event.preventDefault();
+  };
 
   private readonly authChanged = (): void => {
     if (this.membership !== getConsoleAuthIdentity()) this.retire();
@@ -495,6 +509,7 @@ export class AddAgent extends LitElement {
   disconnectedCallback(): void {
     window.removeEventListener('auth-change', this.authChanged);
     document.removeEventListener('visibilitychange', this.visibility);
+    window.removeEventListener('beforeunload', this.beforeUnload);
     this.release?.();
     this.retire();
     super.disconnectedCallback();
@@ -533,7 +548,9 @@ export class AddAgent extends LitElement {
   }
 
   protected updated(changed: PropertyValues): void {
+    if (changed.has('step')) this.draft.stepped();
     if (changed.has('step') && this.step === 3) {
+      this.draft.finish();
       this.rememberOperation();
       this.startPolling();
     }
@@ -586,6 +603,7 @@ export class AddAgent extends LitElement {
         !this.tools.some((tool) => tool.read_only === true)
       )
         this.allowWrites = true;
+      this.putBack();
     } catch {
       if (!this.live) return;
       this.loadError = 'Could not load available tools for this agent.';
@@ -593,6 +611,40 @@ export class AddAgent extends LitElement {
       if (this.live) this.loading = false;
     }
     if (this.canWrite) void this.loadWorkflows();
+  }
+
+  private putBack(): void {
+    const typed = this.draft.begin('new');
+    if (!typed) return;
+    this.name = typed.name;
+    if (this.owners.some((person) => person.id === typed.owner))
+      this.owner = typed.owner;
+    this.expires = typed.expires;
+    this.reads = new Set(typed.reads);
+    this.writes = new Set(typed.writes);
+    this.trusted = new Set(typed.trusted);
+    this.allowWrites = typed.allowWrites && this.canWrite;
+    this.workflowId = typed.workflowId;
+    // A tool may be gone, or marked otherwise, since the draft was kept.
+    this.showTools(this.tools);
+    this.step = this.identityReady ? typed.step : 0;
+  }
+
+  private startOver(): void {
+    this.draft.finish();
+    this.name = '';
+    this.owner = '';
+    this.expires = 30;
+    this.reads = new Set();
+    this.writes = new Set();
+    this.trusted = new Set();
+    this.dropped = [];
+    this.allowWrites = false;
+    this.workflowId = '';
+    this.review = null;
+    this.error = '';
+    this.step = 0;
+    void this.loadChoices();
   }
 
   /**
@@ -651,6 +703,8 @@ export class AddAgent extends LitElement {
             page.items.find((item) => item.default) ??
             (page.items.length === 1 ? page.items[0] : undefined)
           )?.id ?? '';
+      // The default route is not something the person typed.
+      if (!this.draft.kept) this.draft.settle();
     } catch {
       if (this.live) this.workflowsFailed = true;
     }
@@ -864,6 +918,10 @@ export class AddAgent extends LitElement {
       return;
     }
     if (!review || !this.canCreate) return;
+    if (!navigator.onLine) {
+      this.error = NOT_REACHED;
+      return;
+    }
     this.phase = 'creating';
     this.error = '';
     const services = review.service_server_ids.map((id) => ({
@@ -1125,6 +1183,7 @@ export class AddAgent extends LitElement {
       )
         throw new Error('Check the replacement receipt.');
       this.token = issued.token ?? '';
+      this.keyCopied = this.keepKey = false;
       const { token: _secret, ...next } = issued;
       void _secret;
       this.receipt = next;
@@ -1174,7 +1233,8 @@ export class AddAgent extends LitElement {
     }
   }
 
-  private async cancelSetup(): Promise<void> {
+  /** `discard` is the Cancel button. Every other way out keeps the draft. */
+  private async cancelSetup(discard = false): Promise<void> {
     const pending =
       this.phase === 'creating' ||
       this.phase === 'checking' ||
@@ -1195,6 +1255,7 @@ export class AddAgent extends LitElement {
       // Stop a creation whose reply has not arrived from finishing later.
       if (!(await this.revoke())) return;
     }
+    if (discard) this.draft.finish();
     this.close();
   }
 
@@ -1210,7 +1271,9 @@ export class AddAgent extends LitElement {
     try {
       if (!this.live || !this.permitted) return;
       await navigator.clipboard.writeText(value);
-      if (this.live) this.copied = what;
+      if (!this.live) return;
+      this.copied = what;
+      if (what === 'key' && value === this.token) this.keyCopied = true;
     } catch {
       if (this.live)
         this.error =
@@ -1238,6 +1301,7 @@ export class AddAgent extends LitElement {
   }
 
   private close = (): void => {
+    this.draft.setAside();
     this.stopPolling();
     this.discardSecrets();
     this.forgetOperation();
@@ -1982,6 +2046,10 @@ export class AddAgent extends LitElement {
                 <span
                   >API key
                   <code
+                    @copy=${() => {
+                      // Selected and copied by hand, while it is readable.
+                      if (this.showToken) this.keyCopied = true;
+                    }}
                     >${this.showToken ? this.token : '•'.repeat(24)}</code
                   ></span
                 >
@@ -1999,6 +2067,7 @@ export class AddAgent extends LitElement {
                   >
                 </span>
               </div>
+              ${this.keepKey && !this.keyCopied ? html`<p role="alert" class="warning" data-keep-key>Copy the key first. It is shown only once. Press Done to close without it.</p>` : nothing}
               <small
                 >Send it as a bearer token. It is not part of the
                 endpoint.</small
@@ -2153,13 +2222,14 @@ export class AddAgent extends LitElement {
         : 'Set the limits before connecting this agent.';
     return html`<sl-dialog
       open
-      data-agent-form="agent.add"
+      data-agent-form=${this.draft.restored ? nothing : 'agent.add'}
       label="Add an agent"
       @sl-request-close=${(event: CustomEvent<{ source: string }>) => {
         if (event.target !== event.currentTarget) return;
         event.preventDefault();
-        if (busy) return;
-        if (verify) this.done();
+        if (busy || this.draft.isStray(event)) return;
+        if (verify && this.keyAtRisk) this.keepKey = true;
+        else if (verify) this.done();
         else void this.cancelSetup();
       }}
     >
@@ -2167,6 +2237,7 @@ export class AddAgent extends LitElement {
         <small class="steps" role="status" tabindex="-1" data-step-status
           >${this.stepLine(state)}</small
         >
+        ${verify ? nothing : this.draft.notice(() => this.startOver())}
         ${this.renderBody()}
         ${this.step === 0 && this.phase === 'editing' ? this.renderPaths() : nothing}
         ${this.error ? html`<p role="alert" data-error>${this.error}</p>` : nothing}
@@ -2190,7 +2261,7 @@ export class AddAgent extends LitElement {
                   @click=${() =>
                     this.step && this.phase === 'editing'
                       ? this.back()
-                      : void this.cancelSetup()}
+                      : void this.cancelSetup(true)}
                   >${this.step && this.phase === 'editing' ? 'Back' : 'Cancel'}</sl-button
                 >`
         }

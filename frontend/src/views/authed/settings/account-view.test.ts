@@ -1783,4 +1783,29 @@ describe('AccountView', () => {
     ).to.equal(false);
     window.history.replaceState({}, '', location.pathname);
   });
+
+  it('keeps a typed account name through the menu until it is saved', async () => {
+    localStorage.setItem('accessToken', accountToken('acc-1', 1));
+    const open = async (): Promise<AccountView> =>
+      (await saveButton(['manage_account'])).el;
+    const field = (el: AccountView): HTMLInputElement =>
+      el.shadowRoot!.querySelector('sl-input[label="Account name"]')!;
+    const first = await open();
+    await waitUntil(() => !!field(first));
+    const saved = field(first).value;
+    field(first).value = 'Northwind Trading';
+    field(first).dispatchEvent(new CustomEvent('sl-input'));
+    await first.updateComplete;
+    first.remove();
+    fetchStub.restore();
+    invalidateApiCaches();
+    const second = await open();
+    await waitUntil(() => field(second)?.value === 'Northwind Trading');
+    second
+      .shadowRoot!.querySelector<HTMLElement>('[data-draft-notice] sl-button')!
+      .click();
+    await second.updateComplete;
+    expect(field(second).value).to.equal(saved);
+    expect(Object.keys(sessionStorage).join()).not.to.contain('form-draft');
+  });
 });

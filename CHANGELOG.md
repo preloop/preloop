@@ -249,6 +249,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- New console: what you type into a rule, agent, approval route, budget, server
+  connection or the account settings is kept in this browser tab. Escape, a
+  click outside, the menu, Back and a refresh keep it, and the form says "Your
+  draft is back." with Start over beside it. Cancel discards it. Only you see
+  it: signing out or another person signing in removes it. Keys, passwords and
+  webhook addresses are never kept.
+- When a session ends while you type, the sign-in page says why, and the same
+  person returns to the same form with the draft.
+- When somebody else saves the same rule or approval route first, the form shows
+  the saved values beside your draft. Continue with yours or take theirs.
+- Write a rule: the tool search lists its results under the field and says how
+  many tools match. Arrow keys and Enter choose one.
 - A question to the Preloop agent no longer waits behind idle conversations. When
   the account is at its limit of running work, the conversation that has been
   idle for the longest time closes its workspace. It stays readable and goes on
@@ -597,6 +609,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The screen with an agent's one-time key no longer closes on Escape or an
+  outside click before the key is copied. Done still closes it.
+- "Finish setup" for a tools-only agent shows its tool endpoint and MCP snippet
+  instead of a model script, and waits for the first tool call.
+  `GET /api/v1/agents/{id}` returns them as `tool_setup` to people who may
+  manage the agent; the key is never part of it.
+- A save that gets no answer keeps you on the same step and says so in plain
+  words instead of "Failed to fetch".
+- A schedule that can never fire, such as 31 February, is refused when a flow is
+  created or its schedule changes, and a flow that has one says so.
+- Dialog steps move the focus to their heading, and closing a dialog returns it
+  to the button that opened it.
 - A tool server's page lists its recorded calls again, also calls recorded
   before this version, and names held, expired and cancelled calls as such.
 - The Cost tab of a pull request reviewer counts reviews started from CI. An

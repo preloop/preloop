@@ -1830,3 +1830,78 @@ def test_treat_as_read_is_an_exact_allowed_server_tool() -> None:
         for decision in ("deny", "require_approval"):
             with pytest.raises(ValidationError):
                 model(**chosen, **target, decision=decision)
+
+
+def test_agent_page_shows_the_tool_endpoint(
+    client: TestClient,
+    draft: dict[str, Any],
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finish setup needs the tool address, never the key, on the agent page."""
+    from preloop.api.endpoints import account as page
+    from preloop.models.crud import managed_agent_auth
+
+    created = client.post(ROOT, json=_payload(client, draft)).json()
+    token = created.pop("token")
+    path = f"/api/v1/agents/{created['agent_id']}?include=&lightweight=true"
+
+    def read() -> Any:
+        response = client.get(path)
+        assert response.status_code == 200, response.text
+        assert token not in response.text
+        return response.json().get("tool_setup")
+
+    assert read() == {
+        "endpoint": created["endpoint"],
+        "last_used_at": None,
+        "operation_id": draft["operation_id"],
+    }
+    # A tab's own read does not repeat it.
+    tab = client.get(path.replace("include=", "include=activity")).json()
+    assert "tool_setup" not in tab
+    assert managed_agent_auth.authenticate(
+        db_session,
+        account_id=test_user.account_id,
+        key_id=UUID(created["api_key_id"]),
+        agent_id=created["agent_id"],
+        touch=True,
+    )
+    db_session.flush()
+    assert read()["last_used_at"]
+    # Another person never gets the id that reopens the setup.
+    row = db_session.query(models.AgentAccess).filter_by(
+        agent_id=UUID(created["agent_id"])
+    )
+    row.update({"user_id": uuid4()})
+    assert read()["operation_id"] is None
+    # An agent that moved to other tools has no address to repeat.
+    agent = db_session.get(models.ManagedAgent, UUID(created["agent_id"]))
+    assert agent
+    kept, agent.tool_set_id = agent.tool_set_id, None
+    db_session.flush()
+    assert read()["endpoint"] is None
+    agent.tool_set_id = kept
+    # Someone who may only look at the agent gets nothing.
+    agent.owner_user_id = None
+    db_session.flush()
+    monkeypatch.setattr(page, "can_manage_any_agent", lambda *_: False)
+    assert read() is None
+
+
+def test_agent_page_has_no_tool_setup_for_other_agents(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An agent registered for the model gateway keeps its own instructions."""
+    from preloop.models.crud import crud_managed_agent
+
+    agent = crud_managed_agent.create_custom_agent(
+        db_session,
+        account_id=test_user.account_id,
+        display_name="Gateway agent",
+        owner_user_id=test_user.id,
+    )
+    data = client.get(f"/api/v1/agents/{agent.id}?include=&lightweight=true").json()
+    assert data["agent"]["id"] == str(agent.id)
+    assert "tool_setup" not in data
