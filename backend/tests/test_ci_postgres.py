@@ -508,3 +508,33 @@ def test_publish_hands_the_container_to_later_steps(
     monkeypatch.setenv("PRELOOP_CI_POSTGRES_CONTAINER", "svc")
     ci_postgres.publish("postgresql://x")
     assert "PRELOOP_CI_POSTGRES_CONTAINER=svc" in env_file.read_text().splitlines()
+
+
+def test_drop_removes_a_fallback_server_beside_a_service_container(
+    monkeypatch: pytest.MonkeyPatch, service_job: Path
+) -> None:
+    """``prepare`` starts its own server when the service cannot be reached."""
+    marker = json.loads(service_job.read_text())
+    service_job.write_text(json.dumps({**marker, "container": "fallback"}))
+    calls = _fake_docker(monkeypatch)
+    ci_postgres.drop(opener=lambda *_a: _Connection({JOB_DATABASE}))
+    assert calls == [["docker", "rm", "-f", "fallback"]]
+
+
+def test_schema_key_changes_with_the_seeded_flow_presets(tmp_path: Path) -> None:
+    """``init_db.py`` seeds these; a stale key would test the old presets."""
+
+    def commit(text: str) -> str:
+        preset = tmp_path / "backend/presets/001.yaml"
+        preset.parent.mkdir(parents=True, exist_ok=True)
+        preset.write_text(text)
+        for args in (["add", "."], ["commit", "-qm", "x", "--no-verify"]):
+            identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+            subprocess.run(["git", *identity, *args], cwd=tmp_path, check=True)
+        return ci_postgres.template_name(tmp_path, {})
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    assert commit("a: 1") != commit("a: 2")
+    assert ci_postgres.template_name(tmp_path, {}) != ci_postgres.template_name(
+        tmp_path, {"PRELOOP_PRESETS_PATH": "/other"}
+    )

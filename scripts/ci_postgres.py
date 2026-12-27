@@ -295,7 +295,8 @@ def _skip_disk_syncs(connection: Any) -> None:
     """Stop a throwaway server from waiting for the disk.
 
     Nothing in a service container outlives its job, so a crash has nothing to
-    recover. Failures are logged: the server only stays slower.
+    recover. All three settings take effect on a reload (``pg_settings.context``
+    is ``sighup`` or ``user``). Failures are logged: the server only stays slower.
     """
     try:
         with connection.cursor() as cursor:
@@ -457,7 +458,7 @@ def drop(*, opener: Connect = connect) -> None:
     if marker is None:
         print("no CI Postgres marker; nothing to drop")
         return
-    if service_container():
+    if service_container() and not marker.get("container"):
         # GitHub deletes the whole server next. Dropping each worker database
         # first took a median of 23 s per shard.
         print("the service container is deleted with this job; nothing to drop")
@@ -500,6 +501,7 @@ _TEMPLATE_NAME = re.compile(r"^preloop_tpl_[0-9a-f]{16}$")
 TEMPLATE_TTL_SECONDS = 6 * 60 * 60
 TEMPLATE_INPUTS = (
     "backend/preloop",
+    "backend/presets",
     "scripts",
     "plans.yaml",
     "requirements",
@@ -507,6 +509,7 @@ TEMPLATE_INPUTS = (
     "pyproject.toml",
 )
 TEMPLATE_ENV = (
+    "PRELOOP_PRESETS_PATH",
     "OPENAI_API_KEY",
     "EMBEDDING_PROVIDER",
     "EMBEDDING_MODEL_NAME",
