@@ -484,3 +484,23 @@ func TestToolCallKeepsThePauseAfterAFailure(t *testing.T) {
 		t.Fatalf("requests %v", f.requestLog())
 	}
 }
+
+// When only a person can restore the login, a stalled Preloop must leave time
+// to say so and to start the sign-in.
+func TestStalledCheckLeavesTimeForTheSignInNotice(t *testing.T) {
+	f := newCodexPullFixture(t)
+	expired := time.Now().Add(-24 * time.Hour)
+	f.useLocalExpiry(expired)
+	state := f.saveState(codexPullLocalLastRefresh, expired.UnixMilli(), time.Now().UTC().Format(time.RFC3339Nano))
+	state.CodexOAuthSignInSince = codexEndedSince
+	state.CodexOAuthSyncModelIDs = nil
+	if err := saveLocalEnrollmentState(state); err != nil {
+		t.Fatal(err)
+	}
+	f.listDelay = 20 * time.Second
+	started := time.Now()
+	runSessionSubscriptionSync(permissionSourceCodexCLI, started, true)
+	if left := sessionSubscriptionSyncBudget - time.Since(started); left < codexSignInStartTimeout-time.Second {
+		t.Fatalf("%s left for the notice", left)
+	}
+}

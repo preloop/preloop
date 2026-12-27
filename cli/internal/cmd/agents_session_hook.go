@@ -554,7 +554,7 @@ const sessionSubscriptionSyncMax = 4 * time.Second
 
 // runSessionSubscriptionSync runs the subscription sync with a deadline of
 // whatever remains of the session hook budget (at most
-// sessionSubscriptionSyncMax, unless this prompt needs the sync). When the
+// sessionSubscriptionSyncMax, unless a new Codex login waits). When the
 // deadline passes the hook returns and the next hook retries; every write the
 // sync makes is atomic, and an unsaved stamp only means the next pass
 // reconciles again.
@@ -565,8 +565,9 @@ func runSessionSubscriptionSync(source string, started time.Time, prompt bool) (
 		}
 	}()
 	budget := sessionSubscriptionSyncBudget - time.Since(started)
-	// A new Codex login, or one that ended, decides whether this prompt works:
-	// a slow answer is then worth all the time the hook has.
+	// This prompt fails unless Preloop gets the new Codex login: a slow answer is
+	// then worth all the time the hook has. A login that only a person restores
+	// keeps the cap, so that time is left to say so and start the sign-in.
 	codexPending, codexUnsent := false, false
 	if source == permissionSourceCodexCLI {
 		codexPending, codexUnsent = codexLoginPending()
@@ -575,7 +576,7 @@ func runSessionSubscriptionSync(source string, started time.Time, prompt bool) (
 	if codexUnsent {
 		late = codexOAuthNotSentText
 	}
-	if budget > sessionSubscriptionSyncMax && !codexPending {
+	if budget > sessionSubscriptionSyncMax && !codexUnsent {
 		budget = sessionSubscriptionSyncMax
 	}
 	if budget < time.Second {
