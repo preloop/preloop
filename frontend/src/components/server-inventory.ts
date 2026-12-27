@@ -401,6 +401,25 @@ interface CaseLink {
   actor?: string;
 }
 
+/** What happened to a recorded call, from its stored status. */
+export function callOutcome(call: { action: string; status: string }): string {
+  if (
+    call.action === 'policy_require_approval' ||
+    call.status === 'pending_approval'
+  )
+    return 'Held';
+  if (
+    call.action === 'policy_deny' ||
+    ['blocked', 'deny', 'denied', 'refused', 'declined'].includes(call.status)
+  )
+    return 'Refused';
+  if (['success', 'succeeded', 'executed', 'allowed'].includes(call.status))
+    return 'Allowed';
+  return (
+    { expired: 'Expired', cancelled: 'Cancelled' }[call.status] ?? 'Failed'
+  );
+}
+
 function recentToolCall(tool: ToolRoute, cases: CaseLink[]): unknown {
   const match = cases.find(
     (c) => c.resource_id === tool.name || c.resource_id === tool.upstream_name
@@ -1704,8 +1723,8 @@ export class ServerInventory extends LitElement {
     return html`<section>
       <h2>Recent cases</h2>
       ${this.caseError ? html`<p role="alert">Could not load recent calls. <sl-button size="small" @click=${this.loadCases}>Retry</sl-button></p>` : nothing}
-      ${this.cases?.map((c) => html`<div class="line"><a href=${'/console/audit?entry=' + c.id}>${c.resource_id}</a> ${c.actor || 'Unknown actor'} · ${c.action === 'policy_require_approval' ? 'Held' : ['success', 'executed', 'allowed'].includes(c.status) && c.action === 'tool_call' ? 'Allowed' : ['blocked', 'deny', 'refused'].includes(c.status) || c.action === 'policy_deny' ? 'Refused' : 'Failed'} · ${stamp(c.timestamp)}</div>`)}
-      ${this.cases?.length === 0 ? html`<small>No calls recorded for this server.</small>` : nothing}
+      ${this.cases?.map((c) => html`<div class="line"><a href=${'/console/audit?entry=' + c.id}>${c.resource_id}</a> ${c.actor || 'Unknown actor'} · ${callOutcome(c)} · ${stamp(c.timestamp)}</div>`)}
+      ${this.cases?.length === 0 ? html`<small>No calls linked to this server. Older calls may not name their server: <a href="/console/audit">Open the audit log</a>.</small>` : nothing}
     </section>`;
   }
   private warmSets = (): void => {

@@ -1,12 +1,25 @@
 """Bounded access, team and member-activity reads for the console."""
 
 from collections import Counter
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, case, cast, func, literal, or_, select, tuple_, union_all
-from sqlalchemy.orm import Session
+from sqlalchemy import (
+    String,
+    Uuid,
+    case,
+    cast,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    text,
+    tuple_,
+    union_all,
+)
+from sqlalchemy.orm import Session, aliased
 
 from preloop.models import crud, models
 from preloop.models.crud import people_directory, tool_sets
@@ -169,7 +182,17 @@ def directory(
     )
 
 
-def _activity(user: models.User) -> Any:
+#: A count stops here: a person's whole history must never be read to show one.
+ACTIVITY_COUNT_LIMIT = 10_000
+
+#: The rows of ``ix_audit_log_member_call``. Keep the predicate identical.
+MEMBER_CALL_PREDICATE = (
+    "action = 'tool_call' AND user_id IS NOT NULL AND "
+    "(details ->> 'runtime_session_id') IS NULL AND (details ->> 'preview') IS NULL"
+)
+
+
+def _session_calls(user: models.User) -> Any:
     """Only direct membership attribution or this membership's authenticated key."""
     event, session, key = (
         models.RuntimeSessionActivity,
@@ -185,6 +208,7 @@ def _activity(user: models.User) -> Any:
             event.status,
             event.timestamp,
             key.name.label("connection"),
+            literal(None, String).label("server_id"),
         )
         .join(session, session.id == event.runtime_session_id)
         .outerjoin(
@@ -207,15 +231,129 @@ def _activity(user: models.User) -> Any:
     )
 
 
+def _direct_calls(user: models.User) -> Any:
+    """Calls of a signed-in app or personal key, which have no session.
+
+    The gateway records those in the audit log only. A held call and its
+    outcome are two rows of one correlation; the outcome is the one to show.
+    """
+    log = models.AuditLog
+    later = aliased(log)
+    correlation = log.details.op("->>")(literal_column("'correlation_id'"))
+    identity = log.details.op("->")(literal_column("'upstream_identity'"))
+    return select(
+        log.id,
+        literal(None, Uuid).label("runtime_session_id"),
+        log.resource_id.label("tool_name"),
+        literal(None, String).label("server_name"),
+        log.status,
+        func.timezone("UTC", log.timestamp).label("timestamp"),
+        log.details.op("->>")(literal_column("'api_key_name'")).label("connection"),
+        case(
+            (
+                identity.op("->>")(literal_column("'owner_kind'")) == "server",
+                identity.op("->>")(literal_column("'owner_id'")),
+            )
+        ).label("server_id"),
+    ).where(
+        log.account_id == user.account_id,
+        log.user_id == user.id,
+        text(MEMBER_CALL_PREDICATE.replace("(details", "(audit_log.details")),
+        or_(
+            log.status != "pending_approval",
+            ~select(later.id)
+            .where(
+                later.account_id == user.account_id,
+                later.details.op("->>")(literal_column("'correlation_id'"))
+                == correlation,
+                later.action == "tool_call",
+                later.status != "pending_approval",
+            )
+            .exists(),
+        ),
+    )
+
+
+def _merged(user: models.User, limit: int, *, newest: bool, bound: Any = None) -> Any:
+    """Read both sources in index order, then keep the ``limit`` nearest rows."""
+    event, log, server = (
+        models.RuntimeSessionActivity,
+        models.AuditLog,
+        models.MCPServer,
+    )
+    parts = []
+    for query, stamp, key, naive in (
+        (_session_calls(user), event.timestamp, event.id, False),
+        (_direct_calls(user), log.timestamp, log.id, True),
+    ):
+        if bound is not None:
+            at, row_id = bound
+            if naive and at.tzinfo:
+                at = at.astimezone(UTC).replace(tzinfo=None)
+            elif not naive and not at.tzinfo:
+                at = at.replace(tzinfo=UTC)
+            query = query.where(
+                tuple_(stamp, key) < (at, row_id) if row_id else stamp >= at
+            )
+        order = (stamp.desc(), key.desc()) if newest else (stamp, key)
+        parts.append(select(query.order_by(*order).limit(limit).subquery()))
+    rows = union_all(*parts).subquery().c
+    order = (
+        (rows.timestamp.desc(), rows.id.desc()) if newest else (rows.timestamp, rows.id)
+    )
+    return (
+        select(
+            rows.id,
+            rows.runtime_session_id,
+            rows.tool_name,
+            func.coalesce(rows.server_name, server.name).label("server_name"),
+            rows.status,
+            rows.timestamp,
+            rows.connection,
+        )
+        .outerjoin(
+            server,
+            (cast(server.id, String) == rows.server_id)
+            & (server.account_id == user.account_id),
+        )
+        .order_by(*order)
+        .limit(limit)
+    )
+
+
 def activity(
     db: Session, user: models.User, cursor: str | None, count: bool, limit: int
 ) -> dict[str, Any]:
-    """Keep first use after acceptance independently of recent-case paging."""
-    event, invitation = models.RuntimeSessionActivity, models.UserInvitation
-    query = _activity(user)
+    """Keep first use after acceptance independently of recent-case paging.
+
+    Args:
+        db: Request session.
+        user: The membership whose calls are read.
+        cursor: ``next_cursor`` of the previous page.
+        count: Return only the total, which stops at ``ACTIVITY_COUNT_LIMIT``.
+        limit: Calls per page.
+
+    Returns:
+        The total, or the first call and one page of calls, newest first.
+    """
+    invitation = models.UserInvitation
     if count:
-        total = db.scalar(select(func.count()).select_from(query.subquery()))
-        return dict(total=total, matched=total)
+        total = sum(
+            db.scalar(
+                select(func.count()).select_from(
+                    query.with_only_columns(literal(1).label("one"))
+                    .limit(ACTIVITY_COUNT_LIMIT + 1)
+                    .subquery()
+                )
+            )
+            or 0
+            for query in (_session_calls(user), _direct_calls(user))
+        )
+        more = total > ACTIVITY_COUNT_LIMIT
+        total = min(total, ACTIVITY_COUNT_LIMIT)
+        return dict(total=total, matched=total) | (
+            dict(total_more=True, matched_more=True) if more else {}
+        )
     accepted = db.scalar(
         select(func.max(invitation.accepted_at)).where(
             invitation.account_id == user.account_id, invitation.accepted_by == user.id
@@ -223,27 +361,19 @@ def activity(
     )
     first = (
         db.execute(
-            query.where(event.timestamp >= (accepted or user.created_at))
-            .order_by(event.timestamp, event.id)
-            .limit(1)
+            _merged(user, 1, newest=False, bound=(accepted or user.created_at, None))
         )
         .mappings()
         .first()
         if not cursor
         else None
     )
+    bound = None
     if cursor:
         stamp, key = people_directory.decode_cursor(cursor)
-        query = query.where(
-            tuple_(event.timestamp, event.id)
-            < (datetime.fromisoformat(stamp), UUID(key[2:]))
-        )
+        bound = (datetime.fromisoformat(stamp), UUID(key[2:]))
     rows = (
-        db.execute(
-            query.order_by(event.timestamp.desc(), event.id.desc()).limit(limit + 1)
-        )
-        .mappings()
-        .all()
+        db.execute(_merged(user, limit + 1, newest=True, bound=bound)).mappings().all()
     )
     last = rows[limit - 1] if len(rows) > limit else None
     return dict(

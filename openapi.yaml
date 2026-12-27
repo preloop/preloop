@@ -8877,6 +8877,24 @@ paths:
           - type: string
           - type: 'null'
           title: Api Key Id
+      - name: agent_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Agent Id
+      - name: flow_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Flow Id
       - name: limit
         in: query
         required: false
@@ -8989,6 +9007,24 @@ paths:
           - type: string
           - type: 'null'
           title: Api Key Id
+      - name: agent_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Agent Id
+      - name: flow_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Flow Id
       responses:
         '200':
           description: Successful Response

@@ -500,6 +500,36 @@ def test_inbound_dependency_blocks_retire(
     assert restored["retired_at"] is None and restored["is_enabled"] is False
 
 
+def test_bulk_retire_reads_flows_the_request_never_loaded(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """A real request starts with an empty session, so every field must load."""
+    upstream = _flow(db_session, test_user.account_id, "Build", chat_alias="build")
+    caller = _flow(
+        db_session,
+        test_user.account_id,
+        "Caller",
+        callable_flows=[{"flow": "build"}],
+    )
+    alone = _flow(db_session, test_user.account_id, "Alone")
+    ids = {str(flow.id): flow.name for flow in (upstream, caller, alone)}
+    db_session.expunge_all()
+    preview = _preview(
+        client,
+        {
+            "kind": "flow",
+            "action": "retire",
+            "scope": {"type": "ids", "ids": list(ids)},
+        },
+    )
+    items = client.get(f"/api/v1/work-selections/{preview['id']}/items").json()
+    assert {ids[i["target_id"]]: i["outcome"] for i in items["items"]} == {
+        "Build": "blocked",
+        "Caller": "eligible",
+        "Alone": "eligible",
+    }
+
+
 def test_retired_flow_refused_on_every_start_path(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

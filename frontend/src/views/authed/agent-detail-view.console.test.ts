@@ -1504,7 +1504,18 @@ describe('AgentDetailView in the new console', () => {
     el = await mount();
     await waitUntil(() => $(el, '[data-testid="agent-cases-empty"]'));
     expect($(el, '[data-testid="agent-cases-empty"]')!.textContent).to.contain(
-      'Once this agent acts'
+      'No calls that needed a decision in this range.'
+    );
+    el.remove();
+    invalidateApiCaches();
+    world.activity = {
+      ...(world.activity as Json),
+      totals: { tool_calls: 7, held: 0, denied: 0, last_seen: null },
+    };
+    el = await mount();
+    await waitUntil(() => $(el, '[data-testid="agent-cases-empty"]'));
+    expect($(el, '[data-testid="agent-cases-empty"]')!.textContent).to.contain(
+      'No call needed a decision in this range. Tool calls: 7'
     );
   });
 

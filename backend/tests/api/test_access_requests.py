@@ -11,7 +11,12 @@ from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import access_requests as api
 from preloop.models import crud, models
-from preloop.models.crud import access_request, console_inbox, tool_sets
+from preloop.models.crud import (
+    access_directory,
+    access_request,
+    console_inbox,
+    tool_sets,
+)
 from tests.api.test_console_inbox import request, workflow
 from tests.api.test_tool_sets import server
 from tests.permission_helpers import grant_permission
@@ -424,6 +429,76 @@ def test_first_call_and_recent_page(
         ]
         == "read1"
     )
+
+
+def test_member_calls_without_a_session_are_listed(
+    client: TestClient, db_session: Session, reviewer: models.User
+) -> None:
+    """A signed-in app or personal key leaves audit rows and no session."""
+    from datetime import UTC, datetime, timedelta
+
+    db = db_session
+    user, other = member(db, reviewer), member(db, reviewer)
+    shop = models.MCPServer(
+        account_id=user.account_id, name="Shop", url="https://shop.example.com/mcp"
+    )
+    db.add(shop)
+    db.flush()
+    start = datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=1)
+
+    def call(minute: int, name: str, status: str, **details: Any) -> None:
+        actor = details.pop("actor", user)
+        db.add(
+            models.AuditLog(
+                account_id=user.account_id,
+                user_id=actor.id,
+                action="tool_call",
+                resource_type="tool",
+                resource_id=name,
+                status=status,
+                timestamp=start + timedelta(minutes=minute),
+                details={
+                    "tool_name": name,
+                    "tool_args": {"note": "hidden value"},
+                    "upstream_identity": {
+                        "owner_kind": "server",
+                        "owner_id": str(shop.id),
+                    },
+                    **details,
+                },
+            )
+        )
+
+    call(0, "list_orders", "executed", api_key_name="Laptop")
+    call(1, "refund", "pending_approval", correlation_id="call-1")
+    call(2, "refund", "declined", correlation_id="call-1")
+    call(3, "held", "pending_approval", correlation_id="call-2")
+    # Its session row is the one listed; the audit copy must not repeat it.
+    call(4, "in_session", "executed", runtime_session_id=str(uuid4()))
+    call(5, "someone_else", "executed", actor=other)
+    db.commit()
+
+    path = f"/api/v1/person-access/{user.id}/activity"
+    page = client.get(path + "?limit=2").json()
+    assert page["first"]["tool_name"] == "list_orders"
+    assert page["first"]["connection"] == "Laptop"
+    assert [(r["tool_name"], r["status"]) for r in page["items"]] == [
+        ("held", "pending_approval"),
+        ("refund", "declined"),
+    ]
+    assert page["items"][0]["server_name"] == "Shop"
+    assert page["items"][0]["runtime_session_id"] is None
+    assert "hidden value" not in str(page)
+    rest = client.get(path, params={"cursor": page["next_cursor"]}).json()
+    assert [r["tool_name"] for r in rest["items"]] == ["list_orders"]
+    assert client.get(path + "?count=true").json() == {"total": 3, "matched": 3}
+    with patch.object(access_directory, "ACTIVITY_COUNT_LIMIT", 2):
+        assert client.get(path + "?count=true").json() == {
+            "total": 2,
+            "matched": 2,
+            "total_more": True,
+            "matched_more": True,
+        }
 
 
 def test_changed_saved_result_rolls_back(

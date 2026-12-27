@@ -54,13 +54,29 @@ interface Person {
 }
 interface Call {
   id: string;
-  runtime_session_id: string;
+  /** Null for a signed-in app or personal key, which has no session. */
+  runtime_session_id: string | null;
   tool_name: string;
   server_name: string;
   status: string;
   timestamp: string;
   connection?: string;
 }
+
+/** Stored outcomes of calls without a session, in the words of a case. */
+const CALL_STATUS: Record<string, string> = {
+  executed: 'Allowed',
+  success: 'Allowed',
+  denied: 'Refused',
+  blocked: 'Refused',
+  failure: 'Failed',
+  error: 'Failed',
+  pending_approval: 'Waiting for approval',
+  declined: 'Refused',
+  expired: 'Expired',
+  cancelled: 'Cancelled',
+  upstream_error: 'Failed',
+};
 
 @customElement('person-access')
 export class PersonAccess extends LitElement {
@@ -263,21 +279,27 @@ export class PersonAccess extends LitElement {
     );
     void this.pager.refresh();
   }
+  private origin(call: Call): string {
+    return call.runtime_session_id ? 'Member session' : 'Signed-in app';
+  }
   private row(call: Call): ConsoleRow {
     return {
       id: call.id,
       name:
         [call.tool_name, call.server_name].filter(Boolean).join(' · ') ||
         'Tool call',
-      href:
-        '/console/sessions?sessionId=' +
-        encodeURIComponent(call.runtime_session_id),
+      href: call.runtime_session_id
+        ? '/console/sessions?sessionId=' +
+          encodeURIComponent(call.runtime_session_id)
+        : hasPermission(this.session?.permissions, 'view_audit_logs')
+          ? '/console/audit?entry=' + encodeURIComponent(call.id)
+          : '/console/people/' + this.memberId + '?tab=activity',
       facts: [
-        call.status || 'Recorded',
+        CALL_STATUS[call.status] || call.status || 'Recorded',
         html`<time title=${new Date(call.timestamp).toLocaleString()}
           >${formatRelativeTime(call.timestamp)}</time
         >`,
-        call.connection || 'Member session',
+        call.connection || this.origin(call),
       ],
     };
   }
@@ -574,14 +596,15 @@ export class PersonAccess extends LitElement {
                 ${this.tab === 'Access' ? keyed(p.id, this.details(p)) : html`<slot></slot>`}
                 <h2>Recent cases</h2>
                 ${p.can_view_activity === false ? html`<p>You cannot view this member’s activity.</p>` : nothing}
-                ${p.can_view_activity !== false && this.first ? html`<p class="first">First call · <a href=${this.row(this.first).href}>${this.row(this.first).name}</a> · ${this.first.connection || 'Member session'} · ${formatRelativeTime(this.first.timestamp)}</p>` : nothing}
+                ${p.can_view_activity !== false && this.first ? html`<p class="first">First call · <a href=${this.row(this.first).href}>${this.row(this.first).name}</a> · ${this.first.connection || this.origin(this.first)} · ${formatRelativeTime(this.first.timestamp)}</p>` : nothing}
                 ${pager?.pageFailed || pager?.countFailed ? html`<p role="alert">Could not load recent cases. <sl-button size="small" @click=${() => pager.retry()}>Retry</sl-button></p>` : nothing}
                 ${
                   p.can_view_activity === false
                     ? nothing
                     : pager?.ready && !pager.rows.length
                       ? html`<p>
-                          A member’s first call appears here after they sign in.
+                          No calls recorded with this member’s sign-in, apps or
+                          keys. Calls by an agent are on that agent’s page.
                         </p>`
                       : html`<console-windowed-list
                           label="Recent cases"
