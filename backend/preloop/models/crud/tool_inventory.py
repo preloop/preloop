@@ -423,6 +423,10 @@ def inventory(
         columns = {
             "coverage": rows.c.coverage,
             "server": rows.c.source_name,
+            "executors": case(
+                (rows.c.upstream_name.in_(EXECUTOR_NAMES), "0"), else_="1"
+            )
+            + func.lower(rows.c.name).cast(String),
             "kind": rank + func.lower(rows.c.name).cast(String),
         }
     else:
@@ -528,12 +532,60 @@ def inventory(
             row["personal_sign_in_error"] = personal.sign_in_error if personal else None
     if tools:
         about = descriptions(db, [item["id"] for item in result["items"]])
-        # Offer conditional decisions without loading schemas for every row.
-        # Dispatch checks the configured profile and requires approval otherwise.
+        # Only script candidates on this page need schema inspection.
+        profiles = executor_profiles(
+            db,
+            user,
+            [f"{i['source_id']}/{i['upstream_name']}" for i in result["items"]],
+        )
         for item in result["items"]:
+            key = f"{item['source_id']}/{item['upstream_name']}"
+            if key in profiles:
+                item["inspection_profile"] = profiles[key]
             item["code_executor"] = item["upstream_name"] in EXECUTOR_NAMES
             item["description"] = about.get(item["id"], "")
     return {**result, "rules_available": rules}
+
+
+def executor_profiles(
+    db: Session, user: models.User, keys: Sequence[str]
+) -> dict[str, str]:
+    """Resolve public coverage for executors on one page of visible routes."""
+    from preloop.services.code_call_profiles import (
+        EXECUTOR_NAMES,
+        inspection_profile_name,
+    )
+
+    wanted = []
+    for key in keys:
+        server_id, _, name = key.partition("/")
+        if name in EXECUTOR_NAMES and server_id not in {"builtin", "agent"}:
+            wanted.append((UUID(server_id), name))
+    if not wanted:
+        return {}
+    _, routes = _routes(db, user, None, False)
+    server, tool, config = models.MCPServer, models.MCPTool, models.ToolConfiguration
+    rows = db.execute(
+        select(
+            server.id, server.url, tool.name, tool.input_schema, config.custom_config
+        )
+        .select_from(routes)
+        .join(server, server.id == routes.c.source_id)
+        .join(tool, tool.id == routes.c.id)
+        .outerjoin(config, config.id == routes.c.config_id)
+        .where(
+            tuple_(routes.c.source_id, routes.c.upstream_name).in_(wanted),
+            server.account_id == user.account_id,
+        )
+    )
+    profiles = {}
+    for row in rows:
+        profile = inspection_profile_name(
+            row.url, row.name, row.input_schema, row.custom_config
+        )
+        if profile:
+            profiles[f"{row.id}/{row.name}"] = profile
+    return profiles
 
 
 def tool_detail(db: Session, user: models.User, tool_id: UUID) -> dict[str, Any] | None:
@@ -571,8 +623,10 @@ def tool_detail(db: Session, user: models.User, tool_id: UUID) -> dict[str, Any]
         )
         .order_by(r.priority, r.id)
     )
+    key = f"{row['source_id']}/{row['upstream_name']}"
     return {
         **row,
+        "inspection_profile": executor_profiles(db, user, [key]).get(key),
         "access_rules": [dict(item) for item in db.execute(checks).mappings()],
     }
 

@@ -687,7 +687,7 @@ export class ConnectServer extends MCPServerForm {
         inventory + '?tools=true&server_id=' + encodeURIComponent(id);
       const [count, first] = await Promise.all([
         request<Totals>(path + '&count=true', opts),
-        request<{ items: ToolRoute[] }>(path + '&limit=5', opts),
+        request<{ items: ToolRoute[] }>(path + '&limit=5&sort=executors', opts),
       ]);
       if (opts.signal.aborted) return;
       this.verification = {
@@ -1045,6 +1045,54 @@ export class ConnectServer extends MCPServerForm {
       !!planStepLink(this.plan, 'rule', !!this.resume)
     );
   }
+  /** Inventory rows identify possible executors by name. Check the actual
+   * inspection profile in the editor before making a coverage claim. */
+  private protectScripts(): unknown {
+    const row = this.saved;
+    const scan = this.verification;
+    if (
+      !this.canWrite ||
+      !row ||
+      !scan ||
+      row.status !== 'active' ||
+      !row.account_id ||
+      (row.auth_type === 'oauth' && row.connection_state !== 'connected') ||
+      row.account_id !== currentConsoleSession()?.cache.scope.account ||
+      row.last_scan_at !== scan.time ||
+      scan.count.rules_available === false
+    )
+      return nothing;
+    const executors = scan.tools.filter(
+      (tool) =>
+        tool.source_id === row.id &&
+        tool.code_executor &&
+        tool.upstream_name &&
+        tool.is_enabled &&
+        !tool.shared &&
+        !tool.shadowed
+    );
+    if (!executors.length) return nothing;
+    return html`<div class="facts">
+      <strong>Review script access</strong>
+      <p>
+        For tools that run code, approval covers the whole script. Check
+        inspection support before allowing reads. Search has separate rules.
+      </p>
+      ${executors.map((tool) => {
+        // Anchor to the upstream route even if its display prefix changes.
+        const params = new URLSearchParams({
+          server: row.id,
+          source: row.id,
+          tool: row.id + '/' + tool.upstream_name,
+        });
+        return html`<a
+          data-protect-executor
+          href=${withPlan('/console/rules/edit?' + params, !!this.resume)}
+          >Protect ${tool.name}</a
+        >`;
+      })}
+    </div>`;
+  }
   private receipt(): unknown {
     const r = this.verification;
     if (!r && this.isLoading)
@@ -1062,7 +1110,7 @@ export class ConnectServer extends MCPServerForm {
                 business call has run.</small
               >
               ${r.tools.map((t) => html`<div class="line">${t.name}<small>${t.read_hint ? 'Read hint' : 'No read hint'}</small></div>`)}
-              ${this.presetAction()}`
+              ${this.protectScripts()} ${this.presetAction()}`
           : html`
               <p role="status">
                 ${this.saved?.status === 'unknown' ? 'Server status unavailable.' : this.scanFailure ? 'Server saved, but the scan failed.' : 'Server saved, discovery unverified.'}

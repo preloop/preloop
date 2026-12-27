@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Administrators can test saved rules for an upstream MCP executor as a
+  specific caller and review detected requests before sending a script.
+
 - Inbox: a decision continues the work (#3597). An open approval, question or
   worker question says what your decision will do: the session that asked reads
   it, the session that started a worker takes it as a prompt, the session that

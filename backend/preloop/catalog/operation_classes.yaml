@@ -1049,6 +1049,8 @@
   release_desktop_control_api_v1_desktop_views__view_id__control_release_post
 - R GET /api/v1/effective-access/choices
   choices_api_v1_effective_access_choices_get plain
+- R POST /api/v1/effective-access/inspect
+  inspect_executor_api_v1_effective_access_inspect_post closed
 - R POST /api/v1/effective-access/preview
   preview_api_v1_effective_access_preview_post closed
 - R POST /api/v1/effective-access/samples
