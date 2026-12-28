@@ -29,6 +29,15 @@ pytest backend/tests/utils backend/tests/schemas backend/tests/models/test_db_se
 cd frontend && npm run test
 ```
 
+### Patching session getters
+
+A module with `from preloop.models.db.session import get_session_factory` at the
+top copies the function when it is first imported. `backend/tests/conftest.py`
+imports all such modules before the first test, so a patched getter cannot stay
+in one of them after its test ends. Patch the getter where the code under test
+looks it up: the module's own name for a top-level import, or
+`preloop.models.db.session` for an import inside a function.
+
 ### Preloop agent release fixture
 
 Run the complete fixture on every release candidate and after changing a

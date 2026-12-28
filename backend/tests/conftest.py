@@ -39,6 +39,18 @@ import preloop.services.dynamic_fastmcp  # noqa: E402,F401
 import preloop.services.management_auth  # noqa: E402,F401
 
 
+@pytest.fixture(scope="session", autouse=True)
+def session_getters_bound_before_tests() -> None:
+    """Import the app's lazily loaded modules before a test patches a getter.
+
+    A session fixture, so collection and the xdist controller do not pay for
+    the imports.
+    """
+    from tests.session_bindings import load_session_getter_bindings
+
+    load_session_getter_bindings()
+
+
 async def maybe_await(result):
     """Await the result if it's a coroutine, otherwise return it directly.
 
