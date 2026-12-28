@@ -10,6 +10,7 @@ from .platform_review_publication import crud_platform_review_publication
 from .mcp_inventory import crud_mcp_inventory
 from .support import crud_support
 from .rate_limit import crud_rate_limit
+from .rest_api import crud_rest_api
 from ..models import (
     Account,
     AccountDiscoverySalt,
@@ -409,6 +410,7 @@ __all__ = [
     "crud_observation_verification",
     "crud_support",
     "crud_rate_limit",
+    "crud_rest_api",
     "crud_mcp_inventory",
     "crud_bundle_revision",
     "crud_control_expectation",

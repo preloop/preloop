@@ -16952,6 +16952,219 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/mcp-servers/rest-api/preview:
+    post:
+      tags:
+      - MCP Servers
+      summary: Preview Rest Api
+      description: 'Read an OpenAPI 3.x document and list its operations.
+
+
+        Nothing is saved and no credential is sent to the address.'
+      operationId: preview_rest_api_api_v1_mcp_servers_rest_api_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestPreviewRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestPreview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/rest-api:
+    post:
+      tags:
+      - MCP Servers
+      summary: Create Rest Api
+      description: 'Add a REST API and publish only the operations named in the request.
+
+
+        With a document, send the digest of its preview. A different document is
+
+        refused, so an operation is never published without having been shown.'
+      operationId: create_rest_api_api_v1_mcp_servers_rest_api_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestApiCreate'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestApiCreated'
+        '409':
+          description: The document or the operations changed after the review.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/rest-api:
+    get:
+      tags:
+      - MCP Servers
+      summary: Read Rest Api
+      description: List every known operation, which are published, and what changed.
+      operationId: read_rest_api_api_v1_mcp_servers__server_id__rest_api_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestApiRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    put:
+      tags:
+      - MCP Servers
+      summary: Review Rest Api
+      description: 'Publish exactly the listed operations and set the read-only switch.
+
+
+        Send the ``revision`` that was read. A refresh or another review in between
+
+        is refused, so nobody publishes an operation they have not seen.'
+      operationId: review_rest_api_api_v1_mcp_servers__server_id__rest_api_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestApiReview'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestApiRead'
+        '409':
+          description: The document or the operations changed after the review.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/rest-api/refresh:
+    post:
+      tags:
+      - MCP Servers
+      summary: Refresh Rest Api
+      description: 'Read the saved address, a new address or an uploaded document
+        again.
+
+
+        What agents can call does not change until the differences are reviewed.'
+      operationId: refresh_rest_api_api_v1_mcp_servers__server_id__rest_api_refresh_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestSource'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestApiRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/mcp-servers/oauth/client.json:
     get:
       tags:
@@ -94042,7 +94255,8 @@ components:
           - type: string
           - type: 'null'
           title: Auth Type
-          description: 'Authentication type: ''none'', ''bearer'', ''api_key'', ''oauth'''
+          description: 'Authentication type: ''none'', ''bearer'', ''api_key'', ''oauth'',
+            or ''basic'' for a REST API'
           default: none
         auth_config:
           anyOf:
@@ -94121,7 +94335,8 @@ components:
           - type: string
           - type: 'null'
           title: Auth Type
-          description: 'Authentication type: ''none'', ''bearer'', ''api_key'', ''oauth'''
+          description: 'Authentication type: ''none'', ''bearer'', ''api_key'', ''oauth'',
+            or ''basic'' for a REST API'
           default: none
         auth_config:
           anyOf:
@@ -94148,6 +94363,11 @@ components:
             exposed as '<prefix>_<tool>' for listing, routing, policy and configuration.
             Lowercase [a-z0-9_], at most 32 characters. Never set automatically. Send
             null or an empty string to clear.
+        rest_api:
+          anyOf:
+          - $ref: '#/components/schemas/RestApiSummary'
+          - type: 'null'
+          description: Only for a REST API service (transport 'rest-api').
         id:
           type: string
           title: Id
@@ -94275,7 +94495,8 @@ components:
           - type: string
           - type: 'null'
           title: Auth Type
-          description: 'Authentication type: ''none'', ''bearer'', ''api_key'', ''oauth'''
+          description: 'Authentication type: ''none'', ''bearer'', ''api_key'', ''oauth'',
+            or ''basic'' for a REST API'
           default: none
         auth_config:
           anyOf:
@@ -105440,6 +105661,506 @@ components:
       additionalProperties: false
       type: object
       title: ResourceSelector
+    RestApiCreate:
+      properties:
+        spec_url:
+          anyOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Spec Url
+        content:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Content
+          description: OpenAPI 3.x document as JSON or YAML text.
+        name:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Name
+        base_url:
+          type: string
+          maxLength: 1024
+          title: Base Url
+        tool_prefix:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Prefix
+        connection_mode:
+          type: string
+          enum:
+          - shared
+          - per_member
+          title: Connection Mode
+          default: shared
+        auth_type:
+          type: string
+          enum:
+          - none
+          - bearer
+          - api_key
+          - basic
+          title: Auth Type
+          default: none
+        auth_config:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Auth Config
+          description: 'bearer: token. api_key: api_key, key_name, key_in (header
+            or query). basic: username, password.'
+          writeOnly: true
+        read_only:
+          type: boolean
+          title: Read Only
+          description: Refuse every method except GET and HEAD at call time.
+          default: true
+        spec_digest:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Spec Digest
+          description: Digest from the preview, required with a document.
+        operations:
+          items:
+            type: string
+          type: array
+          maxItems: 2000
+          title: Operations
+          description: Operations to publish, as 'GET /v1/profiles'.
+        manual_operations:
+          items:
+            $ref: '#/components/schemas/RestOperation'
+          type: array
+          maxItems: 2000
+          title: Manual Operations
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - base_url
+      title: RestApiCreate
+      description: Create a REST API service and publish the selected operations.
+    RestApiCreated:
+      properties:
+        server:
+          $ref: '#/components/schemas/MCPServerResponse'
+        rest_api:
+          $ref: '#/components/schemas/RestApiRead'
+      type: object
+      required:
+      - server
+      - rest_api
+      title: RestApiCreated
+      description: The saved server and its operations.
+    RestApiRead:
+      properties:
+        server_id:
+          type: string
+          format: uuid
+          title: Server Id
+        base_url:
+          type: string
+          title: Base Url
+        read_only:
+          type: boolean
+          title: Read Only
+        spec_source:
+          type: string
+          enum:
+          - url
+          - upload
+          - manual
+          title: Spec Source
+        spec_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Spec Url
+        spec_title:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Spec Title
+        spec_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Spec Version
+        refreshed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Refreshed At
+        revision:
+          type: string
+          title: Revision
+        pending_review:
+          type: integer
+          title: Pending Review
+          description: New, changed and removed operations that wait for a review.
+        operations:
+          items:
+            $ref: '#/components/schemas/RestOperationRead'
+          type: array
+          title: Operations
+        manual_operations:
+          items:
+            $ref: '#/components/schemas/RestOperation'
+          type: array
+          title: Manual Operations
+      type: object
+      required:
+      - server_id
+      - base_url
+      - read_only
+      - spec_source
+      - revision
+      - pending_review
+      - operations
+      title: RestApiRead
+      description: A REST API service with every known operation.
+    RestApiReview:
+      properties:
+        revision:
+          type: string
+          title: Revision
+          description: Revision of the operations that were reviewed.
+        operations:
+          items:
+            type: string
+          type: array
+          maxItems: 2000
+          title: Operations
+        read_only:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Read Only
+        manual_operations:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/RestOperation'
+            type: array
+          - type: 'null'
+          title: Manual Operations
+          description: Replaces all manual definitions. Omit to keep them.
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      - operations
+      title: RestApiReview
+      description: Publish exactly these operations.
+    RestApiSummary:
+      properties:
+        read_only:
+          type: boolean
+          title: Read Only
+        pending_review:
+          type: integer
+          title: Pending Review
+          description: New, changed and removed operations that wait for a review.
+      type: object
+      required:
+      - read_only
+      - pending_review
+      title: RestApiSummary
+      description: State of a REST API service, for server lists.
+    RestAuthSuggestion:
+      properties:
+        auth_type:
+          type: string
+          enum:
+          - none
+          - bearer
+          - api_key
+          - basic
+          title: Auth Type
+          default: none
+        key_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Key Name
+        key_in:
+          anyOf:
+          - type: string
+            enum:
+            - header
+            - query
+          - type: 'null'
+          title: Key In
+      type: object
+      title: RestAuthSuggestion
+      description: How the document says requests authenticate.
+    RestBody:
+      properties:
+        required:
+          type: boolean
+          title: Required
+          default: false
+        description:
+          anyOf:
+          - type: string
+            maxLength: 4000
+          - type: 'null'
+          title: Description
+        content_type:
+          type: string
+          enum:
+          - application/json
+          - application/x-www-form-urlencoded
+          title: Content Type
+          default: application/json
+        schema:
+          additionalProperties: true
+          type: object
+          title: Schema
+      additionalProperties: false
+      type: object
+      title: RestBody
+      description: The request body of an operation, passed as the ``body`` argument.
+    RestOperation:
+      properties:
+        method:
+          type: string
+          enum:
+          - GET
+          - HEAD
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+          - OPTIONS
+          title: Method
+        path:
+          type: string
+          maxLength: 1024
+          title: Path
+        name:
+          type: string
+          title: Name
+          description: Tool name agents see, before the server prefix.
+        description:
+          anyOf:
+          - type: string
+            maxLength: 8000
+          - type: 'null'
+          title: Description
+        parameters:
+          items:
+            $ref: '#/components/schemas/RestParameter'
+          type: array
+          maxItems: 200
+          title: Parameters
+        body:
+          anyOf:
+          - $ref: '#/components/schemas/RestBody'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - method
+      - path
+      - name
+      title: RestOperation
+      description: A fixed method and path, and how tool arguments fill them.
+    RestOperationRead:
+      properties:
+        key:
+          type: string
+          title: Key
+        method:
+          type: string
+          title: Method
+        path:
+          type: string
+          title: Path
+        tool_name:
+          type: string
+          title: Tool Name
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        read_only:
+          type: boolean
+          title: Read Only
+        selected:
+          type: boolean
+          title: Selected
+          default: false
+        origin:
+          type: string
+          enum:
+          - spec
+          - manual
+          title: Origin
+          default: spec
+        state:
+          type: string
+          enum:
+          - current
+          - new
+          - changed
+          - removed
+          title: State
+          default: new
+        changes:
+          items:
+            type: string
+          type: array
+          title: Changes
+        unsupported:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Unsupported
+        arguments:
+          items:
+            type: string
+          type: array
+          title: Arguments
+      type: object
+      required:
+      - key
+      - method
+      - path
+      - tool_name
+      - read_only
+      title: RestOperationRead
+      description: An operation as an administrator reviews it.
+    RestParameter:
+      properties:
+        name:
+          type: string
+          maxLength: 256
+          minLength: 1
+          title: Name
+        in:
+          type: string
+          enum:
+          - path
+          - query
+          - header
+          title: In
+        arg:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Arg
+          description: Tool argument name. Defaults to the parameter name.
+        required:
+          type: boolean
+          title: Required
+          default: false
+        description:
+          anyOf:
+          - type: string
+            maxLength: 4000
+          - type: 'null'
+          title: Description
+        schema:
+          additionalProperties: true
+          type: object
+          title: Schema
+        style:
+          type: string
+          enum:
+          - form
+          - deepObject
+          - simple
+          title: Style
+          default: form
+        explode:
+          type: boolean
+          title: Explode
+          default: true
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - in
+      title: RestParameter
+      description: One value an operation takes from the tool arguments.
+    RestPreview:
+      properties:
+        title:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Title
+        version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Version
+        digest:
+          type: string
+          title: Digest
+        base_urls:
+          items:
+            type: string
+          type: array
+          title: Base Urls
+        auth:
+          $ref: '#/components/schemas/RestAuthSuggestion'
+        operations:
+          items:
+            $ref: '#/components/schemas/RestOperationRead'
+          type: array
+          title: Operations
+      type: object
+      required:
+      - digest
+      - base_urls
+      - auth
+      - operations
+      title: RestPreview
+      description: What an OpenAPI document offers, before anything is saved.
+    RestPreviewRequest:
+      properties:
+        spec_url:
+          anyOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Spec Url
+        content:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Content
+          description: OpenAPI 3.x document as JSON or YAML text.
+      additionalProperties: false
+      type: object
+      title: RestPreviewRequest
+      description: Read a document without saving anything.
+    RestSource:
+      properties:
+        spec_url:
+          anyOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Spec Url
+        content:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Content
+          description: OpenAPI 3.x document as JSON or YAML text.
+      additionalProperties: false
+      type: object
+      title: RestSource
+      description: 'Where the operations come from: an address or an uploaded document.'
     ResumeRequest:
       properties:
         reason:
@@ -106506,7 +107227,8 @@ components:
           - type: string
           - type: 'null'
           title: Auth Type
-          description: 'Authentication type: ''none'', ''bearer'', ''api_key'', ''oauth'''
+          description: 'Authentication type: ''none'', ''bearer'', ''api_key'', ''oauth'',
+            or ''basic'' for a REST API'
           default: none
         auth_config:
           anyOf:

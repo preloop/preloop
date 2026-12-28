@@ -861,6 +861,14 @@ preloop mcp-servers update <server-name-or-id> [--status active|disabled] [--too
 preloop mcp-servers scan <server-name-or-id>    # rediscover tools, report name collisions
 preloop mcp-servers tools <server-name-or-id>   # discovered tools, shadowed ones marked
 
+# REST APIs without an MCP server
+preloop mcp-servers add-rest --openapi <url-or-file>   # print the operations, save nothing
+preloop mcp-servers add-rest --openapi <url-or-file> [--name <name>] [--base-url <url>] \
+  [--operation "GET /v1/profiles" ...] [--all-reads] [--allow-writes] [--per-member] \
+  [--bearer-token <tok> | --api-key <key> [--api-key-name <name>] [--api-key-in header|query] | --username <name> --password <pw>]
+preloop mcp-servers operations <server-name-or-id>     # published, new, changed and removed operations
+preloop mcp-servers select-operations <server-name-or-id> [--operation ...] [--all-reads] [--read-only=true|false]
+
 preloop models list
 preloop models show <model-id>
 preloop models smoke <model-alias> [--prompt "..."] [--max-tokens 32] [--json]
@@ -871,7 +879,7 @@ preloop models codex-ws <model-id> on|off|inherit
 preloop models check-hosted-alias <alias>       # administrators
 ```
 
-See [External MCP servers](tools/external-mcp.md) and [OpenRouter](providers/openrouter.md).
+See [External MCP servers](tools/external-mcp.md), [REST APIs](tools/rest-api.md) and [OpenRouter](providers/openrouter.md).
 
 ## Audit, evidence and compliance exports
 

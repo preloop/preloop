@@ -14,10 +14,12 @@ Add external MCP servers to Preloop and wrap their tools with approval routes.
 - Third-party MCP servers (Anthropic, community, vendors)
 - Your own custom MCP servers
 
+An API without an MCP server can be added directly. See [REST APIs](rest-api.md).
+
 **Key benefit:** Preloop ANY tool from ANY MCP server - deployment, database, filesystem, payment, etc.
 
 !!! note "Tools Page Layout"
-    External MCP servers are listed **above** built-in tools in the Tools page. The same **access rules** system (allow/deny/require_approval, CEL conditions, priority ordering) applies to all tool types: built-in, MCP-proxied, and HTTP.
+    External MCP servers are listed **above** built-in tools in the Tools page. The same **access rules** system (allow/deny/require_approval, CEL conditions, priority ordering) applies to all tool types: built-in tools, tools of MCP servers and operations of [REST APIs](rest-api.md).
 
 ---
 
