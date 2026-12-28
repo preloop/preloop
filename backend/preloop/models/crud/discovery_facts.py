@@ -106,6 +106,11 @@ def _key(kind: str, value: str) -> str:
     return hashlib.sha256(f"{kind}\0{value}".encode()).hexdigest()[:16]
 
 
+def ranked_group(group: str, rank: int) -> str:
+    """Name the part of a group with one risk. Unchecked items keep the name."""
+    return f"{group}{'n' if rank < 0 else 'p'}{abs(rank)}" if rank else group
+
+
 def order_id(group: str, since: int, ident: str) -> str:
     """Order inside a group: newest first, then the identity.
 

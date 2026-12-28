@@ -23,6 +23,7 @@ from preloop.models.crud.history_policy import (
     longest_history_promise,
     subscription_history_retention,
 )
+from preloop.models.crud.extension_risk_check import crud_extension_risk_check
 from preloop.services import extension_content as policy
 from preloop.utils.encryption import _get_fernet
 
@@ -259,6 +260,7 @@ class CRUDExtensionContent:
                 existing.stored_bytes = next_bytes
                 existing.redaction_count = max(0, existing.redaction_count + delta)
                 existing.redacted = existing.redaction_count > 0
+                crud_extension_risk_check.forget(db, content_id=existing.id)
                 db.flush()
             return False, byte_delta
         if merged is not None:
@@ -266,6 +268,8 @@ class CRUDExtensionContent:
         values["stored_bytes"] = next_bytes
         for key, value in values.items():
             setattr(existing, key, value)
+        # A result describes the text that was read, not the one stored now.
+        crud_extension_risk_check.forget(db, content_id=existing.id)
         db.flush()
         return True, byte_delta
 

@@ -4,12 +4,23 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, DateTime, Text, cast, func, literal, or_, select
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    Text,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+)
 from sqlalchemy import tuple_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import discovery_facts, discovery_rule
+from preloop.models.crud import extension_risk_check as checks
 from preloop.models.crud.expected_device import crud_expected_device
 from preloop.models.crud.extension_approval import effective_state
 from preloop.schemas.discovery_rule import DiscoveryRuleDraft
@@ -460,6 +471,7 @@ def inbox(
     after: tuple[Any, ...] | None = None,
     limit: int = 50,
     count: bool = False,
+    clear: bool = False,
 ) -> Any:
     """Use one authorized predicate for counts, Home and stable queue cursors."""
     from .console_inbox import (
@@ -510,26 +522,37 @@ def inbox(
         )
     if not waiting and since:
         q = q.where(r.closed_at >= since)
+    # One check at most: the join is on its unique key.
+    q = q.outerjoin(checks.Row, checks.on_facts(r.account_id, r.kind, r.facts))
+    if clear:
+        q = q.where(checks.clear_sql())
     if count:
         return db.scalar(q.with_only_columns(func.count(r.id))) or 0
     prefix = "review:"
     priority = PRIORITY["discoveries"]
     ident = func.concat(prefix, cast(r.id, Text))
-    placed: dict[UUID, tuple[str, datetime, datetime, int]] = {}
+    placed: dict[UUID, tuple[str, datetime, datetime, int, int]] = {}
     if waiting:
         # Reviews from before these facts were stored keep their own place.
         since = func.coalesce(
             cast(r.facts["since"].as_string(), DateTime(timezone=True)), r.opened_at
         )
-        group = func.coalesce(
-            r.facts["group"]["key"].as_string(),
-            func.substr(func.md5(cast(r.id, Text)), 1, 16),
+        rank = checks.rank_sql()
+        # The same text as ``discovery_facts.ranked_group``.
+        group = func.concat(
+            func.coalesce(
+                r.facts["group"]["key"].as_string(),
+                func.substr(func.md5(cast(r.id, Text)), 1, 16),
+            ),
+            case((rank < 0, "n"), (rank > 0, "p"), else_=""),
+            case((rank != 0, cast(func.abs(rank), Text)), else_=""),
         )
         open_rows = q.with_only_columns(
             r.id.label("id"),
             ident.label("ident"),
             group.label("grouped"),
             since.label("since"),
+            rank.label("rank"),
             func.max(since).over(partition_by=group).label("newest"),
             func.count().over(partition_by=group).label("members"),
         ).subquery()
@@ -550,23 +573,30 @@ def inbox(
             ":",
             c.ident,
         )
-        page = select(c.id, c.grouped, c.newest, c.since, c.members)
+        page = select(c.id, c.grouped, c.newest, c.since, c.members, c.rank)
         if after:
-            fixed = (priority, _epoch(FAR_FUTURE))
-            if fixed < after[:2]:
+            # The rank is added to the deadline slot of the key.
+            passed = int(after[1]) - _epoch(FAR_FUTURE)
+            if after[0] > priority or (after[0] == priority and passed > 1):
                 return []
-            if fixed == after[:2]:
+            if after[0] == priority and passed >= -2:
                 boundary = literal(_from_epoch(-int(after[2])))
                 page = page.where(
                     or_(
-                        c.newest < boundary,
-                        (c.newest == boundary)
-                        & (place.collate("C") > literal(str(after[3])).collate("C")),
+                        c.rank > passed,
+                        (c.rank == passed)
+                        & or_(
+                            c.newest < boundary,
+                            (c.newest == boundary)
+                            & (
+                                place.collate("C") > literal(str(after[3])).collate("C")
+                            ),
+                        ),
                     )
                 )
-        page = page.order_by(c.newest.desc(), place.collate("C")).limit(limit)
+        page = page.order_by(c.rank, c.newest.desc(), place.collate("C")).limit(limit)
         placed = {
-            row.id: (row.grouped, row.newest, row.since, row.members)
+            row.id: (row.grouped, row.newest, row.since, row.members, row.rank)
             for row in db.execute(page)
         }
         found = (
@@ -628,11 +658,11 @@ def inbox(
         elif facts.get("evidence_only"):
             title = "Unidentified extension"
             detail = "Request better evidence"
-        key, newest, since_at, members = placed.get(
-            row.id, (None, None, row.opened_at, 1)
+        key, newest, since_at, members, place_rank = placed.get(
+            row.id, (None, None, row.opened_at, 1, 0)
         )
         if key and "group" in facts:
-            facts["group"] = {**facts["group"], "count": members}
+            facts["group"] = {**facts["group"], "key": key, "count": members}
         entries.append(
             InboxEntry(
                 id=prefix + str(row.id),
@@ -642,6 +672,7 @@ def inbox(
                 requested=since_at,
                 group=key,
                 group_since=newest,
+                rank=place_rank,
                 decided_at=row.closed_at,
                 state=state,
                 revision=discovery_rule.digest(row.event_key, facts),
@@ -653,13 +684,11 @@ def inbox(
                 ),
             )
         )
-    discovery_facts.add_text(
-        db,
-        user.account_id,
-        [
-            entry.evidence
-            for entry in entries
-            if entry.evidence.get("extension_kind") not in (None, "agent", "device")
-        ],
-    )
+    extensions = [
+        entry.evidence
+        for entry in entries
+        if entry.evidence.get("extension_kind") not in (None, "agent", "device")
+    ]
+    discovery_facts.add_text(db, user.account_id, extensions)
+    checks.crud_extension_risk_check.add_checks(db, user.account_id, extensions)
     return entries

@@ -1130,6 +1130,7 @@ def _register_control_plane_routes(
         agent_deployments,
         agent_discovery,
         extension_content,
+        extension_risk,
         extension_inventory,
         agent_approval,
         discovery_devices,
@@ -1318,6 +1319,12 @@ def _register_control_plane_routes(
     )
     app.include_router(
         extension_content.router,
+        prefix="/api/v1",
+        tags=["Agent discovery"],
+        dependencies=[Depends(get_current_active_user)],
+    )
+    app.include_router(
+        extension_risk.router,
         prefix="/api/v1",
         tags=["Agent discovery"],
         dependencies=[Depends(get_current_active_user)],

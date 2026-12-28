@@ -1057,6 +1057,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270311_refused_credential",
         # One nullable column on the extension inventory.
         "20270314_ext_changed_at",
+        # One new, empty table for risk checks of extension text.
+        "20270316_ext_risk_check",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name
