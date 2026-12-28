@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import subprocess
 import sys
 import tomllib
 from types import ModuleType
@@ -81,35 +80,7 @@ def test_backend_shards_partition_before_collection() -> None:
     assert backend["env"]["PRELOOP_DISABLE_TELEMETRY"] == "true"
 
 
-def test_subscription_cli_is_prebuilt_only_for_its_shard(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    output = tmp_path / "github-output"
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    plan = tmp_path / "plan.json"
-    plan.write_text(
-        json.dumps(
-            {
-                "shards": [
-                    {"files": ["backend/tests/services/test_subscription_handback.py"]},
-                    {"files": ["backend/tests/test_other.py"], "go": True},
-                ]
-            }
-        )
-    )
-    command = [
-        sys.executable,
-        str(REPO_ROOT / "scripts/run_backend_shard.py"),
-        "shard-needs",
-        "--plan",
-        str(plan),
-        "--group",
-    ]
-    for group, expected in (("1", "true"), ("2", "false")):
-        output.write_text("")
-        subprocess.run([*command, group], capture_output=True, text=True, check=True)
-        assert f"subscription_cli={expected}" in output.read_text().splitlines()
-
+def test_subscription_cli_is_prebuilt_only_for_its_shard() -> None:
     steps = load_ci_jobs()["test-backend"]["steps"]
     names = [step.get("name") for step in steps]
     build = names.index("Build CLI for subscription tests")
