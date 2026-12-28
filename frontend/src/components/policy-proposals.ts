@@ -51,6 +51,7 @@ type Submission = Pick<
   | 'summary'
   | 'can_withdraw'
   | 'rule_changed'
+  | 'rule_unavailable'
   | 'reopen_rule'
   | 'can_resubmit'
   | 'resubmitted_as'
@@ -60,6 +61,8 @@ type Submission = Pick<
 type Proposal = PolicyProposal | Submission;
 type Decision = 'apply' | 'decline' | 'withdraw' | 'resubmit';
 
+const missingRule =
+  'The original rule is no longer available. Check the current rules and propose a new rule if needed.';
 const unavailable = 'This rule proposal is unavailable.';
 const denied =
   'You cannot review rule changes here. An account admin can check your access.';
@@ -597,9 +600,11 @@ export class PolicyProposals extends LitElement {
     reason.maxLength = 1000;
     reason.placeholder = 'Explain what should change';
     if (updating)
-      reason.value = row.rule_changed
-        ? 'Please reopen the rule, check your proposed change against the current rule and submit it for review.'
-        : 'Please check the current rules and resubmit your proposal for review.';
+      reason.value = row.rule_unavailable
+        ? missingRule
+        : row.rule_changed
+          ? 'Please reopen the rule, check your proposed change against the current rule and submit it for review.'
+          : 'Please check the current rules and resubmit your proposal for review.';
     const content = document.createElement('label');
     content.textContent =
       'Reason shared with the proposer and recorded in audit';
@@ -701,6 +706,8 @@ export class PolicyProposals extends LitElement {
             );
           const changed = {
             ...row,
+            rule_unavailable:
+              response.headers.get('X-Rule-Unavailable') === 'true',
             rule_changed: response.headers.get('X-Rule-Changed') === 'true',
             status: terminal?.[1] ?? 'conflict',
           };
@@ -794,6 +801,15 @@ export class PolicyProposals extends LitElement {
     await this.focusResult('.versions');
   }
 
+  private updateGuidance(row: Proposal): string {
+    if (row.rule_unavailable)
+      return 'Select “Request an update” to let the proposer know the original rule is unavailable.';
+    const next = row.rule_changed
+      ? 'Ask the proposer to reopen the rule and check their proposed change.'
+      : 'Ask the proposer to check the current rules and resubmit.';
+    return next + ' Select “Request an update” to send them a message.';
+  }
+
   private resubmitAction(row: Proposal, problem: string): unknown {
     if (row.reopen_rule) {
       const params = new URLSearchParams({
@@ -877,6 +893,7 @@ export class PolicyProposals extends LitElement {
           <p>${row.id}</p>
           ${row.targets.map((t) => html`<p>${t}</p>`)}
         </details>
+        ${row.rule_unavailable ? html`<p>${missingRule}</p>` : nothing}
         ${row.reopen_rule || row.can_resubmit ? this.resubmitAction(row, problem) : problem ? html`<div data-decision-error tabindex="-1" role="alert">${problem}</div>` : nothing}
         ${active && row.can_withdraw ? html`<div class="actions">${this.withdrawButton(row)}</div>` : nothing}
       </details>`;
@@ -1014,7 +1031,7 @@ ${JSON.stringify({ proposer: row.proposer, decided_by: row.decided_by }, null, 2
                 ${row.can_withdraw ? html`<div class="actions">${this.withdrawButton(row)}</div>` : nothing}`
             : active || problem
               ? html`<div class="actions">
-                  ${conflict || problem ? html`<div tabindex="-1" role="alert" ?data-decision-error=${!!problem}>${problem || 'This proposal is out of date.'} ${conflict && active ? (row.rule_changed ? 'Ask the proposer to reopen the rule and check their proposed change. Select “Request an update” to send them a message.' : 'Ask the proposer to check the current rules and resubmit. Select “Request an update” to send them a message.') : nothing}</div>` : nothing}
+                  ${conflict || problem ? html`<div tabindex="-1" role="alert" ?data-decision-error=${!!problem}>${problem || 'This proposal is out of date.'} ${conflict && active ? this.updateGuidance(row) : nothing}</div>` : nothing}
                   ${
                     active
                       ? html`${

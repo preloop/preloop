@@ -91,14 +91,14 @@ def scoped_effect(
     patch: Json,
     version: int,
 ) -> tuple[str, Json]:
-    """Bind the same evaluator results and ordered inputs at submission and apply.
+    """Build the full preview and bind the inputs that must survive until apply.
 
     Exclude account timestamps, unrelated tool buckets and route usage counts.
     Empty samples mean unknown arguments, never a replay of a historical call.
     """
     # Unversioned reviews bound display strings and the inventory timestamp.
     # Preserve that exact comparison until those proposals leave the queue.
-    if version not in (1, 2):
+    if version not in (1, 2, 3):
         raise ValueError("Unknown scoped review version.")
     legacy = version == 1
     scopes = [change.subject]
@@ -159,9 +159,26 @@ def scoped_effect(
     evidence = []
     risks = set()
     preview = change.model_copy(update={"samples": [{}]})
+    # A preview sees the whole ordered list. Its empty sample can start
+    # matching a sibling while this proposal waits, even though we append
+    # a different condition or edit a different rule by ID.
+    condition = (change.condition_expression or "true").strip()
+    by_rule = version == 3 and (change.rule_id is not None or condition != "true")
     for target in sorted(chosen, key=lambda t: t["id"]):
         name = target["name"]
         scoped = [(c.get("tool_rules") or {}).get(name, []) for c in configs]
+        bound = scoped
+        if by_rule:
+            if change.rule_id:
+                selected = [r for r in scoped[0] if r.get("id") == str(change.rule_id)]
+            else:
+                selected = [
+                    r
+                    for r in scoped[0]
+                    if (r.get("condition_expression") or "true").strip()
+                    in ("true", condition)
+                ]
+            bound = [selected, *scoped[1:]]
         inputs = [
             (
                 rows,
@@ -171,9 +188,9 @@ def scoped_effect(
                 if legacy or target["source"] == "agent"
                 else None,
             )
-            for config, rows in zip(configs, scoped, strict=True)
+            for config, rows in zip(configs, bound, strict=True)
         ]
-        for rows in scoped:
+        for rows in bound:
             routes.update(
                 str(r["approval_workflow_id"])
                 for r in rows
@@ -196,9 +213,22 @@ def scoped_effect(
                 side: {"outcome": "indeterminate"} for side in ("saved", "proposed")
             }
         before, after = pair["saved"], pair["proposed"]
-        for result in (before, after):
-            if flow := result.get("workflow"):
-                routes.add(flow["id"])
+        if by_rule:
+            # Bind inherited destinations directly. A sibling Ask must not
+            # add its destination to this proposal's revision via the preview.
+            for source in [defaults, *configs]:
+                if route_id := source.get("approval_workflow_id"):
+                    routes.add(str(route_id))
+            default_route = defaults.get("policy", {}).get("default_approval_workflow")
+            routes.update(
+                str(flow.id)
+                for flow in routing.flows.values()
+                if flow.is_default or flow.name == default_route
+            )
+        else:
+            for result in (before, after):
+                if flow := result.get("workflow"):
+                    routes.add(flow["id"])
         behaviors = {str(r.id): r.approval_behavior for r in target["rules"]}
         behaviors.update(
             {
@@ -226,17 +256,19 @@ def scoped_effect(
                 (old_id, old_behavior) != (new_id, new_behavior),
             )
         )
-        evidence.append(
-            (
-                rules.target_revision(target, scoped_proposal=not legacy),
-                name,
-                target["default_enabled"],
-                inputs,
+        item: tuple[Any, ...] = (
+            rules.target_revision(target, scoped_proposal=not legacy),
+            name,
+            target["default_enabled"],
+            inputs,
+        )
+        if not by_rule:
+            item += (
                 old if legacy else (before["outcome"], old_behavior),
                 new if legacy else (after["outcome"], new_behavior),
                 [(before.get("rule_id"), old_id), (after.get("rule_id"), new_id)],
             )
-        )
+        evidence.append(item)
     revisions = {
         str(flow.id): routing.describe(flow, include_usage=False)["revision"]
         for flow in routing.flows.values()

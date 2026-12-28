@@ -65,6 +65,26 @@ describe('Rule proposals', () => {
     expect(view.shadowRoot!.textContent).not.to.contain('Resubmit for review');
   });
 
+  it('guides both sides when the original rule is unavailable', async () => {
+    const row = { ...proposal, status: 'conflict', rule_unavailable: true };
+    const view = await fixture<PolicyProposals>(
+      html`<policy-proposals expanded .proposal=${row}></policy-proposals>`
+    );
+    const root = view.shadowRoot!;
+    expect(root.textContent).to.contain('the original rule is unavailable');
+    expect(root.textContent).not.to.contain('resubmit');
+    view.proposal = {
+      ...row,
+      targets: ['lookup'],
+      submitted_at: new Date().toISOString(),
+    };
+    await view.updateComplete;
+    expect(root.textContent).to.contain('propose a new rule if needed');
+    expect(root.textContent).not.to.match(
+      /Reopen the rule|Resubmit for review/
+    );
+  });
+
   it('explains an account-wide approval change', async () => {
     const row = {
       ...proposal,

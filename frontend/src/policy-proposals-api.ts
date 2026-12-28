@@ -42,6 +42,7 @@ export interface ReopenRule {
 
 export interface PolicyProposal {
   rule_changed?: boolean;
+  rule_unavailable?: boolean;
   reopen_rule?: ReopenRule;
   proposer_name?: string;
   decided_by?: string;
