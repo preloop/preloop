@@ -40,7 +40,8 @@ can enable it with `custom_config: {code_inspection: fetch}`.
    **Every call needs approval** or deny access if Preloop cannot inspect
    the provider's request format. An unrecognized script can still run if
    your saved policy allows it.
-3. As an administrator, expand **Test as a caller** and select the agent,
+3. As an administrator, open **Tools**, select the server and expand its
+   executor. Above the saved rules, open **Test as a caller**. Select the agent,
    member, client or key that will use the tool. Choose **Read + write** or
    paste a script without secrets, then select **Test saved rules**.
    Unsaved edits are excluded. The preview sends the source to Preloop for
@@ -53,6 +54,13 @@ can enable it with `custom_config: {code_inspection: fetch}`.
    provider may still reject a credential or request at runtime. Data policies
    can hide request details. Try **Unknown method** and verify that the
    decision is as restrictive as you intended.
+
+Here the saved policy requires approval for the entire script. Preloop
+cannot confirm the shared sign-in, so the overall result remains uncertain.
+
+![Saved policy decision and connection check](../../assets/screenshots/guide/code-call-connection.png)
+
+[View the same preview on mobile](../../assets/screenshots/guide/code-call-connection-mobile.png)
 
 In this example, a GET and a PUT share one approval. The GET also waits.
 Preloop can only govern traffic routed through it.
