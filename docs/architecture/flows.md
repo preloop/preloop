@@ -1297,6 +1297,38 @@ the forms, because none of them needs a model call. It disables Send, and Find
 and Start take no question for the agent. The panel reads eligibility again when
 it opens, when a turn ends or is refused, and once a minute while the day is full.
 
+#### The source the agent reads
+
+The server image carries `preloop-source.tar.gz`: the public source of the
+version it runs, packed by `scripts/pack_source.py` while the image is built.
+It holds source text below `backend/preloop`, `backend/presets`, `cli`,
+`frontend/src` and `runtime-plugins`, and `VERSION`. Tests, fixtures, migrations,
+generated and vendored files, documentation, charts, dotfiles and links are left
+out, and the build stops when source that is not public is in those directories.
+A server without the archive, for example one started from a checkout, offers no
+source, and its agent is not told about any.
+
+The workspace fetches the archive from the server that started it when the agent
+first uses `read`, `grep` or `glob`
+(`GET /flow-conversations/{id}/source`, with the conversation's own runtime
+capability). It needs no route to a code host, the version always matches the
+server, and a conversation that never looks transfers nothing. The tools wait for
+the whole tree. If it cannot be fetched they say so, because an empty result would
+read as "Preloop does not have this".
+
+OpenCode runs in `/tmp/preloop-source`. Its permission rules deny every tool that
+is not listed, every read outside that directory and every search of another
+directory. A hook in the workspace (`agents/opencode_source_tools.mjs`) checks
+each path again with links resolved. It returns at most 200 lines of a file and 40
+matches, at most 60 KB for one message, and adds to each result that the source
+does not show what is switched on or set up. The agent has no shell and no tool
+that writes. The source is a copy in the workspace, so nothing there can change
+the server.
+
+The agent's instructions put the account's facts, the lookups and the operations
+first. The source settles whether something exists, what a setting is called and
+why something behaves as it does. Whether it is on here comes only from the setup.
+
 #### What the agent may read and change
 
 The agent acts as the person through Preloop's own API and nothing else. The

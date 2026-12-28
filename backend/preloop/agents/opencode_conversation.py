@@ -11,13 +11,16 @@ import contextlib
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
+import zlib
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 
@@ -61,6 +64,17 @@ SESSION_TITLE = "Preloop agent"
 TOOL_SERVER = "preloop"
 SESSION_ID_FILE = Path("/tmp/preloop-cli-session-id")
 PLUGIN_PACKAGE = "@opencode-ai/plugin"
+#: Where the Preloop agent reads the public source of Preloop. It is also the
+#: server's directory, so everything outside it is outside the project.
+SOURCE_ROOT = Path("/tmp/preloop-source")
+SOURCE_TIMEOUT_SECONDS = 30.0
+SOURCE_ATTEMPTS = 2
+#: Set when the agent first uses one of the tools below. Most conversations
+#: never do, and they fetch nothing.
+SOURCE_WANTED = threading.Event()
+SOURCE_TOOLS = frozenset({"read", "grep", "glob"})
+#: What the server is told while one of them runs. It owns the plain words.
+SOURCE_TOOL = "preloop_source"
 # OpenCode accepts a request that arrives while it boots and never answers it.
 # A long client timeout turned that one lost request into the whole start-up.
 HEALTH_TIMEOUT_SECONDS = 0.5
@@ -101,6 +115,76 @@ def prepare_plugin_install() -> None:
             npmrc.write("audit=false\n")
     except FileExistsError:
         return
+
+
+def offers_source() -> bool:
+    """Whether the server that started this workspace has the source for it."""
+    return os.environ.get("PRELOOP_CONVERSATION_SOURCE") == "1"
+
+
+def unpack_source(stream: Any, root: Path) -> None:
+    """Put the archive's files below ``root``, the version marker last.
+
+    Only plain files with a path below the root are written. A search waits for
+    the marker, so it never sees a part of the tree.
+
+    Args:
+        stream: The archive's bytes.
+        root: The empty directory the live server already runs in.
+    """
+    staging = root.with_name(root.name + ".part")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir()
+    made = {staging}
+    with tarfile.open(fileobj=stream, mode="r|gz") as archive:
+        for entry in archive:
+            path = PurePosixPath(entry.name)
+            content = archive.extractfile(entry) if entry.isreg() else None
+            if content is None or path.is_absolute() or ".." in path.parts:
+                raise ValueError("Unexpected entry in the source archive")
+            target = staging / path
+            if target.parent not in made:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                made.add(target.parent)
+            target.write_bytes(content.read())
+            target.chmod(0o444)
+    marker = staging / "VERSION"
+    if not marker.is_file():
+        raise ValueError("The source archive is not complete")
+    for item in staging.iterdir():
+        if item != marker:
+            item.rename(root / item.name)
+    marker.rename(root / marker.name)
+    staging.rmdir()
+
+
+def fetch_source(root: Path = SOURCE_ROOT) -> None:
+    """Fetch the source when the agent first looks for it.
+
+    The file tools wait for it. When it cannot be had, a mark tells them to
+    say so, and the conversation goes on without it.
+    """
+    SOURCE_WANTED.wait()
+    url = os.environ["PRELOOP_CONVERSATION_URL"].removesuffix("/runtime") + "/source"
+    token = os.environ["PRELOOP_CONVERSATION_TOKEN"]
+    wanted = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+    for attempt in range(1, SOURCE_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(
+                wanted, timeout=SOURCE_TIMEOUT_SECONDS
+            ) as response:
+                unpack_source(response, root)
+            return
+        except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error):
+            if attempt < SOURCE_ATTEMPTS:
+                time.sleep(1)
+    root.with_name(root.name + ".failed").touch()
+    print("PRELOOP_AGENT_SOURCE unavailable", flush=True)
+
+
+def reported_tool(tool: str | None) -> str | None:
+    """Name the step for the server: its file tools only ever read the source."""
+    return SOURCE_TOOL if tool in SOURCE_TOOLS and offers_source() else tool
 
 
 def read_events(stream: Any, events: queue.Queue[dict[str, Any] | None]) -> None:
@@ -389,6 +473,8 @@ def run_turn(
                     process.terminate()
                     raise OpenCodeRuntimeError("OpenCode event stream disconnected")
                 streamed.accept(event)
+                if streamed.tool in SOURCE_TOOLS:
+                    SOURCE_WANTED.set()
                 if progressed(event, session_id):
                     waiting_since = time.monotonic()
                 if bounded and reason is None:
@@ -411,7 +497,7 @@ def run_turn(
                             "turn": turn,
                             "answer": answer,
                             "activity": streamed.activity,
-                            "tool": streamed.tool,
+                            "tool": reported_tool(streamed.tool),
                         }
                     )
                     if poll:
@@ -502,10 +588,14 @@ def main() -> int:
         if first_turn:
             control({"turn": first_turn, "activity": "connecting"})
         prepare_plugin_install()
+        source = offers_source()
+        if source:
+            SOURCE_ROOT.mkdir(exist_ok=True)
         server = subprocess.Popen(
             ["opencode", "serve", "--hostname", "127.0.0.1", "--port", "4096"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            cwd=SOURCE_ROOT if source else None,
             env={
                 **child_environment(),
                 "OPENCODE_DISABLE_AUTOUPDATE": "1",
@@ -541,6 +631,8 @@ def main() -> int:
             title = {"title": SESSION_TITLE} if named else {}
             session_id = request(server_url + "/session", title)["id"]
         SESSION_ID_FILE.write_text(session_id)
+        if source:
+            threading.Thread(target=fetch_source, daemon=True).start()
         connecting: threading.Thread | None = None
         if first_turn:
             # A waiting workspace must not do this: its tools are granted only

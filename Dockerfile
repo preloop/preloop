@@ -16,6 +16,19 @@ RUN uv pip install --system --prefix /install --no-cache --require-hashes \
     && uv pip install --system --prefix /install --no-cache --require-hashes \
       -r /tmp/requirements/runtime.txt
 
+# The public source the Preloop agent reads. Only these directories enter the
+# stage, and the script packs source text alone.
+FROM python-base AS source
+WORKDIR /source
+COPY VERSION ./
+COPY backend/preloop/ backend/preloop/
+COPY backend/presets/ backend/presets/
+COPY cli/ cli/
+COPY frontend/src/ frontend/src/
+COPY runtime-plugins/ runtime-plugins/
+COPY scripts/pack_source.py /pack_source.py
+RUN python -I /pack_source.py /source /preloop-source.tar.gz
+
 FROM python-base AS runtime
 WORKDIR /app
 
@@ -39,6 +52,7 @@ COPY pyproject.toml VERSION ./
 # Copy application code (this changes most frequently, so put it last)
 COPY backend/ backend/
 COPY scripts/ scripts/
+COPY --from=source /preloop-source.tar.gz ./
 
 # Install only the local package. Deps came from the hashed runtime lock above.
 # `--no-deps` is what OpenSSF Scorecard accepts for an editable install.

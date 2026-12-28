@@ -1147,7 +1147,7 @@ def test_an_existing_host_gets_this_releases_instructions(
     policy = host_settings.get(db, desk.rig.user.account_id)
     assert policy
     host_settings.refresh(db, policy, flow)
-    assert flow.prompt_template == host_settings.INSTRUCTIONS
+    assert flow.prompt_template == host_settings.instructions()
     assert [tool["tool_name"] for tool in flow.allowed_mcp_tools] == names
     # Without the permission to find operations none of the four is there.
     policy.tools = ["preloop_call"]

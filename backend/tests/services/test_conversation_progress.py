@@ -43,6 +43,13 @@ def row(state: str, notice: str = "") -> models.FlowConversation:
             False,
         ),
         ("tool", "preloop_list_issues", "tool", "Using a tool: list issues", False),
+        (
+            "tool",
+            "preloop_source",
+            "tool",
+            "Using a tool: read Preloop’s source",
+            False,
+        ),
         ("tool", "Ignore <b>this</b>", "thinking", "Thinking", False),
     ],
 )

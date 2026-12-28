@@ -4,9 +4,9 @@ import logging
 import threading
 import time
 import uuid
-from collections import deque
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 from collections.abc import Collection
 
@@ -22,6 +22,7 @@ from sqlalchemy.exc import (
 from preloop.sync.services.event_bus import get_task_publisher
 from preloop.sync.services.realtime_publisher import PERSISTED_FLAG
 from preloop.models.db.session import get_db_session as get_db
+from preloop.services._bounded_writer import BoundedWriter
 from preloop.services.execution_event_cost import (
     Delivery,
     EventScope,
@@ -450,21 +451,6 @@ class _Pending:
     frame: _Frame
     recipient: ExecutionRecipient | None
     stream: SessionStreamFilter | None
-    done: asyncio.Event | None
-
-
-@dataclass
-class _Outbox:
-    pending: deque[_Pending] = field(default_factory=deque)
-    size: int = 0
-    worker: asyncio.Task[None] | None = None
-
-    def discard(self) -> None:
-        """Release direct callers whose frames were withdrawn."""
-        for item in self.pending:
-            if item.done is not None:
-                item.done.set()
-        self.pending.clear()
 
 
 class WebSocketManager:
@@ -487,7 +473,7 @@ class WebSocketManager:
         self.session_streams: Dict[str, "SessionStreamFilter"] = {}
         self._next_scope_log = 0.0
         self._next_delivery_log = 0.0
-        self._outboxes: dict[str, _Outbox] = {}
+        self._outboxes: dict[str, BoundedWriter[_Pending]] = {}
         self._closing_tasks: set[asyncio.Task[None]] = set()
         self.revocable_connections: dict[str, RevocableConnection] = {}
 
@@ -731,12 +717,7 @@ class WebSocketManager:
         """
         box = self._outboxes.pop(connection_id, None)
         if box is not None:
-            # A reauthentication inside delivery can still be registering the
-            # replacement socket. Release direct callers only after it returns.
-            if box.worker is not None and box.worker is not asyncio.current_task():
-                box.worker.cancel()
-                # A task cancelled before its first step never runs its finally.
-                box.worker.add_done_callback(lambda _: box.discard())
+            box.stop()
         if connection_id in self.active_connections:
             del self.active_connections[connection_id]
             logger.info(f"WebSocket connection {connection_id} closed.")
@@ -933,19 +914,22 @@ class WebSocketManager:
         for key, socket, recipient, stream in connections:
             if self.active_connections.get(key) is not socket:
                 continue
-            box = self._outboxes.setdefault(key, _Outbox())
+            box = self._outboxes.get(key)
+            if box is None:
+                box = BoundedWriter(
+                    partial(self._deliver, key, socket),
+                    partial(self._retire, key, socket),
+                    max_items=OUTBOX_MAX_MESSAGES,
+                    max_bytes=OUTBOX_MAX_BYTES,
+                    timeout=DELIVERY_TIMEOUT_SECONDS,
+                )
+                self._outboxes[key] = box
             # json.dumps defaults to ASCII, so length is also the wire byte count.
-            if (
-                len(box.pending) >= OUTBOX_MAX_MESSAGES
-                or box.size + len(frame.encoded) > OUTBOX_MAX_BYTES
-            ):
-                self._evict(key, socket, "overflow")
-                continue
-            done = asyncio.Event() if wait_for_delivery else None
-            box.pending.append(_Pending(frame, recipient, stream, done))
-            box.size += len(frame.encoded)
-            if box.worker is None:
-                box.worker = asyncio.create_task(self._drain(key, socket, box))
+            done = box.enqueue(
+                _Pending(frame, recipient, stream),
+                len(frame.encoded),
+                wait_for_delivery=wait_for_delivery,
+            )
             # Direct broadcasts retain their sequential completion contract.
             # NATS schedules every recipient before yielding to the writers.
             if done is not None:
@@ -954,16 +938,24 @@ class WebSocketManager:
             # A buffered NATS subscription can run callbacks without yielding.
             await asyncio.sleep(0)
 
-    def _evict(self, key: str, socket: WebSocket, reason: str) -> None:
-        """Withdraw access immediately and close outside the subscriber callback."""
-        if self.active_connections.get(key) is not socket:
+    def _retire(
+        self,
+        key: str,
+        socket: WebSocket,
+        box: BoundedWriter[_Pending],
+        reason: str | None,
+    ) -> None:
+        """Remove only the retiring writer and close failed sockets asynchronously."""
+        if self._outboxes.get(key) is not box:
             return
-        box = self._outboxes[key]
+        self._outboxes.pop(key)
+        if reason is None or self.active_connections.get(key) is not socket:
+            return
         logger.warning(
             "WebSocket delivery stopped reason=%s pending=%d bytes=%d",
             reason,
-            len(box.pending),
-            box.size,
+            box.pending_count,
+            box.pending_bytes,
         )
         self.disconnect(key)
         task = asyncio.create_task(self._close_slow_socket(socket))
@@ -977,31 +969,6 @@ class WebSocketManager:
                 await socket.close(code=1013)
         except (RuntimeError, WebSocketDisconnect, OSError, TimeoutError):
             logger.debug("Slow WebSocket already closed or unresponsive")
-
-    async def _drain(self, key: str, socket: WebSocket, box: _Outbox) -> None:
-        """Serialize checks and writes for one socket, retiring when idle."""
-        try:
-            while box.pending:
-                item = box.pending[0]
-                try:
-                    async with asyncio.timeout(DELIVERY_TIMEOUT_SECONDS):
-                        await self._deliver(key, socket, item)
-                except TimeoutError:
-                    self._evict(key, socket, "timeout")
-                    return
-                except Exception as exc:
-                    self._evict(key, socket, type(exc).__name__)
-                    return
-                if self._outboxes.get(key) is not box:
-                    return
-                box.pending.popleft()
-                box.size -= len(item.frame.encoded)
-                if item.done is not None:
-                    item.done.set()
-        finally:
-            if self._outboxes.get(key) is box:
-                self._outboxes.pop(key)
-            box.discard()
 
     async def _deliver(self, key: str, socket: WebSocket, item: _Pending) -> None:
         """Recheck frozen recipients at dequeue and after asynchronous authorization."""

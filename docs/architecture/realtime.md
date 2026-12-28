@@ -44,6 +44,27 @@ For operations taking at least 100 ms, logs report shared visibility time
 separately from queue wait, recipient authorization and socket write time.
 Each log is limited to one sample per minute per manager.
 
+### Testing the writer in isolation
+
+`backend/preloop/services/_bounded_writer.py` schedules a single FIFO drain
+until the queue is empty. It tracks item counts and encoded bytes, applies
+a deadline to each delivery, and releases waiting callers on completion or
+cancellation. `WebSocketManager` supplies the encoded size and callbacks. It
+keeps the original recipient and stream identities, rechecks routing before
+and after authorization, masks restricted fields and closes failed sockets.
+Direct broadcasts wait for each recipient in turn. NATS callbacks schedule
+all recipients before yielding. Log persistence runs independently.
+
+From the repository root with Python 3.11 or later, run the writer tests
+without site packages, application fixtures, PostgreSQL or NATS.
+
+```sh
+PRELOOP_DISABLE_TELEMETRY=true PYTHONPATH=backend python -S -m unittest backend/tests/services/test_bounded_writer.py
+```
+
+One local run took 0.10 seconds including interpreter startup on Python 3.14.
+The same tests run under pytest alongside the manager and authorization tests.
+
 ## Execution log persistence
 
 Account events and gateway execution events are encoded before submission to a
