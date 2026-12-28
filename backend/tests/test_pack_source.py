@@ -122,7 +122,10 @@ def test_the_same_source_gives_the_same_bytes(tree: Path, tmp_path: Path) -> Non
 
 def test_the_image_packs_only_what_the_script_lists() -> None:
     """The build stage gets the listed trees by name, never the whole context."""
-    recipe = (ROOT / "Dockerfile").read_text()
+    dockerfile = ROOT / "Dockerfile"
+    if not dockerfile.is_file():
+        pytest.skip("not a full checkout")
+    recipe = dockerfile.read_text()
     stage = recipe.split("AS source\n")[1].split("\nFROM ")[0]
     copied = {
         line.split()[1].rstrip("/")
