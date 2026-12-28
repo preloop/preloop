@@ -246,11 +246,17 @@ def approval_context(
     return headline, [(label, value) for label, value in rows if value]
 
 
+def recorded_member(name: str | None) -> str | None:
+    """Read the display suffix of a recorded MCP label, never an identity proof."""
+    return (name or "").partition(", signed in as ")[2] or None
+
+
 def approval_context_for_request(
     request: models.ApprovalRequest,
     *,
     api_key_name: str | None = None,
     requester: str | None = None,
+    slack: bool = False,
 ) -> tuple[str, list[tuple[str, str]]]:
     """Adapt a stored approval to the same builder used for API responses."""
     from preloop.services.approval_attribution import notification_caller
@@ -259,6 +265,16 @@ def approval_context_for_request(
     caller = notification_caller(
         getattr(request, "managed_agent_name", None), requester
     )
+    if (
+        slack
+        and caller
+        and requester
+        and caller != requester
+        and not recorded_member(caller)
+    ):
+        caller = f"{caller}, signed in as {requester}"
+    if slack and caller:
+        caller = chat_requester(caller)
     review = policy_review(request, caller=caller)
     if review:
         # A held-content question already starts with the recorded requester.
@@ -266,7 +282,7 @@ def approval_context_for_request(
             ("Rule", shorten(review.rule, 200)),
             ("Reason", shorten(review.reason, 300)),
         ]
-    return approval_context(
+    headline, rows = approval_context(
         tool_name=request.tool_name,
         agent_reasoning=getattr(request, "agent_reasoning", None),
         summary=getattr(request, "summary", None),
@@ -276,6 +292,12 @@ def approval_context_for_request(
         agent_name=caller,
         api_key_name=api_key_name,
     )
+    # Runner summaries put the caller in a separate row. Slack also sends
+    # the headline on its own in notifications and decision forms.
+    if slack and rows and rows[0][0] == "Asked by":
+        headline = f"{rows[0][1]} · {headline}"
+        rows = rows[1:]
+    return headline, rows
 
 
 def escape_chat_markdown(value: str) -> str:

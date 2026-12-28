@@ -36,7 +36,7 @@ from preloop.utils.permissions import (
     user_holds_permission,
 )
 
-SCOPED_REVIEW_VERSION = 2
+SCOPED_REVIEW_VERSION = 3
 
 router = APIRouter(prefix="/policies/proposals")
 Db = Annotated[Session, Depends(get_db_session)]
@@ -682,7 +682,7 @@ def _apply_scoped(
     patch = row.patch["member_rule" if personal else "scoped_rule"]
     change = editor.rules.RuleChange.model_validate(patch)
     version = row.review.get("scoped_revision", 1)
-    if version == 2:
+    if version in (2, 3):
         # The editor's timestamp-bound revision was checked on submission.
         # The scoped digest below now guards the selected schemas and rules.
         change.original_revision = None

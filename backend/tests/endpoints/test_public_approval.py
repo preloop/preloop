@@ -942,3 +942,21 @@ class TestPublicEventDetailRedaction:
         )
         assert voter not in event.detail
         assert event.detail == "Approved by an approver (1/2) via console"
+
+
+@pytest.mark.parametrize("channel", ["slack", "mattermost"])
+def test_slack_review_link(channel: str) -> None:
+    """Only Slack webhook reviews carry the recorded caller to the token page."""
+    label = "Example client, signed in as Member A"
+    request = models.ApprovalRequest(
+        id=uuid.uuid4(),
+        status="pending",
+        tool_name="update_record",
+        tool_args={},
+        managed_agent_name=label,
+        approval_workflow=models.ApprovalWorkflow(
+            channel_configs={channel: {"url": "https://hooks.example.com/review"}}
+        ),
+    )
+    public = _to_public_request(request, [])
+    assert public.managed_agent_name == (label if channel == "slack" else None)

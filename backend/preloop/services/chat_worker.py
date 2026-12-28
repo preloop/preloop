@@ -636,7 +636,14 @@ async def process_one(db: Session, app: Any) -> bool:
                                 db, id=request_id, account_id=str(user.account_id)
                             )
                             if request:
-                                requester = visible_requester(db, request, user)
+                                if connection.provider == "slack":
+                                    from preloop.services.slack_approvals import (
+                                        slack_requester,
+                                    )
+
+                                    requester = slack_requester(db, request, user)
+                                else:
+                                    requester = visible_requester(db, request, user)
                         reply = _approval_prompt(
                             connection,
                             request_id,

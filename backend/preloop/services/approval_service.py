@@ -3315,6 +3315,7 @@ class ApprovalService:
         from preloop.services.chat_approval_context import (
             approval_context_for_request,
             chat_requester,
+            recorded_member,
             escape_chat_markdown,
         )
         from preloop.services.external_approval import uses_external_link
@@ -3330,6 +3331,8 @@ class ApprovalService:
         )
 
         channel = target[0]
+        agent_name = getattr(approval_request, "managed_agent_name", None)
+        requester = recorded_member(agent_name) if channel == "slack" else None
         external = uses_external_link(approval_workflow)
         chat_webhook = channel == "teams" or (
             channel in {"slack", "mattermost"} and not external
@@ -3360,15 +3363,14 @@ class ApprovalService:
                 )
                 api_key_name = api_key.name if api_key else None
             headline, rows = approval_context_for_request(
-                approval_request, api_key_name=api_key_name
+                approval_request,
+                api_key_name=api_key_name,
+                requester=requester,
+                slack=channel == "slack",
             )
 
         if chat_webhook and not external and rows is None:
-            caller = chat_requester(
-                notification_caller(
-                    getattr(approval_request, "managed_agent_name", None)
-                )
-            )
+            caller = chat_requester(notification_caller(agent_name, requester))
             if caller:
                 headline = f"{caller} · {headline}"
                 if channel == "teams":
