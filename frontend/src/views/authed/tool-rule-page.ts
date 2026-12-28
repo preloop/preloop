@@ -942,6 +942,16 @@ export class ToolRulePage extends LitElement {
         }
       }
       if (!this.canTools) draft.target = 'model.request';
+      const guarding =
+        params.get('detector') === 'classifier' && !this.storedModel && !tool;
+      if (guarding)
+        Object.assign(draft, {
+          target: 'model.request',
+          modelMode: 'conditions',
+          modelExpression: 'classifier.flagged == true',
+          detectors: { classifier: { name: '' } },
+          reached: 1,
+        });
       if (this.storedModel) {
         const flow = uniqueWorkflow(flows, this.storedModel.approval_workflow);
         Object.assign(draft, loadModelDraft(this.storedModel, flow?.id || ''));
@@ -1080,6 +1090,21 @@ export class ToolRulePage extends LitElement {
         this.classifiers = blockToForm(readSensitiveData(yaml))
           .classifiers.map((c) => c.name)
           .filter(Boolean);
+      const { classifier } = this.draft.detectors;
+      // One classifier is no choice to make.
+      if (
+        version === this.loadVersion &&
+        this.params.get('detector') === 'classifier' &&
+        this.classifiers.length === 1 &&
+        classifier?.name === ''
+      )
+        this.draft = {
+          ...this.draft,
+          detectors: {
+            ...this.draft.detectors,
+            classifier: { name: this.classifiers[0] },
+          },
+        };
     } catch {
       /* Classifiers are optional. Retain any stored selection. */
     }
@@ -3212,7 +3237,11 @@ ${visibleText(typeof value === 'string' ? value : JSON.stringify(value, null, 2)
           </p>
         </section>
       </main>`;
-    return html`<main data-motion="page" class=${showPreview ? 'wide' : ''}>
+    return html`<main
+      data-motion="page"
+      data-agent-form=${this.model && !this.storedModel && this.params.get('detector') === 'classifier' ? 'rule.model' : nothing}
+      class=${showPreview ? 'wide' : ''}
+    >
       <header>
         ${back}<small
           >${this.editing || this.storedModel ? 'Edit rule' : 'New rule'} ·

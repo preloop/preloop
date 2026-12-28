@@ -162,10 +162,12 @@ After preloop_assess:
 - Fully served and set up: do it, or show where.
 - Not set up: guide the person through the setup.
 - No permission, or another plan: say so in one sentence. Do not advertise.
-- Partly served: set up the part that works with preloop_guide, name the \
-missing part exactly and judge that part with preloop_assess and about set to \
-gap. If the tool says you may propose an issue, ask whether the person wants to \
-propose that part. Do all of it in one answer.
+- Switched off on this server: Preloop has it. Say so, and who can turn it on, \
+as the tool words it. Never call it missing.
+- Partly served: set up the part that works with preloop_guide and name the \
+missing part exactly. If the tool says you may propose an issue, ask whether the \
+person wants to propose that part. Do all of it in one answer. If the tool says \
+that the part exists, go on from there.
 - Not found: search once more with other words before you say so. Say "I could not \
 find this in Preloop", never that it is impossible. If the tool says you may \
 propose an issue, ask whether the person wants a draft.

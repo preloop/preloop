@@ -506,6 +506,7 @@ class ManagementBridge:
                     args=args,
                     setup=setup,
                     titles=titles,
+                    typed=host.typed,
                 )
             return agent_guide.propose(
                 db,
@@ -1148,7 +1149,8 @@ def _register_bridge(mcp: DynamicFastMCP) -> None:
             LOOKUP,
             "Search what this release of Preloop does: its capabilities, "
             "documentation and operations. Local only. Also returns what is in "
-            "the way for this person and counts of what is set up.",
+            "the way for this person, what is switched off on this server and "
+            "counts of what is set up.",
         ),
         (
             ASSESS,

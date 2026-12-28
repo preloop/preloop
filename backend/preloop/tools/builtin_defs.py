@@ -95,20 +95,24 @@ BRIDGE_SCHEMAS: dict[str, dict[str, Any]] = {
                     "out only for a deliberate limit that preloop_lookup returned."
                 ),
             },
-            "about": {
-                "enum": ["goal", "gap"],
-                "default": "goal",
-                "description": "gap for the missing part of a partly served goal.",
+            "missing": {
+                **_NONEMPTY,
+                "maxLength": 200,
+                "description": (
+                    "Only for partly: the person's own words for the part you did "
+                    "not find, copied exactly. The card quotes them."
+                ),
             },
             "reasons": {
                 "type": "array",
-                "maxItems": 5,
+                "maxItems": 6,
                 "uniqueItems": True,
                 "items": {
                     "enum": [
                         "not_set_up",
                         "no_permission",
                         "other_plan",
+                        "switched_off",
                         "newer_version",
                         "not_built",
                     ]

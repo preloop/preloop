@@ -243,7 +243,9 @@ async def run_scheduler_async(
 
     # The Preloop agent says when a missing feature was already asked for. It
     # searches a local copy of the public issue titles, read in bulk here.
+    from preloop.services.db_executor import run_db_async
     from preloop.services.public_issues import enabled as public_issues_enabled
+    from preloop.services.public_issues import report_unscheduled
 
     if public_issues_enabled():
 
@@ -262,6 +264,11 @@ async def run_scheduler_async(
             misfire_grace_time=3600,
             next_run_time=datetime.now(pytz.utc) + timedelta(minutes=2),
         )
+    else:
+        try:
+            await run_db_async(report_unscheduled)
+        except Exception:
+            logger.warning("Could not check why public issues are not refreshed")
 
     async def _publish_feedback_tick() -> None:
         try:

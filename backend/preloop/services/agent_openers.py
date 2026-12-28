@@ -708,7 +708,23 @@ def lines(found: Account) -> list[str]:
         f"Runners: {said('runners')}. Models: {said('models')}. MCP servers: "
         f"{said('servers')}. Chat connections: {said('chat')}.",
         counted,
+        *_switched_off(found.setup),
         *([f"This person came to: {'; '.join(came)}."] if came else []),
+    ]
+
+
+def _switched_off(setup: agent_setup.Setup) -> list[str]:
+    """Name what this release has and the operator switched off here, if any."""
+    names = [
+        item.title
+        for item in capabilities.capabilities().values()
+        if setup.switched_off(item)
+    ]
+    if not names:
+        return []
+    return [
+        "Part of Preloop but switched off on this server, so never call them "
+        f"missing: {'; '.join(names)}."
     ]
 
 

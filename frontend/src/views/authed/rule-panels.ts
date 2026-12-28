@@ -9,6 +9,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { getFeatures } from '../../api';
 import { capabilitiesOf, type CapabilitySet } from '../../capabilities';
 import type { ConsoleSession } from '../../console-session';
+import type { FormRequest } from '../../services/console-form';
 import { modelSource } from './model-data';
 import { CONSOLE_PAGE_SIZE } from '../../console-paging';
 import { warmOnIntent } from '../../console-intent';
@@ -294,6 +295,12 @@ export class RulePanels extends LitElement {
       .catch(() => {
         if (!signal.aborted) this.capabilities = new Set();
       });
+  }
+  /** Open Detector settings with a new classifier to fill in. */
+  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
+    if (id !== 'classifier.add' || this.panel !== 'sensitive-data') return;
+    await this.updateComplete;
+    if (!signal.aborted && this.manage) await this.files.addClassifier(signal);
   }
   private loadList(): void {
     if (this.panel === 'access-rules') {

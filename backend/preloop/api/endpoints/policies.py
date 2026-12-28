@@ -45,6 +45,7 @@ from preloop.models.schemas.mcp_server import redact_snapshot_credentials
 from preloop.route_fields import LEGACY_DEFAULT, RouteFields, policy_output
 from preloop.services.policy import (
     ModelIORule,
+    ModelIOTarget,
     PolicyApplier,
     PolicyDiffResult,
     PolicyDocument,
@@ -103,6 +104,7 @@ from preloop.utils.permissions import (
 
 
 POLICY_AUDIT_CONFIG_TYPE = "policy"
+MODEL_RULE_AUDIT_CONFIG_TYPE = "model_io_rule"
 
 
 def _policy_object_summary(policy: PolicyDocument) -> dict:
@@ -143,6 +145,7 @@ def _audit_policy_change(
     user: User,
     action: str,
     build: Callable[[], Dict[str, Any]],
+    config_type: str = POLICY_AUDIT_CONFIG_TYPE,
 ) -> None:
     """Write a policy configuration_change without risking the committed change.
 
@@ -154,12 +157,30 @@ def _audit_policy_change(
         log_config_change(
             db,
             user=user,
-            config_type=POLICY_AUDIT_CONFIG_TYPE,
+            config_type=config_type,
             action=action,
             **build(),
         )
     except Exception:
         logger.warning("Failed to audit policy %s", action)
+
+
+def _audit_model_rule(db: Session, user: User, action: str, rule: ModelIORule) -> None:
+    """Record who changed a model rule. Names and state only, no condition."""
+    _audit_policy_change(
+        db,
+        user,
+        action,
+        lambda: {
+            "new_value": {
+                "id": rule.id,
+                "name": rule.id,
+                "target": ModelIOTarget(rule.target).value,
+                "enabled": rule.enabled,
+            }
+        },
+        config_type=MODEL_RULE_AUDIT_CONFIG_TYPE,
+    )
 
 
 # Pydantic models for version management endpoints
@@ -1172,8 +1193,10 @@ def create_model_io_rule(
     ensure_permission_in_oss(db, current_user, "manage_policies")
     _reject_cel_syntax_declared_simple(rule)
     _reject_unknown_pii_types(db, account, rule)
+    existed = any(r.id == rule.id for r in load_model_io_rules(db, account.id))
     saved = upsert_model_io_rule(db, account.id, rule)
     db.commit()
+    _audit_model_rule(db, current_user, "updated" if existed else "created", saved)
     return saved.model_dump(exclude_none=True, mode="json")
 
 
@@ -1203,6 +1226,7 @@ def update_model_io_rule(
     _reject_unknown_pii_types(db, account, rule)
     saved = upsert_model_io_rule(db, account.id, rule)
     db.commit()
+    _audit_model_rule(db, current_user, "updated", saved)
     return saved.model_dump(exclude_none=True, mode="json")
 
 
@@ -1239,6 +1263,7 @@ def patch_model_io_rule(
     replace_model_io_rules(db, account.id, updated)
     db.commit()
     saved = next(item for item in updated if item.id == rule_id)
+    _audit_model_rule(db, current_user, "updated", saved)
     return saved.model_dump(exclude_none=True, mode="json")
 
 
@@ -1262,6 +1287,13 @@ def remove_model_io_rule(
             detail=f"model_io rule '{rule_id}' not found",
         )
     db.commit()
+    _audit_policy_change(
+        db,
+        current_user,
+        "deleted",
+        lambda: {"old_value": {"id": rule_id, "name": rule_id}},
+        config_type=MODEL_RULE_AUDIT_CONFIG_TYPE,
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

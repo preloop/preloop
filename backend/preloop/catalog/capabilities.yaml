@@ -6,6 +6,10 @@
 #
 # needs.feature  the feature flag a plan, edition or plugin turns on
 # exactly        what it does and does not do, where the summary could be read twice
+# switch         the operator's switch that turns it on (services/server_switches.py)
+# parts          what people ask for by itself inside this capability. Its id counts
+#                as a capability id. It opens where the capability does and needs
+#                the same plan, unless it says otherwise
 # setup          the thing that has to exist first (services/agent_setup.py)
 # start          the form that sets it up; open: the page where it is used
 # preset         the shipped preset the start form opens with
@@ -33,6 +37,24 @@ capabilities:
     guide/jira-tracker, guide/github-repository-transfer, guide/forge-reconciliation,
     guide/bitbucket-jira-quickstart, guide/flows/jira-repository-binding]
   areas: [trackers, issues, issues-count, comments, organizations, projects, upstream-connections]
+  parts:
+  - id: bitbucket-data-center
+    title: Connect Bitbucket Data Center
+    summary: Read repositories and review pull requests on a Bitbucket server you
+      run yourself.
+    exactly: Built for version 10.2 LTS with a personal access token. Bitbucket Cloud
+      is a separate connection and needs no switch.
+    words: [bitbucket server, self-hosted bitbucket, bitbucket on premises]
+    switch: bitbucket_dc
+    setup: trackers
+    start: draft.tracker.connect
+    docs: [guide/bitbucket-data-center]
+  - id: moved-repositories
+    title: Keep the history of a moved repository
+    summary: A GitHub repository that is renamed or moved to another organisation
+      keeps its issues, triggers and reviews.
+    words: [transfer repository, rename repository, new organization]
+    docs: [guide/github-repository-transfer]
 - id: review
   title: Review pull requests automatically
   summary: Start a review when a pull request opens or changes, and post the result
@@ -51,6 +73,16 @@ capabilities:
   docs: [guide/flows/pull-request-review, guide/providers/private-review, guide/flows/repo-review-presets,
     guide/flows/portfolio-review, guide/cursor-runner-review]
   areas: [flow-governor]
+  parts:
+  - id: repository-review
+    title: Review a whole repository
+    summary: Presets that review the architecture, code health, standards or documentation
+      of one repository, or of many projects in it.
+    words: [codebase review, full repo review, technical debt, architecture review,
+      standards check, portfolio]
+    setup: trackers
+    start: draft.flow.create
+    docs: [guide/flows/repo-review-presets, guide/flows/portfolio-review]
 - id: flows
   title: Run agents on events and schedules
   summary: Build flows that start an agent on an issue, a pull request, a webhook
@@ -72,6 +104,60 @@ capabilities:
     guide/flows/transcript-evaluation, guide/flows/scanner-binaries-decision, guide/flows/scanner-image,
     guide/integrations/trigger-dev, guide/virtual-employees]
   areas: [flows, runs, flow-executions, work, employee-events, webhooks, audio]
+  parts:
+  - id: flow-precheck
+    title: Skip a scheduled run that has nothing to do
+    summary: The server asks the tracker first and starts no agent and no model call
+      when nothing matches.
+    words: [pre-check, only when something changed, avoid empty runs, save tokens]
+    switch: flow_precheck
+    setup: models
+    start: draft.flow.create
+    docs: [guide/flows/flow-triggers]
+  - id: flow-browser
+    title: Give a flow a browser
+    summary: An agent in a flow can open and test web pages in its own browser.
+    exactly: It needs a runtime environment with the browser profile, which the operator
+      installs. The browser starts empty, without anyone's cookies or sign-ins.
+    words: [browser, web page, website, playwright, ui test, screenshot]
+    setup: models
+    start: draft.flow.create
+    docs: [guide/flows/browser-access]
+  - id: flow-memory
+    title: Let a flow remember between runs
+    summary: A flow can keep small records from one run for the next, such as where
+      it stopped.
+    words: [flow state, memory, persist state, cursor]
+    setup: flows
+    docs: [guide/flows/flow-state]
+  - id: flow-models
+    title: Choose the model of a run by issue label
+    summary: A flow can pick another model or agent runtime for each run from the
+      labels of the issue.
+    words: [model routing, cheaper model for simple issues, model by label]
+    setup: flows
+    docs: [guide/flows/model-routing]
+  - id: standing-agents
+    title: Run a flow on an agent you already have
+    summary: A flow can hand its work to a long-running agent that is connected, instead
+      of starting a new one.
+    words: [existing agent, persistent agent, long-running agent, employee, always
+        on]
+    setup: agents
+    start: draft.flow.create
+    docs: [guide/flows/persistent-execution, guide/virtual-employees]
+  - id: recordings
+    title: Turn recordings into transcripts
+    summary: A preset fetches a recording, has it transcribed and keeps the transcript
+      and a summary.
+    exactly: An audio tool server you connect holds and transcribes the recording.
+      Preloop itself does not record or transcribe anything, and it does not join
+      or make phone calls.
+    words: [audio, transcribe, transcription, speech to text, meeting notes]
+    setup: servers
+    start: draft.flow.create
+    preset: audio-transcription-agent
+    docs: [guide/flows/audio-transcription-agent, guide/flows/transcript-evaluation]
 - id: flow-proposals
   title: Propose and accept flow changes
   summary: Agents and people can suggest a change to a flow, and a person accepts
@@ -124,13 +210,23 @@ capabilities:
   destinations: []
   docs: [guide/flows/issue-lifecycle, guide/flows/issue-readiness-policy, guide/ticket-readiness]
   areas: []
+  parts:
+  - id: ticket-readiness
+    title: Measure when a ticket was ready to merge
+    summary: Records when the pull request of a Jira issue first met your merge gates,
+      for the cost of each issue.
+    words: [merge gates, time to merge, issue cost, lead time]
+    switch: ticket_readiness
+    setup: trackers
+    open: page.spend
+    docs: [guide/ticket-readiness]
 - id: ci
   title: Watch CI and start flows from it
   summary: Collect CI health, start flows from CI jobs and give CI jobs their own
     identity.
   since: 0.17.0
   words: [continuous integration, pipeline, build failure, github actions, flaky
-      tests, ci identity]
+      tests, ci identity, restricted ci]
   setup: flows
   open: page.agents
   actions: [ci.create]
@@ -143,7 +239,8 @@ capabilities:
   summary: Presets that audit dependencies and code, keep evidence and follow up
     on findings.
   since: 1.0.0
-  words: [vulnerability, cve, sbom, dependency, cra, security scan]
+  words: [vulnerability, cve, sbom, dependency, cra, security scan,
+    article 14, vulnerability notification, license, component check]
   setup: trackers
   open: page.flows
   actions: []
@@ -175,6 +272,26 @@ capabilities:
     guide/runners/quickstart-linux, guide/runners/quickstart-macos, guide/runners/quickstart-windows,
     guide/runners/remote-sessions, guide/runners/staging-smoke, security/personal-runners]
   areas: [runners, runner-flow-grants, runner-notices, runner-sessions, desktop]
+  parts:
+  - id: machine-models
+    title: Use a model that runs on your own machine
+    summary: Models in Ollama, LM Studio, vLLM or llama.cpp answer through the gateway,
+      with its rules, budgets and records.
+    exactly: The model server is not opened to the internet. A runner on the same
+      machine carries the requests, so that machine has to be on.
+    words: [local model, private model, own model, on-device model, ollama, lm studio,
+      vllm, llama.cpp, self-hosted model]
+    setup: runners
+    open: page.models
+    docs: [guide/runner-local-models, guide/providers/local-models]
+  - id: remote-sessions
+    title: Start an agent session on your own machine
+    summary: Start and continue a coding agent on a machine of yours from the console,
+      with its own sign-in.
+    words: [remote session, remote control, start claude code from the console, resume
+        session]
+    setup: runners
+    docs: [guide/runners/remote-sessions]
 - id: agents
   title: Bring agents under management
   summary: Onboard Claude Code, Codex, Cursor, Gemini, OpenCode, Copilot and custom
@@ -197,6 +314,35 @@ capabilities:
     guide/tools/framework-agent, guide/integrations/openclaw, guide/integrations/agent-control-runtime-adapters,
     operations/agent-deployment, operations/mdm-recipes, operations/model-gateway-url]
   areas: [agents, agent-deployments, connected-mcp-clients]
+  parts:
+  - id: agent-deployment
+    title: Install agents on Linux servers from the console
+    summary: Deploy an agent to a Linux host over SSH, or to a new Google Cloud host.
+    words: [deploy agent, ssh, server install, virtual machine, gcp]
+    switch: agent_deployment
+    docs: [operations/agent-deployment]
+  - id: desktop-view
+    title: Watch the screen of an agent
+    summary: See the desktop of a deployed agent live, next to what it does.
+    words: [live desktop, screen sharing, watch agent]
+    switch: desktop_views
+    setup: agents
+    docs: [operations/agent-deployment]
+  - id: browser-steps
+    title: Record what a browser agent did
+    summary: Browser agents can add their steps and screenshots to the session record.
+    exactly: A step is what the agent reports. It is not proof that the page was in
+      that state.
+    words: [browser use, skyvern, playwright, browser agent, screenshots]
+    setup: agents
+    open: page.sessions
+    docs: [guide/browser-agents]
+  - id: managed-rollout
+    title: Roll out to managed computers
+    summary: Deliver the Claude Code setup in stages with the device management tool
+      you already have.
+    words: [mdm, jamf, intune, kandji, all laptops, company rollout]
+    docs: [operations/mdm-recipes]
 - id: claude-org
   title: Connect a Claude organization
   summary: Discover and check Claude Code extensions for every member of a Claude
@@ -210,6 +356,14 @@ capabilities:
     operations/anthropic-self-hosted-runner, operations/anthropic-managed-rollout,
     operations/anthropic-acceptance]
   areas: [claude-org]
+  parts:
+  - id: claude-inference-hooks
+    title: Check prompts of a Claude Enterprise organization
+    summary: Anthropic asks Preloop before Claude answers members of the organization.
+    words: [inference hooks, claude.ai prompts, claude desktop prompts]
+    needs:
+      feature: anthropic_inference_hooks
+    docs: [operations/anthropic-inference-hooks]
 - id: extensions
   title: Inventory and check agent extensions
   summary: List skills, plugins, hooks and MCP servers found on devices, and decide
@@ -226,7 +380,8 @@ capabilities:
   title: See the devices agents run on
   summary: A list of machines with agents, their coverage and gaps.
   since: 0.17.0
-  words: [laptops, fleet, machines, endpoints]
+  words: [laptops, fleet, machines, endpoints, unmanaged
+      agents, shadow ai]
   needs:
     feature: fleet_coverage
   actions: []
@@ -247,6 +402,21 @@ capabilities:
   docs: [architecture/mcp, guide/tools/builtin, guide/tools/external-mcp, guide/tools/upstream-connection-modes,
     guide/tools/member-connections]
   areas: [mcp-servers, server-requests, tools, tool-configurations]
+  parts:
+  - id: own-sign-ins
+    title: Let each person use their own sign-in
+    summary: Members connect their own account at a tool provider, so calls run as
+      them.
+    words: [personal credentials, per user oauth, own account, act as user]
+    setup: servers
+    docs: [guide/tools/member-connections]
+  - id: consent-check
+    title: Check the consent behind a server token
+    summary: Asks your authorization server before a call whether the token and its
+      scopes are still valid.
+    words: [token introspection, delegated grant, revoked consent, scopes]
+    setup: servers
+    docs: [guide/grant-introspection]
 - id: tool-sets
   title: Choose which tools each agent sees
   summary: Group tools into sets and give each agent or person one of them.
@@ -280,16 +450,83 @@ capabilities:
     guide/tools/sql-inspection, guide/examples/production-access, guide/tools/policy-generation,
     guide/examples/policies/openclaw, guide/getting-started/test-workflow]
   areas: [policies, scoped-rules, security-screen]
+  parts:
+  - id: sql-inspection
+    title: Let read-only SQL run and hold the rest
+    summary: Reads a PostgreSQL query before it is sent, so reads can run and writes
+      or unreadable queries wait.
+    words: [sql, database query, read only database, postgres, select only, drop table]
+    setup: servers
+    start: draft.rule.create
+    docs: [guide/tools/sql-inspection, guide/examples/production-access]
+  - id: code-inspection
+    title: Check the requests inside code
+    summary: Reads the script an agent sends to an execute tool, and decides by the
+      addresses and methods in it.
+    exactly: One decision covers the whole script. The code is read, not run, so it
+      also counts branches that may never run.
+    words: [execute tool, javascript, code mode, http requests in code]
+    setup: servers
+    start: draft.rule.create
+    docs: [guide/tools/code-call-inspection]
+  - id: policy-files
+    title: Keep rules as files
+    summary: Export, review and apply all rules as YAML, with versions you can go back
+      to.
+    words: [policy as code, yaml, version control, git, rollback]
+    docs: [guide/concepts/policy-as-code]
+  - id: policy-drafts
+    title: Draft rules from a description
+    summary: A model writes rules from plain words or from what agents did before.
+      A person reviews them.
+    words: [generate policy, suggest rules, starter policy, write policy for me]
+    setup: models
+    docs: [guide/tools/policy-generation]
 - id: content-policies
   title: Check what is sent to models
-  summary: Find sensitive data in prompts and block or mask it.
+  summary: Find sensitive data and unsafe text in prompts and block, hold or mask
+    it, by patterns or by a model of your own.
+  exactly: A rule reads prompts and replies that pass through Preloop. Built-in checks
+    find personal data, unwanted words and known prompt injection. A model you run
+    yourself can judge prompts too, not replies. No check finds everything.
   since: 0.9.0
-  words: [sensitive data, pii, personal data, secrets in prompts, dlp, redact]
+  words: [sensitive data, pii, personal data, secrets in prompts, dlp, redact, content
+      filter, prompt safety, guard, guardrail]
   open: page.rules
   actions: []
-  destinations: []
+  destinations: [draft.classifier.add, draft.rule.model]
   docs: [guide/model-content-policies, guide/sensitive-data, guide/policies/local-classifier]
   areas: []
+  parts:
+  - id: own-model-guard
+    title: Let your own model judge requests first
+    summary: A private model you run checks each prompt before it is sent to a public
+      model. A rule then holds, refuses or masks what it flags.
+    exactly: You write what counts as unsafe. The model must run on your own machine
+      or network. It judges prompts, tool calls and tool results, never a model's reply.
+      If it cannot answer, the request is refused unless the rule allows it. It can
+      miss things.
+    words: [private model, local model, own model, guard, guardrail, guard model, safety
+        check, safety, moderation, classifier, screen requests, filter prompts, public
+        models, llm firewall]
+    switch: classifier_detector
+    setup: classifiers
+    start: draft.classifier.add
+    open: draft.rule.model
+    docs: [guide/policies/local-classifier]
+  - id: prompt-injection
+    title: Look for prompt injection
+    summary: A rule can hold or refuse a prompt that looks like an attempt to misuse
+      the agent.
+    exactly: It compares the text with known patterns. It does not recognise every attempt.
+    words: [injection, jailbreak, prompt attack, malicious prompt]
+    docs: [guide/model-content-policies]
+  - id: word-moderation
+    title: Hold prompts and replies with unwanted words
+    summary: A local word list flags harmful content, and your own word lists flag
+      names and terms.
+    words: [moderation, harmful content, toxic, keywords, codename, blocklist]
+    docs: [guide/model-content-policies]
 - id: approvals
   title: Ask a person before a risky call
   summary: Hold a tool call until someone approves it in the console, on a phone
@@ -305,6 +542,27 @@ capabilities:
   docs: [guide/approvals/async-approvals, guide/approvals/timeout-decisions, guide/approvals/justification,
     guide/approvals/cel-expressions, guide/approvals/notifications, guide/approvals/ai-approvals]
   areas: [approvals, approval-requests, approval-workflows, approval-bypasses]
+  parts:
+  - id: model-approvals
+    title: Let a model decide simple approvals
+    summary: A model answers requests by your guidelines and passes what it is not
+      sure about to a person.
+    exactly: In open-source Preloop such a route is created through the API or a policy
+      file, not in the console.
+    words: [ai approval, automatic approval, ai reviewer, llm judge, auto approve]
+    setup: models
+    docs: [guide/approvals/ai-approvals]
+  - id: ask-why
+    title: Ask agents why they make a call
+    summary: An agent has to give a reason, or may give one, before a call is approved.
+    words: [justification, reason, explain]
+    docs: [guide/approvals/justification]
+  - id: unanswered-approvals
+    title: Decide what happens when nobody answers
+    summary: A request that nobody answers in time is refused, or approved where you
+      chose that.
+    words: [timeout, expire, no answer, deadline]
+    docs: [guide/approvals/timeout-decisions]
 - id: approval-routes
   title: Route approvals to teams and quorums
   summary: Send a request to a team, need several approvers, or escalate it.
@@ -333,6 +591,13 @@ capabilities:
     guide/providers/local-models, guide/providers/openrouter, guide/providers/bedrock,
     guide/providers/azure-openai, guide/alibaba-model-studio, guide/model-context-limits]
   areas: [ai-models]
+  parts:
+  - id: model-discovery
+    title: Add new models of a provider by itself
+    summary: The server looks for newly released models of your providers on a schedule.
+    words: [model catalogue sync, new models, automatic model update]
+    switch: model_catalog_sync
+    setup: models
 - id: spend
   title: See what agents cost
   summary: Spend by model, agent, person and session, with imports from other tools.
@@ -345,6 +610,26 @@ capabilities:
     guide/copilot-usage-import, guide/cost/importing-anthropic-usage, guide/usage-hooks,
     guide/model-price-refresh, operations/hosted-spending, guide/integrations/enterprise-billing]
   areas: [cost, usage, anthropic-usage]
+  parts:
+  - id: copilot-usage
+    title: Import GitHub Copilot usage every day
+    summary: Seats, premium requests and use per person, as GitHub reports them.
+    exactly: These numbers come from GitHub and do not count toward budgets.
+    words: [copilot cost, copilot seats, premium requests]
+    switch: copilot_usage
+    docs: [guide/copilot-usage-import]
+  - id: anthropic-usage
+    title: Import Claude Code usage from Anthropic every day
+    summary: Use of Claude Code that did not go through Preloop, as Anthropic reports
+      it.
+    words: [claude code cost, subscription usage, anthropic admin]
+    switch: anthropic_usage
+    docs: [guide/cost/importing-anthropic-usage]
+  - id: cursor-usage
+    title: Import Cursor usage
+    summary: Spend of Cursor from its own export, or as it happens through a hook.
+    words: [cursor cost, cursor spend, csv import]
+    docs: [guide/cost/importing-cursor-usage, guide/cursor-usage-hooks, guide/usage-hooks]
 - id: budgets
   title: Limit what agents may spend
   summary: Set a limit for the account, an agent or a model, with a warning before
@@ -402,6 +687,40 @@ capabilities:
     guide/fleet-map, guide/operator-notes, guide/operator-notes-smoke]
   areas: [runtime-sessions, agent-sessions, sessions, artifacts, cases, operator-notes,
     search, embeddings, work-selections]
+  parts:
+  - id: session-search
+    title: Search what was said and done in sessions
+    summary: Find words in transcripts, tool calls and notes. Agents can use the same
+      search.
+    words: [full text search, find in transcripts, past work, keyword search]
+    switch: session_search
+    docs: [operations/session-search, guide/agent-session-search, guide/session-saved-searches]
+  - id: semantic-search
+    title: Find sessions by meaning
+    summary: Also finds sessions that say the same thing in other words.
+    exactly: An account turns it on for itself and chooses the model for it.
+    words: [semantic search, vector search, embeddings, similar sessions]
+    switch: session_embedding
+    docs: [operations/session-embedding]
+  - id: kept-content
+    title: Keep the text of model calls
+    summary: The gateway keeps a redacted preview of prompts and replies with the session.
+    words: [store prompts, log prompts, prompt logging, captured content]
+    switch: content_capture
+  - id: steering
+    title: Send a note to a running agent
+    summary: A short instruction reaches the agent at its next turn, from the console,
+      the terminal or the API.
+    exactly: A note does not approve a call or change a rule.
+    words: [steer, operator note, correct an agent, message an agent, talk to running
+        session]
+    docs: [guide/operator-notes, guide/sessions-attach]
+  - id: fleet-map
+    title: See how agents, people and models connect
+    summary: A map of people, devices, agents, flows, work and models.
+    words: [fleet map, graph, diagram, overview of agents]
+    open: page.home
+    docs: [guide/fleet-map]
 - id: audit
   title: Keep a record of every decision
   summary: An audit log of changes, calls and approvals, with exports, retention
@@ -415,6 +734,29 @@ capabilities:
   docs: [guide/audit-events, guide/records, guide/flows/evidence-storage, guide/dora-agent-slice,
     security/sample-evidence-pack, security/owasp-top-10-coverage]
   areas: [audit, audit-logs, exports, retention, signing]
+  parts:
+  - id: tamper-evidence
+    title: Prove that the log was not changed
+    summary: Each audit record is sealed with the one before it, and anyone can check
+      the chain.
+    words: [tamper evident, hash chain, integrity, signed log, verify log]
+    switch: audit_chain
+    docs: [guide/records]
+  - id: record-deletion
+    title: Delete old records by themselves
+    summary: A scheduled job removes records that are older than the retention you set,
+      except those on hold.
+    words: [purge, delete old data, data deletion, retention job]
+    switch: retention_purge
+    docs: [operations/data-retention]
+  - id: dora-exports
+    title: Export files for DORA
+    summary: A register of agents, tools, models and hosts, and a list of incidents
+      to judge.
+    exactly: It covers what Preloop knows about AI agents, not your other systems.
+      You decide what an incident counts as.
+    words: [dora, asset register, incident report, financial regulation]
+    docs: [guide/dora-agent-slice]
 - id: reports
   title: Send weekly and delivery reports
   summary: Scheduled email reports on delivered work, findings and governance.
@@ -434,6 +776,7 @@ capabilities:
   summary: Outgoing webhooks for sessions, approvals and flow results.
   since: 0.15.0
   words: [webhook, notify my system, push events, integration, export events]
+  switch: webhook_delivery
   open: page.settings.webhooks
   actions: [webhook.create]
   destinations: [page.settings.webhooks]
@@ -484,6 +827,7 @@ capabilities:
   summary: Roles and access rules decide what each person may see and do.
   since: 0.8.0
   words: [role, rbac, permission, access control, read only user, viewer]
+  switch: roles
   needs:
     feature: rbac
   open: page.people
@@ -495,7 +839,8 @@ capabilities:
   title: Sign in with your identity provider
   summary: Single sign-on with OIDC or SAML, and people created from your directory.
   since: 0.13.1
-  words: [sso, saml, oidc, okta, entra, google workspace, scim, identity provider]
+  words: [sso, saml, oidc, okta, entra, google workspace, scim, identity provider,
+    directory sync, provisioning]
   needs:
     feature: enterprise_sso
   open: page.settings.account
@@ -513,6 +858,19 @@ capabilities:
   destinations: [page.settings.security]
   docs: [guide/users/passkeys, guide/users/authenticator-app, operations/mfa]
   areas: [auth, me]
+  parts:
+  - id: passkeys
+    title: Sign in with a passkey
+    summary: Use your fingerprint, face or a security key instead of a password.
+    words: [passkey, webauthn, security key, passwordless]
+    switch: passkeys
+    docs: [guide/users/passkeys]
+  - id: authenticator
+    title: Confirm sign-in with an authenticator app
+    summary: A code from an app after the password, with recovery codes.
+    words: [two factor, 2fa, mfa, totp, authenticator]
+    switch: authenticator
+    docs: [guide/users/authenticator-app]
 - id: keys
   title: Use the API with your own key
   summary: Create a key for scripts and call the API.
@@ -596,11 +954,20 @@ capabilities:
     operations/upgrade-acceptance, operations/session-search, operations/session-embedding,
     operations/browser-error-reporting]
   areas: []
+  parts:
+  - id: vault
+    title: Keep model keys in Vault or OpenBao
+    summary: A model can use a key from your own secret store instead of one stored
+      in Preloop.
+    words: [hashicorp vault, openbao, secret store, secret manager, external secrets]
+    switch: vault
+    docs: [guide/providers]
 - id: telemetry-export
   title: Export traces to your observability tools
   summary: Send agent and gateway traces over OTLP.
   since: 0.14.0
   words: [opentelemetry, otlp, datadog, grafana, traces, metrics, observability]
+  switch: otlp
   actions: []
   destinations: []
   docs: [guide/observability-otlp, guide/otlp-attribute-stability]

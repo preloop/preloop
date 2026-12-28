@@ -106,12 +106,33 @@ const EMPTY: Record<string, unknown> = {
     total: 0,
   },
   '/tool-sets': [],
+  '/policies/model-io-rules': [],
+  '/policies/sensitive-data/types': { types: [], default_types: [] },
+  '/policies/sensitive-data/directory': { items: [], nextCursor: null },
+  '/policies/classifiers/status': {
+    enabled: true,
+    classifiers: [],
+    local_models: ['local-guard'],
+  },
+  '/policies/current': {
+    text: "version: '1.0'\nmetadata: {name: Example}\n",
+    baseline: 'base',
+  },
+  // JSON is YAML too.
+  '/policies/export': {
+    sensitive_data: { detectors: { classifiers: [{ name: 'request_guard' }] } },
+  },
   '/auth/api-keys/inventory': [],
   '/tools': [],
+  '/tools/rules': [],
+  '/agents': { items: [], next_cursor: null, total: 0 },
   '/tool-sets/mine': { can_manage: true },
   '/tool-sets/callers': [],
   '/teams': { teams: [] },
   '/approval-routes': [],
+  '/account/governance-defaults': {
+    defaults: { native_tool_approvals: null },
+  },
   '/auth/api-keys/inventory/count': { matched: 0, total: 0 },
   '/flows/new/choices': { items: [], matched: 0, next_cursor: null },
   '/flows/presets/summary': [REVIEWER],
@@ -411,6 +432,8 @@ const FORMS: {
     fields: { name: 'Nightly job', expiry: '90days' },
     shown: { name: 'Nightly job', expiry: '90' },
   },
+  { destination: 'draft.classifier.add', fields: {} },
+  { destination: 'draft.rule.model', fields: {} },
   {
     destination: 'draft.budget.set',
     fields: { applies_to: 'account', limit_usd: '25' },
@@ -743,5 +766,57 @@ test('a rule says what it leaves out, and is kept or replaced by the next form',
   );
   await shot(page, 'closed');
   expect(saved(world)).toEqual([]);
+  await close();
+});
+
+/** A verdict as the server writes it. */
+const verdict = (card: Record<string, unknown>) => ({
+  verdicts: [
+    {
+      turn: 1,
+      card: {
+        id: '80000000-0000-4000-8000-000000000001',
+        scope: 'in',
+        about: 'goal',
+        checked: [],
+        pages: [],
+        actions: [],
+        issues: [],
+        can_propose: false,
+        open_tracker: false,
+        ...card,
+      },
+    },
+  ],
+});
+
+test('a missing part without a list of issues leaves a way on', async ({
+  browser,
+}) => {
+  const { page, world, close } = await open(browser, {
+    ...conversation(
+      [],
+      verdict({
+        served: 'partly',
+        headline: 'Preloop does part of this',
+        sentences: [
+          'Covered by: Send weekly and delivery reports.',
+          'I could not find this part: “phone them”.',
+          'The list of public issues is not loaded here, so I cannot check ' +
+            'whether someone asked for it.',
+        ],
+        open_tracker: true,
+      })
+    ),
+    guide: null,
+  });
+  const card = page.locator('agent-verdict');
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText('“phone them”');
+  await expect(
+    card.getByRole('link', { name: 'Open the public issue tracker' })
+  ).toHaveAttribute('href', 'https://github.com/preloop/preloop/issues');
+  await shot(page, 'verdict-missing');
+  expect(world.writes).toEqual([]);
   await close();
 });

@@ -471,11 +471,15 @@ def _guide(
 def _verdicts(
     setup: agent_setup.Setup, turns: list[models.FlowConversationMessage]
 ) -> list[PanelVerdict]:
-    """Write the card of every stored verdict from the person's access now."""
+    """Write one card for each turn with a verdict, from the access now."""
     return [
         PanelVerdict(turn=message.turn, card=agent_verdict.card(entry, setup))
         for message in turns
-        for entry in (message.agent_usage or {}).get(agent_verdict.VERDICTS, [])
+        if (
+            entry := agent_verdict.settled(
+                (message.agent_usage or {}).get(agent_verdict.VERDICTS, [])
+            )
+        )
     ]
 
 
@@ -748,7 +752,7 @@ def conversation_events(
     ):
         # The person already acted on this answer. Do not offer it again.
         for verdict in verdicts:
-            verdict.card.can_propose = False
+            verdict.card.can_propose = verdict.card.open_tracker = False
     snapshot = PanelEvents(
         can_propose=state["available"],
         contribution_draft=contribution.saved(db, thread)

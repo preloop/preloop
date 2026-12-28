@@ -1,3 +1,4 @@
+import type { FormRequest } from '../../services/console-form';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { emulateMedia, setViewport, sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -146,6 +147,8 @@ describe('Rules panels in the personal console', () => {
       )
         return ok([]);
       if (key === '/policies/proposals') return ok([]);
+      if (key === '/policies/sensitive-data/types')
+        return ok({ types: [], default_types: [] });
       if (key.startsWith('/console/rules/'))
         return ok(
           p.has('count')
@@ -280,6 +283,34 @@ describe('Rules panels in the personal console', () => {
     await panel.updateComplete;
     return panel;
   }
+  it('opens Detector settings with a new classifier when asked for one', async () => {
+    const panel = await mount('/console/rules/sensitive-data');
+    const host = (panel.getRootNode() as ShadowRoot).host as HTMLElement & {
+      openConsoleForm(request: FormRequest): Promise<void>;
+    };
+    const { signal } = new AbortController();
+    // A form of another page changes nothing here.
+    await panel.openConsoleForm({ id: 'chat.connect', signal });
+    expect(panel.shadowRoot!.querySelector('sl-dialog')).to.equal(null);
+    await host.openConsoleForm({ id: 'classifier.add', signal });
+    const settings = panel.shadowRoot!.querySelector(
+      '[data-agent-form="classifier.add"]'
+    )!;
+    const added = settings.shadowRoot!.querySelectorAll(
+      '[data-testid="classifier-entry"]'
+    );
+    expect(added).to.have.length(1);
+    // Its section is open, so the person sees what to fill in.
+    expect(added[0].closest('details')!.open).to.equal(true);
+    expect(writes).to.deep.equal([]);
+  });
+  it('does not open the classifier form for a person who only reads', async () => {
+    session.permissions = ['view_policies'];
+    const panel = await mount('/console/rules/sensitive-data');
+    const { signal } = new AbortController();
+    await panel.openConsoleForm({ id: 'classifier.add', signal });
+    expect(panel.shadowRoot!.querySelector('sl-dialog')).to.equal(null);
+  });
   for (const tab of ['tools-seen', 'access-rules', 'governance']) {
     it(
       'opens the canonical ' + tab + ' panel and preserves old filters',
