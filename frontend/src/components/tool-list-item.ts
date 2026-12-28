@@ -778,6 +778,7 @@ export class ToolListItem extends LitElement {
               </div>`
             : ''
         }
+        <slot name="caller-preview"></slot>
         ${
           this.mode === 'global'
             ? html`<tool-rule-ladder
