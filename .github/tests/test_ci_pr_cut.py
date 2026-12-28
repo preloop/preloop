@@ -216,8 +216,8 @@ def test_only_cli_fixture_tests_need_go(tmp_path: Path) -> None:
     assert 3 <= len(users) <= 15
 
 
-def test_shard_needs_reports_go_per_group(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+def test_shard_needs_reports_toolchains_per_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     plan = tmp_path / "plan.json"
     plan.write_text(
@@ -228,7 +228,12 @@ def test_shard_needs_reports_go_per_group(
                         "go": False,
                         "files": ["backend/tests/sync/test_jetstream_rollout.py"],
                     },
-                    {"go": True},
+                    {
+                        "go": True,
+                        "files": [
+                            "backend/tests/services/test_subscription_handback.py"
+                        ],
+                    },
                     {},
                 ]
             }
@@ -242,10 +247,13 @@ def test_shard_needs_reports_go_per_group(
     assert output.read_text().splitlines() == [
         "go=false",
         "nats=true",
+        "subscription_cli=false",
         "go=true",
         "nats=false",
+        "subscription_cli=true",
         "go=true",
         "nats=false",
+        "subscription_cli=false",
     ]
 
 

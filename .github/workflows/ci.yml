@@ -1163,6 +1163,17 @@ jobs:
           go-version-file: cli/go.mod
           cache: false
 
+      # Compile before pytest starts its workers, with build output in its own step.
+      - name: Build CLI for subscription tests
+        if: steps.needs.outputs.subscription_cli == 'true'
+        timeout-minutes: 6
+        working-directory: cli
+        shell: bash
+        run: |
+          binary="$RUNNER_TEMP/preloop-subscription-test"
+          go build -o "$binary" ./cmd/preloop
+          printf 'PRELOOP_TEST_CLI=%s\n' "$binary" >> "$GITHUB_ENV"
+
       - name: Prepare Postgres
         env:
           PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
