@@ -577,3 +577,23 @@ def test_policy_refuses_incomplete_services(server: str) -> None:
     )
     assert policy is None
     assert any("rest_api" in e.message or "path" in e.message for e in checked.errors)
+
+
+@pytest.mark.parametrize(
+    "address", ["https://user:pw@example.com", "https://example.com/?x=1"]
+)
+def test_policy_checks_the_base_url_of_a_new_service(
+    db_session: Session, test_user: models.User, address: str
+) -> None:
+    """A policy file gets the same check as the form."""
+    policy, checked = load_policy_from_string(
+        "version: '1.0'\nmetadata: {name: x}\nmcp_servers: [{name: a, "
+        f"url: '{address}', transport: rest-api, rest_api: {{operations: []}}}}]"
+    )
+    assert policy is not None, checked.errors
+    account_id = str(test_user.account_id)
+    result = PolicyApplier(db_session, account_id, actor_id=str(test_user.id)).apply(
+        policy
+    )
+    assert not result.success
+    assert crud_mcp_server.get_all_by_account(db_session, account_id) == []

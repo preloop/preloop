@@ -9,6 +9,7 @@ read-only.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -19,7 +20,11 @@ from uuid import UUID
 import httpx
 from mcp import types
 
-from preloop.models.schemas.rest_api import RestOperation, is_read
+from preloop.models.schemas.rest_api import (
+    RestOperation,
+    header_identity,
+    is_read,
+)
 from preloop.services.mcp_client_pool import (
     MCPAuthenticationError,
     MCPClient,
@@ -33,12 +38,18 @@ from preloop.services.rest_api.errors import (
     RestApiRefusedError,
     RestApiUnreachableError,
 )
-from preloop.services.rest_api.network import http_client, origin, read_limited
+from preloop.services.rest_api.network import (
+    PRIVATE_QUERY,
+    http_client,
+    origin,
+    read_limited,
+)
 from preloop.services.rest_api.request import (
     Credential,
     PreparedRequest,
     build_url,
     credential,
+    credential_query,
     prepare,
 )
 
@@ -57,6 +68,20 @@ _TEXT_TYPES = (
     "application/javascript",
     "application/graphql",
     "application/x-www-form-urlencoded",
+)
+#: Encodings an answer may name. Other codecs of Python are not for text, and some
+#: take quadratic time.
+_CHARSETS = (
+    "ascii",
+    "big5",
+    "cp",
+    "euc",
+    "gb",
+    "iso8859",
+    "koi8",
+    "mac",
+    "shift_jis",
+    "utf",
 )
 #: Headers of a HEAD answer worth returning. Cookies and tokens never are.
 _HEAD_HEADERS = ("content-type", "content-length", "last-modified", "etag")
@@ -145,6 +170,7 @@ class RestApiClient(MCPClient):
         correlation_id: Optional[str] = None,
         before_dispatch: Callable[[], Awaitable[bool]] | None = None,
         read_only: bool = False,
+        reviewed_write: bool = False,
     ) -> UpstreamToolContent:
         """Send one request. It is never repeated.
 
@@ -154,6 +180,7 @@ class RestApiClient(MCPClient):
             correlation_id: Unused. Preloop identity is not sent to the API.
             before_dispatch: Rechecks authorization right before sending.
             read_only: Unused. The HTTP method decides.
+            reviewed_write: Unused. No request is ever repeated.
 
         Returns:
             The answer as text.
@@ -189,8 +216,8 @@ class RestApiClient(MCPClient):
             "User-Agent": "Preloop",
             **request.headers,
         }
-        own = {name.lower() for name in auth.headers}
-        headers = {k: v for k, v in headers.items() if k.lower() not in own}
+        own = {header_identity(name) for name in auth.headers}
+        headers = {k: v for k, v in headers.items() if header_identity(k) not in own}
         try:
             async with asyncio.timeout(TOTAL_SECONDS):
                 async with http_client(REQUEST_SECONDS) as client:
@@ -199,11 +226,13 @@ class RestApiClient(MCPClient):
                         url,
                         headers={**headers, **auth.headers},
                         content=request.content,
+                        extensions={PRIVATE_QUERY: credential_query(auth)},
                     ) as response:
                         if response.status_code == 401:
                             await self._mark_rejected(self.connection_version)
                             raise RestAuthenticationError
-                        return await _result(response, request.method, auth)
+                        result = await _result(response, request.method)
+                        return _masked(result, auth)
         except (RestApiUnreachableError, RestAuthenticationError):
             # The second one is a PermissionError, and so an OSError.
             raise
@@ -226,9 +255,17 @@ class RestApiClient(MCPClient):
             ) from None
 
 
-async def _result(
-    response: httpx.Response, method: str, auth: Credential
-) -> UpstreamToolContent:
+def _masked(content: UpstreamToolContent, auth: Credential) -> UpstreamToolContent:
+    """Hide the credential in everything the agent reads, then cut long errors."""
+    for item in content:
+        text = item.text
+        for secret in auth.secrets:
+            text = text.replace(secret, "***")
+        item.text = text[:MAX_ERROR_CHARS] if content.is_error else text
+    return content
+
+
+async def _result(response: httpx.Response, method: str) -> UpstreamToolContent:
     """Turn an answer into tool content."""
     status = response.status_code
     label = f"HTTP {status}"
@@ -271,10 +308,8 @@ async def _result(
             "Preloop returns only JSON and text.",
             error=status >= 400,
         )
-    for secret in auth.secrets:
-        text = text.replace(secret, "***")
     if status >= 400:
-        return _text(f"{label}\n{text[:MAX_ERROR_CHARS]}", error=True)
+        return _text(f"{label}\n{text}", error=True)
     # Text only: output filters shape text, and structured content passes them.
     return _text(text)
 
@@ -296,7 +331,10 @@ def _decode(response: httpx.Response, body: bytes, kind: str) -> str | None:
     ):
         return None
     try:
-        return body.decode(response.charset_encoding or "utf-8", errors="strict")
+        charset = codecs.lookup(response.charset_encoding or "utf-8").name
+        if not charset.startswith(_CHARSETS):
+            charset = "utf-8"
+        return body.decode(charset, errors="strict")
     except (LookupError, UnicodeDecodeError):
         return body.decode("utf-8", errors="replace") if kind else None
 

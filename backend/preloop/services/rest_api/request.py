@@ -6,12 +6,14 @@ import base64
 import json
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote, unquote, urlencode
+from urllib.parse import quote, quote_plus, unquote, urlencode
 
 from preloop.models.schemas.rest_api import (
+    METHOD_PARAMETER,
     PLACEHOLDER,
     RestOperation,
     RestParameter,
+    is_credential_parameter,
 )
 from preloop.services.rest_api.errors import RestApiRefusedError
 
@@ -91,6 +93,34 @@ def _path_value(name: str, value: Any) -> str:
     return quote(text, safe="")
 
 
+def _check_exploded(
+    parameter: RestParameter, value: dict[str, Any], names: set[str]
+) -> None:
+    """Refuse keys that would become query parameters nobody reviewed.
+
+    Raises:
+        RestApiRefusedError: If a key is not part of the reviewed schema, names
+            another parameter, or usually carries a credential or the method.
+    """
+    schema = parameter.value_schema
+    properties = schema.get("properties")
+    declared = properties if isinstance(properties, dict) else {}
+    # Without a statement, declared properties are taken as the complete list.
+    extra = schema.get("additionalProperties", not declared)
+    closed = extra is False
+    for key in map(str, value):
+        if key in declared and key.lower() not in names | {METHOD_PARAMETER}:
+            continue
+        if (
+            closed
+            or key.lower() in names | {METHOD_PARAMETER}
+            or is_credential_parameter(key)
+        ):
+            raise RestApiRefusedError(
+                f"The argument {parameter.arg or parameter.name} cannot set {key[:80]}."
+            )
+
+
 def _query_values(parameter: RestParameter, value: Any) -> list[tuple[str, str]]:
     name, arg = parameter.name, parameter.arg or parameter.name
     if isinstance(value, list):
@@ -128,6 +158,9 @@ def prepare(operation: RestOperation, arguments: dict[str, Any]) -> PreparedRequ
     if unknown:
         raise RestApiRefusedError(f"Unknown argument: {unknown[0][:80]}")
     path_values: dict[str, str] = {}
+    query_names = {
+        p.name.lower() for p in operation.parameters if p.location == "query"
+    }
     request = PreparedRequest(method=operation.method, path=operation.path)
     for parameter in operation.parameters:
         arg = parameter.arg or parameter.name
@@ -139,6 +172,12 @@ def prepare(operation: RestOperation, arguments: dict[str, Any]) -> PreparedRequ
         if parameter.location == "path":
             path_values[parameter.name] = _path_value(arg, value)
         elif parameter.location == "query":
+            if (
+                isinstance(value, dict)
+                and parameter.explode
+                and parameter.style != "deepObject"
+            ):
+                _check_exploded(parameter, value, query_names - {parameter.name})
             request.query.extend(_query_values(parameter, value))
         else:
             text = (
@@ -165,6 +204,11 @@ def prepare(operation: RestOperation, arguments: dict[str, Any]) -> PreparedRequ
         if body is None and operation.body.required:
             raise RestApiRefusedError("The argument body is required.")
         if body is not None:
+            # Refused even when the document declares it: the method is fixed.
+            if isinstance(body, dict) and any(
+                str(key).lower() == METHOD_PARAMETER for key in body
+            ):
+                raise RestApiRefusedError("The argument body cannot set _method.")
             request.content = _encode_body(operation.body.content_type, body)
             request.headers["Content-Type"] = operation.body.content_type
     return request
@@ -236,7 +280,7 @@ def credential(auth_type: str, config: dict[str, Any] | None) -> Credential:
     secret = secret.strip()
     if not secret.isascii() or not secret.isprintable():
         raise RestApiRefusedError("The saved credential has invalid characters.")
-    masks = _maskable(secret, quote(secret, safe=""))
+    masks = _maskable(secret)
     if auth_type == "bearer":
         return Credential(headers={"Authorization": f"Bearer {secret}"}, secrets=masks)
     name = config.get("key_name") or "X-API-Key"
@@ -246,17 +290,45 @@ def credential(auth_type: str, config: dict[str, Any] | None) -> Credential:
 
 
 def _maskable(*values: str) -> tuple[str, ...]:
-    """Values long enough that masking them cannot garble ordinary text."""
-    unique = {value for value in values if len(value) >= 6}
+    """Every form an answer may repeat a secret in.
+
+    Short values are left out, because masking them would garble ordinary text.
+    """
+    unique = {
+        form
+        for value in values
+        if len(value) >= 6
+        for escaped in (
+            json.dumps(value)[1:-1],
+            json.dumps(value, ensure_ascii=False)[1:-1],
+        )
+        for form in (
+            value,
+            escaped,
+            escaped.replace("/", "\\/"),
+            quote(value, safe=""),
+            quote(value),
+            quote_plus(value),
+        )
+    }
     return tuple(sorted(unique, key=len, reverse=True))
 
 
 def build_url(base_url: str, request: PreparedRequest, auth: Credential) -> str:
-    """Join the base URL, the path and the query. The credential wins its name."""
+    """Join the base URL, the path and the query.
+
+    A credential in the query is left out, so that the address can be logged. It
+    is added by ``credential_query`` when the request is sent, and wins its name.
+    """
     own = {name.lower() for name, _ in auth.query}
     query = [pair for pair in request.query if pair[0].lower() not in own]
-    encoded = urlencode([*query, *auth.query], quote_via=quote, safe="")
+    encoded = urlencode(query, quote_via=quote, safe="")
     url = base_url.rstrip("/") + request.path + (f"?{encoded}" if encoded else "")
-    if len(url) > MAX_URL_LENGTH:
+    if len(url) + len(credential_query(auth)) >= MAX_URL_LENGTH:
         raise RestApiRefusedError("The arguments make the address too long.")
     return url
+
+
+def credential_query(auth: Credential) -> str:
+    """The encoded query that authenticates a request, or an empty text."""
+    return urlencode(auth.query, quote_via=quote, safe="")

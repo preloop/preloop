@@ -161,23 +161,24 @@ def test_refuses_unusable_documents(content: str, message: str) -> None:
 
 def test_a_small_document_cannot_expand_without_bound() -> None:
     """Nested YAML aliases and wide references stop at the node budget."""
-    levels = "x0: &x0 [1, 2, 3, 4, 5, 6, 7, 8, 9]\n" + "".join(
-        f"x{i}: &x{i} [{', '.join([f'*x{i - 1}'] * 9)}]\n" for i in range(1, 10)
-    )
-    content = (
-        levels
-        + """
-openapi: 3.0.0
-paths:
-  /a:
-    get:
-      parameters:
-        - {name: q, in: query, schema: {type: string, default: *x9}}
-"""
-    )
+
+    def content(count: int) -> str:
+        levels = "x0: &x0 [1, 2, 3, 4, 5, 6, 7, 8, 9]\n" + "".join(
+            f"x{i}: &x{i} [{', '.join([f'*x{i - 1}'] * 9)}]\n"
+            for i in range(1, count + 1)
+        )
+        schema = f"{{type: string, default: *x{count}}}"
+        return levels + (
+            "openapi: 3.0.0\npaths:\n  /a:\n    get:\n      parameters:\n"
+            f"        - {{name: q, in: query, schema: {schema}}}\n"
+        )
+
     started = time.monotonic()
-    (found,) = openapi.parse_document(content).operations
+    (found,) = openapi.parse_document(content(5)).operations
     assert found.operation.parameters[0].value_schema == {"type": "string"}
+
+    with pytest.raises(RestApiError, match="repeats too much"):
+        openapi.parse_document(content(9))
 
     schemas: dict[str, Any] = {"S0": {"type": "object"}}
     for i in range(1, 20):

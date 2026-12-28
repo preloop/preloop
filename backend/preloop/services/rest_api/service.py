@@ -18,6 +18,7 @@ from preloop.models.schemas.rest_api import (
     RestOperationRead,
     RestPreview,
     RestSource,
+    check_document_address,
     is_read,
 )
 from preloop.services.rest_api.errors import RestApiError
@@ -72,6 +73,10 @@ async def load_document(source: RestSource) -> LoadedDocument | None:
     import asyncio
 
     if source.spec_url:
+        try:
+            check_document_address(source.spec_url)
+        except ValueError as error:
+            raise RestApiError(str(error)) from None
         text, final_url = await fetch_document(source.spec_url)
         kind, url = "url", source.spec_url
     elif source.content:

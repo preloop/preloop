@@ -15,7 +15,12 @@ from preloop.services.rest_api.errors import (
     RestApiRefusedError,
     RestApiUnreachableError,
 )
-from preloop.services.rest_api.request import build_url, credential, prepare
+from preloop.services.rest_api.request import (
+    build_url,
+    credential,
+    credential_query,
+    prepare,
+)
 from tests.rest_api_upstream import SECRET
 
 BASE = "https://api.example.com/base"
@@ -28,11 +33,10 @@ def operation(path: str = "/v1/items/{id}", **values: Any) -> RestOperation:
 
 def url(found: RestOperation, arguments: dict[str, Any], **auth: Any) -> str:
     """The address a call would use, as the HTTP client sends it."""
-    built = build_url(
-        BASE,
-        prepare(found, arguments),
-        credential(**auth or {"auth_type": "none", "config": None}),
-    )
+    key = credential(**auth or {"auth_type": "none", "config": None})
+    built = build_url(BASE, prepare(found, arguments), key)
+    if private := credential_query(key):
+        built += ("&" if "?" in built else "?") + private
     parsed = httpx.URL(built)
     assert parsed.host == "api.example.com"
     return str(parsed)
