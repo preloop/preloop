@@ -268,7 +268,7 @@ const LIMIT_CAUSE_LABELS: Record<string, string> = {
   limit_turns: 'turn limit reached',
   limit_tokens: 'token limit reached',
   limit_spend: 'spending limit per run reached',
-  limit_hosted: 'hosted model limit reached',
+  limit_hosted: 'built-in model allowance used',
   limit_unpriced: 'budget needs a model price',
   limit_budget: 'budget reached',
   limit_unknown: 'a limit was reached, not recorded which',
@@ -284,7 +284,7 @@ const LIMIT_CAUSE_TOOLTIPS: Record<string, string> = {
   limit_spend:
     'The run spent all it was allowed. Raise "Spend limit per run" on the flow, or use a cheaper model.',
   limit_hosted:
-    'The limit for hosted models was reached. Use your own key or another model, or wait until it resets.',
+    'The account used its allowance for built-in models. The run names the renewal date and how to continue.',
   limit_unpriced:
     'A budget applies and the model has no price, so the request was refused. Set a price for the model.',
   limit_budget:

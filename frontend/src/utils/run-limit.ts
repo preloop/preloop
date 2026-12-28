@@ -92,7 +92,7 @@ export function limitPredicate(limit: RunLimit): string {
     case 'limit_budget':
       return 'was stopped by a budget';
     case 'limit_hosted':
-      return 'was stopped by the limit for hosted models';
+      return 'was stopped because the allowance for built-in models is used';
     case 'limit_unpriced':
       return 'was stopped because a budget applies and its model has no price';
     case 'provider_rate_limit':
@@ -107,7 +107,12 @@ export function limitPredicate(limit: RunLimit): string {
  * Null when the run's own message says more than the limit's name.
  */
 export function limitCauseLine(limit?: RunLimit | null): string | null {
-  if (!limit?.key.startsWith('limit_') || limit.key === 'limit_unknown')
+  if (
+    !limit?.key.startsWith('limit_') ||
+    limit.key === 'limit_unknown' ||
+    // Its refusal names the amounts, the renewal date and how to continue.
+    limit.key === 'limit_hosted'
+  )
     return null;
   return `${limit.label}. The run ${limitPredicate(limit)}.`;
 }
@@ -133,7 +138,7 @@ export function limitAdvice(limit: RunLimit): string {
     case 'limit_budget':
       return 'Runs start again when the budget is raised or its period ends.';
     case 'limit_hosted':
-      return 'Use your own key or another model, or wait until the limit resets.';
+      return 'Use your own model, or see when the allowance renews and how to add to it.';
     case 'limit_unpriced':
       return 'Set a price for the model, then run it again.';
     case 'provider_rate_limit':
@@ -155,7 +160,9 @@ export function limitSettingHref(
     };
   if (limit.key === 'limit_budget')
     return { href: '/console/spend/budgets', label: 'Open Budgets' };
-  if (limit.key === 'limit_unpriced' || limit.key === 'limit_hosted')
+  if (limit.key === 'limit_hosted')
+    return { href: '/console/spend/allowance', label: 'See how to continue' };
+  if (limit.key === 'limit_unpriced')
     return { href: '/console/models', label: 'Open Models' };
   return null;
 }

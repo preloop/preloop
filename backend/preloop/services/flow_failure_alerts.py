@@ -32,7 +32,7 @@ from __future__ import annotations
 import html
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
 from sqlalchemy import text
@@ -50,6 +50,8 @@ logger = logging.getLogger(__name__)
 
 #: Audit action used as the persisted, cross-replica dedup marker.
 FLOW_FAILURE_ALERT_ACTION = "flow_failure_streak_alert"
+#: Marker of the once-a-month notice that the allowance stopped the flow.
+FLOW_ALLOWANCE_ALERT_ACTION = "flow_allowance_alert"
 
 #: ``resource_type`` on the marker row. ``resource_id`` is the flow id.
 FLOW_FAILURE_ALERT_RESOURCE_TYPE = "flow"
@@ -377,6 +379,135 @@ def deliver_failure_alert(
     return result
 
 
+def build_allowance_message(*, flow_name: str, reason: str) -> Dict[str, str]:
+    """Subject, plain text and HTML of the "allowance used" flow notice.
+
+    Args:
+        flow_name: Name of the flow that could not run.
+        reason: The recorded refusal, which names the amounts, the renewal
+            date and the two ways to continue.
+
+    Returns:
+        ``subject``, ``text`` and ``html``.
+    """
+    name = scrub_secrets(flow_name) or flow_name
+    detail = scrub_secrets(reason) or reason
+    subject = f"Flow '{name}' stopped: allowance for built-in models used"
+    note = (
+        "Runs of this flow stop the same way until then. This notice is sent "
+        "once per flow and month."
+    )
+    return {
+        "subject": subject,
+        "text": f"{subject}.\n\n{detail}\n\n{note}",
+        "html": f"<p>{html.escape(subject)}.</p>"
+        f"<p>{html.escape(detail)}</p><p>{note}</p>",
+    }
+
+
+def _allowance_refused(rows: Sequence[Any]) -> Optional[Any]:
+    """Return the newest finished run if the allowance stopped it.
+
+    Stopped and cancelled runs say nothing about the flow and are passed over.
+    """
+    from preloop.services.run_limits import LIMIT_HOSTED, cause_key
+
+    for row in rows:
+        kind = classify_execution(row)
+        if kind == CLASSIFY_NEUTRAL:
+            continue
+        message = getattr(row, "error_message", None)
+        category = getattr(row, "failure_category", None)
+        if kind == CLASSIFY_FAILURE and cause_key(category, message) == LIMIT_HOSTED:
+            return row
+        return None
+    return None
+
+
+def _alert_allowance_used(
+    db: Session, *, flow: Any, run: Any, skip_email: bool
+) -> FailureAlertOutcome:
+    """Tell the flow's owners once per calendar month, under the flow's lock.
+
+    The first such run is reported at once instead of after a streak, because
+    every later run stops the same way. The rest of the month stays quiet.
+
+    Args:
+        db: Database session holding the flow's alert lock.
+        flow: The flow whose run was refused.
+        run: The refused run, which recorded the refusal.
+        skip_email: Leave out the email channel.
+
+    Returns:
+        What was sent, or why nothing was.
+    """
+    from preloop.services.policy_notice_delivery import (
+        policy_owners,
+        send_push_to_owners,
+    )
+
+    period = f"{datetime.now(timezone.utc):%Y-%m}"
+    told = crud_audit_log.get_by_account(
+        db,
+        account_id=flow.account_id,
+        action=FLOW_ALLOWANCE_ALERT_ACTION,
+        resource_type=FLOW_FAILURE_ALERT_RESOURCE_TYPE,
+        resource_id=str(flow.id),
+        limit=1,
+    )
+    if told and (told[0].details or {}).get("period") == period:
+        return FailureAlertOutcome(skipped_reason="allowance_already_told")
+    run_id = str(run.id)
+    detail = str(run.error_message)
+    message = build_allowance_message(flow_name=str(flow.name), reason=detail)
+    # Before the claim: a month is not spent on a notice nobody could get.
+    try:
+        owners = policy_owners(db, flow.account_id)
+    except Exception:  # noqa: BLE001 - never let recipient lookup raise
+        logger.warning("Flow allowance recipient lookup failed")
+        return FailureAlertOutcome(skipped_reason="recipient_lookup_failed")
+    # Claimed before delivery, which releases the lock.
+    crud_audit_log.log_action(
+        db,
+        account_id=flow.account_id,
+        action=FLOW_ALLOWANCE_ALERT_ACTION,
+        resource_type=FLOW_FAILURE_ALERT_RESOURCE_TYPE,
+        resource_id=str(flow.id),
+        status="success",
+        details={"period": period, "execution_id": run_id},
+    )
+    emails = pushes = 0
+    try:
+        if not skip_email:
+            emails = _send_emails(db, owners, message)
+    except Exception:  # noqa: BLE001 - one channel must not stop the others
+        logger.warning("Flow allowance email channel failed")
+    try:
+        pushes = send_push_to_owners(
+            db,
+            owners,
+            title=message["subject"],
+            body=scrub_secrets(detail) or detail,
+            data={
+                "type": "flow_failure_alert",
+                "flow_id": str(flow.id),
+                "execution_ids": [run_id],
+                "url": f"/console/runs/{run_id}",
+                "account_id": str(flow.account_id),
+            },
+            thread_id="flow-failures",
+            preference="notify_flow_failures",
+        )
+    except Exception:  # noqa: BLE001 - never let a transport raise
+        logger.warning("Flow allowance push channel failed")
+    return FailureAlertOutcome(
+        alerted=True,
+        recipients=len(owners),
+        emails_sent=emails,
+        pushes_sent=pushes,
+    )
+
+
 def _lock_flow_failure_alerts(db: Session, *, flow_id: Any) -> None:
     """Serialize the read-then-claim sequence for one flow across replicas.
 
@@ -544,6 +675,11 @@ def evaluate_failure_streak(
             order_by_completion=True,
         )
         rows = ordered_by_completion(rows)
+        refused = _allowance_refused(rows)
+        if refused is not None:
+            return _alert_allowance_used(
+                db, flow=flow, run=refused, skip_email=skip_email
+            )
         anchor = _latest_alert_anchor(db, account_id=account_id, flow_id=flow_id)
         streak = compute_failure_streak(
             rows, anchor=anchor, scan_limit=STREAK_SCAN_LIMIT

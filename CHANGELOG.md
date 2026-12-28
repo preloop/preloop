@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Spend > Built-in allowance** shows what is used of the allowance for
+  built-in models, where it went by source, kind, flow, person, model and day,
+  and how to continue with credit or your own model. Home, Spend, Models and the
+  Inbox say when 50, 75, 90 and 100 percent is used. Servers without plan limits
+  for built-in models show none of this.
+- A flow run refused because the allowance is used says so on its run page, with
+  the renewal date and how to continue, and is no longer reported as a problem
+  of the model provider. Its flow sends one notice about it per month.
 - The Preloop agent can read the public source of the version the server runs. It
   searches it when its catalogue and the documentation do not settle whether
   something exists, what a setting is called or why something behaves as it does,

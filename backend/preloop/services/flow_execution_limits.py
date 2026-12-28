@@ -85,6 +85,7 @@ from preloop.services.flow_failure_category import (
     FAILURE_CATEGORY_BUDGET_EXCEEDED,
     FAILURE_CATEGORY_DEFAULT_LIMIT_REACHED,
     FAILURE_CATEGORY_REPEATED_UPSTREAM_FAILURE,
+    allowance_refusal,
 )
 from preloop.services.upstream_errors import (
     ERROR_CLASS_CLIENT_CANCELLED,
@@ -898,7 +899,7 @@ _UPSTREAM_ERROR_CLASSES = frozenset(
 #: Message prefixes of ``upstream_origin_message`` (model_gateway_errors).
 _UPSTREAM_LABEL_PREFIXES = ("Upstream provider ", "The upstream provider ")
 #: Cap on the first cause's provider text carried into the stop summary.
-_MAX_FIRST_CAUSE_DETAIL_CHARS = 600
+_MAX_FIRST_CAUSE_DETAIL_CHARS = 800
 
 
 @dataclass(frozen=True)
@@ -1055,6 +1056,9 @@ def repeated_failure_message(
     Returns:
         The stop summary.
     """
+    refused = allowance_refusal(first_cause.detail if first_cause else None)
+    if refused is not None:
+        return refused
     message = (
         f"Repeated upstream failure: {streak.count} identical "
         f"{streak.error_class} (HTTP {streak.status_code}) failures in a row "

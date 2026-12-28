@@ -247,6 +247,7 @@ export function consoleChildRoutes(): Route[] {
       action: consoleRedirect('/console/cost/spend', 'work-items'),
     },
     { path: 'cost/spend', component: 'cost-view' },
+    { path: 'cost/allowance', component: 'allowance-view' },
     { path: 'cost/gateway', component: 'api-usage-view' },
     {
       path: 'cost',

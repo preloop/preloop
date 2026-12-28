@@ -580,6 +580,17 @@ one-time credit has no reset. Subscription details live on Plan, while Account
 links to that view. Gateway events preserve the billing path and actual resolved
 model row captured at request time, so later alias changes cannot relabel history.
 
+`hosted_allowance_notice` records that an account was told about a share of its
+allowance. One row per account, allowance, period, line and limit; the unique
+key makes a line one message, and the row carries its delivery state. Core owns
+the table and its CRUD (`preloop.models.crud.hosted_allowance`); the billing
+extension decides when a line is crossed and what is said. **Spend > Built-in
+allowance** reads the extension's `/billing/allowance` addresses. Without the
+extension they answer 404 and the console shows nothing. A flow run that stops
+with `hosted_allowance_exhausted` or `hosted_credit_exhausted` keeps the whole
+refusal as its reason, is not counted against the model provider, and sends one
+failure notice per flow and month.
+
 Prepaid credit is a separate ledger (`hosted_credit_account`,
 `hosted_credit_ledger`, `hosted_credit_purchase`) with one lot per purchase.
 `crud.hosted_spend.reserve` accepts optional `credit_available` and
