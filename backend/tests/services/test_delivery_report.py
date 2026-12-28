@@ -778,7 +778,11 @@ class TestOrchestratorPolicy:
         ) as read:
             clone = orchestrator._git_clone_config_for_trigger()
         assert clone["repositories"] == [
-            {"project_id": "project-1", "tracker_id": "tracker-1", "branch": "master"}
+            {
+                "project_id": "project-1",
+                "tracker_id": "tracker-1",
+                "use_remote_default": True,
+            }
         ]
         assert orchestrator.flow.git_clone_config["repositories"] == []
         read.assert_called_once_with(orchestrator.db, account_id="acct-1")
@@ -815,6 +819,27 @@ class TestOrchestratorPolicy:
                 "tracker_id": "tracker-1",
                 "use_remote_default": True,
             }
+        ]
+
+    def test_assessed_schedule_preserves_a_configured_source_branch(self) -> None:
+        orchestrator = self._orchestrator()
+        orchestrator.flow.git_clone_config = {
+            "enabled": True,
+            "repositories": [],
+            "source_branch": "release",
+        }
+        orchestrator._cached_payload_identity = lambda: None
+        orchestrator._delivery_report_run = dr.PolicyRun(
+            decision="onboarding", policy=dr.DeliveryReportPolicy()
+        )
+        with patch(
+            "preloop.models.crud.crud_delivery_report_policy.code_repositories",
+            return_value=[("example/app", "project-1", "tracker-1", "main")],
+        ):
+            clone = orchestrator._git_clone_config_for_trigger()
+        assert clone["source_branch"] == "release"
+        assert clone["repositories"] == [
+            {"project_id": "project-1", "tracker_id": "tracker-1"}
         ]
 
     def test_deterministic_schedule_does_not_clone_repositories(self) -> None:

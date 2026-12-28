@@ -6552,8 +6552,17 @@ cd /workspace
 
         if use_remote_default:
             return f"""
-cd {q_path}
-echo "Following the repository default branch $(git rev-parse --abbrev-ref HEAD)"
+cd {q_path} || exit 1
+if git rev-parse --verify --quiet HEAD >/dev/null; then
+    echo "Following the repository default branch $(git rev-parse --abbrev-ref HEAD)"
+else
+    _pl_ref=$(git for-each-ref --count=1 --format='%(refname)') || exit 1
+    if [ -n "$_pl_ref" ]; then
+        echo "FATAL ERROR: Repository" {q_path} "has refs but no valid default checkout"
+        exit 1
+    fi
+    echo "Empty repository at" {q_path} ": no commits to inspect"
+fi
 echo Creating agent target branch {q_target} from remote default HEAD
 if ! git checkout -b {q_target}; then
     echo "FATAL ERROR: Could not create target branch {q_target}"

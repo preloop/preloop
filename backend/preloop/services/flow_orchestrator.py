@@ -3964,6 +3964,7 @@ class FlowExecutionOrchestrator:
                 isinstance(repo, dict)
                 and repo.get("project_id")
                 and not repo.get("default_branch")
+                and not repo.get("use_remote_default")
             ):
                 branch = self._project_default_branch(repo["project_id"])
                 if branch:
@@ -4059,7 +4060,7 @@ class FlowExecutionOrchestrator:
                         name,
                         project_id,
                         tracker_id,
-                        branch,
+                        _branch,
                     ) in crud_delivery_report_policy.code_repositories(
                         self.db, account_id=self.flow.account_id
                     ):
@@ -4077,9 +4078,9 @@ class FlowExecutionOrchestrator:
                             "project_id": project_id,
                             "tracker_id": tracker_id,
                         }
-                        if branch:
-                            entry["branch"] = branch
-                        else:
+                        # A provider may name a default before the first commit,
+                        # or the branch may have changed since the last sync.
+                        if not config.get("source_branch"):
                             entry["use_remote_default"] = True
                         repositories.append(entry)
                     return {
