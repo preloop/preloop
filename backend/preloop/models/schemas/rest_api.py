@@ -48,6 +48,11 @@ _BLOCKED_HEADERS = frozenset(
         "upgrade",
         "user-agent",
         "via",
+        # These turn a GET into another method on some servers, which would get
+        # past the read-only switch.
+        "x-http-method",
+        "x-http-method-override",
+        "x-method-override",
     }
 )
 _BLOCKED_HEADER_PREFIXES = (

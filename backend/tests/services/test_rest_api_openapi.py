@@ -221,3 +221,18 @@ paths:
         "default": "2026-04-01",
         "exclusiveMinimum": 1,
     }
+
+
+@pytest.mark.parametrize(
+    "name", ["X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"]
+)
+def test_a_header_cannot_replace_the_method(name: str) -> None:
+    """A read stays a read, whatever the document or a person declares."""
+    from preloop.models.schemas.rest_api import RestOperation
+
+    read = {"parameters": [{"name": name, "in": "header"}]}
+    assert name not in repr(only({"/a": {"get": read}}))
+    with pytest.raises(ValueError, match="header"):
+        RestOperation.model_validate(
+            {"method": "GET", "path": "/a", "name": "a", **read}
+        )
