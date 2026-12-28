@@ -400,3 +400,56 @@ def test_node_ids_round_trip() -> None:
     assert crud.parse_node_id(crud.node_id("agent", ident)) == ("agent", ident)
     with pytest.raises(ValueError):
         crud.parse_node_id(f"secret:{ident}")
+
+
+def test_map_hides_other_requesters_from_own_work_reader(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A visible agent does not confer access to other requesters' names."""
+    other = add(
+        db_session,
+        test_user,
+        models.User,
+        username="jane",
+        full_name="Jane Doe",
+        email="jane@example.com",
+        is_active=True,
+    )
+    owned = agent(db_session, test_user)
+    workflow = add(
+        db_session,
+        test_user,
+        models.ApprovalWorkflow,
+        name="Review",
+        approval_type="standard",
+    )
+    label = "Example client, signed in as Jane Doe (jane@example.com)"
+    request = add(
+        db_session,
+        test_user,
+        models.ApprovalRequest,
+        approval_workflow_id=workflow.id,
+        managed_agent_id=owned.id,
+        managed_agent_name=label,
+        rule_context={"requester_user_id": str(other.id)},
+        tool_name="read",
+        tool_args={},
+        status="pending",
+    )
+    path = f"{MAP}/nodes/agent:{owned.id}"
+    monkeypatch.setattr(map_api, "own_work_user_id", lambda *_: test_user.id)
+    data = client.get(path).json()
+    assert data["held"][0]["asked_by"] == "Example client"
+    assert data["cases"][0]["title"] == "Example client asks to run read"
+    request.summary = f"{label} requests access"
+    db_session.flush()
+    assert (
+        client.get(path).json()["cases"][0]["title"] == "Example client requests access"
+    )
+    monkeypatch.setattr(map_api, "own_work_user_id", lambda *_: None)
+    data = client.get(path).json()
+    assert data["held"][0]["asked_by"] == label
+    assert data["cases"][0]["title"] == request.summary

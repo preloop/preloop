@@ -31,8 +31,9 @@ from preloop.services.approval_attribution import (
     attach_attribution,
     attributed,
     attributed_async,
+    console_caller,
+    console_summary,
     notification_caller,
-    shared_caller,
 )
 from preloop.services.approval_service import ApprovalService
 from preloop.services.member_scope import own_work_user_id
@@ -739,16 +740,10 @@ def _for_caller(
     from preloop.services.approval_outcome import decline_count
 
     item = ApprovalRequestResponse.model_validate(row)
-    requester = item.requester_name
     if own_only and getattr(row, "requester_user_id", None) != current_user.id:
         item.requester_name = None
-        item.managed_agent_name = notification_caller(item.managed_agent_name)
-    elif requester:
-        item.managed_agent_name = notification_caller(
-            item.managed_agent_name, requester
-        )
-    else:
-        item.managed_agent_name = shared_caller(item.managed_agent_name)
+    item.managed_agent_name = console_caller(row, current_user.id if own_only else None)
+    item.summary = console_summary(row, item.managed_agent_name)
     item.closed_reason = closed_reason(row)
     item.decline_count = decline_count(row)
     item.continuation = _receipt_model(stored_receipt(row))

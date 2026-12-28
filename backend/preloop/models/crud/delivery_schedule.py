@@ -21,25 +21,14 @@ def members(
 ) -> list[models.User]:
     """Resolve active memberships in this account only."""
     user = models.User
-    query = named_users([account_id]).where(
-        user.account_id == account_id, user.is_active.is_(True)
+    query = named_users([account_id], search=search if ids is None else "").where(
+        user.is_active.is_(True)
     )
     if ids is not None:
         query = query.where(user.id.in_(ids))
     else:
-        query = query.where(
-            or_(
-                user.full_name.icontains(search, autoescape=True),
-                user.username.icontains(search, autoescape=True),
-            )
-        ).limit(50)
-    return list(
-        db.scalars(
-            query.order_by(user.username, user.id).execution_options(
-                populate_existing=True
-            )
-        )
-    )
+        query = query.limit(50)
+    return list(db.scalars(query))
 
 
 def schedules(

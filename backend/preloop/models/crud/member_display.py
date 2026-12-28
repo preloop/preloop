@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import async_object_session
 from sqlalchemy.orm import Session, aliased, object_session, with_expression
 from sqlalchemy.sql import ColumnElement, Select, Subquery
@@ -82,7 +82,9 @@ def member_label(user: Any, *, email: bool = True) -> ColumnElement[str]:
     )
 
 
-def named_users(accounts: Sequence[Any] | Select[Any]) -> Select[tuple[models.User]]:
+def named_users(
+    accounts: Sequence[Any] | Select[Any], *, search: str | None = None
+) -> Select[tuple[models.User]]:
     """Load members and account-wide labels together for a filtered page."""
     directory = member_directory(accounts)
     user = models.User
@@ -90,12 +92,26 @@ def named_users(accounts: Sequence[Any] | Select[Any]) -> Select[tuple[models.Us
     # must not carry its columns into a standalone User query.
     projection = with_expression(user.display_name, directory.c.display_name)
     projection.propagate_to_loaders = False
-    return (
+    query = (
         select(user)
         .join(directory, directory.c.id == user.id)
         .options(projection)
         .execution_options(populate_existing=True)
     )
+    if search is None:
+        return query
+
+    # Search the projected label after counting collisions, before pagination.
+    label = directory.c.display_name
+    if term := search.strip():
+        query = query.where(
+            or_(
+                label.icontains(term, autoescape=True),
+                user.username.icontains(term, autoescape=True),
+                user.email.icontains(term, autoescape=True),
+            )
+        )
+    return query.order_by(func.lower(label), user.id)
 
 
 def names_for_account(db: Session, account_id: UUID) -> dict[str, str]:

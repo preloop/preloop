@@ -175,6 +175,7 @@ def test_stored_label_needs_an_authorized_identity(
         id=uuid4(),
         account_id=test_user.account_id,
         managed_agent_name=original,
+        summary=f"{original} requests access",
         tool_configuration_id=uuid4(),
         approval_workflow_id=uuid4(),
         tool_name="read",
@@ -195,6 +196,7 @@ def test_stored_label_needs_an_authorized_identity(
     hidden = _for_caller(row, test_user, own_only=True)
     assert hidden.managed_agent_name == "Client"
     assert hidden.requester_name is None
+    assert hidden.summary == "Client requests access"
 
 
 @pytest.mark.asyncio
@@ -234,3 +236,36 @@ async def test_oauth_records_only_same_account_requester(same_account: bool) -> 
     assert (row.rule_context or {}).get("requester_user_id") == (
         str(caller.user_id) if same_account else None
     )
+
+
+def test_member_pickers_search_the_displayed_name(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Filter on Person names and collision addresses before limiting the page."""
+    from preloop.models.crud import console_plan, delivery_schedule
+
+    joined = crud_user.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "username": "sso-" + uuid4().hex,
+            "email": "second@example.com",
+            "is_active": True,
+            "user_source": "sso",
+        },
+    )
+    joined.person.full_name = "Example Colleague"
+    db_session.flush()
+
+    def check(search: str, expected: str) -> None:
+        """Both pickers should return the same person for the same term."""
+        for rows in (
+            console_plan.find_people(db_session, test_user.account_id, search, 0, 1),
+            delivery_schedule.members(db_session, test_user.account_id, search=search),
+        ):
+            assert [(u.id, u.display_name) for u in rows] == [(joined.id, expected)]
+
+    check("colleague", "Example Colleague")
+    joined.person.full_name = "Test User"
+    db_session.flush()
+    check("second@example.com", "Test User (second@example.com)")

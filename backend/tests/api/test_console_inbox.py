@@ -936,6 +936,32 @@ def test_routed_to_me_keeps_only_requests_that_name_me(
     assert crud.read_counts(db_session, test_user, readonly)["routed_to_me"] == 0
 
 
+def test_restricted_inbox_omits_caller_from_saved_title(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A stored summary cannot reveal another member through the title."""
+    label = "Client, signed in as jane@example.com"
+    held = request(
+        db_session,
+        test_user,
+        workflow(db_session, test_user),
+        managed_agent_name=label,
+        rule_context={"requester_user_id": str(uuid4())},
+        summary=f"{label} requests access",
+    )
+    row = next(
+        i
+        for i in page(
+            db_session,
+            test_user,
+            access=crud.InboxAccess(view_approvals=True, decide_approvals=True),
+        )
+        if i["evidence"]["request_id"] == str(held.id)
+    )
+    assert row["title"] == "Client requests access"
+    assert row["evidence"]["agent"] == "Client"
+
+
 def test_a_request_names_the_person_who_asked(
     db_session: Session, test_user: models.User
 ) -> None:

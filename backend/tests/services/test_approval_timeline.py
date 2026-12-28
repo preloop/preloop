@@ -345,23 +345,20 @@ class TestNotificationEvents:
             "Notification via email (skipped)"
         ]
 
-    async def test_audit_notification_result_stores_emails_for_console(self):
-        """Authenticated timeline keeps recipient emails; public path redacts."""
+    async def test_audit_notification_result_names_members_for_console(
+        self, db_session: Session, test_user: models.User
+    ) -> None:
+        """Show the recipient's display name on the authenticated timeline."""
         service, db = make_service()
+        db.run_sync.side_effect = lambda callback: callback(db_session)
         request = make_request()
-        user = MagicMock()
-        user.id = uuid.uuid4()
-        user.email = "jane@example.com"
-        user.username = "jane"
-        result = MagicMock()
-        result.scalars.return_value = [user]
-        db.execute.return_value = result
+        request.account_id = test_user.account_id
 
         await service._audit_notification_result(
             approval_request=request,
             channel="email",
             channel_result={"success": True, "sent": 1},
-            recipient_user_ids=[user.id],
+            recipient_user_ids=[test_user.id],
             correlation_id=None,
         )
 
@@ -369,18 +366,22 @@ class TestNotificationEvents:
             e for e in _events_added_to(db) if e.event_type == "notification_sent"
         ]
         assert len(events) == 1
-        assert "jane@example.com" in events[0].detail
+        assert events[0].detail == "Notification via email to Test User (sent)"
 
-    async def test_audit_notification_result_handles_recipient_lookup_failure(self):
+    async def test_audit_notification_result_handles_recipient_lookup_failure(
+        self,
+    ) -> None:
+        """Preserve the recipient ID when the directory lookup fails."""
         service, db = make_service()
         request = make_request()
-        db.execute.side_effect = Exception("boom")
+        recipient = uuid.uuid4()
+        db.run_sync.side_effect = RuntimeError("Directory unavailable")
 
         await service._audit_notification_result(
             approval_request=request,
             channel="mobile_push",
             channel_result={"success": False},
-            recipient_user_ids=[uuid.uuid4()],
+            recipient_user_ids=[recipient],
             correlation_id=None,
         )
 
@@ -388,6 +389,7 @@ class TestNotificationEvents:
             e for e in _events_added_to(db) if e.event_type == "notification_sent"
         ]
         assert len(events) == 1
+        assert str(recipient) in events[0].detail
 
 
 class TestCreationEvent:

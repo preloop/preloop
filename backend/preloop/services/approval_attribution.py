@@ -118,6 +118,31 @@ def shared_caller(name: str | None) -> str | None:
     return name
 
 
+def console_caller(request: Any, owner_id: uuid.UUID | None) -> str | None:
+    """Render an attributed request under the reader's existing work scope."""
+    name = getattr(request, "managed_agent_name", None)
+    if owner_id is not None and getattr(request, "requester_user_id", None) != owner_id:
+        return notification_caller(name)
+    if requester := getattr(request, "requester_name", None):
+        return notification_caller(name, requester)
+    return shared_caller(name)
+
+
+def console_summary(request: Any, caller: str | None) -> str | None:
+    """Apply the same visibility to a caller repeated in a saved summary."""
+    summary = getattr(request, "summary", None)
+    if not isinstance(summary, str):
+        return None
+    recorded = getattr(request, "managed_agent_name", None)
+    if (
+        isinstance(recorded, str)
+        and ", signed in as " in recorded
+        and recorded != caller
+    ):
+        return summary.replace(recorded, caller or "An agent")
+    return summary
+
+
 def notification_callers(
     db: Session, request: models.ApprovalRequest, user_ids: Iterable[uuid.UUID]
 ) -> dict[str, str | None]:

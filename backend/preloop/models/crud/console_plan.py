@@ -766,27 +766,8 @@ def find_people(
     db: Session, account_id: UUID, q: str, offset: int, limit: int
 ) -> list[models.User]:
     """Page active members of this account in stable name order."""
-    member = models.User
-    query = named_users([account_id]).where(
-        member.account_id == account_id, member.is_active.is_(True)
-    )
-    needle = q.strip()
-    if needle:
-        pattern = f"%{needle}%"
-        query = query.where(
-            or_(
-                member.full_name.ilike(pattern),
-                member.username.ilike(pattern),
-                member.email.ilike(pattern),
-            )
-        )
-    return list(
-        db.scalars(
-            query.order_by(member.full_name, member.username, member.id)
-            .offset(offset)
-            .limit(limit)
-        ).all()
-    )
+    query = named_users([account_id], search=q).where(models.User.is_active.is_(True))
+    return list(db.scalars(query.offset(offset).limit(limit)))
 
 
 def assign_recipient(

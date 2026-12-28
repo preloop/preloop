@@ -1041,7 +1041,11 @@ def _approval_entry(
     kind = "questions" if question else "approvals"
     expires = _aware(row.expires_at)
     status = "expired" if expired else row.status
-    from preloop.services.approval_attribution import notification_caller, shared_caller
+    from preloop.services.approval_attribution import (
+        console_summary,
+        notification_caller,
+        shared_caller,
+    )
 
     recorded = row.managed_agent_name
     requester_id = (row.rule_context or {}).get("requester_user_id")
@@ -1060,7 +1064,8 @@ def _approval_entry(
     else:
         recorded = shared_caller(recorded)
     agent = (recorded or "").strip() or asker or "An agent"
-    summary = row.summary or f"{agent} asks to run {row.tool_name}"
+    saved_summary = console_summary(row, agent)
+    summary = saved_summary or f"{agent} asks to run {row.tool_name}"
     workflow: models.ApprovalWorkflow | None = row.approval_workflow
     if workflow is not None and workflow.account_id != user.account_id:
         workflow = None
@@ -1130,7 +1135,7 @@ def _approval_entry(
         "asked_locally_by": rule_context.get("asked_locally_by"),
         "local_run": rule_context.get("local_run"),
         "item_kind": row.item_kind,
-        "question": (asked["question"] or row.summary) if question else None,
+        "question": (asked["question"] or saved_summary) if question else None,
         "options": asked["question_options"],
         "allow_free_text": asked["allow_free_text"],
         "question_schema": asked["question_schema"],
