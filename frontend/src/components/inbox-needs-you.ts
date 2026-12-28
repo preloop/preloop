@@ -316,6 +316,20 @@ function inUse(): boolean {
   );
 }
 
+/** The pointer rests on something that a press would use. */
+function onControl(): boolean {
+  let root: Document | ShadowRoot | null = document;
+  while (root) {
+    const over: Element | undefined = [
+      ...root.querySelectorAll(':hover'),
+    ].pop();
+    if (over?.closest('a, button, input, sl-button, sl-menu-item, summary'))
+      return true;
+    root = over?.shadowRoot ?? null;
+  }
+  return false;
+}
+
 /** The box that scrolls this element, through every shadow root. */
 function scrollerOf(element: Element): Element {
   let node: Node | null = element;
@@ -1144,15 +1158,47 @@ export class InboxNeedsYou extends LitElement {
     );
   }
 
+  private blankTimer?: number;
+
+  /**
+   * A row that went away leaves its height behind only while somebody uses
+   * the page, so that nothing moves under a press. Then the space closes on
+   * its own. The rows that stay keep their order, and a new request still
+   * waits for Show latest beside them.
+   */
+  private closeBlanksWhenStill(): void {
+    window.clearTimeout(this.blankTimer);
+    const slots = this.pending;
+    if (!this.isConnected || !slots?.some((slot) => 'height' in slot)) return;
+    const still = performance.now() - this.usedAt;
+    if (still < STILL_MS || this.deciding || inUse() || onControl()) {
+      this.blankTimer = window.setTimeout(
+        () => this.closeBlanksWhenStill(),
+        Math.max(200, STILL_MS - still)
+      );
+      return;
+    }
+    const kept = slots.filter((slot) => !('height' in slot));
+    const latest =
+      !kept.length ||
+      (kept.length === this.rows.length &&
+        kept.every((slot, i) => slot === this.rows[i]));
+    const focused = !!this.renderRoot.querySelector('button.latest:focus');
+    void this.revealInPlace(latest ? undefined : kept).then(() => {
+      if (focused && !this.renderRoot.querySelector('button.latest'))
+        void this.focusAfter(0);
+    });
+  }
+
   /** Show the cards. What a scrolled page has on screen stays where it is. */
-  private async revealInPlace(): Promise<void> {
+  private async revealInPlace(pending?: Slot[]): Promise<void> {
     const below = this.nextElementSibling;
     const before = below?.getBoundingClientRect().top;
     this.collapsed = false;
     this.place = undefined;
     this.overflowing = false;
     this.fits = undefined;
-    this.pending = undefined;
+    this.pending = pending;
     this.requestUpdate();
     await this.updateComplete;
     if (!below || before === undefined || before >= 0) return;
@@ -1216,6 +1262,8 @@ export class InboxNeedsYou extends LitElement {
         kept.push(fresh);
         return;
       }
+      // Put away here: the person expects it to close.
+      if (this.gone.has(slot.id) || this.isHidden(slot)) return;
       if (!next.length) return;
       const article = articles[i];
       if (article?.matches(':focus-within')) this.focusLatest = true;
@@ -1411,6 +1459,7 @@ export class InboxNeedsYou extends LitElement {
     for (const type of USE_EVENTS)
       window.removeEventListener(type, this.used, { capture: true });
     window.clearTimeout(this.revealTimer);
+    window.clearTimeout(this.blankTimer);
     this.abort?.abort();
   }
 
@@ -1618,9 +1667,11 @@ export class InboxNeedsYou extends LitElement {
       this.loaded &&
       !this.hidden &&
       ((background && next.length) || this.settled)
-    )
+    ) {
+      // The person's own change frees a place, or brings its row back.
+      if (!background) this.fill = true;
       this.keepSlots(next);
-    else this.pending = undefined;
+    } else this.pending = undefined;
     this.rows = next;
     this.hiddenSeen = this.pool.filter(
       (row) => this.isHidden(row) && !this.gone.has(row.id)
@@ -1694,6 +1745,7 @@ export class InboxNeedsYou extends LitElement {
       this.revealWhenStill();
     }
     this.reportedFirst = first;
+    this.closeBlanksWhenStill();
     if (this.hidden) {
       this.place = undefined;
       this.policyHeight = undefined;

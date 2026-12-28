@@ -20,6 +20,8 @@ let undoMs = UNDO_MS;
 
 interface Hold {
   ids: Set<string>;
+  /** When the approval is sent, on the clock of `performance.now()`. */
+  until: number;
   release: () => void;
 }
 
@@ -30,6 +32,12 @@ const tell = (): void => void changed.dispatchEvent(new Event('change'));
 /** Whether an approval of this row waits to be sent. */
 export function isHeld(id: string | undefined): boolean {
   return id !== undefined && [...holds].some((hold) => hold.ids.has(id));
+}
+
+/** When a held approval is sent, on the clock of `performance.now()`. */
+export function heldUntil(id: string | undefined): number | undefined {
+  if (id === undefined) return undefined;
+  return [...holds].find((hold) => hold.ids.has(id))?.until;
 }
 
 /** Take approvals back that were not sent yet. */
@@ -69,7 +77,11 @@ export async function holdApproval(
   const left = deadline ? Date.parse(deadline) - Date.now() : Infinity;
   if (!undoMs || left < undoMs + SPARE_MS) return new Set(ids);
   const cache = currentConsoleSession()?.cache;
-  const hold: Hold = { ids: new Set(ids), release: () => {} };
+  const hold: Hold = {
+    ids: new Set(ids),
+    until: performance.now() + undoMs,
+    release: () => {},
+  };
   if (!holds.size) {
     window.addEventListener('pagehide', releaseHeld);
     document.addEventListener('visibilitychange', onHidden);

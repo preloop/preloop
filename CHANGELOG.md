@@ -89,8 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Administrators can test saved rules for an upstream MCP executor as a
   specific caller and review detected requests before sending a script.
 
-- Inbox: an approval can be taken back for five seconds. It is sent only then,
-  so nothing has run. Denials are sent at once, and approvals from phones,
+- Inbox: an approval can be taken back for five seconds, which count down beside
+  Undo. It is sent only then, so nothing has run. Denials are sent at once, and approvals from phones,
   notifications, Slack, the command line, rules and timeouts are not held.
 - MCP: a tool call that waits for approval says so in
   `_meta["preloop.dev/approval-outcomes"]` with `status: "pending"`, the request
@@ -844,6 +844,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A person's page lists calls made through a signed-in app or a personal key. An
   agent added with a key is no longer shown as waiting for its first call after
   a call worked.
+- Home: a request or notice that is decided or dismissed no longer leaves an
+  empty box of its height behind. The space closes as soon as nobody is using
+  the page, and at once when you put the item away on Home.
 - Inbox: typing no longer decides requests. The single-letter keys for approve,
   deny and dismiss are gone; press Tab to a button and Enter to use it. J, K,
   the arrow keys and X still work. The approvals list of the classic console
