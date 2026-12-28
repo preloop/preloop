@@ -84,7 +84,14 @@ async def render(
         **data,
     )
     if delivery == "bot":
-        return approval_message(request, REQUEST_ID, [])[0]
+        from preloop.services.slack_approvals import slack_requester
+
+        return approval_message(
+            request,
+            REQUEST_ID,
+            [],
+            requester=slack_requester(AsyncMock(), request, None),
+        )[0]
 
     enqueue = AsyncMock(return_value=outbox.EnqueueResult(REQUEST_ID, [], 1, 0))
     monkeypatch.setattr(outbox, "enqueue_raw_delivery_async", enqueue)
@@ -472,10 +479,10 @@ def test_sql_statements_before_query() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("provider", "delivery"), DELIVERIES)
 @pytest.mark.parametrize("tool", ["update_record", "ask_user"])
-async def test_shared_or_restricted_chat_hides_signed_in_member(
+async def test_chat_signed_in_member(
     provider: str, delivery: str, tool: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Filter the composite before formatting headlines, facts and fallback text."""
+    """Slack keeps the recorded caller. Other shared providers omit the member."""
     for member in ("Member A", "Member B"):
         caller = f"Example client, signed in as {member}"
         message = await render(
@@ -497,7 +504,11 @@ async def test_shared_or_restricted_chat_hides_signed_in_member(
             monkeypatch,
         )
         assert "Example client" in body(provider, delivery, message)
-        assert member not in str(message)
+        if provider == "slack":
+            assert caller in message["text"]
+            assert caller in body(provider, delivery, message)
+        else:
+            assert member not in str(message)
 
 
 def test_private_review_keeps_the_signed_in_member_once() -> None:
@@ -517,3 +528,41 @@ def test_private_review_keeps_the_signed_in_member_once() -> None:
     modal = review_modal(request, "receipt", None, "Member A")
     assert f"Asked by {label}" in message["text"]
     assert f"Asked by {label}" in str(modal["blocks"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delivery", ["bot", "webhook"])
+async def test_slack_runner_caller(
+    monkeypatch: pytest.MonkeyPatch, delivery: str
+) -> None:
+    """The runner's summary and the recorded caller survive compact previews."""
+    caller = "Example client, signed in as Member A"
+    message = await render(
+        "slack",
+        delivery,
+        {
+            "managed_agent_name": caller,
+            "tool_name": "run_flow_on_runner",
+            "rule_context": {"runner_flow": RUNNER_CONTEXT},
+            "tool_args": {},
+        },
+        monkeypatch,
+    )
+    assert caller in message["text"]
+    assert caller in body("slack", delivery, message)
+
+
+def test_slack_separate_requester() -> None:
+    """Combine the authorized member with a plain label exactly once."""
+    request = models.ApprovalRequest(
+        id=REQUEST_ID,
+        status="pending",
+        managed_agent_name="Example client",
+        tool_name="update_record",
+        tool_args={},
+        approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
+    )
+    message, _ = approval_message(request, REQUEST_ID, [], requester="Member A")
+    assert message["text"].splitlines()[1] == (
+        "Asked by Example client, signed in as Member A"
+    )

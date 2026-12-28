@@ -1,19 +1,33 @@
 """Input contract for the version-one read-only MCP Code Mode endpoint."""
 
 from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class CodeExecute(BaseModel, strict=True, extra="forbid"):
-    """Run one read-only async JavaScript function. Use await tools.call(id, args).
+    """Run an async JavaScript function with await tools.call(id, args).
 
-    Look up IDs and schemas with search first. Return a small JSON result.
+    Search first. Reads are the default. Writes require a fresh UUIDv4 request_id
+    and human review. In plan mode use await tools.propose(id, args) for writes
+    without results. Interactive calls wait for decisions. Return a small JSON value.
     """
 
     source: str = Field(min_length=1, max_length=16384)
-    mode: Literal["read"] = "read"
+    mode: Literal["read", "interactive", "plan"] = "read"
     request_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9._:-]{1,128}$")
+
+    @model_validator(mode="after")
+    def require_write_id(self) -> "CodeExecute":
+        """Only explicit write modes can use the live approval protocol."""
+        if self.mode != "read" and (
+            not self.request_id
+            or UUID(self.request_id).version != 4
+            or str(UUID(self.request_id)) != self.request_id
+        ):
+            raise ValueError("A canonical UUIDv4 request ID is required.")
+        return self
 
     @field_validator("source")
     @classmethod

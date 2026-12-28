@@ -911,6 +911,7 @@ class PolicyApplier:
 
         # Caches for lookups
         self._mcp_server_map: Dict[str, UUID] = {}
+        self._rest_api_applied = False
         self._policy_map: Dict[str, UUID] = {}
 
         # Track skipped tools for reporting
@@ -1068,6 +1069,13 @@ class PolicyApplier:
 
             if not dry_run and commit:
                 self.db.commit()
+                if self._rest_api_applied:
+                    # Imported operations are tools at once, without a scan.
+                    from preloop.services.mcp_tool_collisions import (
+                        recompute_shadowing,
+                    )
+
+                    recompute_shadowing(self.db, self.account_id)
 
             self._result.success = True
             self._result.tools_skipped = len(self._skipped_tools)
@@ -1559,9 +1567,10 @@ class PolicyApplier:
                         )
                     # The CRUD keeps OAuth secrets encrypted and invalidates
                     # grants whose binding changed.
-                    crud_mcp_server.update(
+                    server = crud_mcp_server.update(
                         self.db, db_obj=existing, obj_in=changes, commit=False
                     )
+                    self._apply_rest_api(server, server_def)
                 self._mcp_server_map[server_def.name] = existing.id
                 self._result.mcp_servers_updated += 1
                 logger.info(f"Updated MCP server: {server_def.name}")
@@ -1597,9 +1606,33 @@ class PolicyApplier:
                         commit=False,
                     )
                     self.db.flush()  # Get the ID
+                    self._apply_rest_api(new_server, server_def)
                     self._mcp_server_map[server_def.name] = new_server.id
                 self._result.mcp_servers_created += 1
                 logger.info(f"Created MCP server: {server_def.name}")
+
+    def _apply_rest_api(self, server: Any, definition: MCPServerDefinition) -> None:
+        """Publish exactly the operations a policy lists for a REST API."""
+        from preloop.models.crud import crud_rest_api
+        from preloop.models.crud.rest_api import RestReviewError
+
+        if definition.rest_api is None:
+            return
+        try:
+            crud_rest_api.apply_definition(
+                self.db,
+                server=server,
+                definition={
+                    "read_only": definition.rest_api.read_only,
+                    "spec_url": definition.rest_api.spec_url,
+                    "operations": [
+                        item.stored() for item in definition.rest_api.operations
+                    ],
+                },
+            )
+        except RestReviewError as error:
+            raise ValueError(f"REST API '{definition.name}': {error}") from None
+        self._rest_api_applied = True
 
     def _prepare_approval_workflows(self, policy: PolicyDocument) -> None:
         """Resolve recipients and forward references, then authorize actual changes."""
@@ -2172,6 +2205,25 @@ def _export_item(model_cls: Type[_ExportModel], **fields: Any) -> _ExportModel:
         return model_cls.model_construct(**fields)
 
 
+def _export_rest_api(db: Session, server: Any) -> Optional[Dict[str, Any]]:
+    """The published operations of a REST API service, or None for MCP servers."""
+    from preloop.models.crud import crud_rest_api
+    from preloop.models.schemas.rest_api import REST_TRANSPORT
+
+    if server.transport != REST_TRANSPORT:
+        return None
+    service = crud_rest_api.service(db, server_id=server.id)
+    return {
+        "read_only": service.read_only if service else True,
+        "spec_url": service.spec_url if service else None,
+        "operations": [
+            row.definition
+            for row in crud_rest_api.operations(db, server_id=server.id)
+            if row.selected
+        ],
+    }
+
+
 #: Approval timeout bounds the policy schema accepts, in seconds.
 _WORKFLOW_TIMEOUT_MIN = 30
 _WORKFLOW_TIMEOUT_MAX = 86400
@@ -2292,6 +2344,7 @@ def export_current_policy(
                     transport=server.transport,
                     auth_type=server.auth_type,
                     auth_config=auth_config,
+                    rest_api=_export_rest_api(db, server),
                 )
             )
     # Inactive servers still own tool configurations and retain their route names.

@@ -70,7 +70,7 @@ function selector(
             Discovery
           </option>
           <option value="code" ?selected=${mode === 'code'}>
-            Code Mode (read-only)
+            Code Mode (reads by default)
           </option>
         </select>
       </label>
@@ -79,7 +79,8 @@ function selector(
           ? html`<p>
               Reconnect to use <code>search</code> and <code>execute</code>. One
               execution can make several reads without a separate client prompt
-              for each call. Preloop checks each call.
+              for each call. Preloop checks each call. When enabled, protected
+              writes require explicit approval.
               <a href="/console/code-executions" target="_blank" rel="noopener"
                 >View or cancel an execution</a
               >

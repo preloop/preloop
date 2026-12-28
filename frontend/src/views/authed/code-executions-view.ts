@@ -1,5 +1,13 @@
 import { css, html, LitElement, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { keyed } from 'lit/directives/keyed.js';
+import {
+  reviewStyles,
+  reviewWrites,
+  writePreview,
+  type WriteApproval,
+  type WritePreview,
+} from '../../components/code-execution-review';
 import { fetchWithAuth } from '../../api';
 import { REST_API_PREFIX } from '../../api-path';
 import { Router } from '../../router';
@@ -10,6 +18,8 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 
 interface Execution {
   execution_id: string;
+  mode: 'read' | 'interactive' | 'plan';
+  approval?: WriteApproval | null;
   state: string;
   cancel_requested: boolean;
   started_at: string;
@@ -20,6 +30,7 @@ interface Execution {
   error: string | null;
   children: {
     sequence: number;
+    preview?: WritePreview | null;
     tool_name: string | null;
     tool_id: string | null;
     server_id: string | null;
@@ -47,6 +58,7 @@ export class CodeExecutionsView extends LitElement {
   @state() private error = '';
   @state() private executionId = '';
   private pending?: AbortController;
+  private timer?: number;
 
   static styles = [
     css`
@@ -136,11 +148,12 @@ export class CodeExecutionsView extends LitElement {
         }
       }
     `,
+    reviewStyles,
     pageFrameStyles,
   ];
 
   onAfterEnter({ params }: { params: { id?: string } }): void {
-    this.pending?.abort();
+    this.stop();
     this.execution = undefined;
     this.error = '';
     this.busy = false;
@@ -149,8 +162,33 @@ export class CodeExecutionsView extends LitElement {
   }
 
   disconnectedCallback(): void {
-    this.pending?.abort();
+    this.stop();
     super.disconnectedCallback();
+  }
+
+  private stop(): void {
+    window.clearTimeout(this.timer);
+    this.pending?.abort();
+  }
+
+  private schedule(run: Execution): void {
+    if (run.approval?.state === 'pending') {
+      const remaining = Date.parse(run.approval.expires_at) - Date.now();
+      if (remaining > 0)
+        this.timer = window.setTimeout(
+          () => this.requestUpdate(),
+          remaining + 1
+        );
+    } else if (
+      (run.mode === 'interactive' || run.mode === 'plan') &&
+      (run.state === 'running' || run.state === 'queued')
+    ) {
+      // A subsequent write can require a new, short-lived decision.
+      this.timer = window.setTimeout(() => {
+        if (document.hidden) this.schedule(run);
+        else void this.load(undefined, true);
+      }, 3000);
+    }
   }
 
   private lookup(event: SubmitEvent): void {
@@ -167,22 +205,52 @@ export class CodeExecutionsView extends LitElement {
     }
   }
 
-  private async load(cancel = false): Promise<void> {
+  private decide(run: Execution, approve: boolean): void {
+    const approval = run.approval;
+    if (
+      this.execution !== run ||
+      this.busy ||
+      run.cancel_requested ||
+      run.state !== 'awaiting_approval' ||
+      approval?.state !== 'pending'
+    )
+      return;
+    if (!(Date.parse(approval.expires_at) > Date.now())) {
+      this.requestUpdate();
+      return;
+    }
+    void this.load({ digest: approval.digest, approve });
+  }
+
+  private async load(
+    action?: 'cancel' | { digest: string; approve: boolean },
+    poll = false
+  ): Promise<void> {
     const id = auditActor(this.executionId);
     if (!id) {
       this.error = 'Enter a valid execution ID.';
       return;
     }
     if (this.busy) return;
+    this.stop();
+    const decision = typeof action === 'object';
+    const suffix = decision ? '/decision' : action ? '/cancel' : '';
     const controller = new AbortController();
     this.pending = controller;
-    this.busy = true;
+    this.busy = !poll;
     this.error = '';
     try {
       const response = await fetchWithAuth(
-        REST_API_PREFIX + '/mcp/executions/' + id + (cancel ? '/cancel' : ''),
+        REST_API_PREFIX + '/mcp/executions/' + id + suffix,
         {
-          method: cancel ? 'POST' : 'GET',
+          method: action ? 'POST' : 'GET',
+          noReplay: !!action,
+          poll,
+          passive: poll,
+          headers: decision
+            ? { 'Content-Type': 'application/json' }
+            : undefined,
+          body: decision ? JSON.stringify(action) : undefined,
           signal: controller.signal,
           cache: 'no-store',
         }
@@ -190,15 +258,28 @@ export class CodeExecutionsView extends LitElement {
       if (!response.ok) throw new Error();
       const execution: Execution = await response.json();
       if (execution.execution_id !== id) throw new Error();
-      if (!controller.signal.aborted) this.execution = execution;
+      if (controller.signal.aborted) return;
+      this.execution = execution;
+      this.schedule(execution);
     } catch {
       if (controller.signal.aborted) return;
       this.execution = undefined;
-      this.error = cancel
-        ? 'Cancellation could not be confirmed. Check the execution again.'
-        : 'Execution unavailable. Check your access and execution ID, then try again.';
+      this.error = decision
+        ? 'Decision could not be confirmed. Check status and review the current request before deciding again.'
+        : action
+          ? 'Cancellation could not be confirmed. Check the execution again.'
+          : 'Execution unavailable. Check your access and execution ID, then try again.';
     } finally {
-      if (!controller.signal.aborted) this.busy = false;
+      if (!controller.signal.aborted) {
+        this.busy = false;
+        if (decision) {
+          await this.updateComplete;
+          if (!controller.signal.aborted)
+            this.renderRoot
+              .querySelector<HTMLElement>('[role="status"]')
+              ?.focus();
+        }
+      }
     }
   }
 
@@ -210,17 +291,52 @@ export class CodeExecutionsView extends LitElement {
   }
 
   private timeline(run: Execution) {
-    const running = run.state === 'running';
+    const awaiting = run.state === 'awaiting_approval';
+    const running =
+      run.state === 'running' || run.state === 'queued' || awaiting;
+    const plan = run.mode === 'plan';
+    const approval = run.approval;
+    const title = plan
+      ? 'Bulk plan'
+      : run.mode === 'interactive'
+        ? 'Interactive execution'
+        : 'Read-only execution';
     return html`
-      <h2 class="row">Read-only execution</h2>
+      <h2 class="row">${title}</h2>
       <code>${run.execution_id}</code>
       <div class="row meta">
         <span>Started ${instant(run.started_at)}</span>
         ${run.finished_at ? html`<span>Finished ${instant(run.finished_at)}</span>` : nothing}
       </div>
+      ${run.state === 'unknown' ? html`<p role="alert">An upstream operation may have completed. Check the destination using the receipt below before taking further action. Do not replay this script.</p>` : nothing}
+      ${run.error === 'interactive_required' ? html`<p>Use interactive mode when a later call needs the result of a write.</p>` : nothing}
       ${run.error ? html`<p class="error">${run.error.replace(/_/g, ' ')}</p>` : nothing}
+      ${
+        awaiting &&
+        !run.cancel_requested &&
+        (plan || run.mode === 'interactive') &&
+        approval?.state === 'pending'
+          ? keyed(
+              approval.digest,
+              reviewWrites(
+                approval,
+                plan,
+                run.children.flatMap((call) =>
+                  call.preview && call.state === 'completed'
+                    ? [call.preview]
+                    : []
+                ),
+                this.busy,
+                (approve) => this.decide(run, approve)
+              )
+            )
+          : approval
+            ? html`<p>Last decision · ${approval.state}</p>`
+            : nothing
+      }
+      ${plan && run.state === 'completed' && !run.children.some((call) => call.preview) ? html`<p>No changes in this plan.</p>` : nothing}
       ${running || run.cancel_requested ? html`<p>Cancellation stops new calls. Already dispatched calls may still complete.</p>` : nothing}
-      ${running && !run.cancel_requested ? html`<sl-button variant="danger" outline ?disabled=${this.busy} @click=${() => this.load(true)}>Cancel execution</sl-button>` : nothing}
+      ${running && !run.cancel_requested ? html`<sl-button variant="danger" outline ?disabled=${this.busy} @click=${() => this.load('cancel')}>Cancel execution</sl-button>` : nothing}
       <details>
         <summary>Usage, limits and source digest</summary>
         ${this.metrics('Usage', run.usage)}
@@ -241,6 +357,14 @@ export class CodeExecutionsView extends LitElement {
                       <span class="state">${call.state}</span>
                       <span>Policy · ${call.policy}</span>
                     </div>
+                    ${
+                      call.preview && call.state !== 'planned'
+                        ? html`<details>
+                            <summary>Write details</summary>
+                            ${writePreview(call.preview)}
+                          </details>`
+                        : nothing
+                    }
                     <div class="row meta">
                       ${instant(call.started_at)}
                       ${call.latency_ms !== null ? html`<span>${call.latency_ms} ms</span>` : nothing}
@@ -250,7 +374,21 @@ export class CodeExecutionsView extends LitElement {
                     <div class="row">
                       ${call.error ? html`<span class="error">${call.error.replace(/_/g, ' ')}</span>` : nothing}
                       ${call.audit_id ? html`<a href=${auditHref({ event: call.audit_id })} aria-label=${'Audit record for call ' + call.sequence}>Audit record</a>` : nothing}
-                      ${call.approval_id ? html`<a href=${'/console/approvals/' + encodeURIComponent(call.approval_id)} aria-label=${'Approval for call ' + call.sequence}>Approval</a>` : nothing}
+                      ${
+                        call.approval_id &&
+                        /^[a-f0-9]{64}$/i.test(call.approval_id)
+                          ? html`<details>
+                              <summary>Approval digest</summary>
+                              <code>${call.approval_id}</code>
+                            </details>`
+                          : call.approval_id
+                            ? html`<a
+                                href=${'/console/approvals/' + encodeURIComponent(call.approval_id)}
+                                aria-label=${'Approval for call ' + call.sequence}
+                                >Approval</a
+                              >`
+                            : nothing
+                      }
                     </div>
                   </li>`
               )}
@@ -278,6 +416,7 @@ export class CodeExecutionsView extends LitElement {
             .value=${this.executionId}
             ?readonly=${this.busy}
             @input=${() => {
+              this.stop();
               this.execution = undefined;
               this.error = '';
             }}
@@ -288,8 +427,8 @@ export class CodeExecutionsView extends LitElement {
           >Check status</sl-button
         >
       </form>
-      <p role="status">
-        ${this.busy ? 'Updating…' : this.execution?.cancel_requested && this.execution.state === 'running' ? 'Cancellation requested.' : this.execution ? html`<span class="state">${this.execution.state}</span>` : nothing}
+      <p role="status" tabindex="-1">
+        ${this.busy ? 'Updating…' : this.execution?.cancel_requested && this.execution.state === 'running' ? 'Cancellation requested.' : this.execution ? html`<span class="state">${this.execution.state.replace(/_/g, ' ')}</span>` : nothing}
       </p>
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
       ${this.execution ? this.timeline(this.execution) : nothing}

@@ -53,6 +53,15 @@ def test_every_shipped_item_has_one_home() -> None:
     assert problems(shipped.catalogue(), _shipped()) == []
 
 
+def test_mcp_execution_routes_belong_to_mcp_servers() -> None:
+    """Group Code Mode availability, receipts and cancellations with MCP tools."""
+    paths = [
+        path for _, path in CORE_ROUTES if path.startswith("/api/v1/mcp/executions")
+    ]
+    assert paths
+    assert {shipped.by_area()[shipped.area(path)] for path in paths} == {"mcp-servers"}
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_new_item_without_a_home_fails_the_build(kind: str) -> None:
     """The check notices one more action, destination, page or area."""

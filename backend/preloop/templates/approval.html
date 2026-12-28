@@ -751,6 +751,11 @@
                     </div>
                 </div>
 
+                <div class="info-item section-gap" id="requester-section" hidden>
+                    <div class="info-label">Asked by</div>
+                    <div class="info-value" id="requester"></div>
+                </div>
+
                 <div class="info-item" id="reasoning-section" style="display: none; margin-bottom: 1rem;">
                     <div class="info-label">Agent reasoning</div>
                     <div class="info-value" id="agent-reasoning"></div>
@@ -1011,6 +1016,9 @@
             renderAnswerForm();
 
             // Show reasoning if available
+            document.getElementById('requester-section').hidden = !approvalData.managed_agent_name;
+            document.getElementById('requester').textContent = approvalData.managed_agent_name || '';
+
             if (approvalData.agent_reasoning) {
                 document.getElementById('reasoning-section').style.display = 'block';
                 document.getElementById('agent-reasoning').textContent = approvalData.agent_reasoning;

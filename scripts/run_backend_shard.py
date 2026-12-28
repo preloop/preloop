@@ -605,9 +605,12 @@ def command_shard_needs(args: argparse.Namespace) -> int:
         raise ValueError("group must be between one and the planned shard count")
     shard = plan["shards"][args.group - 1]
     go = shard.get("go", True)
-    nats = "backend/tests/sync/test_jetstream_rollout.py" in shard.get("files", [])
+    files = shard.get("files", [])
+    nats = "backend/tests/sync/test_jetstream_rollout.py" in files
+    subscription_cli = "backend/tests/services/test_subscription_handback.py" in files
     line = f"go={'true' if go else 'false'}\n"
     line += f"nats={'true' if nats else 'false'}\n"
+    line += f"subscription_cli={'true' if subscription_cli else 'false'}\n"
     print(line, end="")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as handle:

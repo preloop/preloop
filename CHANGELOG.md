@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Tools > Add MCP server > REST API** adds an API that has no MCP server.
+  Preloop reads an OpenAPI 3.x document from an address or a file, or takes
+  operations entered by hand, and shows the method, host and path of each one.
+  Nothing is published until an administrator selects it. Selected operations
+  are ordinary tools for rules, approvals, tool sets, audit and per-member
+  credentials. A read-only switch, on by default, refuses every method except
+  GET and HEAD when a tool is called. Bearer tokens, API keys in a header or a
+  query parameter, and basic authentication are stored encrypted and are sent
+  only to the host of the base URL. Refreshing the document marks new, changed
+  and removed operations and changes nothing for agents until they are
+  reviewed. Policy files carry the operations, and the CLI has
+  `preloop mcp-servers add-rest`, `operations` and `select-operations`.
+  Private addresses are refused unless the operator lists their ranges in
+  `REST_API_ALLOWED_CIDRS`.
 - Preloop agent: publish an issue or a pull request to Preloop under your own
   GitHub name. When something you need is missing, the agent drafts a public
   issue in the conversation. You review the exact title and text, enter a short

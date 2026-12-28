@@ -95,6 +95,8 @@ async def test_entrypoint_queues_chat_before_push(
             account_id=str(f.account.id),
             username=f.user.username,
             flow_execution_id=execution_id,
+            runtime_principal_type="mcp_oauth",
+            runtime_principal_name="Example client, signed in as Member A",
         ),
     )
     monkeypatch.setattr(
@@ -169,6 +171,21 @@ async def test_entrypoint_queues_chat_before_push(
         assert due <= datetime.utcnow()
         approval = crud_approval_request.get(f.db, id=rid, account_id=str(f.account.id))
         assert approval.tool_name == tool
+        if origin != "native":
+            from preloop.services.slack_approvals import (
+                approval_message,
+                slack_requester,
+            )
+
+            label = "Example client, signed in as Member A"
+            assert approval.managed_agent_name == label
+            message, _ = approval_message(
+                approval,
+                approval.id,
+                [],
+                requester=slack_requester(f.db, approval, f.user),
+            )
+            assert label in message["text"] and label in str(message["blocks"])
         if execution_id:
             assert approval.execution_id == str(execution_id)
         if async_workflow:

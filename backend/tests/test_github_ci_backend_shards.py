@@ -80,6 +80,19 @@ def test_backend_shards_partition_before_collection() -> None:
     assert backend["env"]["PRELOOP_DISABLE_TELEMETRY"] == "true"
 
 
+def test_subscription_cli_is_prebuilt_only_for_its_shard() -> None:
+    steps = load_ci_jobs()["test-backend"]["steps"]
+    names = [step.get("name") for step in steps]
+    build = names.index("Build CLI for subscription tests")
+    assert names.index("Set up Go for CLI integration fixtures") < build
+    assert build < names.index("Run tests")
+    step = steps[build]
+    assert step["if"] == "steps.needs.outputs.subscription_cli == 'true'"
+    assert step["working-directory"] == "cli"
+    assert 'go build -o "$binary" ./cmd/preloop' in step["run"]
+    assert 'printf \'PRELOOP_TEST_CLI=%s\\n\' "$binary" >> "$GITHUB_ENV"' in step["run"]
+
+
 def test_shards_load_one_prepared_schema_and_can_do_without_it() -> None:
     """One job migrates; a failure there must not stop or skip the shards."""
     jobs = load_ci_jobs()

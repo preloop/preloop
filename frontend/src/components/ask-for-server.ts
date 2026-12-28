@@ -79,6 +79,10 @@ export class AskForServer extends MCPServerForm {
     super.disconnectedCallback();
   }
 
+  protected get offersRestApi(): boolean {
+    return false;
+  }
+
   protected get catalogWords() {
     return {
       custom: 'Another server',

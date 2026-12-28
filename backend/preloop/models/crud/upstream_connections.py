@@ -345,8 +345,14 @@ def _token_field(auth_type: str, service_key: bool, value: str) -> str:
     field = (
         "api_key"
         if service_key
-        else {"bearer": "token", "api_key": "api_key"}.get(auth_type)
+        else {
+            "bearer": "token",
+            "api_key": "api_key",
+            "basic": "basic_credentials",
+        }.get(auth_type)
     )
+    if field == "basic_credentials" and not value.partition(":")[2]:
+        raise ConnectionUnavailableError("Enter the credential as user:password.")
     if (
         not field
         or not value.strip()

@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -38,9 +38,13 @@ Worker = tuple[models.SessionSpawn, models.SessionOutcome]
 
 @pytest.fixture(autouse=True)
 def one_database(
-    db_session: Session, monkeypatch: pytest.MonkeyPatch
+    app: FastAPI, db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> dict[str, AsyncMock]:
-    """Decide and continue on the fixture database, and notify nobody."""
+    """Decide and continue on the fixture database, and notify nobody.
+
+    Build the app first so lazily imported routes bind the real session
+    factory before this fixture replaces it for the continuation.
+    """
 
     @asynccontextmanager
     async def shared() -> AsyncIterator[SyncApprovalSession]:
