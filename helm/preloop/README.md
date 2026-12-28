@@ -462,6 +462,10 @@ The `pre-upgrade` hook runs against the pods that are still serving. See
 | `environment.logLevel`         | Log level                                             | `INFO`      |
 | `environment.logFormat`        | Log format                                            | `json`      |
 | `environment.skipExecutionRecovery` | Skip recovering orphaned executions on startup  | `false`     |
+| `environment.hosted`           | Set only on the hosted service. Rendered as `PRELOOP_HOSTED=1` on every workload that runs the backend (API, gateway, workers, scheduler, monitor, chat worker, jobs) | `false` |
+| `environment.hostedMeterObserveOnly` | Hosted service only. The meter of built-in models records and refuses nothing (`PRELOOP_HOSTED_METER_OBSERVE_ONLY`) | `false` |
+| `environment.hostedMeterRefusalsStart` | Hosted service only, read while observe-only is on: the UTC date (`YYYY-MM-DD`) from which the meter refuses again without another deploy (`PRELOOP_HOSTED_METER_REFUSALS_START`) | `""` |
+| `environment.prepaidCreditsEnabled` | Hosted service only. Credit for built-in models can be bought and is drawn on (`BILLING_PREPAID_CREDITS_ENABLED`), on the same workloads as `environment.hosted` | `false` |
 | `gateway.inClusterUrl`         | In-cluster gateway URL for agents and workers (`PRELOOP_MODEL_GATEWAY_URL_K8S`). Empty means the gateway Service this chart deploys | `""` |
 | `gateway.databaseUrlSecret`    | Optional Secret for the gateway `DATABASE_URL` (`database-url` key). Empty keeps `database.urlFromSecret`. Migration and init jobs stay on the owner Secret | `""` |
 

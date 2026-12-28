@@ -184,6 +184,40 @@ Operator-supplied extra env vars (API, gateway, workers, jobs).
 {{- end }}
 
 {{/*
+What makes a process the hosted preloop.ai service, for every workload that
+runs the backend. A process without PRELOOP_HOSTED behaves as a self-hosted
+install, so one that lacks it disagrees with the API about plans, limits and
+metering. Render it through this helper only, never inline in one template.
+
+The other three belong to the hosted service's metering of built-in models and
+must be the same in every process for the same reason. Nothing is rendered
+while a value is unset.
+*/}}
+{{- define "preloop.hostedEnv" -}}
+{{- if .Values.environment.hosted }}
+- name: PRELOOP_HOSTED
+  value: "1"
+{{- end }}
+{{- if .Values.environment.hostedMeterObserveOnly }}
+- name: PRELOOP_HOSTED_METER_OBSERVE_ONLY
+  value: "1"
+{{- end }}
+{{- with .Values.environment.hostedMeterRefusalsStart }}
+{{- $day := toString . }}
+{{- /* The shape, then the calendar: 2027-02-30 has the shape and is no day. */}}
+{{- if or (not (regexMatch "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" $day)) (ne ($day | toDate "2006-01-02" | date "2006-01-02") $day) }}
+{{- fail "environment.hostedMeterRefusalsStart must be a UTC date written YYYY-MM-DD" }}
+{{- end }}
+- name: PRELOOP_HOSTED_METER_REFUSALS_START
+  value: {{ . | quote }}
+{{- end }}
+{{- if .Values.environment.prepaidCreditsEnabled }}
+- name: BILLING_PREPAID_CREDITS_ENABLED
+  value: "true"
+{{- end }}
+{{- end }}
+
+{{/*
 Shared OTLP env for API and gateway (one values schema).
 */}}
 {{- define "preloop.otlpEnv" -}}

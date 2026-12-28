@@ -548,10 +548,25 @@ environment:
   # gateway_error_alerts.py. Overlays may omit this key and inherit 300.
   # Set empty to leave the env var off the pod; the process then uses 300.
   gatewayErrorAlertIntervalSeconds: 300
-  # Set true ONLY on the hosted preloop.ai deployment: it is the version-check
-  # tracker itself, so it must never persist update state or show the console
-  # "update available" banner (rendered as PRELOOP_HOSTED=1 on the API).
+  # Set true ONLY on the hosted preloop.ai deployment. It is the version-check
+  # tracker itself, so it never persists update state or shows the console
+  # "update available" banner, and it is where the hosted plans, limits and
+  # the metering of built-in models apply. Rendered as PRELOOP_HOSTED=1 on
+  # every workload that runs the backend (API, gateway, workers, scheduler,
+  # monitor, chat worker, jobs): a process without it behaves as self-hosted.
   hosted: false
+  # Hosted deployment only. The meter of built-in models records what each
+  # call costs and refuses nothing (PRELOOP_HOSTED_METER_OBSERVE_ONLY=1).
+  hostedMeterObserveOnly: false
+  # Hosted deployment only, read while hostedMeterObserveOnly is true: the UTC
+  # date (YYYY-MM-DD) from which the meter refuses again, with no further
+  # deploy (PRELOOP_HOSTED_METER_REFUSALS_START). Empty leaves it undecided.
+  hostedMeterRefusalsStart: ""
+  # Hosted deployment only. Lets paid accounts buy credit for built-in models
+  # and lets the meter draw on it (BILLING_PREPAID_CREDITS_ENABLED=true). It
+  # reaches the same workloads as `hosted`, so the API that sells credit and
+  # the gateway that spends it cannot disagree.
+  prepaidCreditsEnabled: false
   # GitHub repo ("owner/name") whose latest release the hosted version-check
   # endpoint reports to self-hosted instances (PRELOOP_RELEASES_REPO). Leave
   # empty on self-hosted installs.
