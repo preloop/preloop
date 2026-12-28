@@ -965,6 +965,9 @@ def _made(*parts: str) -> str:
         "owner = 'jane.doe@acme.io'",
         _made("KEY_", "ghp_", "a1B2c3D4e5F6g7H8i9J0" * 2),
         "password = 'Tr0ub4dor-and-3'",
+        # Long hexadecimal digits that nothing calls a commit or a checksum.
+        "value = '" + "0123456789abcdef" * 4 + "'",
+        "session = " + "9f2c1e7a4b6d8035c1a2" * 2,
         "Authorization: Bearer " + _made("abcdefghijklmnopqrstuvwxyz", "012345"),
     ],
 )
@@ -989,6 +992,10 @@ def test_added_lines_are_scanned_like_public_text(line: str) -> None:
         "docs = 'https://docs.example.com/guide?tab=python&version=2#install'",
         "See https://github.com/preloop/preloop/blob/main/README.md#quick-start",
         "ref: 9f2c1e7a4b6d8035c1a2e4f60718293a4b5c6d7e",
+        '"commit": "' + "9f2c1e7a4b6d8035c1a2" * 2 + '",',
+        "      - uses: actions/checkout@" + "9f2c1e7a4b6d8035c1a2" * 2,
+        "FROM python@sha256:" + "0123456789abcdef" * 4,
+        "checksum=" + "0123456789abcdef" * 4,
         '"integrity": "sha512-'
         + "Qm9yZWQgYnV0IGhhcm1sZXNzIGNoZWNrc3VtIGJ5dGVz" * 2
         + '=="',

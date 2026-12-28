@@ -116,6 +116,15 @@ _PASSWORD = re.compile(r"(?<=://)[^/?#@\s:]*:[^/?#@\s]+@")
 _HEX = re.compile(r"[0-9a-fA-F]+")
 # ``sha512-...`` as lock files write it.
 _CHECKSUM = re.compile(r"(?i)sha(?:1|224|256|384|512)-")
+# What says that the hexadecimal digits after it are a commit or a checksum.
+_NAMED = (
+    r"(?:sha(?:1|224|256|384|512)?|md5|commit|rev(?:ision)?|ref|digest|checksum"
+    r"|hash|integrity)"
+)
+_LABELLED = re.compile(rf"(?i){_NAMED}[-=_/]")
+_LABEL = re.compile(
+    rf"(?i)(?:(?<![A-Za-z]){_NAMED}[\"']?\s{{0,3}}[:=@-]?\s{{0,3}}[\"']?|@)$"
+)
 _PAIR = re.compile(r"([?&#;][^=&#;]*=)[^&#;]*")
 # A named secret written into text: ``PGPASSWORD=...``, ``password: ...``,
 # ``X-Api-Key: ...``. The name stays and the value is hidden. Every repeat is
@@ -197,9 +206,22 @@ def _login(match: re.Match[str]) -> str:
     return _PASSWORD.sub(MASK + "@", match[0])
 
 
-def _digest(run: str) -> bool:
-    """Tell a commit id or a checksum from other long random strings."""
-    return bool(_HEX.fullmatch(run) or _CHECKSUM.match(run))
+def _digest(match: re.Match[str]) -> bool:
+    """Tell a commit id or a checksum by the label it is written with.
+
+    A long run of hexadecimal digits on its own may be a credential, so it
+    is only let through where the text says what it is: ``sha256:...``,
+    ``"commit": "..."``, ``owner/action@...``, ``sha512-...``.
+    """
+    run = match[0]
+    if _CHECKSUM.match(run):
+        return True
+    inside = _LABELLED.match(run)
+    if inside:
+        return bool(_HEX.fullmatch(run[inside.end() :]))
+    if not _HEX.fullmatch(run):
+        return False
+    return bool(_LABEL.search(match.string[max(0, match.start() - 32) : match.start()]))
 
 
 def scan_text(text: str, *, code: bool = False) -> str:
@@ -228,7 +250,7 @@ def scan_text(text: str, *, code: bool = False) -> str:
         cleaned = _ASSIGNED.sub(rf"\g<name>{MASK}", cleaned)
     cleaned = _COMMAND_USER.sub(rf"\1\2{MASK}", cleaned)
     return _RUN.sub(
-        lambda m: MASK if _random(m[0]) and not (code and _digest(m[0])) else m[0],
+        lambda m: MASK if _random(m[0]) and not (code and _digest(m)) else m[0],
         cleaned,
     )
 
