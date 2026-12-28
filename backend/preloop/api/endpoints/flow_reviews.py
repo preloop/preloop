@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastmcp.exceptions import ToolError
-from pydantic import Field, ValidationError, field_validator, AwareDatetime
+from pydantic import AwareDatetime, Field, ValidationError, field_validator
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -19,22 +19,24 @@ from preloop.models.crud import (
     flow_change_proposal,
     flow_history,
 )
+from preloop.models.crud.flow_decisions import require_current_permission
 from preloop.models.db.session import get_db_session
 from preloop.plugins.account_hooks import VISIBLE_FLOW, filter_viewable
 from preloop.schemas.flow_change import (
     ClosedModel,
     HumanProposalReview,
     ProposalPage,
-    ReviewStatus,
     ReviewGrant,
+    ReviewStatus,
     RunSettings,
     VerifiedProposal,
 )
 from preloop.services.flow_definition_tools import _digest, _display, validated_change
 from preloop.services.flow_review_scope import project_visible, visible_targets
 from preloop.services.mcp_config_service import DEFAULT_TOOL_SERVER, MCPConfigService
+from preloop.services.repository_context import Proposal as RepositoryContextProposal
+from preloop.services.repository_context.preview import preview as preview_sources
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
-from preloop.models.crud.flow_decisions import require_current_permission
 
 router = APIRouter()
 Db = Annotated[Session, Depends(get_db_session)]
@@ -83,6 +85,26 @@ def _flow(
     if not flow or not filter_viewable(db, user, VISIBLE_FLOW, [flow]):
         raise HTTPException(404, "Flow unavailable")
     return flow
+
+
+@router.post("/flows/{flow_id}/repository-context/preview")
+@require_permission("edit_flows")
+def preview_repository_context(
+    flow_id: UUID, proposal: RepositoryContextProposal, db: Db, current_user: Human
+) -> dict[str, Any]:
+    """Check proposed read-only sources for one saved primary without granting access."""
+    ensure_permission_in_oss(db, current_user, "edit_flows")
+    flow = _flow(db, current_user, flow_id)
+    try:
+        return preview_sources(db, current_user, flow, proposal)
+    except PermissionError:
+        raise HTTPException(
+            403, "Repository context preview requires an enabled account and its owner"
+        ) from None
+    except ValueError:
+        raise HTTPException(
+            400, "Check the saved primary and distinct, active GitHub App projects"
+        ) from None
 
 
 @router.get("/flows/{flow_id}/review-grant")

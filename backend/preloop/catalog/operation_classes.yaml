@@ -1185,6 +1185,8 @@
   get_flow_gateway_usage_summary_api_v1_flows__flow_id__gateway_usage_summary_get plain
 - R POST /api/v1/flows/{flow_id}/precheck/evaluate
   evaluate_flow_precheck_api_v1_flows__flow_id__precheck_evaluate_post closed
+- H POST /api/v1/flows/{flow_id}/repository-context/preview
+  preview_repository_context_api_v1_flows__flow_id__repository_context_preview_post
 - H GET /api/v1/flows/{flow_id}/review-grant
   get_review_grant_api_v1_flows__flow_id__review_grant_get
 - H PUT /api/v1/flows/{flow_id}/review-grant
