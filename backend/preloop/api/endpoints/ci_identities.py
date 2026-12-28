@@ -1,5 +1,6 @@
 """Human-only native restricted CI provisioning and safe metadata/recovery."""
 
+import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any, TypeVar
@@ -81,11 +82,13 @@ def _call(operation: Callable[[], T]) -> T:
         raise HTTPException(503, "Restricted CI setup is not available") from None
 
 
-async def _context_call(
+def _context_call(
     db: Session, actor: models.User, proposal: ReviewContextProposal
 ) -> dict[str, Any]:
     try:
-        return await administer(db, actor, proposal)
+        # FastAPI dispatches both sync routes to a worker. Keep the ORM
+        # operations on that thread on both sides of the provider request.
+        return asyncio.run(administer(db, actor, proposal))
     except PermissionError:
         raise HTTPException(
             403, "Pinned review approval unavailable or changed"
@@ -120,23 +123,23 @@ def clear_pinned_review(
 
 
 @router.post("/review-context/preview")
-async def preview_pinned_review(
+def preview_pinned_review(
     payload: ReviewContextProposal,
     actor: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Preview a dedicated hosted review without starting it or approving access."""
-    return await _context_call(db, actor, payload)
+    return _context_call(db, actor, payload)
 
 
 @router.post("/review-context/approve")
-async def approve_pinned_review(
+def approve_pinned_review(
     payload: ReviewContextApproval,
     actor: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Approve an unchanged owner preview for the next matching PR event."""
-    return await _context_call(db, actor, payload)
+    return _context_call(db, actor, payload)
 
 
 @router.delete("/review-context/{grant_id}", status_code=204)

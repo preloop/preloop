@@ -1,5 +1,6 @@
 """Owner-only HTTP contract for pinned review comparisons."""
 
+import inspect
 from typing import Any
 
 import pytest
@@ -27,6 +28,12 @@ from tests.services.test_review_context_checkout import (
 )
 
 ROOT = "/api/v1/ci-identities/review-context"
+
+
+def test_review_context_writes_run_on_fastapi_workers() -> None:
+    """Preview and approval both use synchronous CRUD around the provider read."""
+    assert not inspect.iscoroutinefunction(ci_identities.preview_pinned_review)
+    assert not inspect.iscoroutinefunction(ci_identities.approve_pinned_review)
 
 
 def test_owner_approval_over_http(
