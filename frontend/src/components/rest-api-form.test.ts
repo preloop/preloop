@@ -66,6 +66,7 @@ const DETAILS = {
   read_only: false,
   spec_source: 'url',
   spec_url: 'https://api.example.com/openapi.json',
+  base_urls: ['https://api.example.com/v1'],
   revision: 'revision-1',
   pending_review: 3,
   operations: [
@@ -150,6 +151,37 @@ describe('rest-api-form', () => {
     box.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
     await form.updateComplete;
   }
+
+  async function confirmHost(form: RestApiForm): Promise<void> {
+    const box = find<HTMLInputElement>(form, '[name="confirm_host"]');
+    box.checked = true;
+    box.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+    await form.updateComplete;
+  }
+
+  /** Go back to the source step and read another document. */
+  async function readAnother(
+    form: RestApiForm,
+    address: string,
+    preview: object
+  ): Promise<void> {
+    const back = [
+      ...form.shadowRoot!.querySelectorAll<HTMLElement>('.footer sl-button'),
+    ].find((button) => button.textContent!.trim() === 'Back')!;
+    back.click();
+    await form.updateComplete;
+    answers[`POST ${ROOT}/rest-api/preview`] = { body: preview };
+    await type(form, 'spec_url', address);
+    await press(form, 'save');
+    await waitUntil(() => form.shadowRoot!.querySelector('[data-operation]'));
+  }
+
+  const field = (form: RestApiForm, name: string): string =>
+    find<HTMLInputElement>(form, `[name="${name}"]`).value;
+
+  const hosts = (form: RestApiForm): string =>
+    form.shadowRoot!.querySelector('[data-testid="host-mismatch"]')
+      ?.textContent ?? '';
 
   const alertText = (form: RestApiForm): string =>
     form.shadowRoot!.querySelector('[role="alert"]')?.textContent ?? '';
@@ -355,6 +387,9 @@ describe('rest-api-form', () => {
     const form = await edit();
     await type(form, 'base_url', 'https://api.example.org/v1');
     await press(form, 'save');
+    expect(alertText(form)).to.contain('Confirm that requests go to');
+    await confirmHost(form);
+    await press(form, 'save');
     expect(alertText(form)).to.contain('Enter the credential again');
     expect(sent.some((item) => item.method === 'PUT')).to.equal(false);
 
@@ -372,6 +407,162 @@ describe('rest-api-form', () => {
       expected_grant_revision: 'grant-1',
     });
     expect(review.path).to.equal(`${ROOT}/server-1/rest-api`);
+  });
+
+  it('forgets everything the previous document suggested', async () => {
+    const { form } = await add();
+    await read(form);
+    await type(form, 'secret', 'synthetic-key');
+    await press(form, 'select-reads');
+    const other = {
+      title: 'Example Billing',
+      digest: 'e'.repeat(64),
+      base_urls: ['https://billing.example.org'],
+      auth: { auth_type: 'bearer' },
+      operations: [row('GET', '/profiles'), row('GET', '/invoices')],
+    };
+    await readAnother(form, 'https://billing.example.org/openapi.json', other);
+
+    expect(field(form, 'base_url')).to.equal('https://billing.example.org');
+    expect(field(form, 'name')).to.equal('Example Billing');
+    expect(field(form, 'auth_type')).to.equal('bearer');
+    expect(field(form, 'secret')).to.equal('');
+    expect(form.shadowRoot!.textContent).to.contain('0 of 2 selected');
+    expect(hosts(form)).to.equal('');
+
+    // The name of the header is replaced as well.
+    await type(form, 'auth_type', 'api_key', 'sl-change');
+    expect(field(form, 'key_name')).to.equal('X-API-Key');
+    await type(form, 'secret', 'billing-key');
+    await press(form, 'select-reads');
+    answers[`POST ${ROOT}/rest-api`] = { body: { server: SERVER } };
+    await press(form, 'save');
+    await waitUntil(() => sent.at(-1)!.path === `${ROOT}/rest-api`);
+    expect(sent.at(-1)!.body).to.deep.include({
+      base_url: 'https://billing.example.org',
+      spec_url: 'https://billing.example.org/openapi.json',
+      spec_digest: 'e'.repeat(64),
+      operations: ['GET /profiles', 'GET /invoices'],
+    });
+  });
+
+  it('keeps the entries when the same document is read again', async () => {
+    const { form } = await add();
+    await read(form);
+    await type(form, 'secret', 'synthetic-key');
+    await type(form, 'base_url', 'https://api.example.com/v2');
+    await press(form, 'select-reads');
+    await readAnother(form, 'https://api.example.com/openapi.json', PREVIEW);
+    expect(field(form, 'base_url')).to.equal('https://api.example.com/v2');
+    expect(field(form, 'secret')).to.equal('synthetic-key');
+    expect(form.shadowRoot!.textContent).to.contain('1 of 3 selected');
+  });
+
+  it('forgets the document when operations are entered by hand', async () => {
+    const { form } = await add();
+    await read(form);
+    await type(form, 'secret', 'synthetic-key');
+    await press(form, 'select-reads');
+    find(form, '.footer sl-button').click();
+    await form.updateComplete;
+    await type(form, 'source', 'manual', 'sl-change');
+    await press(form, 'save');
+    expect(field(form, 'base_url')).to.equal('');
+    expect(field(form, 'auth_type')).to.equal('none');
+    expect(form.shadowRoot!.textContent).to.contain('0 of 0 selected');
+    await type(form, 'auth_type', 'bearer', 'sl-change');
+    expect(field(form, 'secret')).to.equal('');
+  });
+
+  it('asks before requests go to a host the document does not name', async () => {
+    const { form } = await add();
+    await read(form);
+    expect(hosts(form)).to.equal('');
+    await type(form, 'base_url', 'https://eu.example.org');
+    expect(hosts(form))
+      .to.contain('api.example.com')
+      .and.to.contain('eu.example.org');
+    await expect(form).to.be.accessible();
+    await type(form, 'secret', 'synthetic-key');
+    await press(form, 'select-reads');
+    await press(form, 'save');
+    expect(alertText(form)).to.contain('Confirm that requests go to');
+
+    // A confirmation counts for one host only.
+    await confirmHost(form);
+    await type(form, 'base_url', 'https://us.example.org');
+    await press(form, 'save');
+    expect(alertText(form)).to.contain('us.example.org');
+    expect(sent.some((item) => item.path === `${ROOT}/rest-api`)).to.equal(
+      false
+    );
+
+    await confirmHost(form);
+    answers[`POST ${ROOT}/rest-api`] = { body: { server: SERVER } };
+    await press(form, 'save');
+    await waitUntil(() => sent.at(-1)!.path === `${ROOT}/rest-api`);
+    expect(sent.at(-1)!.body.base_url).to.equal('https://us.example.org');
+  });
+
+  it('asks about the host when the document names no server', async () => {
+    const { form } = await add();
+    await read(form);
+    const bare = { ...PREVIEW, digest: 'f'.repeat(64), base_urls: [] };
+    await readAnother(form, 'https://example.org/openapi.json', bare);
+    expect(field(form, 'base_url')).to.equal('');
+    await type(form, 'base_url', 'https://api.example.org');
+    expect(hosts(form))
+      .to.contain('names no server')
+      .and.to.contain('api.example.org');
+    await type(form, 'secret', 'synthetic-key');
+    await press(form, 'select-reads');
+    await press(form, 'save');
+    expect(alertText(form)).to.contain('Confirm that requests go to');
+    await confirmHost(form);
+    answers[`POST ${ROOT}/rest-api`] = { body: { server: SERVER } };
+    await press(form, 'save');
+    await waitUntil(() => sent.at(-1)!.path === `${ROOT}/rest-api`);
+  });
+
+  it('asks about the host again when a refresh finds other servers', async () => {
+    const form = await edit({}, { pending_review: 0 });
+    expect(hosts(form)).to.equal('');
+    await type(form, 'secret', 'synthetic-key');
+    answers[`POST ${ROOT}/server-1/rest-api/refresh`] = {
+      body: {
+        ...DETAILS,
+        pending_review: 0,
+        revision: 'revision-2',
+        base_urls: ['https://new.example.org'],
+      },
+    };
+    await press(form, 'refresh');
+    await waitUntil(() => hosts(form));
+    expect(hosts(form))
+      .to.contain('new.example.org')
+      .and.to.contain('api.example.com');
+    expect(form.shadowRoot!.textContent).to.not.contain('Nothing changed');
+    expect(field(form, 'base_url')).to.equal(SERVER.url);
+    expect(field(form, 'secret')).to.equal('');
+    await press(form, 'save');
+    expect(alertText(form)).to.contain('Confirm that requests go to');
+    await confirmHost(form);
+    answers[`PUT ${ROOT}/server-1/rest-api`] = { body: DETAILS };
+    await press(form, 'save');
+    await waitUntil(() => sent.some((item) => item.method === 'PUT'));
+  });
+
+  it('asks about a new host while the servers are unknown', async () => {
+    const form = await edit({}, { base_urls: null });
+    expect(hosts(form)).to.equal('');
+    await type(form, 'base_url', 'https://api.example.org/v1');
+    expect(hosts(form)).to.contain('has not read');
+  });
+
+  it('does not ask without a document', async () => {
+    const form = await edit({}, { base_urls: null, spec_source: 'manual' });
+    await type(form, 'base_url', 'https://api.example.org/v1');
+    expect(hosts(form)).to.equal('');
   });
 
   it('is offered where a server can be connected, not where it is asked for', async () => {

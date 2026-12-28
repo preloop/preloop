@@ -21,6 +21,7 @@ from preloop.models.schemas.rest_api import (
     is_read,
 )
 from preloop.services.rest_api.errors import RestApiError
+from preloop.services.rest_api.hosts import host_warnings
 from preloop.services.rest_api.network import fetch_document, normalize_base_url
 from preloop.services.rest_api.openapi import ParsedDocument, parse_document
 from preloop.services.rest_api.request import input_schema
@@ -46,6 +47,7 @@ class LoadedDocument:
             "spec_title": self.parsed.title,
             "spec_version": self.parsed.version,
             "spec_digest": self.parsed.digest,
+            "spec_base_urls": self.parsed.base_urls,
         }
 
     @property
@@ -174,6 +176,23 @@ def preview(document: LoadedDocument) -> RestPreview:
     )
 
 
+def warnings(
+    server: models.MCPServer, service: models.RestApiService | None
+) -> list[str]:
+    """Say when requests go to a host that the document does not name.
+
+    Args:
+        server: The service's server row.
+        service: Its settings row, if any.
+
+    Returns:
+        One warning, or nothing when the hosts agree or there is no document.
+    """
+    if service is None or service.spec_source == "manual":
+        return []
+    return host_warnings(server.url, service.spec_base_urls)
+
+
 def read(db: Session, server: models.MCPServer) -> RestApiRead:
     """Every known operation of a service, as an administrator reviews it.
 
@@ -195,6 +214,8 @@ def read(db: Session, server: models.MCPServer) -> RestApiRead:
         refreshed_at=service.refreshed_at,
         revision=crud_rest_api.revision(service, rows),
         pending_review=sum(row.state != "current" for row in rows),
+        base_urls=service.spec_base_urls,
+        warnings=warnings(server, service),
         operations=[
             RestOperationRead(
                 **{

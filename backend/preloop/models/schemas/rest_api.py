@@ -441,6 +441,17 @@ class RestApiRead(BaseModel):
     pending_review: int = Field(
         description="New, changed and removed operations that wait for a review."
     )
+    base_urls: Optional[List[str]] = Field(
+        None,
+        description=(
+            "Base URLs the document names. Null without a document, and until a "
+            "refresh when they were not read yet."
+        ),
+    )
+    warnings: List[str] = Field(
+        default_factory=list,
+        description="Set when the document does not name the host of base_url.",
+    )
     operations: List[RestOperationRead]
     manual_operations: List[RestOperation] = Field(default_factory=list)
 

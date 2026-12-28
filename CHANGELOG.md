@@ -714,6 +714,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   issue tracker, and the server log says once why the copy is missing.
 - Creating, changing and deleting a rule for model requests is recorded in the
   audit log.
+- Adding a REST API: choosing another OpenAPI document replaces the base URL,
+  authentication and name of the previous one, and clears the credential and the
+  selected operations. When the document does not name the host that receives the
+  requests, the form shows both hosts and asks for a confirmation, also on edit
+  and refresh. The API and policy files report it as a warning.
 - **Test as a caller** now shows the saved policy decision even when shared
   sign-in is unverified. Open it above the executor’s rules in **Tools** and
   follow **Review connection in Tools** to check the affected server.

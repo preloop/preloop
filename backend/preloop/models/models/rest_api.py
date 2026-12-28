@@ -8,7 +8,7 @@ copied to ``mcp_tool``, so every policy applies to them as to any MCP tool.
 
 import uuid
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import (
     Boolean,
@@ -53,6 +53,10 @@ class RestApiService(Base):
     spec_title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     spec_version: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     spec_digest: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    #: Base URLs the document names. Null when they were not read yet.
+    spec_base_urls: Mapped[Optional[List[str]]] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
     refreshed_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

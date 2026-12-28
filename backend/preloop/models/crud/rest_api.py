@@ -115,6 +115,7 @@ class CRUDRestApi:
         payload = json.dumps(
             [
                 service.read_only,
+                service.spec_base_urls,
                 [
                     [
                         _key(row),
@@ -170,7 +171,8 @@ class CRUDRestApi:
             db: Database session.
             server: The service's server row.
             spec_source: ``url`` or ``upload``.
-            spec: ``spec_url``, ``spec_title``, ``spec_version``, ``spec_digest``.
+            spec: ``spec_url``, ``spec_title``, ``spec_version``, ``spec_digest``
+                and ``spec_base_urls``.
             parsed: Definitions of the document and why one is unsupported.
 
         Returns:
@@ -229,7 +231,13 @@ class CRUDRestApi:
             else:
                 db.delete(row)
         service.spec_source = spec_source
-        for field in ("spec_url", "spec_title", "spec_version", "spec_digest"):
+        for field in (
+            "spec_url",
+            "spec_title",
+            "spec_version",
+            "spec_digest",
+            "spec_base_urls",
+        ):
             setattr(service, field, spec.get(field))
         service.refreshed_at = datetime.now(timezone.utc)
         db.flush()
@@ -418,6 +426,8 @@ class CRUDRestApi:
             )
         elif spec_url and spec_url != service.spec_url:
             service.spec_url, service.spec_source = spec_url, "url"
+            # They belong to the other document. A refresh reads the new ones.
+            service.spec_base_urls = None
         rows = {_key(row): row for row in self.operations(db, server_id=server.id)}
         listed = {f"{item['method']} {item['path']}": item for item in operations}
         names = {item["name"] for item in operations}

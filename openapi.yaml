@@ -94519,7 +94519,8 @@ components:
           title: Warnings
           description: 'Tool name collisions and invalid tool names for this server:
             shadowed tools are hidden from agents because an older server owns the
-            same name.'
+            same name. For one REST API also a base URL whose host its OpenAPI document
+            does not name.'
       type: object
       required:
       - id
@@ -105878,6 +105879,21 @@ components:
           type: integer
           title: Pending Review
           description: New, changed and removed operations that wait for a review.
+        base_urls:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Base Urls
+          description: Base URLs the document names. Null without a document, and
+            until a refresh when they were not read yet.
+        warnings:
+          items:
+            type: string
+          type: array
+          title: Warnings
+          description: Set when the document does not name the host of base_url.
         operations:
           items:
             $ref: '#/components/schemas/RestOperationRead'

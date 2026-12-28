@@ -231,7 +231,9 @@ A server with transport `rest-api` has no MCP server behind it.
 selected operations as ordinary `mcp_tool` rows, and `RestApiClient` replaces the
 MCP session as the last hop. Rules, approvals, tool sets, credentials and audit
 do not know the difference. The published definition, the read-only switch and
-the address are checked again right before the request is sent. See
+the address are checked again right before the request is sent.
+`rest_api_service.spec_base_urls` keeps the servers the document names, and every
+answer about one service warns when its address has another host. See
 [REST APIs as tools](../guide/tools/rest-api.md) for setup and limits.
 
 ## MCP Implementation
