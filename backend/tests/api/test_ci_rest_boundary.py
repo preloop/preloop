@@ -5,6 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from fastapi import FastAPI, Request
 from sqlalchemy.orm import Session
 
 from preloop.models import crud
@@ -296,10 +297,21 @@ def test_route_inventory_includes_lazy_hidden_and_new_routes(app: Any) -> None:
         assert restricted_route_inventory(app) == declared
 
 
+@pytest.fixture(scope="module")
+def policy_routes() -> FastAPI:
+    """Build the real routes once for the six policy combinations only.
+
+    The inventory test mutates its app and must continue using a fresh one.
+    """
+    from preloop.api.app import create_app
+
+    return create_app()
+
+
 @pytest.mark.parametrize("mode", ["off", "audit", "enforce"])
 @pytest.mark.parametrize("rbac_disabled", [True, False])
 def test_real_routes_deny_valid_requests_without_side_effects(
-    app: Any,
+    policy_routes: FastAPI,
     db_session: Session,
     ci_resources: tuple[Any, ...],
     ci_http: None,
@@ -312,15 +324,29 @@ def test_real_routes_deny_valid_requests_without_side_effects(
     from fastapi.testclient import TestClient
 
     from preloop.api.auth import get_current_active_user
+    from preloop.api.auth.ci import get_current_actor
     from preloop.config import settings
     from preloop.models import models
     from preloop.models.crud.base import CRUDBase
+    from preloop.models.db.session import get_db_session
     from preloop.plugins.ci_authorization import register_ci_machine_authorizer
     from preloop.services.flow_trigger_service import FlowTriggerService
 
     _, key, token = provision(db_session, ci_resources)
     owner, project, flow, _ = ci_resources
-    app.dependency_overrides[get_current_active_user] = lambda: owner
+
+    def current_actor(request: Request) -> Any:
+        if getattr(request.state, "ci_context", None) is not None:
+            return get_current_actor(request, db=db_session, token="unused")
+        return owner
+
+    # Keep middleware, credentials and transaction bindings local to this case.
+    # A human fallback must still carry owner authority to detect a bypass.
+    monkeypatch.setattr(policy_routes, "middleware_stack", None)
+    overrides = policy_routes.dependency_overrides
+    monkeypatch.setitem(overrides, get_db_session, lambda: db_session)
+    monkeypatch.setitem(overrides, get_current_active_user, lambda: owner)
+    monkeypatch.setitem(overrides, get_current_actor, current_actor)
     monkeypatch.setattr(settings, "api_key_scope_enforcement", mode)
     monkeypatch.setattr(settings, "disable_rbac", rbac_disabled)
     register_ci_machine_authorizer(lambda context, action: True)
@@ -334,7 +360,7 @@ def test_real_routes_deny_valid_requests_without_side_effects(
     RefreshRequest.model_validate({"refresh_token": token})
     before_name = project.name
     before = len(CRUDBase(models.ApiKey).get_multi(db_session, limit=10000))
-    client = TestClient(app)
+    client = TestClient(policy_routes)
     headers = {"Authorization": f"Bearer {token}"}
     requests = [
         ("GET", "/api/v1/auth/api-keys", None),

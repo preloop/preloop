@@ -9,10 +9,12 @@ Explicitly linked memberships sharing one identity are covered separately.
 import ast
 import pathlib
 import uuid
+from contextlib import contextmanager
 from typing import Generator, List, Tuple
 from unittest.mock import patch
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -66,17 +68,37 @@ def _clean_rate_limit():
     email_verification.reset_resend_rate_limit()
 
 
-@pytest.fixture
-def anon_client(db_session: Session) -> Generator[TestClient, None, None]:
-    """An anonymous client on the test transaction."""
-    from preloop.api.app import create_app
+@contextmanager
+def _anonymous_client(
+    application: FastAPI, db_session: Session
+) -> Generator[TestClient, None, None]:
+    """Bind the test transaction without overriding authentication."""
     from preloop.models.db.session import get_db_session
 
-    app = create_app()
-    app.dependency_overrides[get_db_session] = lambda: db_session
-    with TestClient(app) as client:
+    application.dependency_overrides[get_db_session] = lambda: db_session
+    with TestClient(application) as client:
         with patch("preloop.api.auth.router.complete_new_account_setup_background"):
             yield client
+
+
+@pytest.fixture
+def anon_client(db_session: Session) -> Generator[TestClient, None, None]:
+    """Exercise exact-row decisions with just the production auth router."""
+    from preloop.api.auth import auth_router
+
+    app = FastAPI()
+    app.include_router(auth_router, prefix="/api/v1/auth")
+    with _anonymous_client(app, db_session) as client:
+        yield client
+
+
+@pytest.fixture
+def full_app_client(db_session: Session) -> Generator[TestClient, None, None]:
+    """Cover both complete email flows and registration through real middleware."""
+    from preloop.api.app import create_app
+
+    with _anonymous_client(create_app(), db_session) as client:
+        yield client
 
 
 def _captured_tokens(mock_sender) -> List[str]:
@@ -149,11 +171,11 @@ class TestVerification:
         assert _reload(db_session, first).email_verified is False
 
     def test_resend_sends_one_bound_link_per_unverified_row(
-        self, db_session: Session, anon_client: TestClient, shared_pair
+        self, db_session: Session, full_app_client: TestClient, shared_pair
     ):
         first, second = shared_pair
         with patch("preloop.api.auth.router.send_verification_email") as sender:
-            response = anon_client.post(
+            response = full_app_client.post(
                 "/api/v1/auth/resend-verification", json={"email": first.email}
             )
         assert response.status_code == 200, response.text
@@ -161,7 +183,7 @@ class TestVerification:
         assert len(tokens) == 2
 
         # Following one link verifies exactly one row.
-        response = anon_client.post(
+        response = full_app_client.post(
             "/api/v1/auth/verify-email", json={"token": tokens[0]}
         )
         assert response.status_code == 200, response.text
@@ -227,11 +249,11 @@ class TestPasswordReset:
         assert named == {first.username, second.username}
 
     def test_reset_for_one_row_cannot_change_the_other(
-        self, db_session: Session, anon_client: TestClient, shared_pair
+        self, db_session: Session, full_app_client: TestClient, shared_pair
     ):
         first, second = shared_pair
         with patch("preloop.api.auth.router.send_password_reset_email") as sender:
-            anon_client.post(
+            full_app_client.post(
                 "/api/v1/auth/forgot-password", json={"email": first.email}
             )
         by_username = {
@@ -240,7 +262,7 @@ class TestPasswordReset:
         }
         token_for_first = by_username[first.username]
 
-        response = anon_client.post(
+        response = full_app_client.post(
             "/api/v1/auth/reset-password",
             json={"token": token_for_first, "new_password": NEW_PASSWORD},
         )
@@ -321,10 +343,10 @@ class TestRegistrationUnchanged:
     """Registration still refuses any address that is already held."""
 
     def test_register_rejects_an_address_held_by_several_rows(
-        self, anon_client: TestClient, shared_pair
+        self, full_app_client: TestClient, shared_pair
     ):
         first, _second = shared_pair
-        response = anon_client.post(
+        response = full_app_client.post(
             "/api/v1/auth/register",
             json={
                 "username": f"new{uuid.uuid4().hex[:10]}",
