@@ -131,6 +131,9 @@ from preloop.utils.workspace_snapshot import (
     build_setup_commands_shell,
     build_workspace_snapshot_shell,
 )
+from preloop.agents.runner_launch import PRIVATE_DOCKER_HARNESSES
+from preloop.services.flow_failure_messages import out_of_memory_message
+from preloop.services.instance_service import is_hosted_instance
 from preloop.services.no_progress_guard import NO_COMMITS_MARKER
 from preloop.services.verification import resolve_verification_policy
 
@@ -166,14 +169,36 @@ def _log_override_analysis(
     return dataclasses.replace(analysis, message=reason, evidence=analysis.message)
 
 
-def _oom_failure_analysis(termination: ContainerTermination) -> AgentFailureAnalysis:
+def _pod_memory_limit(pod: Any) -> Optional[int]:
+    """Read the memory limit the pod's agent container was started with.
+
+    Args:
+        pod: The Kubernetes pod that ran the agent.
+
+    Returns:
+        The limit in bytes, or None when the pod has none or it is unreadable.
+    """
+    for container in getattr(getattr(pod, "spec", None), "containers", None) or []:
+        if container.name != "agent":
+            continue
+        limits = getattr(container.resources, "limits", None) or {}
+        try:
+            return docker_memory_bytes(str(limits["memory"]))
+        except (KeyError, ValueError):
+            return None
+    return None
+
+
+def _oom_failure_analysis(
+    termination: ContainerTermination, *, agent_type: str, limit_bytes: Optional[int]
+) -> AgentFailureAnalysis:
     """Explain a confirmed memory kill without retrying historical provider errors."""
     return AgentFailureAnalysis(
-        message=(
-            "Agent container was OOMKilled (out of memory; "
-            f"exit code {termination.exit_code}). "
-            "Reduce the workload's memory use or increase the runner's memory "
-            "allocation before retrying."
+        message=out_of_memory_message(
+            limit_bytes=limit_bytes,
+            exit_code=termination.exit_code,
+            hosted=is_hosted_instance(),
+            private_runner=agent_type in PRIVATE_DOCKER_HARNESSES,
         ),
         transient=False,
         error_class="container_oom_killed",
@@ -3319,7 +3344,11 @@ class ContainerAgentExecutor(AgentExecutor):
             if termination.oom_killed:
                 log_failure_override = False
                 status = AgentStatus.FAILED
-                failure_analysis = _oom_failure_analysis(termination)
+                failure_analysis = _oom_failure_analysis(
+                    termination,
+                    agent_type=self.agent_type,
+                    limit_bytes=(info.get("HostConfig") or {}).get("Memory"),
+                )
                 error_message = failure_analysis.message
             elif status == AgentStatus.FAILED:
                 # Analyse the full logs once and keep the whole verdict:
@@ -3414,6 +3443,7 @@ class ContainerAgentExecutor(AgentExecutor):
             # termination and an older attempt must not supply the agent's cause.
             exit_code = None
             termination = None
+            memory_limit = None
             try:
                 label_selector = f"job-name={job_name}"
                 pods = await self._k8s_core_api.list_namespaced_pod(
@@ -3427,6 +3457,7 @@ class ContainerAgentExecutor(AgentExecutor):
                             or ""
                         ),
                     )
+                    memory_limit = _pod_memory_limit(pod)
                     for container_status in pod.status.container_statuses or []:
                         if container_status.name != "agent":
                             continue
@@ -3463,7 +3494,11 @@ class ContainerAgentExecutor(AgentExecutor):
             if termination is not None and termination.oom_killed:
                 log_failure_override = False
                 status = AgentStatus.FAILED
-                failure_analysis = _oom_failure_analysis(termination)
+                failure_analysis = _oom_failure_analysis(
+                    termination,
+                    agent_type=self.agent_type,
+                    limit_bytes=memory_limit,
+                )
                 error_message = failure_analysis.message
             elif status == AgentStatus.FAILED:
                 # Same as the Docker path: keep the full-log verdict on the

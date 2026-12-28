@@ -303,7 +303,7 @@ OPTIONS = {
             "runner_unavailable ci_authorization agent_reported_failure "
             "orchestrator_error execution_error model_policy precheck_failed "
             "limit_turns limit_tokens limit_spend limit_budget limit_hosted "
-            "limit_unpriced limit_unknown provider_rate_limit none "
+            "limit_unpriced limit_unknown provider_rate_limit out_of_memory none "
         ),
         "status": "* waiting running succeeded failed cancelled skipped",
         "exact_status": "RUNNING PENDING WAITING_FOR_HUMAN SUCCEEDED FAILED "

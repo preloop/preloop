@@ -721,6 +721,11 @@ chmod 600 /workspace/opencode.json
 # explicitly when the primary checkout is nested beneath /workspace.
 # Export once so normal, resumed and completion-nudge invocations inherit it.
 export OPENCODE_CONFIG=/workspace/opencode.json
+# On a fresh config directory OpenCode installs its plugin package with npm in
+# the background, and npm then audits it. That package has thousands of
+# versions, so the audit keeps OpenCode's only thread busy for a minute or two
+# and can use all the memory of the run. An explicit `npm audit` still works.
+export npm_config_audit="${{npm_config_audit:-false}}"
 
 cat > /tmp/opencode-json-log-filter.js <<'JS'
 const readline = require("node:readline");
