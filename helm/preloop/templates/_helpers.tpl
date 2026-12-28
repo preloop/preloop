@@ -203,7 +203,9 @@ while a value is unset.
   value: "1"
 {{- end }}
 {{- with .Values.environment.hostedMeterRefusalsStart }}
-{{- if not (regexMatch "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" (toString .)) }}
+{{- $day := toString . }}
+{{- /* The shape, then the calendar: 2027-02-30 has the shape and is no day. */}}
+{{- if or (not (regexMatch "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" $day)) (ne ($day | toDate "2006-01-02" | date "2006-01-02") $day) }}
 {{- fail "environment.hostedMeterRefusalsStart must be a UTC date written YYYY-MM-DD" }}
 {{- end }}
 - name: PRELOOP_HOSTED_METER_REFUSALS_START

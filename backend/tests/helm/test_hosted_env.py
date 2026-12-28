@@ -153,9 +153,22 @@ def test_each_setting_renders_only_its_own_variable() -> None:
             assert names & set(env) == {name}, (workload, override)
 
 
-@pytest.mark.parametrize("value", ["tomorrow", "15-01-2027", "2027-1-5"])
+def test_refusal_start_takes_a_leap_day() -> None:
+    rendered = helm_template_all(["environment.hostedMeterRefusalsStart=2028-02-29"])
+    for _, env in _backend_envs(rendered):
+        assert env["PRELOOP_HOSTED_METER_REFUSALS_START"] == "2028-02-29"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["tomorrow", "15-01-2027", "2027-1-5", "2027-02-30", "2027-13-01", "2027-02-29"],
+)
 def test_refusal_start_must_be_a_date(value: str) -> None:
-    """A mistyped date fails the render instead of silently never starting."""
+    """A mistyped date fails the render instead of silently never starting.
+
+    That includes a day the calendar does not have: the process would read
+    it as no day at all and go on observing.
+    """
     helm = shutil.which("helm")
     if helm is None:  # pragma: no cover - depends on the local toolchain
         pytest.skip("helm binary not available")

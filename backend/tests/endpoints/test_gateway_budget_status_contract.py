@@ -341,6 +341,9 @@ ALLOWANCE_MESSAGE = (
 )
 
 
+SHAPE_MESSAGE = "Hosted model m cannot take this request as written."
+
+
 class _SpentAllowance:
     """A hosted meter whose account has used its allowance.
 
@@ -348,20 +351,35 @@ class _SpentAllowance:
     error built for the one protocol it knows.
     """
 
+    refusal = ModelGatewayAPIError(
+        provider="openai",
+        status_code=402,
+        message=ALLOWANCE_MESSAGE,
+        code="hosted_credit_exhausted",
+        error_class="upstream_quota_exhausted",
+        terminal=True,
+    )
+
     def __getattr__(self, name: str) -> Callable[..., Any]:
         """Admit every model; refuse only the hold."""
         return lambda *args, **kwargs: True
 
     def prepare(self, db: Any, **kwargs: Any) -> None:
         """Refuse the hold for a request the allowance cannot cover."""
-        raise ModelGatewayAPIError(
-            provider="openai",
-            status_code=402,
-            message=ALLOWANCE_MESSAGE,
-            code="hosted_credit_exhausted",
-            error_class="upstream_quota_exhausted",
-            terminal=True,
-        )
+        raise self.refusal
+
+
+class _UnbookableRequest(_SpentAllowance):
+    """A hosted meter that cannot book the request as it is written."""
+
+    refusal = ModelGatewayAPIError(
+        provider="openai",
+        status_code=400,
+        message=SHAPE_MESSAGE,
+        code="hosted_tariff_unconfigured",
+        error_class="hosted_tariff_unconfigured",
+        terminal=True,
+    )
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -446,3 +464,108 @@ def test_an_error_keeps_everything_but_its_shape_in_another_protocol():
         provider="openai", status_code=429, message="x", error_type="insufficient_quota"
     )
     assert chosen.for_provider("anthropic").error_type == "insufficient_quota"
+
+
+@pytest.mark.parametrize("router", ["anthropic", "gemini"])
+def test_every_status_of_a_meter_refusal_is_in_the_shape_of_the_route(
+    app, client, db_session, test_user, monkeypatch, router
+):
+    """Not only the 402: a request the meter cannot book is a 400."""
+    manager = get_plugin_manager()
+    original = type(manager).get_service.__get__(manager)
+    monkeypatch.setattr(
+        manager,
+        "get_service",
+        lambda name: (
+            _UnbookableRequest() if name == "hosted_spend" else original(name)
+        ),
+    )
+    with patch(COMPLETION) as upstream:
+        response = ROUTERS[router](app, client, db_session, test_user, stream=False)
+
+    assert response.status_code == 400, response.text
+    assert response.json() == (
+        {
+            "type": "error",
+            "error": {"type": "invalid_request_error", "message": SHAPE_MESSAGE},
+        }
+        if router == "anthropic"
+        else {
+            "error": {
+                "code": 400,
+                "message": SHAPE_MESSAGE,
+                "status": "INVALID_ARGUMENT",
+            }
+        }
+    )
+    assert response.headers["x-preloop-error-class"] == "hosted_tariff_unconfigured"
+    upstream.assert_not_called()
+
+
+def _refuse(service: OpenAIGatewayService, provider: str) -> ModelGatewayAPIError:
+    with pytest.raises(ModelGatewayAPIError) as raised:
+        with service._meter_refusals(provider):  # type: ignore[arg-type]
+            raise _SpentAllowance.refusal
+    return raised.value
+
+
+def test_a_translating_service_answers_in_the_protocol_of_its_client():
+    """The Gemini service sends on the OpenAI path and answers Gemini clients."""
+    from preloop.services.gemini_gateway import GeminiGatewayService
+
+    plain = OpenAIGatewayService.__new__(OpenAIGatewayService)
+    gemini = GeminiGatewayService.__new__(GeminiGatewayService)
+
+    assert _refuse(plain, "openai") is _SpentAllowance.refusal
+    assert _refuse(plain, "anthropic").provider == "anthropic"
+    for provider in ("openai", "anthropic"):
+        refusal = _refuse(gemini, provider)
+        assert refusal.provider == "gemini"
+        assert refusal.__cause__ is _SpentAllowance.refusal
+        assert refusal.to_payload() == {
+            "error": {"code": 402, "message": ALLOWANCE_MESSAGE, "status": "UNKNOWN"}
+        }
+    # Anything that is not a gateway error passes through untouched.
+    with pytest.raises(RuntimeError):
+        with gemini._meter_refusals("openai"):
+            raise RuntimeError("not a refusal")
+
+
+def test_every_call_into_the_meter_answers_in_the_route_protocol():
+    """A new way into the meter cannot forget the protocol of its route.
+
+    The meter builds each refusal for one protocol. Every call that can
+    raise one has to sit inside ``_meter_refusals``.
+    """
+    import ast
+    import inspect
+
+    from preloop.services import openai_gateway
+
+    entries = {"prepare", "prepare_native", "guard_unmetered"}
+    guards = {"guard_unmetered_hosted_call"}
+    tree = ast.parse(inspect.getsource(openai_gateway))
+    guarded: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.With) and any(
+            isinstance(item.context_expr, ast.Call)
+            and isinstance(item.context_expr.func, ast.Attribute)
+            and item.context_expr.func.attr == "_meter_refusals"
+            for item in node.items
+        ):
+            guarded.update(id(inner) for inner in ast.walk(node))
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        function = node.func
+        into_meter = (
+            isinstance(function, ast.Attribute)
+            and function.attr in entries
+            and isinstance(function.value, ast.Name)
+            and function.value.id == "meter"
+        ) or (isinstance(function, ast.Name) and function.id in guards)
+        if into_meter:
+            found.append(node.lineno)
+            assert id(node) in guarded, f"openai_gateway.py:{node.lineno}"
+    assert found, "no call into the meter was found"

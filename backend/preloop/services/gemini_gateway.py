@@ -57,21 +57,20 @@ def _gemini_origin_details(event: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _as_gemini_denial(exc: ModelGatewayAPIError) -> ModelGatewayAPIError:
-    """Render a budget, policy, allowance or rate limit denial in the Gemini shape.
+    """Render a budget, policy or rate limit denial in the Gemini shape.
 
     The Gemini routes run on the OpenAI Responses path, so its denials carry
     ``provider="openai"``. Budget denials become ``429 RESOURCE_EXHAUSTED``
     with ``x-should-retry: false``, policy denials ``403
     PERMISSION_DENIED`` and rate limits ``429 RESOURCE_EXHAUSTED`` (#1447).
-    A ``402``, which is how a used hosted allowance is refused, keeps its
-    status and message inside the Gemini envelope. Every other error is
-    returned unchanged.
+    Every other error is returned unchanged. A hosted meter refusal arrives
+    here in the Gemini shape already (``client_protocol``).
     """
     if exc.provider == "gemini":
         return exc
     if is_budget_denial(exc):
         return reraise_as_budget_denial(exc, "gemini")
-    if exc.status_code not in (402, 403, 429):
+    if exc.status_code not in (403, 429):
         return exc
     rendered = ModelGatewayAPIError(
         provider="gemini",
@@ -128,6 +127,8 @@ class _GeminiClosingStream:
 
 class GeminiGatewayService(OpenAIGatewayService):
     """Translate Gemini REST requests onto the shared gateway backend."""
+
+    client_protocol = "gemini"
 
     def __init__(
         self,

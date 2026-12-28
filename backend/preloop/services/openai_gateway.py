@@ -1590,6 +1590,9 @@ class OpenAIGatewayService:
     # __new__ construction (tests, factories) skips __init__. Default keeps
     # release_db_for_wait from crashing on a missing attribute.
     _owns_db_session: bool = False
+    # The protocol the client speaks when it is not the one a request is
+    # sent with. The Gemini service translates onto the OpenAI path.
+    client_protocol: Optional[GatewayProvider] = None
     _claude_setup_token: bool = False
     _claude_copied_expiry_ms: Optional[int] = None
     # The agent hold this service last settled, what the open one covers in
@@ -7183,7 +7186,10 @@ class OpenAIGatewayService:
         headers.update(routing)
         from preloop.services.hosted_spend_guard import guard_unmetered_hosted_call
 
-        guard_unmetered_hosted_call(ai_model, account_id=self.auth_context.account_id)
+        with self._meter_refusals("openai"):
+            guard_unmetered_hosted_call(
+                ai_model, account_id=self.auth_context.account_id
+            )
         self._refuse_unbounded_agent_call()
         self._codex_transport_meta = {"transport": "http"}
         # Resolved while the DB phase is still open (account override).
@@ -8821,7 +8827,10 @@ class OpenAIGatewayService:
         """
         from preloop.services.hosted_spend_guard import guard_unmetered_hosted_call
 
-        guard_unmetered_hosted_call(ai_model, account_id=self.auth_context.account_id)
+        with self._meter_refusals("anthropic"):
+            guard_unmetered_hosted_call(
+                ai_model, account_id=self.auth_context.account_id
+            )
         self._refuse_unbounded_agent_call()
         self.release_db_for_wait()
 
@@ -8894,7 +8903,10 @@ class OpenAIGatewayService:
         """
         from preloop.services.hosted_spend_guard import guard_unmetered_hosted_call
 
-        guard_unmetered_hosted_call(ai_model, account_id=self.auth_context.account_id)
+        with self._meter_refusals("anthropic"):
+            guard_unmetered_hosted_call(
+                ai_model, account_id=self.auth_context.account_id
+            )
         self._refuse_unbounded_agent_call()
         self.release_db_for_wait()
         client = _anthropic_passthrough_http_client()
@@ -9497,18 +9509,21 @@ class OpenAIGatewayService:
             self._prepare_agent_attempt(ai_model, body, "max_output_tokens")
             self.release_db_for_wait(ai_model)
             meter = get_plugin_manager().get_service("hosted_spend")
-            call = (
-                meter.prepare_native(
-                    self.db,
-                    account_id=self.auth_context.account_id,
-                    model=ai_model,
-                    body=body,
-                    url=url,
-                    owns_session=self._owns_db_session,
+            # ``with`` adds no frame: the meter still sees this one as its
+            # caller, which is how it knows who sends the native body.
+            with self._meter_refusals("openai"):
+                call = (
+                    meter.prepare_native(
+                        self.db,
+                        account_id=self.auth_context.account_id,
+                        model=ai_model,
+                        body=body,
+                        url=url,
+                        owns_session=self._owns_db_session,
+                    )
+                    if meter is not None
+                    else None
                 )
-                if meter is not None
-                else None
-            )
             self._bind_agent_hosted_call(ai_model, call)
             return (
                 call.invoke(_perform, stream=False) if call is not None else _perform()
@@ -9592,18 +9607,21 @@ class OpenAIGatewayService:
             self._prepare_agent_attempt(ai_model, body, "max_output_tokens")
             self.release_db_for_wait(ai_model)
             meter = get_plugin_manager().get_service("hosted_spend")
-            call = (
-                meter.prepare_native(
-                    self.db,
-                    account_id=self.auth_context.account_id,
-                    model=ai_model,
-                    body=body,
-                    url=url,
-                    owns_session=self._owns_db_session,
+            # ``with`` adds no frame: the meter still sees this one as its
+            # caller, which is how it knows who sends the native body.
+            with self._meter_refusals("openai"):
+                call = (
+                    meter.prepare_native(
+                        self.db,
+                        account_id=self.auth_context.account_id,
+                        model=ai_model,
+                        body=body,
+                        url=url,
+                        owns_session=self._owns_db_session,
+                    )
+                    if meter is not None
+                    else None
                 )
-                if meter is not None
-                else None
-            )
             self._bind_agent_hosted_call(ai_model, call)
             try:
                 response = _perform(call)
@@ -10746,7 +10764,7 @@ class OpenAIGatewayService:
             from preloop.plugins import get_plugin_manager
 
             meter = get_plugin_manager().get_service("hosted_spend")
-            try:
+            with self._meter_refusals(provider):
                 reservation = (
                     meter.prepare(
                         self.db,
@@ -10758,12 +10776,6 @@ class OpenAIGatewayService:
                     if meter is not None
                     else None
                 )
-            except ModelGatewayAPIError as exc:
-                # The meter does not know which protocol the client speaks.
-                refusal = exc.for_provider(provider)
-                if refusal is exc:
-                    raise
-                raise refusal from exc
             self._bind_agent_hosted_call(ai_model, reservation)
             if reservation is not None:
                 return reservation.invoke(_completion, stream=stream)
@@ -10920,17 +10932,18 @@ class OpenAIGatewayService:
             from preloop.plugins import get_plugin_manager
 
             meter = get_plugin_manager().get_service("hosted_spend")
-            reservation = (
-                meter.prepare(
-                    self.db,
-                    account_id=self.auth_context.account_id,
-                    model=ai_model,
-                    kwargs=kwargs,
-                    owns_session=self._owns_db_session,
+            with self._meter_refusals("openai"):
+                reservation = (
+                    meter.prepare(
+                        self.db,
+                        account_id=self.auth_context.account_id,
+                        model=ai_model,
+                        kwargs=kwargs,
+                        owns_session=self._owns_db_session,
+                    )
+                    if meter is not None
+                    else None
                 )
-                if meter is not None
-                else None
-            )
             self._bind_agent_hosted_call(ai_model, reservation)
             if reservation is not None:
                 return reservation.invoke(_embedding, stream=False)
@@ -14936,6 +14949,30 @@ class OpenAIGatewayService:
             measured = self._agent_usage.cost(self._agent_rates)
         charge = Decimal(str(measured)) if measured is not None else None
         return charge if charge is not None and charge.is_finite() else None
+
+    @contextmanager
+    def _meter_refusals(self, provider: GatewayProvider) -> Iterator[None]:
+        """Answer a hosted meter refusal in the protocol the client speaks.
+
+        The meter is not told which route a request came in on and builds
+        every refusal for one protocol. Every call into it runs inside this
+        block, so that a client is never answered in another route's format.
+
+        Args:
+            provider: The protocol of the route, unless the service itself
+                translates from another one (``client_protocol``).
+
+        Raises:
+            ModelGatewayAPIError: The meter's refusal, with its status,
+                message, code and error class unchanged.
+        """
+        try:
+            yield
+        except ModelGatewayAPIError as exc:
+            refusal = exc.for_provider(self.client_protocol or provider)
+            if refusal is exc:
+                raise
+            raise refusal from exc
 
     def _bind_agent_hosted_call(self, model: GatewayModel, call: Any) -> None:
         """Bind an agent hold only to the meter's own physical reservation."""
