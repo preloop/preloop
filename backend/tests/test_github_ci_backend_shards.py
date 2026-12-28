@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 import tomllib
 from types import ModuleType
@@ -78,6 +79,47 @@ def test_backend_shards_partition_before_collection() -> None:
     assert "always()" not in str(coverage_upload.get("if", ""))
     assert backend["env"]["COVERAGE_FILE"] == "coverage-data.${{ matrix.group }}"
     assert backend["env"]["PRELOOP_DISABLE_TELEMETRY"] == "true"
+
+
+def test_subscription_cli_is_prebuilt_only_for_its_shard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    plan = tmp_path / "plan.json"
+    plan.write_text(
+        json.dumps(
+            {
+                "shards": [
+                    {"files": ["backend/tests/services/test_subscription_handback.py"]},
+                    {"files": ["backend/tests/test_other.py"], "go": True},
+                ]
+            }
+        )
+    )
+    command = [
+        sys.executable,
+        str(REPO_ROOT / "scripts/run_backend_shard.py"),
+        "shard-needs",
+        "--plan",
+        str(plan),
+        "--group",
+    ]
+    for group, expected in (("1", "true"), ("2", "false")):
+        output.write_text("")
+        subprocess.run([*command, group], capture_output=True, text=True, check=True)
+        assert f"subscription_cli={expected}" in output.read_text().splitlines()
+
+    steps = load_ci_jobs()["test-backend"]["steps"]
+    names = [step.get("name") for step in steps]
+    build = names.index("Build CLI for subscription tests")
+    assert names.index("Set up Go for CLI integration fixtures") < build
+    assert build < names.index("Run tests")
+    step = steps[build]
+    assert step["if"] == "steps.needs.outputs.subscription_cli == 'true'"
+    assert step["working-directory"] == "cli"
+    assert 'go build -o "$binary" ./cmd/preloop' in step["run"]
+    assert 'printf \'PRELOOP_TEST_CLI=%s\\n\' "$binary" >> "$GITHUB_ENV"' in step["run"]
 
 
 def test_shards_load_one_prepared_schema_and_can_do_without_it() -> None:
