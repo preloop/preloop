@@ -553,11 +553,10 @@ describe('AccountView', () => {
     const element = await fixture<AccountView>(
       html`<account-view></account-view>`
     );
-    await waitUntil(() => !(element as any)._loading);
-    await element.updateComplete;
-    const summary = element.shadowRoot!.querySelector(
-      '[data-testid="billing-summary"]'
-    )!;
+    const billingSummary = () =>
+      element.shadowRoot!.querySelector('[data-testid="billing-summary"]');
+    await waitUntil(billingSummary, 'the billing summary should render');
+    const summary = billingSummary()!;
     expect(summary.textContent).to.contain('Pro Plan');
     expect(summary.querySelector('a')!.getAttribute('href')).to.equal(
       '/console/settings/plan'
@@ -1413,8 +1412,11 @@ describe('AccountView', () => {
     const element = await fixture<AccountView>(
       html`<account-view></account-view>`
     );
-    await waitUntil(() => !(element as any)._loading, 'load');
-    await element.updateComplete;
+    await waitUntil(
+      () =>
+        element.shadowRoot!.querySelector('[data-testid="billing-summary"]'),
+      'the initial billing summary should render'
+    );
     const before = summaryGets();
 
     window.dispatchEvent(new Event(BILLING_SUBSCRIPTION_CHANGED));
@@ -1454,16 +1456,24 @@ describe('AccountView', () => {
 
   it('ignores a composed child event: only a window dispatch refreshes', async () => {
     fetchStub = createFetchStub({ billing: true });
+    const initial = Promise.withResolvers<Response>();
+    fetchStub
+      .withArgs('/api/v1/billing/summary', sinon.match.any)
+      .onFirstCall()
+      .returns(initial.promise);
     const element = await fixture<AccountView>(
       html`<account-view></account-view>`
     );
-    await waitUntil(() => !(element as any)._loading, 'load');
-    await element.updateComplete;
-    const card = element.shadowRoot!.querySelector('.current-plan');
-    expect(card, 'expected the current plan card').to.exist;
+    await waitUntil(() =>
+      copy(element).includes('Loading subscription details')
+    );
+    initial.resolve(json({ subscription: { status: 'active' } }));
+    const currentPlan = () =>
+      element.shadowRoot!.querySelector('[data-testid="billing-summary"]');
+    await waitUntil(currentPlan, 'the current plan should render');
     const before = summaryGets();
 
-    card!.dispatchEvent(
+    currentPlan()!.dispatchEvent(
       new CustomEvent(BILLING_SUBSCRIPTION_CHANGED, {
         bubbles: true,
         composed: true,
