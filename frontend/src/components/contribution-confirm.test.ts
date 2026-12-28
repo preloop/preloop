@@ -11,6 +11,7 @@ import type {
 import type { ContributionConfirm } from './contribution-confirm';
 import {
   handoverAddress,
+  refusalText,
   type Proposal,
   type ContributionResult,
 } from './contribution-result';
@@ -1149,6 +1150,12 @@ describe('Private contribution review and verified receipts', () => {
         'You declined on GitHub. Nothing was published.'
       );
       expect(find<HTMLInputElement>(el, 'input').value).to.equal(row.title);
+      // A place of the week taken meanwhile is said in the same way.
+      expect(
+        refusalText({ ...row, refusal: { reason: 'weekly_issues' } })
+      ).to.equal(
+        'You published three issues this week. Nothing was published.'
+      );
       refusal = null;
       action(el, 'Retry')!.click();
       await later(clock!, el);

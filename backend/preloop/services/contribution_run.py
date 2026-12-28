@@ -151,10 +151,43 @@ def publishing(state: dict[str, Any]) -> contribution_app.App | None:
     return contribution_app.app() if state.get("publish") else None
 
 
+def _waiting(row: models.Contribution, now: datetime) -> bool:
+    """Whether GitHub may still answer for the code this row waits on."""
+    if row.status != AUTHORIZING:
+        return False
+    waiting = row.result.get("grant")
+    if waiting:
+        return contribution_app.pending(waiting, now)
+    # The code was not issued yet. It is asked for on the next check.
+    asked = row.result.get("authorizing_at")
+    return bool(
+        asked
+        and datetime.fromisoformat(asked)
+        + timedelta(seconds=contribution_app.MAX_SECONDS)
+        > now
+    )
+
+
 def _counts(
-    db: Session, user: models.User, now: datetime, skip: UUID | None
+    db: Session,
+    user: models.User,
+    now: datetime,
+    skip: UUID | None,
+    reserved: bool = True,
 ) -> tuple[int, int]:
-    """Count this person's runs of the last day and issues of the last week."""
+    """Count this person's runs of the last day and issues of the last week.
+
+    Args:
+        db: Session to read with.
+        user: The person.
+        now: The time of the count.
+        skip: A row that does not count against itself.
+        reserved: Also count issues that wait for the person's code on
+            GitHub, so that confirming several drafts cannot pass the limit.
+
+    Returns:
+        The runs and the issues.
+    """
     runs = issues = 0
     week = now - timedelta(days=7)
     for row in contribution.activity(db, user, week):
@@ -163,12 +196,12 @@ def _counts(
         started = row.result.get("run_at")
         if started and datetime.fromisoformat(started) > now - timedelta(days=1):
             runs += 1
+        if row.review.get("kind") != "issue":
+            continue
         published = row.result.get("published_at")
-        if (
-            row.review.get("kind") == "issue"
-            and published
-            and datetime.fromisoformat(published) > week
-        ):
+        if published and datetime.fromisoformat(published) > week:
+            issues += 1
+        elif reserved and _waiting(row, now):
             issues += 1
     return runs, issues
 
@@ -472,7 +505,11 @@ def confirm(
         row.result = {**row.result, "run_at": now.isoformat(), "refusal": None}
     else:
         row.status = AUTHORIZING
-        row.result = {**row.result, "refusal": None}
+        row.result = {
+            **row.result,
+            "refusal": None,
+            "authorizing_at": now.isoformat(),
+        }
     row.confirmed_at = now
     contribution.save(db, row)
     db.commit()
@@ -506,7 +543,7 @@ def _approve_change(
     ):
         raise HTTPException(422, PRIVATE)
     row.status = AUTHORIZING
-    row.result = {**row.result, "refusal": None}
+    row.result = {**row.result, "refusal": None, "authorizing_at": now.isoformat()}
     contribution.save(db, row)
     db.commit()
     return True
@@ -532,15 +569,66 @@ def discard(db: Session, row: models.Contribution, status: str) -> None:
 
 
 def expire(db: Session, row: models.Contribution) -> bool:
-    """Discard a prepared change nobody approved in time.
+    """Discard a prepared change nobody approved or published in time.
+
+    A change whose second approval was given but whose code was never
+    entered on GitHub is discarded at the same moment.
 
     Returns:
         True when the files were discarded now.
     """
-    if row.status != CHANGE_READY or row.expires_at > datetime.now(UTC):
+    held = row.status == CHANGE_READY or (
+        row.status == AUTHORIZING and "diff" in (row.result.get("prepared") or {})
+    )
+    if not held or row.expires_at > datetime.now(UTC):
         return False
     discard(db, row, "expired")
     return True
+
+
+def lapse(db: Session, row: models.Contribution) -> bool:
+    """Return an authorisation nobody finished to the review.
+
+    The code can no longer be entered, so nothing can be published with it.
+    The approved text or change stays for another try.
+
+    Returns:
+        True when the row went back to the review now.
+    """
+    if row.status != AUTHORIZING or _waiting(row, datetime.now(UTC)):
+        return False
+    _back(db, row, "expired")
+    return True
+
+
+def audit(db: Session, row: models.Contribution, status: str, **details: Any) -> None:
+    """Record one step of a publication in the account's audit log.
+
+    Args:
+        db: A session that holds the row. The caller commits.
+        row: The contribution.
+        status: ``pending`` before the write, then ``success`` once what is
+            public was read back, ``refused`` or ``failed``.
+        **details: What is known at this step. Never a credential.
+    """
+    crud_audit_log.log_action(
+        db,
+        account_id=row.account_id,
+        user_id=row.user_id,
+        action="contribution.publish",
+        resource_type="contribution",
+        resource_id=str(row.id),
+        status=status,
+        conversation_id=row.conversation_id,
+        details={
+            "kind": row.review.get("kind"),
+            "repository": row.review.get("repository"),
+            "github_id": row.result.get("github_id"),
+            "github_login": row.result.get("login"),
+            **details,
+        },
+        commit=False,
+    )
 
 
 def _finish(db: Session, row: models.Contribution, status: str, **facts: Any) -> None:
@@ -752,7 +840,8 @@ def _back(
     result = {
         key: value
         for key, value in row.result.items()
-        if key not in ("grant", "published_at", "blobs", "files_digest")
+        if key
+        not in ("grant", "published_at", "blobs", "files_digest", "authorizing_at")
     }
     row.result = {**result, "refusal": {"reason": reason, "steps": list(steps)}}
     row.status = CHANGE_READY if pull else "draft"
@@ -852,7 +941,7 @@ def _publish(
     if not row or row.status != AUTHORIZING:
         return
     try:
-        _authorize(db, row, policy)
+        _, _, user, _ = _authorize(db, row, policy)
     except HTTPException:
         _back(db, row, "access")
         return
@@ -863,23 +952,14 @@ def _publish(
         _back(db, row, "change")
         return
     now = datetime.now(UTC)
-    crud_audit_log.log_action(
-        db,
-        account_id=row.account_id,
-        user_id=row.user_id,
-        action="contribution.publish",
-        resource_type="contribution",
-        resource_id=str(row.id),
-        status="success",
-        conversation_id=row.conversation_id,
-        details={
-            "kind": request.kind,
-            "repository": request.repository,
-            "github_id": who.github_id,
-            "github_login": who.login,
-        },
-        commit=False,
-    )
+    # The person's row is locked here, so two publications of one person
+    # cannot both take the last place of the week.
+    if (
+        request.kind == "issue"
+        and _counts(db, user, now, row.id, reserved=False)[1] >= WEEKLY_ISSUES
+    ):
+        _back(db, row, "weekly_issues")
+        return
     # The last checkpoint before a write. The code that led here is gone and
     # who published is on record, so a lost answer can be read back later.
     row.result = {
@@ -892,12 +972,15 @@ def _publish(
     }
     row.status = PENDING
     contribution.save(db, row)
+    # An attempt, not a publication: success is recorded once it is read back.
+    audit(db, row, "pending")
     db.commit()
     try:
         opened = github.publish(known, grant, who, request, files, http)
     except github.RefusedError as exc:
         row = contribution.by_operation(db, request_id)
         if row and row.status == PENDING:
+            audit(db, row, "refused", reason=exc.reason)
             _back(db, row, exc.reason, exc.steps)
         return
     except (github.UncertainError, ValueError):

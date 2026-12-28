@@ -114,13 +114,18 @@ def enabled() -> bool:
 
 
 def app() -> App | None:
-    """Return the app this installation publishes with, or None when off.
+    """Return the app this installation publishes with, or None when off."""
+    return reader() if enabled() else None
 
+
+def reader() -> App | None:
+    """Return the configured app and destination, whatever the switch says.
+
+    Reading the public state of what was already published needs no
+    permission to publish more, so it goes on after publishing is turned off.
     A setting that does not look like GitHub's own values turns publishing
     off rather than sending a person's authorisation somewhere unexpected.
     """
-    if not enabled():
-        return None
     client_id = os.getenv(CLIENT_ID, "").strip() or DEFAULT_CLIENT_ID
     slug = os.getenv(APP_SLUG, "").strip() or DEFAULT_APP_SLUG
     number = os.getenv(APP_ID, "").strip() or str(DEFAULT_APP_ID)

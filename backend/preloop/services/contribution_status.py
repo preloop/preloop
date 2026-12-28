@@ -78,7 +78,7 @@ def github_forge(
         The current state, ``mismatch`` when what is public is not what was
         approved, or None when nothing new can be said.
     """
-    known = contribution_app.app()
+    known = contribution_app.reader()
     if not known or known.repository != request.repository:
         return None
     read = facts.get("observed_at")
@@ -336,7 +336,7 @@ def reconcile(
 ) -> None:
     """Refresh one confirmed operation from an independent read only."""
     row = contribution.by_operation(db, request_id)
-    if row and runs.expire(db, row):
+    if row and (runs.expire(db, row) or runs.lapse(db, row)):
         return
     if (
         not row
@@ -374,6 +374,7 @@ def reconcile(
                 row.status = "failed"
                 row.result = {**row.result, "refusal": {"reason": "mismatch"}}
                 contribution.save(db, row)
+                runs.audit(db, row, "failed", reason="mismatch")
                 db.commit()
             return
         if source is None:
@@ -444,6 +445,9 @@ def record(
         _milestones(row, facts, now)
     if event:
         facts["signal_sequence"] = event.sequence
+    if "forge_sequence" not in row.result and row.result.get("published_at"):
+        # The first independent read of what this server published.
+        runs.audit(db, row, "success", number=source.opened.number)
     if row.result != facts or row.status != status:
         row.result = facts
         row.status = status
@@ -643,7 +647,6 @@ def monitor_check(app: FastAPI) -> Callable[[], Awaitable[None]] | None:
     It never starts a run and never publishes. It reads the state of what is
     public and discards prepared changes nobody approved in time.
     """
-    from preloop.services.builtin_conversation import instance_enabled
     from preloop.services.db_executor import run_db_async
 
     cursor: UUID | None = None
@@ -652,7 +655,9 @@ def monitor_check(app: FastAPI) -> Callable[[], Awaitable[None]] | None:
         """Walk all requests, including closed issues and previously live builds."""
         nonlocal cursor
         host = configured(app)
-        if not instance_enabled() or not (host.forge or contribution_app.app()):
+        # Reading what is public and discarding what nobody approved go on
+        # after publishing is turned off. Only new publications stop.
+        if not (host.forge or contribution_app.reader()):
             return
         batch = await run_db_async(lambda db: contribution.observations(db, cursor, 32))
         for request_id in batch:

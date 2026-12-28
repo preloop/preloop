@@ -21,6 +21,7 @@ from preloop.services import (
     contribution_publisher as public,
     contribution_run as runs,
 )
+from preloop.services.contribution_status import monitor_check
 from tests.services.contribution_case import (
     API,
     BASE,
@@ -96,19 +97,24 @@ def test_issue_is_published_as_the_person_and_read_back(case: Case) -> None:
     case.confirm(waiting)
     case.check(waiting)
     assert len(github.issues) == 1
-    record = case.fx.db.scalars(
+    records = case.fx.db.execute(
         text(
-            "SELECT details FROM audit_log WHERE action = 'contribution.publish' "
-            "AND resource_id = :id"
+            "SELECT status, details FROM audit_log "
+            "WHERE account_id = :account AND action = 'contribution.publish' "
+            "AND resource_id = :id ORDER BY timestamp, id LIMIT 5"
         ),
-        {"id": draft["id"]},
-    ).one()
-    assert record == {
+        {"account": case.fx.user.account_id, "id": draft["id"]},
+    ).all()
+    who = {
         "kind": "issue",
         "repository": "preloop/preloop",
         "github_id": 4242,
         "github_login": "octo-person",
     }
+    assert [tuple(record) for record in records] == [
+        ("pending", who),
+        ("success", {**who, "number": 101}),
+    ]
 
 
 def test_no_token_survives_the_publication(
@@ -849,3 +855,178 @@ def test_public_text_and_commits_carry_no_account_data(case: Case) -> None:
         if value:
             assert value not in opened["branch"]
             assert value not in contribution_github.COMMIT_MESSAGE
+
+
+def _monitor(case: Case, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Return the background pass, bound to the fixture's one transaction."""
+
+    async def local(operation: Any) -> Any:
+        return operation(case.fx.db)
+
+    monkeypatch.setattr("preloop.services.db_executor.run_db_async", local)
+    check = monitor_check(case.fx.app)
+    assert check
+    return check
+
+
+def _steps(case: Case, view: dict[str, Any]) -> list[tuple[str, Any, Any]]:
+    """Read what the audit log says about one contribution, oldest first."""
+    rows = case.fx.db.execute(
+        text(
+            "SELECT status, details->>'reason', details->>'number' FROM audit_log "
+            "WHERE account_id = :account AND action = 'contribution.publish' "
+            "AND resource_id = :id ORDER BY timestamp, id LIMIT 20"
+        ),
+        {"account": case.fx.user.account_id, "id": view["id"]},
+    ).all()
+    return [tuple(row) for row in rows]
+
+
+def test_issues_that_wait_for_a_code_count_against_the_week(case: Case) -> None:
+    """Confirming several drafts cannot pass the limit, nor can a race."""
+    github = case.github
+    for number in range(2):
+        assert case.published("issue", title=f"Request {number}")["status"] == "opened"
+    third = case.draft(kind="issue", via="person", title="Third request")
+    fourth = case.draft(kind="issue", via="person", title="Fourth request")
+    assert fourth["id"] != third["id"] and fourth["funding"]["blocked"] is None
+    waiting = case.confirm(third)
+    assert waiting["status"] == "authorizing"
+    # The third holds the last place while GitHub waits for the code.
+    case.confirm(fourth, 409)
+    again = case.draft(kind="issue", via="person", title="Fifth request")
+    assert again["funding"]["blocked"] == "weekly_issues"
+    # Two confirmations at the same instant: both wait for a code.
+    row = case.row(fourth)
+    row.status, row.confirmed_at = "authorizing", datetime.now(UTC)
+    row.result = {**row.result, "authorizing_at": datetime.now(UTC).isoformat()}
+    journal.save(case.fx.db, row)
+    case.fx.db.commit()
+    assert case.enter_code(waiting)["status"] == "opened"
+    assert case.check(case.read(fourth))["authorization"]["user_code"]
+    refused = case.enter_code(case.read(fourth))
+    assert refused["status"] == "draft"
+    assert refused["refusal"]["reason"] == "weekly_issues"
+    assert len(github.issues) == 3
+    assert [call.path for call in github.writes()].count(
+        "/repos/preloop/preloop/issues"
+    ) == 3
+
+
+@pytest.mark.asyncio
+async def test_an_authorisation_nobody_finished_is_cleared_in_the_background(
+    case: Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Files and codes do not outlive their time when nobody comes back."""
+    check = _monitor(case, monkeypatch)
+    approved = case.confirm(case.confirm(case.draft(kind="pull", via="person")))
+    assert approved["status"] == "authorizing"
+    case.check(approved)
+    assert case.row(approved).result["grant"]
+    await check()
+    assert case.row(approved).result["prepared"]["files"]
+    # The code ran out and nobody looked: back to the change, without it.
+    row = case.row(approved)
+    past = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+    row.result = {**row.result, "grant": {**row.result["grant"], "expires_at": past}}
+    journal.save(case.fx.db, row)
+    case.fx.db.commit()
+    await check()
+    row = case.row(approved)
+    assert row.status == "change_ready" and "grant" not in row.result
+    assert row.result["refusal"]["reason"] == "expired"
+    # Approved again and left: after a day the files are gone as well.
+    again = case.confirm(case.read(approved))
+    assert again["status"] == "authorizing"
+    row = case.row(approved)
+    row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    journal.save(case.fx.db, row)
+    case.fx.db.commit()
+    await check()
+    row = case.row(approved)
+    assert row.status == "expired"
+    assert "files" not in row.result["prepared"] and "grant" not in row.result
+    assert "diff" not in row.result["prepared"]
+    # An issue whose code nobody entered stops holding a place of the week.
+    waiting = case.confirm(case.draft(kind="issue", via="person"))
+    row = case.row(waiting)
+    row.result = {**row.result, "grant": {**row.result["grant"], "expires_at": past}}
+    journal.save(case.fx.db, row)
+    case.fx.db.commit()
+    await check()
+    row = case.row(waiting)
+    assert row.status == "draft" and row.result["refusal"]["reason"] == "expired"
+    assert not case.github.writes()
+
+
+@pytest.mark.asyncio
+async def test_turning_publishing_off_keeps_reading_and_discarding(
+    case: Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only new publications stop. What is public is still followed."""
+    from preloop.services import contribution_status
+
+    check = _monitor(case, monkeypatch)
+    github = case.github
+    issue = case.published("issue")
+    ready = case.confirm(case.draft(kind="pull", via="person"))
+    assert ready["status"] == "change_ready"
+    monkeypatch.setenv(contribution_app.SWITCH, "false")
+    assert contribution_app.app() is None and contribution_app.reader()
+    monkeypatch.setattr(contribution_status, "REREAD", {})
+    monkeypatch.setattr(contribution_github, "_quiet_until", 0.0)
+    github.issues[101].update(state="closed", state_reason="completed")
+    row = case.row(ready)
+    row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    journal.save(case.fx.db, row)
+    seen = case.row(issue)
+    old = (datetime.now(UTC) - timedelta(days=2)).isoformat()
+    seen.result = {**seen.result, "observed_at": old}
+    journal.save(case.fx.db, seen)
+    case.fx.db.commit()
+    before = len(github.writes())
+    await check()
+    assert case.row(issue).status == "closed"
+    assert case.row(ready).status == "expired"
+    assert "files" not in case.row(ready).result["prepared"]
+    # Nothing new can be published meanwhile.
+    off = case.draft(kind="issue", via="person", title="While it is off")
+    assert off["path"] == "browser"
+    assert len(github.writes()) == before
+    assert not any(call.authorized for call in github.calls[-3:])
+
+
+def test_the_audit_log_tells_an_attempt_from_a_publication(case: Case) -> None:
+    """Success is recorded only once what is public was read back."""
+    github = case.github
+    opened = case.published("issue")
+    assert _steps(case, opened) == [
+        ("pending", None, None),
+        ("success", None, "101"),
+    ]
+    # GitHub refuses: an attempt and a refusal, and no success.
+    github.on_destination = False
+    refused = case.enter_code(
+        case.confirm(case.draft(kind="issue", via="person", title="Refused one"))
+    )
+    assert refused["refusal"]["reason"] == "not_allowed"
+    assert _steps(case, refused) == [
+        ("pending", None, None),
+        ("refused", "not_allowed", None),
+    ]
+    # What is public differs from what was approved: a failure, no success.
+    github.on_destination = True
+    github.store_body = "Something else"
+    github.limited = True
+    lost = case.enter_code(
+        case.confirm(case.draft(kind="issue", via="person", title="Changed one"))
+    )
+    assert lost["status"] == "publication_pending"
+    github.limited = False
+    assert case.later(lost)["status"] == "failed"
+    assert _steps(case, lost) == [
+        ("pending", None, None),
+        ("failed", "mismatch", None),
+    ]
+    for step in _steps(case, opened) + _steps(case, refused) + _steps(case, lost):
+        assert github.token not in json.dumps(step)

@@ -249,12 +249,14 @@ OBSERVABLE = (
 def observations(db: Session, after: UUID | None, limit: int) -> Sequence[UUID]:
     """Walk signed operations in bounded primary-key pages, including rollbacks.
 
-    A change that waits for its second approval is walked too, so its files
-    are discarded when nobody approved them in time.
+    A change that waits for its second approval, and anything that waits for
+    the person's code on GitHub, is walked too: its files are discarded when
+    nobody approved or published them in time, and a code nobody entered
+    stops holding the row.
     """
     query = select(Proposal.id).where(
         Proposal.confirmed_at.is_not(None),
-        Proposal.status.in_((*OBSERVABLE, "change_ready")),
+        Proposal.status.in_((*OBSERVABLE, "change_ready", "authorizing")),
     )
     if after is not None:
         query = query.where(Proposal.id > after)

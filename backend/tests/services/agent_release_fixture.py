@@ -688,6 +688,17 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
     ),
     "publishing: ceiling and limits refuse before anything starts": (
         (PUBLISHING, "test_ceiling_and_limits_refuse_before_anything_starts"),
+        (PUBLISHING, "test_issues_that_wait_for_a_code_count_against_the_week"),
+    ),
+    "publishing: an unfinished authorisation is cleared in the background": (
+        (
+            PUBLISHING,
+            "test_an_authorisation_nobody_finished_is_cleared_in_the_background",
+        ),
+        (PUBLISHING, "test_turning_publishing_off_keeps_reading_and_discarding"),
+    ),
+    "publishing: the audit log tells an attempt from a publication": (
+        (PUBLISHING, "test_the_audit_log_tells_an_attempt_from_a_publication"),
     ),
     "publishing: what is public is read back and never sent again": (
         (PUBLISHING, "test_a_published_text_or_head_that_differs_shows_no_link"),

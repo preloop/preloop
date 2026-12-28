@@ -158,6 +158,7 @@ export function refusalText(row: Proposal): string {
       wrong_app: 'GitHub did not accept the authorisation.' + nothing,
       authorization: 'GitHub did not accept the authorisation.' + nothing,
       not_allowed: 'GitHub refused this for your account.' + nothing,
+      weekly_issues: 'You published three issues this week.' + nothing,
       github: 'GitHub did not answer.' + nothing + ' Try again.',
       steps: 'One more step on GitHub, then try again.' + nothing,
     }[reason] ?? 'This can no longer be published. Start again.' + nothing
