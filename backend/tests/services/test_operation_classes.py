@@ -56,7 +56,12 @@ from preloop.utils.permissions import require_permission
 def schema() -> dict[str, Any]:
     """Read the repository contract independently of the reviewed route table."""
     path = Path(__file__).resolve().parents[3] / "openapi.yaml"
-    document: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
+    source = path.read_text(encoding="utf-8")
+    document: dict[str, Any]
+    if hasattr(yaml, "CSafeLoader"):
+        document = yaml.load(source, Loader=yaml.CSafeLoader)
+    else:
+        document = yaml.safe_load(source)
     return document
 
 

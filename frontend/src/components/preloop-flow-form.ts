@@ -1,3 +1,4 @@
+import './repository-context-preview';
 import './flow-choice-list';
 import { canBindRepository } from './jira-repository-binding';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
@@ -2728,6 +2729,20 @@ export class PreloopFlowForm extends LitElement {
                   }}
                 ></sl-input>
               </div>
+              ${
+                this.flow.id &&
+                repo.project_id &&
+                !repo.repository_url &&
+                new URLSearchParams(location.search).get(
+                  'repository-context'
+                ) === 'preview'
+                  ? html`<repository-context-preview
+                      .flowId=${this.flow.id}
+                      .primaryId=${repo.project_id}
+                      .projects=${this.repositoryProjects}
+                    ></repository-context-preview>`
+                  : nothing
+              }
               <sl-button
                 data-remove-repository
                 variant="danger"

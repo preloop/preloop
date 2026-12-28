@@ -41292,6 +41292,53 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/flows/{flow_id}/repository-context/preview:
+    post:
+      tags:
+      - Flows
+      summary: Preview Repository Context
+      description: Check proposed read-only sources for one saved primary without
+        granting access.
+      operationId: preview_repository_context_api_v1_flows__flow_id__repository_context_preview_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Proposal'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Preview Repository Context Api V1 Flows  Flow Id  Repository
+                  Context Preview Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/{flow_id}/review-grant:
     get:
       tags:
@@ -104311,6 +104358,37 @@ components:
       type: object
       title: ProofRequest
       description: Exactly one authenticator or recovery proof.
+    Proposal:
+      properties:
+        primary_id:
+          type: string
+          format: uuid
+          title: Primary Id
+        mode:
+          type: string
+          enum:
+          - manual
+          - event
+          title: Mode
+        primary_commit:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Primary Commit
+        sources:
+          items:
+            $ref: '#/components/schemas/Source'
+          type: array
+          maxItems: 4
+          title: Sources
+      additionalProperties: false
+      type: object
+      required:
+      - primary_id
+      - mode
+      - sources
+      title: Proposal
+      description: A candidate for one primary. Empty sources preserve ordinary operation.
     ProposalCounts:
       properties:
         total:
@@ -106733,6 +106811,32 @@ components:
         window really contained no rows" (the exact confusion behind "reprice
 
         examined 0 rows" on large windows).'
+    RequiredRead:
+      properties:
+        path:
+          type: string
+          maxLength: 240
+          title: Path
+        start:
+          anyOf:
+          - type: integer
+            maximum: 32768.0
+            minimum: 1.0
+          - type: 'null'
+          title: Start
+        end:
+          anyOf:
+          - type: integer
+            maximum: 32768.0
+            minimum: 1.0
+          - type: 'null'
+          title: End
+      additionalProperties: false
+      type: object
+      required:
+      - path
+      title: RequiredRead
+      description: One file or an inclusive, one-based range of lines.
     ResolvedVerificationPolicy:
       properties:
         mode:
@@ -119050,6 +119154,57 @@ components:
       - message
       title: SlackTestResponse
       description: Whether Slack accepted the test message.
+    Source:
+      properties:
+        project_id:
+          type: string
+          format: uuid
+          title: Project Id
+        alias:
+          type: string
+          pattern: ^[a-z][a-z0-9_-]{0,31}$
+          title: Alias
+        roots:
+          items:
+            type: string
+            maxLength: 240
+          type: array
+          maxItems: 8
+          minItems: 1
+          title: Roots
+        required:
+          items:
+            $ref: '#/components/schemas/RequiredRead'
+          type: array
+          maxItems: 16
+          title: Required
+          default: []
+        kind:
+          type: string
+          enum:
+          - fixed
+          - gitlink
+          - sha1_file
+          title: Kind
+        commit:
+          type: string
+          title: Commit
+        path:
+          anyOf:
+          - type: string
+            maxLength: 240
+          - type: 'null'
+          title: Path
+      additionalProperties: false
+      type: object
+      required:
+      - project_id
+      - alias
+      - roots
+      - kind
+      - commit
+      title: Source
+      description: Every source must resolve, even one without additional read obligations.
     SpawnRequest:
       properties:
         parent_session_id:
