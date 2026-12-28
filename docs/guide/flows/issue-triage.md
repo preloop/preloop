@@ -114,8 +114,9 @@ on its existing snapshot-only path, and omitting `expected_revision` and
 must not be mixed with `description`, `status`, `priority`, `assignee`, `labels` or
 reactions; such a call is rejected rather than half applied.
 
-The triage write requires the existing `edit_issues` permission and follows normal
-MCP availability and approval rules. Account, project, tracker and execution
+The triage write follows normal MCP availability and approval rules. A person also
+needs the existing `edit_issues` permission. An agent that signs in with its own
+managed credential holds no role, so its tool selection decides. Account, project, tracker and execution
 identity come from authenticated stored records. An execution created for triage
 can write only its bound issue, using the assessed revision and unchanged project
 policy and flow configuration. Broad `update_issue` metadata writes are rejected

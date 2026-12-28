@@ -39,7 +39,7 @@ from preloop.api.common import (
 )
 
 from preloop.api.endpoints.issues import (
-    create_issue as api_create_issue,
+    create_issue_unchecked as api_create_issue,
     extract_label_strings,
 )
 from preloop.api.loop_safety import run_db_off_loop
@@ -1201,10 +1201,8 @@ async def _require_issue_edit(*, db: Session, current_user: models.User) -> None
 
 
 @require_permission("create_issues", agents_use_selection=True)
-async def _require_pull_request_create(
-    *, db: Session, current_user: models.User
-) -> None:
-    """Use the issue creation grant to open pull requests."""
+async def _require_issue_create(*, db: Session, current_user: models.User) -> None:
+    """Apply the REST issue creation permission; pull requests use it too."""
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(
             db, current_user, "create_issues", agents_use_selection=True
@@ -1554,7 +1552,7 @@ def _triage_execution_id(db: Session, current_user: Any) -> str | None:
     return str(execution_id) if controlled else None
 
 
-@require_permission("edit_issues")
+@require_permission("edit_issues", agents_use_selection=True)
 async def _apply_authorized_issue_triage(
     *,
     db: Session,
@@ -1725,6 +1723,7 @@ async def create_issue(
         )
     if not current_user:
         raise HTTPException(status_code=401, detail="Not authenticated")
+    await _require_issue_create(db=db, current_user=current_user)
     project_obj = crud_project.get_by_slug_or_identifier(
         db, slug_or_identifier=project, account_id=str(current_user.account_id)
     )
@@ -3993,7 +3992,7 @@ async def create_pull_request(
     from preloop.schemas.mcp import CreatePullRequestResponse
 
     db, current_user = await _get_authenticated_user(get_http_request().headers)
-    await _require_pull_request_create(db=db, current_user=current_user)
+    await _require_issue_create(db=db, current_user=current_user)
 
     # Parse project identifier
     project_path = project
