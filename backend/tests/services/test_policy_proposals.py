@@ -1441,7 +1441,9 @@ def test_resubmit_scoped_conflict(
     assert client.post(f"{ROOT}/{new['id']}/apply").status_code == 200
 
 
+@pytest.mark.parametrize("version", [1, 2])
 def test_scoped_previous_release(
+    version: int,
     caller: UserContext,
     client: TestClient,
     test_user: models.User,
@@ -1487,7 +1489,7 @@ def test_scoped_previous_release(
     with monkeypatch.context() as previous:
         previous.setattr(RuleChange, "model_dump", previous_dump)
         previous.setattr(
-            "preloop.api.endpoints.policy_proposals.SCOPED_REVIEW_VERSION", 1
+            "preloop.api.endpoints.policy_proposals.SCOPED_REVIEW_VERSION", version
         )
         submitted = client.post(ROOT, json={"scoped_rule": draft})
     assert submitted.status_code == 201, submitted.text
@@ -1767,7 +1769,9 @@ def test_review_effect_and_feedback(
     )
 
 
+@pytest.mark.parametrize("removed", [False, True])
 def test_review_deny_to_allow(
+    removed: bool,
     caller: UserContext,
     client: TestClient,
     test_user: models.User,
@@ -1798,7 +1802,9 @@ def test_review_deny_to_allow(
     )
     rule = rules["tool_rules"]["pay_lookup"][0]
     app.dependency_overrides[get_current_active_user] = lambda: test_user
-    draft.update(rule_id=rule["id"], action="allow")
+    from preloop.models.crud.access_request import digest
+
+    draft.update(rule_id=rule["id"], rule_revision=digest(rule), action="allow")
     assert client.post(ROOT, json={"scoped_rule": draft}).status_code == 201
     app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
     [review] = client.get(ROOT).json()
@@ -1806,6 +1812,67 @@ def test_review_deny_to_allow(
     [group] = review["effect"]["groups"]
     assert group["before"] == "Blocked"
     assert group["after"] == "Explicitly allowed"
+
+    # A second edit wins review while the first is still pending.
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    draft.update(action="deny", description="Updated restriction", remove=removed)
+    other = client.post(ROOT, json={"scoped_rule": draft}).json()["id"]
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
+    assert client.post(f"{ROOT}/{other}/apply").status_code == 200
+    pid = review["id"]
+    failed = client.post(f"{ROOT}/{pid}/apply")
+    assert failed.status_code == 409
+    if removed:
+        assert failed.headers.get("X-Rule-Unavailable") == "true"
+        [conflict] = client.get(ROOT).json()
+        assert conflict["rule_unavailable"]
+        app.dependency_overrides[get_current_active_user] = lambda: test_user
+        [own] = client.get(ROOT + "/mine").json()
+        assert own["rule_unavailable"] and not own["can_resubmit"]
+        assert "reopen_rule" not in own
+        assert client.post(f"{ROOT}/{pid}/resubmit").status_code == 409
+        draft.update(remove=False, action="allow")
+        assert (
+            client.post(ROOT, json={"scoped_rule": draft, "replaces": pid}).status_code
+            == 409
+        )
+        assert client.get(ROOT + "/mine").json() == [own]
+        return
+    assert failed.headers.get("X-Rule-Changed") == "true"
+    [conflict] = client.get(ROOT).json()
+    assert conflict["rule_changed"] and "reopen_rule" not in conflict
+    assert (
+        client.post(
+            f"{ROOT}/{pid}/decline", json={"reason": "Reopen the rule."}
+        ).status_code
+        == 200
+    )
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    [own] = client.get(ROOT + "/mine").json()
+    assert not own["can_resubmit"]
+    assert own["reopen_rule"]["action"] == "allow"
+    assert own["reopen_rule"]["rule_id"] == rule["id"]
+    assert "rule_revision" not in own["reopen_rule"]
+    assert client.post(f"{ROOT}/{pid}/resubmit").status_code == 409
+    refreshed = crud_account.get(db_session, id=test_user.account_id)
+    assert refreshed
+    latest = get_subject_governance(
+        refreshed.meta_data, subject_type="members", subject_id=str(test_user.id)
+    )["tool_rules"]["pay_lookup"][0]
+    # The rule changed between the editor read and the replacement POST.
+    draft.update(action="allow")
+    stale = client.post(ROOT, json={"scoped_rule": draft, "replaces": pid})
+    assert stale.status_code == 409
+    assert client.get(ROOT + "/mine").json() == [own]
+    draft.update(rule_revision=digest(latest))
+    body = {"scoped_rule": draft, "replaces": pid}
+    wrong = {**body, "scoped_rule": {**draft, "rule_id": str(uuid4())}}
+    assert client.post(ROOT, json=wrong).status_code == 409
+    replacement = client.post(ROOT, json=body)
+    assert replacement.status_code == 201, replacement.text
+    assert client.post(ROOT, json=body).status_code == 409
+    [pending] = client.get(ROOT + "/mine").json()
+    assert pending["id"] == replacement.json()["id"]
 
 
 @pytest.mark.asyncio
@@ -2026,3 +2093,97 @@ def test_scoped_ask_effect(
     assert not review["summary"]["impact_unknown"]
     assert not review["summary"]["loosens"]
     assert effect["caller_approves"] == (kind == "member")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_same_tool_conditional_proposals(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+    app: FastAPI,
+    reverse: bool,
+) -> None:
+    """Append independent CEL rules in either order and reject stale edits."""
+    from preloop.models.crud import crud_account, crud_mcp_tool
+    from preloop.services.subject_governance import get_subject_governance
+    from tests.api.test_effective_access import _server
+    from tests.permission_helpers import grant_permission
+
+    monkeypatch.setattr(
+        "preloop.utils.permissions.members_have_full_access", lambda: False
+    )
+    member = crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            username="proposer",
+            email="proposer@example.com",
+            is_active=True,
+        ),
+    )
+    for permission in (
+        "view_tools",
+        "view_policies",
+        "propose_rule_changes",
+        "view_approvals",
+        "decide_approvals",
+    ):
+        grant_permission(db_session, member, permission)
+    vars(member)["_auth_session_digest"] = "console"
+    vars(test_user)["_auth_session_digest"] = "owner"
+    server = _server(db_session, test_user.account_id)
+    tool = "COMPOSIO_MULTI_EXECUTE_TOOL"
+    crud_mcp_tool.replace_inventory(
+        db_session,
+        server_id=server.id,
+        tools=[
+            dict(name=tool, input_schema={"type": "object"}, discovered_at="2026-01-01")
+        ],
+    )
+    db_session.commit()
+
+    def propose(action: str, operation: str, rule_id: str | None = None) -> str:
+        """Queue a rule for the same member and upstream tool."""
+        app.dependency_overrides[get_current_active_user] = lambda: member
+        draft = dict(
+            ids=[f"{server.id}/{tool}"],
+            member_only=True,
+            member_id=str(member.id),
+            rule_id=rule_id,
+            action=action,
+            member_decides=action == "require_approval",
+            condition_expression=f'args.tools[0].tool_slug == "{operation}"',
+        )
+        result = client.post(ROOT, json={"scoped_rule": draft})
+        assert result.status_code == 201, result.text
+        return f"{ROOT}/{result.json()['id']}/apply"
+
+    proposals = [propose("allow", "READ"), propose("require_approval", "WRITE")]
+    overlapping = propose("deny", "READ")
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    for url in reversed(proposals) if reverse else proposals:
+        applied = client.post(url)
+        assert applied.status_code == 200, applied.text
+        assert applied.json()["status"] == "applied"
+
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account
+    rules = get_subject_governance(
+        account.meta_data, subject_type="members", subject_id=str(member.id)
+    )["tool_rules"][f"pay_{tool}"]
+    assert len({r["id"] for r in rules}) == 2
+    assert [r["priority"] for r in rules] == [0, 1]
+    assert {r["action"]: r["condition_expression"] for r in rules} == {
+        "allow": 'args.tools[0].tool_slug == "READ"',
+        "require_approval": 'args.tools[0].tool_slug == "WRITE"',
+    }
+    assert client.post(overlapping).status_code == 409
+    first = propose("deny", "REMOVE", rules[0]["id"])
+    stale = propose("deny", "MODIFY", rules[0]["id"])
+    sibling = propose("deny", "CREATE", rules[1]["id"])
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    assert client.post(first).status_code == 200
+    assert client.post(stale).status_code == 409
+    assert client.post(sibling).status_code == 200
