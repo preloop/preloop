@@ -771,6 +771,8 @@ AGENT_FRAMING_TOKENS = 4096
 #: its tools and the account's facts, plus the message. Too little would let a
 #: turn start, and wait for a workspace, that its first request cannot pay for.
 AGENT_OPENING_BYTES = 24576
+#: What the source of Preloop adds to it: how to use it, and three file tools.
+AGENT_SOURCE_BYTES = 4096
 
 _OUTPUT_LIMIT_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 #: Request fields whose whole effect on the prompt is their own text.
@@ -973,8 +975,13 @@ def opening_agent_cost(
         override: The account's own price for it, if any.
         message: The person's words, once they are known.
     """
+    from preloop.services import agent_source
+
+    opening = AGENT_OPENING_BYTES
+    if agent_source.available():
+        opening += AGENT_SOURCE_BYTES
     return maximum_agent_cost(
-        model, {"instructions": " " * AGENT_OPENING_BYTES + message}, override
+        model, {"instructions": " " * opening + message}, override
     )
 
 

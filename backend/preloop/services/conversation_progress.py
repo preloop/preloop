@@ -62,6 +62,7 @@ TOOL_NAMES = {
     "preloop_assess": "check what is possible here",
     "preloop_guide": "prepare the steps for you",
     "preloop_propose_contribution": "draft a public issue",
+    "preloop_source": "read Preloop\u2019s source",
 }
 _TOOL = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}\Z")
 
