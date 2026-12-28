@@ -61,6 +61,29 @@ The detailed schema is defined using SQLAlchemy models within the `preloop.model
 Schema migrations are managed using Alembic within `preloop.models`.
 
 
+## Reading one runtime session
+
+`preloop.services.session_summary_read` reads the session and its usage in
+the caller's transaction. The session CRUD layer checks the account and
+private session ancestry before joining usage and flow metadata. A missing
+or hidden session returns the same 404. The read neither commits nor starts
+a separate database session.
+
+- Explorer routes authorize the reader and pass the cost decision to
+  `read_session_report`. The report carries the projected summary and the
+  history bounds for related reads. Interactions and timeline entries retain
+  their own ordering and pagination.
+- Optimization checks the reporting window again after reading its internal
+  usage inputs. A change in the plan can deny analysis.
+- Session controls check the action permission first. They can still operate
+  on sessions outside the reporting window. The session end response uses
+  the operator's cost permission. Broadcasts always withhold spend.
+
+Session CRUD owns lifecycle writes, gateway accounting records usage, and
+flow CRUD owns flow definitions. Account deletion cascades to sessions and
+flows. Usage rows can survive with null account, session, flow or execution
+references. An empty usage history does not establish a known price.
+
 ## Keep database work off the event loop
 
 Keep synchronous CRUD and password/credential work off the API event loop.

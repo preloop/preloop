@@ -39,17 +39,7 @@ def test_over_quota_optimization_keeps_deterministic_results() -> None:
     prefix = "preloop.services.session_optimization."
     with ExitStack() as stack:
         stack.enter_context(
-            patch(
-                prefix + "crud_runtime_session.get_account_session_summary",
-                return_value={},
-            )
-        )
-        stack.enter_context(patch(prefix + "require_session_history"))
-        stack.enter_context(
-            patch(
-                prefix + "RuntimeSessionExplorerService._summary_row_to_schema",
-                return_value=SimpleNamespace(),
-            )
+            patch(prefix + "read_optimization_summary", return_value=SimpleNamespace())
         )
         stack.enter_context(
             patch(prefix + "should_degrade_gateway_analytics", return_value=True)
