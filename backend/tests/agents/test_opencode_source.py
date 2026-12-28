@@ -252,6 +252,38 @@ def test_an_oversized_archive_is_refused(
     assert not list(root.iterdir())
 
 
+def test_this_repository_fits_with_room_to_grow(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git packs this checkout as GitHub does. Half of each limit has to do."""
+    checkout = Path(opencode.__file__).resolve().parents[3]
+    git = ["git", "-C", str(checkout)]
+    head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True)
+    if head.returncode or not (checkout / ".git").exists():
+        pytest.skip("Not a checkout of the public repository")
+    commit = head.stdout.strip()
+    packed = subprocess.run(
+        [*git, "archive", "--format=tar.gz", f"--prefix=preloop-{commit}/", commit],
+        capture_output=True,
+        check=True,
+    ).stdout
+    for name in ("DOWNLOAD_BYTES", "UNPACKED_BYTES", "ENTRIES"):
+        limit = f"SOURCE_{name}"
+        monkeypatch.setattr(driver, limit, getattr(driver, limit) // 2)
+    driver.unpack_source(io.BytesIO(packed).read, commit, root, time.monotonic() + 60)
+    for tree in driver.SOURCE_TREES:
+        assert any(path.is_file() for path in (root / tree).rglob("*")), tree
+    for name in (
+        *driver.SOURCE_FILES,
+        "backend/preloop/agents/opencode_conversation.py",
+        "docs/architecture/flows.md",
+        "helm/preloop/values.yaml",
+        "helm/preloop/templates/_helpers.tpl",
+    ):
+        assert (root / name).is_file(), name
+    assert not list(root.rglob("CLAUDE.md")) + list(root.rglob("AGENTS.md"))
+
+
 def test_the_source_comes_from_the_public_repository_at_that_commit(
     root: Path, wanted: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
