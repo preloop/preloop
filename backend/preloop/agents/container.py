@@ -1072,6 +1072,12 @@ K8S_TERMINAL_LOG_TAIL_LINES = _WORST_CASE_EMISSION_LINES + 2000
 # one of present | absent | too_large | error | uploaded | unavailable |
 # skipped. A non-numeric fourth token is a reason (plaintext_disabled).
 ARTIFACT_STREAM_LINE_PREFIX = "PRELOOP_ARTIFACT_"
+#: Following a pod log: when silence means the connection may be dead, how much
+#: already seen log to ask for again (clocks differ), and how to keep trying.
+LOG_READ_TIMEOUT_SECONDS = 120
+LOG_REOPEN_OVERLAP_SECONDS = 30
+LOG_REOPEN_MAX_DELAY_SECONDS = 15.0
+LOG_REOPEN_ATTEMPTS = 10
 
 # Environment variable carrying the original (unwrapped) agent script when the
 # Kubernetes artifact-emission wrapper is applied.
@@ -4894,6 +4900,117 @@ class ContainerAgentExecutor(AgentExecutor):
         message = self._format_kubernetes_pod_wait_message(pod)
         return LogLine(message, key=f"wait/{message}")
 
+    async def _follow_pod_log(self, pod_name: str, pod: Any):
+        """
+        Follow the agent container's log until the container has finished.
+
+        A followed log can end while the container still runs: the node can run
+        out of file watches, a proxy can close the connection, or the network can
+        stop passing data. The server reports none of these as an error. So the
+        log is opened again until it was read once after the container finished.
+
+        Args:
+            pod_name: Name of the pod
+            pod: The pod as last read, with its container status
+
+        Yields:
+            Each log line once, in order
+        """
+        stamped = StampedLines()
+        last: tuple[datetime, int] | None = None
+        failures = 0
+        delay = 1.0
+        while True:
+            finished = self._agent_container_finished(pod)
+            options: Dict[str, Any] = {}
+            if last is not None:
+                # The API takes only an age, so ask for a little more and skip it.
+                age = (datetime.now(timezone.utc) - last[0]).total_seconds()
+                options["since_seconds"] = max(int(age), 0) + LOG_REOPEN_OVERLAP_SECONDS
+                stamped = StampedLines()
+            progressed = False
+            try:
+                response = await self._k8s_core_api.read_namespaced_pod_log(
+                    name=pod_name,
+                    namespace=self.agent_namespace,
+                    container="agent",  # The main container, not the init container
+                    follow=True,
+                    timestamps=True,
+                    _preload_content=False,  # Required for streaming
+                    # A quiet agent is normal. Silence only means "open it again".
+                    _request_timeout=(
+                        CLUSTER_LOOKUP_TIMEOUT_SECONDS,
+                        LOG_READ_TIMEOUT_SECONDS,
+                    ),
+                    **options,
+                )
+                try:
+                    async for raw in response.content:
+                        line = map_line(
+                            stamped.read(raw.decode("utf-8", errors="replace")),
+                            str.rstrip,
+                        )
+                        at, place = (
+                            getattr(line, "at", None),
+                            getattr(line, "place", None),
+                        )
+                        if at is not None and place is not None:
+                            if last is not None and (at, place) <= last:
+                                continue
+                            last = (at, place)
+                            progressed = True
+                        # Skip empty lines and the artifact emission block (base64
+                        # result/evidence payload): noise for live viewers. The
+                        # capture path reads it from the pod log afterwards.
+                        if line and not line.startswith(ARTIFACT_STREAM_LINE_PREFIX):
+                            yield line
+                finally:
+                    release = getattr(response, "close", None)
+                    if callable(release):
+                        closing = release()
+                        if inspect.isawaitable(closing):
+                            await closing
+                failures = 0
+                if finished:
+                    return
+            except (ApiException, aiohttp.ClientError, TimeoutError) as e:
+                if isinstance(e, ApiException) and e.status == 404 and last is None:
+                    raise
+                if isinstance(e, ApiException) and e.status == 404:
+                    return  # The pod was removed after its log had been read.
+                timed_out = isinstance(e, TimeoutError) and not finished
+                failures = 0 if progressed or timed_out else failures + 1
+                if failures >= LOG_REOPEN_ATTEMPTS:
+                    raise
+                self.logger.info(
+                    "Log of pod %s interrupted (%s), opening it again",
+                    pod_name,
+                    type(e).__name__,
+                )
+
+            try:
+                pod = await self._k8s_core_api.read_namespaced_pod(
+                    name=pod_name,
+                    namespace=self.agent_namespace,
+                    _request_timeout=CLUSTER_LOOKUP_TIMEOUT_SECONDS,
+                )
+            except (ApiException, aiohttp.ClientError, TimeoutError) as e:
+                if isinstance(e, ApiException) and e.status == 404:
+                    return
+                failures += 1
+                if failures >= LOG_REOPEN_ATTEMPTS:
+                    raise
+            if self._agent_container_finished(pod) and not failures:
+                continue  # Read what was written since, without waiting.
+            delay = 1.0 if progressed else min(delay * 2, LOG_REOPEN_MAX_DELAY_SECONDS)
+            await asyncio.sleep(delay)
+
+    @staticmethod
+    def _agent_container_finished(pod: Any) -> bool:
+        """Whether the pod's main container has ended, so its log is complete."""
+        statuses = pod.status.container_statuses
+        return bool(statuses and statuses[0].state.terminated)
+
     async def _stream_kubernetes_logs(self, job_name: str):
         """
         Stream logs from a Kubernetes Job's Pod in real-time.
@@ -4967,29 +5084,8 @@ class ContainerAgentExecutor(AgentExecutor):
                     yield f"[WARN] Kubernetes pod {pod_name} is not ready for log streaming"
                 return
 
-            # Stream logs with follow=True
-            response = await self._k8s_core_api.read_namespaced_pod_log(
-                name=pod_name,
-                namespace=self.agent_namespace,
-                container="agent",  # Specify the main container (not init container)
-                follow=True,
-                timestamps=True,
-                _preload_content=False,  # Required for streaming
-            )
-
-            # Read lines from the stream
-            stamped = StampedLines()
-            async for line in response.content:
-                decoded_line = map_line(
-                    stamped.read(line.decode("utf-8", errors="replace")), str.rstrip
-                )
-                if decoded_line and not decoded_line.startswith(
-                    ARTIFACT_STREAM_LINE_PREFIX
-                ):
-                    # Skip empty lines and the artifact emission block (base64
-                    # result/evidence payload) — noise for live viewers; the
-                    # capture path reads it from the pod log afterwards.
-                    yield decoded_line
+            async for line in self._follow_pod_log(pod_name, pod):
+                yield line
 
         except ApiException as e:
             if e.status == 404:

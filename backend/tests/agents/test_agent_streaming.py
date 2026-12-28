@@ -2,6 +2,8 @@
 
 from unittest.mock import AsyncMock, patch, MagicMock
 import pytest
+from aiohttp import ClientPayloadError
+from kubernetes_asyncio.client.rest import ApiException
 
 from preloop.agents.container import ContainerAgentExecutor
 
@@ -316,6 +318,128 @@ class TestKubernetesLogStreaming:
 
                     assert len(lines) > 0
                     assert "[WARN]" in lines[0] or "[ERROR]" in lines[0]
+
+
+class _Log:
+    """One answer of the log API: lines, then an ordinary end or an error."""
+
+    def __init__(self, *lines, error=None):
+        self.lines, self.error, self.closed = lines, error, False
+        self.content = self._read()
+
+    async def _read(self):
+        for line in self.lines:
+            yield line
+        if self.error:
+            raise self.error
+
+    def close(self):
+        self.closed = True
+
+
+def _stamp(second, text, nanos="000000001"):
+    return f"2026-12-28T11:59:{second:02d}.{nanos}Z {text}\n".encode()
+
+
+def _pod(finished):
+    pod = MagicMock()
+    pod.metadata.name = "agent-pod"
+    state = pod.status.container_statuses.__getitem__.return_value.state
+    state.running, state.terminated = not finished, finished
+    return pod
+
+
+async def _follow(executor, monkeypatch, logs, pods):
+    """Stream one job whose log API and pod status answer in the given order."""
+    sleep = AsyncMock()
+    monkeypatch.setattr("preloop.agents.container.asyncio.sleep", sleep)
+    core = AsyncMock()
+    core.list_namespaced_pod.return_value = MagicMock(items=[_pod(False)])
+    core.read_namespaced_pod.side_effect = pods
+    core.read_namespaced_pod_log.side_effect = logs
+    executor._k8s_core_api = core
+    monkeypatch.setattr(executor, "_init_kubernetes_clients", AsyncMock())
+    lines = [line async for line in executor.stream_logs("job")]
+    return [str(line) for line in lines], core, sleep
+
+
+class TestKubernetesLogReopening:
+    """A followed log that ends early is opened again while the agent runs."""
+
+    @pytest.mark.asyncio
+    async def test_log_that_ends_early_is_opened_again(self, k8s_executor, monkeypatch):
+        """The 2026-12-28 loss: the stream ended after the banner, without an error."""
+        logs = [
+            _Log(_stamp(0, "banner")),
+            _Log(_stamp(0, "banner"), _stamp(3, "git diff"), _stamp(4, "review")),
+            _Log(_stamp(4, "review"), _stamp(5, "done")),
+        ]
+        lines, core, _ = await _follow(
+            k8s_executor, monkeypatch, logs, [_pod(False), _pod(False), _pod(True)]
+        )
+        assert lines == ["banner", "git diff", "review", "done"]
+        calls = core.read_namespaced_pod_log.await_args_list
+        assert "since_seconds" not in calls[0].kwargs
+        assert all(call.kwargs["since_seconds"] >= 30 for call in calls[1:])
+        assert all(log.closed for log in logs)
+
+    @pytest.mark.asyncio
+    async def test_equal_lines_and_equal_stamps_are_kept_apart(
+        self, k8s_executor, monkeypatch
+    ):
+        same = [_stamp(1, "tick"), _stamp(1, "tick")]
+        logs = [
+            _Log(*same),
+            _Log(*same, _stamp(1, "tick"), _stamp(1, "tock", nanos="000000002")),
+        ]
+        lines, _, _ = await _follow(
+            k8s_executor, monkeypatch, logs, [_pod(False), _pod(True)]
+        )
+        assert lines == ["tick", "tick", "tick", "tock"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error", [TimeoutError(), ClientPayloadError("cut"), ApiException(status=500)]
+    )
+    async def test_broken_connection_is_not_the_end(
+        self, k8s_executor, monkeypatch, error
+    ):
+        logs = [_Log(_stamp(0, "a"), error=error), _Log(_stamp(0, "a"), _stamp(1, "b"))]
+        lines, _, _ = await _follow(
+            k8s_executor, monkeypatch, logs, [_pod(False), _pod(True)]
+        )
+        assert lines == ["a", "b"]
+
+    @pytest.mark.asyncio
+    async def test_finished_container_is_read_once(self, k8s_executor, monkeypatch):
+        lines, core, sleep = await _follow(
+            k8s_executor, monkeypatch, [_Log(_stamp(0, "all"))], [_pod(True)]
+        )
+        assert lines == ["all"]
+        assert core.read_namespaced_pod_log.await_count == 1
+        sleep.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_removed_pod_ends_the_log_quietly(self, k8s_executor, monkeypatch):
+        lines, _, _ = await _follow(
+            k8s_executor,
+            monkeypatch,
+            [_Log(_stamp(0, "a"))],
+            [_pod(False), ApiException(status=404)],
+        )
+        assert lines == ["a"]
+
+    @pytest.mark.asyncio
+    async def test_log_api_that_stays_down_is_reported(self, k8s_executor, monkeypatch):
+        lines, core, sleep = await _follow(
+            k8s_executor,
+            monkeypatch,
+            [ApiException(status=500)] * 20,
+            [_pod(False)] * 21,
+        )
+        assert len(lines) == 1 and lines[0].startswith("[ERROR] Failed to stream logs")
+        assert core.read_namespaced_pod_log.await_count == 10
+        assert max(call.args[0] for call in sleep.await_args_list) == 15.0
 
 
 class TestStreamLogsUnified:
