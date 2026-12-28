@@ -1067,6 +1067,9 @@ func setCodexSyncFlags(t *testing.T, serverURL string) func() {
 	FlagURL = serverURL
 	FlagToken = "test-token"
 	return func() {
+		// A sync that ran past its deadline still reads the flags and writes
+		// enrollment state.
+		sessionSubscriptionSyncs.Wait()
 		FlagURL = oldURL
 		FlagToken = oldToken
 	}

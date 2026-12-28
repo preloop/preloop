@@ -113,8 +113,24 @@ func (f *codexPullFixture) writeAuth(lastRefresh string) string {
 		f.t.Fatal(err)
 	}
 	path := filepath.Join(f.codexDir, "auth.json")
+	previous, statErr := os.Stat(path)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		f.t.Fatal(err)
+	}
+	if statErr != nil {
+		return path
+	}
+	// Linux takes file times from the kernel tick, so two writes a few
+	// milliseconds apart can carry the same one. Real logins never do.
+	written, err := os.Stat(path)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if !written.ModTime().After(previous.ModTime()) {
+		later := previous.ModTime().Add(time.Millisecond)
+		if err := os.Chtimes(path, later, later); err != nil {
+			f.t.Fatal(err)
+		}
 	}
 	return path
 }

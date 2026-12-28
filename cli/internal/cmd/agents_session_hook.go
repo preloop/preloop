@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -552,6 +553,11 @@ const sessionSubscriptionSyncBudget = 8 * time.Second
 // sessionSubscriptionSyncMax caps the sync itself on the session path.
 const sessionSubscriptionSyncMax = 4 * time.Second
 
+// sessionSubscriptionSyncs counts running syncs, including one whose hook
+// stopped waiting. The hook process exits without it; tests wait for it before
+// they restore what a sync reads.
+var sessionSubscriptionSyncs sync.WaitGroup
+
 // runSessionSubscriptionSync runs the subscription sync with a deadline of
 // whatever remains of the session hook budget (at most
 // sessionSubscriptionSyncMax, unless a new Codex login waits). When the
@@ -586,7 +592,7 @@ func runSessionSubscriptionSync(source string, started time.Time, prompt bool) (
 	defer cancel()
 	done := make(chan string, 1)
 	var sent atomic.Bool
-	go func() {
+	sessionSubscriptionSyncs.Go(func() {
 		var notice string
 		if codexPending {
 			notice = syncCodexOAuthBeforePrompt(budget, codexUnsent)
@@ -607,7 +613,7 @@ func runSessionSubscriptionSync(source string, started time.Time, prompt bool) (
 			}
 		}
 		done <- notice
-	}()
+	})
 	select {
 	case notice := <-done:
 		return notice
