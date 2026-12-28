@@ -45,7 +45,14 @@ import {
   type InboxRow,
 } from '../console-inbox-item';
 import { keepRefusal, refusedDecisions } from '../console-refusals';
-import { holdApproval, isHeld, onHeld, undoHeld } from '../approval-hold';
+import {
+  heldUntil,
+  holdApproval,
+  isHeld,
+  onHeld,
+  undoHeld,
+} from '../approval-hold';
+import './hold-countdown';
 import { deliberatePressesOnly } from '../utils/deliberate-press';
 import { currentConsoleSession } from '../console-session';
 import consoleStyles from '../styles/console-styles.css?inline';
@@ -1494,7 +1501,9 @@ export class InboxDecision extends LitElement {
   /** In place of the controls while an approval was not sent yet. */
   private renderUndo(): unknown {
     return html`<span class="undo" role="status"
-        >Approving. Nothing has run yet.</span
+        ><hold-countdown .until=${heldUntil(this.row!.id)}
+          >Approving</hold-countdown
+        >. Nothing has run yet.</span
       ><sl-button
         data-undo
         size="small"

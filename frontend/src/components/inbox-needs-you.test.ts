@@ -2573,6 +2573,8 @@ describe('Needs you: a saved read that the refresh changes', () => {
       html`<inbox-needs-you></inbox-needs-you>`
     );
     await waitUntil(() => el.shadowRoot!.querySelector('article[data-id]'));
+    // Somebody uses the page, so nothing may move under the pointer yet.
+    window.dispatchEvent(new Event('pointermove'));
     return el;
   };
 
@@ -2634,6 +2636,49 @@ describe('Needs you: a saved read that the refresh changes', () => {
       );
       expect(writes).to.deep.equal([]);
     });
+
+  it('closes the space of rows that went away once the page is left alone', async () => {
+    const el = await revisit();
+    const root = el.shadowRoot!;
+    const height = el.getBoundingClientRect().height;
+    // Every row was decided or dismissed elsewhere, and another one waits.
+    items = [row(4)];
+    open();
+    await waitUntil(() => root.querySelectorAll('article.stale').length === 3);
+    expect(el.getBoundingClientRect().height).to.equal(height);
+    root.querySelector<HTMLElement>('button.latest')!.focus();
+    await waitUntil(() => !root.querySelector('article.stale'), undefined, {
+      timeout: 4000,
+    });
+    expect(ids(el)).to.deep.equal(['failure:flow-4:tool_error']);
+    expect(root.querySelector('button.latest')).to.equal(null);
+    expect(el.getBoundingClientRect().height).to.be.lessThan(height);
+    // The focused control went away with the space: its row takes the focus.
+    await waitUntil(() => root.activeElement?.hasAttribute('data-id'));
+  });
+
+  it('closes only the space, and keeps a new request for Show latest beside one on show', async () => {
+    items = [approval, row(2), row(3)];
+    const el = await revisit();
+    const root = el.shadowRoot!;
+    items = [
+      approval,
+      {
+        ...approval,
+        id: 'approval:new',
+        title: 'Example worker asks to publish',
+        evidence: { ...approval.evidence, request_id: 'new' },
+      } as InboxRow,
+      row(3),
+    ];
+    open();
+    await waitUntil(() => root.querySelector('button.latest'));
+    await waitUntil(() => !root.querySelector('article.stale'), undefined, {
+      timeout: 4000,
+    });
+    expect(ids(el)).to.deep.equal(['approval:r1', 'failure:flow-3:tool_error']);
+    expect(root.querySelector('button.latest')).not.to.equal(null);
+  });
 
   for (const width of [390, 1440])
     it(`says how many requests wait when another one comes at ${width}`, async () => {
@@ -2765,6 +2810,27 @@ describe('Needs you: a saved read that the refresh changes', () => {
           null
         );
       });
+
+    it('leaves no empty box for a notice put away after a decision', async () => {
+      items = [approval, row(2), row(3), row(4)];
+      const el = await start();
+      const root = el.shadowRoot!;
+      await approve(el, 'approval:r1');
+      await waitUntil(() => ids(el).includes('failure:flow-4:tool_error'));
+      window.dispatchEvent(new Event('pointermove'));
+      root
+        .querySelector<HTMLElement>(
+          'article[data-id="failure:flow-2:tool_error"] .hide'
+        )!
+        .click();
+      await el.updateComplete;
+      expect(root.querySelector('article.stale')).to.equal(null);
+      expect(ids(el)).to.deep.equal([
+        'failure:flow-3:tool_error',
+        'failure:flow-4:tool_error',
+      ]);
+      expect(lines(el)).to.have.length(1);
+    });
 
     it('keeps the confirmation when nothing else waits', async () => {
       items = [approval];

@@ -48,7 +48,14 @@ import '../../components/spend-outlier-settings-dialog.ts';
 import { isTypingTarget } from '../../components/list-selection';
 import '../../components/inbox-decision';
 import '../../components/inbox-dismiss';
-import { holdApproval, isHeld, onHeld, undoHeld } from '../../approval-hold';
+import {
+  heldUntil,
+  holdApproval,
+  isHeld,
+  onHeld,
+  undoHeld,
+} from '../../approval-hold';
+import '../../components/hold-countdown';
 import { ignoreHeldKeys, typingRun } from '../../utils/deliberate-press';
 import '../../components/inbox-earlier';
 import {
@@ -3201,8 +3208,10 @@ export class InboxView extends LitElement {
     if (this.undoableBulk)
       return html`<div class="bulk" role="group" aria-label="Bulk decisions">
         <span role="status"
-          >Approving ${this.undoableBulk.length.toLocaleString()}. Nothing has
-          run yet.</span
+          ><hold-countdown .until=${heldUntil(this.undoableBulk[0])}
+            >Approving
+            ${this.undoableBulk.length.toLocaleString()}</hold-countdown
+          >. Nothing has run yet.</span
         >
         <sl-button
           size="small"

@@ -13,7 +13,14 @@ import {
   reportRefusal,
 } from '../../components/inbox-decision';
 import '../../components/work-case';
-import { holdApproval, isHeld, onHeld, undoHeld } from '../../approval-hold';
+import {
+  heldUntil,
+  holdApproval,
+  isHeld,
+  onHeld,
+  undoHeld,
+} from '../../approval-hold';
+import '../../components/hold-countdown';
 import { deliberatePressesOnly } from '../../utils/deliberate-press';
 import type { CaseStep, ChipTone } from '../../components/work-case';
 import {
@@ -189,7 +196,9 @@ export class ApprovalView extends AuthedElement {
         slot=${slot ?? nothing}
         role="status"
         data-testid="approving"
-        >Approving. Nothing has run yet.</span
+        ><hold-countdown .until=${heldUntil(`approval:${this.requestId}`)}
+          >Approving</hold-countdown
+        >. Nothing has run yet.</span
       ><sl-button
         slot=${slot ?? nothing}
         size="small"
