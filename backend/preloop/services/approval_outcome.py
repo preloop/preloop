@@ -1,6 +1,7 @@
 """Approval decisions returned to the calling agent."""
 
 import logging
+import re
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -10,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from preloop.models.crud.member_display import member_name
+from preloop.models.crud.member_display import INTERNAL_USERNAME, member_name
 from preloop.models import models
 from preloop.models.crud import crud_user
 from preloop.models.schemas.approval_request import utc_isoformat
@@ -90,8 +91,9 @@ def approval_user_label(
         user_id: The voter.
         shared: The reader may be outside the account, so never an address.
         prefer_email: Name the voter by the verified address. A person can
-            change their display name to another person's; an agent that is
-            told who answered needs the one that cannot be copied.
+            change their display name, or an address nobody verified, to
+            another person's. Without a verified address the voter is named by
+            username, or by member id when the username would mislead.
 
     Returns:
         The label, never a generated username.
@@ -104,8 +106,17 @@ def approval_user_label(
         with db.begin_nested():
             user = crud_user.get(db, id=UUID(str(user_id)), account_id=account_id)
             if user:
-                if prefer_email and user.email:
-                    return str(user.email)
+                if prefer_email:
+                    if user.email and user.email_verified:
+                        return str(user.email)
+                    username = str(user.username or "")
+                    if (
+                        username
+                        and "@" not in username
+                        and not re.fullmatch(INTERNAL_USERNAME, username, re.I)
+                    ):
+                        return username
+                    return f"member {user.id}"
                 name = member_name(user, fallback=fallback)
                 return fallback if shared and "@" in name else name
     except (ValueError, SQLAlchemyError) as exc:
