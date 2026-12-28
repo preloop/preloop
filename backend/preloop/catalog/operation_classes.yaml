@@ -1123,8 +1123,6 @@
   runtime_poll_api_v1_flow_conversations__conversation_id__runtime_get closed
 - W POST /api/v1/flow-conversations/{conversation_id}/runtime
   runtime_update_api_v1_flow_conversations__conversation_id__runtime_post
-- R GET /api/v1/flow-conversations/{conversation_id}/source
-  runtime_source_api_v1_flow_conversations__conversation_id__source_get closed
 - R GET /api/v1/flow-conversations/{conversation_id}/turns
   conversation_turns_api_v1_flow_conversations__conversation_id__turns_get content
 - R GET /api/v1/flow-executions/{execution_id}/lifecycle

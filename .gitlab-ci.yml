@@ -60,6 +60,7 @@ build:backend:
     - /kaniko/executor
       --context $CI_PROJECT_DIR
       --dockerfile $CI_PROJECT_DIR/Dockerfile
+      --build-arg PRELOOP_SOURCE_COMMIT=$CI_COMMIT_SHA
       --destination $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA
       "$@"
       --cache=true

@@ -4,14 +4,14 @@ Same rig as ``test_agent_guiding.py``. The scripted model is a function of what
 the tools returned. No test reaches a real model or provider.
 """
 
+import json
 import re
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 import pytest
 from preloop.models.crud import agent_settings as host_settings
-from preloop.models.crud import crud_flow, crud_flow_execution
+from preloop.models.crud import crud_flow
 from preloop.schemas.flow_conversation import RuntimeTurnUpdate
 from preloop.api.endpoints import flow_conversations as api
 from preloop.services import agent_answer, agent_setup, agent_source, capabilities
@@ -26,13 +26,58 @@ ROOT = Path(agent_source.__file__).resolve().parents[1]
 LIMITS = "(Source of this version: what the software can do.)"
 
 
+COMMIT = "a1" * 20
+
+
 @pytest.fixture
-def archive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """Make this server one whose image carries the source."""
-    path = tmp_path / "preloop-source.tar.gz"
-    path.write_bytes(b"synthetic archive")
-    monkeypatch.setattr(agent_source, "ARCHIVE", path)
-    return path
+def known(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make this server one that knows the public commit it runs."""
+    monkeypatch.setattr(agent_source, "COMMIT", COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("recorded", "manifest", "expected"),
+    [
+        (COMMIT, None, COMMIT),
+        (None, {"oss_sha": COMMIT, "version": "1.2.3"}, COMMIT),
+        ("b2" * 20, {"oss_sha": COMMIT}, "b2" * 20),
+        ("", {"oss_sha": COMMIT}, ""),
+        (None, None, ""),
+        (None, {"version": "1.2.3"}, ""),
+        (None, {"oss_sha": None}, ""),
+        (None, [], ""),
+        ("main", None, ""),
+        (COMMIT[:12], None, ""),
+        (f"{COMMIT}/../main", None, ""),
+        (COMMIT + "\n", None, ""),
+    ],
+)
+def test_only_a_full_commit_is_a_known_one(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    recorded: str | None,
+    manifest: Any,
+    expected: str,
+) -> None:
+    """A branch, a tag or a short form could name something else tomorrow."""
+    monkeypatch.delenv(agent_source.VARIABLE, raising=False)
+    if recorded is not None:
+        monkeypatch.setenv(agent_source.VARIABLE, recorded)
+    path = tmp_path / "EE-RELEASE.json"
+    if manifest is not None:
+        path.write_text(json.dumps(manifest))
+    assert agent_source.load_commit(path) == expected
+
+
+def test_the_image_records_its_commit_and_carries_no_source() -> None:
+    """The name in the recipe is the one the server reads."""
+    recipe = ROOT.parents[1] / "Dockerfile"
+    if not recipe.exists():
+        pytest.skip("Not a checkout of the public repository")
+    text = recipe.read_text()
+    name = agent_source.VARIABLE
+    assert f'ARG {name}=""\nENV {name}=${name}\n' in text
+    assert "preloop-source" not in text
 
 
 def _runtime(desk: Desk) -> dict[str, str]:  # noqa: F811
@@ -55,52 +100,36 @@ def _runtime(desk: Desk) -> dict[str, str]:  # noqa: F811
     return env
 
 
-def _fetch(desk: Desk, token: str, conversation: Any = None) -> Any:  # noqa: F811
-    """Ask for the source as the workspace does."""
-    assert desk.row
-    return desk.rig.client.get(
-        f"/api/v1/flow-conversations/{conversation or desk.row.id}/source",
-        headers={"Authorization": "Bearer " + token},
-    )
-
-
-def test_only_the_agents_own_workspace_gets_the_source(
+def test_only_the_agents_workspace_is_told_the_commit(
     desk: Desk,  # noqa: F811
-    archive: Path,
+    known: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The capability opens one fixed file, for this conversation while it runs."""
+    """A server without a known commit names none, so nothing is downloaded."""
     desk.open("Hello there.")
-    env = _runtime(desk)
-    assert env["PRELOOP_CONVERSATION_SOURCE"] == "1"
-    token = env["PRELOOP_CONVERSATION_TOKEN"]
-    given = _fetch(desk, token)
-    assert given.status_code == 200
-    assert given.content == b"synthetic archive"
-    assert _fetch(desk, "").status_code == 401
-    assert _fetch(desk, token, uuid4()).status_code == 401
-    # A person's own session is no workspace.
-    session = desk.rig.client.headers["Authorization"].removeprefix("Bearer ")
-    assert _fetch(desk, session).status_code == 401
-    archive.unlink()
-    assert _fetch(desk, token).status_code == 404
+    assert _runtime(desk)["PRELOOP_CONVERSATION_SOURCE"] == COMMIT
+    monkeypatch.setattr(agent_source, "COMMIT", "")
     assert "PRELOOP_CONVERSATION_SOURCE" not in _runtime(desk)
 
 
-def test_a_stopped_workspace_gets_nothing(
+def test_a_workspace_of_the_previous_release_gets_a_clean_no(
     desk: Desk,  # noqa: F811
-    archive: Path,
+    known: None,
 ) -> None:
-    """The capability ends with its run."""
+    """During a rolling deploy it still asks this server for an archive."""
     row = desk.open("Hello there.")
     token = _runtime(desk)["PRELOOP_CONVERSATION_TOKEN"]
-    run = crud_flow_execution.get(desk.rig.db, id=row.execution_id)
-    crud_flow_execution.update(desk.rig.db, db_obj=run, obj_in={"status": "STOPPED"})
-    assert _fetch(desk, token).status_code == 409
+    answer = desk.rig.client.get(
+        f"/api/v1/flow-conversations/{row.id}/source",
+        headers={"Authorization": "Bearer " + token},
+    )
+    assert answer.status_code == 404
 
 
 def test_the_instructions_follow_what_the_server_has(
     desk: Desk,  # noqa: F811
-    archive: Path,
+    known: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An agent without the source is not told to search it."""
     row = desk.open("Hello there.")
@@ -116,17 +145,23 @@ def test_the_instructions_follow_what_the_server_has(
         "What is not in it can still be in this edition",
         "names the file",
         "you open no pull request",
+        "at the exact commit this server runs",
+        "its documentation (docs) and its Helm chart (helm)",
+        "say in one sentence that you cannot read the source here, and go on",
     ):
         assert rule in told
     assert "{{conversation.message}}" in told and "{{agent.source}}" not in told
-    archive.unlink()
+    monkeypatch.setattr(agent_source, "COMMIT", "")
     host_settings.refresh(desk.rig.db, policy, flow)
-    assert "The source of Preloop" not in flow.prompt_template
+    told = " ".join(flow.prompt_template.split())
+    assert "Search it with grep" not in told
+    assert "You cannot read Preloop's source here." in told
+    assert "say so in one sentence and go on" in told
     assert "{{agent.source}}" not in flow.prompt_template
 
 
 def test_the_opening_amount_covers_the_source(
-    monkeypatch: pytest.MonkeyPatch, archive: Path
+    monkeypatch: pytest.MonkeyPatch, known: None
 ) -> None:
     """A turn never starts that its longer first request cannot pay for."""
     priced: list[int] = []
@@ -137,7 +172,7 @@ def test_the_opening_amount_covers_the_source(
 
     monkeypatch.setattr(budget, "maximum_agent_cost", price)
     budget.opening_agent_cost(None)
-    archive.unlink()
+    monkeypatch.setattr(agent_source, "COMMIT", "")
     budget.opening_agent_cost(None)
     assert priced[0] - priced[1] == budget.AGENT_SOURCE_BYTES
     assert len(host_settings.SOURCE_INSTRUCTIONS) < budget.AGENT_SOURCE_BYTES
@@ -169,7 +204,7 @@ def _model(found: str, looked_up: dict[str, Any], key: str) -> str:
 @pytest.mark.parametrize("on", [False, True])
 async def test_what_is_in_the_source_and_off_here_is_not_called_available(
     desk: Desk,  # noqa: F811
-    archive: Path,
+    known: None,
     monkeypatch: pytest.MonkeyPatch,
     on: bool,
 ) -> None:

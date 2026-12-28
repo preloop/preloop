@@ -387,7 +387,7 @@ def runtime_environment(db: Session, context: dict[str, Any]) -> dict[str, str]:
         extra["builtin_attempt"] = str(run.runtime_attempt_id)
         private["PRELOOP_CONVERSATION_BOUNDED"] = "1"
         if agent_source.available():
-            private["PRELOOP_CONVERSATION_SOURCE"] = "1"
+            private["PRELOOP_CONVERSATION_SOURCE"] = agent_source.COMMIT
     ttl = int(context.get("flow_timeout_seconds") or 86400) + 300
     token = jwt.encode(
         {

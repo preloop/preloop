@@ -353,7 +353,6 @@
   "GET /api/v1/flow-conversations": "deny",
   "GET /api/v1/flow-conversations/{conversation_id}": "deny",
   "GET /api/v1/flow-conversations/{conversation_id}/runtime": "deny",
-  "GET /api/v1/flow-conversations/{conversation_id}/source": "deny",
   "GET /api/v1/flow-conversations/{conversation_id}/turns": "deny",
   "GET /api/v1/flow-executions/{execution_id}/lifecycle": "deny",
   "GET /api/v1/flow-governor": "deny",

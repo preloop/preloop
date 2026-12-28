@@ -10,7 +10,8 @@ const PATHS = { read: "filePath", grep: "path", glob: "path" };
 // words go with every model request, so they are few.
 const ABOUT = {
   read:
-    "Read up to 200 lines of one file of Preloop's source, from line offset. " +
+    "Read up to 200 lines of one file of Preloop's source, documentation or " +
+    "Helm chart, from line offset. " +
     "Search first, then read around a match.",
   grep:
     "Search the text of Preloop's source with a regular expression. Returns " +
@@ -23,10 +24,12 @@ const READ_BYTES = 12_000;
 const TURN_BYTES = 60_000;
 const LISTED = 40;
 const LINE = 200;
-const WAIT_MS = 20_000;
+// Longer than the driver tries to download the tree.
+const WAIT_MS = 50_000;
 const ABSENT =
   "The source of Preloop is not available in this workspace. Do not conclude " +
-  "from this that something is missing in Preloop. Say that you could not look.";
+  "from this that something is missing in Preloop. Do not try again. Say in one " +
+  "sentence that you cannot read the source here, and go on with what you have.";
 const ENOUGH =
   "You have read as much of the source as one message allows. Answer from it, " +
   "and say what you did not look at.";
@@ -61,9 +64,12 @@ function shortened(tool, text, root) {
 
 /** Build the hooks for one source directory. */
 export function sourceTools(root, waitMs = WAIT_MS) {
+  let end = 0;
   const ready = async () => {
-    // The first call makes the driver fetch the tree. None runs on half of it.
-    for (const end = Date.now() + waitMs; ; ) {
+    // The first call makes the driver download the tree. None runs on half of it.
+    // All calls share one wait, so a lost download costs the time only once.
+    end ||= Date.now() + waitMs;
+    for (;;) {
       if (existsSync(`${root}/VERSION`)) return;
       if (existsSync(`${root}.failed`) || Date.now() > end) throw new Error(ABSENT);
       await new Promise((done) => setTimeout(done, 100));

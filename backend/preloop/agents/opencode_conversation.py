@@ -8,6 +8,7 @@ server. Control-plane messages and answers use an execution-scoped capability.
 from __future__ import annotations
 
 import contextlib
+import gzip
 import json
 import os
 import queue
@@ -19,9 +20,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
-import zlib
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 
 if TYPE_CHECKING or __package__:
@@ -67,8 +68,48 @@ PLUGIN_PACKAGE = "@opencode-ai/plugin"
 #: Where the Preloop agent reads the public source of Preloop. It is also the
 #: server's directory, so everything outside it is outside the project.
 SOURCE_ROOT = Path("/tmp/preloop-source")
-SOURCE_TIMEOUT_SECONDS = 30.0
+#: The public repository and no other. The commit the server runs follows.
+SOURCE_URL = "https://codeload.github.com/preloop/preloop/tar.gz/"
+#: For everything, a second attempt included. The file tools wait a little longer.
+SOURCE_SECONDS = 45.0
+SOURCE_STALL_SECONDS = 15.0
 SOURCE_ATTEMPTS = 2
+#: About three times what the repository has. Skipped files count as well.
+SOURCE_DOWNLOAD_BYTES = 150 * 1024 * 1024
+SOURCE_UNPACKED_BYTES = 500 * 1024 * 1024
+SOURCE_ENTRIES = 50_000
+SOURCE_FILE_BYTES = 1024 * 1024
+SOURCE_CHUNK = 128 * 1024
+#: Tells the file tools that the tree is whole.
+SOURCE_MARKER = "VERSION"
+SOURCE_FILES = frozenset(
+    (SOURCE_MARKER, "ARCHITECTURE.md", "README.md", "docker-compose.yml")
+)
+SOURCE_TREES = (
+    "backend/preloop",
+    "backend/presets",
+    "cli",
+    "docs",
+    "frontend/src",
+    "helm",
+    "runtime-plugins",
+)
+SOURCE_SUFFIXES = frozenset(
+    ".css .go .html .j2 .js .json .md .mjs .py .sh .toml .tpl .ts .txt .yaml "
+    ".yml".split()
+)
+#: Generated, vendored, tests and history: large, and no answer is only there.
+SOURCE_SKIPPED_DIRECTORIES = frozenset(
+    "__pycache__ build dist fixtures generated node_modules static test testdata "
+    "test-helpers tests vendor versions".split()
+)
+#: Not source, or a copy of what the agent reads through its own lookups. A
+#: file with instructions for coding agents would be taken as instructions.
+SOURCE_SKIPPED_FILES = frozenset(
+    "AGENTS.md CLAUDE.md CONTEXT.md GEMINI.md docs_index.json example_session.json "
+    "model_prices.json package-lock.json".split()
+)
+SOURCE_TEST_ENDINGS = (".test.ts", ".test.js", ".test.mjs", "_test.go")
 #: Set when the agent first uses one of the tools below. Most conversations
 #: never do, and they fetch nothing.
 SOURCE_WANTED = threading.Event()
@@ -118,37 +159,104 @@ def prepare_plugin_install() -> None:
 
 
 def offers_source() -> bool:
-    """Whether the server that started this workspace has the source for it."""
-    return os.environ.get("PRELOOP_CONVERSATION_SOURCE") == "1"
+    """Whether the server that started this workspace named a commit to read."""
+    return bool(os.environ.get("PRELOOP_CONVERSATION_SOURCE"))
 
 
-def unpack_source(stream: Any, root: Path) -> None:
-    """Put the archive's files below ``root``, the version marker last.
+class BoundedStream:
+    """Bytes that stop with an error past a size or a point in time."""
 
-    Only plain files with a path below the root are written. A search waits for
-    the marker, so it never sees a part of the tree.
+    def __init__(
+        self, read: Callable[[int], bytes], limit: int, deadline: float
+    ) -> None:
+        """Wrap ``read``, which may return less than it is asked for."""
+        self._read = read
+        self._left = limit
+        self._deadline = deadline
+
+    def read(self, size: int = -1) -> bytes:
+        """Read at most one chunk."""
+        if time.monotonic() > self._deadline:
+            raise TimeoutError("The source took too long")
+        data = self._read(min(size, SOURCE_CHUNK) if size > 0 else SOURCE_CHUNK)
+        self._left -= len(data)
+        if self._left < 0:
+            raise ValueError("The source is larger than expected")
+        return data
+
+
+def keeps_source(path: PurePosixPath) -> bool:
+    """Whether a file of the repository is source text the agent reads."""
+    name = path.name
+    if path.as_posix() in SOURCE_FILES:
+        return True
+    return (
+        any(path.is_relative_to(tree) for tree in SOURCE_TREES)
+        and not any(
+            part.startswith(".") or part in SOURCE_SKIPPED_DIRECTORIES
+            for part in path.parts[:-1]
+        )
+        and not name.startswith((".", "test_"))
+        and name not in SOURCE_SKIPPED_FILES
+        and not name.endswith(SOURCE_TEST_ENDINGS)
+        and path.suffix in SOURCE_SUFFIXES
+    )
+
+
+def unpack_source(
+    read: Callable[[int], bytes], commit: str, root: Path, deadline: float
+) -> None:
+    """Put the source text of one commit below ``root``, the marker last.
+
+    Only plain files are written. A path outside the commit's own directory
+    refuses the whole archive. The file tools wait for the marker, so a search
+    never sees a part of the tree.
 
     Args:
-        stream: The archive's bytes.
+        read: Reads the compressed archive.
+        commit: The commit it has to be of.
         root: The empty directory the live server already runs in.
+        deadline: When to give up, on the monotonic clock.
+
+    Raises:
+        ValueError: It is another commit, too large, or not what GitHub sends.
     """
     staging = root.with_name(root.name + ".part")
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir()
-    made = {staging}
-    with tarfile.open(fileobj=stream, mode="r|gz") as archive:
-        for entry in archive:
-            path = PurePosixPath(entry.name)
-            content = archive.extractfile(entry) if entry.isreg() else None
-            if content is None or path.is_absolute() or ".." in path.parts:
+    packed = BoundedStream(read, SOURCE_DOWNLOAD_BYTES, deadline)
+    content = BoundedStream(
+        gzip.GzipFile(fileobj=cast(Any, packed), mode="rb").read,
+        SOURCE_UNPACKED_BYTES,
+        deadline,
+    )
+    with tarfile.open(
+        fileobj=cast(Any, content), mode="r|", bufsize=SOURCE_CHUNK
+    ) as archive:
+        # Git writes the commit it packed into the header of the archive.
+        if archive.pax_headers.get("comment") != commit:
+            raise ValueError("The archive is of another commit")
+        for count, entry in enumerate(archive, start=1):
+            top, *inside = PurePosixPath(entry.name).parts
+            if top != f"preloop-{commit}" or ".." in inside or count > SOURCE_ENTRIES:
                 raise ValueError("Unexpected entry in the source archive")
+            path = PurePosixPath(*inside)
+            if (
+                not entry.isreg()
+                or entry.size > SOURCE_FILE_BYTES
+                or not keeps_source(path)
+            ):
+                continue
+            file = archive.extractfile(entry)
+            assert file is not None
             target = staging / path
-            if target.parent not in made:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                made.add(target.parent)
-            target.write_bytes(content.read())
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(file.read())
             target.chmod(0o444)
-    marker = staging / "VERSION"
+    # The checksum of the whole comes last.
+    while content.read():
+        pass
+    marker = staging / SOURCE_MARKER
     if not marker.is_file():
         raise ValueError("The source archive is not complete")
     for item in staging.iterdir():
@@ -158,28 +266,46 @@ def unpack_source(stream: Any, root: Path) -> None:
     staging.rmdir()
 
 
-def fetch_source(root: Path = SOURCE_ROOT) -> None:
-    """Fetch the source when the agent first looks for it.
+class RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """Take the source from the address above or not at all."""
 
-    The file tools wait for it. When it cannot be had, a mark tells them to
-    say so, and the conversation goes on without it.
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        """Turn a redirect into the error of its status."""
+        return None
+
+
+def fetch_source(root: Path = SOURCE_ROOT) -> None:
+    """Download the source from GitHub when the agent first looks for it.
+
+    The request carries no credential. The file tools wait for the tree. When
+    it cannot be had, a mark tells them to say so, and the conversation goes on
+    without it.
     """
     SOURCE_WANTED.wait()
-    url = os.environ["PRELOOP_CONVERSATION_URL"].removesuffix("/runtime") + "/source"
-    token = os.environ["PRELOOP_CONVERSATION_TOKEN"]
-    wanted = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
-    for attempt in range(1, SOURCE_ATTEMPTS + 1):
+    commit = os.environ["PRELOOP_CONVERSATION_SOURCE"]
+    deadline = time.monotonic() + SOURCE_SECONDS
+    opener = urllib.request.build_opener(RefuseRedirects)
+    reason = ""
+    for attempt in range(SOURCE_ATTEMPTS):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
         try:
-            with urllib.request.urlopen(
-                wanted, timeout=SOURCE_TIMEOUT_SECONDS
+            with opener.open(
+                SOURCE_URL + commit, timeout=min(left, SOURCE_STALL_SECONDS)
             ) as response:
-                unpack_source(response, root)
+                # One network read at a time, so a trickle meets the deadline.
+                unpack_source(response.read1, commit, root, deadline)
             return
-        except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error):
-            if attempt < SOURCE_ATTEMPTS:
-                time.sleep(1)
+        except Exception as exc:  # Without the mark, the file tools would wait.
+            reason = type(exc).__name__
+            if isinstance(exc, (ValueError, urllib.error.HTTPError)):
+                break  # GitHub answered. It would answer the same again.
+        if attempt + 1 < SOURCE_ATTEMPTS:
+            time.sleep(1)
     root.with_name(root.name + ".failed").touch()
-    print("PRELOOP_AGENT_SOURCE unavailable", flush=True)
+    shutil.rmtree(root.with_name(root.name + ".part"), ignore_errors=True)
+    print(f"PRELOOP_AGENT_SOURCE unavailable {reason}", flush=True)
 
 
 def reported_tool(tool: str | None) -> str | None:
