@@ -8,7 +8,7 @@ from uuid import UUID
 from pydantic import ValidationError
 from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from preloop.models import models
 from preloop.models.crud.flow_visibility import ordinary_flow
@@ -841,7 +841,27 @@ class CRUDCiAdministration:
         db.commit()
         return endpoint, secret
 
-    def _account_projects(
+    def require_review_context_admin(
+        self, db: Session, *, actor: models.User, account_id: UUID
+    ) -> None:
+        """Check current human allowlist authority before any dependency reads."""
+        self._authorize(
+            db,
+            actor=actor,
+            operation="manage_capabilities",
+            grant=None,
+            audit_operation="review_context",
+        )
+        if (
+            actor.account_id != account_id
+            or not db.query(models.Account.id)
+            .filter_by(id=account_id, primary_user_id=actor.id, is_active=True)
+            .first()
+        ):
+            self._denied(db, actor=actor, operation="review_context")
+            raise PermissionError("Dependency context administration denied")
+
+    def active_account_projects(
         self, db: Session, *, account_id: Any, project_ids: Sequence[UUID]
     ) -> dict[str, tuple[models.Project, models.Tracker]]:
         """Load active projects of one account with their owning trackers.
@@ -853,6 +873,7 @@ class CRUDCiAdministration:
             return {}
         rows = (
             db.query(models.Project, models.Tracker)
+            .options(joinedload(models.Tracker.oauth_installation))
             .join(
                 models.Organization,
                 models.Project.organization_id == models.Organization.id,
@@ -885,7 +906,7 @@ class CRUDCiAdministration:
                 continue
             if project_id not in listed:
                 listed.append(project_id)
-        known = self._account_projects(
+        known = self.active_account_projects(
             db, account_id=flow.account_id, project_ids=listed
         )
         counts = dict(
@@ -1037,12 +1058,20 @@ class CRUDCiAdministration:
             ):
                 raise CiSharedFlowError(SHARED_FLOW_HAS_DEDICATED_IDENTITIES)
             current = config.get("repositories")
+            from preloop.services.review_context import context_requested
+
+            if isinstance(current, list) and any(
+                isinstance(item, dict) and context_requested(item) for item in current
+            ):
+                raise CiSharedFlowError(
+                    "Remove pinned review configuration before sharing this flow."
+                )
             existing = {
                 repo["project_id"]: repo
                 for repo in (current if isinstance(current, list) else [])
                 if isinstance(repo, dict) and isinstance(repo.get("project_id"), str)
             }
-            known = self._account_projects(
+            known = self.active_account_projects(
                 db, account_id=flow.account_id, project_ids=list(payload.project_ids)
             )
             repositories: list[dict[str, Any]] = []

@@ -72,6 +72,16 @@ class GitCloneRepository(BaseModel):
         default=None, description="Branch to clone. If None, uses default branch"
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_unavailable_context(cls, value: Any) -> Any:
+        """Refuse context before Pydantic drops unrecognized repository fields."""
+        from preloop.services.review_context import require_primary_only
+
+        if isinstance(value, Mapping):
+            require_primary_only(value)
+        return value
+
     @field_serializer("tracker_id", "project_id")
     def serialize_uuids(self, value: Optional[UUID]) -> Optional[str]:
         """Serialize UUID fields to strings."""
@@ -821,6 +831,16 @@ class GitCloneConfig(BaseModel):
             "no agent runs"
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_flow_wide_context(cls, value: Any) -> Any:
+        """A flow-wide grant cannot implicitly expose sources to all primaries."""
+        from preloop.services.review_context import require_primary_only
+
+        if isinstance(value, Mapping):
+            require_primary_only(value)
+        return value
 
     @model_validator(mode="after")
     def validate_read_only_review(self) -> "GitCloneConfig":
@@ -2586,6 +2606,22 @@ class FlowCommitTriggerSkip(BaseModel):
 
 
 class FlowResponse(FlowBase):
+    @field_validator("git_clone_config", mode="before")
+    @classmethod
+    def primary_checkout_only(cls, value: Any) -> Any:
+        """Private dependency paths are available only via the owner API."""
+        if isinstance(value, dict) and isinstance(value.get("repositories"), list):
+            return {
+                **value,
+                "repositories": [
+                    {k: v for k, v in repo.items() if k != "context_repositories"}
+                    if isinstance(repo, dict)
+                    else repo
+                    for repo in value["repositories"]
+                ],
+            }
+        return value
+
     id: UUID
     # Read back as stored. The stored document was validated when it was
     # saved; reading it as a plain mapping keeps a list read working for a

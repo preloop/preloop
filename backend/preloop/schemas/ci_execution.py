@@ -172,6 +172,9 @@ class EventReviewBinding(BaseModel):
         default=None, strict=True, pattern=r"^[1-9][0-9]*$", max_length=64
     )
 
+    context_grant_id: UUID | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     recovery_requested_by: UUID | None = None
     #: True when Preloop started the recovery itself after a runner failure.
     #: Such a recovery names no operator.
@@ -187,6 +190,12 @@ class EventReviewBinding(BaseModel):
         A recovery names the operator who asked for it or is marked
         automatic, never both and never neither.
         """
+        if self.context_grant_id is not None and (
+            self.source != "tracker_event" or self.fork_label_event_id is not None
+        ):
+            raise ValueError(
+                "Pinned review context requires a same-repository tracker event"
+            )
         if self.paused_project_revision is not None and (
             self.source != "operator_recovery" or self.recovery_requested_by is None
         ):

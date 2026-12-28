@@ -1686,3 +1686,59 @@ def test_legacy_app_validator_normalizes_auth_type(
         SimpleNamespace(app_id="123", private_key="configured"),
     ):
         validate_publication_tracker(tracker, allow_legacy_oauth_app=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("returned_id", [77, 78, None, "77"])
+async def test_context_lease_checks_provider_id_and_revokes_refused_token(
+    tracker: Any, returned_id: Any
+) -> None:
+    revoked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE":
+            assert request.url.path == "/installation/token"
+            revoked.append(request.headers["Authorization"])
+            return httpx.Response(204)
+        assert json.loads(request.content) == {
+            "repository_ids": [77],
+            "permissions": {"contents": "read"},
+        }
+        return httpx.Response(
+            201,
+            json={
+                "token": "synthetic-read",
+                "expires_at": "2099-01-01T00:00:00Z",
+                "repositories": [{"full_name": "example/project", "id": returned_id}],
+                "permissions": {"contents": "read", "metadata": "read"},
+            },
+        )
+
+    with (
+        patch(
+            "preloop.services.publication_credentials.settings.github_app",
+            SimpleNamespace(app_id="1", private_key="-----BEGIN KEY-----"),
+        ),
+        patch(
+            "preloop.services.publication_credentials.jwt.encode",
+            return_value="app-jwt",
+        ),
+    ):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            url = "https://github.com/example/project.git"
+            with pytest.raises(PublicationError, match="read"):
+                await mint_repository_lease(
+                    tracker, url, write=True, client=client, repository_id=77
+                )
+            if returned_id == 77:
+                lease = await mint_repository_lease(
+                    tracker, url, write=False, client=client, repository_id=77
+                )
+                assert lease.repository_url == url
+                assert not revoked
+            else:
+                with pytest.raises(PublicationError, match="scope"):
+                    await mint_repository_lease(
+                        tracker, url, write=False, client=client, repository_id=77
+                    )
+                assert revoked == ["Bearer synthetic-read"]

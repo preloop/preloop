@@ -2777,6 +2777,14 @@ class FlowExecutionOrchestrator:
         without_reactions = reactionless_reviewer(self.flow, self.trigger_event_data)
         if without_reactions:
             prompt_template = reactionless_review_prompt(self.flow)
+        from preloop.services.review_context import requires_context_evidence
+
+        if requires_context_evidence(getattr(self, "execution_log", None)):
+            prompt_template += (
+                "\nA separate controller check compares this patch with selected pinned "
+                "dependency files. Review the primary repository. Do not claim to have "
+                "read external files. Report any remaining required checks you cannot complete."
+            )
         # Raw placeholder text -> what replaces it. Applied in one pass at the
         # end, so a resolved value is never itself scanned for placeholders.
         replacements: Dict[str, str] = {}
@@ -6216,6 +6224,8 @@ class FlowExecutionOrchestrator:
             binding=execution.ci_review_binding,
             diff=diff,
             inspection=inspection,
+            execution=execution,
+            db=self.db,
         )
         return outcome["integrity"]["status"] == review_integrity.STATUS_VERIFIED
 
@@ -6770,6 +6780,8 @@ class FlowExecutionOrchestrator:
             binding=execution.ci_review_binding,
             diff=diff,
             inspection=inspection,
+            execution=execution,
+            db=self.db,
         )
         outcome = checked["integrity"]
         self._review_integrity = outcome
@@ -13654,6 +13666,35 @@ class FlowExecutionOrchestrator:
             final_status, agent_result = self._apply_result_schema_gate(
                 final_status, agent_result
             )
+
+            from preloop.services.review_context import requires_context_evidence
+
+            if final_status == "SUCCEEDED" and requires_context_evidence(
+                getattr(self, "execution_log", None)
+            ):
+                from preloop.services.review_context_runtime import check_context
+
+                try:
+                    deadline = self._execution_deadline(
+                        self._execution_timeout_budget()
+                    )
+                    if deadline.expired():
+                        raise TimeoutError
+                    async with asyncio.timeout(deadline.remaining_seconds()):
+                        comparison = await check_context(
+                            self.db, self.flow, self.execution_log, merged_result
+                        )
+                except TimeoutError:
+                    self.db.rollback()
+                    comparison = "deadline"
+                except Exception:
+                    # Provider errors can contain private text. Missing evidence
+                    # is rejected by the normal gate immediately below.
+                    self.db.rollback()
+                    comparison = "unavailable"
+                self.execution_logger.log_milestone(
+                    "pinned_file_comparison", {"outcome": comparison}
+                )
 
             # A read-only review result must name the admitted revision and
             # the run must have read the repository (#2100). A schema-valid

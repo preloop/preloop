@@ -1364,6 +1364,15 @@ class CRUDFlow(CRUDBase[models.Flow]):
         """
         self.check_chat_alias(db, account_id, flow_in.chat_alias, db_obj.id)
         update_data = flow_in.model_dump(exclude_unset=True)
+        from preloop.services.review_context import context_requested
+
+        if "git_clone_config" in update_data and any(
+            isinstance(repo, dict) and context_requested(repo)
+            for repo in (db_obj.git_clone_config or {}).get("repositories", [])
+        ):
+            raise ValueError(
+                "Remove pinned review configuration through owner administration first"
+            )
         previous_hook = db_obj.webhook_config or {}
         replacement_hook = update_data.get("webhook_config")
         if isinstance(previous_hook, dict) and isinstance(replacement_hook, dict):

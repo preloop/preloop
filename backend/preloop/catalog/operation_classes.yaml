@@ -887,6 +887,16 @@
   create_ci_binding_api_v1_ci_identities_directory_post
 - R POST /api/v1/ci-identities/preview
   preview_api_v1_ci_identities_preview_post closed
+- H GET /api/v1/ci-identities/review-context/flows/{flow_id}
+  pinned_review_status_api_v1_ci_identities_review_context_flows__flow_id__get
+- H DELETE /api/v1/ci-identities/review-context/flows/{flow_id}
+  clear_pinned_review_api_v1_ci_identities_review_context_flows__flow_id__delete
+- H POST /api/v1/ci-identities/review-context/preview
+  preview_pinned_review_api_v1_ci_identities_review_context_preview_post
+- H POST /api/v1/ci-identities/review-context/approve
+  approve_pinned_review_api_v1_ci_identities_review_context_approve_post
+- H DELETE /api/v1/ci-identities/review-context/{grant_id}
+  revoke_pinned_review_api_v1_ci_identities_review_context__grant_id__delete
 - R GET /api/v1/ci-identities/shared-flows/{flow_id}
   get_shared_flow_api_v1_ci_identities_shared_flows__flow_id__get plain
 - P PUT /api/v1/ci-identities/shared-flows/{flow_id}

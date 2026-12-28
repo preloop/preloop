@@ -160,27 +160,118 @@ revision; an administrator reads those from the flow itself.
 - The review container runs repository code. The startup receipt is the
   platform's assertion, as for a dedicated flow.
 
-## Not included: extra read-only context repositories
+## Pinned dependency files on a dedicated hosted review
 
-A review that needs several repositories is designed here and **not shipped**.
-Today a read-only review clones exactly one repository; a second one cannot be
-admitted, implicitly or explicitly, and the tests above assert that.
+This experimental feature is disabled by default. It adds a compatibility
+check against specific files in up to eight connected GitHub repositories.
+The native reviewer still receives only the primary checkout. A separate
+controller compares the verified patch and every selected file in a single
+request to the approved OpenAI model. It cannot run builds, verify an
+archive, resolve a package manager lock graph or certify an entire SDK.
 
-Planned shape:
+### Before enabling the feature
 
-- Per (flow, project), on that project's repository entry:
-  `context_repositories: [{"project_id": ..., "commit": "<full SHA>"}]`,
-  default empty, written only through the allowlist API by an administrator.
-- Each entry must be an active project of the same account on a GitHub App
-  tracker. No URL, no account-wide scope.
-- At launch Preloop mints one read lease per repository, clones each at its
-  pinned commit into its own directory, verifies each `HEAD`, and lists each in
-  the startup receipt. Leases are revoked together.
-- The context list becomes part of the identity's stored snapshot, so widening
-  it denies existing identities until they are re-provisioned.
+Use a test installation first. Apply the database migration and set
+`PRELOOP_PINNED_REVIEW_CONTEXT=1` on the API and workers. Provide Git and
+private, size-limited ephemeral scratch storage on the controller. Temporary
+directories are removed on exit. Use disposable storage with automatic
+cleanup after a worker crash.
 
-It is left out because the hosted executor, the private-runner checkout plan,
-the startup receipt and lease revocation each assume one repository. Doing it
-partially would be a half-enforced boundary. Two decisions are open: whether a
-moving ref (a branch) may be admitted next to full SHA pins, and whether
-widening should require re-provisioning or only an audit record.
+Use a dedicated server-hosted Codex read-only flow for one project. Configure
+native results, required inspection, strict result validation, GitHub App
+posting and the ready-for-review trigger. Use the existing primary schema.
+Leave setup, custom commands and additional agent settings empty. Select a
+direct, account-owned OpenAI model with an active API key and structured
+Responses API support. Endpoint overrides, custom model parameters,
+instance or flow spend, turn or token ceilings, forks, private runners,
+restricted CI, retries and operator recovery are unsupported.
+
+Use a draft PR from the same repository. Connect every dependency to
+the same account with the GitHub App and explicitly include it in tracker
+scope. The primary tree must contain a gitlink or a regular, non-executable
+`sha1_file` with exactly 40 lowercase hex digits and one LF. Each pin
+must match the owner-selected commit. Do not put credentials in the
+patch or any selected file.
+
+### Owner approval
+
+The account owner sends the following JSON to
+`POST /api/v1/ci-identities/review-context/preview`, replacing the example
+identifiers. The preview checks the current PR, project identities, flow
+and model. File availability and pin contents are checked during execution.
+
+```json
+{
+  "flow_id": "11111111-1111-4111-8111-111111111111",
+  "pr_number": 42,
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "action": "ready_for_review",
+  "sources": [
+    {
+      "project_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "gitlink",
+      "path": "vendor/library",
+      "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "files": ["include/interface.h"]
+    }
+  ],
+  "audience": {
+    "model_id": "33333333-3333-4333-8333-333333333333",
+    "model_identifier": "gpt-5",
+    "provider": "openai",
+    "result": "primary_pull_request_and_account",
+    "artifacts": "none",
+    "logs": "metadata_only"
+  }
+}
+```
+
+Check the returned scope, including the base and head, repositories,
+model and files. Send the same JSON with the returned `preview_sha256` and
+`"authorize_one_paid_comparison_per_execution": true` to
+`POST /api/v1/ci-identities/review-context/approve`. Keep the grant ID.
+Approval authorizes one additional direct provider request per matching
+execution, billed to that API key. The controller requests `store: false`
+and records token counts privately. Provider data handling terms still apply.
+Approval starts no review. Mark the draft ready for review to deliver the
+matching event. An open non-draft PR can instead be approved for `reopened`
+if the flow subscribes to that action.
+
+Use `GET /api/v1/ci-identities/review-context/flows/{flow_id}` to read the
+recorded grant. Revoke with `DELETE /api/v1/ci-identities/review-context/{grant_id}`.
+Revocation blocks publication and future runs. A new approval requires a new
+preview. To return to a primary-only flow, disable the flow, revoke the grant,
+then send `DELETE /api/v1/ci-identities/review-context/flows/{flow_id}?revision={flow_revision}`
+using the current revision. Inspect the flow before re-enabling it.
+
+### Verification and limits
+
+The controller checks the PR and approval at admission and dispatch. After
+primary inspection and result validation, it requests a shallow Git protocol
+v2 pack for the exact head and recorded merge base. The primary transfer is
+limited to 64 MiB. The controller revokes the read lease before offline Git
+processing, verifies each pin and compares the canonical patch length and
+SHA-256 against the startup receipt.
+
+Each dependency has a separate single-repository contents-read lease.
+The controller walks Git trees by object ID and verifies each blob's Git
+object ID. Select one to eight regular UTF-8 files per dependency, up to
+32 KiB each. Each repository allows 48 Git objects and 8 MiB of API responses.
+Truncated trees, symlinks, LFS pointers and missing files stop the check.
+All leases must be revoked before submitting the comparison. The serialized
+patch and files together must fit in 96 KiB. Output is capped at 2,048 tokens
+and the existing execution deadline applies.
+
+The controller accepts only a complete list of compatibility decisions.
+A conflict, insufficient context, stale authorization or missing evidence
+blocks publication. The execution milestone `pinned_file_comparison` records
+the outcome. The private receipt includes commit and tree IDs, file manifest
+digests, verified counts and patch identity. A separate database record
+binds it to the original event. Refinalization cannot reconstruct absent
+evidence. Only the primary repository can receive the review or status.
+The published review identifies the limited scope of the comparison.
+
+Before rollout, verify an exact-pin success on an internal GitHub App
+installation and confirm that a missing file, a changed head and a revoked
+grant each prevent publication. Require a fresh preview for any changed
+candidate, flow revision, model credential or dependency set.

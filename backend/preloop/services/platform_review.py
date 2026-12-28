@@ -1832,6 +1832,7 @@ def render_review(
     head_sha: str,
     nonce: str,
     inline: Mapping[str, set[int]],
+    pinned_files: bool = False,
     schema: Mapping[str, Any] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Build the review body and inline comments from a validated result.
@@ -1862,6 +1863,10 @@ def render_review(
         f"### Preloop review: {plain_text(verdict, 64, single_line=True)}",
         f"Reviewed commit `{head_sha}`. This review covers that commit only.",
     ]
+    if pinned_files:
+        parts.append(
+            "A separate compatibility check covered only the administrator-selected files at pinned dependency commits."
+        )
     summary = plain_text(
         _first_text(result, ("summary", "review", "overview")), MAX_SUMMARY_CHARS
     )
@@ -2405,12 +2410,14 @@ async def _confirm_status(
 async def _live_event_publication_refusal(
     tracker: models.Tracker,
     binding: ReviewBinding,
+    execution: Any,
 ) -> str | None:
-    """Recheck a fork opt-in or an operator recovery before a provider write.
+    """Recheck restricted event targets and grants before a provider write.
 
     Args:
         tracker: Base repository's GitHub App tracker.
         binding: Immutable admitted review target and label application.
+        execution: Original controller-owned execution.
 
     Returns:
         A terminal refusal reason, or None when the write is authorized.
@@ -2419,7 +2426,9 @@ async def _live_event_publication_refusal(
         PlatformReviewError: A transient read failure requires a retry.
     """
     if not isinstance(binding, EventReviewBinding) or (
-        binding.fork_label_event_id is None and binding.source != "operator_recovery"
+        binding.fork_label_event_id is None
+        and binding.source != "operator_recovery"
+        and binding.context_grant_id is None
     ):
         return None
     from preloop.services.event_review import (
@@ -2434,6 +2443,25 @@ async def _live_event_publication_refusal(
         pull = await read_pull_request_for_event(
             tracker, binding.repository_identifier, binding.pr_number
         )
+        if binding.context_grant_id is not None:
+            from sqlalchemy.orm import object_session
+            from preloop.services.review_context_evidence import verified_context
+
+            if not native_review_recovery_matches(binding, pull):
+                return "candidate_changed"
+            db = object_session(execution)
+            if db is None:
+                return "admission_revoked"
+            flow = crud.crud_flow.get(
+                db, id=binding.flow_id, account_id=binding.account_id, refresh=True
+            )
+            if (
+                flow is None
+                or not verified_context(db, flow, execution, binding)
+                or execution.status != "SUCCEEDED"
+            ):
+                return "admission_revoked"
+            return None
         if binding.source == "operator_recovery":
             return (
                 None
@@ -2523,14 +2551,24 @@ async def _post_review(
     refusal = review_target_refusal(
         binding,
         pull,
-        require_base_sha=bool(refinalization_mark(execution)),
+        require_base_sha=bool(refinalization_mark(execution))
+        or (
+            isinstance(binding, EventReviewBinding)
+            and binding.context_grant_id is not None
+        ),
     )
     if refusal:
         return {
             "review_state": STATE_SKIPPED,
             "review_reason": refusal,
             **(
-                {"_live_event_refused": True} if refusal == "fork_label_missing" else {}
+                {"_live_event_refused": True}
+                if refusal == "fork_label_missing"
+                or (
+                    isinstance(binding, EventReviewBinding)
+                    and binding.context_grant_id is not None
+                )
+                else {}
             ),
         }
     if row.attempts > 1:
@@ -2557,6 +2595,7 @@ async def _post_review(
         execution_id=execution.id,
         head_sha=binding.head_sha,
         nonce=row.nonce,
+        pinned_files=bool(getattr(binding, "context_grant_id", None)),
         inline=diff_lines(await github.files()),
         schema=schema,
     )
@@ -2565,7 +2604,7 @@ async def _post_review(
         "body": body,
         "event": event,
     }
-    refusal = await _live_event_publication_refusal(tracker, binding)
+    refusal = await _live_event_publication_refusal(tracker, binding, execution)
     if refusal is not None:
         return {
             "review_state": STATE_SKIPPED,
@@ -2579,7 +2618,7 @@ async def _post_review(
             raise
         # An inline position GitHub does not accept must not cost the review:
         # every finding is in the body already.
-        refusal = await _live_event_publication_refusal(tracker, binding)
+        refusal = await _live_event_publication_refusal(tracker, binding, execution)
         if refusal is not None:
             return {
                 "review_state": STATE_SKIPPED,
@@ -2616,7 +2655,7 @@ async def _post_status(
         "description": (plan.status_description or "")[:140],
         "target_url": target_url,
     }
-    refusal = await _live_event_publication_refusal(tracker, binding)
+    refusal = await _live_event_publication_refusal(tracker, binding, execution)
     if refusal is not None:
         return {"status_state": STATE_SKIPPED, "status_reason": refusal}
     created = await github.create_status(payload)
@@ -2722,6 +2761,7 @@ async def _confirm_recorded_review(
             execution_id=execution.id,
             head_sha=binding.head_sha,
             nonce=row.nonce,
+            pinned_files=bool(getattr(binding, "context_grant_id", None)),
             inline={},
             schema=schema if isinstance(schema, Mapping) else None,
         )
@@ -2779,26 +2819,32 @@ def publication_context(
     # The execution's own identity must still be admitted: active, its
     # project on the flow, its snapshot unchanged, and holding the grant it
     # used to trigger or the explicit publish action.
+    from preloop.services.review_context import requires_context_evidence
+
     binding: ReviewBinding | None = None
-    dispatched = False
-    for action in (CiAction.TRIGGER, CiAction.PUBLISH_REVIEW):
-        try:
-            binding = crud.crud_ci_execution.authorize_dispatch(
-                db, execution=execution, action=action
-            )
-            dispatched = True
-            break
-        except PermissionError:
-            continue
-    if not dispatched:
-        raise PlatformReviewError("admission_revoked")
+    context_review = requires_context_evidence(execution)
+    if not context_review:
+        dispatched = False
+        for action in (CiAction.TRIGGER, CiAction.PUBLISH_REVIEW):
+            try:
+                binding = crud.crud_ci_execution.authorize_dispatch(
+                    db, execution=execution, action=action
+                )
+                dispatched = True
+                break
+            except PermissionError:
+                continue
+        if not dispatched:
+            raise PlatformReviewError("admission_revoked")
     if binding is None:
         from preloop.services.event_review import authorize_event_review
 
         stored = parse_stored_review_binding(execution.ci_review_binding)
         if not isinstance(stored, EventReviewBinding):
             raise PlatformReviewError("binding_changed")
-        binding = authorize_event_review(db, execution)
+        binding = authorize_event_review(
+            db, execution, context_publication=context_review
+        )
     if (
         binding is None
         or binding.tracker_type != "github"
@@ -2972,11 +3018,12 @@ async def _publish_claimed(
         and (
             binding.fork_label_event_id is not None
             or binding.source == "operator_recovery"
+            or binding.context_grant_id is not None
         )
         and (want_review or want_status)
     ):
         crud.crud_ci_execution.release_read(db)
-        refusal = await _live_event_publication_refusal(tracker, binding)
+        refusal = await _live_event_publication_refusal(tracker, binding, execution)
         if refusal is not None:
             values: dict[str, Any] = {
                 "state": STATE_POSTED
@@ -4028,7 +4075,7 @@ async def preview_refinalized_publication(
             isinstance(binding, EventReviewBinding)
             and binding.fork_label_event_id is not None
         ):
-            refusal = await _live_event_publication_refusal(tracker, binding)
+            refusal = await _live_event_publication_refusal(tracker, binding, execution)
             if refusal:
                 return refused(refusal)
     except PlatformReviewError as error:

@@ -273,7 +273,9 @@ class CRUDCiPrincipal:
             read_only_review,
             validate_read_only_flow,
         )
+        from preloop.services.review_context import require_primary_only
 
+        require_primary_only(selected[0])
         validate_read_only_flow(flow)
         extra = {}
         if read_only_review(configuration):

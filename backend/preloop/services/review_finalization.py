@@ -71,6 +71,8 @@ def evaluate_review_document(
     diff: Any,
     inspection: Any,
     require_head: bool = False,
+    execution: Any = None,
+    db: Any = None,
 ) -> dict[str, Any]:
     """Apply the controller schema, revision, inspection and integrity sequence.
 
@@ -86,5 +88,7 @@ def evaluate_review_document(
         diff=diff,
         inspection=inspection,
         require_head=require_head,
+        execution=execution,
+        db=db,
     )
     return {"validation": validation, "integrity": integrity}

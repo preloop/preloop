@@ -21,8 +21,8 @@ from preloop.models import crud, models
 from preloop.models.crud import agent_directory
 from preloop.models.crud.ci_administration import CiSharedFlowError
 from preloop.models.crud.ci_principal import CiProjectMismatchError
-from preloop.models.schemas.flow_revision import FlowRevisionMismatchError
 from preloop.models.db.session import get_db_session
+from preloop.models.schemas.flow_revision import FlowRevisionMismatchError
 from preloop.schemas.ci_administration import (
     CiAdminCapabilities,
     CiAdminCreate,
@@ -43,6 +43,13 @@ from preloop.schemas.webhook_endpoint import (
     WebhookEndpointCreated,
     WebhookEndpointRead,
 )
+from preloop.services.review_context_admin import (
+    ReviewContextApproval,
+    ReviewContextProposal,
+    administer,
+    context_status,
+)
+from preloop.services.review_context_grants import revoke_context
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ci-identities", tags=["Restricted CI administration"])
@@ -72,6 +79,75 @@ def _call(operation: Callable[[], T]) -> T:
     except (RuntimeError, SQLAlchemyError) as error:
         logger.warning("CI administration unavailable (%s)", type(error).__name__)
         raise HTTPException(503, "Restricted CI setup is not available") from None
+
+
+async def _context_call(
+    db: Session, actor: models.User, proposal: ReviewContextProposal
+) -> dict[str, Any]:
+    try:
+        return await administer(db, actor, proposal)
+    except PermissionError:
+        raise HTTPException(
+            403, "Pinned review approval unavailable or changed"
+        ) from None
+    except (ValueError, TypeError):
+        raise HTTPException(
+            400, "Check the dedicated flow, model, selected files and pull request"
+        ) from None
+    except (RuntimeError, SQLAlchemyError):
+        raise HTTPException(503, "Pinned review unavailable") from None
+
+
+@router.get("/review-context/flows/{flow_id}")
+def pinned_review_status(
+    flow_id: UUID,
+    actor: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Read the recorded approval. Authorization is checked again for each use."""
+    return _call(lambda: context_status(db, actor, flow_id))
+
+
+@router.delete("/review-context/flows/{flow_id}")
+def clear_pinned_review(
+    flow_id: UUID,
+    revision: int = Query(ge=1),
+    actor: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Remove pins after disabling the flow and revoking the grant."""
+    return _call(lambda: context_status(db, actor, flow_id, clear_revision=revision))
+
+
+@router.post("/review-context/preview")
+async def preview_pinned_review(
+    payload: ReviewContextProposal,
+    actor: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Preview a dedicated hosted review without starting it or approving access."""
+    return await _context_call(db, actor, payload)
+
+
+@router.post("/review-context/approve")
+async def approve_pinned_review(
+    payload: ReviewContextApproval,
+    actor: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Approve an unchanged owner preview for the next matching PR event."""
+    return await _context_call(db, actor, payload)
+
+
+@router.delete("/review-context/{grant_id}", status_code=204)
+def revoke_pinned_review(
+    grant_id: UUID,
+    actor: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> Response:
+    """Stop pinned reviews without falling back to primary-only publication."""
+    _call(lambda: revoke_context(db, actor=actor, grant_id=grant_id))
+    return Response(status_code=204)
 
 
 @router.get("/capabilities", response_model=CiAdminCapabilities)

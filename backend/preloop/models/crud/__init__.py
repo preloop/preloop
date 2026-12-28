@@ -63,6 +63,7 @@ from ..models import (
     Webhook,
 )
 from . import restricted_runtime as crud_restricted_runtime
+from . import review_context_grant as crud_review_context_grant
 from . import notification_preferences
 from . import user_guide_preference
 from . import runtime_session_artifact as crud_runtime_session_artifact
@@ -668,6 +669,7 @@ __all__ = [
     "CRUDOAuthToken",
     "crud_oauth_token",
     "tool_approval_condition",
+    "crud_review_context_grant",
     "notification_preferences",
     "user_guide_preference",
     "CRUDPolicySnapshot",

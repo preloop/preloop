@@ -542,3 +542,30 @@ async def test_orchestrator_run_always_reaches_lease_cleanup(
         except RuntimeError:
             pass
     cleanup.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_private_context_refused_before_assignment(
+    review: tuple[Any, Any],
+) -> None:
+    binding, flow = review
+    flow.git_clone_config["repositories"][0]["context_repositories"] = [
+        {
+            "project_id": str(uuid4()),
+            "commit": "b" * 40,
+            "kind": "gitlink",
+            "path": "lib",
+        }
+    ]
+    orch = FlowExecutionOrchestrator(MagicMock(), str(flow.id), {}, AsyncMock())
+    orch.flow = flow
+    orch.execution_log = SimpleNamespace(id=uuid4(), agent_session_reference=None)
+    authorize, tracker = _patched_authority(binding)
+    with (
+        authorize,
+        tracker,
+        patch("preloop.services.read_only_review.mint_repository_lease") as mint,
+        pytest.raises(ValueError, match="Pinned review context unavailable"),
+    ):
+        await orch._attach_git_credentials({"git_clone_config": flow.git_clone_config})
+    mint.assert_not_awaited()

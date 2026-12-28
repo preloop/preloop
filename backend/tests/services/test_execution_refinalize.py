@@ -580,3 +580,41 @@ def test_rejected_controller_diagnostic(world: SimpleNamespace, matched: bool) -
     assert not preview["eligible"]
     assert not preview["gates"]["terminal_outcome"]["passed"]
     assert execution.result == original
+
+
+@pytest.mark.asyncio
+async def test_no_dependency_evidence_can_be_backfilled_from_old_result(
+    world: SimpleNamespace,
+) -> None:
+    execution = saved(world)
+    config = deepcopy(world.flow.git_clone_config)
+    config["repositories"][0]["context_repositories"] = [
+        {
+            "project_id": str(world.projects[1].id),
+            "kind": "gitlink",
+            "path": "lib",
+            "commit": "d" * 40,
+        }
+    ]
+    world.flow.git_clone_config = config
+    world.db.flush()
+    preview = await call(world, execution)
+    assert not preview["eligible"]
+    assert "review_context_unavailable" in preview["gates"]["integrity"]["reasons"]
+    assert execution.status == "FAILED"
+    assert not world.github.writes
+
+
+@pytest.mark.asyncio
+async def test_stored_dependency_receipt_disallows_primary_only_refinalization(
+    world: SimpleNamespace,
+) -> None:
+    execution = saved(world)
+    crud.crud_flow_execution.record_startup_receipt(
+        world.db, execution_id=execution.id, receipt={"_review_context": None}
+    )
+    preview = await call(world, execution)
+    assert not preview["eligible"]
+    assert preview["gates"]["flow_revision"]["passed"]
+    assert "review_context_unavailable" in preview["gates"]["integrity"]["reasons"]
+    assert not world.github.writes

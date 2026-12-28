@@ -336,7 +336,9 @@ The hosted startup chain computes `diff` after verifying the admitted checkout,
 before setup and the agent. The controller accepts its line only before the
 agent start marker. Later model output cannot set or replace the receipt.
 This identifies the complete diff **of the reviewed repository only**, including
-binary changes; additional context repositories are outside this identity.
+binary changes. Additional context repositories are outside this identity.
+The experimental [pinned dependency file check](../../architecture/shared-ci-review-flows.md#pinned-dependency-files-on-a-dedicated-hosted-review)
+requires a separate hosted GitHub event flow and owner approval.
 It does not prove the model read every changed line or found every defect.
 
 `base_sha` is the provider's target commit at admission, `head_sha` is the

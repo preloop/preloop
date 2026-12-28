@@ -97,6 +97,9 @@ def github_app_signing(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def quiet_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     """Create the execution row and do not run the orchestrator."""
+    # The sync service disables propagation on import. Let caplog observe
+    # delivery refusals regardless of which test imported it first.
+    monkeypatch.setattr(logging.getLogger("preloop"), "propagate", True)
 
     async def nats() -> Any:
         return SimpleNamespace()
@@ -3114,3 +3117,63 @@ async def test_paused_project_confirmation_preserves_other_checks(
     )
     assert response.status_code == 409, response.text
     assert not dispatched
+
+
+@pytest.mark.asyncio
+async def test_context_blocks_new_event_and_revokes_primary_only_publication(
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    world = world_for(db_session, test_user, projects=2)
+    primary, sibling = world.projects
+    broker = arm(monkeypatch, world)
+    execution = finish(world, (await deliver(world, _event(world, primary)))[0])
+    config = deepcopy(world.flow.git_clone_config)
+    config["repositories"][0]["context_repositories"] = [
+        {"project_id": str(uuid4()), "commit": OTHER, "kind": "gitlink", "path": "lib"}
+    ]
+    world.flow.git_clone_config = config
+    db_session.flush()
+    broker.calls.clear()
+    for fork in (True, False):
+        assert len(await deliver(world, _event(world, primary, fork=fork))) == 1
+        assert broker.calls == []
+    assert len(await deliver(world, _event(world, sibling))) == 2
+    github = publish_github(world, monkeypatch)
+    outcome = await post(world, execution)
+    assert outcome is not None and outcome["reason"] == "binding_changed"
+    assert github.writes == []
+
+
+@pytest.mark.asyncio
+async def test_context_receipt_prevents_replaying_a_primary_only_binding(
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    from preloop.services.event_review import (
+        authorize_event_review,
+        native_review_recovery_source,
+    )
+
+    world = world_for(db_session, test_user)
+    arm(monkeypatch, world)
+    project = world.projects[0]
+    execution = (await deliver(world, _event(world, project)))[0]
+    _fail_without_result(world, execution)
+    assert native_review_recovery_source(execution) is not None
+    crud.crud_flow_execution.record_startup_receipt(
+        db_session, execution_id=execution.id, receipt={"_review_context": {}}
+    )
+    assert native_review_recovery_source(execution, operator_requested=True) is None
+    with pytest.raises(platform_review.PlatformReviewError):
+        authorize_event_review(db_session, execution)
+    with pytest.raises(PermissionError, match="Pinned review context unavailable"):
+        crud.crud_ci_execution.authorize_dispatch(db_session, execution=execution)
+    github = publish_github(world, monkeypatch)
+    outcome = await post(world, execution)
+    assert outcome is not None and outcome["reason"] == "admission_revoked"
+    assert github.writes == []
