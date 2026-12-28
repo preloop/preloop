@@ -6,6 +6,7 @@ import {
   startLive,
 } from '../test-helpers/live-gap';
 import {
+  aTimeout,
   expect,
   fixture,
   fixtureSync,
@@ -13,7 +14,7 @@ import {
   waitUntil,
 } from '@open-wc/testing';
 import sinon from 'sinon';
-import { setViewport } from '@web/test-runner-commands';
+import { resetMouse, sendMouse, setViewport } from '@web/test-runner-commands';
 import {
   INBOX_COUNT_EVENT,
   homeInboxReader,
@@ -2552,6 +2553,7 @@ describe('Needs you: a saved read that the refresh changes', () => {
   afterEach(() => {
     setConsoleSession(null);
     resetInboxCountForTest();
+    setUndoWindowForTest(0);
     sinon.restore();
     localStorage.clear();
   });
@@ -2656,6 +2658,64 @@ describe('Needs you: a saved read that the refresh changes', () => {
     // The focused control went away with the space: its row takes the focus.
     await waitUntil(() => root.activeElement?.hasAttribute('data-id'));
   });
+
+  it('still closes the space after an approval was undone', async () => {
+    setUndoWindowForTest(5000);
+    items = [approval, row(2), row(3)];
+    const el = await revisit();
+    const root = el.shadowRoot!;
+    const decision = root.querySelector('inbox-decision')!.shadowRoot!;
+    await waitUntil(() => decision.querySelector('sl-button'));
+    [...decision.querySelectorAll<HTMLElement>('sl-button')]
+      .find((button) => button.textContent!.trim() === 'Approve')!
+      .click();
+    await waitUntil(() => decision.querySelector('[data-undo]'));
+    decision.querySelector<HTMLElement>('[data-undo]')!.click();
+    await waitUntil(() => !decision.querySelector('[data-undo]'));
+    items = [approval, row(3)];
+    waiting = 2;
+    open();
+    await waitUntil(() => root.querySelector('article.stale'));
+    await waitUntil(
+      () => !root.querySelector('article.stale'),
+      'the space stayed',
+      { timeout: 4000 }
+    );
+    expect(ids(el)).to.deep.equal(['approval:r1', 'failure:flow-3:tool_error']);
+    expect(writes).to.deep.equal([]);
+  });
+
+  for (const use of ['a pointer on a button', 'a field in use'])
+    it(`keeps the space for ${use}, and closes it afterwards`, async () => {
+      const page = await fixture<HTMLElement>(
+        html`<div style="position:fixed;top:300px;left:0;z-index:9">
+          <button style="width:80px;height:40px">Other</button><input />
+        </div>`
+      );
+      const field = page.querySelector('input')!;
+      items = [row(1), row(2), row(3)];
+      const el = await revisit();
+      const root = el.shadowRoot!;
+      try {
+        if (use === 'a field in use') field.focus();
+        else await sendMouse({ type: 'move', position: [40, 320] });
+        items = [row(1), row(3)];
+        waiting = 2;
+        open();
+        await waitUntil(() => root.querySelector('article.stale'));
+        await aTimeout(2200);
+        expect(!!root.querySelector('article.stale'), 'moved').to.equal(true);
+        if (use === 'a field in use') field.blur();
+        else await resetMouse();
+        await waitUntil(
+          () => !root.querySelector('article.stale'),
+          'the space stayed',
+          { timeout: 4000 }
+        );
+      } finally {
+        await resetMouse();
+      }
+    }).timeout(12_000);
 
   it('closes only the space, and keeps a new request for Show latest beside one on show', async () => {
     items = [approval, row(2), row(3)];
