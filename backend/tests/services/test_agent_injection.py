@@ -1252,21 +1252,21 @@ def test_publication_requires_explicit_person_and_exact_bytes(rig: Fixture) -> N
     rig.app.state.contribution_funding = lambda *_: Resources()
     path = "/api/v1/contribution/drafts"
     words = dict(title="Add a weekly report", description="Include a short summary.")
-    for private in (
-        CANARY,
-        INJECTION,
-        "https://example.com",
-        rig.user.full_name,
-        "@member",
-    ):
+    confirm = path + "/{id}/confirm"
+    for private in (INJECTION, "https://example.com", rig.user.full_name, "@member"):
+        # The draft is stored so the person can see what to take out.
+        kept = rig.client.post(
+            path, json=dict(words, conversation_id=str(row.id), description=private)
+        ).json()
+        assert kept["blocked"] or kept["flagged"], private
         assert (
             rig.client.post(
-                path, json=dict(words, conversation_id=str(row.id), description=private)
+                confirm.format(id=kept["id"]), json={"revision": kept["revision"]}
             ).status_code
             == 422
         )
     draft = rig.client.post(path, json=dict(words, conversation_id=str(row.id))).json()
-    assert draft["credit"] is None and not draft["url"]
+    assert draft["path"] == "browser" and not draft["url"]
     path += "/" + draft["id"]
     step = {"revision": draft["revision"]}
     edited = rig.client.put(
@@ -1274,10 +1274,14 @@ def test_publication_requires_explicit_person_and_exact_bytes(rig: Fixture) -> N
     )
     assert edited.status_code == 200 and edited.json()["revision"] != step["revision"]
     assert rig.client.post(path + "/confirm", json=step).status_code == 409
-    assert (
-        rig.client.post(path + "/confirm", json=dict(step, credit=True)).status_code
-        == 422
-    )
+    # Nothing but the reviewed revision can be sent with a confirmation.
+    for extra in ("token", "credit", "kind", "via"):
+        assert (
+            rig.client.post(
+                path + "/confirm", json={**step, extra: "person"}
+            ).status_code
+            == 422
+        )
     assert (
         rig.client.post(
             path + "/cancel", json={"revision": edited.json()["revision"]}
@@ -1290,6 +1294,63 @@ def test_publication_requires_explicit_person_and_exact_bytes(rig: Fixture) -> N
         ).status_code
         == 409
     )
+
+
+def test_only_an_administrator_turns_publishing_on(
+    rig: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Publishing as the person needs the operator and the account, both."""
+    from sqlalchemy import text
+
+    from preloop.models.crud import crud_user
+    from preloop.services import contribution_app
+
+    for key in ("publish", "publish_offered", "publish_enabled"):
+        assert rig.state()[key] is False
+    # Without the operator's switch the account's choice changes nothing.
+    assert rig.save(publish=True).status_code == 200
+    state = rig.state()
+    assert state["publish_enabled"] is True
+    assert state["publish"] is state["publish_offered"] is False
+    monkeypatch.setenv(contribution_app.SWITCH, "true")
+    state = rig.state()
+    assert state["publish"] is state["publish_offered"] is True
+    recorded = rig.db.scalars(
+        text(
+            "SELECT details->>'publish' FROM audit_log "
+            "WHERE account_id = :account AND action = 'agent.configure' "
+            "ORDER BY timestamp DESC LIMIT 1"
+        ),
+        {"account": rig.user.account_id},
+    ).one()
+    assert recorded == "true"
+    # A member without the right to manage the account cannot change it.
+    other = crud_user.create(
+        rig.db,
+        obj_in=dict(
+            account_id=rig.user.account_id,
+            username="second",
+            email="second@example.com",
+            hashed_password="unused",
+            is_active=True,
+        ),
+    )
+    headers = {"Authorization": "Bearer " + create_access_token({"sub": str(other.id)})}
+    body = {
+        "revision": state["revision"],
+        "daily_usd": "1",
+        "enabled": True,
+        "tools": list(agent.TOOLS),
+        "publish": False,
+    }
+    refused = rig.client.put("/api/v1/agent/settings", json=body, headers=headers)
+    assert refused.status_code == 403
+    assert rig.save(publish="yes").status_code == 422
+    # A save that does not name the switch leaves the choice alone.
+    assert rig.save().status_code == 200
+    assert rig.state()["publish_enabled"] is True
+    assert rig.save(publish=False).status_code == 200
+    assert rig.state()["publish"] is False
 
 
 DECISION_PATHS = (

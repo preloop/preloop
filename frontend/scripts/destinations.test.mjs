@@ -71,6 +71,7 @@ const SAVES = {
   'draft.budget.set': 'views/authed/budgets-view.ts',
   'draft.budget.edit': 'views/authed/budgets-view.ts',
   'draft.rule.create': 'components/write-rule.ts',
+  'draft.rule.model': 'views/authed/tool-rule-page.ts',
 };
 
 test('the named last button is one its form really has', async () => {

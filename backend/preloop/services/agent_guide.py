@@ -60,6 +60,8 @@ EVENTS: dict[str, Event] = {
     "key.created": Event("API key created", "api_key"),
     "budget.saved": Event("Budget saved", "budget", ("created", "updated")),
     "rule.created": Event("Rule saved", "tool_rule"),
+    "classifier.saved": Event("Detector settings saved", "policy", ("applied",)),
+    "model_rule.created": Event("Rule saved", "model_io_rule"),
     "chat.connected": Event("Chat connected", "chat_connection"),
     "stop.activated": Event("Emergency stop active", action="kill_switch_activated"),
 }

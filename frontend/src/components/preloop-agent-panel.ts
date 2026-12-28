@@ -808,6 +808,21 @@ export class PreloopAgentActivity extends LitElement {
           this.proposing = { issue: event.detail };
         }
       }}
+      @resume-contribution=${(event: CustomEvent<Proposal>) => {
+        // A prepared change or a code that waits for this person.
+        if (
+          events.can_propose &&
+          event.detail.conversation_id === events.conversation_id
+        ) {
+          this.origin = event
+            .composedPath()
+            .find(
+              (node) =>
+                node instanceof HTMLElement && node.localName === 'sl-button'
+            ) as HTMLElement;
+          this.proposing = { resume: event.detail.id };
+        }
+      }}
     >
       ${
         events.contribution

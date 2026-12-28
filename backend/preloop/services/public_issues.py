@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import httpx
+from sqlalchemy.orm import Session
 
 from preloop.models.crud import agent_guide
 from preloop.services import builtin_conversation, instance_service
@@ -39,6 +40,64 @@ def enabled() -> bool:
     return not instance_service.is_telemetry_disabled()
 
 
+def _off_reason() -> str | None:
+    """Say why this process keeps no copy, or nothing when it does."""
+    if enabled():
+        return None
+    if not builtin_conversation.instance_enabled():
+        return "the Preloop agent is switched off in this process"
+    if os.getenv(SWITCH, "").strip():
+        return f"{SWITCH} switches it off"
+    return "telemetry is switched off"
+
+
+_reported: set[str] = set()
+
+
+def _report(reason: str) -> None:
+    """Write one fault to the operator's log, once per process and reason."""
+    if reason in _reported:
+        return
+    _reported.add(reason)
+    logger.error(
+        "The Preloop agent has no list of public issues, so it cannot say what "
+        "was already asked for. Reason: %s",
+        reason,
+    )
+
+
+def report_missing() -> None:
+    """Report that a person was just told the list is not there.
+
+    An operator who switched the list off, or telemetry with it, chose that:
+    it is no fault. Everything else is.
+    """
+    if enabled():
+        _report(
+            "no copy was stored yet. The scheduler or the worker did not run the "
+            "refresh. Check that both have the same settings as the API and that "
+            "they reach api.github.com"
+        )
+
+
+def report_unscheduled(db: Session) -> None:
+    """Report from a scheduler that leaves the refresh out by mistake.
+
+    The API can have the agent on while the scheduler was started without the
+    setting. An account that has the agent shows that.
+
+    Args:
+        db: A session to look for such an account with.
+    """
+    reason = _off_reason()
+    if (
+        reason
+        and not builtin_conversation.instance_enabled()
+        and agent_guide.agent_in_use(db)
+    ):
+        _report(reason + ", but accounts use the agent")
+
+
 async def refresh(client: httpx.AsyncClient | None = None) -> int | None:
     """Replace the copy with the current open issue titles.
 
@@ -51,6 +110,7 @@ async def refresh(client: httpx.AsyncClient | None = None) -> int | None:
         The number of titles stored, or None when nothing was replaced.
     """
     if not enabled():
+        await run_db_async(report_unscheduled)
         return None
     issues: list[dict[str, Any]] = []
     own = client or httpx.AsyncClient(timeout=20.0)
@@ -74,7 +134,11 @@ async def refresh(client: httpx.AsyncClient | None = None) -> int | None:
             if len(rows) < PER_PAGE:
                 break
     except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
-        logger.info("Public issue titles not refreshed: %s", type(exc).__name__)
+        kept = await run_db_async(lambda db: agent_guide.public_issues(db, REPOSITORY))
+        if kept is None or not kept.issues:
+            _report(f"reading them from GitHub failed with {type(exc).__name__}")
+        else:
+            logger.info("Public issue titles not refreshed: %s", type(exc).__name__)
         return None
     finally:
         if client is None:

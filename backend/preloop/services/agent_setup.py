@@ -17,15 +17,21 @@ from preloop.models import models
 from preloop.models.crud import account_inventory, agent_guide
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.plugins.base import get_plugin_manager
-from preloop.services import agent_choices, configuration_gating
+from preloop.services import agent_choices, configuration_gating, server_switches
 from preloop.services.built_in_models import built_in_models_enabled
-from preloop.services.capabilities import Capability
+from preloop.services.capabilities import Feature
 from preloop.services.console_destinations import Destination, opens, registry
 from preloop.services.member_scope import own_work_user_id
+from preloop.services.sensitive_data.policy_store import load_sensitive_data_config
 from preloop.utils.permissions import user_holds_permission
 
 Reason = Literal[
-    "not_set_up", "no_permission", "other_plan", "newer_version", "not_built"
+    "not_set_up",
+    "no_permission",
+    "other_plan",
+    "switched_off",
+    "newer_version",
+    "not_built",
 ]
 
 
@@ -49,6 +55,7 @@ FACTS: Mapping[str, Fact] = {
     "flows": Fact("Flows", "view_flows", "draft.flow.create"),
     "budgets": Fact("Budgets", "view_cost", "draft.budget.set"),
     "rules": Fact("Rules", "view_policies", "draft.rule.create"),
+    "classifiers": Fact("Classifiers", "view_policies", "draft.classifier.add"),
 }
 
 
@@ -66,24 +73,52 @@ class Setup:
     preset: Callable[[str], agent_choices.Choice | None] = field(
         default=lambda _: None, compare=False
     )
+    # The operator's switches by id. One that was not read counts as on.
+    switches: Mapping[str, bool] = field(default_factory=dict)
 
     def opens(self, destination: str) -> bool:
         """Whether the person may open a console destination now."""
         spec = registry().get(destination)
         return spec is not None and opens(spec, self.allowed, self.features)
 
-    def reasons(self, item: Capability) -> tuple[Reason, ...]:
-        """Name what stands in the way of a capability, from live state only."""
+    def _targets(self, item: Feature) -> list[str]:
+        """List the features that the form and the page of a feature need."""
+        specs = [registry()[name] for name in (item.start, item.open) if name]
+        return [spec.feature for spec in specs if spec.feature]
+
+    def _off(self, item: Feature) -> str | None:
+        """Return the operator's switch that keeps a feature off here, if any."""
+        if item.switch and self.switches.get(item.switch) is False:
+            return item.switch
+        return next(
+            (
+                name
+                for name in self._targets(item)
+                if name in server_switches.SWITCHES
+                and self.features.get(name) is not True
+            ),
+            None,
+        )
+
+    def switched_off(self, item: Feature) -> str | None:
+        """Say that a feature exists and is off on this server, or nothing."""
+        key = self._off(item)
+        return server_switches.off(item.title, key) if key else None
+
+    def reasons(self, item: Feature) -> tuple[Reason, ...]:
+        """Name what stands in the way of a feature, from live state only."""
         found: list[Reason] = []
         if item.needs and self.features.get(item.needs.feature) is not True:
             found.append("other_plan")
-        targets = [name for name in (item.start, item.open) if name]
-        specs = [registry()[name] for name in targets]
-        if any(
-            spec.feature and self.features.get(spec.feature) is not True
-            for spec in specs
-        ) and ("other_plan" not in found):
+        elif any(
+            self.features.get(name) is not True
+            for name in self._targets(item)
+            if name not in server_switches.SWITCHES
+        ):
             found.append("other_plan")
+        if self._off(item):
+            # Nobody in the account can set it up or be given access to it.
+            return (*found, "switched_off")
         # A capability in use needs its page. Setting it up needs its form.
         unset = item.setup is not None and self.counts.get(item.setup) == 0
         needed = item.start if unset or not item.open else item.open
@@ -137,6 +172,7 @@ def access(db: Session, user: models.User) -> Setup:
         features=features(db, user),
         counts={},
         plans=configuration_gating._authorizer is not None,
+        switches=server_switches.states(),
     )
 
 
@@ -150,6 +186,9 @@ def read(db: Session, user: models.User) -> Setup:
     if built_in_models_enabled():
         # The deployment's own model already serves the account.
         counted["models"] = max(counted["models"], 1)
+    counted["classifiers"] = len(
+        load_sensitive_data_config(db, user.account_id).classifier_names()
+    )
     counts = {
         name: counted[name] if not fact.permission or allowed(fact.permission) else None
         for name, fact in FACTS.items()
@@ -160,4 +199,5 @@ def read(db: Session, user: models.User) -> Setup:
         counts=counts,
         plans=configuration_gating._authorizer is not None,
         preset=lambda slug: agent_choices.shipped(db, user, allowed, slug),
+        switches=server_switches.states(),
     )

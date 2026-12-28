@@ -174,7 +174,7 @@ export function causeText(group: FailureGroup, model: string): string {
     case 'limit_spend':
       return `${caller} reached its spend limit per run, so Preloop refused the requests. The limit is a setting of the flow.`;
     case 'limit_hosted':
-      return 'The limit for hosted models was reached, so Preloop refused the requests. Use your own key, or wait until the limit resets.';
+      return 'The allowance for built-in models is used, so Preloop refused the requests. Built-in allowance in Spend shows when it renews and how to continue.';
     case 'limit_unpriced':
       return `A budget applies, but ${model} has no price, so Preloop refused the requests. Set a price for it.`;
     case 'limit_unknown':

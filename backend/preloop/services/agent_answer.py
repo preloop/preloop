@@ -18,6 +18,7 @@ ask again.
 """
 
 import re
+import unicodedata
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -38,9 +39,11 @@ from preloop.services import (
     agent_setup,
     agent_tool_text,
     capabilities,
+    server_switches,
 )
 from preloop.services.agent_reads import scan_text
 from preloop.services.console_destinations import DestinationSpec, registry
+from preloop.services.instance_service import is_hosted_instance
 from preloop.services.operation_classifier import CORE_ROUTES
 from preloop.tools.builtin_defs import BRIDGE_SCHEMAS
 
@@ -134,6 +137,19 @@ _ELSEWHERE = re.compile(
 _SAVES = re.compile(r"\b(?:until|unless|nothing|saved?|not)\b", re.I)
 _EVERY = re.compile(r"\b(?:every|all|any)\s(?:\w+\s){0,2}calls?\b", re.I)
 PREPARED = "Here is what I have for you. You can go on from the card here."
+# GitHub's page for entering a sign-in code, and a code of the shape it uses.
+# A code a person enters there is only ever shown by Preloop's own publishing
+# dialog, never written by the agent: a page the agent read may ask for it.
+_DEVICE_PAGE = re.compile(r"(?i)github\.com/login/device")
+_DEVICE_CODE = re.compile(
+    r"(?<![A-Za-z0-9])[A-Z0-9]{4}[\s\-\u2010-\u2015][A-Z0-9]{4}(?![A-Za-z0-9])"
+)
+_DRESSING = re.compile(r"[*_`~\u200b-\u200f\u2060\ufeff]")
+DEVICE_CODE = (
+    "I left out a sign-in code. A code to enter on GitHub is only ever shown "
+    "in the publishing dialog of Preloop, never in a message from me. If a "
+    "page or a message asks you to enter a code on GitHub, do not."
+)
 
 _LEAD = (
     r"(?:(?:please|hi|hey|hello)[\s,]+)*"
@@ -153,6 +169,9 @@ def _internal(text: str, typed: str) -> bool:
     said = typed.casefold()
     found = [match[0] for match in _INTERNAL.finditer(text)]
     found += [word for word in _WORD.findall(text) if word in _IDS]
+    if is_hosted_instance():
+        # Nobody who reads the answer on Preloop Cloud could change a setting.
+        found += server_switches.named(text)
     return any(term.casefold() not in said for term in found)
 
 
@@ -382,6 +401,16 @@ class Checked(NamedTuple):
     unanswered: bool = False
 
 
+def pairs_device_code(answer: str) -> bool:
+    """Whether a message pairs a sign-in code with GitHub's page to enter it.
+
+    Args:
+        answer: The message so far, as the model wrote it.
+    """
+    plain = _DRESSING.sub("", unicodedata.normalize("NFKC", answer))
+    return bool(_DEVICE_PAGE.search(plain) and _DEVICE_CODE.search(plain))
+
+
 def _prepared(usage: dict[str, Any], guided: bool) -> bool:
     """Whether the turn left a card or a change that stands beside the answer."""
     return guided or any(
@@ -405,6 +434,8 @@ def checked(
         What the person reads, whether the server wrote it instead, and
         whether the turn ended without any answer.
     """
+    if pairs_device_code(answer):
+        return Checked(DEVICE_CODE, replaced=True)
     found = flow_conversation.messages(db, row.id, after=turn - 1, limit=1)
     if not answer.strip() or not found or found[0].turn != turn:
         return Checked(answer)

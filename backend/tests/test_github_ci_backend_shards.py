@@ -133,10 +133,12 @@ def test_backend_coverage_job_combines_shards_before_floor() -> None:
         for s in coverage["steps"]
         if s.get("name") == "Combine coverage and enforce floor"
     )
-    # The tests-only approval rerun sets backend_full on the planner.
+    # Approval reruns enforce the full floor independently of XML upload.
+    upload = next(s for s in coverage["steps"] if s.get("name") == "Upload coverage")
     assert step["env"] == {
         "SHARDS": "${{ needs.backend-plan.outputs.count }}",
         "BACKEND_FULL": "${{ needs.backend-plan.outputs.backend_full }}",
+        "UPLOAD_COVERAGE": upload["if"],
     }
 
 

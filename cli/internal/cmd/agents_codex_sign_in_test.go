@@ -422,6 +422,12 @@ func (f *codexPullFixture) newCodexLogin() {
 	state := f.saveState(codexPullLocalLastRefresh, expired.UnixMilli(), time.Now().UTC().Format(time.RFC3339Nano))
 	f.localAccess = codexTestJWT(f.t, map[string]interface{}{"exp": time.Now().Add(240 * time.Hour).Unix()})
 	f.writeAuth(time.Now().UTC().Format(time.RFC3339Nano))
+	// Ensure the simulated sign-in advances the file timestamp even on a
+	// filesystem that records both writes in the same clock tick.
+	rewritten := time.Unix(0, state.CodexOAuthSyncedAuthMtimeNS).Add(time.Second)
+	if err := os.Chtimes(f.authPath, rewritten, rewritten); err != nil {
+		f.t.Fatal(err)
+	}
 	state.CodexOAuthSyncLastAttempt = time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)
 	if err := saveLocalEnrollmentState(state); err != nil {
 		f.t.Fatal(err)
@@ -434,7 +440,9 @@ func TestPromptUploadsANewLoginDespiteASlowAnswerAndAnEarlierFailure(t *testing.
 	f := newCodexPullFixture(t)
 	f.newCodexLogin()
 	f.listDelay = codexOAuthSyncAttemptTimeout + 500*time.Millisecond
-	if notice := runSessionSubscriptionSync(permissionSourceCodexCLI, time.Now(), true); notice != "" {
+	notice, finished := runSessionSubscriptionSync(permissionSourceCodexCLI, time.Now(), true)
+	waitForCodexSignInTestSync(t, finished)
+	if notice != "" {
 		t.Fatalf("notice %q", notice)
 	}
 	if len(f.putBodies) != 1 || f.reload().CodexOAuthSignInSince != "" {
@@ -459,7 +467,9 @@ func TestPromptSaysThatTheNewLoginWasNotSent(t *testing.T) {
 			uploads, previous := 0, startCodexLoginUpload
 			startCodexLoginUpload = func() error { uploads++; return nil }
 			defer func() { startCodexLoginUpload = previous }()
-			if notice := runSessionSubscriptionSync(permissionSourceCodexCLI, stop(f), true); notice != codexOAuthNotSentText || uploads != 1 {
+			notice, finished := runSessionSubscriptionSync(permissionSourceCodexCLI, stop(f), true)
+			waitForCodexSignInTestSync(t, finished)
+			if notice != codexOAuthNotSentText || uploads != 1 {
 				t.Fatalf("notice %q, uploads started %d", notice, uploads)
 			}
 		})
@@ -499,8 +509,19 @@ func TestStalledCheckLeavesTimeForTheSignInNotice(t *testing.T) {
 	}
 	f.listDelay = 20 * time.Second
 	started := time.Now()
-	runSessionSubscriptionSync(permissionSourceCodexCLI, started, true)
-	if left := sessionSubscriptionSyncBudget - time.Since(started); left < codexSignInStartTimeout-time.Second {
+	_, finished := runSessionSubscriptionSync(permissionSourceCodexCLI, started, true)
+	left := sessionSubscriptionSyncBudget - time.Since(started)
+	waitForCodexSignInTestSync(t, finished)
+	if left < codexSignInStartTimeout-time.Second {
 		t.Fatalf("%s left for the notice", left)
+	}
+}
+
+// The hook may return before its worker. Join it before restoring package
+// globals or deleting the temporary enrollment used by the worker.
+func waitForCodexSignInTestSync(t *testing.T, finished <-chan struct{}) {
+	t.Helper()
+	if finished != nil {
+		<-finished
 	}
 }

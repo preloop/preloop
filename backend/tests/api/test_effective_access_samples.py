@@ -1,5 +1,6 @@
 """Invitee previews, sign-in outcomes and the five example calls."""
 
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import patch
@@ -445,7 +446,10 @@ def test_samples_use_recent_calls_without_their_arguments(
         ("lookup", "read"),
     ]
     assert len(samples) <= 5
-    assert "24000" not in body and "4242" not in body
+    # Random identifiers and clock readings may hold any digits.
+    shown = re.sub(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", "", body)
+    shown = re.sub(r"\d{4}-\d{2}-\d{2}T[0-9:.]+", "", shown)
+    assert "24000" not in shown and "4242" not in shown
     # Blank arguments cannot satisfy the refund rule, so it is not green.
     assert samples[0]["preview"]["outcome"] != "allowed"
     assert _counts(db_session) == before

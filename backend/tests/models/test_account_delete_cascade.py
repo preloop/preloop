@@ -52,6 +52,11 @@ UNSEEDED = {
 #: Values the generic seeder cannot derive: multi-column checks and keys to
 #: tables outside the account (the permission catalog).
 OVERRIDES: dict[str, Callable[[Connection, dict[str, dict]], dict[str, Any]]] = {
+    # The generic fix tries quoted literals; the line is a number.
+    "hosted_allowance_notice": lambda conn, seeded: {
+        "basis": "monthly",
+        "threshold": 50,
+    },
     "access_rule": lambda conn, seeded: {"actions": ["tool:call"]},
     "runner_share_grant": lambda conn, seeded: {"scopes": ["flows"]},
     "entitlement_enforcement_setting": lambda conn, seeded: {

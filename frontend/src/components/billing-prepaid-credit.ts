@@ -116,6 +116,7 @@ export class BillingPrepaidCredit extends LitElement {
       this._checkoutStartedAt = this._takeCheckoutStart();
     }
     void this._load().then(() => {
+      void this.updateComplete.then(() => this._goToAnchor());
       if (this.checkoutStatus !== 'processing') return;
       if (this._purchaseArrived()) {
         this._arrived = true;
@@ -128,6 +129,14 @@ export class BillingPrepaidCredit extends LitElement {
         this._schedulePoll();
       }
     });
+  }
+
+  /** Messages link to `#credit`; the browser cannot find it in here. */
+  private _goToAnchor(): void {
+    if (location.hash !== '#credit') return;
+    const title = this.renderRoot.querySelector<HTMLElement>('#credit h2');
+    title?.scrollIntoView({ block: 'start' });
+    title?.focus({ preventScroll: true });
   }
 
   disconnectedCallback(): void {
@@ -371,8 +380,8 @@ export class BillingPrepaidCredit extends LitElement {
     if (!state?.enabled) return nothing;
     const held = Number(state.held_usd);
     return html`
-      <section class="card" data-testid="prepaid-credit">
-        <h2>Prepaid credit</h2>
+      <section class="card" id="credit" data-testid="prepaid-credit">
+        <h2 tabindex="-1">Prepaid credit</h2>
         ${this._renderBanner()}
         <div class="balance" data-testid="credit-available">
           ${formatUsd(Number(state.available_usd))}
@@ -398,7 +407,7 @@ export class BillingPrepaidCredit extends LitElement {
         ${
           state.low_balance
             ? html`<p class="low" role="status" data-testid="credit-low">
-                Low balance: hosted model calls stop when credit runs out.
+                Low balance: built-in models stop when credit runs out.
               </p>`
             : nothing
         }

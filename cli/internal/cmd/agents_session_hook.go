@@ -296,7 +296,7 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 	var additionalContext, compatibilityNotice string
 	if !sessionHookRegisterOnly(cmd) {
 		defer func() {
-			notice := runSessionSubscriptionSync(source, started, isPrompt)
+			notice, _ := runSessionSubscriptionSync(source, started, isPrompt)
 			if remaining := sessionSubscriptionSyncBudget - time.Since(started); notice == "" &&
 				source == permissionSourceCodexCLI && remaining >= time.Second {
 				notice = codexSignInNotice(event, remaining)
@@ -557,8 +557,9 @@ const sessionSubscriptionSyncMax = 4 * time.Second
 // sessionSubscriptionSyncMax, unless a new Codex login waits). When the
 // deadline passes the hook returns and the next hook retries; every write the
 // sync makes is atomic, and an unsaved stamp only means the next pass
-// reconciles again.
-func runSessionSubscriptionSync(source string, started time.Time, prompt bool) (notice string) {
+// reconciles again. The returned channel closes when the worker exits. It is
+// nil when the hook has too little time to start a worker.
+func runSessionSubscriptionSync(source string, started time.Time, prompt bool) (notice string, finished <-chan struct{}) {
 	defer func() {
 		if notice == codexOAuthNotSentText {
 			_ = startCodexLoginUpload()
@@ -580,24 +581,25 @@ func runSessionSubscriptionSync(source string, started time.Time, prompt bool) (
 		budget = sessionSubscriptionSyncMax
 	}
 	if budget < time.Second {
-		return late
+		return late, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	done := make(chan string, 1)
+	done := make(chan struct{})
+	var workerNotice string
 	var sent atomic.Bool
 	go func() {
-		var notice string
+		defer close(done)
 		if codexPending {
-			notice = syncCodexOAuthBeforePrompt(budget, codexUnsent)
-			sent.Store(notice == "")
+			workerNotice = syncCodexOAuthBeforePrompt(budget, codexUnsent)
+			sent.Store(workerNotice == "")
 		} else {
-			notice = maybeSyncSubscriptionOAuthFromHook(source, prompt)
+			workerNotice = maybeSyncSubscriptionOAuthFromHook(source, prompt)
 		}
 		if !prompt && ctx.Err() == nil && os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") != "1" {
 			switch {
 			case source == permissionSourceClaudeCode && os.Getenv("PRELOOP_CLAUDE_RECOVERY_ACTIVE") == "":
-				if agent, state, ok := claudeEnrollmentForHook(); ok && claudePinSyncAllowed(state, notice, time.Now()) {
+				if agent, state, ok := claudeEnrollmentForHook(); ok && claudePinSyncAllowed(state, workerNotice, time.Now()) {
 					syncClaudeReleasePins(ctx, agent, state)
 				}
 			case source == permissionSourceCodexCLI:
@@ -606,15 +608,14 @@ func runSessionSubscriptionSync(source string, started time.Time, prompt bool) (
 				}
 			}
 		}
-		done <- notice
 	}()
 	select {
-	case notice := <-done:
-		return notice
+	case <-done:
+		return workerNotice, done
 	case <-ctx.Done():
 		if sent.Load() {
-			return ""
+			return "", done
 		}
-		return late
+		return late, done
 	}
 }

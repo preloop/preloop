@@ -11,7 +11,6 @@ from .flow_governor_policy import FlowGovernorPolicy
 from .agent_control_command import AgentControlCommand
 from .action_plan import ActionPlan
 from .contribution import Contribution
-from .contribution_quota import ContributionQuota
 from .agent_guide import AgentGuideStep, PublicIssueList
 from .agent_hold import AgentHold
 from .agent_settings import AgentSettings
@@ -254,6 +253,7 @@ from .oauth_mcp_token import (
 from .budget_notice import BudgetNotice
 from .budget import BudgetPolicy, BudgetSpendActivity, BudgetPeriod
 from .billing_operation import BillingOperation
+from .hosted_allowance_notice import HostedAllowanceNotice
 from .hosted_spend import HostedSpendAccount, HostedSpendMonth, HostedSpendReservation
 from .hosted_credit import (
     HostedCreditAccount,
@@ -338,6 +338,7 @@ __all__ = [
     "OAuthConnectionTransaction",
     "BillingOperation",
     "HostedSpendAccount",
+    "HostedAllowanceNotice",
     "HostedSpendMonth",
     "HostedSpendReservation",
     "HostedCreditAccount",
@@ -377,7 +378,6 @@ __all__ = [
     "AgentHold",
     "ActionPlan",
     "Contribution",
-    "ContributionQuota",
     "PublicIssueList",
     "AgentSettings",
     "AgentReservation",

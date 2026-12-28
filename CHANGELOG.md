@@ -9,6 +9,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Preloop agent: publish an issue or a pull request to Preloop under your own
+  GitHub name. When something you need is missing, the agent drafts a public
+  issue in the conversation. You review the exact title and text, enter a short
+  code on GitHub, and the issue is opened as you. A pull request takes two
+  approvals: the first starts a run with a quoted cost ceiling, the second
+  shows every changed file before anything is public. A missing fork or app
+  installation is shown as a step with a link. Publishing is off until the
+  operator sets `PRELOOP_AGENT_PUBLISH=true` and an account administrator
+  turns on **Publish to Preloop as me**; until then an issue opens GitHub's
+  own form as before. A pull request also needs a runner installed by the
+  host. `PRELOOP_CONTRIBUTIONS_REPOSITORY` chooses the destination. The review
+  asks for the GitHub name you publish under, and nothing is published unless
+  GitHub confirms that account. Publishing under another account than last
+  time is confirmed in the review. The code to enter is shown only in the tab
+  that approved. Every changed file has to be opened before the second
+  approval, and a change in line endings or the final line break is said in
+  words. If GitHub opens something that cannot be confirmed as what you
+  approved, the console links it with a warning. An operator can set
+  `PRELOOP_CONTRIBUTIONS_READ_TOKEN`, a read-only token for public data, for
+  the reads that follow a publication.
+- **Spend > Built-in allowance** shows what is used of the allowance for
+  built-in models, where it went by source, kind, flow, person, model and day,
+  and how to continue with credit or your own model. Home, Spend, Models and the
+  Inbox say when 50, 75, 90 and 100 percent is used. Servers without plan limits
+  for built-in models show none of this.
+- A flow run refused because the allowance is used says so on its run page, with
+  the renewal date and how to continue, and is no longer reported as a problem
+  of the model provider. Its flow sends one notice about it per month.
+- The Preloop agent can read the public source of the version the server runs. It
+  searches it when its catalogue and the documentation do not settle whether
+  something exists, what a setting is called or why something behaves as it does,
+  and names the file its answer rests on. The source comes with the server image,
+  so it also works without a route to GitHub. The agent cannot change it and
+  still takes what is switched on or set up from the server and the account.
 - Move flow execution between Kubernetes clusters without a pause. A second
   kubeconfig (`agentExecution.next.kubeconfigKey`) and a list of account ids
   select which new runs start on the second cluster. The list is read at every
@@ -264,6 +298,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agent's response.
 
 ### Changed
+
+- Preloop agent: a contribution is always published by the person. The shared
+  publishing account, its credit line and its monthly allowance are gone. The
+  limits are per person: one open pull request, two runs a day and three
+  published issues a week. The state of a published issue or pull request is
+  read from GitHub's public data. Hosts that embed the API supply a runner
+  through the contribution host contract in `TESTING.md`; the earlier publisher
+  interface is removed.
 
 - New console: what you type into a rule, agent, approval route, budget, server
   connection or the account settings is kept in this browser tab. Escape, a
@@ -625,6 +667,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preloop agent: it no longer calls a feature missing when Preloop has it. Before
+  it says "partly" or "not found" it has to search the capability list, the
+  documentation and the API operations, and use or rule out what they return. A
+  turn gives one card, and the card names the missing part.
+- Preloop agent: it knows which features the operator switched off on this server.
+  It says that such a feature is part of Preloop and switched off here, and names
+  the setting that turns it on. On Preloop Cloud it says that the feature is not
+  available on this server.
+- Preloop agent: it knows the classifier detector, which lets your own model judge
+  requests before they go to a public model, and takes you to the form that adds a
+  classifier and to the rule that uses it. The shipped capability list describes
+  many more features by what people ask for.
+- Preloop agent: without a copy of the public issue list the card links to the
+  issue tracker, and the server log says once why the copy is missing.
+- Creating, changing and deleting a rule for model requests is recorded in the
+  audit log.
 - **Test as a caller** now shows the saved policy decision even when shared
   sign-in is unverified. Open it above the executor’s rules in **Tools** and
   follow **Review connection in Tools** to check the affected server.
@@ -1376,6 +1434,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Error reports no longer contain sign-ins. Session tokens, API keys, gateway and
+  flow tokens, and the values of `Authorization`, `Cookie` and `X-*` credential
+  headers are removed from every part of a report, whatever name they are stored
+  under. Local variables and all other fields are still reported.
 - A tool of an agent or an MCP server that is itself named `ask_user` is an
   approval, not a question, in the API, the console, chat and push. The API
   sends it as `agent/ask_user` or `mcp/ask_user`, with the real name in

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
@@ -16,8 +18,15 @@ from sqlalchemy.orm import Session
 from preloop import config
 from preloop.models import models
 from preloop.models.crud import access_request, contribution, governance_review
-from preloop.services import contribution_publisher as public, contribution_run as runs
+from preloop.services import (
+    contribution_app,
+    contribution_github as github,
+    contribution_publisher as public,
+    contribution_run as runs,
+)
 from preloop.services.contribution_adapters import (
+    MISMATCH,
+    NOT_FOUND,
     VERSION,
     Access,
     Adapters,
@@ -53,6 +62,55 @@ class Delivery(BaseModel):
 # The existing signed envelope is a wake-up signal. The forge, release and
 # runtime each have their own clock. A callback sequence cannot advance them.
 FRESHNESS = timedelta(minutes=5)
+# With nothing to look at, the background pass waits this long before it
+# looks again.
+IDLE = 300
+
+
+def github_forge(
+    request: public.PublicRequest, facts: Mapping[str, Any]
+) -> Upstream | Literal["mismatch", "not_found"] | None:
+    """Read one publication's state from GitHub's public data.
+
+    No person's token is used. How often one publication is read depends on
+    its age, and one listing answers for all that are open.
+
+    Args:
+        request: The approved request.
+        facts: What was recorded when it was published and read since.
+
+    Returns:
+        The current state, ``mismatch`` when what is public is not what was
+        approved, ``not_found`` when nothing of the kind is public, or None
+        when nothing new can be said.
+    """
+    known = contribution_app.reader()
+    if not known or known.repository != request.repository:
+        return None
+    if not github.due(known.repository, facts, datetime.now(UTC)):
+        return None
+    with contribution_app.client() as http:
+        seen = github.observe(known, request, facts, http)
+    if seen is None:
+        return None
+    if seen.get("mismatch"):
+        return MISMATCH
+    if seen.get("missing"):
+        return NOT_FOUND
+    same = all(
+        facts.get(key) == value
+        for key, value in (
+            ("forge_state", seen["state"]),
+            ("change", seen["change"]),
+            ("merge_sha", seen["merge_sha"]),
+        )
+    )
+    sequence = int(facts.get("forge_sequence") or 0)
+    return Upstream(**seen, sequence=sequence if same and sequence else sequence + 1)
+
+
+# What an older record may carry into its first independent read.
+LEGACY = ("dispatched", "started", "files_digest", "number", "fork", "branch")
 
 
 def _upstream(
@@ -63,22 +121,17 @@ def _upstream(
     if "forge_sequence" not in old:
         # Legacy signed snapshots lack independent merge and release proof.
         # Retain the publication checkpoint and the original number to match.
-        checkpoint = (
-            "dispatched",
-            "started",
-            "files_digest",
-            "number",
-            "fork",
-            "branch",
-        )
-        old = {key: old[key] for key in checkpoint if key in old}
+        if "published_at" not in old:
+            old = {key: old[key] for key in LEGACY if key in old}
     request = runs.public_request(row)
     opened = source.opened
     pull = request.kind == "pull"
     change = source.change
     merged = source.state == "merged"
     if (
-        not public.verified(request, opened, old.get("files_digest"))
+        not public.verified(
+            request, opened, old.get("files_digest"), old.get("fork") or opened.fork
+        )
         or old.get("number", opened.number) != opened.number
         or old.get("head", opened.head) != opened.head
         or (pull and (change != opened.number or source.linked_issue is not None))
@@ -124,12 +177,14 @@ def _upstream(
     return {**old, **snapshot}
 
 
-def _inclusion(facts: dict[str, Any], release: Inclusion, now: datetime) -> None:
+def _inclusion(
+    facts: dict[str, Any], release: Inclusion, now: datetime, repository: str
+) -> None:
     """Bind the release to the exact merged commit and immutable build."""
     at = release.released_at.astimezone(UTC)
     version = Version(release.version)
     if (
-        release.repository != public.REPOSITORY
+        release.repository != repository
         or release.change != facts["change"]
         or release.merge_sha != facts["merge_sha"]
         or not datetime.fromisoformat(facts["merged_at"]) <= at <= now
@@ -283,12 +338,18 @@ def _milestones(row: models.Contribution, facts: dict[str, Any], now: datetime) 
 def reconcile(
     db: Session, request_id: UUID, host: Adapters, event: Delivery | None = None
 ) -> None:
-    """Refresh one confirmed operation from authenticated local journals only."""
+    """Refresh one confirmed operation from an independent read only."""
     row = contribution.by_operation(db, request_id)
+    if row and (
+        runs.expire(db, row)
+        or runs.lapse(db, row)
+        or runs.stalled(db, row, host.resources)
+    ):
+        return
     if (
         not row
         or row.status not in contribution.OBSERVABLE
-        or not row.result.get("dispatched")
+        or not (row.result.get("dispatched") or row.result.get("published_at"))
         or row.revision != runs.signature(row)
         or row.review["funding"]["mode"] != governance_review.deployment_mode()
         or (
@@ -309,12 +370,27 @@ def reconcile(
     runs.access(db, user, row.conversation_id, lock=True)
     if event and event.sequence <= row.result.get("signal_sequence", 0):
         return
-    if not host.forge:
-        if event:
-            raise HTTPException(503, "Observation unavailable.")
-        return
+    forge = host.forge or github_forge
     try:
-        source = host.forge(row.review["key"])
+        source = forge(runs.public_request(row), dict(row.result))
+        if source in (MISMATCH, NOT_FOUND):
+            if event:
+                raise HTTPException(409, "Unverified observation.")
+            if row.status == runs.PENDING and "forge_sequence" not in row.result:
+                # Either what is public is not what was approved, or nothing
+                # was found. Each has its own words, and nothing is sent again.
+                row.status = "failed"
+                result = {**row.result, "refusal": {"reason": source}}
+                if source == NOT_FOUND and "created" not in result:
+                    # GitHub never named anything it opened, so nothing was
+                    # published: it takes no place in the week and is not
+                    # the account of the person's last publication.
+                    result.pop("published_at", None)
+                row.result = result
+                contribution.save(db, row)
+                runs.audit(db, row, "failed", reason=source)
+                db.commit()
+            return
         if source is None:
             if event:
                 raise HTTPException(503, "Observation unavailable.")
@@ -325,13 +401,40 @@ def reconcile(
             event.number != source.opened.number or event.change != source.change
         ):
             raise HTTPException(409, "Unmatched request.")
-        now = datetime.now(UTC)
-        facts = _upstream(row, source, now)
     except (OSError, LookupError, ValueError) as exc:
         if event:
             raise HTTPException(409, "Unverified observation.") from exc
         return
+    try:
+        record(db, row, source, host, event)
+    except ValueError as exc:
+        if event:
+            raise HTTPException(409, "Unverified observation.") from exc
 
+
+def record(
+    db: Session,
+    row: models.Contribution,
+    source: Upstream,
+    host: Adapters | None = None,
+    event: Delivery | None = None,
+) -> None:
+    """Store one independent read of what is public, and what follows from it.
+
+    Args:
+        db: A session that holds the row's lock. This call commits.
+        row: The confirmed operation.
+        source: What was read back from the public repository.
+        host: The installation's release and deployment readers.
+        event: The signal that asked for this read, if any.
+
+    Raises:
+        ValueError: The read does not match the approved operation.
+    """
+    host = host or Adapters()
+    now = datetime.now(UTC)
+    facts = _upstream(row, source, now)
+    facts["observed_at"] = now.isoformat()
     status: str = source.state
     if source.merge_sha and source.change:
         # A missing downstream observation must not suppress a verified merge
@@ -343,7 +446,7 @@ def reconcile(
             if release is not None:
                 if not isinstance(release, Inclusion):
                     raise ValueError("Invalid inclusion")
-                _inclusion(facts, release, datetime.now(UTC))
+                _inclusion(facts, release, datetime.now(UTC), row.review["repository"])
             if facts.get("artifact"):
                 runtime = dict(facts)
                 _effective(row, runtime, host)
@@ -356,6 +459,9 @@ def reconcile(
         _milestones(row, facts, now)
     if event:
         facts["signal_sequence"] = event.sequence
+    if "forge_sequence" not in row.result and row.result.get("published_at"):
+        # The first independent read of what this server published.
+        runs.audit(db, row, "success", number=source.opened.number)
     if row.result != facts or row.status != status:
         row.result = facts
         row.status = status
@@ -386,36 +492,72 @@ def current_status(row: models.Contribution) -> str:
     return row.status
 
 
-def link(number: int, kind: str) -> str:
+def link(repository: str, number: int, kind: str) -> str:
     """Construct only canonical public links from verified numbers."""
-    return f"https://github.com/preloop/preloop/{'pull' if kind == 'pull' else 'issues'}/{number}"
+    return (
+        f"https://github.com/{repository}/"
+        f"{'pull' if kind == 'pull' else 'issues'}/{number}"
+    )
 
 
-def _browser(row: models.Contribution) -> dict[str, Any]:
+def _handover(row: models.Contribution) -> dict[str, Any]:
     """Describe an issue the person submits on GitHub themselves."""
     review = row.review
     if review["funding"].get("path") != runs.BROWSER:
         return {}
     reported = row.result.get("reported")
     return dict(
-        path=runs.BROWSER,
-        prepared_by=review["prepared_by"],
-        blocked=review["blocked"],
-        flagged=review["flagged"],
-        keep=review["keep"],
         handover=runs.handover(row) if row.status == runs.HANDED_OVER else None,
         # Pasted by the person. This server has not read it from GitHub.
-        reported_url=link(reported, "issue") if reported else None,
+        reported_url=link(review["repository"], reported, "issue")
+        if reported
+        else None,
     )
 
 
-def project(row: models.Contribution, user: models.User) -> dict[str, Any]:
-    """Expose the exact approved words and verified facts, never job credentials."""
+def _change(row: models.Contribution) -> dict[str, Any] | None:
+    """Show the prepared change, file by file, while it waits for approval."""
+    change = row.result.get("prepared")
+    if not change or "diff" not in change:
+        return None
+    return dict(
+        files=[
+            {
+                **{key: item[key] for key in ("path", "new", "diff")},
+                # What changes in a file without any line's text changing.
+                "notes": item.get("notes", []),
+            }
+            for item in change["diff"]
+        ],
+        flagged=change["flagged"],
+        keep=change["keep"],
+    )
+
+
+def project(
+    row: models.Contribution, user: models.User, secret: str | None = None
+) -> dict[str, Any]:
+    """Expose the exact approved words and verified facts, never a credential.
+
+    The code a person enters on GitHub is shown while it can be entered. The
+    device code behind it, and any token, never leave the server.
+
+    Args:
+        row: The contribution.
+        user: The person who reads it.
+        secret: The key of the tab that asks, when it sent one. The answer
+            then says whether that tab is the one the authorisation waits for.
+    """
     review = row.review
     result = row.result if "forge_sequence" in row.result else {}
     fresh = _fresh(row)
     number = result.get("number")
     change = result.get("change")
+    repository = review["repository"]
+    known = contribution_app.app()
+    waiting = row.status == runs.AUTHORIZING
+    # GitHub named what it opened, and it was not read back as approved (yet).
+    posted = row.result.get("created") if not number else None
     return dict(
         id=row.id,
         conversation_id=row.conversation_id,
@@ -425,17 +567,39 @@ def project(row: models.Contribution, user: models.User) -> dict[str, Any]:
         title=review["title"],
         description=review["description"],
         body=review["body"],
-        credit=review["credit"],
-        credit_line=runs.credit_line(user) if not row.confirmed_at else None,
         kind=review["kind"],
         private_run=review.get("private_run"),
-        repository=review["repository"],
-        bot=review["bot"],
+        repository=repository,
         funding=review["funding"],
+        path=review["funding"].get("path"),
+        prepared_by=review.get("prepared_by", "person"),
+        suggested=review.get("suggested"),
+        blocked=review.get("blocked", []),
+        flagged=review.get("flagged", []),
+        keep=review.get("keep", []),
+        app=known.slug if known else None,
+        change=_change(row),
+        authorization=contribution_app.shown(row.result.get("grant"))
+        if waiting
+        else None,
+        # Whether the tab that asks started this authorisation. Another tab
+        # cannot go on with it, so it does not show the code either.
+        held=contribution_app.opens(row.result.get("grant"), secret)
+        if waiting and secret and row.result.get("grant")
+        else None,
+        refusal=row.result.get("refusal"),
+        login=row.result.get("login"),
+        # The GitHub account the person said they publish under, and whether
+        # it is another one than last time.
+        publish_as=review.get("login"),
+        account=review.get("account"),
+        posted_url=link(repository, posted, review["kind"])
+        if type(posted) is int and row.status in (runs.PENDING, "failed")
+        else None,
         started=row.result.get("started"),
         number=number,
-        url=link(number, review["kind"]) if number else None,
-        change_url=link(change, "pull")
+        url=link(repository, number, review["kind"]) if number else None,
+        change_url=link(repository, change, "pull")
         if change and review["kind"] == "issue"
         else None,
         fork=result.get("fork"),
@@ -444,7 +608,7 @@ def project(row: models.Contribution, user: models.User) -> dict[str, Any]:
         installed=result.get("installed") if fresh else None,
         rolled_back=fresh and result.get("rolled_back", False),
         disabled=fresh and result.get("disabled", False),
-        **_browser(row),
+        **_handover(row),
     )
 
 
@@ -518,21 +682,32 @@ def inbox_entries(
 
 
 def monitor_check(app: FastAPI) -> Callable[[], Awaitable[None]] | None:
-    """Attach a bounded local read pass to the existing API execution monitor."""
-    from preloop.services.builtin_conversation import instance_enabled
+    """Attach a bounded read pass to the existing API execution monitor.
+
+    It never starts a run and never publishes. It reads the state of what is
+    public and discards prepared changes nobody approved in time.
+    """
     from preloop.services.db_executor import run_db_async
 
-    if not configured(app).forge:
-        return None
     cursor: UUID | None = None
+    idle_until = 0.0
 
     async def check() -> None:
         """Walk all requests, including closed issues and previously live builds."""
-        nonlocal cursor
+        nonlocal cursor, idle_until
         host = configured(app)
-        if not instance_enabled() or not host.forge:
+        # Reading what is public and discarding what nobody approved go on
+        # after publishing is turned off. Only new publications stop.
+        if not (host.forge or contribution_app.reader()):
             return
+        if time.monotonic() < idle_until:
+            # Nothing was there to look at a moment ago.
+            return
+        first = cursor is None
         batch = await run_db_async(lambda db: contribution.observations(db, cursor, 32))
+        if first and not batch:
+            idle_until = time.monotonic() + IDLE
+            return
         for request_id in batch:
             cursor = request_id
             try:

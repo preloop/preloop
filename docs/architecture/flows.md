@@ -1063,6 +1063,32 @@ shipped capability list, documentation index and operation list on the server.
 `preloop_assess` submits a verdict on a goal, which the server checks against
 those lookups before it writes the card. `preloop_guide` stores up to five
 steps. `preloop_propose_contribution` stores a private draft of a public issue.
+With `implement` it also suggests that the draft could become a pull request.
+The tool starts nothing and publishes nothing.
+
+A draft becomes public only after the person reviews its exact title and text
+in the console and confirms. By default the console then opens GitHub's own
+new-issue form with that text. With `PRELOOP_AGENT_PUBLISH=true` and
+**Publish to Preloop as me** turned on by an account administrator, the person
+can instead publish from the console under their own GitHub name: they name
+the GitHub account in the review, enter a short code on GitHub, and the server
+posts the approved text once, and only if GitHub names that account. A pull
+request takes two approvals. The first starts a run with a quoted cost
+ceiling. The run works in a public checkout and cannot publish. The second
+approval shows every changed file and the added lines, and only then is the
+branch written to the person's fork and the pull request opened. A missing
+fork, or the app not being installed on it, is shown as a step with a link.
+Text and added lines are checked for secrets, private addresses and paths and
+for names from the account before either approval screen. Settings, limits and
+the runner a host must supply are in
+[TESTING.md](https://github.com/preloop/preloop/blob/main/TESTING.md#publishing-contributions-as-the-person). The
+server keeps no token: GitHub issues one for that publication and the server
+drops it when the request ends. Afterwards the execution monitor reads the
+public state of what was published, less often as it ages and with one list
+request for all open items. A pull request is prepared by a runner the
+host installs through the
+[contribution host contract](https://github.com/preloop/preloop/blob/main/TESTING.md#contribution-host-contract); the
+default installation has none.
 
 The console owns every place a step can name, in
 `frontend/src/services/console-destinations.ts`. After changing it, run
@@ -1137,11 +1163,30 @@ in `backend/preloop/catalog/capabilities.yaml`. A test fails until it has one.
 `exactly` holds what is settled about a capability and is often asked, such as
 where reports are delivered or what a rule can match. It is sent with the first
 message, so the same question gets the same answer. Change it with the feature.
+`parts` lists what a person may ask for under another name than the page's, with
+its own words, limits and place in the console.
+
+A capability or part that an operator turns on or off names its `switch`, a key
+of `backend/preloop/services/server_switches.py`. The facts the agent reads say
+which ones are off on this server, and a verdict on one of them is "Preloop does
+this, switched off here", never partly or not found. The setting is named only
+where the reader's organisation runs the server. On Preloop Cloud the card says
+that the feature is not available on this server. When you add a switch for a
+feature, add it there and name it in the catalogue.
+
+A turn has one verdict and one card. "Partly" and "not found" are refused until
+the capability list, the documentation and the operations have been searched, and
+until each feature, documentation page or operation that matched those searches
+closely is used or ruled out. A page or an operation matches closely when its
+title or headings hold at least half of the words searched for. The card names the missing part in the person's words. If the server finds
+that part in the catalogue, the verdict becomes "Preloop does this".
 
 A scheduled task copies the titles of open public issues of `preloop/preloop`
 every six hours, without sending anything about the account. Set
 `PRELOOP_AGENT_PUBLIC_ISSUES=false` to turn it off. Without a local copy no
-public issue is offered.
+public issue is offered: the card links to the public issue tracker instead. A
+server where the agent is in use and the copy is missing logs that once per
+process as an error, with the reason.
 
 The panel sends the displayed model ID with each turn. If the account changes
 its default, the person reviews the new payer before starting a new conversation.
@@ -1278,6 +1323,38 @@ While the reason is `daily_cap`, the panel keeps the conversation, the pages and
 the forms, because none of them needs a model call. It disables Send, and Find
 and Start take no question for the agent. The panel reads eligibility again when
 it opens, when a turn ends or is refused, and once a minute while the day is full.
+
+#### The source the agent reads
+
+The server image carries `preloop-source.tar.gz`: the public source of the
+version it runs, packed by `scripts/pack_source.py` while the image is built.
+It holds source text below `backend/preloop`, `backend/presets`, `cli`,
+`frontend/src` and `runtime-plugins`, and `VERSION`. Tests, fixtures, migrations,
+generated and vendored files, documentation, charts, dotfiles and links are left
+out, and the build stops when source that is not public is in those directories.
+A server without the archive, for example one started from a checkout, offers no
+source, and its agent is not told about any.
+
+The workspace fetches the archive from the server that started it when the agent
+first uses `read`, `grep` or `glob`
+(`GET /flow-conversations/{id}/source`, with the conversation's own runtime
+capability). It needs no route to a code host, the version always matches the
+server, and a conversation that never looks transfers nothing. The tools wait for
+the whole tree. If it cannot be fetched they say so, because an empty result would
+read as "Preloop does not have this".
+
+OpenCode runs in `/tmp/preloop-source`. Its permission rules deny every tool that
+is not listed, every read outside that directory and every search of another
+directory. A hook in the workspace (`agents/opencode_source_tools.mjs`) checks
+each path again with links resolved. It returns at most 200 lines of a file and 40
+matches, at most 60 KB for one message, and adds to each result that the source
+does not show what is switched on or set up. The agent has no shell and no tool
+that writes. The source is a copy in the workspace, so nothing there can change
+the server.
+
+The agent's instructions put the account's facts, the lookups and the operations
+first. The source settles whether something exists, what a setting is called and
+why something behaves as it does. Whether it is on here comes only from the setup.
 
 #### What the agent may read and change
 

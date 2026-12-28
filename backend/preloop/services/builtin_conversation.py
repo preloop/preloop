@@ -386,6 +386,10 @@ def eligibility(
     }
     enabled = policy.enabled if policy else default_on
     flag = instance_enabled()
+    from preloop.services import contribution_app
+
+    offered = contribution_app.enabled()
+    chosen = bool(policy and policy.publish)
     frame = new_console(db, user)
     member = frame and personal(user) and rollout(db, user)
     model, model_status, fallback_reason = (
@@ -585,6 +589,11 @@ def eligibility(
         estimate=source == "own" and not capped,
         # Off: every change the agent makes waits for a review card.
         direct_writes=direct and member and flag,
+        # Publishing to the public Preloop repository under the person's own
+        # GitHub name: the operator offers it and the account turned it on.
+        publish=bool(offered and chosen and member and flag),
+        publish_offered=bool(offered and member and flag),
+        publish_enabled=chosen,
         revision=digest(
             [
                 str(user.account_id),
@@ -603,6 +612,8 @@ def eligibility(
                 member,
                 stopped,
                 direct,
+                offered,
+                chosen,
             ]
         ),
         can_manage=can_manage,
@@ -641,6 +652,7 @@ def initial_policy(user: models.User, state: dict[str, Any]) -> models.AgentSett
         tools=state["tools"],
         held=state["held"],
         revision=0,
+        publish=False,
     )
 
 

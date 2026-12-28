@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { disclose } from '../console-motion';
 import { formatUsd, formatUsdExact } from '../utils/money';
 import { parseUTCDate } from '../utils/date';
@@ -153,6 +154,7 @@ export class HostedAllowance extends LitElement {
             : nothing
         }
       </div>
+      <a href=${consoleHref('/console/spend/allowance')}>See where it went</a>
     </section>`;
   }
 
@@ -187,6 +189,10 @@ export class HostedAllowance extends LitElement {
     .compact-meta {
       font-size: var(--console-text-caption, var(--sl-font-size-x-small));
       color: var(--console-meta-color, var(--sl-color-neutral-600));
+    }
+    section.compact a {
+      color: var(--console-link-color, var(--sl-color-primary-600));
+      font-size: var(--console-text-meta, var(--sl-font-size-x-small));
     }
     sl-progress-bar {
       --height: 6px;

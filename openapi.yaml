@@ -38887,8 +38887,8 @@ paths:
       tags:
       - Preloop agent
       summary: Edit Contribution
-      description: Require a fresh preview for any changed title, body, destination
-        or credit.
+      description: Require a fresh preview for any changed title, text, path or kept
+        name.
       operationId: edit_contribution_api_v1_contribution_drafts__request_id__put
       security:
       - bearerAuth: []
@@ -38941,7 +38941,12 @@ paths:
       tags:
       - Preloop agent
       summary: Cancel Contribution
-      description: Discard private text and make the reviewed revision unusable.
+      description: 'Discard private text and make the reviewed revision unusable.
+
+
+        While GitHub waits for the person''s code, cancelling only stops the wait:
+
+        the approved text or change stays for another try.'
       operationId: cancel_contribution_api_v1_contribution_drafts__request_id__cancel_post
       security:
       - bearerAuth: []
@@ -39147,7 +39152,15 @@ paths:
       tags:
       - Preloop agent
       summary: Check Contribution
-      description: Reconcile an accepted operation, never create another one.
+      description: 'Continue or reconcile an accepted operation, never create another
+        one.
+
+
+        While GitHub waits for the person''s code, each check from the tab that
+
+        asked for it asks GitHub once. When the code was entered, the same check
+
+        publishes and reads back. A check from anywhere else only reads.'
       operationId: check_contribution_api_v1_contribution__request_id__check_post
       security:
       - bearerAuth: []
@@ -40186,6 +40199,46 @@ paths:
                   type: boolean
                 title: Response Runtime Update Api V1 Flow Conversations  Conversation
                   Id  Runtime Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/flow-conversations/{conversation_id}/source:
+    get:
+      tags:
+      - Flow conversations
+      summary: Runtime Source
+      description: Give the Preloop agent's workspace the public source of this version.
+      operationId: runtime_source_api_v1_flow_conversations__conversation_id__source_get
+      parameters:
+      - name: conversation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Conversation Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
         '422':
           description: Validation Error
           content:
@@ -63574,6 +63627,11 @@ components:
           type: array
           uniqueItems: true
           title: Tools
+        publish:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Publish
       additionalProperties: false
       type: object
       required:
@@ -70361,6 +70419,7 @@ components:
           - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
+          - draft.classifier.add
           - draft.emergency.stop
           - draft.flow.create
           - draft.github.connect
@@ -70369,6 +70428,7 @@ components:
           - draft.person.invite
           - draft.review.setup
           - draft.rule.create
+          - draft.rule.model
           - draft.server.connect
           - draft.tracker.connect
           - page.agents
@@ -80047,17 +80107,20 @@ components:
           maxLength: 12000
           minLength: 1
           title: Description
-        credit:
-          type: boolean
-          title: Credit
-          default: false
         kind:
           type: string
           enum:
           - pull
           - issue
           title: Kind
-          default: pull
+          default: issue
+        via:
+          type: string
+          enum:
+          - browser
+          - person
+          title: Via
+          default: browser
         keep:
           items:
             type: string
@@ -80066,6 +80129,16 @@ components:
           type: array
           maxItems: 200
           title: Keep
+        login:
+          anyOf:
+          - type: string
+            maxLength: 40
+          - type: 'null'
+          title: Login
+        other_account:
+          type: boolean
+          title: Other Account
+          default: false
         conversation_id:
           type: string
           format: uuid
@@ -80262,17 +80335,20 @@ components:
           maxLength: 12000
           minLength: 1
           title: Description
-        credit:
-          type: boolean
-          title: Credit
-          default: false
         kind:
           type: string
           enum:
           - pull
           - issue
           title: Kind
-          default: pull
+          default: issue
+        via:
+          type: string
+          enum:
+          - browser
+          - person
+          title: Via
+          default: browser
         keep:
           items:
             type: string
@@ -80281,6 +80357,16 @@ components:
           type: array
           maxItems: 200
           title: Keep
+        login:
+          anyOf:
+          - type: string
+            maxLength: 40
+          - type: 'null'
+          title: Login
+        other_account:
+          type: boolean
+          title: Other Account
+          default: false
       additionalProperties: false
       type: object
       required:
@@ -99145,6 +99231,7 @@ components:
           - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
+          - draft.classifier.add
           - draft.emergency.stop
           - draft.flow.create
           - draft.github.connect
@@ -99153,6 +99240,7 @@ components:
           - draft.person.invite
           - draft.review.setup
           - draft.rule.create
+          - draft.rule.model
           - draft.server.connect
           - draft.tracker.connect
           - page.agents
@@ -99328,6 +99416,7 @@ components:
           - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
+          - draft.classifier.add
           - draft.emergency.stop
           - draft.flow.create
           - draft.github.connect
@@ -99336,6 +99425,7 @@ components:
           - draft.person.invite
           - draft.review.setup
           - draft.rule.create
+          - draft.rule.model
           - draft.server.connect
           - draft.tracker.connect
           - page.agents
@@ -99455,6 +99545,7 @@ components:
           - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
+          - draft.classifier.add
           - draft.emergency.stop
           - draft.flow.create
           - draft.github.connect
@@ -99463,6 +99554,7 @@ components:
           - draft.person.invite
           - draft.review.setup
           - draft.rule.create
+          - draft.rule.model
           - draft.server.connect
           - draft.tracker.connect
           - page.agents
@@ -99567,6 +99659,7 @@ components:
           - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
+          - draft.classifier.add
           - draft.emergency.stop
           - draft.flow.create
           - draft.github.connect
@@ -99575,6 +99668,7 @@ components:
           - draft.person.invite
           - draft.review.setup
           - draft.rule.create
+          - draft.rule.model
           - draft.server.connect
           - draft.tracker.connect
           - page.agents
@@ -122795,6 +122889,10 @@ components:
         can_propose:
           type: boolean
           title: Can Propose
+        open_tracker:
+          type: boolean
+          title: Open Tracker
+          default: false
       type: object
       required:
       - id

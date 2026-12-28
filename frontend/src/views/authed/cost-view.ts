@@ -1,3 +1,4 @@
+import '../../components/allowance-notice';
 import { feeDetails, feeComparison, feeStyles } from './subscription-fees';
 import '../../components/page-filters';
 import { pageFrameStyles } from '../../styles/page-frame';
@@ -5780,6 +5781,7 @@ export class CostView extends AuthedElement {
           headerText="Spend"
           description="Estimated gateway spend by attribution. Imported GitHub Copilot and Claude Code usage is separate. Check reconciliation for billed amounts."
         ></view-header>
+        <allowance-notice></allowance-notice>
         ${body} ${this.renderDialogs()}
       </div>
     `;
@@ -5804,6 +5806,7 @@ export class CostView extends AuthedElement {
             >Set a budget</sl-button
           >
         </view-header>
+        <allowance-notice always></allowance-notice>
         <spend-console .canManageBudgets=${canBudget}></spend-console>
       </div>
     `;

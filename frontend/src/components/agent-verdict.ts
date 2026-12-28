@@ -40,7 +40,11 @@ export interface AgentVerdict {
   actions: VerdictAction[];
   issues: { number: number; title: string }[];
   canPropose: boolean;
+  /** Something is missing and no list of public issues is loaded here. */
+  openTracker: boolean;
 }
+
+const TRACKER = 'https://github.com/preloop/preloop/issues';
 
 const SOURCES: Readonly<Record<string, string>> = {
   capabilities: 'what Preloop does',
@@ -131,6 +135,7 @@ export function checkVerdict(raw: unknown): AgentVerdict | null {
     actions,
     issues,
     canPropose: item.can_propose === true,
+    openTracker: item.open_tracker === true,
   };
 }
 
@@ -281,13 +286,24 @@ export class AgentVerdictCard extends LitElement {
                 (issue) =>
                   html`<li>
                     <a
-                      href=${`https://github.com/preloop/preloop/issues/${issue.number}`}
+                      href=${`${TRACKER}/${issue.number}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       >#${issue.number} ${issue.title}</a
                     >
                   </li>`
               )}
+            </ul>`
+          : nothing
+      }
+      ${
+        v.openTracker
+          ? html`<ul class="rows" aria-label="Public issues">
+              <li>
+                <a href=${TRACKER} target="_blank" rel="noopener noreferrer"
+                  >Open the public issue tracker</a
+                >
+              </li>
             </ul>`
           : nothing
       }

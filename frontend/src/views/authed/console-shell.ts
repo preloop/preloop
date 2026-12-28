@@ -309,6 +309,7 @@ const FORM_HOSTS: Readonly<Record<string, string>> = {
   'chat.connect': 'chat-connections-view',
   'budget.set': 'budget-policy-editor',
   'budget.edit': 'budget-policy-editor',
+  'classifier.add': 'policies-view',
 };
 
 /**

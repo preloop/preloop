@@ -67,6 +67,10 @@ class TestInitSentry:
                 init_sentry()
         assert sdk.init.call_args.kwargs["profiles_sample_rate"] == expected
         assert sdk.init.call_args.kwargs["before_send"] is not None
+        # Sensitive names are removed at every depth of a report.
+        scrubber = sdk.init.call_args.kwargs["event_scrubber"]
+        assert scrubber.recursive is True
+        assert {"device_code", "access_token", "headers"} <= set(scrubber.denylist)
 
     def test_staging_env_detected(self):
         """Staging URL sets environment to staging."""

@@ -295,3 +295,76 @@ def test_release_rehearsal_accepts_a_successful_empty_manifest() -> None:
     assert backend["needs"] == ["cli-manifest"]
     assert "!cancelled() && needs.cli-manifest.result == 'success'" in backend["if"]
     assert "github.event_name == 'pull_request'" in backend["if"]
+
+
+def test_coverage_xml_uses_the_codecov_upload_condition() -> None:
+    """The full-plan floor also applies to PRs that never upload coverage."""
+    steps = {s.get("name"): s for s in workflow("ci.yml")["jobs"]["ci"]["steps"]}
+    gate = steps["Combine coverage and enforce floor"]
+    upload = steps["Upload coverage"]["if"]
+    assert gate["env"]["UPLOAD_COVERAGE"] == upload
+    assert (
+        gate["env"]["BACKEND_FULL"] == "${{ needs.backend-plan.outputs.backend_full }}"
+    )
+    assert upload == (
+        "${{ needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success' "
+        "&& needs.changes.outputs.backend_full == 'true' && (github.event_name == 'push' "
+        "|| github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"
+    )
+
+
+@pytest.mark.parametrize(
+    "full,upload,deduped,missing,fail",
+    [
+        (False, False, True, "", ""),  # selective
+        (True, False, True, "", ""),  # full PR
+        (True, False, False, "", ""),  # approval rerun with stale fast data
+        (True, True, True, "", ""),  # full push or dispatch
+        (False, False, True, "2", ""),
+        (False, False, True, "fast", ""),
+        (False, False, True, "", "combine"),
+        (True, True, True, "", "xml"),
+        (True, False, False, "", "report"),
+    ],
+)
+def test_coverage_commands(
+    tmp_path: Path, full: bool, upload: bool, deduped: bool, missing: str, fail: str
+) -> None:
+    """Run the aggregate shell with a recording coverage command and fake jq."""
+    steps = workflow("ci.yml")["jobs"]["ci"]["steps"]
+    gate = next(
+        s for s in steps if s.get("name") == "Combine coverage and enforce floor"
+    )
+    (tmp_path / "coverage-shards").mkdir()
+    for group in ("1", "2", "fast"):
+        if group != missing:
+            (tmp_path / f"coverage-shards/coverage-data.{group}").touch()
+    commands = """
+        jq() { echo "$DEDUPED"; }
+        coverage() { echo "$*" >> calls; test "$1" != "$FAIL"; }
+    """
+    result = subprocess.run(
+        ["bash", "-e", "-c", commands + gate["run"]],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "SHARDS": "2",
+            "BACKEND_FULL": str(full).lower(),
+            "UPLOAD_COVERAGE": str(upload).lower(),
+            "DEDUPED": str(deduped).lower(),
+            "FAIL": fail,
+        },
+        check=False,
+    )
+    assert result.returncode == int(bool(missing or fail))
+    calls = tmp_path / "calls"
+    if missing:
+        assert not calls.exists()
+        return
+    combine = "combine coverage-shards/coverage-data.1 coverage-shards/coverage-data.2"
+    expected = [combine + (" coverage-shards/coverage-data.fast" if deduped else "")]
+    if upload and fail != "combine":
+        expected.append("xml -o coverage.xml")
+    if fail not in ("combine", "xml"):
+        expected.append("report --fail-under=88" if full else "report")
+    assert calls.read_text().splitlines() == expected
