@@ -87,6 +87,7 @@ class CodeEntry:
     server_id: str | None
     tool: Tool
     effect: str
+    upstream: str
 
     def describe(self) -> dict[str, Any]:
         """Generate declarations only for the requested page."""
@@ -180,7 +181,7 @@ class CodeCatalog:
             digest.update(record)
             digest.update(_encode(tool.description))
             entries[tool_id] = CodeEntry(
-                tool_id, name, public, server, server_id, tool, effect
+                tool_id, name, public, server, server_id, tool, effect, upstream
             )
 
         version = _token(
@@ -196,6 +197,10 @@ class CodeCatalog:
             digest.hexdigest(),
         )
         return cls(entries, version)
+
+    @property
+    def has_entries(self) -> bool:
+        return bool(self._entries)
 
     def resolve(self, tool_id: str) -> CodeEntry | None:
         """Resolve only against the current filtered snapshot."""

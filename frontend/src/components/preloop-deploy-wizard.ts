@@ -8,7 +8,7 @@ import {
   type ToolSet,
 } from '../services/tool-sets';
 import { scopeDecisions } from '../services/grant-access';
-import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
+import { type McpMode, mcpModeSelector, mcpEndpoint } from './mcp-discovery';
 import { ToolSetsPanel } from './tool-sets-panel';
 import './upstream-connections';
 import { REST_API_PREFIX } from '../api-path';
@@ -149,7 +149,7 @@ export class PreloopDeployWizard extends LitElement {
   @property({ attribute: false }) initialSet: ToolSet | null = null;
   @property({ attribute: false }) initialSetSlug = '';
   @property({ attribute: false }) initialSetId = '';
-  @property({ type: Boolean }) discovery = false;
+  @property({ attribute: false }) mcpMode: McpMode = 'native';
 
   @property({ type: Boolean, attribute: 'hide-back' })
   hideBack = false;
@@ -495,7 +495,8 @@ export class PreloopDeployWizard extends LitElement {
     let active = true;
     const retire = (): void => {
       active = false;
-      this.setupAllowed = this.discovery = false;
+      this.setupAllowed = false;
+      this.mcpMode = 'native';
       this.canAssignToolSet = this.canConnectClaudeOrg = false;
       this.customProfile = this.deployedDetail = undefined;
       this.workspace = '';
@@ -592,7 +593,7 @@ export class PreloopDeployWizard extends LitElement {
 
   disconnectedCallback() {
     this.releaseSetup?.();
-    this.discovery = false;
+    this.mcpMode = 'native';
     this.releaseSetup = undefined;
     super.disconnectedCallback();
     // Cancel any in-flight polling timers so a torn-down wizard does
@@ -697,7 +698,7 @@ export class PreloopDeployWizard extends LitElement {
       (changed.has('onboardingPath') && this.onboardingPath !== 'custom') ||
       changed.get('customSubStep') === 'result'
     ) {
-      this.discovery = false;
+      this.mcpMode = 'native';
     }
   }
 
@@ -1935,11 +1936,11 @@ export class PreloopDeployWizard extends LitElement {
           this.customUsage === 'models'
             ? nothing
             : html`
-                ${this.customBusy ? nothing : discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
+                ${this.customBusy ? nothing : mcpModeSelector(this.mcpMode, (mode) => (this.mcpMode = mode))}
                 <div role="status">
                   Tool endpoint
                   <code style="overflow-wrap:anywhere"
-                    >${mcpEndpoint(this.assignedSet?.slug ?? '', this.discovery)}</code
+                    >${mcpEndpoint(this.assignedSet?.slug ?? '', this.mcpMode)}</code
                   >
                 </div>
               `
@@ -2359,7 +2360,7 @@ export class PreloopDeployWizard extends LitElement {
     const baseUrl = this.buildGatewayBaseUrl();
     const assigned = this.assignedSet;
     const mcpOnly = this.customUsage === 'mcp';
-    const mcpUrl = mcpEndpoint(assigned?.slug ?? '', this.discovery);
+    const mcpUrl = mcpEndpoint(assigned?.slug ?? '', this.mcpMode);
     const guidance = {
       mcp: 'Call a tool with this key.',
       models: 'Send a model request.',
@@ -2411,7 +2412,7 @@ export class PreloopDeployWizard extends LitElement {
                     ? nothing
                     : html`
                         ${this.renderCommandStep('MCP URL', mcpUrl)}
-                        ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
+                        ${mcpModeSelector(this.mcpMode, (mode) => (this.mcpMode = mode))}
                         ${this.renderKeyCopy(true)}
                       `
                 }
@@ -2423,7 +2424,7 @@ export class PreloopDeployWizard extends LitElement {
                     : html`<p class="wizard-copy">
                         <strong>Test a call</strong> · Add the MCP URL and
                         authorization header to your client, then
-                        ${this.discovery ? html`use <code>search_tools</code> to find a tool and <code>call_tool</code> to run it.` : 'call a tool in its tool list.'}
+                        ${this.mcpMode === 'code' ? 'use search and execute to run a read-only query.' : this.mcpMode === 'discovery' ? html`use <code>search_tools</code> to find a tool and <code>call_tool</code> to run it.` : 'call a tool in its tool list.'}
                       </p>`
                 }
                 ${
@@ -2465,7 +2466,7 @@ ${snippet}</pre>
           ? html`<p class="wizard-copy">
               ${
                 hasPermission(this.setupSession?.permissions, 'view_agents')
-                  ? this.discovery
+                  ? this.mcpMode !== 'native'
                     ? 'Searching alone does not verify a call. Check the requested tool’s result in your client.'
                     : 'Check the result in your client.'
                   : 'You may lack permission to verify activity. Check the result in your client.'

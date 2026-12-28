@@ -84,7 +84,60 @@ All 30 measured runs per cell passed (360/360, zero failures).
 For this small catalog the wrappers alone exceed all native definitions.
 The filter still carries over 8000 replay tokens even with deferred discovery
 because the model would see every build. These figures cannot establish
-billed savings or vendor client performance. Once read-only execution is
-available, reuse the fixture and expected results, include search and source
-in history, and count only the returned execution envelope as the tool result.
-Reconcile child receipts against the fixture calls and apply the gates above.
+billed savings or vendor client performance.
+
+## Read-only Docker comparison
+
+Follow the [worker setup](mcp-code-worker.md) first. Use the same environment
+as the baseline and run these commands as standalone processes. They patch
+trace storage and configuration in process and must stay separate from a
+running application.
+
+```sh
+python -m scripts.perf.benchmark_mcp --code-only --runs 30
+python -m scripts.perf.benchmark_mcp --search-delta
+```
+
+The same client lists the two wrappers, browses the four permitted reads in
+one search, then sends one JavaScript function with the returned IDs. Charge
+the search page, source, execution envelope and final answer to replay. The
+model transcript omits intermediate upstream results. Report
+median replay tokens because execution UUIDs vary. Tool IDs also vary by
+deployment, so expect small differences.
+
+The gateway handles search, catalog resolution, execution, worker calls and
+receipt transitions. The fixture supplies a synthetic caller, scope and halt
+checks, FastMCP dispatch and in-memory trace storage. Each execution starts a
+fresh container on the pinned Linux arm64 Node 24 image. Times include
+worker startup, any health probe refresh, cleanup and receipt checks. These
+runs do not measure production policy, persistent storage, HTTP or model
+latency. The baseline and Docker runs used the same client versions on the
+same host at different times.
+
+| Task | Catalog tokens | Replay tokens | Turns | Upstream | p50 ms | p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Lookup | 414 | 2663 | 3 | 1 | 1026.64 | 1250.72 |
+| Join | 414 | 2862 | 3 | 15 | 1161.94 | 1502.55 |
+| Filter | 414 | 2672 | 3 | 1 | 1063.15 | 2726.45 |
+| Batch (expected denial) | 414 | 2642 | 3 | 0 | 796.28 | 1123.49 |
+
+All 90 reads returned exact answers. The 30 batch controls tried to call the
+unlisted write by name. Each stopped on its first attempt with one denied
+receipt and no upstream dispatch. All 510 dispatched calls matched ordered
+child receipts. The harness aborts if receipt counts, order, audit links or
+usage disagree.
+
+The large lookup overhead prompted one search experiment. Querying
+`get_issue` and `list_builds` with limit 1, and `critical linked` with limit 2,
+produced identical execution source. Holding the execution envelope and final
+answer fixed, these searches reduced replay by 730 tokens for lookup, 763
+for filter and 522 for join. This isolates the token difference without
+repeating worker runs or estimating a latency change.
+
+**Release decision**
+
+Keep native and discovery defaults. Read-only evaluation stays
+opt-in. Joins and filters used fewer replay tokens than all three baselines,
+but local p95 exceeded all three, and even targeted lookup took 1933 replay
+tokens compared with 205 deferred. Actual provider usage, accuracy, spend
+and end-to-end latency remain unknown. The release gates above remain open.

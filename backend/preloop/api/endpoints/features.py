@@ -67,6 +67,9 @@ def get_features(db: Session = Depends(get_db_session)) -> Dict[str, Any]:
     result = plugin_manager.get_enabled_features()
     # Edition is a runtime deployment property. Static plugin declarations
     # cannot relabel Cloud as Enterprise, or depend on plugin iteration order.
+    from preloop.services.mcp_code_gateway import available
+
+    result["features"]["mcp_code_mode"] = available()
     result["edition"] = instance_edition()
     result["server_version"] = SERVER_VERSION
     result["product_version"] = PRODUCT_VERSION

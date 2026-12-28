@@ -1,4 +1,4 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { invalidateUserProfileCache } from '../api';
@@ -228,7 +228,7 @@ describe('Connect an agent', () => {
       const dialog = await fixture<MCPSetupDialog>(
         html`<mcp-setup-dialog
           open
-          .initialDiscovery=${discovery}
+          .initialMode=${discovery ? 'discovery' : 'native'}
         ></mcp-setup-dialog>`
       );
       dialog.shadowRoot!.querySelector<HTMLElement>('#agent')!.focus();
@@ -432,6 +432,103 @@ describe('Connect an agent', () => {
     ).to.include('Register automatically');
   });
 
+  function setupSession(mcpCodeMode: boolean) {
+    const cache = new ConsoleReadCache({
+      person: 'self',
+      effectivePerson: 'self',
+      account: 'account',
+      scope: 'account',
+      accessRevision: 'one',
+    });
+    setConsoleSession({
+      enabled: true,
+      permissions: null,
+      cache,
+      mcpCodeMode,
+    });
+  }
+
+  it('requires both runtime and account availability and fails closed on errors', async () => {
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.onFirstCall().resolves(Response.json({ enabled: false }));
+    fetch.onSecondCall().resolves(new Response(null, { status: 503 }));
+    try {
+      for (const [index, enabled] of [false, true, true].entries()) {
+        setupSession(enabled);
+        const el = await fixture<MCPSetupDialog>(
+          html`<mcp-setup-dialog open></mcp-setup-dialog>`
+        );
+        await nextFrame();
+        expect(fetch.callCount).to.equal(index);
+        expect(el.shadowRoot!.querySelector('option[value=code]')).not.to.exist;
+        expect(el.shadowRoot!.querySelector('sl-switch')).to.exist;
+        el.remove();
+      }
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
+  it('offers read-only Code Mode only when available and preserves the scope', async () => {
+    setupSession(true);
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => Response.json({ enabled: true }));
+    try {
+      for (const slug of ['', 'support']) {
+        const el = await fixture<MCPSetupDialog>(
+          html`<mcp-setup-dialog .setSlug=${slug}></mcp-setup-dialog>`
+        );
+        const root = el.shadowRoot!;
+        const shown = new Promise((resolve) =>
+          root
+            .querySelector('sl-dialog')!
+            .addEventListener('sl-after-show', resolve, { once: true })
+        );
+        el.open = true;
+        await shown;
+        await waitUntil(() => !!root.querySelector('option[value=code]'));
+        expect(String(fetch.firstCall.args[0])).to.equal(
+          '/api/v1/mcp/executions/availability'
+        );
+        expect(
+          new Headers(fetch.firstCall.args[1]?.headers).get('Authorization')
+        ).to.equal('Bearer test-access-token');
+        const control = root.querySelector('select')!;
+        expect(control.value).to.equal('native');
+        control.focus();
+        expect(root.activeElement).to.equal(control);
+        await sendKeys({ press: 'c' });
+        expect(control.value).to.equal('code');
+        await el.updateComplete;
+        expect(root.activeElement).to.equal(control);
+        const url =
+          location.origin + '/mcp/v1' + (slug ? '/sets/' + slug : '') + '/code';
+        expect(
+          root.querySelector<HTMLInputElement>(
+            'sl-copy-button[copy-label="Copy Code Mode URL"]'
+          )?.value
+        ).to.equal(url);
+        expect(
+          root.querySelector<HTMLInputElement>(
+            'sl-copy-button[copy-label="Copy sign-in command"]'
+          )?.value
+        ).to.include(url);
+        expect(root.querySelector('a[href="/console/code-executions"]')).to
+          .exist;
+        control.value = 'discovery';
+        control.dispatchEvent(new Event('change'));
+        await el.updateComplete;
+        expect(root.textContent).to.include('/discovery');
+        expect(root.querySelector('a[href="/console/code-executions"]')).not.to
+          .exist;
+        el.remove();
+      }
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
   it('opts into discovery for just the chosen endpoint and copies its URL', async () => {
     for (const slug of ['', 'support']) {
       const el = await fixture<MCPSetupDialog>(
@@ -441,6 +538,7 @@ describe('Connect an agent', () => {
       const url = location.origin + '/mcp/v1' + (slug ? '/sets/' + slug : '');
       expect(root.textContent).to.include(url);
       expect(root.textContent).not.to.include('/discovery');
+      expect(root.querySelector('option[value=code]')).not.to.exist;
       const toggle = root.querySelector<HTMLInputElement>('sl-switch')!;
       toggle.checked = true;
       toggle.dispatchEvent(new Event('sl-change'));

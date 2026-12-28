@@ -128,7 +128,9 @@ class Replay:
     seen: set[str] = field(default_factory=set)
 
     async def invoke(self, name: str, /, **args: Any) -> dict[str, Any]:
-        result = await self.client.call_tool(name, args)
+        result = await self.client.call_tool(
+            name, args, raise_on_error=self.task != "batch" or self.mode != "code"
+        )
         if result.structured_content is None:
             raise ValueError(f"No structured answer for {name}")
         self.history.append(
@@ -151,6 +153,23 @@ class Replay:
             return await self.invoke("call_tool", name=name, arguments=args)
         return await self.invoke(name, **args)
 
+    async def source(self, **args: Any) -> str:
+        from scripts.perf.mcp_code_fixture import SCRIPTS
+
+        source = SCRIPTS[self.task]
+        page = await self.invoke("search", **args)
+        for tool in page["tools"]:
+            if tool["name"] == "close_issue":
+                raise ValueError("Write visible to read-only worker")
+            source = source.replace("'" + tool["name"] + "'", json.dumps(tool["id"]))
+        return source
+
+    async def code(self) -> Any:
+        envelope = await self.invoke("execute", source=await self.source(query=""))
+        if self.task == "batch":
+            return envelope.get("error")
+        return envelope["result"]
+
     async def run(self, fixture: Fixture) -> Any:
         self.catalog = [
             {
@@ -160,6 +179,8 @@ class Replay:
             }
             for t in await self.client.list_tools()
         ]
+        if self.mode == "code":
+            return await self.code()
         if self.task == "lookup":
             return (await self.call("get_issue", issue=7))["title"]
         if self.task == "filter":
@@ -210,9 +231,17 @@ async def measure(
     fixture = Fixture()
     native = fixture.server()
     server = await discovery(native) if mode == "discovery" else native
+    if mode == "code":
+        from scripts.perf.mcp_code_fixture import code_server
+
+        server = await code_server(native, fixture.calls)
     timings = []
+    tokens = []
     failures = 0
     _, expected, calls = TASKS[task]
+    denied = mode == "code" and task == "batch"
+    if denied:
+        expected, calls = "denied", 0
     async with Client(server) as client:
         for i in range(runs + 1):
             fixture.calls.clear()
@@ -224,13 +253,16 @@ async def measure(
             elapsed = (time.perf_counter() - start) * 1000
             if i:
                 timings.append(elapsed)
+                if mode == "code" or not tokens:
+                    catalog, total = replay.tokens(count, answer)
+                    tokens.append(total)
                 if (
                     answer != expected
                     or len(fixture.calls) != calls
-                    or fixture.closed != (expected if task == "batch" else [])
+                    or fixture.closed
+                    != (expected if task == "batch" and not denied else [])
                 ):
                     failures += 1
-    catalog, total = replay.tokens(count, answer)
     return {
         "mode": mode,
         "task": task,
@@ -240,7 +272,7 @@ async def measure(
         "upstream": len(fixture.calls),
         "turns": len(replay.history) + 1,
         "catalog_tokens": catalog,
-        "replay_tokens": total,
+        "replay_tokens": statistics.median(tokens),
         "model_tokens": None,
         "model_cost_usd": None,
         "p50_ms": round(statistics.median(timings), 2),
@@ -248,11 +280,43 @@ async def measure(
     }
 
 
+async def search_delta(count: Callable[[str], int]) -> None:
+    """Compare only search, holding the execution request and response fixed."""
+    from scripts.perf.mcp_code_fixture import SCRIPTS, code_server
+
+    fixture = Fixture()
+    server = await code_server(fixture.server(), fixture.calls)
+    async with Client(server) as client:
+        for task, query, limit in (
+            ("lookup", "get_issue", 1),
+            ("join", "critical linked", 2),
+            ("filter", "list_builds", 1),
+        ):
+            totals = []
+            sources = []
+            for args in ({"query": ""}, {"query": query, "limit": limit}):
+                replay = Replay(client, "code", task)
+                sources.append(await replay.source(**args))
+                # An identical execution response and answer cancel in the delta.
+                replay.history.append(({"source": sources[-1]}, None))
+                totals.append(replay.tokens(count, None)[1])
+            if sources[0] != sources[1] or sources[0] == SCRIPTS[task]:
+                raise ValueError("Targeted search changed the script")
+            print(
+                json.dumps(
+                    {"task": task, "targeted_minus_browse": totals[1] - totals[0]}
+                )
+            )
+
+
 async def main() -> None:
     import tiktoken
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=30)
+    experiment = parser.add_mutually_exclusive_group()
+    experiment.add_argument("--code-only", action="store_true")
+    experiment.add_argument("--search-delta", action="store_true")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
@@ -266,9 +330,12 @@ async def main() -> None:
             }
         )
     )
+    if args.search_delta:
+        await search_delta(lambda s: len(encoding.encode(s)))
+        return
     failed = False
     for task in TASKS:
-        for mode in MODES:
+        for mode in ("code",) if args.code_only else MODES:
             row = await measure(
                 mode, task, args.runs, lambda s: len(encoding.encode(s))
             )
