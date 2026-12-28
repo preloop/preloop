@@ -4906,8 +4906,9 @@ class ContainerAgentExecutor(AgentExecutor):
 
         A followed log can end while the container still runs: the node can run
         out of file watches, a proxy can close the connection, or the network can
-        stop passing data. The server reports none of these as an error. So the
-        log is opened again until it was read once after the container finished.
+        stop passing data. The server reports none of these as an error, and the
+        read of a finished container's log can be cut the same way. So the log is
+        opened again until the container has finished and a read brings nothing new.
 
         Args:
             pod_name: Name of the pod
@@ -4918,8 +4919,29 @@ class ContainerAgentExecutor(AgentExecutor):
         """
         stamped = StampedLines()
         last: tuple[datetime, int] | None = None
+        cut_line: bytes | None = None
+        progressed = False
         failures = 0
         delay = 1.0
+
+        def take(raw: bytes) -> LogLine | None:
+            """The line of one raw line, or None when it was read before."""
+            nonlocal last, progressed
+            text = raw.decode("utf-8", errors="replace")
+            line = map_line(stamped.read(text), str.rstrip)
+            at, place = getattr(line, "at", None), getattr(line, "place", None)
+            if at is not None and place is not None:
+                if last is not None and (at, place) <= last:
+                    return None
+                last = (at, place)
+                progressed = True
+            # Skip empty lines and the artifact emission block (base64
+            # result/evidence payload): noise for live viewers. The
+            # capture path reads it from the pod log afterwards.
+            if not line or line.startswith(ARTIFACT_STREAM_LINE_PREFIX):
+                return None
+            return line
+
         while True:
             finished = self._agent_container_finished(pod)
             options: Dict[str, Any] = {}
@@ -4929,6 +4951,8 @@ class ContainerAgentExecutor(AgentExecutor):
                 options["since_seconds"] = max(int(age), 0) + LOG_REOPEN_OVERLAP_SECONDS
                 stamped = StampedLines()
             progressed = False
+            error: Exception | None = None
+            unfinished_line: bytes | None = None
             try:
                 response = await self._k8s_core_api.read_namespaced_pod_log(
                     name=pod_name,
@@ -4946,23 +4970,12 @@ class ContainerAgentExecutor(AgentExecutor):
                 )
                 try:
                     async for raw in response.content:
-                        line = map_line(
-                            stamped.read(raw.decode("utf-8", errors="replace")),
-                            str.rstrip,
-                        )
-                        at, place = (
-                            getattr(line, "at", None),
-                            getattr(line, "place", None),
-                        )
-                        if at is not None and place is not None:
-                            if last is not None and (at, place) <= last:
-                                continue
-                            last = (at, place)
-                            progressed = True
-                        # Skip empty lines and the artifact emission block (base64
-                        # result/evidence payload): noise for live viewers. The
-                        # capture path reads it from the pod log afterwards.
-                        if line and not line.startswith(ARTIFACT_STREAM_LINE_PREFIX):
+                        if not raw.endswith(b"\n"):
+                            # The read may have ended inside this line. Taking it now
+                            # would make the next read skip the complete one.
+                            unfinished_line = raw
+                            break
+                        if (line := take(raw)) is not None:
                             yield line
                 finally:
                     release = getattr(response, "close", None)
@@ -4970,18 +4983,21 @@ class ContainerAgentExecutor(AgentExecutor):
                         closing = release()
                         if inspect.isawaitable(closing):
                             await closing
-                failures = 0
-                if finished:
+                if finished and not progressed and unfinished_line == cut_line:
+                    # Read twice the same: the log really ends without a newline.
+                    if unfinished_line and (line := take(unfinished_line)) is not None:
+                        yield line
                     return
+                cut_line = unfinished_line
             except (ApiException, aiohttp.ClientError, TimeoutError) as e:
                 if isinstance(e, ApiException) and e.status == 404 and last is None:
                     raise
                 if isinstance(e, ApiException) and e.status == 404:
                     return  # The pod was removed after its log had been read.
-                timed_out = isinstance(e, TimeoutError) and not finished
-                failures = 0 if progressed or timed_out else failures + 1
-                if failures >= LOG_REOPEN_ATTEMPTS:
-                    raise
+                # A running agent may be quiet for as long as it likes. Only the
+                # status below tells whether the server still answers.
+                if finished or not isinstance(e, TimeoutError):
+                    error = e
                 self.logger.info(
                     "Log of pod %s interrupted (%s), opening it again",
                     pod_name,
@@ -4997,11 +5013,13 @@ class ContainerAgentExecutor(AgentExecutor):
             except (ApiException, aiohttp.ClientError, TimeoutError) as e:
                 if isinstance(e, ApiException) and e.status == 404:
                     return
-                failures += 1
-                if failures >= LOG_REOPEN_ATTEMPTS:
-                    raise
-            if self._agent_container_finished(pod) and not failures:
-                continue  # Read what was written since, without waiting.
+                error = e
+            failures = 0 if error is None or progressed else failures + 1
+            if error is not None and failures >= LOG_REOPEN_ATTEMPTS:
+                raise error
+            just_finished = self._agent_container_finished(pod) and not finished
+            if error is None and (just_finished or (finished and progressed)):
+                continue  # Read what is left, without waiting.
             delay = 1.0 if progressed else min(delay * 2, LOG_REOPEN_MAX_DELAY_SECONDS)
             await asyncio.sleep(delay)
 
