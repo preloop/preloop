@@ -75,6 +75,8 @@ export class RestApiForm extends LitElement {
   @state() private content = '';
   @state() private fileName = '';
   @state() private preview?: RestPreview;
+  /** The document that filled in the form. Null for operations by hand. */
+  private loaded?: RestSource | null;
   @state() private details?: RestApiDetails;
 
   @state() private name = '';
@@ -87,6 +89,8 @@ export class RestApiForm extends LitElement {
   @state() private secret = '';
   @state() private username = '';
   @state() private readOnly = true;
+  /** The pair of hosts that a person confirmed. */
+  @state() private confirmed = '';
 
   @state() private rows: RestOperationRow[] = [];
   @state() private manual: ManualOperation[] = [];
@@ -133,6 +137,11 @@ export class RestApiForm extends LitElement {
         border-radius: var(--sl-border-radius-small);
         background: var(--sl-color-warning-50);
         color: var(--sl-color-warning-700);
+      }
+      .hosts {
+        display: grid;
+        gap: var(--sl-spacing-x-small);
+        overflow-wrap: anywhere;
       }
       .error {
         color: var(--sl-color-danger-700);
@@ -286,8 +295,7 @@ export class RestApiForm extends LitElement {
 
   private async continue(): Promise<void> {
     if (this.sourceKind === 'manual') {
-      this.preview = undefined;
-      this.rows = this.manual.map(manualRow);
+      this.adopt(null);
       this.editing = !this.manual.length;
       this.step = 'review';
       return;
@@ -301,17 +309,36 @@ export class RestApiForm extends LitElement {
       return;
     }
     await this.run('Reading the document', async () => {
-      const preview = await previewRestApi(source, this.current);
-      this.preview = preview;
-      this.rows = [...preview.operations, ...this.manual.map(manualRow)];
-      this.selected = new Set();
-      this.name ||= preview.title ?? '';
-      this.baseUrl ||= preview.base_urls[0] ?? '';
-      this.authType = preview.auth.auth_type;
-      this.keyName = preview.auth.key_name ?? 'X-API-Key';
-      this.keyIn = preview.auth.key_in ?? 'header';
+      this.adopt(source, await previewRestApi(source, this.current));
       this.step = 'review';
     });
+  }
+
+  /**
+   * Fill in the form from a source. Another source replaces everything the
+   * last one suggested, so that no credential goes to the host of another API.
+   */
+  private adopt(source: RestSource | null, preview?: RestPreview): void {
+    const identity = (from?: RestSource | null, read?: RestPreview): string =>
+      JSON.stringify([from && 'spec_url' in from ? from.spec_url : null, read]);
+    const same =
+      this.loaded !== undefined &&
+      identity(this.loaded, this.preview) === identity(source, preview);
+    const suggested = this.preview?.title ?? '';
+    this.loaded = source;
+    this.preview = preview;
+    this.rows = [...(preview?.operations ?? []), ...this.manual.map(manualRow)];
+    if (same) return;
+    if (!this.name.trim() || this.name === suggested)
+      this.name = preview?.title ?? '';
+    this.baseUrl = preview?.base_urls[0] ?? '';
+    this.authType = preview?.auth.auth_type ?? 'none';
+    this.keyName = preview?.auth.key_name ?? 'X-API-Key';
+    this.keyIn = preview?.auth.key_in ?? 'header';
+    this.username = '';
+    this.secret = '';
+    this.selected = new Set();
+    this.confirmed = '';
   }
 
   private async refresh(): Promise<void> {
@@ -320,11 +347,19 @@ export class RestApiForm extends LitElement {
     const source: RestSource | Record<string, never> =
       this.details?.spec_source === 'url' ? {} : { content: this.content };
     await this.run('Reading the document', async () => {
+      const servers = (): string =>
+        JSON.stringify([...(this.details?.base_urls ?? [])].sort());
+      const before = servers();
       const details = await refreshRestApi(server.id, source, this.current);
       this.show(details);
-      this.notice = details.pending_review
-        ? ''
-        : 'Nothing changed in the document.';
+      this.confirmed = '';
+      const moved = before !== servers();
+      // The key was typed for the servers that were shown then.
+      if (moved) this.secret = '';
+      this.notice =
+        details.pending_review || moved
+          ? ''
+          : 'Nothing changed in the document.';
     });
   }
 
@@ -407,6 +442,8 @@ export class RestApiForm extends LitElement {
   private problem(): string {
     if (!this.name.trim()) return 'Enter a name.';
     if (!hostOf(this.baseUrl)) return 'Enter the base URL of the API.';
+    if (this.mismatch && !this.accepted)
+      return `Confirm that requests go to ${this.mismatch.host}, or correct the base URL.`;
     if (
       this.toolPrefix.trim() &&
       !/^[a-z0-9_]{1,32}$/.test(this.toolPrefix.trim())
@@ -443,6 +480,35 @@ export class RestApiForm extends LitElement {
     }
   }
 
+  /**
+   * The host of the base URL when the document does not name it. `named` is
+   * null when the servers of the document were never read.
+   */
+  private get mismatch(): { host: string; named: string[] | null } | null {
+    const host = hostOf(this.baseUrl);
+    const manual = this.details?.spec_source === 'manual';
+    if (!host || (this.server ? !this.details || manual : !this.preview))
+      return null;
+    const urls = this.server
+      ? this.details?.base_urls
+      : this.preview?.base_urls;
+    if (!urls) return this.moved ? { host, named: null } : null;
+    const named = [...new Set(urls.map(hostOf).filter(Boolean))];
+    if (!named.includes(host)) return { host, named };
+    // Plain http to a host that the document names only with https.
+    const plain = (url: string): boolean => /^\s*http:/i.test(url);
+    if (
+      !plain(this.baseUrl) ||
+      urls.some((url) => hostOf(url) === host && plain(url))
+    )
+      return null;
+    return { host: `http://${host}`, named: [`https://${host}`] };
+  }
+
+  private get accepted(): boolean {
+    return this.confirmed === JSON.stringify(this.mismatch);
+  }
+
   private async save(): Promise<void> {
     const problem = this.problem();
     if (problem) {
@@ -462,7 +528,7 @@ export class RestApiForm extends LitElement {
   }
 
   private async create(): Promise<MCPServer> {
-    const source = this.preview ? this.source() : null;
+    const source = this.loaded;
     const { server } = await createRestApi(
       {
         name: this.name.trim(),
@@ -601,6 +667,40 @@ export class RestApiForm extends LitElement {
       />
       <span class="meta">OpenAPI 3.x, JSON or YAML, up to 5 MB.</span></label
     >`;
+  }
+
+  private renderHosts() {
+    const mismatch = this.mismatch;
+    if (!mismatch) return nothing;
+    const { host, named } = mismatch;
+    return html`<div
+      class="notice hosts"
+      role="note"
+      data-testid="host-mismatch"
+    >
+      <p>
+        ${
+          named === null
+            ? 'Preloop has not read which servers the document names.'
+            : named.length
+              ? html`The document points to
+                  <strong>${named.join(', ')}</strong>.`
+              : 'The document names no server.'
+        }
+        Requests and the credential go to <strong>${host}</strong>.
+      </p>
+      <sl-checkbox
+        size="small"
+        name="confirm_host"
+        ?checked=${this.accepted}
+        @sl-change=${(e: Event) => {
+          this.confirmed = (e.target as HTMLInputElement).checked
+            ? JSON.stringify(mismatch)
+            : '';
+        }}
+        >Send them to ${host}</sl-checkbox
+      >
+    </div>`;
   }
 
   private renderSignIn() {
@@ -867,7 +967,7 @@ export class RestApiForm extends LitElement {
         .value=${this.baseUrl}
         @sl-input=${(e: Event) => (this.baseUrl = value(e))}
       ></sl-input>
-      ${this.renderSignIn()} ${this.renderOperations()}
+      ${this.renderHosts()} ${this.renderSignIn()} ${this.renderOperations()}
     `;
   }
 

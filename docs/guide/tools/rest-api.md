@@ -46,6 +46,8 @@ Credentials are stored encrypted, like those of MCP servers. The console and the
 
 A credential belongs to one host. If you change the base URL to another host, enter the credential again.
 
+Preloop compares the host of the base URL with the servers the document names. If they differ, the document names none, or the base URL uses `http` where the document uses `https`, the form shows both hosts and asks you to confirm before it saves. The API and the command line save the settings and return a warning. If you go back and choose another document, the form starts again with its base URL and authentication, and the credential and the selected operations are cleared.
+
 Prefer a header over a query parameter when the API offers both. Addresses with a key in them can end up in the logs of the API's own servers.
 
 ## What Preloop sends and returns
@@ -62,7 +64,7 @@ Prefer a header over a query parameter when the API offers both. Addresses with 
 
 Choose **Edit connection**, then **Refresh from document**. For an uploaded document, choose the newer file. **Scan for tools** also reads the address again.
 
-Preloop marks operations as **New**, **Changed** or **Removed** and says what changed. Agents keep the operations you reviewed until you save. New operations start unselected.
+Preloop marks operations as **New**, **Changed** or **Removed** and says what changed. Agents keep the operations you reviewed until you save. New operations start unselected. The base URL stays as you saved it. If the document now names other servers, the form asks you to confirm the host.
 
 If the document cannot be read, the published operations keep working.
 

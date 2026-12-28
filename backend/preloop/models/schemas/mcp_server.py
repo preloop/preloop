@@ -437,7 +437,8 @@ class MCPServerResponse(MCPServerBase):
         description=(
             "Tool name collisions and invalid tool names for this server: "
             "shadowed tools are hidden from agents because an older server "
-            "owns the same name."
+            "owns the same name. For one REST API also a base URL whose host "
+            "its OpenAPI document does not name."
         ),
     )
 

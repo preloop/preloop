@@ -1048,6 +1048,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270314_rest_api_services",
         "20270311_mcp_code_reviews",
         "20270312_mcp_code_policy",
+        # One nullable column on the settings of a REST API.
+        "20270315_rest_api_base_urls",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

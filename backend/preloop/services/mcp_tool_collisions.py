@@ -252,8 +252,19 @@ def recompute_shadowing(db: Session, account_id: str) -> ShadowingChanges:
 
 
 def server_warnings(db: Session, server: Any) -> List[str]:
-    """Warnings for one server: its shadowed tools and invalid exposed names."""
-    return server_warnings_map(db, str(server.account_id)).get(str(server.id), [])
+    """Warnings for one server: its tool names, and the host of a REST API.
+
+    Lists leave the host out, because an administrator may have confirmed it.
+    """
+    from preloop.models.crud import crud_rest_api
+    from preloop.models.crud.mcp_server import is_rest
+    from preloop.services.rest_api.service import warnings
+
+    found = server_warnings_map(db, str(server.account_id)).get(str(server.id), [])
+    if not is_rest(server.transport):
+        return found
+    service = crud_rest_api.service(db, server_id=server.id)
+    return [*warnings(server, service), *found]
 
 
 def server_warnings_map(db: Session, account_id: str) -> Dict[str, List[str]]:

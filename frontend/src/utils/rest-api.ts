@@ -64,6 +64,8 @@ export interface RestApiDetails {
   spec_url?: string | null;
   spec_title?: string | null;
   refreshed_at?: string | null;
+  /** Base URLs the document names. Missing while they were never read. */
+  base_urls?: string[] | null;
   revision: string;
   pending_review: number;
   operations: RestOperationRow[];
