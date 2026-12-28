@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth import get_current_active_user
 from preloop.models import models
 from preloop.models.crud import budget_notice, crud_account, crud_user
@@ -805,7 +806,7 @@ def page_budgets(
         }
         recipient_names.update(
             {
-                user.id: user.username
+                user.id: member_name(user)
                 for user in crud_user.get_by_ids(
                     db, account_id=str(current_user.account_id), user_ids=ids
                 )

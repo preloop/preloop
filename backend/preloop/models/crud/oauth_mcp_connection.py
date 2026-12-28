@@ -9,6 +9,7 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 
 
@@ -129,9 +130,7 @@ def connection_query(
             grants.c.user_id,
             client.client_name,
             usage.tool_set_id,
-            func.coalesce(func.nullif(user.full_name, ""), user.username).label(
-                "user_name"
-            ),
+            member_label(user).label("user_name"),
             usage.created_at.label("first_use"),
             usage.updated_at.label("last_use"),
             func.coalesce(usage.tool_calls, 0).label("tool_calls"),

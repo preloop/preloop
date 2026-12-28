@@ -297,7 +297,7 @@ def test_directory_and_cursor(
             details={"grant": {"server_id": str(source.id)}},
         )
     cases = client.get(f"{ROOT}/{servers[0].id}/cases").json()
-    assert len(cases) == 1 and cases[0]["actor"] == test_user.username
+    assert len(cases) == 1 and cases[0]["actor"] == test_user.full_name
 
 
 def test_probe(client: TestClient, db_session: Session, test_user: models.User) -> None:

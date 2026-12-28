@@ -31,6 +31,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from preloop.models.crud.member_display import member_name
 from preloop.agents.runner_launch import (
     prepare_runner_delivery,
 )
@@ -425,7 +426,7 @@ def _to_response(
         user = crud_user.get(db, id=row.registered_by_user_id)
         if user is not None:
             data.registered_by_email = user.email
-            data.owner_name = user.full_name or user.username
+            data.owner_name = member_name(user)
     if (
         session_access is None
         and db is not None

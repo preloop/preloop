@@ -248,7 +248,9 @@ def approval_context(
 
 def recorded_member(name: str | None) -> str | None:
     """Read the display suffix of a recorded MCP label, never an identity proof."""
-    return (name or "").partition(", signed in as ")[2] or None
+    from preloop.services.approval_attribution import shared_caller
+
+    return (shared_caller(name) or "").partition(", signed in as ")[2] or None
 
 
 def approval_context_for_request(
@@ -270,7 +272,7 @@ def approval_context_for_request(
         and caller
         and requester
         and caller != requester
-        and not recorded_member(caller)
+        and ", signed in as " not in caller
     ):
         caller = f"{caller}, signed in as {requester}"
     if slack and caller:

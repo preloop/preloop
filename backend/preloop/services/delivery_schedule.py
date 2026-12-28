@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth.permissions import has_permission
 from preloop.api.common import project_scope_denial
 from preloop.models import models
@@ -141,7 +142,7 @@ def review_schedule(
     recipients = [
         {
             "id": str(p.id),
-            "name": p.full_name or p.username,
+            "name": member_name(p),
             "scope": draft.project,
             # Both reads use the project and report checks above. A sample is
             # never allowed to probe permissions on another project.

@@ -16,6 +16,11 @@ from preloop.models.crud import console_map, console_preference
 from preloop.models.crud.console_inbox import InboxAccess, request_askers
 from preloop.models.db.session import get_db_session
 from preloop.services.agent_guard import redact
+from preloop.services.approval_attribution import (
+    attach_attribution,
+    console_caller,
+    console_summary,
+)
 from preloop.services.member_scope import own_work_user_id
 from preloop.services.sensitive_data.reference import strip_sealed_original
 
@@ -313,12 +318,13 @@ def read_map_edges(
     return [_edge(e) for e in console_map.edges_for(db, ms, ids, set(evidence))]
 
 
-def _held(row: models.ApprovalRequest, asker: str | None) -> HeldRequestOut:
+def _held(row: models.ApprovalRequest, asker: str) -> HeldRequestOut:
+    """Serialize a held request with its already authorized caller."""
     arguments, _ = strip_sealed_original(row.tool_args or {})
     ctx = row.rule_context or {}
     return HeldRequestOut(
         id=str(row.id),
-        asked_by=row.managed_agent_name or asker or "An agent",
+        asked_by=asker,
         tool=row.tool_name,
         server=row.server_name,
         arguments=redact(arguments),
@@ -369,12 +375,25 @@ def read_map_node(
         InboxAccess(view_agents="agent" in ms.kinds, view_flows="flow" in ms.kinds),
         [*held, *recent],
     )
+    requests = {c.id: c for c in [*held, *recent]}
+    attach_attribution(
+        db,
+        [
+            c
+            for c in requests.values()
+            if ", signed in as " in (c.managed_agent_name or "")
+        ],
+    )
+    callers = {
+        c.id: console_caller(c, ms.owner_id) or askers.get(c.id) or "An agent"
+        for c in requests.values()
+    }
+
     cases = [
         CaseOut(
             id=str(c.id),
-            title=c.summary
-            or f"{c.managed_agent_name or askers.get(c.id) or 'An agent'}"
-            f" asks to run {c.tool_name}",
+            title=console_summary(c, callers[c.id])
+            or f"{callers[c.id]} asks to run {c.tool_name}",
             status=c.status,
             href=f"/console/approval/{c.id}",
         )
@@ -388,6 +407,6 @@ def read_map_node(
         neighbours=[_node(n) for n in page],
         relations=[_edge(e) for e in relations],
         next_cursor=str(nxt) if nxt < len(neighbours) else None,
-        held=[_held(h, askers.get(h.id)) for h in held],
+        held=[_held(h, callers[h.id]) for h in held],
         cases=cases,
     )

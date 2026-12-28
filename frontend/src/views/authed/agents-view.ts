@@ -3643,7 +3643,11 @@ export class AgentsView extends LitElement {
         showToast('Could not load eligible owners. Try again.', 'warning');
     }
     if (!this.availableUsers.length) return;
-    const currentOwner = agent.owner_username || agent.owner_email || '';
+    const currentOwner =
+      this.availableUsers.find((user) => user.id === agent.owner_user_id)
+        ?.email ||
+      agent.owner_email ||
+      '';
     const input = window.prompt(
       'Enter owner username or email. Leave blank to clear owner.',
       currentOwner

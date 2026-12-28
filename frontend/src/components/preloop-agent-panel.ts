@@ -13,6 +13,7 @@
  * view; when two views race, the server admits one and the other draft stays.
  * Held calls and receipts are rendered from server records only.
  */
+import { memberName } from '../utils/member-name';
 import {
   ASK_EVENT,
   PREPARE_EVENT,
@@ -2065,11 +2066,7 @@ export class PreloopAgentPanel extends LitElement {
       this.loadError = '';
       this.watchDay();
       if (!opened) void this.loadAllowance(access, generation);
-      if (profile)
-        this.person =
-          (profile as { full_name?: string; username?: string }).full_name ||
-          (profile as { username?: string }).username ||
-          '';
+      if (profile) this.person = memberName(profile);
       await this.updateComplete;
       if (!again && this.shadowRoot?.activeElement?.matches('.icon')) {
         (

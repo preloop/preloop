@@ -10,6 +10,7 @@ from uuid import UUID
 from sqlalchemy import and_, case, func, literal_column, or_, select
 from sqlalchemy.orm import Session, lazyload, load_only
 
+from preloop.models.crud.member_display import member_label, INTERNAL_USERNAME
 from preloop.models import models
 from preloop.models.crud.flow_execution import RunGroupFilter, run_filter_clauses
 from preloop.models.crud.flow_list import listing_scope
@@ -159,9 +160,18 @@ def find_names(
     )
     if "person" in kinds:
         member, person = models.User, models.Person
-        label = func.coalesce(func.nullif(person.full_name, ""), person.username)
+        label = member_label(member)
         people = (
-            select(member.id, label, person.username)
+            select(
+                member.id,
+                label,
+                case(
+                    (
+                        ~person.username.regexp_match(INTERNAL_USERNAME, flags="i"),
+                        person.username,
+                    )
+                ),
+            )
             .join(person, person.id == member.person_id)
             .where(
                 member.account_id == user.account_id,

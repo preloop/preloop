@@ -1,3 +1,4 @@
+import { memberName, chosenUsername } from '../utils/member-name';
 import { visibleLine } from '../utils/visible-text';
 import { disclose } from '../console-motion';
 import { auditHref } from '../utils/audit-link';
@@ -543,7 +544,7 @@ class Lookups {
   userName(userId: string | null | undefined): string | null {
     if (!userId) return null;
     const user = (this.ctx.users || []).find((item) => item.id === userId);
-    return user?.username || user?.full_name || null;
+    return memberName(user) || null;
   }
 
   /**
@@ -592,7 +593,9 @@ export function feedEventFromAuditGroup(
   };
   const actor =
     lookups.userName(event.user_id) ||
-    (typeof details.username === 'string' ? details.username : null);
+    (typeof details.username === 'string'
+      ? chosenUsername(details.username) || null
+      : null);
 
   switch (event.action) {
     case 'model_gateway_request': {
@@ -776,10 +779,10 @@ export function feedEventFromAuditGroup(
         ...base,
         kind: 'other',
         tone: 'neutral',
-        text: `${details.username || actor || 'Someone'} signed in`,
-        actor: String(details.username || actor || '') || undefined,
+        text: `${actor || 'Someone'} signed in`,
+        actor: String(actor || '') || undefined,
         fields: fieldList(
-          field('User', details.username || actor),
+          field('User', actor),
           field('Method', firstString(details, ['auth_method', 'method'])),
           field('Address', firstString(details, ['ip_address', 'client_ip'])),
           field('Outcome', humaniseAction(String(outcome || 'success')))
@@ -942,7 +945,7 @@ export function feedEventFromAuditGroup(
       // Moving between accounts is navigation, not news.
       if (event.action.startsWith('user.switch_account')) return null;
       if (event.action === 'user.login') {
-        const who = String(details.username || actor || 'Someone');
+        const who = String(actor || 'Someone');
         return {
           ...base,
           kind: 'other',

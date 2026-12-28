@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import case, event, false, inspect, or_, select
 from sqlalchemy.orm import Query, Session, load_only
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.utils.encryption import decrypt_value, encrypt_value
 
@@ -708,7 +709,7 @@ def roster(db: Session, server: models.MCPServer) -> list[dict[str, Any]]:
     rows = (
         db.query(
             models.User.id,
-            models.User.username,
+            member_label(models.User).label("username"),
             _display_state().label("state"),
             models.UpstreamConnection.last_used_at,
             models.UpstreamConnection.expired_attempts,

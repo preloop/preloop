@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints.effective_access import (
     DraftCall,
@@ -149,7 +150,9 @@ def _status_response(db: Session, account_id: UUID) -> KillSwitchStatus:
         user_id = entry.get("activated_by_user_id")
         if user_id is not None:
             user = crud_user.get(db, id=user_id)
-            username = getattr(user, "username", None)
+            username = (
+                member_name(user) if user and user.account_id == account_id else None
+            )
         requested = confirmed = None
         if scope == HALT_SCOPE_FLOWS and entry.get("activated_at"):
             requested, confirmed = crud_account_halt.stop_receipts(

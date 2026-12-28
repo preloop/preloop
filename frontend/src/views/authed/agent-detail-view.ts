@@ -1,3 +1,4 @@
+import { memberName } from '../../utils/member-name';
 import {
   COMBINED_NOTICE,
   GovernanceConflictError,
@@ -3766,16 +3767,11 @@ export class AgentDetailView extends LitElement {
       this.ownerChoices = users.length ? 'ready' : 'failed';
       if (!users.length || !this.changeOwnerDialogOpen) return;
     }
-    const defaultVal =
-      this.agent?.owner_username || this.agent?.owner_email || '';
-    const user = this.availableUsers.find(
-      (u) => u.username === defaultVal.trim() || u.email === defaultVal.trim()
-    );
-    this.selectedOwnerUserId = user
-      ? user.id
-      : this.availableUsers.length > 0
-        ? this.availableUsers[0].id
-        : '';
+    const ownerId = this.agent?.owner_user_id;
+    this.selectedOwnerUserId =
+      this.availableUsers.find((user) => user.id === ownerId)?.id ??
+      this.availableUsers[0]?.id ??
+      '';
     this.changeOwnerDialogOpen = true;
     void this.reviewOwner();
   }
@@ -7982,7 +7978,9 @@ export class AgentDetailView extends LitElement {
         >
           ${this.availableUsers.map(
             (u) => html`
-              <sl-option value=${u.id}>${u.username} (${u.email})</sl-option>
+              <sl-option value=${u.id}
+                >${memberName(u)}${u.email && !memberName(u).includes(u.email) ? ` (${u.email})` : ''}</sl-option
+              >
             `
           )}
         </sl-select>

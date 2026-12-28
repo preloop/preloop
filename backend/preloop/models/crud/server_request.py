@@ -3,10 +3,11 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, case, func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 
 PENDING = "pending"
@@ -166,12 +167,7 @@ def _named(
 ) -> list[tuple[models.ServerRequest, str]]:
     """Requests with the person's display name, oldest first."""
     row, user, person = models.ServerRequest, models.User, models.Person
-    display = case(
-        (person.identity_status == "quarantined", "Member"),
-        else_=func.coalesce(
-            func.nullif(person.full_name, ""), person.username, "Member"
-        ),
-    )
+    display = member_label(user)
     query = (
         select(row, display)
         .join(user, (user.id == row.requester_id) & (user.account_id == row.account_id))

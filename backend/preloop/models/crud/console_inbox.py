@@ -37,6 +37,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Query, Session, aliased
 
+from preloop.models.crud.member_display import member_name, member_label, names_for_ids
 from preloop.utils.approval_closure import closed_by, closed_reason
 from preloop.utils.approval_origin import recorded_tool_source
 from preloop.models import models
@@ -778,18 +779,14 @@ def _requesters(
     if not keys:
         return {}
     found = db.execute(
-        select(models.ApiKey.id, models.User.full_name, models.User.username)
+        select(models.ApiKey.id, member_label(models.User))
         .join(models.User, models.User.id == models.ApiKey.user_id)
         .where(
             models.ApiKey.id.in_(keys),
             models.User.account_id == user.account_id,
         )
     ).all()
-    return {
-        key: (full_name or "").strip() or username
-        for key, full_name, username in found
-        if (full_name or "").strip() or username
-    }
+    return {key: name for key, name in found if name}
 
 
 def _session_ends(
@@ -818,6 +815,11 @@ def _voters(
     """
     wanted: set[UUID] = set()
     for row in rows:
+        if requester := (row.rule_context or {}).get("requester_user_id"):
+            try:
+                wanted.add(UUID(str(requester)))
+            except ValueError:
+                pass
         for vote in row.responses or []:
             try:
                 wanted.add(UUID(str(vote.get("user_id"))))
@@ -835,15 +837,9 @@ def member_names(
     wanted = set(wanted)
     if not wanted:
         return {}
-    found = db.execute(
-        select(models.User.id, models.User.full_name, models.User.username).where(
-            models.User.id.in_(wanted), models.User.account_id == user.account_id
-        )
-    ).all()
     return {
-        str(key): (full_name or "").strip() or username
-        for key, full_name, username in found
-        if (full_name or "").strip() or username
+        str(key): name
+        for key, name in names_for_ids(db, [user.account_id], wanted).items()
     }
 
 
@@ -1001,7 +997,7 @@ def _dismisser(
     """Name who dismissed a request, as far as the caller may see people."""
     by = closed_by(row)
     if by == str(user.id):
-        return (user.full_name or "").strip() or user.username
+        return member_name(user)
     return (voters or {}).get(by) if by else None
 
 
@@ -1045,8 +1041,31 @@ def _approval_entry(
     kind = "questions" if question else "approvals"
     expires = _aware(row.expires_at)
     status = "expired" if expired else row.status
-    agent = (row.managed_agent_name or "").strip() or asker or "An agent"
-    summary = row.summary or f"{agent} asks to run {row.tool_name}"
+    from preloop.services.approval_attribution import (
+        console_summary,
+        notification_caller,
+        shared_caller,
+    )
+
+    recorded = row.managed_agent_name
+    requester_id = (row.rule_context or {}).get("requester_user_id")
+    if requester_id and recorded and ", signed in as " in recorded:
+        requester = (
+            member_name(user)
+            if str(requester_id) == str(user.id) and voters is None
+            else (voters or {}).get(str(requester_id))
+        )
+    if voters is None and str(requester_id) != str(user.id):
+        if requester and "@" in requester:
+            requester = None
+        recorded = notification_caller(recorded)
+    elif requester:
+        recorded = notification_caller(recorded, requester)
+    else:
+        recorded = shared_caller(recorded)
+    agent = (recorded or "").strip() or asker or "An agent"
+    saved_summary = console_summary(row, agent)
+    summary = saved_summary or f"{agent} asks to run {row.tool_name}"
     workflow: models.ApprovalWorkflow | None = row.approval_workflow
     if workflow is not None and workflow.account_id != user.account_id:
         workflow = None
@@ -1116,7 +1135,7 @@ def _approval_entry(
         "asked_locally_by": rule_context.get("asked_locally_by"),
         "local_run": rule_context.get("local_run"),
         "item_kind": row.item_kind,
-        "question": (asked["question"] or row.summary) if question else None,
+        "question": (asked["question"] or saved_summary) if question else None,
         "options": asked["question_options"],
         "allow_free_text": asked["allow_free_text"],
         "question_schema": asked["question_schema"],
@@ -1679,7 +1698,7 @@ def _assignment_entries(
     can = None
     for step in console_plan.assigned_to(db, user):
         sender = db.get(models.User, step.assigned_by_id)
-        name = (sender.full_name or sender.username) if sender else "Someone"
+        name = member_name(sender) if sender else "Someone"
         state: str | None = None
         sentence: str | None = None
         try:
@@ -1738,9 +1757,7 @@ def _handoff_notices(db: Session, user: models.User, now: datetime) -> list[Inbo
     for step, invitation, kind in console_plan.failed_handoffs(db, user):
         owner = db.get(models.User, step.owner_id) if step.owner_id else None
         holder = (
-            (owner.full_name or owner.username)
-            if owner is not None and owner.is_active
-            else "nobody"
+            member_name(owner) if owner is not None and owner.is_active else "nobody"
         )
         title = STEP_TITLES[step.step_key]
         if kind == "expired":
@@ -1751,7 +1768,7 @@ def _handoff_notices(db: Session, user: models.User, now: datetime) -> list[Inbo
                 if invitation.accepted_by
                 else None
             )
-            who = (joined.full_name or joined.username) if joined else invitation.email
+            who = member_name(joined) if joined else invitation.email
             headline = f"{who} joined without the access {title} needs."
         entries.append(
             InboxEntry(
@@ -2309,12 +2326,7 @@ def _access_query(
         return None
     r, n, u = models.AccessRequest, models.AccessNotice, models.User
     person = models.Person
-    display = case(
-        (person.identity_status == "quarantined", "Member"),
-        else_=func.coalesce(
-            func.nullif(person.full_name, ""), person.username, "Member"
-        ),
-    )
+    display = member_label(u)
     query = (
         db.query(r, display)
         .join(n, and_(n.request_id == r.id, n.revision == r.revision))

@@ -5,9 +5,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
-from sqlalchemy import and_, exists, func, or_
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import named_users
 from preloop.models import models
 from preloop.models.models.flow_runner import INVENTORY_ONLY_SOURCE
 
@@ -637,7 +638,8 @@ class CRUDFlowRunner(CRUDBase[FlowRunner]):
         unique = [value for value in dict.fromkeys(user_ids) if value]
         if not unique:
             return {}
-        rows = db.query(models.User).filter(models.User.id.in_(unique)).all()
+        accounts = select(models.User.account_id).where(models.User.id.in_(unique))
+        rows = db.scalars(named_users(accounts).where(models.User.id.in_(unique)))
         return {str(row.id): row for row in rows}
 
     def get_by_ids(self, db: Session, *, ids: List[UUID]) -> List[FlowRunner]:

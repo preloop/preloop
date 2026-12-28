@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.permissions import get_user_permissions, has_permission
 from preloop.api.endpoints.console_navigation import operator_id, reader_id
@@ -56,7 +57,7 @@ class StepChange(BaseModel):
 def _name(user: models.User | None) -> str | None:
     if user is None:
         return None
-    return user.full_name or user.username
+    return member_name(user)
 
 
 def _can(db: Session, user: models.User) -> setup.Can:

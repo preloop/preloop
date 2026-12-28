@@ -1,3 +1,4 @@
+import { chosenUsername } from '../utils/member-name';
 import { RULE_FOR_TOOL, ruleForToolHref } from '../utils/approval-question';
 import type { ApprovalRuleContext } from '../types';
 import {
@@ -260,7 +261,7 @@ const RUNS_LATER = 'Runs when the agent asks again';
 function voter(vote: Vote): string {
   if (vote.mine) return 'you';
   if (vote.hidden) return 'a member you cannot see';
-  return vote.username || 'an approver';
+  return chosenUsername(vote.username) || 'an approver';
 }
 
 /** Who or what decided: a person, a rule, an AI approver or the deadline. */
@@ -463,7 +464,9 @@ export function inlineArguments(args: Record<string, unknown>): string | null {
 export function askedBy(evidence: ApprovalEvidence): string {
   const person = evidence.requester?.trim();
   return visibleLine(
-    person ? `${person} via ${evidence.agent}` : evidence.agent
+    person && !evidence.agent.includes(', signed in as ')
+      ? `${person} via ${evidence.agent}`
+      : evidence.agent
   );
 }
 

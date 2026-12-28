@@ -1,3 +1,4 @@
+import { memberName } from '../../utils/member-name';
 import { FormDraft } from '../../controllers/form-draft';
 import { failureText, gotNoAnswer } from '../../utils/save-failure';
 import { focusTitle } from '../../components/tool-directory';
@@ -1572,7 +1573,7 @@ export class BudgetsView extends LitElement {
     const estimate = this.basis === ESTIMATE_BASIS;
     const names = [
       ...this.recipients.userIds.map(
-        (id) => this.people.find((u) => u.id === id)?.username ?? id
+        (id) => memberName(this.people.find((u) => u.id === id)) || id
       ),
       ...this.recipients.teamIds.map(
         (id) => this.teams.find((t) => t.id === id)?.name ?? id

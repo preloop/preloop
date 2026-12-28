@@ -15,7 +15,7 @@ from sqlalchemy import (
     false,
 )
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, query_expression
 from sqlalchemy.types import Boolean
 
 from .base import Base
@@ -99,6 +99,9 @@ class User(Base):
         index=True,
         comment="The account this user belongs to",
     )
+
+    # Populated only by account-scoped display queries, never persisted.
+    display_name: Mapped[str | None] = query_expression()
 
     # User details
     username: Mapped[str] = mapped_column(

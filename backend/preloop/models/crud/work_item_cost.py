@@ -24,6 +24,7 @@ from sqlalchemy import BigInteger, and_, case, cast, false, func, or_, outerjoin
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import names_for_ids
 from preloop.models import models
 from preloop.models.crud.console_read import report_memory
 from preloop.models.crud.spend_visibility import slice_visibility
@@ -447,14 +448,7 @@ def user_names(
         user_ids: User ids.
 
     Returns:
-        ``{user id: full name, else username}``.
+        A mapping from user IDs to account-scoped display names.
     """
-    if not user_ids:
-        return {}
-    u = models.User
-    rows = db.execute(
-        select(u.id, u.full_name, u.username).where(
-            u.account_id == account_id, u.id.in_(list(user_ids))
-        )
-    ).all()
-    return {str(row.id): str(row.full_name or row.username) for row in rows}
+    names = names_for_ids(db, [account_id], set(user_ids))
+    return {str(uid): name for uid, name in names.items()}

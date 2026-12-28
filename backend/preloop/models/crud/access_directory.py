@@ -21,6 +21,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, aliased
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import crud, models
 from preloop.models.crud import people_directory, tool_sets
 from preloop.models.crud.access_request import digest, set_data, tool_reach
@@ -43,12 +44,7 @@ def directory(
     """Page assignments or teams by display name, with independent filtered counts."""
     team, member, assignment = models.Team, models.User, models.TeamMembership
     person = models.Person
-    display = case(
-        (person.identity_status == "quarantined", "Member"),
-        else_=func.coalesce(
-            func.nullif(person.full_name, ""), person.username, "Member"
-        ),
-    )
+    display = member_label(member)
     selections = []
     for kind, (model, label) in tool_sets.PRINCIPALS.items():
         if teams and kind != "teams":
@@ -438,7 +434,7 @@ def person(db: Session, user: models.User, *, controls: bool) -> dict[str, Any]:
     names = tool_sets.set_names(db, user.account_id, {s.tool_set_id for s in sources})
     result = dict(
         id=user.id,
-        name=profile.full_name or profile.username or "Member",
+        name=profile.display_name or "Member",
         # The profile masks quarantined identities; the caller gates the viewer.
         email=profile.email,
         username=profile.username,
@@ -583,7 +579,7 @@ def team_review(
         prior_permissions = {p for rid in before for p in perms.get(rid, ())}
         next_permissions = {p for rid in after for p in perms.get(rid, ())}
         profile = profiles.get(uid)
-        label = (profile.full_name or profile.username) if profile else None
+        label = profile.display_name if profile else None
         current_ids = [s.tool_set_id for s in sources[uid]]
         next_ids = [s.tool_set_id for s in others] if affected else current_ids
         if affected and action == "add" and row.tool_set_id:

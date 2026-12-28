@@ -623,14 +623,21 @@ async def deliver_approval(
         decision = vote.get("decision")
         if request.status == "pending" or decision == request.status:
             name = approval_user_label(
-                db, str(connection.account_id), vote.get("user_id")
+                db,
+                str(connection.account_id),
+                vote.get("user_id"),
+                shared=actor is None,
             )
             names.append(
                 f"{name} ({decision})" if request.status == "pending" else name
             )
     names = list(dict.fromkeys(names))
     if person := closed_by(request):
-        names = [approval_user_label(db, str(connection.account_id), person)]
+        names = [
+            approval_user_label(
+                db, str(connection.account_id), person, shared=actor is None
+            )
+        ]
     if request.status in ("approved", "declined") and not names:
         if request.decided_by_ai:
             names.append("AI review")

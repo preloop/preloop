@@ -499,7 +499,7 @@ def test_budget_push_respects_its_switch_and_names_the_budget(
     expected = {
         "type": "budget",
         "url": f"/console/spend/budgets?policy={policy.id}",
-        "budget_name": owner.username,
+        "budget_name": owner.full_name,
         "current_spend_usd": 41.2,
         "limit_usd": 50.0,
         "policy_id": str(policy.id),
@@ -537,7 +537,7 @@ def test_estimate_budget_push_respects_the_switch_and_names_no_limit(
     db_session.add(team)
     db_session.flush()
     subject, name = (
-        (team.id, "Platform") if scope == "team" else (owner.id, owner.username)
+        (team.id, "Platform") if scope == "team" else (owner.id, owner.full_name)
     )
     policy = crud_budget_policy.create(
         db_session,

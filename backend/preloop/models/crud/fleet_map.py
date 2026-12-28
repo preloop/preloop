@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy import Row, and_, false, or_, select, tuple_
 from sqlalchemy.orm import Session, load_only
 
+from preloop.models.crud.member_display import named_users
 from preloop.models import models
 from preloop.models.crud import flow_visibility
 from preloop.models.crud.fleet_work import ASSIGNED_LINKS
@@ -43,6 +44,10 @@ def list_resources(
         "runners": models.FlowRunner,
         "users": models.User,
     }[source]
+    if source == "users":
+        return list(
+            db.scalars(named_users([account_id]).order_by(models.User.id).limit(limit))
+        )
     visible = model.account_id == account_id
     if source == "models" and include_built_in:
         built_in = (

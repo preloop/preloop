@@ -225,7 +225,7 @@ def test_recent_calls_find_every_recorded_connection(
     db_session.flush()
     found = tool_inventory.recent_calls(db_session, test_viewer_user, server.id)
     assert [row["resource_id"] for row in found] == ["shared", "personal", "named"]
-    assert found[0]["actor"] == test_viewer_user.username
+    assert found[0]["actor"] == test_viewer_user.full_name
     assert not tool_inventory.recent_calls(db_session, test_user, server.id)
 
 

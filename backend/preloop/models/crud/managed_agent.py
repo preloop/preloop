@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.models.gateway_usage import (
     AGENT_GATEWAY_INDEX_PREDICATE,
@@ -3077,7 +3078,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 self.model.control_session_mode,
                 self.model.control_last_heartbeat_at,
                 self.model.tags,
-                User.username.label("owner_username"),
+                member_label(User).label("owner_username"),
                 User.email.label("owner_email"),
                 _owner_claimed(self.model).label("owner_claimed"),
                 RuntimeSession.started_at,
@@ -3421,7 +3422,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 self.model.control_session_mode,
                 self.model.control_last_heartbeat_at,
                 self.model.tags,
-                User.username.label("owner_username"),
+                member_label(User).label("owner_username"),
                 User.email.label("owner_email"),
                 _owner_claimed(self.model).label("owner_claimed"),
                 RuntimeSession.started_at,
@@ -3455,7 +3456,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 self.model.control_session_mode,
                 self.model.control_last_heartbeat_at,
                 self.model.tags,
-                User.username,
+                User.id,
                 User.email,
                 RuntimeSession.started_at,
                 RuntimeSession.last_activity_at,

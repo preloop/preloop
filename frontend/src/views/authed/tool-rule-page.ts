@@ -1,3 +1,4 @@
+import { memberName } from '../../utils/member-name';
 import {
   claimDrafts,
   draftsOutliveSession,
@@ -664,7 +665,7 @@ export class ToolRulePage extends LitElement {
         features?.features?.rbac
       );
       this.identity = editorIdentity(profile);
-      this.selfName = profile.full_name || profile.username || 'you';
+      this.selfName = memberName(profile) || 'you';
       this.canScope = canReviewToolRule(profile.permissions);
       this.canInspect = hasPermission(profile.permissions, 'manage_account');
       this.canScopeAgent =
@@ -1186,10 +1187,7 @@ export class ToolRulePage extends LitElement {
     const names = new Map(this.directory);
     for (const user of users?.users || [])
       if (!names.has(user.id))
-        names.set(
-          user.id,
-          user.full_name || user.username || 'Assigned approver'
-        );
+        names.set(user.id, memberName(user) || 'Assigned approver');
     for (const team of teams?.teams || []) names.set(team.id, team.name);
     this.directory = names;
   }

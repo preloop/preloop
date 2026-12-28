@@ -1,3 +1,4 @@
+import { memberName } from '../../../utils/member-name';
 import {
   isNewConsole,
   subscribeConsolePreferences,
@@ -551,7 +552,7 @@ export class UserManagementView extends LitElement {
     if (!this.editPermissions.allows('manage_users')) return;
     const confirmed = await confirmDialog({
       title: 'Deactivate account membership?',
-      message: `Deactivate ${user.full_name || user.username || 'Identity unavailable'}${user.email ? ` (${user.email})` : ''}? Membership: ${user.id}.`,
+      message: `Deactivate ${memberName(user) || 'Identity unavailable'}${user.email && !memberName(user).includes(user.email) ? ` (${user.email})` : ''}? Membership: ${user.id}.`,
       detail:
         'They lose access to this account. Other account memberships and their shared identity are retained. Reactivate access from Edit account membership.',
       confirmLabel: 'Deactivate',
@@ -729,9 +730,7 @@ export class UserManagementView extends LitElement {
   }
 
   private displayName(user: User): string {
-    return (
-      user.full_name || user.username || user.email || 'Identity unavailable'
-    );
+    return memberName(user) || user.email || 'Identity unavailable';
   }
 
   private renderUserRow(user: User) {
@@ -765,7 +764,7 @@ export class UserManagementView extends LitElement {
         <td>
           <div class="user-name">
             <a href=${userHref(user.id)}
-              >${user.full_name || user.username || 'Identity unavailable'}</a
+              >${memberName(user) || 'Identity unavailable'}</a
             >
           </div>
           ${user.tool_set_name ? html`<small>Tool set · ${user.tool_set_name}</small>` : nothing}
@@ -1132,7 +1131,7 @@ export class UserManagementView extends LitElement {
         ${this.renderDialogError()}
         <div class="form-grid">
           <p>
-            ${this.selectedUser?.full_name || this.selectedUser?.username || 'Identity unavailable'}
+            ${memberName(this.selectedUser) || 'Identity unavailable'}
             ${this.selectedUser?.email ? `(${this.selectedUser.email})` : ''}.
             Membership: ${this.selectedUser?.id}
           </p>

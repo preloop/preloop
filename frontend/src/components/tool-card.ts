@@ -1,3 +1,4 @@
+import { memberName } from '../utils/member-name';
 import { routeChoiceLabel } from '../utils/approval-route-choice';
 import { approvalRouteLabel } from '../utils/approval-route-label';
 import { toolLabel } from '../utils/tool-label';
@@ -2328,7 +2329,7 @@ DENY if:
                                             (user) => html`
                                               <sl-option
                                                 value=${'user:' + user.id}
-                                                >${user.username || 'Identity unavailable'}
+                                                >${memberName(user) || 'Identity unavailable'}
                                                 (${user.email})</sl-option
                                               >
                                             `
@@ -2446,7 +2447,7 @@ DENY if:
                                                     (user) => html`
                                                       <sl-option
                                                         value=${'user:' + user.id}
-                                                        >${user.username || 'Identity unavailable'}
+                                                        >${memberName(user) || 'Identity unavailable'}
                                                         (${user.email})</sl-option
                                                       >
                                                     `

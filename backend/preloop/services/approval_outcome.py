@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.models import models
 from preloop.models.crud import crud_user
 from preloop.models.schemas.approval_request import utc_isoformat
@@ -78,10 +79,10 @@ def approval_user_label(
     account_id: str,
     user_id: UUID | str | None,
     *,
-    prefer_email: bool = False,
+    shared: bool = False,
 ) -> str:
     """Resolve an account-scoped voter to a display label."""
-    fallback = "unidentified" if prefer_email else "Unknown approver"
+    fallback = "Unknown approver"
     if user_id is None or user_id == "anonymous":
         return "anonymous"
     try:
@@ -89,11 +90,8 @@ def approval_user_label(
         with db.begin_nested():
             user = crud_user.get(db, id=UUID(str(user_id)), account_id=account_id)
             if user:
-                if prefer_email:
-                    return user.email or user.username or fallback
-                return (
-                    user.full_name or user.username or user.email or "Unknown approver"
-                )
+                name = member_name(user, fallback=fallback)
+                return fallback if shared and "@" in name else name
     except (ValueError, SQLAlchemyError) as exc:
         logger.debug("Could not look up the approval voter (%s)", type(exc).__name__)
     return fallback

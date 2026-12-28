@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from pydantic import ConfigDict, Field, PrivateAttr
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.models import models
 from preloop.models.crud import (
     approval_readiness,
@@ -215,11 +216,7 @@ class Routing:
         required = human.approvals_required or 1
         members = approval_readiness.recipients(self.db, human)
         eligible = [u for u in self.deciders if u.id in members]
-        names = [
-            u.full_name or u.username
-            for u in eligible
-            if self.named or u.id == self.user.id
-        ]
+        names = [member_name(u) for u in eligible if self.named or u.id == self.user.id]
         channels = human.channel_configs or {}
         mode = human.approval_type
         slack = channels.get("slack_bot")

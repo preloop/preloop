@@ -11,6 +11,7 @@ from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label
 from ..models.permission import Permission, Role, RolePermission, TeamRole, UserRole
 from ..models.policy_notice_hit import (
     POLICY_NOTICE_ACTIONS,
@@ -395,7 +396,7 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
                 latest.c.created_at,
                 latest.c.excerpt,
                 latest.c.user_id,
-                User.username,
+                member_label(User),
                 latest.c.classifier_latency_ms,
                 latest.c.classifier_cache_hit,
             )
@@ -459,13 +460,13 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
         bounds = _window_filters(account_id, since, until, actions)
         hit_count = func.count(PolicyNoticeHit.id)
         rows = db.execute(
-            select(PolicyNoticeHit.user_id, User.username, hit_count)
+            select(PolicyNoticeHit.user_id, member_label(User), hit_count)
             .outerjoin(
                 User,
                 and_(User.id == PolicyNoticeHit.user_id, User.account_id == account_id),
             )
             .where(*bounds)
-            .group_by(PolicyNoticeHit.user_id, User.username)
+            .group_by(PolicyNoticeHit.user_id, User.id)
             .order_by(hit_count.desc(), User.username.asc().nulls_last())
             .limit(limit)
         ).all()

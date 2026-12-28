@@ -14,6 +14,7 @@ from typing import Any, Iterable, List, Optional
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.models.crud.flow_visibility import ordinary_session_id
 
@@ -266,7 +267,7 @@ class CRUDDesktop:
         if not endpoint_pks:
             return []
         rows = (
-            db.query(DesktopView, models.User.username)
+            db.query(DesktopView, member_label(models.User))
             .outerjoin(models.User, models.User.id == DesktopView.user_id)
             .filter(
                 DesktopView.endpoint_pk.in_(endpoint_pks),

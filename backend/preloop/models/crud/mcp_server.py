@@ -5,9 +5,10 @@ from datetime import UTC, datetime
 from typing import Any, List, Optional, Sequence, Tuple
 from uuid import UUID, uuid4
 
-from sqlalchemy import Row, and_, func, or_, select, update
+from sqlalchemy import Row, String, cast, or_, select, update
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_directory
 from .. import models
 from preloop.services.upstream_identity import without_identity_flags
 
@@ -174,12 +175,10 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         """Read recorded creators for visible servers in one account-scoped query."""
         if not server_ids:
             return {}
-        audit, user = models.AuditLog, models.User
-        server_id = audit.details["new_value"]["id"].astext
-        rows = db.execute(
-            select(server_id, func.coalesce(user.full_name, user.username))
-            .select_from(audit)
-            .join(user, and_(user.id == audit.user_id, user.account_id == account_id))
+        audit, user = models.AuditLog, member_directory([account_id])
+        server = models.MCPServer
+        creator = (
+            select(audit.user_id)
             .where(
                 audit.account_id == account_id,
                 audit.resource_type == "configuration",
@@ -187,10 +186,19 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
                 audit.action == "configuration_change",
                 audit.status == "success",
                 audit.details["action"].astext == "created",
-                server_id.in_([str(item) for item in server_ids]),
+                audit.details["new_value"]["id"].astext == cast(server.id, String),
             )
+            .order_by(audit.timestamp.desc(), audit.id.desc())
+            .limit(1)
+            .correlate(server)
+            .scalar_subquery()
         )
-        return {key: name for key, name in rows}
+        rows = db.execute(
+            select(server.id, user.c.display_name)
+            .join(user, user.c.id == creator)
+            .where(server.account_id == account_id, server.id.in_(server_ids))
+        )
+        return {str(key): name for key, name in rows}
 
     def create(
         self, db: Session, *, obj_in: dict[str, Any], commit: bool = True

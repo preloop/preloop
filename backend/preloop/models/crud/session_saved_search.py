@@ -24,6 +24,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 
 from ..models.session_saved_search import (
@@ -176,9 +177,7 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
     ) -> list[tuple[UUID, str]]:
         """Page active peers only. Project no emails, roles or other memberships."""
         user, person = models.User, models.Person
-        name = func.coalesce(
-            func.nullif(person.full_name, ""), person.username, "Member"
-        )
+        name = member_label(user, email=False)
         statement = (
             select(user.id, name)
             .join(person, person.id == user.person_id)

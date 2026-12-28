@@ -12,6 +12,7 @@ from typing import Any, Optional
 from fastapi import Request
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.models.crud import crud_audit_log
 from preloop.models.models.user import User
 from preloop.services.account_realtime import (
@@ -44,7 +45,7 @@ def decision_actor(user: User) -> dict[str, str]:
     """
     return {
         "id": str(user.id),
-        "name": str(user.full_name or user.username or user.email),
+        "name": member_name(user),
     }
 
 

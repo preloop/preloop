@@ -910,6 +910,25 @@ class TestPublicEventDetailRedaction:
         assert voter not in redacted
         assert redacted == "Approved by an approver (1/2) via console"
 
+    def test_public_timeline_drops_member_labels(self) -> None:
+        """Neither the caller nor a multi-word voter may leak through event text."""
+        from preloop.models.schemas.approval_request import public_event_detail
+
+        label = "Jane Doe (jane@example.com)"
+        assert (
+            public_event_detail(
+                "vote_received", f"Approved by {label} (1/2) via console"
+            )
+            == "Approved by an approver (1/2) via console"
+        )
+        assert (
+            public_event_detail(
+                "approval_requested",
+                f"Approval requested for tool 'read' from agent 'Client, signed in as {label}'",
+            )
+            == "Approval requested for tool 'read'"
+        )
+
     def test_vote_received_drops_email_voter(self):
         from preloop.models.schemas.approval_request import public_event_detail
 
@@ -960,3 +979,11 @@ def test_slack_review_link(channel: str) -> None:
     )
     public = _to_public_request(request, [])
     assert public.managed_agent_name == (label if channel == "slack" else None)
+    request.managed_agent_name = (
+        "Example client, signed in as Jane Doe (jane@example.com)"
+    )
+    public = _to_public_request(request, [])
+    assert public.managed_agent_name == (
+        "Example client" if channel == "slack" else None
+    )
+    assert "jane@example.com" not in public.model_dump_json()

@@ -16,6 +16,7 @@ import httpx
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.models import models
 from preloop.models.crud import crud_chat
 from preloop.models.db.session import end_read_transaction, get_session_factory
@@ -1032,9 +1033,7 @@ def enqueue_approval_notifications(
                 or not crud_chat.eligible_approver(db, user, request_id)
             ):
                 continue
-            labels[user.id] = (user.full_name or user.username or "Unknown approver")[
-                :80
-            ]
+            labels[user.id] = member_name(user)[:80]
             deliveries.append(
                 (connection, identity.external_user_id, user.id, workflow_dm)
             )

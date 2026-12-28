@@ -5520,6 +5520,7 @@ export async function commitIssueDependencies(
 }
 
 export interface UserProfile {
+  display_name?: string | null;
   prefix_builtin_tools?: boolean;
   enroll_only?: boolean;
   is_account_owner?: boolean;

@@ -1,3 +1,4 @@
+import { memberName } from '../utils/member-name';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { User, Team } from '../types.js';
@@ -157,7 +158,7 @@ export class NotifyRecipientsField extends LitElement {
           ${this.users.map(
             (user) => html`
               <sl-option value=${`user:${user.id}`}>
-                ${user.username || `Identity unavailable · Membership ${user.id}`}
+                ${memberName(user) || `Identity unavailable · Membership ${user.id}`}
                 ${user.email ? `(${user.email})` : ''}
               </sl-option>
             `

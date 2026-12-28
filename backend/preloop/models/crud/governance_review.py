@@ -19,6 +19,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, aliased
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.models.models import governance_review as gov
 
@@ -1502,11 +1503,11 @@ class CRUDGovernanceFinding(CRUDBase[GovernanceFinding]):
         if not user_ids:
             return {}
         rows = (
-            db.query(models.User.id, models.User.full_name, models.User.username)
+            db.query(models.User.id, member_label(models.User))
             .filter(models.User.account_id == account_id, models.User.id.in_(user_ids))
             .all()
         )
-        return {user_id: full_name or username for user_id, full_name, username in rows}
+        return {user_id: name for user_id, name in rows}
 
     def insert_findings(
         self,

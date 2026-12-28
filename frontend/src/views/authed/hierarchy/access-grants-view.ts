@@ -1,3 +1,4 @@
+import { memberName } from '../../../utils/member-name';
 import type { AccessDirectory } from '../access-directory';
 import '../access-directory';
 import '../settings/my-access-view';
@@ -259,11 +260,7 @@ export class AccessGrantsView extends LitElement {
         (user) => ({
           type: 'user' as const,
           id: user.id,
-          label:
-            user.full_name ||
-            user.username ||
-            user.email ||
-            'Identity unavailable',
+          label: memberName(user) || 'Identity unavailable',
         })
       ),
       ...(teams.status === 'fulfilled' ? teams.value.teams : []).map(

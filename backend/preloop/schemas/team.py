@@ -56,6 +56,7 @@ class TeamMemberResponse(BaseModel):
     username: Optional[str]
     email: Optional[str]
     full_name: Optional[str]
+    display_name: str | None = None
 
     @field_serializer("id", "team_id", "user_id")
     def serialize_uuid(self, value: UUID) -> str:

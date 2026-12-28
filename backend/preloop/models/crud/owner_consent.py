@@ -8,6 +8,7 @@ from sqlalchemy import ColumnElement, false, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.models import models
 from preloop.models.crud.account_halt import crud_account_halt
 from preloop.models.crud.approval_workflow import CONSENT_ROUTE
@@ -210,7 +211,7 @@ def get_or_create(
                 runner=runner,
                 actor=requester,
                 title="Runner approval requested",
-                message=f"{requester.full_name or requester.username} requests {details.get('harness', 'a session')} on {runner.name} in {details.get('workspace_label', '')}.",
+                message=f"{member_name(requester)} requests {details.get('harness', 'a session')} on {runner.name} in {details.get('workspace_label', '')}.",
                 href=f"/console/approval/{approval.id}",
                 commit=False,
             )

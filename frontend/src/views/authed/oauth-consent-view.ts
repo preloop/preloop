@@ -1,3 +1,4 @@
+import { memberName } from '../../utils/member-name';
 import { isNewConsole } from '../../utils/console-preferences';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -329,7 +330,7 @@ export class OAuthConsentView extends LitElement {
         this.review = '';
         this.error = 'This request expired. Review it again.';
       }, 300_000);
-      this.identity = person.full_name || person.username;
+      this.identity = memberName(person);
       this.account = account?.organization_name || person.account_id;
     } catch {
       if (generation === this.generation)

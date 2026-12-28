@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 from typing import Annotated, Any, Literal, Optional
 
+from preloop.models.crud.member_display import member_name, names_for_ids
 from preloop.api.endpoints import agent_access
 from preloop.services.agent_offboard_flows import offboard_flows
 from preloop.services.fleet_findings import evaluate_fleet_findings
@@ -2683,11 +2684,7 @@ def read_agent_activity(
             None,
         )
         person = people.get(str(decisive.get("user_id"))) if decisive else None
-        name = (
-            (person.full_name or person.username or person.email)
-            if person is not None
-            else None
-        )
+        name = member_name(person) if person is not None else None
         requested = row.requested_at
         cases.append(
             AgentRecentCase(
@@ -6614,11 +6611,8 @@ def _resolve_dismissal_usernames(
     }
     if not user_ids:
         return {}
-    rows = db.query(UserModel).filter(UserModel.id.in_(user_ids)).all()
-    return {
-        str(row.id): (row.full_name or row.username or row.email or str(row.id))
-        for row in rows
-    }
+    names = names_for_ids(db, [dismissals[0].account_id], user_ids)
+    return {str(uid): name for uid, name in names.items()}
 
 
 @router.get("/attention/extension-items", response_model=list[ExtensionAttentionItem])

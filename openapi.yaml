@@ -60820,6 +60820,11 @@ components:
           - type: string
           - type: 'null'
           title: Full Name
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
         avatar_url:
           anyOf:
           - type: string
@@ -67476,6 +67481,11 @@ components:
           - type: string
           - type: 'null'
           title: Full Name
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
       type: object
       required:
       - id
@@ -67846,6 +67856,11 @@ components:
           - type: string
           - type: 'null'
           title: Full Name
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
         email_verified:
           type: boolean
           title: Email Verified
@@ -120369,6 +120384,11 @@ components:
           - type: string
           - type: 'null'
           title: Full Name
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
       type: object
       required:
       - id
@@ -123588,6 +123608,11 @@ components:
           - type: string
           - type: 'null'
           title: Full Name
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
         is_active:
           type: boolean
           title: Is Active

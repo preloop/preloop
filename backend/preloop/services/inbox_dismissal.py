@@ -18,6 +18,7 @@ import anyio
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.models import models
 from preloop.models.crud import (
     console_inbox,
@@ -294,7 +295,7 @@ def _name(db: Session, caller: Caller, results: Any) -> None:
         if caller.access.name_people
         else {}
     )
-    names[str(user.id)] = (user.full_name or "").strip() or user.username
+    names[str(user.id)] = member_name(user)
     for result in results:
         result.by = names.get(result.by) if result.by else None
 

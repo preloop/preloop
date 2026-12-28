@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import named_users
 from preloop.models import models
 from preloop.utils.permissions import members_have_full_access
 
@@ -15,7 +16,7 @@ def members(db: Session, *, account_id: UUID) -> list[models.User]:
     from preloop.api.auth.email_verification import verification_required
 
     users = db.scalars(
-        select(models.User).where(
+        named_users([account_id]).where(
             models.User.account_id == account_id, models.User.is_active.is_(True)
         )
     ).all()

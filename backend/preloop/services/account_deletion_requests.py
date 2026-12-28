@@ -27,6 +27,7 @@ from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.models.crud import (
     crud_account,
     crud_audit_log,
@@ -210,7 +211,7 @@ def build_notice(
     label = _CONFIRMATION_LABELS[confirmed_by]
     fields = [
         ("Confirmed by", label),
-        ("User", user.username),
+        ("User", member_name(user)),
         ("Email", user.email or ""),
         ("Account ID", str(user.account_id)),
     ]

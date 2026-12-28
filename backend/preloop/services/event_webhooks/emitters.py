@@ -72,6 +72,8 @@ def _approval_common(request: Any) -> dict[str, Any]:
     Tool arguments are deliberately absent: they routinely carry the payload
     the approval exists to guard, and a webhook target is not the audit log.
     """
+    from preloop.services.approval_attribution import shared_caller
+
     return {
         "approval_request_id": _str(getattr(request, "id", None)),
         "status": getattr(request, "status", None),
@@ -86,7 +88,9 @@ def _approval_common(request: Any) -> dict[str, Any]:
         "tool_configuration_id": _str(getattr(request, "tool_configuration_id", None)),
         "execution_id": getattr(request, "execution_id", None),
         "managed_agent_id": _str(getattr(request, "managed_agent_id", None)),
-        "managed_agent_name": getattr(request, "managed_agent_name", None),
+        "managed_agent_name": shared_caller(
+            getattr(request, "managed_agent_name", None)
+        ),
         "runtime_session_id": _str(getattr(request, "runtime_session_id", None)),
         "api_key_id": _str(getattr(request, "api_key_id", None)),
         "requested_at": _iso(getattr(request, "requested_at", None)),

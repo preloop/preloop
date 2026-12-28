@@ -1,3 +1,4 @@
+import { memberName } from '../../utils/member-name';
 import { HomeVisibility } from '../../controllers/home-visibility';
 import {
   ClassicPrices,
@@ -6022,7 +6023,7 @@ export class DashboardView extends AuthedElement {
         .filter((name): name is string => Boolean(name));
       return {
         id: user.id,
-        name: user.full_name || user.username || user.email || 'Unknown',
+        name: memberName(user) || 'Unknown',
         role: [...new Set(roles)].join(', '),
         lastLoginAt: user.last_login || null,
       };

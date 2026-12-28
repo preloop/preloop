@@ -10,6 +10,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.models.crud.budget import (
     crud_budget_policy,
@@ -323,7 +324,7 @@ def policy_query(
     )
     label = case(
         (scope == "account", literal("Account")),
-        (scope == "user", models.User.username),
+        (scope == "user", member_label(models.User)),
         (scope == "managed_agent", models.ManagedAgent.display_name),
         (scope == "api_key", models.ApiKey.name),
         (scope == "team", models.Team.name),
@@ -488,7 +489,7 @@ def scope_name(db: Session, policy: models.BudgetPolicy) -> str:
     model, column = (
         (models.Team, models.Team.name)
         if policy.subject_type == BUDGET_SUBJECT_TEAM_ESTIMATE
-        else (models.User, models.User.username)
+        else (models.User, member_label(models.User))
     )
     name = db.scalar(
         select(column).where(
@@ -589,7 +590,7 @@ def subject_options(
     model: Any
     model, label = {
         "managed_agent": (models.ManagedAgent, models.ManagedAgent.display_name),
-        "user": (models.User, models.User.username),
+        "user": (models.User, member_label(models.User)),
         "team": (models.Team, models.Team.name),
     }[kind]
     stmt = select(model.id, label).where(model.account_id == account_id)

@@ -24,6 +24,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONPATH, insert
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.schemas.discovered_extension import (
     BulkExtensionApproval,
@@ -664,7 +665,7 @@ class CRUDExtensionApproval:
             return {}
         model, user = models.ExtensionApprovalPin, models.User
         rows = db.execute(
-            select(model, user.username)
+            select(model, member_label(user))
             .outerjoin(user, user.id == model.pinned_by_user_id)
             .where(model.approval_id.in_(ids))
             .order_by(model.pinned_at, model.id)

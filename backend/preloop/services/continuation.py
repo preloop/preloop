@@ -35,6 +35,7 @@ Rules that are enforced here and nowhere weaker:
 
 from __future__ import annotations
 
+from preloop.models.crud.member_display import member_name
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -730,9 +731,7 @@ def decider_name(user: Any) -> str:
     """How a prompt names the person who decided."""
     if user is None:
         return "a person"
-    return (
-        getattr(user, "full_name", None) or getattr(user, "username", None) or ""
-    ).strip() or "a person"
+    return member_name(user, fallback="a person")
 
 
 @dataclass(frozen=True)

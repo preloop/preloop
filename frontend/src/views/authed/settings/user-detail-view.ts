@@ -1,3 +1,4 @@
+import { memberName, chosenUsername } from '../../../utils/member-name';
 import '../../../components/person-access';
 import { isNewConsole } from '../../../utils/console-preferences';
 import { keyed } from 'lit/directives/keyed.js';
@@ -150,7 +151,7 @@ const sessionHref = (id: string): string =>
   consoleHref(`/console/runtime-sessions?sessionId=${encodeURIComponent(id)}`);
 
 /**
- * The name a person goes by here: full name, then username, then email.
+ * Use the account's display name for this member.
  *
  * Args:
  *   user: The account member.
@@ -159,7 +160,7 @@ const sessionHref = (id: string): string =>
  *   A non-empty display name.
  */
 export function userDisplayName(user: User): string {
-  return user.full_name || user.username || user.email || 'Unknown user';
+  return memberName(user) || 'Unknown user';
 }
 
 /** How many team member lists are read at once. */
@@ -1175,7 +1176,7 @@ export class UserDetailView extends LitElement {
   private renderHeader(user: UserDetail | null) {
     const name = user ? userDisplayName(user) : 'User';
     const identity = user
-      ? [user.email, user.username ? `@${user.username}` : null]
+      ? [user.email, chosenUsername(user.username) ? `@${user.username}` : null]
           .filter(Boolean)
           .join(' · ')
       : '';

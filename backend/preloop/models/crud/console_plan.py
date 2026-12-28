@@ -12,6 +12,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import named_users
 from preloop.models import models
 from preloop.models.crud import crud_audit_log, crud_role, people_directory
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
@@ -730,7 +731,7 @@ def recipients(
     people = {
         member.id: member
         for member in db.scalars(
-            select(models.User).where(
+            named_users([account_id]).where(
                 models.User.account_id == account_id,
                 models.User.id.in_(
                     [
@@ -765,27 +766,8 @@ def find_people(
     db: Session, account_id: UUID, q: str, offset: int, limit: int
 ) -> list[models.User]:
     """Page active members of this account in stable name order."""
-    member = models.User
-    query = select(member).where(
-        member.account_id == account_id, member.is_active.is_(True)
-    )
-    needle = q.strip()
-    if needle:
-        pattern = f"%{needle}%"
-        query = query.where(
-            or_(
-                member.full_name.ilike(pattern),
-                member.username.ilike(pattern),
-                member.email.ilike(pattern),
-            )
-        )
-    return list(
-        db.scalars(
-            query.order_by(member.full_name, member.username, member.id)
-            .offset(offset)
-            .limit(limit)
-        ).all()
-    )
+    query = named_users([account_id], search=q).where(models.User.is_active.is_(True))
+    return list(db.scalars(query.offset(offset).limit(limit)))
 
 
 def assign_recipient(

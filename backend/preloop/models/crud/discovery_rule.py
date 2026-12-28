@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name, named_users
 from preloop.models import models
 from preloop.models.crud import extension_enforcement_policy
 from preloop.models.crud.expected_device import crud_expected_device
@@ -83,7 +84,7 @@ def reviewers(
         .where(t.account_id == account_id, t.id.in_(route.approver_team_ids or []))
     )
     people = db.scalars(
-        select(u)
+        named_users([account_id])
         .where(
             u.account_id == account_id,
             u.is_active,
@@ -152,7 +153,7 @@ def preview(
         overlay_revision=policy.revision if policy else 0,
         options=options.model_dump(),
         reviewers=(
-            [p.full_name or p.username for p in named]
+            [member_name(p) for p in named]
             if eligible(db, user, "view_users")
             else ["Eligible workflow reviewers"]
             if named

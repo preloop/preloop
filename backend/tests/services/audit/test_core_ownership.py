@@ -82,7 +82,11 @@ def test_actor_display_is_account_scoped_and_minimal(
     actors = response.json()
     assert str(test_user.id) in {row["id"] for row in actors}
     assert str(foreign.id) not in {row["id"] for row in actors}
-    assert all(set(row) == {"id", "username", "full_name"} for row in actors)
+    assert all(
+        set(row) == {"id", "username", "full_name", "display_name"} for row in actors
+    )
+    names = {row["id"]: row["display_name"] for row in actors}
+    assert names[str(test_user.id)] == test_user.full_name
     assert audit_client.get("/api/v1/audit-logs/actors?limit=1001").status_code == 422
 
 

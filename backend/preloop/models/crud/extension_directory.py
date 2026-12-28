@@ -8,6 +8,7 @@ from sqlalchemy import String, and_, case, cast, func, literal, or_, select, tup
 from sqlalchemy.dialects.postgresql import aggregate_order_by, array_agg
 from sqlalchemy.orm import Session, aliased
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.models.crud import crud_extension_load_evidence
 from preloop.schemas.discovered_extension import (
@@ -455,16 +456,8 @@ def _installations(
                 (o.id.is_not(None), "Discovery report"),
                 else_="Unknown",
             ).label("source"),
-            (
-                func.coalesce(reporter.full_name, reporter.username)
-                if labels
-                else literal(None)
-            ).label("reporter"),
-            (
-                func.coalesce(owner.full_name, owner.username)
-                if labels
-                else literal(None)
-            ).label("owner"),
+            (member_label(reporter) if labels else literal(None)).label("reporter"),
+            (member_label(owner) if labels else literal(None)).label("owner"),
             delivery.state.label("delivery"),
             func.coalesce(receipt.observed_at, delivery.reported_at).label(
                 "delivery_at"
@@ -611,7 +604,7 @@ def directory(
                 event.content_hash,
                 event.revision,
                 event.receipt["devices"].label("devices"),
-                func.coalesce(user.full_name, user.username).label("actor"),
+                member_label(user).label("actor"),
             )
             .outerjoin(
                 user,

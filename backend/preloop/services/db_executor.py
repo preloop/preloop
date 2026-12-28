@@ -9,6 +9,7 @@ from typing import Callable, Optional, TypeVar
 
 from preloop.models.db.session import _safe_close_db_session, get_db_session
 from preloop.models import models
+from preloop.models.crud.member_display import member_name
 from sqlalchemy.orm import Session
 
 _db_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="preloop_db_")
@@ -31,6 +32,8 @@ def detach_user(db: Session, user: Optional[models.User]) -> Optional[models.Use
     if isinstance(key, models.ApiKey) and key in db:
         _ = key.id, key.key_hash, key.context_data
         db.expunge(key)
+    if isinstance(user, models.User):
+        user.display_name = member_name(user)
     db.expunge(user)
     return user
 

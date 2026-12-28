@@ -9,6 +9,7 @@ from sqlalchemy import String, and_, case, cast, func, or_, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, aliased
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 
 logger = logging.getLogger(__name__)
@@ -163,7 +164,7 @@ class CRUDMCPInventory:
                 change_event.c.change_action.label("change_action"),
                 agent.display_name.label("agent_name"),
                 user.id.label("user_id"),
-                func.coalesce(user.full_name, user.username).label("user_name"),
+                member_label(user).label("user_name"),
                 prior.label("prior_revision"),
             )
             .select_from(finding)

@@ -28,6 +28,7 @@ from pydantic import ValidationError
 from sqlalchemy import event as sa_event
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.models import models
 from preloop.models.crud import (
     crud_audit_log,
@@ -125,9 +126,7 @@ def _iso(when: datetime) -> str:
 
 
 def _actor_name(user: Any) -> str:
-    return str(
-        getattr(user, "full_name", None) or getattr(user, "username", None) or ""
-    )
+    return member_name(user, fallback="")
 
 
 def sanitize_workspace(workspace: Mapping[str, Any]) -> Dict[str, Any]:

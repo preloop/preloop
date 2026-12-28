@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.common import get_account_or_404
 from preloop.api.endpoints.compliance_check import console_reader, page
@@ -137,7 +138,7 @@ def schedule_status(
         "self": user.id,
         "email": email_is_configured(),
         "projects": [p[0] for p in projects],
-        "members": [{"id": p.id, "name": p.full_name or p.username} for p in people],
+        "members": [{"id": p.id, "name": member_name(p)} for p in people],
         "schedules": [
             {
                 "id": s.id,

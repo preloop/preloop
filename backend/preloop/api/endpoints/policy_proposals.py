@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints import console_rules as editor
 from preloop.api.endpoints.policies import (
@@ -381,7 +382,7 @@ def pending(
     if not rows:
         return []
     names = {
-        str(u.id): u.full_name or u.username
+        str(u.id): member_name(u)
         for u in approval_readiness.members(db, account_id=current_user.account_id)
     }
     results = []
@@ -658,7 +659,7 @@ def _propose_scoped(
         chosen,
         change,
         routing,
-        (user.full_name or user.username) if personal else label,
+        member_name(user) if personal else label,
         patch=patch,
         version=SCOPED_REVIEW_VERSION,
     )
@@ -786,7 +787,7 @@ def _apply_scoped(
         )
         if "effect" in row.review:
             caller = (
-                (member.full_name or member.username)
+                member_name(member)
                 if personal
                 else editor.proposal_subject(db, member, change)[1]
             )

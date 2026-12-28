@@ -18,6 +18,7 @@ from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.models.crud.hosted_spend import ZERO, money, month_start
 
@@ -523,9 +524,11 @@ def people(db: Session, *, user_ids: Sequence[UUID]) -> dict[UUID, str]:
         return {}
     user = models.User
     rows = db.execute(
-        select(user.id, user.full_name, user.username).where(user.id.in_(user_ids))
+        select(user.id, member_label(user).label("display_name")).where(
+            user.id.in_(user_ids)
+        )
     )
-    return {row.id: row.full_name or row.username for row in rows}
+    return {row.id: row.display_name for row in rows}
 
 
 def flows_on_built_in_models(

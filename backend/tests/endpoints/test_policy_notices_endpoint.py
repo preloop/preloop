@@ -63,7 +63,7 @@ def test_summary_lists_rules_with_latest_hit(
     assert rules["notify-a"]["count"] == 2
     assert rules["notify-a"]["last_hit_id"] == latest
     assert rules["notify-a"]["last_excerpt"] == "excerpt for notify-a"
-    assert rules["notify-a"]["last_username"] == "testuser"
+    assert rules["notify-a"]["last_username"] == "Test User"
     assert rules["notify-b"]["last_username"] is None
     assert body["rules"][0]["rule_id"] == "notify-a"
 
@@ -152,7 +152,7 @@ def test_group_by_user_counts_sum_to_rule_totals(
     user_total = sum(row["count"] for row in body["users"])
     assert rule_total == user_total == 3
     users = {row["username"]: row["count"] for row in body["users"]}
-    assert users["testuser"] == 2
+    assert users["Test User"] == 2
     assert users["otherdev"] == 1
 
 

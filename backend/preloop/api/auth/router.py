@@ -23,6 +23,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import IntegrityError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth import registration_altcha
 from preloop.services.rate_limit import (
     AUTH_LOGIN_IP,
@@ -357,6 +358,7 @@ def _build_auth_user_response(user: UserModel, db: Session) -> AuthUserResponse:
         username=profile.username,
         email=profile.email,
         full_name=profile.full_name,
+        display_name=member_name(user),
         email_verified=profile.email_verified,
         is_superuser=bool(user.is_superuser),
         is_instance_admin=is_instance_admin(db, user),

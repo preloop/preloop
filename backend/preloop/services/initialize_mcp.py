@@ -750,13 +750,20 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 caller_parts.append(f"Flow: {flow_name}")
             if agent_type:
                 caller_parts.append(f"Agent: {agent_type}")
-            if user_context.username:
-                caller_parts.append(f"User: {user_context.username}")
+            # Tool arguments can be repeated to a shared destination. Never
+            # copy an email fallback or a generated membership handle here.
+            from preloop.models.crud.member_display import member_name
+            from preloop.services.approval_attribution import shared_caller
 
-            # Fallback to simple string if no info available
+            if getattr(user_context, "runtime_principal_type", None) == "mcp_oauth":
+                caller_parts.append(
+                    shared_caller(user_context.runtime_principal_name) or "MCP client"
+                )
+            else:
+                name = member_name(user_context, fallback="")
+                if name and "@" not in name:
+                    caller_parts.append(f"User: {name}")
             caller = " | ".join(caller_parts) if caller_parts else "AI Agent"
-
-            logger.info(f"Auto-populated caller: {caller}")
 
         # Get the approval workflow
         workflow_id = None

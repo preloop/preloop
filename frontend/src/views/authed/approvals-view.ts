@@ -1089,6 +1089,11 @@ export class ApprovalsView extends AuthedElement {
         void this.loadApprovalRequests();
         return;
       }
+      // A shared broadcast omits private addresses. Read the viewer's
+      // authorized label using the existing coalesced page refresh.
+      if (message.rule_context?.requester_user_id) {
+        this.refreshDecisionCausesSoon();
+      }
       // Add to the beginning of the list
       this.approvalRequests = [
         newApproval,
