@@ -12,6 +12,7 @@ snapshot of litellm's ``model_prices_and_context_window.json``:
 - providers limited to the ones Preloop routes,
 - modes limited to the ones the gateway serves: chat, responses and
   embeddings (no image/audio/video models: the gateway never bills those),
+- Lyria music models excluded even when upstream labels them as chat,
 - embedding entries without a per-token input price dropped: the ledger
   bills tokens, so a per-query multimodal row could only record $0,
 - entries past their ``deprecation_date`` dropped,
@@ -262,7 +263,9 @@ def filter_catalog(raw: Dict[str, Any]) -> Dict[str, Any]:
     flattened = (
         (key, _flatten_tiered_pricing(value))
         for key, value in raw.items()
-        if key != "sample_spec"
+        # LiteLLM labels Lyria as chat with zero token rates. Google bills it
+        # per generation, which the token ledger cannot represent.
+        if key != "sample_spec" and not key.startswith("gemini/lyria-")
     )
     return {
         key: _strip_entry(value)
