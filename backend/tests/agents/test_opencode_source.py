@@ -217,7 +217,9 @@ for (const call of {json.dumps(calls)}) {{
 console.log(JSON.stringify(answers));
 """
     done = subprocess.run(
-        ["node", "--input-type=module", "-e", script],
+        # Through stdin: Linux limits one argument to 128 KB.
+        ["node", "--input-type=module", "-"],
+        input=script,
         capture_output=True,
         text=True,
         timeout=30,
