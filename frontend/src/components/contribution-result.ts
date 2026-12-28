@@ -8,6 +8,8 @@ import {
   type PropertyValues,
 } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { fetchWithAuth } from '../api';
+import { REST_API_PREFIX } from '../api-path';
 import { currentConsoleSession } from '../console-session';
 import { readStatus, SectionRefused } from '../console-read-cache';
 import consoleStyles from '../styles/console-styles.css?inline';
@@ -57,7 +59,13 @@ export interface Proposal {
   suggested?: 'pull' | null;
   /** The prepared change, while it waits for the second approval. */
   change?: {
-    files: { path: string; new: boolean; diff: string }[];
+    files: {
+      path: string;
+      new: boolean;
+      diff: string;
+      /** What changes in the file without any line's text changing. */
+      notes?: string[];
+    }[];
     flagged: (Finding & { path: string })[];
     keep: string[];
   } | null;
@@ -68,8 +76,16 @@ export interface Proposal {
     expires_at: string;
     interval: number;
   } | null;
+  /** Whether this tab started the authorisation that is waiting. */
+  held?: boolean | null;
   /** Why the last try opened nothing, and what is missing. */
-  refusal?: { reason: string; steps?: string[] } | null;
+  refusal?: { reason: string; steps?: string[]; login?: string } | null;
+  /** The GitHub name the person said they publish under. */
+  publish_as?: string | null;
+  /** The account of the person's last publication, and whether this differs. */
+  account?: { was: string | null; changed: boolean; accepted: boolean } | null;
+  /** What GitHub opened, while it is not confirmed to be what was approved. */
+  posted_url?: string | null;
   /** The GitHub name it was published under. */
   login?: string | null;
   number?: number;
@@ -108,6 +124,82 @@ export function repositoryOf(row: Pick<Proposal, 'repository'>): string {
   return /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(row.repository) &&
     !row.repository.includes('..')
     ? row.repository
+    : '';
+}
+
+/** A GitHub account name that is safe to show and to put in an address. */
+export const githubName = (name: string | null | undefined): string =>
+  /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(name ?? '') ? name! : '';
+
+/** The header a tab proves itself with while GitHub waits for a code. */
+export const TAB_KEY_HEADER = 'X-Contribution-Secret';
+const tabKeys = new Map<string, string>();
+const tabKeyName = (id: string): string => 'preloop.contribution.key.' + id;
+
+/**
+ * The random key of this tab for one contribution, or '' when it has none.
+ * The server encrypts what it asks GitHub with under this key, so only the
+ * tab that approved can go on with an authorisation. It is not a credential
+ * for GitHub and is useless without the server.
+ */
+export function tabKey(id: string, create = false): string {
+  let key = '';
+  let storage = true;
+  try {
+    key = sessionStorage.getItem(tabKeyName(id)) ?? '';
+  } catch {
+    // Storage is off. The key then lasts as long as this page.
+    storage = false;
+    key = tabKeys.get(id) ?? '';
+  }
+  if (/^[A-Za-z0-9_-]{43,128}$/.test(key)) return key;
+  if (!create) return '';
+  key = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+  try {
+    if (storage) sessionStorage.setItem(tabKeyName(id), key);
+    else tabKeys.set(id, key);
+  } catch {
+    tabKeys.set(id, key);
+  }
+  return key;
+}
+
+/** Send one step of a contribution with this tab's key, if it has one. */
+export async function sendWithKey<T>(
+  path: string,
+  id: string,
+  body: unknown,
+  signal?: AbortSignal,
+  create = false
+): Promise<T> {
+  const key = tabKey(id, create);
+  const response = await fetchWithAuth(REST_API_PREFIX + path, {
+    method: 'POST',
+    signal,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(key ? { [TAB_KEY_HEADER]: key } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw Object.assign(Error(), { status: response.status });
+  return response.json();
+}
+
+/** The page GitHub shows what it opened on, if it is in the row's repository. */
+export function postedAddress(row: Proposal): string {
+  const repository = repositoryOf(row);
+  const start =
+    'https://github.com/' +
+    repository +
+    (row.kind === 'pull' ? '/pull/' : '/issues/');
+  return repository &&
+    row.posted_url?.startsWith(start) &&
+    /^[1-9]\d{0,9}$/.test(row.posted_url.slice(start.length))
+    ? row.posted_url
     : '';
 }
 
@@ -150,8 +242,22 @@ export function refusalText(row: Proposal): string {
   const reason = row.refusal?.reason;
   if (!reason || reason === 'cancelled') return '';
   const nothing = ' Nothing was published.';
+  const entered = githubName(row.refusal?.login);
+  const said = githubName(row.publish_as);
   return (
     {
+      other_account:
+        (entered && said
+          ? `You entered the code as ${entered}, and this was approved for ${said}.`
+          : 'You entered the code under another GitHub account than the one you named.') +
+        nothing +
+        ' Change the name, or enter the next code under the account you named.',
+      account_changed:
+        (entered
+          ? `${entered} is not the GitHub account you published under before.`
+          : 'This is not the GitHub account you published under before.') +
+        nothing +
+        ' Review it again and confirm the other account.',
       declined: 'You declined on GitHub.' + nothing,
       expired: 'The code expired.' + nothing,
       access: 'Publishing from here is no longer allowed.' + nothing,
@@ -249,7 +355,9 @@ function outcome(row: Proposal): [string, string] {
     case 'publication_pending':
       return [
         'Unconfirmed',
-        'Publication is not confirmed yet. Nothing is sent again.',
+        postedAddress(row)
+          ? 'GitHub opened it. Preloop has not confirmed yet that it shows what you approved. Nothing is sent again.'
+          : 'Publication is not confirmed yet. Nothing is sent again.',
       ];
     case 'private_code':
       return [
@@ -268,8 +376,12 @@ function outcome(row: Proposal): [string, string] {
             'The run could not be confirmed as isolated, so its change was discarded.',
           access:
             'Publishing from here was turned off before this finished. Nothing was published.',
-          mismatch:
-            'What GitHub shows is not what you approved, so no link is shown. Check your GitHub account.',
+          mismatch: postedAddress(row)
+            ? 'What GitHub shows is not what you approved. Look at it on GitHub, and close it there if it is wrong.'
+            : 'What GitHub shows is not what you approved, so no link is shown. Check your GitHub account.',
+          not_found: postedAddress(row)
+            ? 'GitHub no longer shows this. It may have been deleted or moved. Look at it on GitHub.'
+            : 'GitHub does not show what was published. Check your GitHub account.',
         }[row.refusal?.reason ?? ''] ??
           (row.started
             ? 'The run started but did not produce a change. Nothing was published.'
@@ -686,6 +798,7 @@ export class ContributionResult extends LitElement {
       row?.number &&
       site + (pull ? 'pull/' : 'issues/') + row.number;
     const waits = row && ['change_ready', 'authorizing'].includes(row.status);
+    const posted = row ? postedAddress(row) : '';
     const branch =
       row?.fork &&
       row.branch &&
@@ -704,6 +817,20 @@ export class ContributionResult extends LitElement {
               <h3>${row.title}</h3>
               <p class="words">${row.body}</p>
               <p role="status">${next}</p>
+              ${
+                posted
+                  ? html`<p>
+                      <a
+                        href=${posted}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="contribution-posted"
+                        >${pull ? 'PR' : 'Issue'} #${posted.split('/').pop()} on
+                        GitHub, not confirmed</a
+                      >
+                    </p>`
+                  : nothing
+              }
               ${row.status === 'handed_over' ? this.handedOver(row) : nothing}
               ${
                 waits

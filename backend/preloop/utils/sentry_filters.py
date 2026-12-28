@@ -8,6 +8,35 @@ import re
 from typing import Any, Iterator, Optional
 from urllib.parse import urlsplit
 
+from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
+
+# Names whose values never belong in an error report, at any depth: request
+# headers and bodies of outgoing calls, and the codes and tokens of a sign-in
+# that is in progress.
+SCRUBBED_NAMES = (
+    "headers",
+    "data",
+    "device",
+    "device_code",
+    "user_code",
+    "grant",
+    "access_token",
+    "refresh_token",
+    "client_secret",
+    "bearer",
+    "x-contribution-secret",
+)
+
+
+def event_scrubber() -> EventScrubber:
+    """Scrub sensitive names from every level of an error report.
+
+    The default scrubber looks at the top level only, so a credential inside
+    a dictionary held in a local variable would be reported as it is.
+    """
+    return EventScrubber(denylist=[*DEFAULT_DENYLIST, *SCRUBBED_NAMES], recursive=True)
+
+
 # Only automatic SDK captures made synchronously inside an attempt owned by the
 # gateway are noise: the gateway handles, classifies and records their outcome.
 _GATEWAY_UPSTREAM_CALL: ContextVar[bool] = ContextVar(

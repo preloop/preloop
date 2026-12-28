@@ -28,6 +28,7 @@ CAPABILITIES = f"{SERVICES}/test_capabilities.py"
 PUBLIC_TEXT = f"{SERVICES}/test_contribution_text.py"
 SWEEP = f"{SERVICES}/test_agent_read_sweep.py"
 PUBLISHING = f"{SERVICES}/test_contribution_publishing.py"
+BOUNDARIES = f"{SERVICES}/test_contribution_boundaries.py"
 
 BACKEND_SUITES = (
     INJECTION,
@@ -42,6 +43,7 @@ BACKEND_SUITES = (
     PUBLIC_TEXT,
     SWEEP,
     PUBLISHING,
+    BOUNDARIES,
 )
 BROWSER_SUITES = (
     "frontend/src/views/authed/agent-injection.test.ts",
@@ -331,6 +333,33 @@ BROWSER_REQUIRED: Mapping[str, tuple[Case, ...]] = {
             BROWSER_SUITES[3],
             "links what was published from its repository and shows no link otherwise",
         ),
+        (
+            BROWSER_SUITES[3],
+            "shows where an unconfirmed publication is, with a warning and no claim",
+        ),
+    ),
+    "publishing: the GitHub name is asked for and signed": (
+        (
+            BROWSER_SUITES[3],
+            "asks for the GitHub name, signs it and names it beside the code",
+        ),
+        (
+            BROWSER_SUITES[3],
+            "asks again when the person names another account than before",
+        ),
+        (
+            BROWSER_SUITES[3],
+            "says which account GitHub named when it was not the approved one",
+        ),
+    ),
+    "publishing: every file is opened before the second approval": (
+        (
+            BROWSER_SUITES[3],
+            "asks that every file was opened, and says in words what no line shows",
+        ),
+    ),
+    "publishing: the code is shown only in the tab that approved": (
+        (BROWSER_SUITES[3], "shows the code only in the tab that approved"),
     ),
 }
 
@@ -714,6 +743,41 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
             "test_missing_fork_or_installation_is_a_step_and_nothing_is_opened",
         ),
         (PUBLISHING, "test_public_text_and_commits_carry_no_account_data"),
+    ),
+    "publishing: only under the GitHub account the person approved": (
+        (BOUNDARIES, "test_github_naming_another_account_publishes_nothing"),
+        (BOUNDARIES, "test_a_review_without_a_github_name_cannot_be_approved"),
+        (BOUNDARIES, "test_a_changed_github_account_is_asked_about_again"),
+    ),
+    "publishing: the code goes on only in the tab that approved": (
+        (BOUNDARIES, "test_only_the_tab_that_asked_for_the_code_can_go_on"),
+        (BOUNDARIES, "test_a_token_that_arrives_for_an_earlier_try_is_not_used"),
+        (GUIDING, "test_an_answer_never_passes_on_a_code_to_enter_at_github"),
+    ),
+    "publishing: no error report carries a token or a code": (
+        (BOUNDARIES, "test_an_unexpected_failure_reports_no_token_and_no_code"),
+        (BOUNDARIES, "test_no_frame_on_the_way_to_github_holds_a_secret"),
+        (
+            BOUNDARIES,
+            "test_a_failure_while_the_token_is_held_reports_nothing_of_it",
+        ),
+    ),
+    "publishing: what GitHub opened is shown while it is unconfirmed": (
+        (BOUNDARIES, "test_a_post_that_differs_is_shown_with_where_it_is"),
+        (BOUNDARIES, "test_nothing_found_has_its_own_reason"),
+        (BOUNDARIES, "test_a_title_is_brought_to_one_form_before_it_is_signed"),
+    ),
+    "publishing: the change shown is the change published": (
+        (BOUNDARIES, "test_a_change_nobody_can_see_is_not_offered"),
+        (BOUNDARIES, "test_a_file_the_run_did_not_change_is_left_out"),
+        (BOUNDARIES, "test_added_lines_are_scanned_like_public_text"),
+        (BOUNDARIES, "test_paths_a_run_may_not_change"),
+    ),
+    "publishing: limits count what was published, reads stay few": (
+        (BOUNDARIES, "test_drafts_do_not_hide_what_was_published_from_the_limits"),
+        (BOUNDARIES, "test_a_person_starts_a_bounded_number_of_drafts_a_day"),
+        (BOUNDARIES, "test_ten_open_publications_are_read_with_one_request"),
+        (BOUNDARIES, "test_the_background_pass_rests_while_nothing_is_watched"),
     ),
 }
 

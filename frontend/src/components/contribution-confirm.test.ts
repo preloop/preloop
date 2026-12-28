@@ -83,7 +83,37 @@ function action(el: Element, label: string): Button | undefined {
 const APPROVE = 'Approve and authorise on GitHub';
 
 describe('Private contribution review and verified receipts', () => {
-  let calls: { path: string; method: string; data?: Record<string, unknown> }[];
+  let calls: {
+    path: string;
+    method: string;
+    data?: Record<string, unknown>;
+    /** The key of the tab, as the request carried it. */
+    key: string | null;
+  }[];
+  /** The GitHub name of the person's last publication. */
+  let before: string | null;
+  /** Another tab started the authorisation that is waiting. */
+  let elsewhere = false;
+  /** What the server says about who publishes, as it signs it. */
+  const identity = (
+    data: Record<string, unknown>
+  ): Pick<Proposal, 'publish_as' | 'account'> => {
+    const typed = String(data.login ?? before ?? '');
+    const name = /^[A-Za-z0-9-]{1,39}$/.test(typed) ? typed : null;
+    const changed =
+      !!before &&
+      !!name &&
+      (before.toLowerCase() !== name.toLowerCase() ||
+        row.refusal?.reason === 'account_changed');
+    return {
+      publish_as: name,
+      account: {
+        was: before,
+        changed,
+        accepted: changed && data.other_account === true,
+      },
+    };
+  };
   let row: Proposal;
   let error = 0;
   let lost = false;
@@ -134,7 +164,12 @@ describe('Private contribution review and verified receipts', () => {
     if (!path.includes('/contribution/')) return response({});
     const data = init?.body ? JSON.parse(String(init.body)) : undefined;
     const method = init?.method ?? 'GET';
-    calls.push({ path, method, data });
+    calls.push({
+      path,
+      method,
+      data,
+      key: new Headers(init?.headers).get('X-Contribution-Secret'),
+    });
     if (error) return response({}, error);
     const revision = String(calls.length % 10).repeat(64);
     if (path.endsWith('/cancel')) {
@@ -154,21 +189,25 @@ describe('Private contribution review and verified receipts', () => {
         change.flagged.some((item) => item.text === name)
       );
       change = { ...change, keep: kept };
-      row = { ...row, change, revision };
+      row = { ...row, change, revision, ...identity(data) };
     } else if (data?.title) {
       const funding = quote(data.kind, data.via);
+      // One line with single spaces, and no space around the description.
+      const title = String(data.title).split(/\s+/).filter(Boolean).join(' ');
+      const description = String(data.description).trim();
       row = {
         ...row,
         ...findings,
         status: 'draft',
-        title: data.title,
-        description: data.description,
-        body:
-          data.description + (funding.path === 'person' ? '\n\n' + LINE : ''),
+        title,
+        description,
+        body: description + (funding.path === 'person' ? '\n\n' + LINE : ''),
         kind: data.kind,
         funding,
         keep: (data.keep ?? []) as string[],
-        refusal: null,
+        ...(funding.path === 'person'
+          ? identity(data)
+          : { publish_as: null, account: null }),
         revision,
       };
     }
@@ -200,6 +239,7 @@ describe('Private contribution review and verified receipts', () => {
       if (lost) throw new TypeError('timeout');
     }
     if (path.endsWith('/check') && row.status === 'authorizing') {
+      row = { ...row, held: !elsewhere };
       if (refusal)
         row = {
           ...row,
@@ -244,7 +284,9 @@ describe('Private contribution review and verified receipts', () => {
     });
     calls = [];
     error = 0;
-    lost = entered = false;
+    lost = entered = elsewhere = false;
+    before = 'octo-person';
+    sessionStorage.clear();
     publish = true;
     refusal = null;
     stopped = {};
@@ -281,6 +323,8 @@ describe('Private contribution review and verified receipts', () => {
       flagged: [],
       keep: [],
       funding: quote('issue', 'person'),
+      publish_as: 'octo-person',
+      account: { was: 'octo-person', changed: false, accepted: false },
     };
     sinon.stub(window, 'fetch').callsFake(serve);
   });
@@ -1000,7 +1044,7 @@ describe('Private contribution review and verified receipts', () => {
       await review(el, 'Propose the change as a pull request');
       const words = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
       expect(words).to.contain('from public source only');
-      expect(words).to.contain('appears under your GitHub name');
+      expect(words).to.contain('its commit appear under your GitHub name');
       expect(
         find(el, '[data-testid=contribution-run]').textContent!.trim()
       ).to.equal('Preloop Cloud runner · Example model');
@@ -1055,7 +1099,13 @@ describe('Private contribution review and verified receipts', () => {
       expect(find(el, '.preview').textContent).to.equal(
         row.title + '\n' + body + '\n\n' + LINE
       );
-      expect(find(el, 'input:not([type=checkbox])')).not.to.exist;
+      // The words are not edited here. Only who publishes can still be said.
+      expect(find(el, 'textarea')).not.to.exist;
+      expect(
+        Array.from(
+          el.shadowRoot!.querySelectorAll('input:not([type=checkbox])')
+        ).map((field) => field.getAttribute('data-testid'))
+      ).to.deep.equal(['contribution-login']);
       expect(el.shadowRoot!.textContent).to.contain(
         'Nothing is public until you approve it'
       );
@@ -1105,8 +1155,8 @@ describe('Private contribution review and verified receipts', () => {
         calls.find((c) => c.path.endsWith('/confirm'))?.data
       ).to.deep.equal({ revision: row.revision });
       expect(code(el)).to.equal('WDJB-MJHT');
-      expect(el.shadowRoot!.textContent).to.contain(
-        'publish this pull request as you'
+      expect(el.shadowRoot!.textContent!.replace(/\s+/g, ' ')).to.contain(
+        'publish this pull request as octo-person.'
       );
     });
     it('names a missing fork or installation as a step with its page', async () => {
@@ -1193,6 +1243,292 @@ describe('Private contribution review and verified receipts', () => {
         expect(find(el, '[data-testid=contribution-device]')).not.to.exist;
         expect(find(el, 'b')).not.to.exist;
         el.remove();
+      }
+    });
+    const name = (el: Element): HTMLInputElement =>
+      find<HTMLInputElement>(el, '[data-testid=contribution-login]');
+    const said = (el: Element): string =>
+      el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+
+    it('asks for the GitHub name, signs it and names it beside the code', async () => {
+      before = null;
+      const el = await open();
+      // A first review has no name, and nothing can be approved without one.
+      expect(calls[0].data).not.to.have.property('login');
+      expect(name(el).value).to.equal('');
+      expect(action(el, APPROVE)!.disabled).to.be.true;
+      expect(
+        find(el, '[data-testid=contribution-unnamed]').textContent!.trim()
+      ).to.equal('Enter the GitHub name you publish under.');
+      expect(said(el)).to.contain('recorded in this account’s audit log');
+      for (const [typed, sent] of [
+        ['not a name', 'not a name'],
+        ['@octo-new', 'octo-new'],
+      ]) {
+        name(el).value = typed;
+        name(el).dispatchEvent(new Event('input'));
+        await el.updateComplete;
+        action(el, 'Review public text')!.click();
+        await waitUntil(() => calls.at(-1)?.data?.login === sent);
+        await waitUntil(() => !!action(el, APPROVE));
+        expect(action(el, APPROVE)!.disabled).to.equal(sent !== 'octo-new');
+      }
+      expect(name(el).value).to.equal('octo-new');
+      timers();
+      action(el, APPROVE)!.click();
+      await later(clock!, el);
+      expect(code(el)).to.equal('WDJB-MJHT');
+      expect(said(el)).to.contain('publish this issue as octo-new.');
+      expect(said(el)).to.contain(
+        'If GitHub shows another account than octo-new, nothing is published.'
+      );
+      expect(
+        find(el, '[data-testid=contribution-code-rule]').textContent
+      ).to.contain('A code is only ever shown here, in this dialog.');
+      // The approval and every later question carry this tab's key.
+      const confirmed = calls.find((c) => c.path.endsWith('/confirm'))!;
+      expect(confirmed.key).to.match(/^[A-Za-z0-9_-]{43}$/);
+      expect(confirmed.data).to.deep.equal({ revision: row.revision });
+      expect(calls.at(-1)!.path).to.match(/\/check$/);
+      expect(calls.at(-1)!.key).to.equal(confirmed.key);
+      // A review, a read or a cancellation never carries it.
+      expect(calls.filter((c) => !/\/(confirm|check)$/.test(c.path) && c.key))
+        .to.be.empty;
+    });
+    it('asks again when the person names another account than before', async () => {
+      const el = await open();
+      expect(name(el).value).to.equal('octo-person');
+      expect(find(el, '[data-other-account]')).not.to.exist;
+      expect(action(el, APPROVE)!.disabled).to.be.false;
+      name(el).value = 'octo-work';
+      name(el).dispatchEvent(new Event('input'));
+      await el.updateComplete;
+      await review(el);
+      expect(action(el, APPROVE)!.disabled).to.be.true;
+      expect(said(el)).to.contain(
+        'another GitHub account than the one I published under before (octo-person)'
+      );
+      find(el, '[data-other-account]').click();
+      await waitUntil(() => action(el, APPROVE)?.disabled === false);
+      expect(calls.at(-1)!.data).to.include({
+        login: 'octo-work',
+        other_account: true,
+      });
+      // Typing another name takes the confirmation back.
+      name(el).value = 'octo-third';
+      name(el).dispatchEvent(new Event('input'));
+      await el.updateComplete;
+      await review(el);
+      expect(calls.at(-1)!.data).not.to.have.property('other_account');
+      expect(action(el, APPROVE)!.disabled).to.be.true;
+    });
+    it('says which account GitHub named when it was not the approved one', async () => {
+      const el = await open();
+      timers();
+      action(el, APPROVE)!.click();
+      await later(clock!, el);
+      refusal = { reason: 'other_account', login: 'somebody-else' };
+      await later(clock!, el);
+      expect(find(el, '[role=alert]').textContent).to.contain(
+        'You entered the code as somebody-else, and this was approved for octo-person. Nothing was published.'
+      );
+      expect(code(el)).to.be.undefined;
+      expect(name(el).value).to.equal('octo-person');
+      expect(
+        refusalText({
+          ...row,
+          refusal: { reason: 'account_changed', login: 'octo-person' },
+        })
+      ).to.equal(
+        'octo-person is not the GitHub account you published under before. Nothing was published. Review it again and confirm the other account.'
+      );
+      // A name that is not a GitHub name is never repeated.
+      expect(
+        refusalText({
+          ...row,
+          refusal: { reason: 'other_account', login: '<b>x</b>' },
+        })
+      ).not.to.contain('<b>');
+    });
+    it('shows the title and description as the server signed them', async () => {
+      const host = await mount();
+      find(host, '[data-testid=agent-propose]').click();
+      await host.updateComplete;
+      const el = find<ContributionConfirm>(host, 'contribution-confirm');
+      await write(el, '\n' + body + '  \n', '  Schedule   weekly\treports ');
+      action(el, 'Review public text')!.click();
+      await waitUntil(() => !!action(el, APPROVE));
+      expect(find<HTMLInputElement>(el, 'input').value).to.equal(
+        'Schedule weekly reports'
+      );
+      expect(find<HTMLTextAreaElement>(el, 'textarea').value).to.equal(body);
+      expect(find(el, '.preview').textContent).to.equal(
+        'Schedule weekly reports\n' + body + '\n\n' + LINE
+      );
+      expect(find(el, '[role=alert]')).not.to.exist;
+      expect(action(el, APPROVE)!.disabled).to.be.false;
+    });
+    it('asks that every file was opened, and says in words what no line shows', async () => {
+      const file = (path: string, notes?: string[]) => ({
+        path,
+        new: false,
+        diff: `--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-a\n+b\n`,
+        ...(notes ? { notes } : {}),
+      });
+      change = {
+        ...change,
+        files: [
+          file('docs/one.md'),
+          file('docs/two.md', [
+            'The line break at the end of the file is removed.',
+          ]),
+          file('docs/three.md', [
+            '2 lines change only in how they end, which the lines shown cannot tell.',
+          ]),
+          file('docs/four.md'),
+        ],
+      };
+      row = { ...row, kind: 'pull', status: 'change_ready', change };
+      row.funding = quote('pull', 'person');
+      const el = await resume();
+      const files = Array.from(
+        el.shadowRoot!.querySelectorAll<HTMLDetailsElement>('details.file')
+      );
+      expect(files.map((item) => item.open)).to.deep.equal([
+        true,
+        false,
+        false,
+        false,
+      ]);
+      expect(action(el, APPROVE)!.disabled).to.be.true;
+      expect(
+        find(el, '[data-testid=contribution-unopened]')
+          .textContent!.replace(/\s+/g, ' ')
+          .trim()
+      ).to.equal(
+        'Open every file before you approve. 3 files are still closed.'
+      );
+      for (const item of files.slice(1, 3)) item.open = true;
+      await waitUntil(() => said(el).includes('1 file is still closed'));
+      expect(action(el, APPROVE)!.disabled).to.be.true;
+      // Closing one again does not take back that it was opened.
+      files[1].open = false;
+      files[3].open = true;
+      await waitUntil(() => action(el, APPROVE)?.disabled === false);
+      expect(find(el, '[data-testid=contribution-unopened]')).not.to.exist;
+      expect(
+        Array.from(
+          el.shadowRoot!.querySelectorAll('[data-testid=contribution-note]')
+        ).map((note) => note.textContent!.trim())
+      ).to.deep.equal([
+        'The line break at the end of the file is removed.',
+        '2 lines change only in how they end, which the lines shown cannot tell.',
+      ]);
+      // What the commit carries is said before the approval, with its page.
+      const who = find(el, '[data-testid=contribution-identity]');
+      expect(who.textContent!.replace(/\s+/g, ' ')).to.contain(
+        'The commit names you as its author, with your GitHub name and the email address GitHub puts on commits it makes for you.'
+      );
+      expect(who.querySelector('a')!.href).to.equal(
+        'https://github.com/settings/emails'
+      );
+      // Another name is a new review of the same files.
+      name(el).value = 'octo-work';
+      name(el).dispatchEvent(new Event('input'));
+      await el.updateComplete;
+      expect(action(el, APPROVE)).not.to.exist;
+      action(el, 'Review again')!.click();
+      await waitUntil(() => !!find(el, '[data-other-account]'));
+      expect(calls.at(-1)!.method).to.equal('PUT');
+      expect(calls.at(-1)!.data).to.include({ login: 'octo-work' });
+      expect(action(el, APPROVE)!.disabled).to.be.true;
+      expect(calls.some((c) => c.path.endsWith('/confirm'))).to.be.false;
+    });
+    it('shows the code only in the tab that approved', async () => {
+      // A tab that did not approve has no key, and shows no code.
+      row = {
+        ...row,
+        status: 'authorizing',
+        authorization: {
+          user_code: 'WDJB-MJHT',
+          verification_uri: DEVICE,
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          interval: 5,
+        },
+      };
+      const other = await resume();
+      expect(code(other)).to.be.undefined;
+      expect(find(other, '[data-testid=contribution-device]')).not.to.exist;
+      expect(
+        find(other, '[data-testid=contribution-elsewhere]').textContent
+      ).to.contain('started in another tab or window');
+      other.remove();
+      // Nor does a tab whose key the server says is not the one it waits for.
+      row = { ...row, status: 'draft', authorization: null };
+      calls = [];
+      const el = await open();
+      elsewhere = true;
+      timers();
+      action(el, APPROVE)!.click();
+      await later(clock!, el);
+      await later(clock!, el);
+      expect(calls.at(-1)!.path).to.match(/\/check$/);
+      expect(code(el)).to.be.undefined;
+      expect(find(el, '[data-testid=contribution-elsewhere]')).to.exist;
+    });
+    it('says when too many drafts were started today', async () => {
+      const host = await mount();
+      find(host, '[data-testid=agent-propose]').click();
+      await host.updateComplete;
+      const el = find<ContributionConfirm>(host, 'contribution-confirm');
+      await write(el);
+      error = 429;
+      action(el, 'Review public text')!.click();
+      await waitUntil(() => !!find(el, '[role=alert]'));
+      expect(find(el, '[role=alert]').textContent).to.equal(
+        'Too many drafts today. Try again tomorrow.'
+      );
+    });
+    it('shows where an unconfirmed publication is, with a warning and no claim', async () => {
+      const posted = 'https://github.com/preloop/preloop/issues/41';
+      row = { ...row, status: 'publication_pending', posted_url: posted };
+      const el = await result();
+      const link = (): HTMLAnchorElement =>
+        find<HTMLAnchorElement>(el, '[data-testid=contribution-posted]');
+      expect(link().href).to.equal(posted);
+      expect(link().textContent!.replace(/\s+/g, ' ').trim()).to.equal(
+        'Issue #41 on GitHub, not confirmed'
+      );
+      expect(find(el, '.request a')).not.to.exist;
+      expect(said(el)).to.contain(
+        'Preloop has not confirmed yet that it shows what you approved'
+      );
+      for (const [reason, text] of [
+        ['mismatch', 'close it there if it is wrong'],
+        ['not_found', 'GitHub no longer shows this'],
+      ]) {
+        row = { ...row, status: 'failed', refusal: { reason } };
+        el.revision = reason;
+        await waitUntil(() => said(el).includes(text));
+        expect(link().href).to.equal(posted);
+        expect(find(el, '.request a')).not.to.exist;
+      }
+      // Without a number from GitHub there is nothing to point at.
+      row = { ...row, posted_url: null };
+      el.revision = 'none';
+      await waitUntil(() => said(el).includes('GitHub does not show'));
+      expect(link()).not.to.exist;
+      // An address outside the receipt's own repository is never drawn.
+      for (const address of [
+        'https://github.com/other/project/issues/41',
+        'https://github.com/preloop/preloop/pull/41',
+        'https://github.com/preloop/preloop/issues/41/../../x',
+      ]) {
+        row = { ...row, posted_url: address };
+        el.revision = address;
+        await el.updateComplete;
+        await waitUntil(() => !el.shadowRoot!.querySelector('[aria-busy]'));
+        expect(link()).not.to.exist;
       }
     });
     it('links what was published from its repository and shows no link otherwise', async () => {

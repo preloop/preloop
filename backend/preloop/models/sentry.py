@@ -3,6 +3,7 @@ import math
 import os
 
 from preloop.utils.sentry_filters import (
+    event_scrubber,
     sentry_before_send,
     sentry_before_send_transaction,
 )
@@ -60,6 +61,7 @@ def init_sentry() -> None:
                     environment=sentry_env,
                     before_send=sentry_before_send,
                     before_send_transaction=sentry_before_send_transaction,
+                    event_scrubber=event_scrubber(),
                 )
             except Exception as exc:  # noqa: BLE001 - never block startup
                 detail = f"{type(exc).__name__}: {exc}".replace(

@@ -76,8 +76,11 @@ class Access(Evidence):
 
 # What a reader answers when the public text or change is not the approved one.
 MISMATCH: Literal["mismatch"] = "mismatch"
+# What it answers when nothing of the kind is public, well after the attempt.
+NOT_FOUND: Literal["not_found"] = "not_found"
 Lookup = Callable[
-    [public.PublicRequest, Mapping[str, Any]], "Upstream | Literal['mismatch'] | None"
+    [public.PublicRequest, Mapping[str, Any]],
+    "Upstream | Literal['mismatch', 'not_found'] | None",
 ]
 
 

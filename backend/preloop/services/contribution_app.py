@@ -9,16 +9,23 @@ with it is discarded on receipt. Neither is stored, logged or returned.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import logging
 import os
 import re
+from collections.abc import Generator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, NoReturn
 
 import httpx
+from cryptography.fernet import Fernet
 
 from preloop.services.contribution_publisher import destination
 from preloop.utils.encryption import encrypt_value, try_decrypt_value
+
+logger = logging.getLogger(__name__)
 
 SWITCH = "PRELOOP_AGENT_PUBLISH"
 CLIENT_ID = "PRELOOP_CONTRIBUTIONS_CLIENT_ID"
@@ -30,6 +37,11 @@ DEFAULT_CLIENT_ID = "Iv23liyw5jHnDSo9d9oz"
 DEFAULT_APP_ID = 6427161
 DEFAULT_APP_SLUG = "preloop-contributions"
 
+# A read-only token an operator may set for reads of public data, which
+# raises the number of reads GitHub allows this server. Never a person's.
+READ_TOKEN = "PRELOOP_CONTRIBUTIONS_READ_TOKEN"
+
+API_HOST = "api.github.com"
 DEVICE_URL = "https://github.com/login/device/code"
 TOKEN_URL = "https://github.com/login/oauth/access_token"
 VERIFY_URL = "https://github.com/login/device"
@@ -77,24 +89,66 @@ class Grant:
         """Refuse to be serialized."""
         raise TypeError("A grant is never stored.")
 
-    def headers(self) -> dict[str, str]:
-        """Authorise one request to GitHub's API.
+    def auth(self) -> httpx.Auth:
+        """Authorise requests to GitHub's API without handing out the token.
 
         Raises:
             PermissionError: The grant was already dropped.
         """
         if not self._token:
             raise PermissionError("The authorisation was already used.")
-        return {
-            "Authorization": "Bearer " + self._token,
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "preloop-contributions",
-        }
+        return Bearer(self)
 
     def drop(self) -> None:
         """Forget the token. Called whatever the outcome."""
         self._token = ""
+
+
+class Bearer(httpx.Auth):
+    """Put a token on a request to GitHub's API, inside the connection.
+
+    The token is never placed in a dictionary or an argument a caller holds,
+    and it is never sent to another host.
+    """
+
+    __slots__ = ("_source",)
+
+    def __init__(self, source: Grant | str) -> None:
+        """Keep the grant, or an operator's read-only token."""
+        self._source = source
+
+    def __repr__(self) -> str:
+        """Never show the token."""
+        return "Bearer(…)"
+
+    __str__ = __repr__
+
+    def __reduce__(self) -> NoReturn:
+        """Refuse to be serialized."""
+        raise TypeError("An authorisation is never stored.")
+
+    def auth_flow(
+        self, request: httpx.Request
+    ) -> Generator[httpx.Request, httpx.Response, None]:
+        """Add the header to a request for GitHub's API and to no other."""
+        source = self._source
+        if request.url.host == API_HOST and request.url.scheme == "https":
+            request.headers["Authorization"] = "Bearer " + (
+                source if isinstance(source, str) else source._token
+            )
+        del source
+        yield request
+
+
+def reading() -> Bearer | None:
+    """Return the operator's read-only token for public data, if one is set.
+
+    A value that does not look like one of GitHub's tokens is ignored.
+    """
+    chosen = os.getenv(READ_TOKEN, "").strip()
+    if re.fullmatch(r"(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,255}", chosen):
+        return Bearer(chosen)
+    return None
 
 
 class DeniedError(PermissionError):
@@ -139,17 +193,50 @@ def reader() -> App | None:
 
 
 def client() -> httpx.Client:
-    """Open the connection every request to GitHub goes through."""
-    return httpx.Client(timeout=TIMEOUT, follow_redirects=False)
+    """Open the connection every request to GitHub goes through.
+
+    Proxy and certificate settings of the environment are not used: a
+    person's authorisation travels only on a connection this server opened
+    to GitHub itself. An installation that reaches GitHub only through a
+    proxy cannot publish from here.
+    """
+    return httpx.Client(timeout=TIMEOUT, follow_redirects=False, trust_env=False)
 
 
-def begin(known: App, http: httpx.Client, now: datetime) -> dict[str, Any]:
+def _seal(device: str, secret: str) -> str:
+    """Encrypt a device code with the key only the person's open tab holds.
+
+    The result is encrypted once more with the server's own key, so reading
+    the stored value needs both.
+    """
+    return encrypt_value(_tab(secret).encrypt(device.encode()).decode())
+
+
+def _tab(secret: str) -> Fernet:
+    """Derive the cipher from the random key a tab sent."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", secret or ""):
+        raise ValueError("No usable key.")
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
+
+
+def opens(pending_grant: dict[str, Any] | None, secret: str | None) -> bool:
+    """Whether a tab's key is the one a stored code was encrypted with."""
+    try:
+        sealed = try_decrypt_value(str((pending_grant or {}).get("device") or ""))
+        return bool(sealed and _tab(secret or "").decrypt(sealed.encode()))
+    except Exception:  # noqa: BLE001 - any failure means it does not open
+        return False
+
+
+def begin(known: App, http: httpx.Client, now: datetime, secret: str) -> dict[str, Any]:
     """Ask GitHub for a code the person enters, and keep what polls for it.
 
     Args:
         known: The contributions app.
         http: The connection to GitHub.
         now: The time of the request.
+        secret: The random key the person's open tab holds. The device code
+            is stored encrypted with it and cannot be used without it.
 
     Returns:
         What the console shows (the code, where to enter it, until when) and,
@@ -158,6 +245,20 @@ def begin(known: App, http: httpx.Client, now: datetime) -> dict[str, Any]:
     Raises:
         OSError: GitHub did not answer with a usable code.
     """
+    started = _begin(known, http, now, secret)
+    if started is None:
+        raise OSError("GitHub did not answer with a code.")
+    return started
+
+
+def _begin(
+    known: App, http: httpx.Client, now: datetime, secret: str
+) -> dict[str, Any] | None:
+    """Receive the device code. Nothing but the sealed result leaves here.
+
+    Whatever goes wrong is answered with None, so that no error carries a
+    frame that holds the device code.
+    """
     try:
         response = http.post(
             DEVICE_URL,
@@ -165,28 +266,31 @@ def begin(known: App, http: httpx.Client, now: datetime) -> dict[str, Any]:
             headers={"Accept": "application/json"},
         )
         data = response.json() if response.status_code == 200 else {}
-    except (httpx.HTTPError, ValueError) as exc:
-        raise OSError("GitHub did not answer.") from exc
-    device, code = data.get("device_code"), data.get("user_code")
-    if (
-        not isinstance(device, str)
-        or not isinstance(code, str)
-        or not re.fullmatch(r"[A-Z0-9]{4}-[A-Z0-9]{4}", code)
-    ):
-        raise OSError("GitHub did not answer with a code.")
-    seconds = data.get("expires_in")
-    interval = data.get("interval")
-    seconds = seconds if type(seconds) is int and 0 < seconds <= MAX_SECONDS else 600
-    interval = interval if type(interval) is int and 1 <= interval <= 60 else 5
-    return {
-        "device": encrypt_value(device),
-        "user_code": code,
-        # Never an address GitHub's answer chose.
-        "verification_uri": VERIFY_URL,
-        "expires_at": (now + timedelta(seconds=seconds)).isoformat(),
-        "interval": interval,
-        "next_at": (now + timedelta(seconds=interval)).isoformat(),
-    }
+        device, code = data.get("device_code"), data.get("user_code")
+        if (
+            not isinstance(device, str)
+            or not isinstance(code, str)
+            or not re.fullmatch(r"[A-Z0-9]{4}-[A-Z0-9]{4}", code)
+        ):
+            return None
+        seconds = data.get("expires_in")
+        interval = data.get("interval")
+        seconds = (
+            seconds if type(seconds) is int and 0 < seconds <= MAX_SECONDS else 600
+        )
+        interval = interval if type(interval) is int and 1 <= interval <= 60 else 5
+        return {
+            "device": _seal(device, secret),
+            "user_code": code,
+            # Never an address GitHub's answer chose.
+            "verification_uri": VERIFY_URL,
+            "expires_at": (now + timedelta(seconds=seconds)).isoformat(),
+            "interval": interval,
+            "next_at": (now + timedelta(seconds=interval)).isoformat(),
+        }
+    except Exception as exc:  # noqa: BLE001 - see the docstring
+        logger.warning("GitHub gave no device code: %s", type(exc).__name__)
+        return None
 
 
 def pending(pending_grant: dict[str, Any], now: datetime) -> bool:
@@ -198,7 +302,11 @@ def pending(pending_grant: dict[str, Any], now: datetime) -> bool:
 
 
 def poll(
-    known: App, pending_grant: dict[str, Any], http: httpx.Client, now: datetime
+    known: App,
+    pending_grant: dict[str, Any],
+    http: httpx.Client,
+    now: datetime,
+    secret: str,
 ) -> Grant | None:
     """Ask GitHub once whether the person entered the code.
 
@@ -210,18 +318,19 @@ def poll(
         pending_grant: What ``begin`` returned. Its poll time is advanced.
         http: The connection to GitHub.
         now: The time of the request.
+        secret: The key of the tab that asked for the code.
 
     Returns:
-        The grant, or None while GitHub is still waiting for the person.
+        The grant, or None while GitHub is still waiting for the person, or
+        when this request does not come from the tab that holds the key.
 
     Raises:
         DeniedError: The person declined, or the code can no longer be used.
     """
     if not pending(pending_grant, now):
         raise DeniedError("expired")
-    device = try_decrypt_value(str(pending_grant.get("device") or ""))
-    if not device:
-        raise DeniedError("expired")
+    if not opens(pending_grant, secret):
+        return None
     interval = int(pending_grant.get("interval") or 5)
     try:
         if datetime.fromisoformat(pending_grant["next_at"]) > now:
@@ -229,18 +338,8 @@ def poll(
     except (KeyError, TypeError, ValueError):
         pass
     pending_grant["next_at"] = (now + timedelta(seconds=interval)).isoformat()
-    try:
-        response = http.post(
-            TOKEN_URL,
-            data={
-                "client_id": known.client_id,
-                "device_code": device,
-                "grant_type": GRANT_TYPE,
-            },
-            headers={"Accept": "application/json"},
-        )
-        answer = _answer(response, known.client_id)
-    except (httpx.HTTPError, ValueError):
+    answer = _exchange(known, str(pending_grant.get("device") or ""), secret, http)
+    if answer is None:
         # GitHub may answer the next time. Nothing was received.
         return None
     if isinstance(answer, str):
@@ -252,6 +351,36 @@ def poll(
             return None
         raise DeniedError("declined" if answer == "access_denied" else "expired")
     return answer
+
+
+def _exchange(
+    known: App, sealed: str, secret: str, http: httpx.Client
+) -> Grant | str | None:
+    """Send the device code and take the answer. No error leaves this frame.
+
+    The request is built before it is sent, so that no frame on the way to
+    GitHub holds the device code in a name.
+    """
+    try:
+        return _answer(http.send(_ask(known, sealed, secret, http)), known.client_id)
+    except Exception as exc:  # noqa: BLE001 - an error would carry the code
+        logger.warning("GitHub gave no answer for a code: %s", type(exc).__name__)
+        return None
+
+
+def _ask(known: App, sealed: str, secret: str, http: httpx.Client) -> httpx.Request:
+    """Build the one request that carries the device code."""
+    inner = try_decrypt_value(sealed) or ""
+    return http.build_request(
+        "POST",
+        TOKEN_URL,
+        data={
+            "client_id": known.client_id,
+            "device_code": _tab(secret).decrypt(inner.encode()).decode(),
+            "grant_type": GRANT_TYPE,
+        },
+        headers={"Accept": "application/json"},
+    )
 
 
 def _answer(response: httpx.Response, client_id: str) -> Grant | str:

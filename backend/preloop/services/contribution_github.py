@@ -10,8 +10,9 @@ Later states are read from GitHub's public data, with no person's token.
 
 from __future__ import annotations
 
+import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -19,7 +20,9 @@ from typing import Any
 import httpx
 
 from preloop.services import contribution_publisher as public
-from preloop.services.contribution_app import App, Grant
+from preloop.services.contribution_app import App, Grant, reading
+
+logger = logging.getLogger(__name__)
 
 API = "https://api.github.com"
 RAW = "https://raw.githubusercontent.com"
@@ -56,6 +59,15 @@ class UncertainError(TimeoutError):
     """A write may or may not have happened. It is never sent again."""
 
 
+class MismatchError(ValueError):
+    """Something is public, and it is not exactly what was approved."""
+
+
+# Called with the number GitHub gave a new issue or pull request, before it
+# is read back, so that the place of the post is kept whatever happens next.
+Noted = Callable[[int], None]
+
+
 @dataclass(frozen=True)
 class Identity:
     """Who GitHub says the grant belongs to."""
@@ -73,19 +85,39 @@ def _call(
     write: bool = False,
     **kwargs: Any,
 ) -> httpx.Response:
-    """Send one request. A lost write is uncertain, a lost read is refused."""
-    headers = grant.headers() if grant else PUBLIC_HEADERS
-    try:
-        response = http.request(method, API + path, headers=headers, **kwargs)
-    except httpx.HTTPError as exc:
+    """Send one request. A lost write is uncertain, a lost read is refused.
+
+    The token is put on the request inside the connection. Whatever goes
+    wrong while sending is replaced, in this frame, by an error that carries
+    no part of the request.
+    """
+    auth = grant.auth() if grant else None
+    response = _send(http, method, API + path, auth, kwargs)
+    if response is None or response.status_code >= 500:
         if write:
-            raise UncertainError("GitHub did not answer a write.") from exc
-        raise RefusedError("github") from exc
-    if response.status_code >= 500:
-        if write:
-            raise UncertainError("GitHub failed during a write.")
+            raise UncertainError("GitHub did not answer a write.")
         raise RefusedError("github")
     return response
+
+
+def _send(
+    http: httpx.Client,
+    method: str,
+    url: str,
+    auth: httpx.Auth | None,
+    kwargs: dict[str, Any],
+) -> httpx.Response | None:
+    """Send, and let nothing but the answer leave this frame.
+
+    Returns:
+        The answer, or None for any failure. The kind of failure is logged
+        by its name only.
+    """
+    try:
+        return http.request(method, url, headers=PUBLIC_HEADERS, auth=auth, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - an error would carry the request
+        logger.warning("A request to GitHub failed: %s", type(exc).__name__)
+        return None
 
 
 def _json(response: httpx.Response) -> Any:
@@ -120,8 +152,8 @@ def identify(known: App, grant: Grant, http: httpx.Client) -> Identity:
     return Identity(data["id"], data["login"])
 
 
-def _installed(known: App, grant: Grant, http: httpx.Client) -> list[dict[str, Any]]:
-    """List the repositories the grant can act on, through this app only.
+def _installations(known: App, grant: Grant, http: httpx.Client) -> list[int]:
+    """List where the grant can act, and refuse a grant of any other app.
 
     Raises:
         RefusedError: An installation of another app is listed, which means the
@@ -131,16 +163,28 @@ def _installed(known: App, grant: Grant, http: httpx.Client) -> list[dict[str, A
     data = _json(response)
     if response.status_code != 200 or not isinstance(data, dict):
         raise RefusedError("authorization")
-    repositories: list[dict[str, Any]] = []
+    found = []
     for installation in data.get("installations") or []:
-        if installation.get("app_id") != known.app_id:
+        if (
+            not isinstance(installation, dict)
+            or installation.get("app_id") != known.app_id
+            or type(installation.get("id")) is not int
+        ):
             raise RefusedError("wrong_app")
+        found.append(installation["id"])
+    return found
+
+
+def _installed(known: App, grant: Grant, http: httpx.Client) -> list[dict[str, Any]]:
+    """List the repositories the grant can act on, through this app only."""
+    repositories: list[dict[str, Any]] = []
+    for installation in _installations(known, grant, http):
         for page in range(1, MAX_PAGES + 1):
             listed = _json(
                 _call(
                     http,
                     "GET",
-                    f"/user/installations/{int(installation['id'])}/repositories"
+                    f"/user/installations/{installation}/repositories"
                     f"?per_page=100&page={page}",
                     grant,
                 )
@@ -191,6 +235,7 @@ def publish(
     request: public.PublicRequest,
     files: tuple[tuple[str, str], ...],
     http: httpx.Client,
+    noted: Noted | None = None,
 ) -> public.Opened:
     """Publish once and read back what is now public.
 
@@ -201,6 +246,7 @@ def publish(
         request: The approved title and text.
         files: The approved whole files, empty for an issue.
         http: The connection to GitHub.
+        noted: Told the number of what was opened, before it is read back.
 
     Returns:
         What GitHub shows, checked against the approved bytes.
@@ -208,13 +254,28 @@ def publish(
     Raises:
         RefusedError: Nothing public was written. The reason says why.
         UncertainError: A write may have happened. Read the public state later.
-        ValueError: Something was published that is not the approved bytes.
+        MismatchError: Something was published that is not the approved bytes.
     """
     if request.repository != known.repository:
         raise RefusedError("destination")
     if request.kind == "issue":
-        return _issue(known, grant, who, request, http)
-    return _pull(known, grant, who, request, files, http)
+        return _issue(known, grant, who, request, http, noted)
+    return _pull(known, grant, who, request, files, http, noted)
+
+
+def _number(created: Any, noted: Noted | None) -> int:
+    """Take the number of what GitHub just opened and have it kept.
+
+    Raises:
+        UncertainError: GitHub's answer names no number. Something may be
+            public. It is looked for in public data and never sent again.
+    """
+    number = created.get("number") if isinstance(created, dict) else None
+    if type(number) is not int or number <= 0:
+        raise UncertainError("GitHub did not name what it opened.")
+    if noted:
+        noted(number)
+    return int(number)
 
 
 def _issue(
@@ -223,8 +284,11 @@ def _issue(
     who: Identity,
     request: public.PublicRequest,
     http: httpx.Client,
+    noted: Noted | None = None,
 ) -> public.Opened:
     """Open the issue and compare what GitHub stored with what was approved."""
+    # A grant of another app is refused before anything is written.
+    _installations(known, grant, http)
     response = _call(
         http,
         "POST",
@@ -234,21 +298,21 @@ def _issue(
         json={"title": request.title, "body": request.body},
     )
     created = _json(response)
-    if response.status_code != 201 or not isinstance(created, dict):
+    if response.status_code != 201:
         raise RefusedError(
             "not_allowed" if response.status_code in {403, 404} else "github"
         )
-    number = created.get("number")
+    number = _number(created, noted)
     try:
         read = _json(
             _call(http, "GET", f"/repos/{known.repository}/issues/{number}", grant)
         )
-    except RefusedError as exc:
+    except RefusedError:
         # It is public already. It is read back later and never sent again.
-        raise UncertainError("The published issue could not be read.") from exc
+        raise UncertainError("The published issue could not be read.") from None
     if not _same_issue(known, who, request, read) or read.get("number") != number:
-        raise ValueError("The published issue is not the approved text.")
-    return public.Opened(request, int(read["number"]))
+        raise MismatchError("The published issue is not the approved text.")
+    return public.Opened(request, number)
 
 
 def _same_issue(
@@ -273,6 +337,7 @@ def _pull(
     request: public.PublicRequest,
     files: tuple[tuple[str, str], ...],
     http: httpx.Client,
+    noted: Noted | None = None,
 ) -> public.Opened:
     """Write the approved files to the person's fork and open the request."""
     branch, commit = request.branch, request.commit
@@ -304,27 +369,25 @@ def _pull(
             "maintainer_can_modify": True,
         },
     )
-    created = _json(opened)
-    if opened.status_code == 201 and isinstance(created, dict):
-        number = created.get("number")
+    if opened.status_code == 201:
+        number = _number(_json(opened), noted)
     elif opened.status_code == 422:
         # An earlier attempt of this same operation may have opened it.
-        number = _find_pull(known.repository, head_name, grant, http)
-        if not number:
+        found = _find_pull(known.repository, head_name, grant, http)
+        if not found:
             raise RefusedError("not_allowed")
+        number = _number({"number": found}, noted)
     else:
         raise RefusedError(
             "not_allowed" if opened.status_code in {403, 404} else "github"
         )
     try:
-        receipt = read_pull(
-            known, who, request, files, fork, int(number or 0), grant, http
-        )
-    except RefusedError as exc:
+        receipt = read_pull(known, who, request, files, fork, number, grant, http)
+    except RefusedError:
         # It is public already. It is read back later and never sent again.
-        raise UncertainError("The published change could not be read.") from exc
+        raise UncertainError("The published change could not be read.") from None
     if not receipt or receipt.head != head:
-        raise ValueError("The published change is not the approved one.")
+        raise MismatchError("The published change is not the approved one.")
     return receipt
 
 
@@ -508,26 +571,77 @@ def _same_change(
 
 # -- Public data, with no person's token --------------------------------------
 
-# Unauthenticated reads are few. After GitHub says stop, wait until it says go.
+# Reads without a token are few. After GitHub says stop, wait until it says go.
 _quiet_until = 0.0
+# Set when GitHub does not accept the operator's read-only token.
+_read_token_refused = False
 # GitHub's listings can trail a write. Before this many seconds pass, a
 # publication that is not listed yet is still pending, not missing.
 GRACE = 120
+# This server's clock may run ahead of GitHub's. A listing "since" a moment
+# starts this much earlier.
+MARGIN = timedelta(minutes=10)
+# One listing of what changed answers for every publication this long.
+LISTING_SECONDS = 240
+# A listing starts this much before the moment it is asked for, so that it
+# also answers for publications that were last read a little earlier.
+EARLIER = timedelta(minutes=15)
+# Seconds between two reads of one open publication, by its age in seconds.
+REREAD = ((3600, 300), (24 * 3600, 900), (7 * 24 * 3600, 3600))
+SETTLED = 6 * 3600
+MERGED = 24 * 3600
+UNCONFIRMED = 30
+# What ``_public`` answers when GitHub says the thing does not exist.
+ABSENT: dict[str, Any] = {}
+
+
+@dataclass(frozen=True)
+class _Listing:
+    """Everything on the destination that changed after ``since``."""
+
+    repository: str
+    since: datetime
+    read_at: datetime
+    rows: Mapping[int, Mapping[str, Any]]
+
+    def fresh(self, repository: str, now: datetime) -> bool:
+        """Whether this listing may still answer for a publication."""
+        return (
+            self.repository == repository
+            and self.read_at + timedelta(seconds=LISTING_SECONDS) > now
+        )
+
+
+_listing: _Listing | None = None
 
 
 def _public(http: httpx.Client, path: str, **kwargs: Any) -> Any:
-    """Read public data, or nothing while GitHub asks this server to wait."""
-    global _quiet_until
+    """Read public data, or nothing while GitHub asks this server to wait.
+
+    The operator's read-only token is used when one is set. A person's
+    authorisation is never used here.
+
+    Returns:
+        The body, ``ABSENT`` when GitHub says there is no such thing, or
+        None when nothing can be said now.
+    """
+    global _quiet_until, _read_token_refused
     if time.time() < _quiet_until:
         return None
-    try:
-        response = http.get(API + path, headers=PUBLIC_HEADERS, **kwargs)
-    except httpx.HTTPError:
+    auth = None if _read_token_refused else reading()
+    response = _send(http, "GET", API + path, auth, kwargs)
+    if response is not None and response.status_code == 401 and auth:
+        logger.warning("GitHub did not accept the read-only token. Going on without.")
+        _read_token_refused = True
+        response = _send(http, "GET", API + path, None, kwargs)
+    if response is None:
         return None
     if response.status_code in {403, 429}:
         reset = response.headers.get("x-ratelimit-reset", "")
         _quiet_until = float(reset) if reset.isdigit() else time.time() + 900
         return None
+    if response.status_code == 404:
+        return ABSENT
     return _json(response) if response.status_code == 200 else None
 
 
@@ -555,6 +669,107 @@ def source(repository: str, commit: str, path: str, http: httpx.Client) -> str |
     return response.text
 
 
+def interval(facts: Mapping[str, Any], now: datetime) -> int:
+    """Return the seconds one publication's state stands before it is read again.
+
+    A new publication is read often, an old one seldom: an issue stays open
+    for weeks and rarely changes after its first days.
+    """
+    state = facts.get("forge_state")
+    if not state:
+        return UNCONFIRMED
+    if state == "merged":
+        return MERGED
+    published = _time(facts.get("published_at"))
+    age = (now - published).total_seconds() if published else float("inf")
+    wait = next((seconds for limit, seconds in REREAD if age < limit), SETTLED)
+    return wait if state == "opened" else max(wait, SETTLED)
+
+
+def due(repository: str, facts: Mapping[str, Any], now: datetime) -> bool:
+    """Whether one publication should be read now.
+
+    A listing that another publication just asked for answers this one too,
+    at no cost, so every open publication ends up read at the same moments.
+    """
+    read = _time(facts.get("observed_at"))
+    if not read or read + timedelta(seconds=interval(facts, now)) <= now:
+        return True
+    held = _listing
+    return bool(
+        held
+        and facts.get("forge_sequence")
+        and facts.get("number")
+        and held.fresh(repository, now)
+        and held.since <= read - MARGIN
+        and held.read_at > read
+    )
+
+
+def _changes(known: App, wanted: datetime, http: httpx.Client) -> _Listing | None:
+    """List what changed on the destination since a moment, once for many.
+
+    GitHub lists issues and pull requests together here, newest change
+    first. When more changed than one page holds, the listing only answers
+    for what is newer than its oldest row.
+    """
+    global _listing
+    now = datetime.now(UTC)
+    held = _listing
+    if held and held.fresh(known.repository, now) and held.since <= wanted:
+        return held
+    wanted -= EARLIER
+    listed = _public(
+        http,
+        f"/repos/{known.repository}/issues",
+        params={
+            "state": "all",
+            "since": _stamp(wanted),
+            "sort": "updated",
+            "direction": "desc",
+            "per_page": 100,
+        },
+    )
+    if not isinstance(listed, list):
+        return None
+    rows = {
+        int(row["number"]): row
+        for row in listed
+        if isinstance(row, dict) and type(row.get("number")) is int
+    }
+    since = wanted
+    if len(listed) >= 100:
+        times = [_time(row.get("updated_at")) for row in rows.values()]
+        known_times = [at for at in times if at]
+        if len(known_times) != len(times) or not known_times:
+            return None
+        since = min(known_times) + timedelta(seconds=1)
+    _listing = _Listing(known.repository, since, now, rows)
+    return _listing
+
+
+def _standing(
+    request: public.PublicRequest, facts: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Repeat the recorded state of a publication nothing has changed on."""
+    head = facts.get("head")
+    return dict(
+        opened=public.Opened(
+            request,
+            int(facts["number"]),
+            facts.get("fork"),
+            request.branch,
+            head,
+            head,
+            facts.get("files_digest"),
+        ),
+        state=facts["forge_state"],
+        change=facts.get("change"),
+        merge_sha=facts.get("merge_sha"),
+        merged_at=_time(facts.get("merged_at")) if facts.get("merged_at") else None,
+    )
+
+
 def observe(
     known: App,
     request: public.PublicRequest,
@@ -567,21 +782,44 @@ def observe(
         known: The contributions app and the destination.
         request: The approved request.
         facts: What was recorded when it was published: who, where and,
-            once it was read back, its number.
+            once GitHub named it, its number.
         http: The connection to GitHub.
 
     Returns:
-        The read-back and its state, or None when nothing can be said yet.
+        The read-back and its state, ``{"mismatch": True}`` when what is
+        public is not what was approved, ``{"missing": True}`` when nothing
+        was found, or None when nothing can be said yet.
     """
     try:
         who = Identity(int(facts["github_id"]), str(facts["login"]))
     except (KeyError, TypeError, ValueError):
         return None
-    number = facts.get("number")
-    confirmed = bool(facts.get("verified"))
+    # Read back once, a publication is this person's. Later they may edit
+    # their own words on GitHub.
+    confirmed = bool(facts.get("verified") or facts.get("forge_sequence"))
+    number = facts.get("number") if confirmed else facts.get("created")
+    changed: Mapping[str, Any] | None = None
+    seen = _time(facts.get("observed_at"))
+    if confirmed and number and seen and facts.get("forge_state"):
+        listing = _changes(known, seen - MARGIN, http)
+        if listing is None:
+            return None
+        if listing.since <= seen - MARGIN:
+            changed = listing.rows.get(int(number))
+            at = _time(changed.get("updated_at")) if changed else None
+            if changed is None or (at and at <= seen - MARGIN):
+                # Not listed, or listed with a change that was read already.
+                return _standing(request, facts)
     if request.kind == "issue":
-        return _observe_issue(known, who, request, number, confirmed, facts, http)
-    return _observe_pull(known, who, request, number, confirmed, facts, http)
+        found = _observe_issue(
+            known, who, request, number, confirmed, facts, changed, http
+        )
+    else:
+        found = _observe_pull(known, who, request, number, confirmed, facts, http)
+    if found and found.get("mismatch") and not confirmed and _young(facts):
+        # What GitHub shows right after a write can trail the write.
+        return None
+    return found
 
 
 def _observe_pull(
@@ -608,10 +846,12 @@ def _observe_pull(
         if not isinstance(listed, list):
             return None
         if not listed or type(listed[0].get("number")) is not int:
-            return None if _young(facts) else {"mismatch": True}
+            return None if _young(facts) else {"missing": True}
         number = listed[0]["number"]
     read = _public(http, f"/repos/{known.repository}/pulls/{int(number)}")
-    if not isinstance(read, dict):
+    if read is ABSENT and not confirmed:
+        return None if _young(facts) else {"missing": True}
+    if not isinstance(read, dict) or not read:
         return None
     if (read.get("user") or {}).get("id") != who.github_id:
         return {"mismatch": True}
@@ -662,34 +902,41 @@ def _observe_issue(
     number: Any,
     confirmed: bool,
     facts: Mapping[str, Any],
+    changed: Mapping[str, Any] | None,
     http: httpx.Client,
 ) -> dict[str, Any] | None:
     """Read an issue's state, finding it by its exact text if need be."""
+    read: Any = changed
     if not number:
+        since = _time(facts.get("published_at"))
         listed = _public(
             http,
             f"/repos/{known.repository}/issues",
             params={
                 "creator": who.login,
                 "state": "all",
-                "since": str(facts.get("published_at") or ""),
+                "since": _stamp(since - MARGIN) if since else "",
                 "per_page": 30,
             },
         )
-        matches = [
-            row
-            for row in (listed if isinstance(listed, list) else [])
-            if _same_issue(known, who, request, row)
-        ]
-        if listed is None:
+        if not isinstance(listed, list):
             return None
+        matches = [row for row in listed if _same_issue(known, who, request, row)]
         if len(matches) != 1:
-            return None if not matches and _young(facts) else {"mismatch": True}
-        number = matches[0]["number"]
-    read = _public(http, f"/repos/{known.repository}/issues/{int(number)}")
-    if not isinstance(read, dict):
+            if matches or any(_candidate(known, who, since, row) for row in listed):
+                return {"mismatch": True}
+            return None if _young(facts) else {"missing": True}
+        read = matches[0]
+        number = read["number"]
+    elif read is None:
+        read = _public(http, f"/repos/{known.repository}/issues/{int(number)}")
+    if read is ABSENT and not confirmed:
+        return None if _young(facts) else {"missing": True}
+    if not isinstance(read, dict) or not read:
         return None
-    if not confirmed and not _same_issue(known, who, request, read):
+    if not confirmed and (
+        not _same_issue(known, who, request, read) or read.get("number") != number
+    ):
         return {"mismatch": True}
     if (read.get("user") or {}).get("id") != who.github_id or "pull_request" in read:
         return {"mismatch": True}
@@ -704,6 +951,19 @@ def _observe_issue(
     )
 
 
+def _candidate(known: App, who: Identity, since: datetime | None, row: Any) -> bool:
+    """Whether a listed issue was opened by this person, here, at that time."""
+    if not isinstance(row, dict) or "pull_request" in row or not since:
+        return False
+    created = _time(row.get("created_at"))
+    return bool(
+        created
+        and since - MARGIN <= created <= since + MARGIN
+        and (row.get("user") or {}).get("id") == who.github_id
+        and (row.get("performed_via_github_app") or {}).get("id") == known.app_id
+    )
+
+
 def _young(facts: Mapping[str, Any]) -> bool:
     """Whether a publication is too recent for a missing listing to mean much."""
     at = _time(facts.get("published_at"))
@@ -711,8 +971,14 @@ def _young(facts: Mapping[str, Any]) -> bool:
 
 
 def _time(value: Any) -> datetime | None:
-    """Read one of GitHub's timestamps."""
+    """Read one of GitHub's timestamps, or one this server recorded."""
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        read = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return None
+    return read if read.tzinfo else read.replace(tzinfo=UTC)
+
+
+def _stamp(at: datetime) -> str:
+    """Write a moment the way GitHub's listings expect it."""
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")

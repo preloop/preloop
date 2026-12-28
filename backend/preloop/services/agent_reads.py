@@ -187,11 +187,17 @@ def _address(match: re.Match[str]) -> str:
     return head + tail
 
 
-def scan_text(text: str) -> str:
+def scan_text(text: str, *, named: bool = True) -> str:
     """Mask known token shapes, private key blocks and long random strings.
 
     Also hidden: the user part and the parameter values of every web
     address, and the value of a secret that is named in the text.
+
+    Args:
+        text: What to scan.
+        named: Also hide whatever follows the name of a secret. Source code
+            names secrets all the time without holding one, so a scan of
+            code turns this off and looks at the value instead.
     """
     if len(text) < 8:
         return text
@@ -199,7 +205,8 @@ def scan_text(text: str) -> str:
     cleaned = scrub_secrets(cleaned) or ""
     cleaned = _SHAPES.sub(MASK, cleaned)
     cleaned = _URL.sub(_address, cleaned)
-    cleaned = _ASSIGNED.sub(rf"\g<name>{MASK}", cleaned)
+    if named:
+        cleaned = _ASSIGNED.sub(rf"\g<name>{MASK}", cleaned)
     cleaned = _COMMAND_USER.sub(rf"\1\2{MASK}", cleaned)
     return _RUN.sub(lambda m: MASK if _random(m[0]) else m[0], cleaned)
 

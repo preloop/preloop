@@ -1,21 +1,38 @@
 """Private proposal storage. All caller reads require the exact membership."""
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from sqlalchemy import literal, select, tuple_
+from sqlalchemy import func, literal, select, tuple_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.models.contribution import WATCHED
 
 Proposal = models.Contribution
 
 
+def _moment(value: Any) -> datetime | None:
+    """Read a moment recorded in a result, or None."""
+    try:
+        read = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return read if read.tzinfo else read.replace(tzinfo=UTC)
+
+
 def save(db: Session, row: models.Contribution) -> None:
-    """Flush without separating consent, quota and result transactions."""
+    """Flush without separating consent and result transactions.
+
+    The two moments a person's limits are counted over are copied from the
+    result into their own columns, where an index bounds the count.
+    """
+    result = row.result or {}
+    row.published_at = _moment(result.get("published_at"))
+    row.run_at = _moment(result.get("run_at"))
     db.add(row)
     db.flush()
 
@@ -93,8 +110,6 @@ def previous(db: Session, row: models.Contribution) -> UUID | None:
     )
 
 
-# A person's contributions of one week. More than this is not one person.
-MAX_ACTIVITY = 200
 # A pull request that is being prepared, waits for the person or is public.
 OPEN_PULL = (
     "confirmed",
@@ -104,22 +119,105 @@ OPEN_PULL = (
     "publication_pending",
     "opened",
 )
+# More rows than this waiting for a code at once is not one person.
+MAX_WAITING = 50
 
 
-def activity(
+def _naive(moment: datetime) -> datetime:
+    """Bring a moment to the form the two row timestamps are stored in."""
+    return moment.astimezone(UTC).replace(tzinfo=None)
+
+
+def issues_published(
+    db: Session, user: models.User, since: datetime, skip: UUID | None = None
+) -> int:
+    """Count the issues a person published after a moment.
+
+    A statement over the window, bounded by ``ix_contribution_published``:
+    how many drafts the person made in between does not matter.
+    """
+    query = (
+        select(func.count())
+        .select_from(Proposal)
+        .filter_by(account_id=user.account_id, user_id=user.id)
+        .where(Proposal.published_at > since, Proposal.review["kind"].astext == "issue")
+    )
+    if skip is not None:
+        query = query.where(Proposal.id != skip)
+    return int(db.scalar(query) or 0)
+
+
+def runs_started(
+    db: Session, user: models.User, since: datetime, skip: UUID | None = None
+) -> int:
+    """Count the runs a person started after a moment.
+
+    Bounded by ``ix_contribution_run``.
+    """
+    query = (
+        select(func.count())
+        .select_from(Proposal)
+        .filter_by(account_id=user.account_id, user_id=user.id)
+        .where(Proposal.run_at > since)
+    )
+    if skip is not None:
+        query = query.where(Proposal.id != skip)
+    return int(db.scalar(query) or 0)
+
+
+def waiting(
     db: Session, user: models.User, since: datetime
 ) -> Sequence[models.Contribution]:
-    """Read one person's contributions that changed since a moment.
+    """Read what a person approved recently and GitHub still waits for.
 
-    Bounded by the owner index and the time range.
+    Bounded by the owner index and the time range: a code lives minutes.
     """
     return db.scalars(
         select(Proposal)
-        .filter_by(account_id=user.account_id, user_id=user.id)
-        .where(Proposal.updated_at >= since)
+        .filter_by(account_id=user.account_id, user_id=user.id, status="authorizing")
+        .where(Proposal.updated_at >= _naive(since))
         .order_by(Proposal.updated_at.desc())
-        .limit(MAX_ACTIVITY)
+        .limit(MAX_WAITING)
     ).all()
+
+
+def drafts_started(db: Session, user: models.User, since: datetime) -> int:
+    """Count the drafts a person or their agent started after a moment.
+
+    Bounded by the owner index: a row made in the window changed in it.
+    """
+    return int(
+        db.scalar(
+            select(func.count())
+            .select_from(Proposal)
+            .filter_by(account_id=user.account_id, user_id=user.id)
+            .where(
+                Proposal.updated_at >= _naive(since),
+                Proposal.created_at >= _naive(since),
+            )
+        )
+        or 0
+    )
+
+
+def last_identity(db: Session, user: models.User) -> tuple[int, str] | None:
+    """Return the GitHub account a person last published under, if any.
+
+    The first match on ``ix_contribution_published``.
+    """
+    result = db.scalar(
+        select(Proposal.result)
+        .filter_by(account_id=user.account_id, user_id=user.id)
+        .where(Proposal.published_at.is_not(None))
+        .order_by(Proposal.published_at.desc())
+        .limit(1)
+    )
+    if not isinstance(result, dict):
+        return None
+    try:
+        return int(result["github_id"]), str(result["login"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def open_pull(db: Session, user: models.User, skip: UUID | None = None) -> UUID | None:
@@ -252,11 +350,12 @@ def observations(db: Session, after: UUID | None, limit: int) -> Sequence[UUID]:
     A change that waits for its second approval, and anything that waits for
     the person's code on GitHub, is walked too: its files are discarded when
     nobody approved or published them in time, and a code nobody entered
-    stops holding the row.
+    stops holding the row. So is a run that was approved and never started
+    or never came back. ``ix_contribution_watched`` holds exactly these rows,
+    so a pass costs what it finds and nothing on a table of drafts.
     """
     query = select(Proposal.id).where(
-        Proposal.confirmed_at.is_not(None),
-        Proposal.status.in_((*OBSERVABLE, "change_ready", "authorizing")),
+        Proposal.confirmed_at.is_not(None), Proposal.status.in_(WATCHED)
     )
     if after is not None:
         query = query.where(Proposal.id > after)

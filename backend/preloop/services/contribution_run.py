@@ -49,6 +49,12 @@ AUTHORIZING = "authorizing"
 CHANGE_READY = "change_ready"
 PENDING = "publication_pending"
 KEEP = "Remove or keep each highlighted name."
+LOGIN = "Enter the GitHub name you publish under."
+ACCOUNT = "Confirm that you publish under another GitHub account than before."
+DRAFTS = "You started twenty drafts today. Try again tomorrow."
+EMPTY = "Write a title and a description."
+# A GitHub login: letters, digits and single hyphens, at most 39 characters.
+_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 # A link longer than this is cut off by some browsers and by GitHub.
 MAX_LINK = 6000
 MISSING = "This draft belongs to another person or an account you left."
@@ -59,6 +65,10 @@ DEFAULT_CEILING = Decimal("2.00")
 OPEN_PULLS = 1
 DAILY_RUNS = 2
 WEEKLY_ISSUES = 3
+# Drafts one person, or their agent, may start in a day. Each is a row.
+DAILY_DRAFTS = 20
+# A run that was approved and did not start within this time is given up.
+START_MINUTES = 30
 # How long a prepared change waits for the person's second approval.
 CHANGE_HOURS = 24
 
@@ -177,6 +187,9 @@ def _counts(
 ) -> tuple[int, int]:
     """Count this person's runs of the last day and issues of the last week.
 
+    Each is one statement over its window. Drafts are not read at all, so
+    their number cannot hide a publication or a run from the count.
+
     Args:
         db: Session to read with.
         user: The person.
@@ -188,22 +201,26 @@ def _counts(
     Returns:
         The runs and the issues.
     """
-    runs = issues = 0
-    week = now - timedelta(days=7)
-    for row in contribution.activity(db, user, week):
-        if row.id == skip:
-            continue
-        started = row.result.get("run_at")
-        if started and datetime.fromisoformat(started) > now - timedelta(days=1):
-            runs += 1
-        if row.review.get("kind") != "issue":
-            continue
-        published = row.result.get("published_at")
-        if published and datetime.fromisoformat(published) > week:
-            issues += 1
-        elif reserved and _waiting(row, now):
-            issues += 1
+    runs = contribution.runs_started(db, user, now - timedelta(days=1), skip)
+    issues = contribution.issues_published(db, user, now - timedelta(days=7), skip)
+    if reserved:
+        recent = now - timedelta(seconds=contribution_app.MAX_SECONDS + 60)
+        issues += sum(
+            row.id != skip and row.review.get("kind") == "issue" and _waiting(row, now)
+            for row in contribution.waiting(db, user, recent)
+        )
     return runs, issues
+
+
+def room(db: Session, user: models.User) -> None:
+    """Refuse another draft once a person started the day's number of them.
+
+    Raises:
+        HTTPException: The day's drafts are used up.
+    """
+    since = datetime.now(UTC) - timedelta(days=1)
+    if contribution.drafts_started(db, user, since) >= DAILY_DRAFTS:
+        raise HTTPException(429, DRAFTS)
 
 
 def funding(
@@ -371,6 +388,43 @@ def signature(row: models.Contribution) -> str:
     return digest(parts)
 
 
+def _identity(
+    db: Session,
+    user: models.User,
+    row: models.Contribution,
+    login: str | None,
+    other_account: bool,
+) -> dict[str, Any]:
+    """Describe the GitHub account a person says they publish under.
+
+    The account of the person's last publication is remembered. Naming
+    another one, or having entered the code as another one, has to be
+    confirmed again in the review.
+
+    Returns:
+        The login, or None when it is not a GitHub name, and what changed.
+    """
+    before = contribution.last_identity(db, user)
+    # Without a name the one of the last publication is offered. It is shown
+    # in the review and signed like one the person typed.
+    name = (login or "").strip().removeprefix("@") or (before[1] if before else "")
+    name = name if _LOGIN.fullmatch(name) and "--" not in name else ""
+    refused = ((row.result or {}).get("refusal") or {}).get("reason")
+    changed = bool(
+        before
+        and name
+        and (before[1].casefold() != name.casefold() or refused == "account_changed")
+    )
+    return {
+        "login": name or None,
+        "account": {
+            "was": before[1] if before else None,
+            "changed": changed,
+            "accepted": changed and other_account,
+        },
+    }
+
+
 def preview(
     db: Session,
     user: models.User,
@@ -382,27 +436,44 @@ def preview(
     kind: public.Kind,
     keep: Sequence[str] = (),
     via: str = BROWSER,
+    login: str | None = None,
+    other_account: bool = False,
 ) -> None:
     """Replace a private draft. Each edit invalidates every earlier review.
 
     A draft with blocked text is stored so the person can see and fix it. It
     cannot be confirmed. Only names that are really in the text can be kept.
+    The title is brought to one line with single spaces, and the description
+    loses the empty space around it, before anything is signed: what GitHub
+    stores is then what the person approved.
+
+    Raises:
+        HTTPException: Nothing is left of the title or the description.
     """
     now = datetime.now(UTC)
     private_run = row.review.get("private_run")
     if private_run and kind != "issue":
         raise HTTPException(409, "Private code requires a separate public issue.")
     quoted = funding(db, user, state, resources, kind, now, via, row.id)
-    description = description.replace("\r\n", "\n").replace("\r", "\n")
+    title = " ".join(title.split())
+    description = description.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not title or not description:
+        raise HTTPException(422, EMPTY)
     text = {"title": title, "description": description}
     blocked, flagged = findings(db, user, state, text)
     wanted = {name.lower() for name in keep}
+    person = quoted["path"] == PERSON
+    identity = (
+        _identity(db, user, row, login, other_account)
+        if person
+        else {"login": None, "account": None}
+    )
     row.expires_at = now + timedelta(minutes=15)
     row.review = dict(
         **text,
         # What Preloop publishes says how it was prepared. What the person
         # posts on GitHub's form is theirs alone.
-        body=description + ("\n\n" + public.LINE if quoted["path"] == PERSON else ""),
+        body=description + ("\n\n" + public.LINE if person else ""),
         private_run=private_run,
         prepared_by=row.review.get("prepared_by", "person"),
         suggested=row.review.get("suggested"),
@@ -414,6 +485,11 @@ def preview(
         blocked=[asdict(item) for item in blocked],
         flagged=[asdict(item) for item in flagged],
         keep=[item.text for item in flagged if item.text.lower() in wanted],
+        **identity,
+        # Read by the previous release while both serve. Always empty now.
+        # To be removed with the release after this one.
+        credit=None,
+        bot=None,
     )
     row.revision = signature(row)
     contribution.save(db, row)
@@ -439,12 +515,28 @@ def _check(
     kept = {name.lower() for name in data["keep"]}
     if any(item.text.lower() not in kept for item in flagged):
         raise HTTPException(422, KEEP)
+    if data["funding"]["path"] == PERSON:
+        # Who publishes is part of what was approved.
+        account = data.get("account") or {}
+        if not data.get("login"):
+            raise HTTPException(422, LOGIN)
+        if account.get("changed") and not account.get("accepted"):
+            raise HTTPException(422, ACCOUNT)
 
 
-def keep_in_change(db: Session, row: models.Contribution, keep: Sequence[str]) -> None:
-    """Record which account names the person lets stay in the changed files.
+def keep_in_change(
+    db: Session,
+    user: models.User,
+    row: models.Contribution,
+    keep: Sequence[str],
+    login: str | None = None,
+    other_account: bool = False,
+) -> None:
+    """Record what can still be decided once a change is prepared.
 
-    A tick is part of the approval, so it makes a new revision to review.
+    That is which account names stay in the changed files, and the GitHub
+    account the person publishes under. Each is part of the approval, so it
+    makes a new revision to review.
     """
     change = dict(row.result["prepared"])
     wanted = {name.lower() for name in keep}
@@ -452,6 +544,11 @@ def keep_in_change(db: Session, row: models.Contribution, keep: Sequence[str]) -
         item["text"] for item in change["flagged"] if item["text"].lower() in wanted
     ]
     row.result = {**row.result, "prepared": change}
+    if login is not None:
+        row.review = {
+            **row.review,
+            **_identity(db, user, row, login, other_account),
+        }
     row.revision = signature(row)
     contribution.save(db, row)
 
@@ -584,6 +681,31 @@ def expire(db: Session, row: models.Contribution) -> bool:
         return False
     discard(db, row, "expired")
     return True
+
+
+def stalled(db: Session, row: models.Contribution, policy: Funding) -> bool:
+    """Give up a run that was approved and never started, or never came back.
+
+    Without this the row would keep its place as the person's one open pull
+    request, and the hold on the ceiling, for good.
+
+    Returns:
+        True when the row was ended now.
+    """
+    if row.status not in {"confirmed", "running"} or not row.result.get("run_at"):
+        return False
+    age = datetime.now(UTC) - datetime.fromisoformat(row.result["run_at"])
+    dispatched = bool(row.result.get("dispatched"))
+    if not dispatched and age >= timedelta(minutes=START_MINUTES):
+        # Nothing was ever sent to a runner, so the hold is released whole.
+        _settle(policy_resources(db, row, policy), row, None, False)
+        _finish(db, row, "failed", refusal={"reason": "not_started"})
+        return True
+    if dispatched and age >= timedelta(hours=CHANGE_HOURS):
+        _settle(policy_resources(db, row, policy), row, None, True)
+        _finish(db, row, "failed", started=True, refusal={"reason": "run"})
+        return True
+    return False
 
 
 def lapse(db: Session, row: models.Contribution) -> bool:
@@ -738,6 +860,7 @@ def advance(db: Session, request_id: UUID, policy: Funding) -> None:
     if not isinstance(run, public.RunReceipt) or run.key != request.key:
         return
     before: dict[str, str | None] = {}
+    prepared: _Prepared | None = None
     if run.state == "ready" and public.shaped(run):
         try:
             with contribution_app.client() as http:
@@ -747,6 +870,11 @@ def advance(db: Session, request_id: UUID, policy: Funding) -> None:
                     )
         except (OSError, httpx.HTTPError):
             return
+        # A file the run returned unchanged is not part of the change.
+        run = public.differing(run, before)
+        # Compared and scanned once, here, while no row is locked: a large
+        # change takes time, and the person's other requests must not wait.
+        prepared = _prepare(db, row.account_id, row.user_id, run, before)
     row = contribution.by_operation(db, request_id)
     if not row or row.status not in {"confirmed", "running"}:
         return
@@ -771,10 +899,69 @@ def advance(db: Session, request_id: UUID, policy: Funding) -> None:
     if not public.isolated(run, request, egress):
         _finish(db, row, "failed", started=True, refusal={"reason": "isolation"})
         return
-    if not public.checked(run, private, before):
+    if isinstance(run.files, tuple) and not run.files:
+        # Every returned file was the public one, byte for byte.
+        _finish(db, row, "failed", started=True, refusal={"reason": "run"})
+        return
+    names = public_names(db, user, state)
+    if not prepared or (prepared.private, prepared.names) != (private, names):
+        # The account changed while the files were compared. Rare.
+        prepared = _scan(run, before, private, names)
+    if not prepared.passed:
         _finish(db, row, "failed", started=True, refusal={"reason": "checks"})
         return
-    _offer(db, row, run.files, before, public_names(db, user, state))
+    _offer(db, row, run.files, prepared)
+
+
+@dataclass(frozen=True)
+class _Prepared:
+    """One result, compared and scanned once, with what it was scanned for."""
+
+    changes: dict[str, public.Compared]
+    private: tuple[str, ...]
+    names: dict[str, str]
+    passed: bool
+    flagged: list[dict[str, str]]
+
+
+def _scan(
+    run: public.RunReceipt,
+    before: dict[str, str | None],
+    private: tuple[str, ...],
+    names: dict[str, str],
+) -> _Prepared:
+    """Compare every file once, check it and find the account's names in it."""
+    if not public.shaped(run):
+        return _Prepared({}, private, names, False, [])
+    changes = public.compared(run.files, before)
+    passed = public.checked(run, private, before, changes)
+    flagged = public.file_findings(run.files, before, names, changes) if passed else []
+    return _Prepared(changes, private, names, passed, flagged)
+
+
+def _prepare(
+    db: Session,
+    account_id: UUID,
+    user_id: UUID,
+    run: public.RunReceipt,
+    before: dict[str, str | None],
+) -> _Prepared | None:
+    """Scan a result against the account as it is now, without any lock.
+
+    Returns:
+        The scan, or None when the owner cannot be read. The caller checks
+        under its lock that the account is still the one scanned for.
+    """
+    try:
+        user = access_request.member(db, account_id, user_id)
+        state = agent.eligibility(db, user)
+        if not state["available"]:
+            return None
+        private = private_words(user, state)
+        names = public_names(db, user, state)
+    except (LookupError, KeyError, HTTPException):
+        return None
+    return _scan(run, before, private, names)
 
 
 def policy_resources(
@@ -792,8 +979,7 @@ def _offer(
     db: Session,
     row: models.Contribution,
     files: tuple[tuple[str, str], ...],
-    before: dict[str, str | None],
-    names: dict[str, str],
+    prepared: _Prepared,
 ) -> None:
     """Store the checked files privately and sign them for the second approval."""
     now = datetime.now(UTC)
@@ -808,13 +994,14 @@ def _offer(
             "diff": [
                 {
                     "path": path,
-                    "new": before.get(path) is None,
-                    "diff": public.unified(path, before.get(path), text),
-                    "added": public.added(before.get(path), text),
+                    "new": prepared.changes[path].new,
+                    "diff": prepared.changes[path].diff,
+                    "added": prepared.changes[path].added,
+                    "notes": list(prepared.changes[path].notes),
                 }
-                for path, text in files
+                for path, _ in files
             ],
-            "flagged": public.file_findings(files, before, names),
+            "flagged": prepared.flagged,
             "keep": [],
             "digest": public.files_digest(files),
             "blobs": github.blobs(files),
@@ -830,20 +1017,38 @@ def _back(
     row: models.Contribution,
     reason: str,
     steps: Sequence[str] = (),
+    **shown: Any,
 ) -> None:
     """Return to the review after a refusal. Nothing was opened.
 
     The authorisation is gone. The approved bytes are unchanged, so the
     person can confirm the same review again once the reason is dealt with.
+
+    Args:
+        db: A session that holds the row. This call commits.
+        row: The contribution.
+        reason: A fixed word the console turns into a sentence.
+        steps: What the person still has to do on GitHub.
+        **shown: What else the person is told about the refusal.
     """
     pull = bool(row.result.get("prepared"))
     result = {
         key: value
         for key, value in row.result.items()
         if key
-        not in ("grant", "published_at", "blobs", "files_digest", "authorizing_at")
+        not in (
+            "grant",
+            "published_at",
+            "blobs",
+            "files_digest",
+            "authorizing_at",
+            "created",
+        )
     }
-    row.result = {**result, "refusal": {"reason": reason, "steps": list(steps)}}
+    row.result = {
+        **result,
+        "refusal": {"reason": reason, "steps": list(steps), **shown},
+    }
     row.status = CHANGE_READY if pull else "draft"
     if not pull:
         row.confirmed_at = None
@@ -856,12 +1061,22 @@ def cancel_authorization(db: Session, row: models.Contribution) -> None:
     _back(db, row, "cancelled")
 
 
-def authorize(db: Session, request_id: UUID, policy: Funding) -> None:
+def authorize(
+    db: Session, request_id: UUID, policy: Funding, secret: str | None = None
+) -> None:
     """Ask GitHub for a code, or whether the person entered it, then publish.
 
     Each call talks to GitHub at most once before the token arrives. The
     token lives in this call only: it is used for one publication and
     dropped, whatever the outcome.
+
+    Args:
+        db: A session. This call commits.
+        request_id: The contribution.
+        policy: The installation's local policy.
+        secret: The random key the person's open tab holds. The code GitHub
+            is polled with is stored encrypted with it, so only a request
+            from that tab can go on. Without it this call only tidies up.
     """
     row = contribution.by_operation(db, request_id)
     if not row or row.status != AUTHORIZING:
@@ -878,6 +1093,8 @@ def authorize(db: Session, request_id: UUID, policy: Funding) -> None:
     if waiting and not contribution_app.pending(waiting, now):
         _back(db, row, "expired")
         return
+    if not secret or (waiting and not contribution_app.opens(waiting, secret)):
+        return
     if waiting and datetime.fromisoformat(waiting["next_at"]) > now:
         return
     asked_at = waiting["next_at"] if waiting else None
@@ -887,11 +1104,14 @@ def authorize(db: Session, request_id: UUID, policy: Funding) -> None:
             **waiting,
             "next_at": (now + timedelta(seconds=waiting["interval"])).isoformat(),
         }
+    # What this authorisation is asked for. If the person starts again in
+    # the meantime, the token that arrives here is not used for the new try.
+    asked = (row.revision, waiting["device"] if waiting else None)
     _finish(db, row, AUTHORIZING, **({"grant": waiting} if waiting else {}))
     with contribution_app.client() as http:
         if not waiting:
             try:
-                started = contribution_app.begin(known, http, now)
+                started = contribution_app.begin(known, http, now, secret)
             except OSError:
                 return
             row = contribution.by_operation(db, request_id)
@@ -900,7 +1120,7 @@ def authorize(db: Session, request_id: UUID, policy: Funding) -> None:
             return
         slower = {**waiting, "next_at": asked_at}
         try:
-            grant = contribution_app.poll(known, slower, http, now)
+            grant = contribution_app.poll(known, slower, http, now, secret)
         except contribution_app.DeniedError as exc:
             row = contribution.by_operation(db, request_id)
             if row and row.status == AUTHORIZING:
@@ -913,7 +1133,7 @@ def authorize(db: Session, request_id: UUID, policy: Funding) -> None:
                     _finish(db, row, AUTHORIZING, grant=slower)
             return
         try:
-            _publish(db, request_id, known, grant, http, policy)
+            _publish(db, request_id, known, grant, http, policy, asked)
         finally:
             grant.drop()
 
@@ -925,6 +1145,7 @@ def _publish(
     grant: contribution_app.Grant,
     http: httpx.Client,
     policy: Funding,
+    asked: tuple[str, str | None],
 ) -> None:
     """Publish the approved bytes once, with a grant that is never stored."""
     from preloop.services import contribution_status
@@ -938,12 +1159,30 @@ def _publish(
             _back(db, row, exc.reason)
         return
     row = contribution.by_operation(db, request_id)
-    if not row or row.status != AUTHORIZING:
+    if (
+        not row
+        or row.status != AUTHORIZING
+        or row.revision != asked[0]
+        or (row.result.get("grant") or {}).get("device") != asked[1]
+    ):
         return
     try:
         _, _, user, _ = _authorize(db, row, policy)
     except HTTPException:
         _back(db, row, "access")
+        return
+    # Who publishes is part of the approval. GitHub naming another account
+    # than the one the person approved ends this before anything is written.
+    wanted = str(row.review.get("login") or "")
+    if not wanted or who.login.casefold() != wanted.casefold():
+        audit(db, row, "refused", reason="other_account")
+        _back(db, row, "other_account", login=who.login)
+        return
+    before = contribution.last_identity(db, user)
+    accepted = (row.review.get("account") or {}).get("accepted")
+    if before and before[0] != who.github_id and not accepted:
+        audit(db, row, "refused", reason="account_changed")
+        _back(db, row, "account_changed", login=who.login)
         return
     request = public_request(row)
     change = row.result.get("prepared") or {}
@@ -975,8 +1214,17 @@ def _publish(
     # An attempt, not a publication: success is recorded once it is read back.
     audit(db, row, "pending")
     db.commit()
+
+    def noted(number: int) -> None:
+        """Keep where the post is, before it is read back."""
+        held = contribution.by_operation(db, request_id)
+        if held and held.status == PENDING:
+            held.result = {**held.result, "created": number}
+            contribution.save(db, held)
+        db.commit()
+
     try:
-        opened = github.publish(known, grant, who, request, files, http)
+        opened = github.publish(known, grant, who, request, files, http, noted)
     except github.RefusedError as exc:
         row = contribution.by_operation(db, request_id)
         if row and row.status == PENDING:
@@ -985,7 +1233,7 @@ def _publish(
         return
     except (github.UncertainError, ValueError):
         # Something may be public. It is read back from public data and
-        # never sent again.
+        # never sent again. Where GitHub named it, the person is shown that.
         return
     row = contribution.by_operation(db, request_id)
     if not row or row.status != PENDING:

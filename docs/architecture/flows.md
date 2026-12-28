@@ -1070,8 +1070,9 @@ A draft becomes public only after the person reviews its exact title and text
 in the console and confirms. By default the console then opens GitHub's own
 new-issue form with that text. With `PRELOOP_AGENT_PUBLISH=true` and
 **Publish to Preloop as me** turned on by an account administrator, the person
-can instead publish from the console under their own GitHub name: they enter a
-short code on GitHub, and the server posts the approved text once. A pull
+can instead publish from the console under their own GitHub name: they name
+the GitHub account in the review, enter a short code on GitHub, and the server
+posts the approved text once, and only if GitHub names that account. A pull
 request takes two approvals. The first starts a run with a quoted cost
 ceiling. The run works in a public checkout and cannot publish. The second
 approval shows every changed file and the added lines, and only then is the
@@ -1083,7 +1084,8 @@ the runner a host must supply are in
 [TESTING.md](https://github.com/preloop/preloop/blob/main/TESTING.md#publishing-contributions-as-the-person). The
 server keeps no token: GitHub issues one for that publication and the server
 drops it when the request ends. Afterwards the execution monitor reads the
-public state of what was published. A pull request is prepared by a runner the
+public state of what was published, less often as it ages and with one list
+request for all open items. A pull request is prepared by a runner the
 host installs through the
 [contribution host contract](https://github.com/preloop/preloop/blob/main/TESTING.md#contribution-host-contract); the
 default installation has none.

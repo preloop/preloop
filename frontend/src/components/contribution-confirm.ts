@@ -5,7 +5,14 @@
  * the prepared change of a pull request, and the code a person enters on
  * GitHub. The server names what is blocked and why; this console only shows it.
  */
-import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
+import {
+  LitElement,
+  css,
+  html,
+  nothing,
+  unsafeCSS,
+  type PropertyValues,
+} from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { fetchWithAuth } from '../api';
@@ -19,11 +26,14 @@ import { statusBadge } from '../utils/status-badge';
 import { recordRead } from '../views/authed/record-list';
 import {
   DEVICE_PAGE,
+  githubName,
   handoverAddress,
   proposalPath,
   refusalText,
   repositoryOf,
+  sendWithKey,
   stepsOf,
+  tabKey,
   type Finding,
   type Proposal,
 } from './contribution-result';
@@ -58,6 +68,10 @@ const PAYS: Record<string, string> = {
 
 type Via = 'browser' | 'person';
 
+/** Text without any white space, to compare what was typed with what is signed. */
+const squash = (text: string): string =>
+  text.replace(/[\s\x1c-\x1f\x85\ufeff]+/g, '');
+
 @customElement('contribution-confirm')
 export class ContributionConfirm extends LitElement {
   @property() conversation = '';
@@ -73,6 +87,12 @@ export class ContributionConfirm extends LitElement {
   @state() private via: Via = 'person';
   /** Names from this account the person chose to leave in the text. */
   @state() private keep: string[] = [];
+  /** The GitHub name the person says they publish under. */
+  @state() private login = '';
+  /** The person confirmed it is another account than the last time. */
+  @state() private otherAccount = false;
+  /** The changed files the person has opened, by path. */
+  @state() private opened: string[] = [];
   @state() private busy = '';
   @state() private error = '';
   @state() private denied = false;
@@ -211,6 +231,9 @@ export class ContributionConfirm extends LitElement {
       .file {
         border-top: 1px solid var(--console-hairline);
       }
+      .file .note {
+        padding-bottom: var(--sl-spacing-x-small);
+      }
       .file summary {
         cursor: pointer;
         padding-block: var(--sl-spacing-x-small);
@@ -325,6 +348,21 @@ export class ContributionConfirm extends LitElement {
     if (this.isConnected) await this.dialog.show();
   }
 
+  /** A file drawn open counts as opened. One that left the change does not. */
+  protected willUpdate(changed: PropertyValues): void {
+    if (!changed.has('review')) return;
+    const row = this.review;
+    const paths =
+      row?.status === 'change_ready'
+        ? (row.change?.files ?? []).map((file) => file.path)
+        : [];
+    const next = paths.filter(
+      (path, index) =>
+        index === 0 || paths.length <= 3 || this.opened.includes(path)
+    );
+    if (next.join('\n') !== this.opened.join('\n')) this.opened = next;
+  }
+
   disconnectedCallback(): void {
     this.release?.();
     this.controller.abort();
@@ -404,6 +442,8 @@ export class ContributionConfirm extends LitElement {
       this.heading = this.description = '';
       this.error =
         'This draft belongs to another person or an account you left.';
+    } else if (status === 429) {
+      this.error = 'Too many drafts today. Try again tomorrow.';
     } else if (status === 409) {
       this.error = 'Review the change again.';
     } else if (status === 422) {
@@ -433,6 +473,7 @@ export class ContributionConfirm extends LitElement {
       this.description = row.description;
       this.kind = row.kind;
       this.keep = (row.status === 'draft' ? row.keep : row.change?.keep) ?? [];
+      this.identity(row);
       this.busy = '';
       if (row.status === 'draft') {
         // Publishing from here is the first choice wherever it is on.
@@ -449,10 +490,48 @@ export class ContributionConfirm extends LitElement {
     }
   }
 
+  /** Show the account the server signed, and keep what is still being typed. */
+  private identity(row: Proposal): void {
+    this.login = githubName(row.publish_as) || this.login;
+    this.otherAccount = !!row.account?.accepted;
+  }
+
+  /** Whether this review ends with Preloop publishing as the person. */
+  private get asPerson(): boolean {
+    const row = this.review;
+    return (
+      !!row &&
+      row.funding.path === 'person' &&
+      (this.mode === 'change' || !row.funding.blocked)
+    );
+  }
+
+  /** What the person still has to say about who publishes, in words. */
+  private get unnamed(): string {
+    const row = this.review;
+    if (!row || !this.asPerson) return '';
+    if (!githubName(row.publish_as))
+      return this.login.trim()
+        ? 'That is not a GitHub name.'
+        : 'Enter the GitHub name you publish under.';
+    return row.account?.changed && !row.account.accepted
+      ? 'Confirm that you publish under another GitHub account than before.'
+      : '';
+  }
+
+  /** The changed files the person has not opened yet. */
+  private get unopened(): string[] {
+    if (this.mode !== 'change') return [];
+    return (this.review?.change?.files ?? [])
+      .map((file) => file.path)
+      .filter((path) => !this.opened.includes(path));
+  }
+
   private primaryLabel(blocked: boolean): string {
     if (this.busy) return this.busy;
     if (this.uncertain) return 'Check submission';
-    if (this.mode === 'change') return 'Approve and authorise on GitHub';
+    if (this.mode === 'change')
+      return this.dirty ? 'Review again' : 'Approve and authorise on GitHub';
     if (this.error || blocked) return 'Retry';
     if (this.dirty) return 'Review public text';
     if (this.ownPost) return 'Confirm and open GitHub';
@@ -487,6 +566,10 @@ export class ContributionConfirm extends LitElement {
       kind: this.kind,
       via: this.kind === 'pull' ? 'person' : this.via,
       ...(this.keep.length ? { keep: this.keep } : {}),
+      ...(this.login.trim()
+        ? { login: this.login.trim().replace(/^@/, '') }
+        : {}),
+      ...(this.otherAccount ? { other_account: true } : {}),
     };
     const signal = this.controller.signal;
     try {
@@ -521,8 +604,10 @@ export class ContributionConfirm extends LitElement {
         (this.review && this.review.id !== row.id) ||
         row.revision === this.review?.revision ||
         row.conversation_id !== this.conversation ||
-        row.title !== this.heading ||
-        row.description !== this.description ||
+        // The server brings the title to one line and trims the description
+        // before it signs them. Nothing but white space may differ.
+        squash(row.title) !== squash(this.heading) ||
+        squash(row.description) !== squash(this.description) ||
         row.kind !== this.kind ||
         !repositoryOf(row) ||
         !row.blocked ||
@@ -530,21 +615,29 @@ export class ContributionConfirm extends LitElement {
         // What Preloop publishes ends with one fixed line. What the person
         // posts themselves is their text alone.
         (path === 'browser'
-          ? row.kind !== 'issue' || row.body !== this.description
+          ? row.kind !== 'issue' || row.body !== row.description
           : path !== 'person' ||
-            !row.body.startsWith(this.description + '\n\n')) ||
+            !row.body.startsWith(row.description + '\n\n')) ||
         (change && !row.change)
       ) {
         throw Error();
       }
       this.review = row;
+      // The fields show the words that were signed, not the ones typed.
+      this.heading = row.title;
+      this.description = row.description;
       this.keep = (change ? row.change?.keep : row.keep) ?? [];
+      this.identity(row);
       this.dirty = false;
     } catch (error) {
       if (!signal.aborted) {
         if (change) {
           // The prepared change is not edited here. Show it as it was saved.
           this.keep = this.review?.change?.keep ?? [];
+          if (this.review) {
+            this.login = '';
+            this.identity(this.review);
+          }
           this.dirty = false;
         } else {
           if (readStatus(error) === 409) this.review = undefined;
@@ -585,6 +678,7 @@ export class ContributionConfirm extends LitElement {
     if (row.status === 'change_ready' || row.status === 'authorizing') {
       this.review = row;
       this.keep = row.change?.keep ?? this.keep;
+      this.identity(row);
       this.dirty = false;
       this.copied = false;
       this.error = row.status === 'change_ready' ? refusalText(row) : '';
@@ -608,6 +702,9 @@ export class ContributionConfirm extends LitElement {
     )
       return;
     if (review.blocked?.length || this.undecided.length) return;
+    if (this.unnamed || this.unopened.length) return;
+    // Only a step that ends on GitHub's code page needs this tab's key.
+    const authorises = this.mode === 'change' || this.kind === 'issue';
     this.busy = 'Checking…';
     this.error = '';
     // A browser allows a new tab and the clipboard only within the press.
@@ -626,10 +723,12 @@ export class ContributionConfirm extends LitElement {
             proposalPath(review.id),
             this.controller.signal
           )
-        : await recordRead<Proposal>(
+        : await sendWithKey<Proposal>(
             drafts + '/' + review.id + '/confirm',
+            review.id,
+            { revision: review.revision },
             this.controller.signal,
-            { revision: review.revision }
+            authorises && !this.ownPost
           );
       if (this.controller.signal.aborted) return;
       sent = this.settle(row, review, tab);
@@ -662,10 +761,11 @@ export class ContributionConfirm extends LitElement {
       return;
     }
     try {
-      const row = await recordRead<Proposal>(
+      const row = await sendWithKey<Proposal>(
         proposalPath(id) + '/check',
-        this.controller.signal,
-        {}
+        id,
+        {},
+        this.controller.signal
       );
       if (this.controller.signal.aborted || this.review !== review) return;
       this.settle(row, review);
@@ -730,6 +830,64 @@ export class ContributionConfirm extends LitElement {
     </fieldset>`;
   }
 
+  /** Who it is published as. GitHub has to name the same account. */
+  private who(locked: boolean): unknown {
+    const row = this.review;
+    if (!row || !this.asPerson) return nothing;
+    const before = githubName(row.account?.was);
+    const asks =
+      row.account?.changed || row.refusal?.reason === 'account_changed';
+    return html`<label
+        >Your GitHub name<input
+          data-testid="contribution-login"
+          maxlength="40"
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          ?disabled=${locked}
+          .value=${live(this.login)}
+          @input=${(e: Event) => {
+            this.login = (e.target as HTMLInputElement).value;
+            this.otherAccount = false;
+            this.edit();
+          }}
+      /></label>
+      ${
+        asks
+          ? html`<label class="row check"
+              ><input
+                type="checkbox"
+                data-other-account
+                .checked=${live(this.otherAccount)}
+                ?disabled=${locked}
+                @change=${(event: Event) => {
+                  this.otherAccount = (
+                    event.target as HTMLInputElement
+                  ).checked;
+                  this.edit();
+                  void this.preview();
+                }}
+              /><span
+                >This is another GitHub account than the one I published under
+                before${before ? ' (' + before + ')' : ''}.</span
+              ></label
+            >`
+          : nothing
+      }
+      <div class="meta">
+        Nothing is published unless GitHub confirms this name when you enter the
+        code. The name is recorded in this account’s audit log, which its
+        administrators can read.
+      </div>
+      ${
+        !this.dirty && this.unnamed
+          ? html`<div role="status" data-testid="contribution-unnamed">
+              ${this.unnamed}
+            </div>`
+          : nothing
+      }`;
+  }
+
   /** What happens next and what it costs, before the first approval. */
   private cost(): unknown {
     const row = this.review;
@@ -746,8 +904,8 @@ export class ContributionConfirm extends LitElement {
     const repository = repositoryOf(row);
     const app = /^[a-z0-9-]{1,60}$/.test(row.app ?? '') ? row.app : '';
     return html`A run prepares the change from public source only. You review
-      every changed file before anything is public. The pull request appears
-      under your GitHub name.
+      every changed file before anything is public. The pull request and its
+      commit appear under your GitHub name.
       <div class="meta" data-testid="contribution-run">
         ${[f.where, f.model].filter(Boolean).join(' · ') || 'No runner'}
       </div>
@@ -851,7 +1009,7 @@ export class ContributionConfirm extends LitElement {
           }}
         ></textarea>
       </label>
-      ${this.dirty ? nothing : this.findings()}
+      ${this.who(locked)} ${this.dirty ? nothing : this.findings()}
       <div class="meta" role="status">
         ${row?.prepared_by === 'agent' ? 'The agent drafted this. Nothing else from your account is attached.' : 'No account data is attached.'}
       </div>
@@ -917,8 +1075,9 @@ export class ContributionConfirm extends LitElement {
     `;
   }
 
-  private change(row: Proposal) {
+  private change(row: Proposal, locked: boolean) {
     const files = row.change?.files ?? [];
+    const closed = this.unopened;
     const until = row.expires_at ? new Date(row.expires_at) : null;
     return html`
       <div>
@@ -939,10 +1098,23 @@ export class ContributionConfirm extends LitElement {
             html`<details
               class="file"
               ?open=${index === 0 || files.length <= 3}
+              @toggle=${(event: Event) => {
+                if (
+                  (event.target as HTMLDetailsElement).open &&
+                  !this.opened.includes(file.path)
+                )
+                  this.opened = [...this.opened, file.path];
+              }}
             >
               <summary>
                 ${file.path}${file.new ? html` ${statusBadge('New file')}` : nothing}
               </summary>
+              ${(file.notes ?? []).map(
+                (note) =>
+                  html`<div class="meta note" data-testid="contribution-note">
+                    ${note}
+                  </div>`
+              )}
               <pre
                 class="diff"
                 tabindex="0"
@@ -960,11 +1132,39 @@ ${file.diff
                   )}</pre>
             </details>`
         )}
+        ${
+          closed.length
+            ? html`<div
+                class="meta"
+                role="status"
+                data-testid="contribution-unopened"
+              >
+                Open every file before you approve.
+                ${closed.length === 1 ? '1 file is' : closed.length + ' files are'}
+                still closed.
+              </div>`
+            : nothing
+        }
       </div>
       ${this.names(
         row.change?.flagged ?? [],
         'The change adds these names from your account. Tick each one that may be public. To take one out, discard the change.'
       )}
+      <div class="consequence stack" data-testid="contribution-identity">
+        <strong>Who it is published as</strong>
+        ${this.who(locked)}
+        <div class="meta">
+          The commit names you as its author, with your GitHub name and the
+          email address GitHub puts on commits it makes for you. Which address
+          that is depends on your
+          <a
+            href="https://github.com/settings/emails"
+            target="_blank"
+            rel="noopener noreferrer"
+            >GitHub email settings</a
+          >. Like the rest, it is public and cannot be undone from here.
+        </div>
+      </div>
       ${
         until && !Number.isNaN(until.getTime())
           ? html`<div class="meta">
@@ -981,14 +1181,21 @@ ${file.diff
     const page = asked?.verification_uri === DEVICE_PAGE;
     const until = asked ? new Date(asked.expires_at) : null;
     const what = row.kind === 'pull' ? 'pull request' : 'issue';
+    const name = githubName(row.publish_as);
+    // The code is shown in the tab that approved, and nowhere else.
+    if (!tabKey(row.id) || row.held === false)
+      return html`<div role="status" data-testid="contribution-elsewhere">
+        This authorisation was started in another tab or window, and only that
+        one can finish it. Go on there, or cancel here and approve again.
+      </div>`;
     if (!asked || !page || !/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(asked.user_code))
       return html`<div role="status" aria-busy="true">
         Asking GitHub for a code…
       </div>`;
     return html`
       <div>
-        Enter this code on GitHub to publish this ${what} as you. Nothing is
-        public until you do.
+        Enter this code on GitHub to publish this ${what} as ${name || 'you'}.
+        Nothing is public until you do.
       </div>
       <div class="row">
         <span class="code" data-testid="contribution-code"
@@ -1019,6 +1226,11 @@ ${file.diff
       <div class="meta">
         GitHub asks whether Preloop Contributions may act for you. Preloop uses
         that once, for this ${what}, and does not keep it.
+        ${name ? html`If GitHub shows another account than ${name}, nothing is published.` : nothing}
+      </div>
+      <div class="meta" data-testid="contribution-code-rule">
+        A code is only ever shown here, in this dialog. Do not enter a code that
+        reached you in a message, an email or a chat, whoever sent it.
       </div>
       <div class="meta" role="status">
         Waiting for you on
@@ -1034,7 +1246,11 @@ ${file.diff
     const blocked = mode === 'text' && !this.dirty && row?.funding.blocked;
     const restoreFailed = !!this.resume && !row && !!this.error;
     const locked = !!this.busy || this.uncertain;
-    const open = !!row?.blocked?.length || !!this.undecided.length;
+    const open =
+      !!row?.blocked?.length ||
+      !!this.undecided.length ||
+      !!this.unnamed ||
+      !!this.unopened.length;
     const repository = row ? repositoryOf(row) : '';
     const footnote =
       mode === 'change'
@@ -1067,7 +1283,7 @@ ${file.diff
                 <strong>${repository || 'GitHub'}</strong> ·
                 ${this.kind === 'pull' ? 'Pull request' : 'Feature issue'}
               </div>
-              ${mode === 'change' && row ? this.change(row) : mode === 'code' && row ? this.code(row) : this.text(locked, blocked)}
+              ${mode === 'change' && row ? this.change(row, locked) : mode === 'code' && row ? this.code(row) : this.text(locked, blocked)}
             </div>`
       }
       <div slot="footer">
@@ -1092,7 +1308,7 @@ ${file.diff
                   size="small"
                   variant="primary"
                   ?disabled=${(!valid && !restoreFailed) || !!this.busy || (!this.dirty && !this.uncertain && open)}
-                  @click=${() => (restoreFailed ? this.restore() : mode === 'change' ? this.confirm() : this.dirty || blocked ? this.preview() : this.confirm())}
+                  @click=${() => (restoreFailed ? this.restore() : this.dirty || blocked ? this.preview() : this.confirm())}
                   >${this.primaryLabel(!!blocked)}</sl-button
                 >`
               : nothing

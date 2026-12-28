@@ -27,6 +27,7 @@ from tests.services.contribution_case import (
     BASE,
     FILE,
     HEAD,
+    SECRET,
     WORDS,
     Case,
 )
@@ -163,11 +164,14 @@ def test_no_token_survives_the_publication(
     waiting = case.confirm(case.draft(kind="issue", via="person"))
     held = case.row(waiting).result["grant"]
     # Between the two requests only the device code is held, and encrypted.
-    assert sealed == [github.device] and github.device not in json.dumps(held)
+    # It is sealed with the key of the person's tab before the server's own.
+    assert len(sealed) == 1 and github.device not in sealed[0]
+    assert contribution_app.opens(held, case.secret)
+    assert github.device not in json.dumps(held)
     assert _everywhere(case, github.device) == []
     assert case.enter_code(waiting)["status"] == "opened"
     row = case.row(waiting)
-    assert "grant" not in row.result and sealed == [github.device]
+    assert "grant" not in row.result and len(sealed) == 1
     for secret in (github.token, github.refresh, github.device, held["device"]):
         assert _everywhere(case, secret) == [], secret
         assert secret not in caplog.text
@@ -480,6 +484,7 @@ def test_the_run_gets_the_description_and_the_commit_and_nothing_else(
         assert failed["refusal"] == {"reason": "isolation"}
         row = case.row(failed)
         row.result = {**row.result, "run_at": None}
+        journal.save(fx.db, row)
         fx.db.commit()
     worker.isolation = public.Isolation(
         inputs=public.INPUTS, egress=("pypi.org", "models.example")
@@ -716,8 +721,6 @@ def test_states_come_from_public_data_without_a_token(
     case: Case, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Closed, declined and merged are read publicly, and not too often."""
-    from preloop.services import contribution_status
-
     github = case.github
     issue = case.published("issue")
     pull = case.published("pull")
@@ -725,8 +728,6 @@ def test_states_come_from_public_data_without_a_token(
     # A state just read is not read again at once.
     case.check(issue)
     assert len(github.calls) == before
-    monkeypatch.setattr(contribution_status, "REREAD", {})
-    monkeypatch.setattr(contribution_github, "_quiet_until", 0.0)
     later = case.later
 
     github.issues[101].update(state="closed", state_reason="not_planned")
@@ -811,28 +812,42 @@ def test_the_refresh_token_is_never_bound(case: Case) -> None:
     known = contribution_app.app()
     assert known
     with github.client() as http:
-        waiting = contribution_app.begin(known, http, datetime.now(UTC))
+        waiting = contribution_app.begin(known, http, datetime.now(UTC), SECRET)
         assert github.device not in json.dumps(waiting)
         assert contribution_app.shown(waiting) == {
             key: waiting[key]
             for key in ("user_code", "verification_uri", "expires_at", "interval")
         }
         soon = datetime.now(UTC) + timedelta(seconds=6)
-        assert contribution_app.poll(known, waiting, http, datetime.now(UTC)) is None
+        now = datetime.now(UTC)
+        assert contribution_app.poll(known, waiting, http, now, SECRET) is None
         assert len(github.calls) == 1
-        assert contribution_app.poll(known, waiting, http, soon) is None
+        assert contribution_app.poll(known, waiting, http, soon, SECRET) is None
         github.entered = True
         soon += timedelta(seconds=6)
-        grant = contribution_app.poll(known, waiting, http, soon)
-    assert grant and grant.client_id == known.client_id
-    assert github.token not in repr(grant) + str(grant)
-    assert grant.headers()["Authorization"] == "Bearer " + github.token
+        grant = contribution_app.poll(known, waiting, http, soon, SECRET)
+        assert grant and grant.client_id == known.client_id
+        assert github.token not in repr(grant) + str(grant)
+        # The token goes onto a request inside the connection, and only onto
+        # one for GitHub's API.
+        auth = grant.auth()
+        assert github.token not in repr(auth) + str(auth)
+        with pytest.raises(TypeError):
+            pickle.dumps(auth)
+        sent = http.build_request("GET", "https://api.github.com/user")
+        assert next(auth.auth_flow(sent)).headers["Authorization"] == (
+            "Bearer " + github.token
+        )
+        for elsewhere in ("https://github.com/x", "http://api.github.com/user"):
+            other = http.build_request("GET", elsewhere)
+            assert "authorization" not in next(auth.auth_flow(other)).headers
     with pytest.raises(TypeError):
         pickle.dumps(grant)
     assert list(grant.__slots__) == ["_token", "client_id"]
+    assert not hasattr(grant, "headers")
     grant.drop()
     with pytest.raises(PermissionError):
-        grant.headers()
+        grant.auth()
     # An answer GitHub would never give is not turned into a code or a grant.
     bad = httpx.Client(
         transport=httpx.MockTransport(
@@ -842,7 +857,7 @@ def test_the_refresh_token_is_never_bound(case: Case) -> None:
         )
     )
     with pytest.raises(OSError):
-        contribution_app.begin(known, bad, datetime.now(UTC))
+        contribution_app.begin(known, bad, datetime.now(UTC), SECRET)
 
 
 def test_public_text_and_commits_carry_no_account_data(case: Case) -> None:
@@ -864,6 +879,7 @@ def _monitor(case: Case, monkeypatch: pytest.MonkeyPatch) -> Any:
         return operation(case.fx.db)
 
     monkeypatch.setattr("preloop.services.db_executor.run_db_async", local)
+    monkeypatch.setattr("preloop.services.contribution_status.IDLE", 0)
     check = monitor_check(case.fx.app)
     assert check
     return check
@@ -964,8 +980,6 @@ async def test_turning_publishing_off_keeps_reading_and_discarding(
     case: Case, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Only new publications stop. What is public is still followed."""
-    from preloop.services import contribution_status
-
     check = _monitor(case, monkeypatch)
     github = case.github
     issue = case.published("issue")
@@ -973,8 +987,8 @@ async def test_turning_publishing_off_keeps_reading_and_discarding(
     assert ready["status"] == "change_ready"
     monkeypatch.setenv(contribution_app.SWITCH, "false")
     assert contribution_app.app() is None and contribution_app.reader()
-    monkeypatch.setattr(contribution_status, "REREAD", {})
     monkeypatch.setattr(contribution_github, "_quiet_until", 0.0)
+    monkeypatch.setattr(contribution_github, "_listing", None)
     github.issues[101].update(state="closed", state_reason="completed")
     row = case.row(ready)
     row.expires_at = datetime.now(UTC) - timedelta(seconds=1)

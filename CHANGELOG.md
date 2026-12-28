@@ -19,7 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operator sets `PRELOOP_AGENT_PUBLISH=true` and an account administrator
   turns on **Publish to Preloop as me**; until then an issue opens GitHub's
   own form as before. A pull request also needs a runner installed by the
-  host. `PRELOOP_CONTRIBUTIONS_REPOSITORY` chooses the destination.
+  host. `PRELOOP_CONTRIBUTIONS_REPOSITORY` chooses the destination. The review
+  asks for the GitHub name you publish under, and nothing is published unless
+  GitHub confirms that account. Publishing under another account than last
+  time is confirmed in the review. The code to enter is shown only in the tab
+  that approved. Every changed file has to be opened before the second
+  approval, and a change in line endings or the final line break is said in
+  words. If GitHub opens something that cannot be confirmed as what you
+  approved, the console links it with a warning. An operator can set
+  `PRELOOP_CONTRIBUTIONS_READ_TOKEN`, a read-only token for public data, for
+  the reads that follow a publication.
 - The Preloop agent can read the public source of the version the server runs. It
   searches it when its catalogue and the documentation do not settle whether
   something exists, what a setting is called or why something behaves as it does,

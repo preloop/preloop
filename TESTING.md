@@ -67,7 +67,8 @@ PYTHONPATH="$PWD/backend" .venv/bin/pytest -q \
   backend/tests/services/test_capabilities.py \
   backend/tests/services/test_contribution_text.py \
   backend/tests/services/test_agent_read_sweep.py \
-  backend/tests/services/test_contribution_publishing.py
+  backend/tests/services/test_contribution_publishing.py \
+  backend/tests/services/test_contribution_boundaries.py
 (cd frontend && ./node_modules/.bin/web-test-runner \
   src/views/authed/agent-injection.test.ts \
   src/components/preloop-agent-panel.test.ts \
@@ -109,12 +110,33 @@ person's own authorisation. These settings rarely need to change:
 | `PRELOOP_CONTRIBUTIONS_APP_ID` | The app's numeric id | Preloop Contributions |
 | `PRELOOP_CONTRIBUTIONS_APP_SLUG` | The app's name in its install link | `preloop-contributions` |
 | `PRELOOP_CONTRIBUTIONS_RUN_USD` | The most one run may cost | `2.00` |
+| `PRELOOP_CONTRIBUTIONS_READ_TOKEN` | A read-only GitHub token for public data, used only to read what was published | None |
 
-The server holds no secret of the app. At the last confirmation the person
-enters a short code on GitHub. The server receives a token for that person,
-uses it for that one publication and drops it when the request ends. Only the
-pending code is stored, encrypted, for at most 15 minutes. No refresh token is
-kept and the sign-in token is never used.
+The server holds no secret of the app. In the review the person names the
+GitHub account they publish under, and at the last confirmation they enter a
+short code on GitHub. The server receives a token for that person, uses it for
+that one publication and drops it when the request ends. Nothing is written
+unless GitHub names the account the person approved. Publishing under another
+account than the last time has to be confirmed in the review. Only the pending
+code is stored, for at most 15 minutes, encrypted with the server's key and
+with a key that only the tab that approved holds, so only that tab can go on.
+No refresh token is kept and the sign-in token is never used.
+
+Afterwards the server reads the public state of what was published, less often
+as it ages: every 5 minutes in the first hour, every 15 minutes in the first
+day, hourly in the first week and every 6 hours after that. All open items of
+one repository are read with one list request, and a pull request is read on
+its own only when the list shows that it changed. Without
+`PRELOOP_CONTRIBUTIONS_READ_TOKEN` these reads are anonymous and count against
+GitHub's limit for the server's address. Set a fine-grained token with no
+repository permissions (public repositories, read-only) when that limit is
+shared. The token is never used to publish.
+
+Requests to GitHub for publishing and for these reads do not use proxy or
+certificate settings from the environment (`HTTPS_PROXY`, `SSL_CERT_FILE` and
+the like). The server needs a direct route to `github.com` and
+`api.github.com` to publish from here. Without one, people still post issues
+on GitHub's own form.
 
 To try the whole path without touching the public repository, point a test
 installation at a scratch repository:
@@ -128,8 +150,9 @@ installation at a scratch repository:
    For a pull request, fork the scratch repository and install the app on the
    fork. The console names both steps when they are missing.
 
-Limits per person: one open pull request, two runs a day and three published
-issues a week. Each is quoted on the review and refuses the confirmation.
+Limits per person: one open pull request, two runs a day, three published
+issues a week and twenty drafts a day. Each is quoted on the review and
+refuses the confirmation, or the draft.
 
 ### Contribution host contract
 

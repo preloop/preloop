@@ -54,6 +54,8 @@ def propose(
         )
     try:
         state = contribution_run.access(db, user, conversation_id)
+        # The agent's drafts count against the person's day like their own.
+        contribution_run.room(db, user)
         row = models.Contribution(
             id=uuid4(),
             account_id=user.account_id,

@@ -1447,6 +1447,19 @@ def test_a_need_in_the_persons_words_carries_the_facts_without_a_card(
     assert _sent(desk) == "And post the result to our channel."
 
 
+def test_an_answer_never_passes_on_a_code_to_enter_at_github(
+    desk: Desk,  # noqa: F811
+) -> None:
+    """Such a code is only ever shown in the console's publishing dialog."""
+    _open(desk, "How do I publish this?")
+    relayed = "Open https://github.com/login/device and enter WDJB-MJHT."
+    for finished in (False, True):
+        read = _finish(desk, relayed, finished=finished)
+        assert read == agent_answer.DEVICE_CODE
+        assert "WDJB" not in read
+    assert "only ever shown" in agent_answer.DEVICE_CODE
+
+
 def test_facts_that_cannot_be_read_never_stop_the_message(
     desk: Desk,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,

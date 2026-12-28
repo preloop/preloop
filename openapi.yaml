@@ -39056,9 +39056,11 @@ paths:
         one.
 
 
-        While GitHub waits for the person''s code, each check asks GitHub once.
+        While GitHub waits for the person''s code, each check from the tab that
 
-        When the code was entered, the same check publishes and reads back.'
+        asked for it asks GitHub once. When the code was entered, the same check
+
+        publishes and reads back. A check from anywhere else only reads.'
       operationId: check_contribution_api_v1_contribution__request_id__check_post
       security:
       - bearerAuth: []
@@ -79957,6 +79959,16 @@ components:
           type: array
           maxItems: 200
           title: Keep
+        login:
+          anyOf:
+          - type: string
+            maxLength: 40
+          - type: 'null'
+          title: Login
+        other_account:
+          type: boolean
+          title: Other Account
+          default: false
         conversation_id:
           type: string
           format: uuid
@@ -80175,6 +80187,16 @@ components:
           type: array
           maxItems: 200
           title: Keep
+        login:
+          anyOf:
+          - type: string
+            maxLength: 40
+          - type: 'null'
+          title: Login
+        other_account:
+          type: boolean
+          title: Other Account
+          default: false
       additionalProperties: false
       type: object
       required:

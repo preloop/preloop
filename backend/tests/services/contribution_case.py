@@ -39,6 +39,9 @@ from preloop.services.contribution_status import Delivery
 from tests.services.test_agent_injection import Fixture
 
 BASE = "/api/v1/contribution"
+LOGIN = "octo-person"
+# What the person's open tab holds. Random in the console, fixed here.
+SECRET = "k" * 43
 WORDS = dict(
     title="Send weekly reports to Teams",
     description="Choose Teams.\r\nSend a weekly summary.",
@@ -57,6 +60,8 @@ class Call:
     host: str
     path: str
     authorized: bool
+    # Whether it carried the operator's read-only token, not a person's.
+    reading: bool = False
 
 
 class GitHub:
@@ -73,7 +78,17 @@ class GitHub:
         self.entered = False
         self.answer: str | None = None
         self.used = False
-        self.user = {"id": 4242, "login": "octo-person"}
+        self.user = {"id": 4242, "login": LOGIN}
+        # A read-only token the operator set for public data.
+        self.read_token: str | None = None
+        # GitHub's clock, which may differ from this server's.
+        self.clock = timedelta(0)
+        # GitHub brings a title to its own form before it stores it.
+        self.trim_titles = False
+        # Raised instead of an answer, to see what an error report holds.
+        self.crash: set[str] = set()
+        # Called on every request, with the whole way there still on the stack.
+        self.probe: Any = None
         # Where the app is installed and what it can act on.
         self.on_destination = True
         self.fork: str | None = "octo-person/preloop"
@@ -115,6 +130,23 @@ class GitHub:
     def _number(self) -> int:
         return 101 + len(self.issues) + len(self.pulls)
 
+    def now(self) -> str:
+        """Tell the time the way GitHub writes it, on GitHub's own clock."""
+        return (datetime.now(UTC) + self.clock).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def touch(self, number: int, **changes: Any) -> None:
+        """Change an issue or a pull request the way someone on GitHub would."""
+        row = self.issues.get(number) or self.pulls[number]
+        row.update(changes, updated_at=self.now())
+
+    def reads(self) -> list[Call]:
+        """List the reads of public data that carried no person's token."""
+        return [
+            call
+            for call in self.calls
+            if call.host == API and call.method == "GET" and not call.authorized
+        ]
+
     @staticmethod
     def _json(status: int, data: Any, **headers: str) -> httpx.Response:
         return httpx.Response(status, json=data, headers=headers)
@@ -134,9 +166,16 @@ class GitHub:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         """Answer one request the way GitHub would."""
+        if self.probe:
+            self.probe()
         host, path = request.url.host, request.url.path
         token = request.headers.get("authorization", "")
-        self.calls.append(Call(request.method, host, path, bool(token)))
+        reading = bool(self.read_token) and token == "Bearer " + str(self.read_token)
+        self.calls.append(
+            Call(request.method, host, path, bool(token) and not reading, reading)
+        )
+        if any(mark in f"{request.method} {host}{path}" for mark in self.crash):
+            raise RuntimeError("an unexpected failure inside the connection")
         if host == "github.com":
             return self._login(request, path)
         if host == "raw.githubusercontent.com":
@@ -145,12 +184,12 @@ class GitHub:
                 return httpx.Response(200, text=self.source[name])
             return httpx.Response(404)
         assert host == API, host
-        if token and token != "Bearer " + self.token:
+        if token and not reading and token != "Bearer " + self.token:
             return self._json(401, {"message": "Bad credentials"})
-        if not token and self.limited:
+        if (not token or reading) and self.limited:
             return self._json(403, {"message": "API rate limit exceeded"})
         body = json.loads(request.content) if request.content else {}
-        return self._api(request, path, bool(token), body)
+        return self._api(request, path, bool(token) and not reading, body)
 
     def _login(self, request: httpx.Request, path: str) -> httpx.Response:
         sent = parse_qs(request.content.decode())
@@ -249,7 +288,11 @@ class GitHub:
             number = self._number()
             self.issues[number] = {
                 "number": number,
-                "title": body["title"],
+                "created_at": self.now(),
+                "updated_at": self.now(),
+                "title": " ".join(body["title"].split())
+                if self.trim_titles
+                else body["title"],
                 "body": self.store_body
                 if self.store_body is not None
                 else body["body"],
@@ -269,10 +312,21 @@ class GitHub:
                 self._lost("issue_read")
             found = self.issues.get(int(tail))
             return self._json(200, found) if found else self._json(404, {})
+        # GitHub lists issues and pull requests together here.
         creator = request.url.params.get("creator")
+        since = request.url.params.get("since") or ""
+        rows = [
+            *self.issues.values(),
+            *({**row, "pull_request": {}} for row in self.pulls.values()),
+        ]
         return self._json(
             200,
-            [row for row in self.issues.values() if row["user"]["login"] == creator],
+            [
+                row
+                for row in rows
+                if (not creator or row["user"]["login"] == creator)
+                and row["updated_at"] >= since
+            ],
         )
 
     def _pulls(
@@ -289,6 +343,8 @@ class GitHub:
             number = self._number()
             self.pulls[number] = {
                 "number": number,
+                "created_at": self.now(),
+                "updated_at": self.now(),
                 "title": body["title"],
                 "body": self.store_body
                 if self.store_body is not None
@@ -323,12 +379,16 @@ class GitHub:
         if signed:
             self._lost("pull_read")
         if parts[1:] == ["files"]:
+            # Only the files that differ from the starting commit, as GitHub
+            # lists them.
             tree = self.trees[self.commits[found["head"]["sha"]]["tree"]["sha"]]
             return self._json(
                 200,
                 [
                     {"filename": name, "sha": self.store_blob or sha}
                     for name, sha in tree.items()
+                    if name not in self.source
+                    or public.blob_id(self.source[name]) != sha
                 ],
             )
         return self._json(200, found)
@@ -439,9 +499,14 @@ class Case:
         monkeypatch.setenv(contribution_app.SWITCH, "true")
         monkeypatch.setattr(contribution_app, "client", self.github.client)
         monkeypatch.setattr(contribution_github, "_quiet_until", 0.0)
+        monkeypatch.setattr(contribution_github, "_listing", None)
+        monkeypatch.setattr(contribution_github, "_read_token_refused", False)
+        monkeypatch.delenv(contribution_app.READ_TOKEN, raising=False)
         self.monkeypatch = monkeypatch
         assert fx.save(publish=True).status_code == 200
         self.thread = fx.start()
+        # The key this person's open tab holds. Another tab has another one.
+        self.secret: str | None = SECRET
         self.worker = Worker()
         self.reserved: list[tuple[UUID, Decimal]] = []
         self.settled: list[tuple[UUID, Decimal | None, bool]] = []
@@ -481,6 +546,8 @@ class Case:
 
     def draft(self, **kwargs: Any) -> dict[str, Any]:
         """Review with synthetic private conversation context."""
+        if kwargs.get("via") == "person" or kwargs.get("kind") == "pull":
+            kwargs.setdefault("login", LOGIN)
         result = self.client.post(
             BASE + "/drafts",
             json=dict(WORDS, conversation_id=str(self.thread.id), **kwargs),
@@ -493,7 +560,12 @@ class Case:
         result = self.client.put(
             BASE + "/drafts/" + draft["id"],
             json=dict(
-                dict(WORDS, kind=draft["kind"], via=draft["path"]),
+                dict(
+                    WORDS,
+                    kind=draft["kind"],
+                    via=draft["path"],
+                    login=draft.get("publish_as"),
+                ),
                 revision=draft["revision"],
                 **words,
             ),
@@ -506,9 +578,14 @@ class Case:
         result = self.client.post(
             BASE + "/drafts/" + draft["id"] + "/confirm",
             json={"revision": draft["revision"]},
+            headers=self.key(),
         )
         assert result.status_code == status, result.text
         return dict(result.json())
+
+    def key(self) -> dict[str, str]:
+        """Send what only this person's open tab holds."""
+        return {"X-Contribution-Secret": self.secret} if self.secret else {}
 
     def read(self, draft: dict[str, Any]) -> dict[str, Any]:
         """Read the proposal as its owner."""
@@ -535,13 +612,17 @@ class Case:
     def check(self, draft: dict[str, Any], status: int = 200) -> dict[str, Any]:
         """Run the owner-initiated check, as the console does while it waits."""
         self.due(draft)
-        response = self.client.post(BASE + "/" + draft["id"] + "/check")
+        response = self.client.post(
+            BASE + "/" + draft["id"] + "/check", headers=self.key()
+        )
         assert response.status_code == status, response.text
         return dict(response.json())
 
     def later(self, view: dict[str, Any]) -> dict[str, Any]:
         """Check again once the last public read is old enough to repeat."""
         self.monkeypatch.setattr(contribution_github, "_quiet_until", 0.0)
+        # A listing of what changed is too old by then to answer.
+        self.monkeypatch.setattr(contribution_github, "_listing", None)
         row = self.row(view)
         old = (datetime.now(UTC) - timedelta(days=2)).isoformat()
         row.result = {
@@ -552,6 +633,7 @@ class Case:
                 if row.result.get(key)
             },
         }
+        journal.save(self.fx.db, row)
         self.fx.db.commit()
         return self.check(view)
 

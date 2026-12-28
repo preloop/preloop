@@ -43,9 +43,38 @@ _HTML = re.compile(r"<[A-Za-z/!?]|&#?\w+;")
 _IMAGE = re.compile(r"!\[")
 _ALLOWED_HOSTS = frozenset({"github.com", "docs.preloop.ai", "preloop.ai"})
 _CREDENTIAL = re.compile(
-    r"(?i)\b(?:gh[pousr]_|github_pat_|glpat-|sk-)[\w-]{8,}"
+    r"(?i)(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_|glpat-|sk-)[\w-]{8,}"
     r"|\b(?:password|passwd|secret|token|api[ _-]?key)\s*[:=]\s*\S"
     r"|\bbearer\s+\S{8,}"
+)
+# The same in source code, which names secrets all the time without holding
+# one: a known token shape anywhere, or a written-out value after the name.
+_CODE_CREDENTIAL = re.compile(
+    r"(?i)(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_|glpat-|sk-)[\w-]{8,}"
+    r"|\bbearer\s+[A-Za-z0-9._~+/-]{20,}"
+)
+_CODE_ASSIGNED = re.compile(
+    r"(?i)(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key"
+    r"|private[_-]?key|credential)[\w-]{0,40}[\"']?\s{0,8}[=:]\s{0,8}"
+    r"(?:[\"'](?P<quoted>[^\"'\s]{8,200})[\"']"
+    r"|(?P<bare>[A-Za-z0-9+/_=-]{16,200})(?![\w.(\[]))"
+)
+_PRIVATE_NETWORK = re.compile(
+    r"(?<![\d.])(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}"
+    r"|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|169\.254(?:\.\d{1,3}){2}"
+    r"|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2})(?![\d.])"
+    r"|(?i:(?<![\w:])(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f])(?::[0-9a-f]{0,4}){2,7})"
+)
+# A name that only resolves inside somebody's network, written as an address.
+_INTERNAL_HOST = re.compile(
+    r"(?i)(?:(?<=://)|(?<=@)|(?<=[\"'`]))(?:[a-z0-9-]+\.)+"
+    r"(?:internal|local|lan|corp|intranet|localdomain|home\.arpa|svc)"
+    r"(?=[:/\"'`\s]|$)"
+)
+_MAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})")
+# Domains reserved for examples and tests, which name nobody.
+_EXAMPLE_MAIL = re.compile(
+    r"(?i)(?:.+\.)?(?:example\.(?:com|org|net)|[a-z0-9-]+\.(?:example|test|invalid))"
 )
 # Names too common in Preloop's own text to be worth a question.
 _COMMON = frozenset({"preloop", "preloop agent", "github", "default", "main", "test"})
@@ -143,6 +172,30 @@ def blocked(text: str) -> list[Finding]:
     return found
 
 
+def leaks(text: str) -> bool:
+    """Whether lines a change adds to a file carry a secret or a private place.
+
+    The scan of public text runs here too, except that naming a secret is
+    not enough in code: a value has to be written out after the name. A
+    private network address, a host name that only resolves inside a
+    network and an email address outside the example domains count as well.
+
+    Args:
+        text: The path and the added lines, look-alike letters made plain.
+    """
+    if scan_text(text, named=False) != text or _CODE_CREDENTIAL.search(text):
+        return True
+    for match in _CODE_ASSIGNED.finditer(text):
+        value = match["quoted"] or match["bare"]
+        if re.search(r"[0-9]", value) and re.search(r"[A-Za-z]", value):
+            return True
+    return bool(
+        _PRIVATE_NETWORK.search(text)
+        or _INTERNAL_HOST.search(text)
+        or any(not _EXAMPLE_MAIL.fullmatch(m[1]) for m in _MAIL.finditer(text))
+    )
+
+
 def flagged(text: str, names: Mapping[str, str]) -> list[Finding]:
     """Name every word that also names something in the person's account.
 
@@ -154,10 +207,14 @@ def flagged(text: str, names: Mapping[str, str]) -> list[Finding]:
         One finding per name, in order of the name.
     """
     plain = _plain(text)
+    lowered = plain.lower()
     found: dict[str, Finding] = {}
     for name, kind in names.items():
         wanted = _plain(name).strip()
         if len(wanted) < 3 or wanted.lower() in _COMMON:
+            continue
+        # A plain search first keeps a long list of names fast.
+        if wanted.isascii() and wanted.lower() not in lowered:
             continue
         if re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", plain, re.I):
             found.setdefault(wanted.lower(), Finding(kind, wanted))

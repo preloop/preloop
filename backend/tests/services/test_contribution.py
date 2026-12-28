@@ -556,7 +556,9 @@ def test_a_pending_publication_needs_every_byte_read_back(
         tree[".github/workflows/ci.yml"] = "f" * 40
     failed = case.later(pending)
     assert failed["status"] == "failed" and failed["url"] is None
-    assert failed["number"] is None and failed["refusal"] == {"reason": "mismatch"}
+    # Nothing on the approved branch is "not found", which has its own words.
+    reason = "not_found" if altered == "branch" else "mismatch"
+    assert failed["number"] is None and failed["refusal"] == {"reason": reason}
     assert len(case.worker.jobs) == len(github.pulls) == 1
 
 
@@ -688,6 +690,7 @@ async def test_monitor_reads_and_never_starts_or_publishes(
         return operation(case.fx.db)
 
     monkeypatch.setattr("preloop.services.db_executor.run_db_async", local)
+    monkeypatch.setattr("preloop.services.contribution_status.IDLE", 0)
     check = monitor_check(case.fx.app)
     assert check
     github = case.github
@@ -990,7 +993,8 @@ def test_long_text_is_pasted_instead_of_cut(own: Case) -> None:
     sent = own.confirm(draft)
     assert sent["handover"]["paste"] is True
     assert sent["handover"]["url"].endswith("/issues/new?title=Export")
-    assert sent["body"] == text
+    # The empty space around a description is not part of it.
+    assert sent["body"] == text.strip()
 
 
 @pytest.mark.parametrize(

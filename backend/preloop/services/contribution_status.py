@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -25,6 +26,7 @@ from preloop.services import (
 )
 from preloop.services.contribution_adapters import (
     MISMATCH,
+    NOT_FOUND,
     VERSION,
     Access,
     Adapters,
@@ -60,15 +62,18 @@ class Delivery(BaseModel):
 # The existing signed envelope is a wake-up signal. The forge, release and
 # runtime each have their own clock. A callback sequence cannot advance them.
 FRESHNESS = timedelta(minutes=5)
-# How long a state read from GitHub's public data stands before it is read
-# again. Requests without a token are few, so settled states wait longer.
-REREAD = {"opened": 60, "closed": 6 * 3600, "declined": 6 * 3600, "merged": 24 * 3600}
+# With nothing to look at, the background pass waits this long before it
+# looks again.
+IDLE = 300
 
 
 def github_forge(
     request: public.PublicRequest, facts: Mapping[str, Any]
-) -> Upstream | Literal["mismatch"] | None:
-    """Read one publication's state from GitHub's public data, with no token.
+) -> Upstream | Literal["mismatch", "not_found"] | None:
+    """Read one publication's state from GitHub's public data.
+
+    No person's token is used. How often one publication is read depends on
+    its age, and one listing answers for all that are open.
 
     Args:
         request: The approved request.
@@ -76,16 +81,13 @@ def github_forge(
 
     Returns:
         The current state, ``mismatch`` when what is public is not what was
-        approved, or None when nothing new can be said.
+        approved, ``not_found`` when nothing of the kind is public, or None
+        when nothing new can be said.
     """
     known = contribution_app.reader()
     if not known or known.repository != request.repository:
         return None
-    read = facts.get("observed_at")
-    wait = REREAD.get(str(facts.get("forge_state")), 30)
-    if read and datetime.fromisoformat(read) + timedelta(seconds=wait) > datetime.now(
-        UTC
-    ):
+    if not github.due(known.repository, facts, datetime.now(UTC)):
         return None
     with contribution_app.client() as http:
         seen = github.observe(known, request, facts, http)
@@ -93,6 +95,8 @@ def github_forge(
         return None
     if seen.get("mismatch"):
         return MISMATCH
+    if seen.get("missing"):
+        return NOT_FOUND
     same = all(
         facts.get(key) == value
         for key, value in (
@@ -336,7 +340,11 @@ def reconcile(
 ) -> None:
     """Refresh one confirmed operation from an independent read only."""
     row = contribution.by_operation(db, request_id)
-    if row and (runs.expire(db, row) or runs.lapse(db, row)):
+    if row and (
+        runs.expire(db, row)
+        or runs.lapse(db, row)
+        or runs.stalled(db, row, host.resources)
+    ):
         return
     if (
         not row
@@ -365,16 +373,16 @@ def reconcile(
     forge = host.forge or github_forge
     try:
         source = forge(runs.public_request(row), dict(row.result))
-        if source == MISMATCH:
+        if source in (MISMATCH, NOT_FOUND):
             if event:
                 raise HTTPException(409, "Unverified observation.")
             if row.status == runs.PENDING and "forge_sequence" not in row.result:
-                # What is public is not what was approved. No link is shown
-                # and nothing is sent again.
+                # Either what is public is not what was approved, or nothing
+                # was found. Each has its own words, and nothing is sent again.
                 row.status = "failed"
-                row.result = {**row.result, "refusal": {"reason": "mismatch"}}
+                row.result = {**row.result, "refusal": {"reason": source}}
                 contribution.save(db, row)
-                runs.audit(db, row, "failed", reason="mismatch")
+                runs.audit(db, row, "failed", reason=source)
                 db.commit()
             return
         if source is None:
@@ -508,7 +516,11 @@ def _change(row: models.Contribution) -> dict[str, Any] | None:
         return None
     return dict(
         files=[
-            {key: item[key] for key in ("path", "new", "diff")}
+            {
+                **{key: item[key] for key in ("path", "new", "diff")},
+                # What changes in a file without any line's text changing.
+                "notes": item.get("notes", []),
+            }
             for item in change["diff"]
         ],
         flagged=change["flagged"],
@@ -516,11 +528,19 @@ def _change(row: models.Contribution) -> dict[str, Any] | None:
     )
 
 
-def project(row: models.Contribution, user: models.User) -> dict[str, Any]:
+def project(
+    row: models.Contribution, user: models.User, secret: str | None = None
+) -> dict[str, Any]:
     """Expose the exact approved words and verified facts, never a credential.
 
     The code a person enters on GitHub is shown while it can be entered. The
     device code behind it, and any token, never leave the server.
+
+    Args:
+        row: The contribution.
+        user: The person who reads it.
+        secret: The key of the tab that asks, when it sent one. The answer
+            then says whether that tab is the one the authorisation waits for.
     """
     review = row.review
     result = row.result if "forge_sequence" in row.result else {}
@@ -530,6 +550,8 @@ def project(row: models.Contribution, user: models.User) -> dict[str, Any]:
     repository = review["repository"]
     known = contribution_app.app()
     waiting = row.status == runs.AUTHORIZING
+    # GitHub named what it opened, and it was not read back as approved (yet).
+    posted = row.result.get("created") if not number else None
     return dict(
         id=row.id,
         conversation_id=row.conversation_id,
@@ -554,8 +576,20 @@ def project(row: models.Contribution, user: models.User) -> dict[str, Any]:
         authorization=contribution_app.shown(row.result.get("grant"))
         if waiting
         else None,
+        # Whether the tab that asks started this authorisation. Another tab
+        # cannot go on with it, so it does not show the code either.
+        held=contribution_app.opens(row.result.get("grant"), secret)
+        if waiting and secret and row.result.get("grant")
+        else None,
         refusal=row.result.get("refusal"),
         login=row.result.get("login"),
+        # The GitHub account the person said they publish under, and whether
+        # it is another one than last time.
+        publish_as=review.get("login"),
+        account=review.get("account"),
+        posted_url=link(repository, posted, review["kind"])
+        if type(posted) is int and row.status in (runs.PENDING, "failed")
+        else None,
         started=row.result.get("started"),
         number=number,
         url=link(repository, number, review["kind"]) if number else None,
@@ -650,16 +684,24 @@ def monitor_check(app: FastAPI) -> Callable[[], Awaitable[None]] | None:
     from preloop.services.db_executor import run_db_async
 
     cursor: UUID | None = None
+    idle_until = 0.0
 
     async def check() -> None:
         """Walk all requests, including closed issues and previously live builds."""
-        nonlocal cursor
+        nonlocal cursor, idle_until
         host = configured(app)
         # Reading what is public and discarding what nobody approved go on
         # after publishing is turned off. Only new publications stop.
         if not (host.forge or contribution_app.reader()):
             return
+        if time.monotonic() < idle_until:
+            # Nothing was there to look at a moment ago.
+            return
+        first = cursor is None
         batch = await run_db_async(lambda db: contribution.observations(db, cursor, 32))
+        if first and not batch:
+            idle_until = time.monotonic() + IDLE
+            return
         for request_id in batch:
             cursor = request_id
             try:

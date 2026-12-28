@@ -1,5 +1,6 @@
 """Human-only review of the exact words approved for public disclosure."""
 
+import re
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
@@ -52,6 +53,11 @@ class Words(BaseModel):
     keep: list[Annotated[str, Field(min_length=1, max_length=255)]] = Field(
         default_factory=list, max_length=200
     )
+    # The GitHub account the person publishes under. GitHub has to name the
+    # same one before anything is written.
+    login: str | None = Field(default=None, max_length=40)
+    # The person confirms it is another account than the last time.
+    other_account: bool = False
 
 
 class Draft(Words):
@@ -66,6 +72,28 @@ class ContributionReview(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+TAB_SECRET = "X-Contribution-Secret"
+_TAB_SECRET = re.compile(r"[A-Za-z0-9_-]{43,128}")
+
+
+def tab_secret(request: Request) -> str | None:
+    """Read the random key that only the person's open tab holds.
+
+    The code GitHub is asked with is stored encrypted with it, so only a
+    request from that tab can go on with an authorisation. It is read here
+    and not declared as a parameter, so that it is in no place a request is
+    described from.
+
+    Args:
+        request: The request of the person's tab.
+
+    Returns:
+        The key, or nothing when the request carries none that has its form.
+    """
+    secret = request.headers.get(TAB_SECRET) or ""
+    return secret if _TAB_SECRET.fullmatch(secret) else None
 
 
 class Edit(Words, ContributionReview):
@@ -102,6 +130,8 @@ def _save(
         body.kind,
         body.keep,
         body.via,
+        body.login,
+        body.other_account,
     )
     view = project(row, user)
     db.commit()
@@ -114,6 +144,7 @@ def propose_contribution(
 ) -> dict[str, Any]:
     """Review public text privately. Reserve nothing."""
     state = runs.access(db, user, body.conversation_id)
+    runs.room(db, user)
     if body.private_run:
         original = contribution.get(db, body.private_run, user)
         if (
@@ -146,7 +177,7 @@ def edit_contribution(
         # changed files can still be decided.
         if (body.title, body.kind) != (row.review["title"], "pull"):
             raise HTTPException(409, runs.REVIEW)
-        runs.keep_in_change(db, row, body.keep)
+        runs.keep_in_change(db, user, row, body.keep, body.login, body.other_account)
         view = project(row, user)
         db.commit()
         return view
@@ -182,7 +213,11 @@ def cancel_contribution(
 
 @router.post("/drafts/{request_id}/confirm")
 def confirm_contribution(
-    request_id: UUID, request: Request, body: ContributionReview, db: DB, user: Owner
+    request_id: UUID,
+    request: Request,
+    body: ContributionReview,
+    db: DB,
+    user: Owner,
 ) -> dict[str, Any]:
     """Authorize only the single operation the person reviewed."""
     row, state = owned(db, user, request_id, lock=True)
@@ -193,9 +228,9 @@ def confirm_contribution(
         db, user, row, body.revision, state, provider(user, state["model_id"])
     ):
         runs.advance(db, request_id, provider)
-        runs.authorize(db, request_id, provider)
+        runs.authorize(db, request_id, provider, tab_secret(request))
     current, _ = owned(db, user, request_id)
-    return project(current, user)
+    return project(current, user, tab_secret(request))
 
 
 class IssueLink(BaseModel):
