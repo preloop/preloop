@@ -45,6 +45,7 @@ from preloop.api.middleware.read_admission import (
 from preloop.api.middleware.server_version import ServerVersionMiddleware
 from preloop.api.permission_check_monitor import PermissionCheckMiddleware
 from preloop.config import settings
+from preloop.utils.exception_frames import exception_frames
 from preloop.utils.integrity_errors import (
     FOREIGN_KEY_VIOLATION,
     integrity_error_diagnostics,
@@ -2223,10 +2224,11 @@ def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
     ) -> JSONResponse | None:
         """Log the original exception without eagerly formatting ORM input."""
         logger.error(
-            "Unhandled %s in %s %s",
+            "Unhandled %s in %s %s at %s",
             type(exc).__name__,
             request.scope.get("method", "WEBSOCKET"),
             _diagnostic_path(request.url.path),
+            exception_frames(exc),
         )
         if isinstance(request, WebSocket):
             if request.application_state != WebSocketState.DISCONNECTED:
