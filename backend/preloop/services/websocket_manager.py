@@ -303,15 +303,19 @@ async def _log_writer_worker() -> None:
                     write_task = asyncio.create_task(
                         asyncio.to_thread(_sync_batch_insert_logs, batch)
                     )
+                    # wait leaves the transaction running on cancellation.
+                    # A cancelled shield can report the same database error
+                    # to asyncio even after we handle it below (Python 3.14).
                     try:
-                        await asyncio.shield(write_task)
+                        await asyncio.wait((write_task,))
+                        write_task.result()
                     except asyncio.CancelledError:
                         # Cancelling to_thread does not stop its transaction. Join
                         # it before letting shutdown finish or another writer start.
                         try:
                             while not write_task.done():
                                 try:
-                                    await asyncio.shield(write_task)
+                                    await asyncio.wait((write_task,))
                                 except asyncio.CancelledError:
                                     # A second shutdown cancellation still must
                                     # not abandon the database worker thread.
