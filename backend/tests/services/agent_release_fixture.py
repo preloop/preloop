@@ -680,6 +680,12 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
     "publishing: a token of another app is refused": (
         (PUBLISHING, "test_a_token_from_another_app_is_refused"),
     ),
+    "publishing: the authorisation is used only on the fork and the destination": (
+        (
+            PUBLISHING,
+            "test_the_authorisation_reaches_only_the_destination_and_the_persons_fork",
+        ),
+    ),
     "publishing: ceiling and limits refuse before anything starts": (
         (PUBLISHING, "test_ceiling_and_limits_refuse_before_anything_starts"),
     ),

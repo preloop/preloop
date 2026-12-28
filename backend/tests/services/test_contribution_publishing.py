@@ -353,6 +353,41 @@ def test_pull_request_needs_two_approvals_and_publishes_the_approved_files(
     assert len(worker.jobs) == 1 and len(github.pulls) == 1
 
 
+def test_the_authorisation_reaches_only_the_destination_and_the_persons_fork(
+    case: Case,
+) -> None:
+    """The person's grant is used on nothing but their fork and the destination.
+
+    GitHub confines an app's user token to repositories where the app is
+    installed. The server does not rely on that alone: it never asks for
+    anything else. GitHub's side is scripted here from its documentation.
+    """
+    github = case.github
+    opened = case.enter_code(case.confirm(case.confirm(case.draft(kind="pull"))))
+    assert opened["status"] == "opened"
+    allowed = (
+        "/user",
+        "/repos/preloop/preloop",
+        "/repos/octo-person/preloop",
+    )
+    used = [call.path for call in github.calls if call.authorized]
+    assert used
+    for path in used:
+        assert path.startswith("/user/installations") or any(
+            path == root or path.startswith(root + "/") for root in allowed
+        ), path
+    # The only writes: the branch on the person's fork, then the pull request.
+    written = [call.path for call in github.writes()]
+    assert written[-1] == "/repos/preloop/preloop/pulls"
+    assert all(path.startswith("/repos/octo-person/preloop/") for path in written[:-1])
+    # Where the app is not installed GitHub refuses, and nothing is opened.
+    github.on_destination = False
+    again = case.draft(kind="issue", via="person", title="Another request")
+    refused = case.enter_code(case.confirm(again))
+    assert refused["refusal"]["reason"] == "not_allowed"
+    assert refused["status"] == "draft" and not github.issues
+
+
 def test_nothing_is_public_without_the_second_approval(case: Case) -> None:
     """A finished run publishes nothing. Its files are discarded at expiry."""
     ready = case.confirm(case.draft(kind="pull", via="person"))
