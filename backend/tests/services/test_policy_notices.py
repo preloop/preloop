@@ -284,7 +284,7 @@ def test_summary_counts_by_rule_with_latest_excerpt(
     assert [row.rule_id for row in rows] == ["notify-codename", "notify-other"]
     assert rows[0].count == 3
     assert rows[0].last_excerpt == "third"
-    assert rows[0].last_username == "testuser"
+    assert rows[0].last_username == "Test User"
     assert rows[0].last_hit_at.tzinfo is not None
 
 
@@ -306,7 +306,7 @@ def test_digest_section_renders_rule_count_user_and_excerpt(
     assert section.title == "Policy notices"
     text = section.render_text()
     assert "notify-codename: 2 hits" in text
-    assert "Last user: testuser" in text
+    assert "Last user: Test User" in text
     assert "<b>project-x</b> plan" in text
     rendered = section.render_html()
     assert "&lt;b&gt;project-x&lt;/b&gt;" in rendered
@@ -592,12 +592,12 @@ def test_two_accounts_sharing_a_rule_id_and_display_name_stay_isolated(
 
     assert (mine.rows[0].count, mine.rows[0].last_excerpt) == (1, "mine")
     assert (mine.rows[0].last_username, mine.rows[0].last_user_id) == (
-        "testuser",
+        test_user.full_name,
         test_user.id,
     )
     assert (theirs.rows[0].count, theirs.rows[0].last_excerpt) == (1, "theirs")
     assert (theirs.rows[0].last_username, theirs.rows[0].last_user_id) == (
-        "otheruser",
+        other_user.full_name,
         other_user.id,
     )
 
@@ -759,6 +759,19 @@ def _hit(db_session: Session, user: User) -> PolicyNoticeHit:
         now=NOW,
     )
     return hit
+
+
+def test_shared_notices_omit_disambiguating_email(
+    db_session: Session, test_user: User
+) -> None:
+    """The owner email may name a member fully but shared webhooks may not."""
+    assert test_user.full_name
+    _named_user(db_session, "second", test_user.full_name, test_user.account_id)
+    hit = _hit(db_session, test_user)
+    assert test_user.email in delivery.build_message(db_session, hit)["text"]
+    for channel in ("slack", "teams", "mattermost", "webhook"):
+        body = delivery.build_webhook_payload(db_session, hit, channel)
+        assert test_user.email not in str(body)
 
 
 def test_policy_owners_are_users_who_manage_policies(

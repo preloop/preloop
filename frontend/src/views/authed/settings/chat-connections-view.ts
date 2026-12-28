@@ -1,3 +1,4 @@
+import { memberName } from '../../../utils/member-name';
 import { pinControl } from '../../../components/pin-view';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import {
@@ -760,7 +761,7 @@ export class ChatConnectionsView extends LitElement {
       ]);
       if (offer !== this.slackOffer) return;
       this.selected = id;
-      this.member = profile.full_name || profile.username;
+      this.member = memberName(profile);
       if (!this.member || preview.slack_user_id !== user) throw new Error();
       if (preview.already_linked)
         this.offerMessage =

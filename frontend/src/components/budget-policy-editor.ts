@@ -1,3 +1,4 @@
+import { memberName } from '../utils/member-name';
 import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../api';
 import { isNewConsole } from '../utils/console-preferences';
@@ -374,7 +375,7 @@ export class BudgetPolicyEditor extends LitElement {
     }
     if (type === 'user') {
       const user = this.availableUsers.find((u) => u.id === id);
-      return user ? user.username || user.email || user.id : id;
+      return user ? memberName(user) || user.id : id;
     }
     if (type === 'team') {
       const team = this.teams.find((t) => t.id === id);
@@ -867,7 +868,7 @@ export class BudgetPolicyEditor extends LitElement {
     if (this.newSubjectType === 'user') {
       return this.availableUsers.map((u) => ({
         value: u.id,
-        label: u.username || u.email || u.id,
+        label: memberName(u) || u.id,
       }));
     }
     if (this.newSubjectType === 'team') {

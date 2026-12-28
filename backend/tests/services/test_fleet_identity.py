@@ -98,7 +98,7 @@ def test_reporter_name_requires_owned_observation(
     db_session.flush()
     assert fleet_identity.observer_names(
         db_session, account_id=test_user.account_id, ids=[test_user.id]
-    ) == {str(test_user.id): test_user.username}
+    ) == {str(test_user.id): test_user.full_name}
     assert (
         fleet_identity.observer_names(
             db_session, account_id=uuid4(), ids=[test_user.id]

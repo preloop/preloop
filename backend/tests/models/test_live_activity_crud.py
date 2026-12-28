@@ -28,6 +28,7 @@ BOARD_TABLES = {
     "activity_settings",
     "activity_worker_watermark",
     "user",
+    "person",
     "managed_agent",
     "runtime_session",
     "team",

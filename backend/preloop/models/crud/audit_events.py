@@ -24,6 +24,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import aggregate_order_by, array_agg
 from sqlalchemy.orm import Session, aliased
 
+from preloop.models.crud.member_display import member_directory
 from preloop.models import models
 from preloop.models.crud.action_receipt import undo_id
 from preloop.models.crud.approval_request import crud_approval_request
@@ -128,12 +129,12 @@ def _mentions(account_id: UUID, q: str) -> Any:
     approval, which an unlinked row never has. People are looked up once by
     name instead of being joined to every row.
     """
-    actor = models.User
+    actor = member_directory([account_id])
     people = (
-        select(actor.id)
+        select(actor.c.id)
         .where(
-            actor.account_id == account_id,
-            _contains(func.coalesce(actor.full_name, actor.username), q),
+            actor.c.account_id == account_id,
+            _contains(actor.c.display_name, q),
         )
         .scalar_subquery()
     )
@@ -199,14 +200,16 @@ def _approval_group() -> Any:
 
 def _decisions(account_id: UUID) -> Any:
     """Use a recorded voter or resolver, never the person who requested the call."""
-    actor = aliased(models.User)
+    actor = member_directory([account_id])
     return (
         select(
             Vote.approval_request_id.label("approval_id"),
-            actor.id.label("decider_id"),
-            func.coalesce(actor.full_name, actor.username).label("decider"),
+            actor.c.id.label("decider_id"),
+            actor.c.display_name.label("decider"),
         )
-        .join(actor, and_(actor.id == Vote.actor_id, actor.account_id == account_id))
+        .join(
+            actor, and_(actor.c.id == Vote.actor_id, actor.c.account_id == account_id)
+        )
         .where(
             Vote.account_id == account_id,
             Vote.event_type.in_(
@@ -245,7 +248,7 @@ def _events(
     halt_cutoff: datetime | None = None,
 ) -> Any:
     """Return one normalized key per matching audit row or decision."""
-    actor = models.User
+    actor = member_directory([account_id])
     vote = _decisions(account_id)
     state = _state(halt_cutoff)
     aid = _text("approval_id")
@@ -268,7 +271,7 @@ def _events(
         else_=key,
     )
     agent = func.coalesce(_agent_name(), Approval.managed_agent_name)
-    person = func.coalesce(actor.full_name, actor.username)
+    person = actor.c.display_name
     # A row names its approval by id, or else by its call's correlation. Join
     # each form on its own column: the id through the primary key, the
     # correlation through the few approvals that have one. A single key built
@@ -328,7 +331,7 @@ def _events(
         query = query.where(_linked())
     if filters.get("q") or filters.get("actor"):
         query = query.outerjoin(
-            actor, and_(actor.id == Log.user_id, actor.account_id == account_id)
+            actor, and_(actor.c.id == Log.user_id, actor.c.account_id == account_id)
         )
     if filters.get("q"):
         query = query.outerjoin(vote, vote.c.approval_id == Approval.id)
@@ -488,7 +491,7 @@ def _events(
         # Without a person to name, the page names the agent as the actor.
         acting = or_(
             _contains(person, who),
-            and_(actor.id.is_(None), _contains(_agent_name(), who)),
+            and_(actor.c.id.is_(None), _contains(_agent_name(), who)),
         )
         query, decisions = query.where(acting), decisions.where(false())
     if filters.get("via_agent"):
@@ -771,18 +774,18 @@ def _owners(
     """Name the people who own the agents of one page, in one read."""
     if not keys:
         return {}
-    agent, person = models.ManagedAgent, models.User
+    agent, person = models.ManagedAgent, member_directory([account_id])
     owners = {}
     for id_, kind, source, name in db.execute(
         select(
             agent.id,
             agent.session_source_type,
             agent.session_source_id,
-            func.coalesce(person.full_name, person.username),
+            person.c.display_name,
         )
         .join(
             person,
-            and_(person.id == agent.owner_user_id, person.account_id == account_id),
+            and_(person.c.id == agent.owner_user_id, person.c.account_id == account_id),
         )
         .where(
             agent.account_id == account_id,
@@ -803,13 +806,13 @@ def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, .
     if not page:
         return []
     ids = [r.id for r in page if not r.approval]
-    user = models.User
+    user = member_directory([account_id])
     logs = {
         row.id: (row, name)
         for row, name in db.execute(
-            select(Log, func.coalesce(user.full_name, user.username))
+            select(Log, user.c.display_name)
             .outerjoin(
-                user, and_(user.id == Log.user_id, user.account_id == account_id)
+                user, and_(user.c.id == Log.user_id, user.c.account_id == account_id)
             )
             .where(Log.account_id == account_id, Log.id.in_(ids))
         )

@@ -60,6 +60,7 @@ from preloop.models.crud.approval_scope_grant import find_scope_grant_async
 from preloop.services.approval_attribution import (
     notification_caller,
     notification_callers,
+    shared_caller,
 )
 from preloop.services.approval_rule_context import (
     asked_by_argument_rule,
@@ -834,7 +835,9 @@ class ApprovalService:
                     approval_request.rule_context,
                 ),
                 "agent_reasoning": approval_request.agent_reasoning,
-                "managed_agent_name": approval_request.managed_agent_name,
+                "managed_agent_name": shared_caller(
+                    approval_request.managed_agent_name
+                ),
                 # Attribution ids, so a live console row can link the caller
                 # instead of printing a generic label. Ids only: naming the
                 # key and the session would cost a lookup per broadcast, and
@@ -1191,6 +1194,16 @@ class ApprovalService:
         from preloop.services.dynamic_fastmcp_http import get_current_user_context
 
         caller = get_current_user_context()
+        if (
+            caller is not None
+            and getattr(caller, "runtime_principal_type", None) == "mcp_oauth"
+            and str(getattr(caller, "account_id", None)) == str(account_id)
+            and getattr(caller, "user_id", None)
+        ):
+            rule_context = {
+                **(rule_context or {}),
+                "requester_user_id": str(caller.user_id),
+            }
         requested_at = datetime.utcnow()
         auto_at_timeout = (
             can_approve_on_timeout(timeout_workflow, tool_name, timeout)
@@ -2282,7 +2295,7 @@ class ApprovalService:
 
         voter_display = await self.db.run_sync(
             lambda db: approval_user_label(
-                db, str(approval_request.account_id), user_id, prefer_email=True
+                db, str(approval_request.account_id), user_id
             )
         )
         await self._record_event(
@@ -2496,7 +2509,7 @@ class ApprovalService:
 
         voter_display = await self.db.run_sync(
             lambda db: approval_user_label(
-                db, str(approval_request.account_id), user_id, prefer_email=True
+                db, str(approval_request.account_id), user_id
             )
         )
         await self._record_event(
@@ -3846,7 +3859,7 @@ class ApprovalService:
                         tool_name=tool_name,
                         tool_args=approval_request.tool_args or {},
                         agent_reasoning=agent_reasoning,
-                        managed_agent_name=managed_agent_name,
+                        managed_agent_name=notification_caller(managed_agent_name),
                         rule_context=approval_request.rule_context,
                     )
                 finally:
@@ -4611,9 +4624,9 @@ class ApprovalService:
         return await run_db_off_loop(_partition)
 
     async def _resolve_recipient_labels(
-        self, user_ids: Optional[List[uuid.UUID]], limit: int = 5
+        self, account_id: Any, user_ids: Optional[List[uuid.UUID]], limit: int = 5
     ) -> str:
-        """Render recipient user ids as an email list for timeline details.
+        """Render recipient user ids as names for timeline details.
 
         Falls back to the raw ids when the lookup fails; caps the list so a
         large approver set cannot produce a wall of text on the timeline.
@@ -4622,17 +4635,12 @@ class ApprovalService:
             return ""
         labels: List[str] = []
         try:
-            from sqlalchemy import select
+            from preloop.models.crud.member_display import names_for_ids
 
-            from preloop.models.models.user import User
-
-            result = await self.db.execute(
-                select(User).where(User.id.in_(list(user_ids)))
+            by_id = await self.db.run_sync(
+                lambda db: names_for_ids(db, [account_id], set(user_ids))
             )
-            by_id = {user.id: user for user in result.scalars()}
-            for user_id in user_ids:
-                user = by_id.get(user_id)
-                labels.append((user.email or user.username) if user else str(user_id))
+            labels = [by_id.get(uid, str(uid)) for uid in user_ids]
         except Exception:  # pragma: no cover - defensive
             labels = [str(user_id) for user_id in user_ids]
         if len(labels) > limit:
@@ -4714,7 +4722,9 @@ class ApprovalService:
         # what persists it: notification fan-outs run after the request row's
         # own commit and nothing else commits this session afterwards.
         try:
-            recipients = await self._resolve_recipient_labels(recipient_user_ids)
+            recipients = await self._resolve_recipient_labels(
+                approval_request.account_id, recipient_user_ids
+            )
             recipient_part = f" to {recipients}" if recipients else ""
             channel_label = {
                 "slack-channel": "Slack channel",

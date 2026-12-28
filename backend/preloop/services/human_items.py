@@ -773,9 +773,7 @@ def _answered_by(db: Any, row: Any) -> Optional[str]:
     for response in reversed(responses):
         user_id = response.get("user_id") if isinstance(response, dict) else None
         if user_id and user_id != "anonymous":
-            label = approval_user_label(
-                db, str(row.account_id), user_id, prefer_email=True
-            )
+            label = approval_user_label(db, str(row.account_id), user_id)
             return str(label) if label else None
     return None
 

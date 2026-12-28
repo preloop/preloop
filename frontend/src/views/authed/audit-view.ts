@@ -1,3 +1,4 @@
+import { memberName, chosenUsername } from '../../utils/member-name';
 import { visibleLine, visibleText } from '../../utils/visible-text';
 import '../../components/page-filters';
 import { pageFrameStyles } from '../../styles/page-frame';
@@ -2199,7 +2200,7 @@ export class AuditView extends AuthedElement {
   private _getUserDisplay(userId: string | null): string {
     if (!userId) return 'System';
     const u = this._userMap.get(userId);
-    return u ? u.full_name || u.username : userId.slice(0, 8);
+    return memberName(u) || userId.slice(0, 8);
   }
 
   private _upstreamLabel(details: Record<string, unknown> | null): string {
@@ -2927,7 +2928,7 @@ export class AuditView extends AuthedElement {
       case 'pull_request_opened':
         return `Pull request opened: ${event.resource_id || 'unknown'}`;
       case 'authentication':
-        return `Login: ${event.details?.username || 'unknown'}`;
+        return `Login: ${(event.user_id && memberName(this._userMap.get(event.user_id))) || chosenUsername(event.details?.username) || 'unknown'}`;
       case 'configuration_change': {
         if (
           event.resource_type === 'fleet_finding' &&

@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth import get_current_active_user
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.config import settings
@@ -184,7 +185,7 @@ async def dispatch(
             flow_id=row.flow_id,
             trigger_event_data=details,
             source_execution_id=previous,
-            triggered_by=user.username,
+            triggered_by=member_name(user),
             authorization_context=AuthorizationContext(
                 account_id=user.account_id, db=db, user=user
             ),

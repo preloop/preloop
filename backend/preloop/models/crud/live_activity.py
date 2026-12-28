@@ -27,6 +27,7 @@ from sqlalchemy import and_, delete, func, literal_column, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_directory
 from preloop.models import models
 from preloop.models.models.live_activity import LATENCY_BUCKETS
 
@@ -682,24 +683,13 @@ class CRUDLiveActivity:
         ids = [uuid.UUID(str(i)) for i in user_ids if _is_uuid(i)]
         if not ids:
             return {}
+        directory = member_directory([account_id])
         rows = db.execute(
-            select(
-                models.User.id,
-                models.User.full_name,
-                models.User.username,
-                models.User.email,
-            ).where(
-                models.User.account_id == account_id,
-                models.User.id.in_(ids),
-                models.User.is_active.is_(True),
-            )
-        ).all()
-        return {
-            str(r.id): {
-                "display_name": r.full_name or r.username or r.email,
-            }
-            for r in rows
-        }
+            select(directory.c.id, directory.c.display_name)
+            .join(models.User, models.User.id == directory.c.id)
+            .where(directory.c.id.in_(ids), models.User.is_active.is_(True))
+        )
+        return {str(uid): {"display_name": name} for uid, name in rows}
 
     def agents_brief(
         self, db: Session, *, account_id: Any, agent_ids: Iterable[Any]

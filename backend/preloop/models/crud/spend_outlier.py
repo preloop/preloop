@@ -9,6 +9,7 @@ from sqlalchemy import String, cast, func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 
 from .api_usage import exclude_customer_overhead_condition
@@ -463,15 +464,12 @@ class CRUDSpendOutlierFinding(CRUDBase[SpendOutlierFinding]):
             return {}
         user = models.User
         rows = (
-            db.query(user.id, user.full_name, user.username, user.email)
+            db.query(user.id, member_label(user).label("display_name"))
             .filter(user.account_id == account_id)
             .filter(user.id.in_(list(set(user_ids))))
             .all()
         )
-        return {
-            row.id: (row.full_name or row.username or row.email or str(row.id))
-            for row in rows
-        }
+        return {row.id: (row.display_name) for row in rows}
 
     def session_titles(
         self, db: Session, *, account_id: UUID, session_ids: Sequence[UUID]

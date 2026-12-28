@@ -1395,8 +1395,9 @@ class TestGetApprovalRequestHistory:
         actor = MagicMock()
         actor.id = actor_id
         actor.email = "approver@example.com"
+        actor.full_name = "Jane Doe"
         second_actor = MagicMock(id=second_actor_id, email="reviewer@example.com")
-        mock_db_session.query.return_value.filter.return_value.all.return_value = [
+        mock_db_session.scalars.return_value = [
             actor,
             second_actor,
         ]
@@ -1421,10 +1422,10 @@ class TestGetApprovalRequestHistory:
         assert len(result) == 3
         assert result[0].event_type == "approval_requested"
         assert result[0].actor_email is None
-        assert result[1].actor_email == "approver@example.com"
-        assert result[1].detail == "Approved by approver@example.com (1/1) via slack"
+        assert result[1].actor_email == "Jane Doe"
+        assert result[1].detail == "Approved by Jane Doe (1/1) via slack"
         assert result[2].detail == "Approved by reviewer@example.com (2/2) via console"
-        mock_db_session.query.assert_called_once()
+        mock_db_session.scalars.assert_called_once()
         mock_event_crud.get_by_request.assert_called_once_with(
             mock_db_session, approval_request_id=mock_approval_request.id
         )
@@ -1457,7 +1458,7 @@ class TestGetApprovalRequestHistory:
                 actor_id=actor_id,
             )
         ]
-        mock_db_session.query.return_value.filter.return_value.all.return_value = []
+        mock_db_session.scalars.return_value = []
 
         with (
             patch(

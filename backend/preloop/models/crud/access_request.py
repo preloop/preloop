@@ -313,7 +313,7 @@ def review(
         affected = [
             (
                 uid,
-                (profiles[uid].full_name or profiles[uid].username or "Member")
+                (profiles[uid].display_name or "Member")
                 if uid in profiles
                 else "Member",
             )

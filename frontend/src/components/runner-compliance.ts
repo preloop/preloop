@@ -1,3 +1,4 @@
+import { memberName } from '../utils/member-name';
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, state } from 'lit/decorators.js';
@@ -272,7 +273,7 @@ export class RunnerComplianceView extends LitElement {
                       (member) =>
                         html`<tr>
                           <th scope="row">
-                            ${member.username}<small
+                            ${memberName(member) || 'Member'}<small
                               >${member.email ?? ''}</small
                             >
                           </th>

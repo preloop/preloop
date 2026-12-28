@@ -89,6 +89,7 @@ def _build_admin_user_response(
         email=profile.email,
         email_verified=profile.email_verified,
         full_name=profile.full_name,
+        display_name=profile.display_name,
         avatar_url=profile.avatar_url,
         avatar_source=profile.avatar_source,
         identity_status=profile.identity_status,
@@ -553,7 +554,7 @@ def _member_rows(db: Session, account_id: UUID, ids: list[UUID]) -> dict[UUID, A
             key=f"m:{member_id}",
             kind="member",
             id=str(member_id),
-            name=profile.full_name or profile.username,
+            name=profile.display_name,
             email=profile.email,
             state="active" if user.is_active else "inactive",
             role=people_directory.role_label(

@@ -44,6 +44,7 @@ class TestDetachUser:
         # not trigger a DB round-trip on a detached instance.
         assert detached.email == "test@example.com"
         assert detached.username == "testuser"
+        assert detached.display_name == "Test User"
         assert detached.is_active is True
 
     def test_recipient_metadata_survives_cleanup(self) -> None:

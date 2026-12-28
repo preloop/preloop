@@ -12,6 +12,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import named_users
 from preloop.models import models
 from preloop.models.crud import crud_audit_log, crud_role, people_directory
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
@@ -730,7 +731,7 @@ def recipients(
     people = {
         member.id: member
         for member in db.scalars(
-            select(models.User).where(
+            named_users([account_id]).where(
                 models.User.account_id == account_id,
                 models.User.id.in_(
                     [
@@ -766,7 +767,7 @@ def find_people(
 ) -> list[models.User]:
     """Page active members of this account in stable name order."""
     member = models.User
-    query = select(member).where(
+    query = named_users([account_id]).where(
         member.account_id == account_id, member.is_active.is_(True)
     )
     needle = q.strip()

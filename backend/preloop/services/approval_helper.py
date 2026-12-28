@@ -18,6 +18,7 @@ from typing import Any, Dict, NamedTuple, Optional, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fastmcp import Context
+from preloop.models.crud.member_display import member_name
 from preloop.config import settings
 from preloop.models import models
 from preloop.models.schemas.approval_request import utc_isoformat
@@ -1333,14 +1334,14 @@ async def require_approval(
                     # Build approver display names
                     approver_display = []
                     if workflow_approver_user_ids and not restricted:
-                        # Try to resolve user emails
+                        # Resolve the routed members in their account
                         try:
                             from preloop.models.crud import crud_user
 
                             async with get_async_db_session() as user_db:
                                 approver_display = await user_db.run_sync(
                                     lambda session: [
-                                        user.email or user.username
+                                        member_name(user)
                                         for user in crud_user.get_by_ids(
                                             session,
                                             account_id=account_id,

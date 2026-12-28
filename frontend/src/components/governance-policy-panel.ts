@@ -1,3 +1,4 @@
+import { memberName } from '../utils/member-name';
 import './console-windowed-list';
 import type { ConsoleRow } from './console-windowed-list';
 import { statusBadge } from '../utils/status-badge';
@@ -445,10 +446,7 @@ export class GovernancePolicyPanel extends LitElement {
         .then((page) => {
           if (this.live && generation === this.generation)
             this._userNames = new Map(
-              page.users.map((u) => [
-                u.id,
-                u.full_name || u.username || 'A team member',
-              ])
+              page.users.map((u) => [u.id, memberName(u) || 'A team member'])
             );
         })
         .catch(() => {});
@@ -787,7 +785,7 @@ export class GovernancePolicyPanel extends LitElement {
         this._userNames = new Map(
           list.users.map((user) => [
             user.id,
-            user.full_name || user.username || user.email || 'A team member',
+            memberName(user) || 'A team member',
           ])
         );
       })

@@ -38,6 +38,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
+from preloop.models.crud.member_display import member_directory
 from preloop.models import models
 
 State = Literal["active", "inactive", "pending", "expired", "accepted", "cancelled"]
@@ -155,9 +156,8 @@ def _member_select(
     """Members as (kind, id, sort, key) with the filter applied."""
     user = models.User
     person = models.Person
-    name = func.coalesce(
-        func.nullif(person.full_name, ""), person.username, person.email, ""
-    )
+    directory = member_directory([account_id])
+    name = directory.c.display_name
     sort = func.lower(name)
     state = case((user.is_active.is_(True), "active"), else_="inactive")
     query = (
@@ -168,6 +168,7 @@ def _member_select(
             (literal("m:") + cast(user.id, String)).label("key"),
         )
         .select_from(user)
+        .join(directory, directory.c.id == user.id)
         .join(person, person.id == user.person_id)
         .where(user.account_id == account_id)
     )
@@ -179,7 +180,7 @@ def _member_select(
         pattern = f"%{flt.search}%"
         query = query.where(
             or_(
-                person.full_name.ilike(pattern),
+                name.ilike(pattern),
                 person.username.ilike(pattern),
                 person.email.ilike(pattern),
             )

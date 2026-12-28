@@ -27,6 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.approval_credentials import (
     key_has_decision_scope,
@@ -300,12 +301,7 @@ class RunCase(BaseModel):
 
 def _name(user: Any) -> str:
     """A person's display name."""
-    return (
-        getattr(user, "full_name", None)
-        or getattr(user, "username", None)
-        or getattr(user, "email", None)
-        or "A member"
-    )
+    return member_name(user, fallback="A member")
 
 
 def _may(db: Session, user: User, permission: str) -> bool:
@@ -657,6 +653,15 @@ def read_approval_case(
     requester_id = getattr(row, "requester_user_id", None)
     requester_name = getattr(row, "requester_name", None)
     requester_hidden = bool(requester_id) and not visible(requester_id)
+    from preloop.services.approval_attribution import notification_caller, shared_caller
+
+    caller = (
+        notification_caller(
+            row.managed_agent_name, None if requester_hidden else requester_name
+        )
+        if requester_id
+        else shared_caller(row.managed_agent_name)
+    )
     api_key = getattr(row, "api_key", None)
     sign_in = None
     if isinstance(api_key, dict):
@@ -670,7 +675,7 @@ def read_approval_case(
             CaseLink(
                 kind="agent",
                 id=str(row.managed_agent_id),
-                label=row.managed_agent_name or "Agent",
+                label=caller or "Agent",
                 href=f"/console/agents/{row.managed_agent_id}",
             )
         )
@@ -769,7 +774,7 @@ def read_approval_case(
         tool_name=row.tool_name,
         server_name=row.server_name,
         # The same name as the Inbox row, also when the request stored only ids.
-        agent_name=(row.managed_agent_name or "").strip()
+        agent_name=(caller or "").strip()
         or request_askers(
             db,
             current_user,

@@ -1,3 +1,4 @@
+import { memberName } from '../../../utils/member-name';
 import {
   isNewConsole,
   subscribeConsolePreferences,
@@ -644,9 +645,7 @@ export class InvitationManagementView extends LitElement {
       return role ? roleTitle(role) : 'Unknown role';
     });
     return html`<td>${labels?.join(', ') || '—'}</td>
-      <td>
-        ${inviter?.full_name || inviter?.email || inviter?.username || '—'}
-      </td>`;
+      <td>${memberName(inviter) || '—'}</td>`;
   }
 
   private renderInvitationRow(invitation: UserInvitation) {

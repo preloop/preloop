@@ -28,6 +28,7 @@ from urllib.parse import urljoin
 
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.models import models
 from preloop.models.crud import (
     crud_account,
@@ -122,11 +123,14 @@ def _run_async(factory: Callable[[], Awaitable[T]]) -> T:
     return box["value"]
 
 
-def _who(hit: models.PolicyNoticeHit, db: Session) -> str:
+def _who(hit: models.PolicyNoticeHit, db: Session, *, shared: bool = False) -> str:
     if hit.user_id is None:
         return "an API caller"
-    user = crud_user.get(db, id=hit.user_id)
-    return user.username if user is not None else "a removed user"
+    user = crud_user.get(db, id=hit.user_id, account_id=str(hit.account_id))
+    if user is None:
+        return "a removed user"
+    name = member_name(user)
+    return "a member" if shared and "@" in name else name
 
 
 def _target_label(target: str) -> str:
@@ -135,17 +139,20 @@ def _target_label(target: str) -> str:
     return policy_notice_target_label(target)
 
 
-def build_message(db: Session, hit: models.PolicyNoticeHit) -> Dict[str, str]:
+def build_message(
+    db: Session, hit: models.PolicyNoticeHit, *, shared: bool = False
+) -> Dict[str, str]:
     """Subject, plain text and HTML of one notice.
 
     Args:
         db: Database session.
         hit: The recorded hit.
+        shared: Omit private email addresses for webhook destinations.
 
     Returns:
         ``subject``, ``text``, ``html`` and ``headline`` strings.
     """
-    who = _who(hit, db)
+    who = _who(hit, db, shared=shared)
     label = _target_label(hit.target)
     headline = f"Policy notice: {hit.rule_id}"
     excerpt = hit.excerpt or "(excerpt not available)"
@@ -416,7 +423,7 @@ def build_webhook_payload(
     db: Session, hit: models.PolicyNoticeHit, approval_type: str
 ) -> Dict[str, Any]:
     """Body for the workflow webhook: chat text or a generic JSON object."""
-    message = build_message(db, hit)
+    message = build_message(db, hit, shared=True)
     if approval_type == "teams":
         from preloop.services.teams_webhook import policy_notice_card
 
@@ -426,7 +433,7 @@ def build_webhook_payload(
         text = (
             f"**{message['headline']}**\n\n"
             f"The notify rule `{hit.rule_id}` matched a "
-            f"{_target_label(hit.target)} from {_who(hit, db)}. "
+            f"{_target_label(hit.target)} from {_who(hit, db, shared=True)}. "
             "This notify rule did not block the call.\n\n"
             f"**Excerpt (secrets redacted):**\n```\n{excerpt}\n```\n\n"
             f"[See all notices]({attention_url()})\n"
@@ -441,7 +448,7 @@ def build_webhook_payload(
         "rule_id": hit.rule_id,
         "rule_description": hit.rule_description,
         "target": hit.target,
-        "user": _who(hit, db) if hit.user_id else None,
+        "user": _who(hit, db, shared=True) if hit.user_id else None,
         "excerpt": hit.excerpt,
         "text_sha256": hit.text_sha256,
         "occurred_at": created.isoformat(),

@@ -1253,6 +1253,20 @@ describe('ApprovalsView', () => {
       ]);
     });
 
+    it('refreshes an OAuth label omitted from a shared broadcast', async () => {
+      const element = await renderList([]);
+      const refresh = sinon.spy(element as any, 'refreshDecisionCausesSoon');
+      (element as any).handleWebSocketMessage({
+        type: 'approval_created',
+        approval_request_id: 'incoming',
+        managed_agent_name: 'Example client',
+        tool_name: 'example_tool',
+        rule_context: { requester_user_id: 'requester' },
+        expires_at: inMinutes(1),
+      });
+      expect(refresh.calledOnce).to.equal(true);
+    });
+
     it('keeps a on the same request when a live insert lands above it', async () => {
       const element = await renderList([
         baseRequest({ id: 'first', expires_at: inMinutes(10) }),

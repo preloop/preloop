@@ -66,7 +66,7 @@ def test_fake_digest_plugin_renders_policy_notices(
     text = rendered["text"]
     assert text.startswith("Policy notices")
     assert "notify-codename: 2 hits" in text
-    assert "Last user: testuser" in text
+    assert "Last user: Test User" in text
     assert "Last excerpt: newest mention" in text
 
 

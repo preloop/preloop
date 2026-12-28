@@ -20,6 +20,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.models import models
 from preloop.models.crud import crud_user, session_supervision
 from preloop.models.crud.session_supervision import SessionLabel
@@ -675,7 +676,7 @@ def answered_entries(
     declared = session_supervision.declared_results(db, account_id, list(answers))
     rows, sessions = visible_rows(db, user, declared)
     people: dict[UUID | None, str] = {
-        person.id: person.full_name or person.username
+        person.id: member_name(person)
         for person in crud_user.get_by_ids(
             db,
             account_id=account_id,

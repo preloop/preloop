@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.endpoints.approval_requests import (
     _check_approval_permission,
     check_global_approval_permission,
@@ -281,7 +282,7 @@ def _compare(
         return dict(
             agent_access=True,
             request_id=row.id,
-            name=user.full_name or user.username,
+            name=member_name(user),
             reason=row.reason,
             tool=row.tool_name,
             can_grant=available,

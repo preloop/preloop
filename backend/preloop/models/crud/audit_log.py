@@ -37,6 +37,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased
 
+from preloop.models.crud.member_display import member_label
 from ..models.audit_log import AuditLog
 from ..models.user import User
 from .base import CRUDBase
@@ -864,7 +865,7 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
 
         result = (
             db.query(
-                User.username,
+                member_label(User).label("username"),
                 User.email,
                 func.count().label("action_count"),
             )
@@ -873,7 +874,7 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
                 AuditLog.account_id == account_id_str,
                 AuditLog.timestamp >= start_date,
             )
-            .group_by(User.username, User.email)
+            .group_by(User.id, User.email)
             .order_by(func.count().desc())
             .limit(limit)
             .all()

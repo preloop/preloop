@@ -31,8 +31,12 @@ from preloop.services.approval_attribution import (
     attach_attribution,
     attributed,
     attributed_async,
+    notification_caller,
+    shared_caller,
 )
 from preloop.services.approval_service import ApprovalService
+from preloop.services.member_scope import own_work_user_id
+from preloop.models.crud.member_display import member_name
 from preloop.services.continuation import (
     decided_by,
     plan_for_request,
@@ -713,7 +717,11 @@ async def _with_receipt(
 
 
 def _for_caller(
-    row: Any, current_user: User, *, has_vote_event: bool = False
+    row: Any,
+    current_user: User,
+    *,
+    has_vote_event: bool = False,
+    own_only: bool = False,
 ) -> ApprovalRequestResponse:
     """Serialize an approval request with the caller's own vote attached.
 
@@ -721,6 +729,7 @@ def _for_caller(
         row: The approval request row (attribution already attached).
         current_user: The user the response is for.
         has_vote_event: Whether CRUD found a recorded vote for this request.
+        own_only: Only show the reader their own attribution.
 
     Returns:
         The response with ``my_decision`` set from the caller's vote, if any.
@@ -730,10 +739,20 @@ def _for_caller(
     from preloop.services.approval_outcome import decline_count
 
     item = ApprovalRequestResponse.model_validate(row)
+    requester = item.requester_name
+    if own_only and getattr(row, "requester_user_id", None) != current_user.id:
+        item.requester_name = None
+        item.managed_agent_name = notification_caller(item.managed_agent_name)
+    elif requester:
+        item.managed_agent_name = notification_caller(
+            item.managed_agent_name, requester
+        )
+    else:
+        item.managed_agent_name = shared_caller(item.managed_agent_name)
     item.closed_reason = closed_reason(row)
     item.decline_count = decline_count(row)
     item.continuation = _receipt_model(stored_receipt(row))
-    if review := policy_review(row):
+    if review := policy_review(row, caller=item.managed_agent_name):
         item.summary = review.question
     votes = getattr(row, "responses", None) or []
     item.human_decision_recorded = (
@@ -798,6 +817,7 @@ def get_approval_request(
         attributed(db, approval_request),
         current_user,
         has_vote_event=approval_request.id in voted_ids,
+        own_only=own_work_user_id(db, current_user) is not None,
     )
     item.tool_source = recorded_tool_source(approval_request.rule_context) or (
         crud_approval_request.tool_sources(
@@ -915,11 +935,27 @@ def get_approval_request_history(
         )
     }
 
+    recorded = getattr(approval_request, "managed_agent_name", None)
+    caller = recorded
+    if isinstance(recorded, str) and ", signed in as " in recorded:
+        from preloop.services.approval_attribution import visible_requester
+
+        caller = notification_caller(
+            recorded, visible_requester(db, approval_request, current_user)
+        )
     response: list[ApprovalEventResponse] = []
     for event in events:
         actor = actors.get(event.actor_id) if event.actor_id else None
-        label = (actor.email or actor.username) if actor else None
+        label = member_name(actor) if actor else None
         detail = event.detail
+        if (
+            event.event_type == "approval_requested"
+            and detail
+            and caller
+            and isinstance(recorded, str)
+            and recorded != caller
+        ):
+            detail = detail.replace(recorded, caller)
         # Older vote rows stored the voter UUID in the sentence itself.
         if event.event_type == "vote_received" and detail:
             prefix, separator, voter = detail.partition(" by ")
@@ -1180,8 +1216,11 @@ def list_approval_requests(
         db, current_user.account_id, [row.id for row in rows]
     )
     sources = crud_approval_request.tool_sources(db, current_user.account_id, rows)
+    own_only = own_work_user_id(db, current_user) is not None
     for row in attach_attribution(db, rows):
-        item = _for_caller(row, current_user, has_vote_event=row.id in voted_ids)
+        item = _for_caller(
+            row, current_user, has_vote_event=row.id in voted_ids, own_only=own_only
+        )
         item.tool_source = recorded_tool_source(row.rule_context) or (
             sources.get(row.tool_configuration_id)
             if row.tool_configuration_id
@@ -1312,7 +1351,13 @@ async def approve_request(
         # handler already holds (the sync request session would block the
         # event loop), then convert while the write session is still open to
         # avoid DetachedInstanceError during response serialization.
-        item = _for_caller(await attributed_async(async_db, updated), current_user)
+        item = _for_caller(
+            await attributed_async(async_db, updated),
+            current_user,
+            own_only=await run_db_off_loop(
+                lambda: own_work_user_id(db, current_user) is not None
+            ),
+        )
         return await _with_receipt(async_db, item, updated, deciding.receipt)
 
 
@@ -1416,7 +1461,13 @@ async def decline_request(
         # handler already holds (the sync request session would block the
         # event loop), then convert while the write session is still open to
         # avoid DetachedInstanceError during response serialization.
-        item = _for_caller(await attributed_async(async_db, updated), current_user)
+        item = _for_caller(
+            await attributed_async(async_db, updated),
+            current_user,
+            own_only=await run_db_off_loop(
+                lambda: own_work_user_id(db, current_user) is not None
+            ),
+        )
         if item.status == "pending" and item.my_decision == "declined":
             from preloop.services.approval_outcome import remaining_approver_label
 
@@ -1559,7 +1610,13 @@ async def decide_request(
         # handler already holds (the sync request session would block the
         # event loop), then convert while the write session is still open to
         # avoid DetachedInstanceError during response serialization.
-        item = _for_caller(await attributed_async(async_db, updated), current_user)
+        item = _for_caller(
+            await attributed_async(async_db, updated),
+            current_user,
+            own_only=await run_db_off_loop(
+                lambda: own_work_user_id(db, current_user) is not None
+            ),
+        )
         return await _with_receipt(async_db, item, updated, deciding.receipt)
 
 

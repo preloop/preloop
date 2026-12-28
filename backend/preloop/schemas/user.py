@@ -102,6 +102,7 @@ class AdminUserResponse(BaseModel):
     email: Optional[EmailStr]
     email_verified: bool
     full_name: Optional[str]
+    display_name: str | None = None
     avatar_url: Optional[str] = None
     avatar_source: Optional[str] = None
     identity_status: str = "active"
@@ -130,6 +131,7 @@ class UserSummary(BaseModel):
     username: Optional[str]
     email: Optional[EmailStr]
     full_name: Optional[str]
+    display_name: str | None = None
     is_active: bool
 
     @field_serializer("id")

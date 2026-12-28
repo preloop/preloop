@@ -662,7 +662,7 @@ def test_second_viewer_is_busy_and_names_holder(harness):
             assert second.status_code == 409
             detail = second.json()["detail"]
             assert detail["code"] == "desktop_view_busy"
-            assert detail["holder"]["username"] == h.user.username
+            assert detail["holder"]["username"] == h.user.full_name
             assert detail["holder"]["view_id"] == view["view_id"]
             async with h.viewer(view) as first:
                 await RfbViewer(first).handshake()

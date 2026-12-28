@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints.console_navigation import operator_id
 from preloop.models import models
@@ -287,7 +288,7 @@ def rule_directory(
         if not tool_sets.can_manage(db, user) or not can_view_others_work(db, user):
             raise HTTPException(403, "Choose a permitted caller.")
         items = [
-            dict(id=str(member.id), name=member.full_name or member.username)
+            dict(id=str(member.id), name=member_name(member))
             for member in approval_readiness.members(db, account_id=account.id)
             if member.id != user.id
         ]
@@ -457,7 +458,7 @@ def proposal_callers(
             for row in oauth_mcp_connection.proposal_clients(db, account)
         ]
     return [
-        dict(id=str(member.id), name=member.full_name or member.username)
+        dict(id=str(member.id), name=member_name(member))
         for member in approval_readiness.members(db, account_id=account)
     ]
 
@@ -1278,7 +1279,7 @@ def scoped_members(db: Database, current_user: User) -> list[dict[str, str]]:
         and can_view_others_work(db, current_user)
     ):
         choices.extend(
-            {"id": str(member.id), "name": member.full_name or member.username}
+            {"id": str(member.id), "name": member_name(member)}
             for member in approval_readiness.members(
                 db, account_id=current_user.account_id
             )

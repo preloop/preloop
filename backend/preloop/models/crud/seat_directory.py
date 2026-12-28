@@ -17,6 +17,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.selectable import CTE, Subquery
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 
 
@@ -111,7 +112,7 @@ def _search(
     query = select(directory)
     if not search.strip():
         return query.subquery(), true()
-    owner = func.coalesce(func.nullif(user.full_name, ""), user.username)
+    owner = member_label(user)
     query = query.add_columns(owner.label("owner")).outerjoin(
         user, (user.account_id == account_id) & (user.id == directory.c.member_user_id)
     )

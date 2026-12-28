@@ -11,6 +11,7 @@ from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints import agent_review, effective_access
 from preloop.models import models
@@ -223,7 +224,7 @@ def read_agent_hold(
     )
     return dict(
         **review,
-        actor=current_user.full_name or current_user.username,
+        actor=member_name(current_user),
         can_audit=can_audit,
         request_id=request_id,
         digest=hold.digest,

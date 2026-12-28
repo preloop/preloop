@@ -10,6 +10,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth.permissions import has_permission
 from preloop.config import settings
 from preloop.plugins.account_hooks import VISIBLE_MANAGED_AGENT
@@ -219,7 +220,7 @@ async def start_or_help(broker: ChatBroker, row: models.ChatWork) -> str:
                 "payload": {
                     "chat": {
                         "text": question.strip(),
-                        "sender_display_name": user.full_name or user.username,
+                        "sender_display_name": member_name(user),
                         "connection_name": broker.connection.name,
                     }
                 },

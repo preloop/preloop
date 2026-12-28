@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name, named_users
 from preloop.models import models
 from preloop.models.crud import (
     crud_claude_org_device,
@@ -68,7 +69,7 @@ def _recipients(
     ids = owners | {primary, user.id} if visible else {user.id}
     result = []
     for person in db.scalars(
-        select(u)
+        named_users([user.account_id])
         .where(u.account_id == user.account_id, u.is_active, u.id.in_(ids))
         .order_by(u.id)
     ):
@@ -82,9 +83,7 @@ def _recipients(
         result.append(
             dict(
                 id=str(person.id),
-                name="You"
-                if person.id == user.id
-                else person.full_name or person.username,
+                name="You" if person.id == user.id else member_name(person),
                 role="Owner" if owner else "Account admin",
             )
         )

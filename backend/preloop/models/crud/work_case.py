@@ -28,6 +28,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, load_only
 
+from preloop.models.crud.member_display import named_users
 from preloop.models import models
 
 from ..models.approval_event import ApprovalEvent
@@ -528,12 +529,7 @@ class CRUDWorkCase:
         wanted = {value for value in (_uuid(item) for item in user_ids) if value}
         if not wanted:
             return {}
-        rows = (
-            db.query(User)
-            .options(load_only(User.id, User.full_name, User.email, User.username))
-            .filter(User.account_id == account_id, User.id.in_(wanted))
-            .all()
-        )
+        rows = db.scalars(named_users([account_id]).where(User.id.in_(wanted)))
         return {str(user.id): user for user in rows}
 
     def run_approvals(

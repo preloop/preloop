@@ -5,6 +5,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.plugins.account_hooks import filter_viewable, VISIBLE_MANAGED_AGENT
 
@@ -45,7 +46,7 @@ def observer_names(db: Session, *, account_id: UUID, ids: list[UUID]) -> dict[st
         )
     ).all()
     users = db.execute(
-        select(models.User.id, models.User.username).where(
+        select(models.User.id, member_label(models.User)).where(
             models.User.account_id == account_id, models.User.id.in_(observed)
         )
     ).all()

@@ -13,6 +13,7 @@ import {
 } from '../console-inbox-item';
 import type { InboxDecision } from './inbox-decision';
 import {
+  askedBy,
   decidedBy,
   decidedLine,
   decidedState,
@@ -332,6 +333,13 @@ describe('inbox-decision', () => {
         seen();
       }
     });
+  });
+
+  it('names a signed-in client and its requester once', () => {
+    const agent = 'Example client, signed in as Jane Doe';
+    expect(
+      askedBy({ agent, requester: 'Jane Doe' } as ApprovalEvidence)
+    ).to.equal(agent);
   });
 
   it('names the person and agent, the rule and why it held the call (#3355)', async () => {

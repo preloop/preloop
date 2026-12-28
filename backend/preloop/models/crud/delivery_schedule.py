@@ -8,6 +8,7 @@ from sqlalchemy import String, cast, func, or_, select, true, tuple_
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.orm import Query, Session, joinedload
 
+from preloop.models.crud.member_display import named_users
 from preloop.models import models
 
 Schedule = models.DeliverySchedule
@@ -20,7 +21,9 @@ def members(
 ) -> list[models.User]:
     """Resolve active memberships in this account only."""
     user = models.User
-    query = select(user).where(user.account_id == account_id, user.is_active.is_(True))
+    query = named_users([account_id]).where(
+        user.account_id == account_id, user.is_active.is_(True)
+    )
     if ids is not None:
         query = query.where(user.id.in_(ids))
     else:

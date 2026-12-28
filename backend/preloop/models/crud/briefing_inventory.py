@@ -18,6 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import aggregate_order_by, array
 from sqlalchemy.exc import SQLAlchemyError
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.models.crud import (
     account_inventory,
@@ -158,7 +159,7 @@ def _base(read: Read, tab: str) -> Any:
         user = models.User
         return select(
             user.id.cast(String).label("id"),
-            func.coalesce(func.nullif(user.full_name, ""), user.username).label("name"),
+            member_label(user).label("name"),
             user.last_login,
         ).where(
             user.account_id == read.account,

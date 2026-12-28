@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth import get_current_active_user
 from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.config import settings
@@ -150,7 +151,7 @@ def _holder(db: Session, view: models.DesktopView) -> dict:
     return {
         "view_id": str(view.id),
         "user_id": str(view.user_id),
-        "username": getattr(user, "username", None),
+        "username": member_name(user) if user else None,
         "since": _iso(view.created_at),
     }
 
@@ -736,7 +737,7 @@ async def _request_control_approval(
                 "managed_agent_id": _str(view.managed_agent_id),
                 "runtime_session_id": _str(view.runtime_session_id),
                 "requested_by": str(user.id),
-                "requested_by_username": user.username,
+                "requested_by_username": member_name(user),
                 "reason": reason,
             },
         }

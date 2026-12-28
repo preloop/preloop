@@ -229,7 +229,7 @@ async def test_slack_button_to_console_audit(
         if event.event_type == "notification_sent"
     ]
     assert deliveries == ["Notification via Slack channel (sent)"] + (
-        ["Notification via Slack DM to member@example.com (sent)"] if with_dm else []
+        [f"Notification via Slack DM to {f.user.username} (sent)"] if with_dm else []
     )
     button_action = "review" if required == 2 else decision
     button = next(

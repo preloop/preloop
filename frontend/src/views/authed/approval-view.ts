@@ -2773,7 +2773,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
       ? 'a member you cannot see'
       : (data?.requester ?? request.requester_name ?? null);
     const signIn = data?.sign_in ?? request.api_key?.name ?? null;
-    const asked = html`${who}${person ? html` for ${person}` : nothing}${
+    const asked = html`${who}${person && !who.includes(', signed in as ') ? html` for ${person}` : nothing}${
       signIn && who !== `API key ${signIn}`
         ? html`, signed in as ${signIn}`
         : nothing

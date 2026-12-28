@@ -70,6 +70,7 @@ def _team_member_responses(
                 username=profile.username,
                 email=profile.email,
                 full_name=profile.full_name,
+                display_name=profile.display_name,
             )
         )
     return responses
@@ -446,6 +447,7 @@ def add_team_member(
         username=profile.username,
         email=profile.email,
         full_name=profile.full_name,
+        display_name=profile.display_name,
     )
 
 
@@ -627,6 +629,7 @@ def update_team_member(
         username=profile.username if profile else None,
         email=profile.email if profile else "",
         full_name=profile.full_name if profile else None,
+        display_name=profile.display_name if profile else None,
     )
 
 

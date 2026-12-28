@@ -11,6 +11,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.models import models
@@ -109,9 +110,7 @@ _CURSOR_NOTE = "Fee tracked when you add the subscription. Remaining usage is sh
 def _person(user: Optional[models.User]) -> Optional[SubscriptionPerson]:
     if user is None:
         return None
-    return SubscriptionPerson(
-        id=str(user.id), name=user.full_name or user.username or str(user.id)
-    )
+    return SubscriptionPerson(id=str(user.id), name=member_name(user))
 
 
 def _sign_in_state(

@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 
 MAX_DECISION_EVENTS = 500
@@ -96,7 +97,7 @@ class CRUDExtensionDecisionEvent:
         """
         event, user = models.ExtensionDecisionEvent, models.User
         statement = (
-            select(event, user.username, user.full_name)
+            select(event, member_label(user))
             .outerjoin(user, user.id == event.decided_by_user_id)
             .where(event.account_id == account_id)
             .order_by(event.created_at.desc(), event.id.desc())
@@ -125,9 +126,9 @@ class CRUDExtensionDecisionEvent:
                 "content_scope": row.content_scope,
                 "note": row.note,
                 "decided_by_user_id": row.decided_by_user_id,
-                "decided_by": full_name or username,
+                "decided_by": name,
             }
-            for row, username, full_name in db.execute(statement).all()
+            for row, name in db.execute(statement).all()
         ]
 
 

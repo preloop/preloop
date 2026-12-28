@@ -27,6 +27,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.jwt import authenticate_runtime_bearer_token
 from preloop.api.loop_safety import run_db_off_loop
@@ -308,9 +309,7 @@ def _create_note(
         )
 
     note_id = operator_notes.new_note_id()
-    author_display = (
-        current_user.full_name or current_user.username or current_user.email
-    )
+    author_display = member_name(current_user)
     auth_method = _author_auth_method(db, request)
     ttl = payload.expires_in_seconds or operator_notes.DEFAULT_NOTE_TTL_SECONDS
     expires_at = now + timedelta(seconds=ttl)

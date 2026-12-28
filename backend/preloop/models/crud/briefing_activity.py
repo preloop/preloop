@@ -26,6 +26,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.models.crud import console_inbox
 from preloop.models.crud import overview_pulse as pulse
@@ -275,7 +276,7 @@ def _callers(read: Read, rows: list[Any]) -> dict[str, str]:
             for uid, name in read.db.execute(
                 select(
                     user.id,
-                    func.coalesce(func.nullif(user.full_name, ""), user.username),
+                    member_label(user),
                 ).where(
                     user.account_id == read.account,
                     user.is_active.is_(True),

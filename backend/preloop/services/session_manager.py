@@ -9,6 +9,7 @@ from typing import Dict, Optional
 from fastapi import WebSocket
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.models.models import User, Event
 from preloop.services.db_executor import run_db_async
 
@@ -87,7 +88,7 @@ class SessionManager:
             websocket=websocket,
             user_id=user.id if user else None,
             account_id=user.account_id if user else None,
-            username=user.username if user else None,
+            username=member_name(user) if user else None,
             fingerprint=fingerprint,
             ip_address=ip_address,
             user_agent=user_agent,
@@ -206,7 +207,7 @@ class SessionManager:
 
         session.user_id = user.id
         session.account_id = user.account_id
-        session.username = user.username
+        session.username = member_name(user)
 
         now = datetime.now(timezone.utc)
         activity = Event(
@@ -220,7 +221,7 @@ class SessionManager:
             user_agent=session.user_agent,
             event_data={
                 "connection_id": session.connection_id,
-                "username": user.username,
+                "username": session.username,
             },
         )
 

@@ -24,6 +24,7 @@ from starlette import status
 from starlette.requests import Request
 from starlette.responses import Response
 
+from preloop.models.crud.member_display import member_name
 from preloop.plugins.account_hooks import VISIBLE_MANAGED_AGENT, filter_viewable
 from preloop.services.member_scope import ensure_session_visible
 from preloop.services.talk_capabilities import plugin_reports_capability
@@ -3502,11 +3503,7 @@ async def _route_managed_agent_prompt(
         )
     else:
         history_session = _command_history_session(db, agent=agent, request=request)
-    author_display = (
-        getattr(current_user, "full_name", None)
-        or getattr(current_user, "username", None)
-        or getattr(current_user, "email", None)
-    )
+    author_display = member_name(current_user)
     if history_session is not None:
         crud_runtime_session_activity.log_agent_control_message(
             db,

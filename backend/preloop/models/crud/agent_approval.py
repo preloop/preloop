@@ -10,6 +10,7 @@ from sqlalchemy import Text, cast, func, select
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 
 MAX_AGENT_DECISION_EVENTS = 500
@@ -357,7 +358,7 @@ class CRUDAgentApproval:
         """
         event, user = models.AgentDecisionEvent, models.User
         statement = (
-            select(event, user.username, user.full_name, user.id)
+            select(event, member_label(user), user.id)
             .outerjoin(
                 user,
                 (user.id == event.decided_by_user_id)
@@ -380,9 +381,9 @@ class CRUDAgentApproval:
                 "blocked_versions": row.blocked_versions or [],
                 "note": row.note,
                 "decided_by_user_id": actor_id,
-                "decided_by": full_name or username,
+                "decided_by": name,
             }
-            for row, username, full_name, actor_id in db.execute(statement).all()
+            for row, name, actor_id in db.execute(statement).all()
         ]
 
     def sightings(

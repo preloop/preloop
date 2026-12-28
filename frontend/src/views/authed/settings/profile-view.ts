@@ -1,3 +1,4 @@
+import { memberName } from '../../../utils/member-name';
 import { SettingsSections, settingsStyles } from './settings-sections';
 import { isNewConsole } from '../../../utils/console-preferences';
 import { ConsoleStatus } from '../../../controllers/console-status';
@@ -259,7 +260,7 @@ export class ProfileView extends LitElement {
               <div class="avatar-section">
                 <user-avatar
                   .image=${this.user?.avatar_url || ''}
-                  .label=${this.user?.full_name || this.user?.username || ''}
+                  .label=${memberName(this.user) || ''}
                   .seed=${this.user?.username || ''}
                   .size=${80}
                 ></user-avatar>

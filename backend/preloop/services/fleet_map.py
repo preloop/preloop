@@ -13,6 +13,7 @@ from urllib.parse import quote
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth.key_scopes import is_mcp_only_api_key, is_single_purpose_api_key
 from preloop.models import crud, models
 from preloop.models.crud.fleet_map import (
@@ -378,7 +379,7 @@ def build_fleet_map(
         node(
             "user",
             row.id,
-            row.full_name or row.username,
+            member_name(row),
             f"/console/settings/users/{quote(str(row.id), safe='')}",
             avatar_url=_avatar(getattr(row, "avatar_url", None)),
         )

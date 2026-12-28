@@ -1,3 +1,4 @@
+import { memberName } from '../../utils/member-name';
 import '../../components/allowance-notice';
 import { feeDetails, feeComparison, feeStyles } from './subscription-fees';
 import '../../components/page-filters';
@@ -1547,8 +1548,7 @@ export class CostView extends AuthedElement {
     this.agentOwnerBySource = bySource;
     this.ownerAttributionAvailable = true;
     const list = users?.users || [];
-    this.fallbackOwner =
-      list.length === 1 ? list[0].username || list[0].email || null : null;
+    this.fallbackOwner = list.length === 1 ? memberName(list[0]) || null : null;
   }
 
   // Resolve a session's owner: prefer the backend-resolved agent_id, else

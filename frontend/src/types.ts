@@ -2846,6 +2846,7 @@ export interface DependencyResponse {
 
 // User Management Types
 export interface User {
+  display_name?: string | null;
   tool_set_name?: string | null;
   /** Account membership id, including for roles and audit attribution. */
   id: string;

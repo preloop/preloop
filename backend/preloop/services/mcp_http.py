@@ -21,6 +21,7 @@ from starlette.authentication import AuthCredentials, AuthenticationBackend
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from preloop.models.crud.member_display import member_name
 from preloop.models.crud.managed_agent_auth import ManagedAgentPrincipal
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.auth.jwt import get_user_from_token_if_valid
@@ -298,7 +299,10 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
             db, client_id=db_token.client_id
         )
         client_name = " ".join((client.client_name or "").split()) if client else ""
-        user_name = " ".join((user.full_name or "").split()) or user.username
+        user_name = member_name(user)
+        if len(user_name) > 140 and "@" in user_name:
+            # Keep the distinguishing address when the name is long.
+            user_name = user_name.rsplit(" (", 1)[-1].removesuffix(")")
         label = f"{(client_name or 'MCP client')[:100]}, signed in as {user_name[:140]}"
         result = self._build_auth_result(token, user, oauth_caller_name=label)
         if result is not None:

@@ -4,6 +4,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.models import models
 from preloop.models.crud import approval_readiness as crud_readiness
 from preloop.models.crud import crud_approval_workflow, crud_chat
@@ -129,9 +130,9 @@ def describe_readiness(
     # A route that names approvers takes a decision from nobody else.
     routed = bool(workflow.approver_user_ids or workflow.approver_team_ids)
     deciders = [user for user in permitted if not routed or user.id in recipient_ids]
-    result.deciders = [user.full_name or user.username for user in deciders]
+    result.deciders = [member_name(user) for user in deciders]
     recipients = [user for user in users if user.id in recipient_ids]
-    result.recipients = [user.full_name or user.username for user in recipients]
+    result.recipients = [member_name(user) for user in recipients]
     destinations: set[str] = set()
     target = resolve_webhook_target(workflow)
     if target:

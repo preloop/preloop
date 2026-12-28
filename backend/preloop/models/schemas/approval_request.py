@@ -28,7 +28,11 @@ from preloop.utils.approval_origin import (
 _NOTIFICATION_DETAIL = re.compile(
     r"^(Notification via (?:Slack channel|Slack DM|\S+))(?: to (.+))? \(([^)]+)\)$"
 )
-_VOTE_DETAIL = re.compile(r"^(Approved|Declined) by (\S+)(.*)$")
+_VOTE_DETAIL = re.compile(
+    r"^(Approved|Declined) by .+?((?: \(\d+(?:/\d+| decline\(s\))\))?"
+    r"(?: via [\w-]+)?)$",
+    re.DOTALL,
+)
 _EMAIL_RE = re.compile(r"[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}", re.IGNORECASE)
 _UUID_RE = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
@@ -73,6 +77,9 @@ def public_event_detail(event_type: str, detail: str) -> str:
     UUID-shaped text is stripped.
     """
     text = detail or ""
+    if event_type == "approval_requested":
+        # Token holders cannot look up the caller on the private timeline.
+        text = text.partition(" from agent '")[0]
     if event_type == "notification_sent":
         match = _NOTIFICATION_DETAIL.match(text)
         if match:
@@ -85,7 +92,7 @@ def public_event_detail(event_type: str, detail: str) -> str:
     if event_type == "vote_received":
         match = _VOTE_DETAIL.match(text)
         if match:
-            action, _who, rest = match.group(1), match.group(2), match.group(3)
+            action, rest = match.groups()
             text = f"{action} by an approver{rest}"
     text = _UUID_RE.sub("[redacted]", text)
     return _EMAIL_RE.sub("[redacted]", text)

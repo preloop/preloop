@@ -17,6 +17,7 @@ from typing import Any, Literal, Optional
 from sqlalchemy import String, and_, case, cast, func, or_
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_directory
 from preloop.models import models
 from preloop.models.crud.console_read import report_memory
 from preloop.models.crud.api_usage import (
@@ -67,14 +68,17 @@ def _key_and_label(
     """Return the group key, its label expression and outer joins."""
     usage = models.ApiUsage
     if dimension == "person":
-        user = models.User
+        user = member_directory([account_id])
         return (
             cast(usage.user_id, String),
-            func.max(func.coalesce(user.full_name, user.username)),
+            func.max(user.c.display_name),
             [
                 (
                     user,
-                    and_(user.id == usage.user_id, user.account_id == usage.account_id),
+                    and_(
+                        user.c.id == usage.user_id,
+                        user.c.account_id == usage.account_id,
+                    ),
                 )
             ],
         )

@@ -1,3 +1,4 @@
+import { memberName } from './utils/member-name';
 import type { Role } from './types';
 import { orderedRoles, roleTitle } from './utils/role-label';
 import { REST_API_PREFIX } from './api-path';
@@ -309,7 +310,7 @@ export async function loadSubjectOptions(
         ...page.users.slice(0, SUBJECT_PAGE_SIZE).map((user) => ({
           kind: 'user' as const,
           id: user.id,
-          label: user.full_name || user.username || user.email || user.id,
+          label: memberName(user) || user.id,
         }))
       );
       skip += page.users.length;

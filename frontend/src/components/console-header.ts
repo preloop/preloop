@@ -1,3 +1,4 @@
+import { memberName } from '../utils/member-name';
 import { visibleLine, visibleText } from '../utils/visible-text';
 import {
   PersonalNotices,
@@ -2505,7 +2506,7 @@ export class ConsoleHeader extends LitElement {
               }
               <user-avatar
                 .image=${this._user?.avatar_url || ''}
-                .label=${this._user?.full_name || this._user?.username || ''}
+                .label=${memberName(this._user) || ''}
                 .seed=${this._user?.username || ''}
                 .size=${this.newFrame ? 28 : 32}
               ></user-avatar>
@@ -2519,14 +2520,12 @@ export class ConsoleHeader extends LitElement {
               <div class="user-info">
                 <user-avatar
                   .image=${this._user?.avatar_url || ''}
-                  .label=${this._user?.full_name || this._user?.username || ''}
+                  .label=${memberName(this._user) || ''}
                   .seed=${this._user?.username || ''}
                   .size=${40}
                   style="margin-right: 0.5rem"
                 ></user-avatar>
-                <div class="user-name">
-                  ${this._user?.full_name || this._user?.username}
-                </div>
+                <div class="user-name">${memberName(this._user)}</div>
                 <div class="user-email">${this._user?.email}</div>
               </div>
               <sl-divider></sl-divider>

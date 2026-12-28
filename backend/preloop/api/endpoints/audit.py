@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, computed_field
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import names_for_ids
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.models.crud import (
@@ -244,6 +245,7 @@ class AuditActorResponse(BaseModel):
     id: UUID
     username: str
     full_name: Optional[str] = None
+    display_name: str | None = None
 
 
 @router.get(
@@ -259,11 +261,18 @@ def list_audit_actors(
     """List display identities for the current account's audit filters."""
     from preloop.models.crud import crud_user
 
+    users = crud_user.get_by_account(
+        db, account_id=str(current_user.account_id), skip=skip, limit=limit
+    )
+    names = names_for_ids(db, [current_user.account_id], {user.id for user in users})
     return [
-        AuditActorResponse(id=user.id, username=user.username, full_name=user.full_name)
-        for user in crud_user.get_by_account(
-            db, account_id=str(current_user.account_id), skip=skip, limit=limit
+        AuditActorResponse(
+            id=user.id,
+            username=user.username,
+            full_name=user.full_name,
+            display_name=names.get(user.id),
         )
+        for user in users
     ]
 
 

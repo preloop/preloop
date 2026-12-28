@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, cast
 from uuid import UUID
 
+from preloop.models.crud.member_display import member_name
 from preloop.api.auth.permissions import has_permission
 from preloop.models import crud, models
 from preloop.models.crud import crud_account, crud_flow_execution, crud_flow_runner
@@ -643,7 +644,7 @@ def runner_group_key(runner: Any, by: str, owners: Dict[str, Any]) -> Tuple[str,
     owner = owners.get(str(runner.registered_by_user_id))
     if owner is None:
         return "none", "No owner"
-    return str(owner.id), str(owner.full_name or owner.username or owner.email)
+    return str(owner.id), member_name(owner)
 
 
 def runner_groups(
@@ -701,9 +702,7 @@ def runner_member(row: Any, user: Any, owners: Dict[str, Any]) -> Dict[str, Any]
     return {
         "id": row.id,
         "name": row.name,
-        "owner_name": (
-            (owner.full_name or owner.username or owner.email) if owner else None
-        ),
+        "owner_name": (member_name(owner) if owner else None),
         "owner_id": row.registered_by_user_id,
         "status": row.status,
         "paused": bool(row.paused),

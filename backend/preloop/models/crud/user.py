@@ -6,6 +6,7 @@ from typing import Any, Collection, List, Optional, cast
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import Query, Session
 
+from preloop.models.crud.member_display import named_users
 from preloop.models import models
 from .base import CRUDBase
 
@@ -295,13 +296,8 @@ class CRUDUser(CRUDBase[models.User]):
         """Fetch selected users from one account."""
         if not user_ids:
             return []
-        return (
-            db.query(models.User)
-            .filter(
-                models.User.account_id == account_id,
-                models.User.id.in_(user_ids),
-            )
-            .all()
+        return list(
+            db.scalars(named_users([account_id]).where(models.User.id.in_(user_ids)))
         )
 
     def get_by_account(

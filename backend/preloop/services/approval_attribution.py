@@ -33,6 +33,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -43,6 +44,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import (
+    INTERNAL_USERNAME,
+    member_name,
+    named_users,
+)
 from preloop.models import models
 from preloop.models.models.api_key import ApiKey
 from preloop.models.crud import crud_flow_execution
@@ -86,9 +92,30 @@ def visible_requester(
 def notification_caller(name: str | None, requester: str | None = None) -> str | None:
     """Keep the recorded member only when requester visibility was granted."""
     # The current display name can differ from the bounded OAuth label.
-    if not name or requester:
+    if not isinstance(name, str):
+        return None
+    client, separator, recorded = name.partition(", signed in as ")
+    if not separator:
         return name
-    return name.partition(", signed in as ")[0] or "Unidentified agent"
+    if requester:
+        if re.fullmatch(INTERNAL_USERNAME, recorded, re.I):
+            return f"{client}{separator}{requester}"
+        return name
+    return client or "Unidentified agent"
+
+
+def shared_caller(name: str | None) -> str | None:
+    """Shared destinations can repeat recorded names, never a profile or address."""
+    if not isinstance(name, str):
+        return None
+    client, separator, recorded = name.partition(", signed in as ")
+    if not separator:
+        return name
+    if re.fullmatch(INTERNAL_USERNAME, recorded, re.I):
+        return client
+    if "@" in recorded:
+        return client
+    return name
 
 
 def notification_callers(
@@ -294,6 +321,8 @@ def _account_ids(rows: Sequence[Any]) -> List[Any]:
 
 def _by_id_select(model: Any, ids: Sequence[Any], account_ids: Sequence[Any]):
     """``SELECT ... WHERE id IN (...)``, account-scoped when the model can be."""
+    if model is User:
+        return named_users(account_ids).where(User.id.in_(ids))
     statement = select(model).where(model.id.in_(ids))
     account_column = getattr(model, "account_id", None)
     if account_column is not None and account_ids:
@@ -398,12 +427,8 @@ def _decider_id(request: Any) -> Optional[uuid.UUID]:
 
 
 def _user_display_name(user: Any) -> Optional[str]:
-    """A person's name as surfaces show it: full name, else username, else email."""
-    for attribute in ("full_name", "username", "email"):
-        value = getattr(user, attribute, None)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
+    """Omit unavailable attribution instead of guessing an identity."""
+    return member_name(user, fallback="") or None
 
 
 def _apply_answered_by(rows: Sequence[Any], deciders: Dict[Any, Any]) -> None:

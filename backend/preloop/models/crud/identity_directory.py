@@ -5,13 +5,14 @@ Tenant callers use ``account_members`` and never receive sibling memberships.
 Account capacity continues to count User rows, independently of this directory.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, func, or_
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label, member_directory
 from preloop.models import models
 from preloop.models.crud.person import crud_person
 
@@ -28,6 +29,7 @@ class IdentityPresentation:
     avatar_url: str | None
     avatar_source: str | None
     identity_status: str
+    display_name: str | None = None
 
 
 class IdentityDirectory:
@@ -38,7 +40,15 @@ class IdentityDirectory:
     ) -> IdentityPresentation:
         """Display an explicit unavailable state without authorizing authentication."""
         person = crud_person.resolve_for_membership(db, membership_id=membership_id)
-        return self.profile_for_person(person)
+        profile = self.profile_for_person(person)
+        if profile.identity_status == "quarantined":
+            return profile
+        return replace(
+            profile,
+            display_name=db.scalar(
+                select(member_label(models.User)).where(models.User.id == membership_id)
+            ),
+        )
 
     @staticmethod
     def profile_for_person(person: models.Person) -> IdentityPresentation:
@@ -83,6 +93,7 @@ class IdentityDirectory:
                     models.Person.username.ilike(f"%{search}%"),
                     models.Person.email.ilike(f"%{search}%"),
                     models.Person.full_name.ilike(f"%{search}%"),
+                    models.User.full_name.ilike(f"%{search}%"),
                 )
             )
         if active_only:
@@ -244,10 +255,19 @@ class IdentityDirectory:
         """Load canonical profiles and role context in three queries per page."""
         if not membership_ids:
             return {}, {}
+        user = models.User
+        accounts = select(user.account_id).where(user.id.in_(membership_ids))
+        directory = member_directory(accounts)
         profiles = {
-            member_id: self.profile_for_person(person)
-            for member_id, person in db.query(models.User.id, models.Person)
-            .join(models.Person, models.Person.id == models.User.person_id)
+            member_id: replace(
+                self.profile_for_person(person),
+                display_name=label if person.identity_status != "quarantined" else None,
+            )
+            for member_id, person, label in db.query(
+                user.id, models.Person, directory.c.display_name
+            )
+            .join(directory, directory.c.id == user.id)
+            .join(models.Person, models.Person.id == user.person_id)
             .filter(models.User.id.in_(membership_ids))
             .all()
         }

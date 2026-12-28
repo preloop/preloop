@@ -22,6 +22,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, defer, load_only
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import crud, models
 from preloop.models.crud import oauth_mcp_connection, tool_sets
 from preloop.models.crud.access_request import digest
@@ -614,7 +615,7 @@ def _agent_rows(actor: models.User, agent_scope: Any) -> Any:
             c.mcp_server_count,
             c.reported_enrolled,
             c.cli_version,
-            u.username.label("reporter"),
+            member_label(u).label("reporter"),
             func.row_number()
             .over(
                 partition_by=c.managed_agent_id, order_by=[c.last_seen_at.desc(), c.id]
@@ -655,7 +656,7 @@ def _agent_rows(actor: models.User, agent_scope: Any) -> Any:
             a.agent_kind,
             case((local, a.enrolled_via), else_="shared").label("source"),
             case((local, a.lifecycle_state), else_="shared").label("state"),
-            u.username.label("owner"),
+            member_label(u).label("owner"),
             u.id.label("owner_id"),
             func.coalesce(r.device, case((local, a.enrollment_hostname))).label(
                 "device"

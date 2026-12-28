@@ -231,6 +231,7 @@ class AuthUserResponse(BaseModel):
     username: str
     email: EmailStr
     full_name: Optional[str] = None
+    display_name: str | None = None
     email_verified: bool
     email_verification_required: bool = Field(
         False,

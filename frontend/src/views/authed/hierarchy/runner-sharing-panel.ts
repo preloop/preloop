@@ -1,3 +1,4 @@
+import { memberName } from '../../../utils/member-name';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -249,7 +250,7 @@ export class RunnerSharingPanel extends LitElement {
         key: `user:${u.id}`,
         type: 'user' as const,
         id: u.id,
-        label: u.username || u.email || u.id,
+        label: memberName(u) || u.id,
       })),
     ];
   }

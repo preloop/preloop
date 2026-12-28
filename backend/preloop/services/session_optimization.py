@@ -23,6 +23,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.config import settings
 from preloop.models.crud import (
     crud_account,
@@ -1860,7 +1861,7 @@ class SessionOptimizationService:
             suggestion_title=request.suggestion_title,
             action_type=action.type,
             params=action.params,
-            applied_by=current_user.username,
+            applied_by=member_name(current_user),
             runtime_principal_id=summary.runtime_principal_id,
             baseline=baseline,
             result=result,

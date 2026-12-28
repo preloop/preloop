@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
+from preloop.models.crud.member_display import member_name
 from preloop.models import crud, models
 from preloop.models.crud import execution_refinalize as store
 from preloop.models.crud.execution_tool_evidence import inspection_summary
@@ -360,7 +361,7 @@ async def refinalize_execution(
     mark = {
         "at": datetime.now(timezone.utc).isoformat(),
         "user_id": str(actor.id),
-        "user_name": actor.full_name or actor.username,
+        "user_name": member_name(actor),
         "execution_id": str(execution.id),
         "outcome": "refinalized",
         "previous_status": execution.status,

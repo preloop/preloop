@@ -1,0 +1,23 @@
+/** Only the server knows about name collisions outside the current page. */
+interface Member {
+  display_name?: string | null;
+  full_name?: string | null;
+  username?: string | null;
+  email?: string | null;
+}
+
+export function chosenUsername(value?: string | null): string {
+  const name = value?.trim() || '';
+  return /^(member|sso)-[a-f0-9]{32}$/i.test(name) ? '' : name;
+}
+
+/** Prefer the authorized label. Older responses can contain generated aliases. */
+export function memberName(member?: Member | null): string {
+  return (
+    member?.display_name?.trim() ||
+    member?.full_name?.trim() ||
+    chosenUsername(member?.username) ||
+    member?.email?.trim() ||
+    ''
+  );
+}

@@ -1,3 +1,4 @@
+import { memberName } from '../../../utils/member-name';
 import '../access-directory';
 import {
   isNewConsole,
@@ -456,7 +457,7 @@ export class TeamManagementView extends LitElement {
 
   private memberName(userId: string): string {
     const user = this.users.find((u) => u.id === userId);
-    return user?.full_name || user?.username || user?.email || 'this member';
+    return memberName(user) || 'this member';
   }
 
   async handleRemoveMember(userId: string) {
@@ -853,7 +854,7 @@ export class TeamManagementView extends LitElement {
                       <div class="member-info">
                         <span class="member-name">
                           <a href=${userHref(member.user_id)}
-                            >${user?.full_name || user?.username || 'Identity unavailable'}</a
+                            >${memberName(user) || 'Identity unavailable'}</a
                           >
                         </span>
                         <span class="member-email">${user?.email || ''}</span>
@@ -896,7 +897,7 @@ export class TeamManagementView extends LitElement {
                 .map(
                   (user) => html`
                     <sl-option value=${user.id}>
-                      ${user.full_name || user.username || 'Identity unavailable'}
+                      ${memberName(user) || 'Identity unavailable'}
                       ${user.email ? `(${user.email})` : ''}
                     </sl-option>
                   `

@@ -219,7 +219,7 @@ def _dismissed_by(db: Session, request: models.ApprovalRequest) -> Optional[str]
     person = closed_by(request)
     if person is None:
         return None
-    return approval_user_label(db, str(request.account_id), person)
+    return approval_user_label(db, str(request.account_id), person, shared=True)
 
 
 def _ended_as(db: Session, request: models.ApprovalRequest) -> str:
@@ -240,6 +240,8 @@ def _to_public_request(
     from preloop.services.chat_approval_context import chat_requester
     from preloop.services.event_webhooks.approval_shim import resolve_webhook_target
 
+    from preloop.services.approval_attribution import shared_caller
+
     # Only a Slack webhook sends a token link alongside this recorded label.
     # Never resolve a member profile on the public page.
     target = resolve_webhook_target(
@@ -247,12 +249,19 @@ def _to_public_request(
     )
     agent_name = (
         chat_requester(
-            _text_or_none(getattr(approval_request, "managed_agent_name", None))
+            shared_caller(
+                _text_or_none(getattr(approval_request, "managed_agent_name", None))
+            )
         )
         if target and target[0] == "slack"
         else None
     )
-    review = policy_review(approval_request)
+    review = policy_review(
+        approval_request,
+        caller=shared_caller(
+            _text_or_none(getattr(approval_request, "managed_agent_name", None))
+        ),
+    )
     args = approval_request.tool_args
     args = args if isinstance(args, dict) else {}
     is_question = review is None and is_question_tool(

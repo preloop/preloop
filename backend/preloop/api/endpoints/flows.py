@@ -29,6 +29,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name
 from preloop.plugins.account_hooks import AuthorizationContext
 
 from preloop.api.auth import get_current_active_user
@@ -1815,9 +1816,7 @@ def get_flow_harness_options(
                 owner_id = runner.registered_by_user_id
                 if owner_id not in owners:
                     owner = crud_user.get(db, id=owner_id)
-                    owners[owner_id] = (
-                        (owner.full_name or owner.username) if owner else None
-                    )
+                    owners[owner_id] = member_name(owner) if owner else None
                 item["owner_name"] = owners[owner_id]
     return HarnessOptionsResponse.model_validate(result)
 
@@ -5408,8 +5407,7 @@ def _display_name(user: User) -> str:
     email, so the executions list says "Manual Run by Ada Lovelace" rather
     than repeating an opaque id.
     """
-    name = (getattr(user, "full_name", None) or "").strip()
-    return name or getattr(user, "username", None) or getattr(user, "email", "") or ""
+    return member_name(user, fallback="")
 
 
 def _reject_retired(flow: Any) -> None:

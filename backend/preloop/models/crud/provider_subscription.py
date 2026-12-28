@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session, aliased, defer
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.services.provider_plans import PLANS, match_label
 from preloop.services.subscription_fees import FeeLine, dates, fee_lines
@@ -855,7 +856,7 @@ def fees_for_range(
         models.User,
     )
     query = (
-        select(sub, seat, user.username)
+        select(sub, seat, member_label(user))
         .options(defer(seat.last_reading))
         .select_from(sub)
         .outerjoin(
@@ -963,7 +964,7 @@ def parent_overview(
 def assignment_options(db: Session, account_id: UUID) -> list[tuple[UUID, str]]:
     """Read only display names and IDs for the account member picker."""
     user = models.User
-    name = func.coalesce(func.nullif(user.full_name, ""), user.username)
+    name = member_label(user)
     return [
         (key, label)
         for key, label in db.execute(

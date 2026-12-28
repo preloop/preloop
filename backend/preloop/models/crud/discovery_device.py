@@ -25,6 +25,7 @@ from uuid import UUID
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_name, named_users
 from preloop.models import models
 from preloop.models.crud.agent_approval import HARNESS_AGENT_KINDS
 from preloop.models.crud.flow_runner import ONLINE_HEARTBEAT_TTL
@@ -78,7 +79,7 @@ def person_view(user: models.User) -> dict[str, Any]:
     """
     return {
         "id": user.id,
-        "name": user.full_name or user.username or user.email,
+        "name": member_name(user),
         "email": user.email,
         "claimed": False,
     }
@@ -345,7 +346,7 @@ class CRUDDiscoveryDevice:
             {
                 u.id: person_view(u)
                 for u in db.scalars(
-                    select(user).where(
+                    named_users([account_id]).where(
                         user.id.in_(everyone), user.account_id == account_id
                     )
                 )
@@ -1157,7 +1158,7 @@ class CRUDDiscoveryDevice:
         return {
             u.id: person_view(u)
             for u in db.scalars(
-                select(user).where(
+                named_users([account_id]).where(
                     user.id.in_(set(user_ids)), user.account_id == account_id
                 )
             )

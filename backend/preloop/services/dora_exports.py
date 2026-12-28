@@ -64,7 +64,7 @@ from preloop.models.models.mcp_server import MCPServer
 from preloop.models.models.runtime_session_activity import RuntimeSessionActivity
 from preloop.models.models.tool_access_rule import ToolAccessRule
 from preloop.models.models.tool_configuration import ApprovalWorkflow, ToolConfiguration
-from preloop.models.models.user import User
+from preloop.models.crud.member_display import names_for_account
 from preloop.services.flow_failure_category import FAILURE_STATUSES
 from preloop.services.kill_switch import KILL_SWITCH_ERROR_CLASS
 from preloop.services.upstream_errors import (
@@ -482,11 +482,8 @@ def _build_manifest(
 
 
 def _owner_names(db: Session, account_id: Any) -> dict[str, str]:
-    """user id -> username, for the owner column."""
-    rows = db.execute(
-        select(User.id, User.username, User.email).where(User.account_id == account_id)
-    ).all()
-    return {str(row[0]): (row[1] or row[2] or "") for row in rows}
+    """Map member IDs to display names for the owner column."""
+    return names_for_account(db, account_id)
 
 
 def _budget_policies(db: Session, account_id: Any) -> list[BudgetPolicy]:

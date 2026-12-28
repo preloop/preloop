@@ -11,6 +11,7 @@ from sqlalchemy import String, Uuid, cast, func, literal, or_, select, union_all
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_role, oauth_mcp_connection
 from preloop.models.crud.approval_workflow import MEMBER_RULE
@@ -310,9 +311,9 @@ def assignment_sources(
         sources.append(AssignmentSource("client", "Client binding", bound_id))
     if user_id:
         member = db.execute(
-            select(models.User.username, models.User.tool_set_id).where(
-                models.User.account_id == account_id, models.User.id == user_id
-            )
+            select(
+                member_label(models.User).label("username"), models.User.tool_set_id
+            ).where(models.User.account_id == account_id, models.User.id == user_id)
         ).first()
         if member and member.tool_set_id:
             sources.append(
@@ -365,7 +366,7 @@ def member_assignment_sources(
         return found
     user = models.User
     for user_id, name, set_id in db.execute(
-        select(user.id, user.username, user.tool_set_id).where(
+        select(user.id, member_label(user), user.tool_set_id).where(
             user.account_id == account_id,
             user.id.in_(user_ids),
             user.tool_set_id.is_not(None),
@@ -647,7 +648,10 @@ def bound_callers(db: Session, account_id: UUID) -> dict[UUID, list[str]]:
             callers.setdefault(set_id, []).append(name)
     clients = db.execute(
         select(
-            usage.tool_set_id, client.client_name, usage.client_id, models.User.username
+            usage.tool_set_id,
+            client.client_name,
+            usage.client_id,
+            member_label(models.User),
         )
         .join(models.User, models.User.id == usage.user_id)
         .outerjoin(client, client.client_id == usage.client_id)
@@ -659,7 +663,7 @@ def bound_callers(db: Session, account_id: UUID) -> dict[UUID, list[str]]:
                 f"{client_name or client_id} ({username})"
             )
     for model, label in (
-        (models.User, models.User.username),
+        (models.User, member_label(models.User)),
         (models.Team, models.Team.name),
         (models.ManagedAgent, models.ManagedAgent.display_name),
     ):
@@ -892,6 +896,7 @@ def assignment_choices(db: Session, account_id: UUID) -> list[dict[str, Any]]:
     choices = []
     callers: dict[str, tuple[type[Principal | models.ApiKey], Any]] = {
         **PRINCIPALS,
+        "users": (models.User, member_label(models.User)),
         "keys": (models.ApiKey, models.ApiKey.name),
     }
     for kind, (model, label) in callers.items():
@@ -943,6 +948,7 @@ def _callers(account_id: UUID) -> Any:
     model: Any
     for kind, (model, label) in {
         **PRINCIPALS,
+        "users": (models.User, member_label(models.User)),
         "keys": (models.ApiKey, models.ApiKey.name),
     }.items():
         owner = {

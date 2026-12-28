@@ -20,6 +20,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, defer
 
+from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.models.crud import upstream_connections
 from preloop.models.crud.extension_approval import decode_cursor, encode_cursor
@@ -709,7 +710,7 @@ def recent_calls(
             log.status,
             log.timestamp,
             log.resource_id,
-            models.User.username.label("actor"),
+            member_label(models.User).label("actor"),
         )
         .join(found, found.c.id == log.id)
         .outerjoin(

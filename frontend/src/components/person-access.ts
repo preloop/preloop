@@ -1,3 +1,4 @@
+import { chosenUsername } from '../utils/member-name';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -429,7 +430,7 @@ export class PersonAccess extends LitElement {
     const since = person.member_since;
     const parts = [
       person.email || null,
-      person.username ? '@' + person.username : null,
+      chosenUsername(person.username) ? '@' + person.username : null,
       since
         ? html`Member since
             <time datetime=${since} title=${formatLocalDateTime(since)}

@@ -20,6 +20,7 @@ from uuid import UUID
 from sqlalchemy import false, func, or_, select
 from sqlalchemy.orm import Session, lazyload
 
+from preloop.models.crud.member_display import member_name, named_users
 from preloop.models import models
 from preloop.models.crud.owner_consent import visible_approval
 from preloop.plugins import account_hooks
@@ -175,7 +176,7 @@ def _query(db: Session, scope: MapScope, kind: Kind) -> Any:
     if kind == "person":
         m, p = models.User, models.Person
         stmt = (
-            select(m)
+            named_users([account])
             .join(p, p.id == m.person_id)
             .where(
                 m.account_id == account,
@@ -393,17 +394,8 @@ def project(db: Session, scope: MapScope, kind: Kind, rows: list[Any]) -> list[M
     lane = KIND_LANE[kind]
     out: list[MapNode] = []
     if kind == "person":
-        people = {
-            p.id: p
-            for p in db.scalars(
-                select(models.Person).where(
-                    models.Person.id.in_([r.person_id for r in rows])
-                )
-            )
-        }
         for r in rows:
-            p = people.get(r.person_id)
-            name = (p and (p.full_name or p.username)) or "Member"
+            name = member_name(r)
             out.append(
                 MapNode(
                     node_id(kind, r.id),

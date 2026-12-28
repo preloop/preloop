@@ -614,7 +614,7 @@ def test_set_rule_and_inherited_client_assignment(
     assert result["assignments"] == [
         {
             "source": "member",
-            "label": test_user.username,
+            "label": test_user.full_name,
             "tool_set_id": str(saved.id),
             "tool_set_name": "Held refunds",
             "inherited": True,
@@ -634,7 +634,7 @@ def test_set_rule_and_inherited_client_assignment(
     assert runtime.decision(server.id, "refund")[0] == "require_approval"
     listed = admin_client.get("/api/v1/connected-mcp-clients").json()
     assert listed[0]["inherited_tool_sets"] == [
-        {"source": "member", "label": test_user.username, "name": "Held refunds"}
+        {"source": "member", "label": test_user.full_name, "name": "Held refunds"}
     ]
 
 
