@@ -37,6 +37,8 @@ export interface MCPServer {
   tool_prefix?: string | null;
   /** Tool name collisions (shadowed tools) and invalid tool names. */
   warnings?: string[];
+  /** Set when the server is a REST API that Preloop calls itself. */
+  rest_api?: { read_only: boolean; pending_review: number } | null;
 }
 
 @customElement('mcp-server-card')

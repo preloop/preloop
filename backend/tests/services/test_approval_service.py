@@ -1138,8 +1138,11 @@ class TestPostWebhookNotification:
         sample_approval_request,
         sample_approval_workflow,
     ):
-        """A Slack-shaped message is queued for delivery."""
+        """The legacy Slack URL receives the recorded label after escalation."""
         captured = self._queue(monkeypatch)
+        label = "Example client, signed in as Member A"
+        sample_approval_request.managed_agent_name = label
+        sample_approval_request.escalation_triggered_at = datetime.utcnow()
 
         with patch.object(approval_service, "update_approval_request") as mock_update:
             result = await approval_service.post_webhook_notification(
@@ -1147,7 +1150,8 @@ class TestPostWebhookNotification:
             )
 
         assert result is True
-        assert "blocks" in captured["payload"]
+        assert label in captured["payload"]["text"]
+        assert label in str(captured["payload"]["blocks"])
         assert captured["subject_id"] == sample_approval_request.id
         # webhook_posted_at is stamped by the worker on real delivery, not here.
         assert not mock_update.called

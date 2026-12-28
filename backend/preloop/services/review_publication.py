@@ -88,12 +88,30 @@ _STOCK_REACTION_SECTIONS = {
 }
 
 
+def _reaction_step_end(template: str, start: int) -> int:
+    """Find the same boundary for both preset recognition and prompt editing."""
+    if start < 0:
+        return -1
+    completion = template.find("**Step 8.2: Record Completion", start)
+    if completion >= 0:
+        return completion
+
+    # Before Step 8.2 was introduced, the guidelines followed Step 8.1.
+    # Stop at its final sentence so any instructions after it survive.
+    last_line = "Only remove the reaction; the review was already submitted in Phase 4."
+    end = template.find(last_line, start)
+    if end < 0:
+        return -1
+    end += len(last_line)
+    return end + 2 if template.startswith("\n\n", end) else end
+
+
 def _stock_reactions(template: str) -> bool:
     """Do both reaction sections still match a shipped reviewer preset?"""
     start = template.find("PHASE 0:")
     read = template.find("PHASE 1:", start)
     finish = template.find("PHASE 8:")
-    result = template.find("**Step 8.2: Record Completion", finish)
+    result = _reaction_step_end(template, finish)
     if not 0 <= start < read < finish < result:
         return False
     sections = "\n".join(
@@ -178,7 +196,7 @@ def _without_reaction_steps(template: str) -> str:
     if 0 <= start < end:
         template = template[:start] + template[end:]
     start = template.find("PHASE 8:")
-    end = template.find("**Step 8.2: Record Completion", start)
+    end = _reaction_step_end(template, start)
     if 0 <= start < end:
         template = template[:start] + "PHASE 8: COMPLETE REVIEW\n\n" + template[end:]
     return template

@@ -422,6 +422,17 @@ class Settings(BaseSettings):
             "192.168.1.0/24 or 127.0.0.0/8."
         ),
     )
+    rest_api_allowed_cidrs: str = Field(
+        "",
+        description=(
+            "Comma-separated CIDRs a REST API service or its OpenAPI address "
+            "may use beyond the public internet (REST_API_ALLOWED_CIDRS). Empty "
+            "refuses loopback and private addresses, including hostnames that "
+            "resolve there. Plain http is accepted only for a listed range. "
+            "Link-local addresses, which include cloud metadata services, are "
+            "always refused. Preloop Cloud leaves this empty."
+        ),
+    )
     PROMPTS_FILE: str = Field(
         "backend/preloop/prompts.yaml",
         description="Path to the prompts YAML file",

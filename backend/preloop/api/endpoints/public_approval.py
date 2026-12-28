@@ -92,6 +92,7 @@ class ApprovalRequestPublic(BaseModel):
     # Keep the response shape for older clients. Only the authenticated read
     # supplies the call arguments.
     tool_args: dict
+    managed_agent_name: Optional[str] = None
     rule_draft_eligible: bool = False
     agent_reasoning: Optional[str]
     external_url: Optional[str] = None
@@ -236,7 +237,21 @@ def _to_public_request(
 ) -> ApprovalRequestPublic:
     """Build the token-page payload, redacting secrets and identities."""
     from preloop.services.approval_review import policy_review
+    from preloop.services.chat_approval_context import chat_requester
+    from preloop.services.event_webhooks.approval_shim import resolve_webhook_target
 
+    # Only a Slack webhook sends a token link alongside this recorded label.
+    # Never resolve a member profile on the public page.
+    target = resolve_webhook_target(
+        getattr(approval_request, "approval_workflow", None)
+    )
+    agent_name = (
+        chat_requester(
+            _text_or_none(getattr(approval_request, "managed_agent_name", None))
+        )
+        if target and target[0] == "slack"
+        else None
+    )
     review = policy_review(approval_request)
     args = approval_request.tool_args
     args = args if isinstance(args, dict) else {}
@@ -261,6 +276,7 @@ def _to_public_request(
             approval_request.tool_name, args, approval_request.rule_context
         ),
         tool_args={},
+        managed_agent_name=agent_name or None,
         rule_draft_eligible=not is_question and _rule_draft_eligible(approval_request),
         agent_reasoning=None if review else approval_request.agent_reasoning,
         execution_notice=_text_or_none(

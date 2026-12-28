@@ -23,7 +23,9 @@ from preloop.services.mcp_catalogue import (
     CatalogueTool,
     catalogue_store,
 )
+from preloop.models.schemas.rest_api import REST_TRANSPORT, RestSource
 from preloop.services.mcp_tool_collisions import recompute_and_audit
+from preloop.services.rest_api.service import refresh
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +96,7 @@ async def scan_mcp_server_tools(
 
     Raises:
         ValueError: If server not found
+        RestApiError: If the document of a REST API cannot be read
     """
     # Get MCP server from database using CRUD layer
     mcp_server = crud_mcp_server.get(db, id=mcp_server_id)
@@ -101,6 +104,12 @@ async def scan_mcp_server_tools(
         raise ValueError(f"MCP server not found: {mcp_server_id}")
 
     logger.info("Scanning MCP server: id=%s", mcp_server_id)
+
+    if mcp_server.transport == REST_TRANSPORT:
+        # A refresh only marks differences. Publishing them needs a review, and
+        # an unreadable document does not make the API itself unhealthy.
+        await refresh(db, mcp_server, RestSource())
+        return crud_mcp_tool.get_by_server(db, server_id=mcp_server_id)
 
     try:
         # Get client from pool

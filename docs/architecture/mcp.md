@@ -169,18 +169,30 @@ together. Delivery links carry no decision token.
 
 An individual tool proposal binds the selected tool identities, ordered rules,
 defaults and approval routes. A caller proposal also compares saved and proposed
-access for that caller. Changes to other tools can proceed independently.
+access for that caller. The preview includes all rules. New conditional
+proposals on the same tool can apply in either order when their conditions
+are independent. Edits track the original rule by ID. A change to that rule
+still causes a conflict.
 Broader imports and older proposals without this evidence still need their
 original base. Declining with a reason records it in the proposal and audit
 log and emails the proposer when their notification settings allow it.
 
 For a caller rule in conflict, **Request an update** declines the old
 proposal and keeps the feedback in the proposer's list until expiry or
-resubmission. The original proposer can replace a live conflict or a requested
-update with `POST /api/v1/policies/proposals/{pid}/resubmit`. The console
-route locks the original, rechecks permissions and validates the saved change
-against current rules. It queues a new proposal and retires any live conflict
-in one transaction. The new proposal needs independent approval.
+resubmission. For a new rule or an unchanged original, the proposer can
+submit the saved change with `POST /api/v1/policies/proposals/{pid}/resubmit`.
+
+When the original rule has changed, **Reopen the rule** loads its current
+revision and prefills the proposed edit. After checking the edit, the
+proposer sends `POST /api/v1/policies/proposals` with the old proposal ID in
+`replaces` and the current `rule_revision` in `scoped_rule` or `member_rule`.
+A stale revision returns 409 and leaves the original proposal intact.
+If the rule is gone, neither recovery action is available. The proposer can
+check the remaining rules and start a new proposal.
+
+Both routes lock the original proposal, recheck permissions and validate
+the change against current rules. They queue a new proposal and retire any
+live conflict in one transaction. The new proposal needs independent approval.
 
 A batch of tool edits shares one proposal, expiry and decision. General
 rules use the policy import transaction. Caller rules use one explicit list
@@ -211,6 +223,16 @@ action spans several steps or the agent wants to give context first.
 
 Related: [Safety Layer](../guide/concepts/safety-layer.md),
 [Policy-as-Code](../guide/concepts/policy-as-code.md).
+
+## REST APIs as tools
+
+A server with transport `rest-api` has no MCP server behind it.
+`rest_api_operation` holds what the API document offers. A review publishes the
+selected operations as ordinary `mcp_tool` rows, and `RestApiClient` replaces the
+MCP session as the last hop. Rules, approvals, tool sets, credentials and audit
+do not know the difference. The published definition, the read-only switch and
+the address are checked again right before the request is sent. See
+[REST APIs as tools](../guide/tools/rest-api.md) for setup and limits.
 
 ## MCP Implementation
 The MCP server is implemented directly within the FastAPI application using a custom

@@ -1277,6 +1277,7 @@ export class ToolsEditorComponent extends LitElement {
         oauth: 'Provider sign-in',
         bearer: 'API key',
         api_key: 'API key',
+        basic: 'Username and password',
         none: 'No authentication',
       } as Record<string, string>
     )[server.auth_type];
@@ -1313,7 +1314,17 @@ export class ToolsEditorComponent extends LitElement {
         }
         ${server.created_at ? html` · ${formatAbsoluteTime(server.created_at)}` : nothing}
         ${server.tool_prefix ? html` · Tool prefix <code>${server.tool_prefix}_</code>` : nothing}
+        ${server.rest_api ? ` · REST API${server.rest_api.read_only ? ', read-only' : ''}` : nothing}
       </p>
+      ${
+        server.rest_api?.pending_review
+          ? html`<p class="problem" data-testid="rest-api-pending">
+              ${server.rest_api.pending_review === 1 ? '1 operation' : `${server.rest_api.pending_review} operations`}
+              in the API document changed. Agents keep the reviewed ones until
+              you choose Edit connection and save.
+            </p>`
+          : nothing
+      }
       ${server.status === 'error' && !incompleteSignIn(server) ? html`<p class="problem">${serverProblem(server) || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
       ${
         readOnly ||
