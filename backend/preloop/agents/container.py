@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable, Any, Dict, List, Optional
 
 import aiodocker
+import aiohttp
 from aiodocker.exceptions import DockerError
 
 from preloop.agents.docker_lifecycle import (
@@ -1466,6 +1467,8 @@ class ContainerAgentExecutor(AgentExecutor):
         self._k8s_clusters: Dict[str, _KubernetesClients] = {}
         self._k8s_cluster = "primary"
         self._k8s_bound_job: Optional[str] = None
+        # Its server, which outlives the client connections and a swap.
+        self._k8s_host: Optional[str] = None
         #: Set by the orchestrator when it has no record of an earlier attempt
         #: at this launch. Such a launch may proceed while a cluster is down.
         self.launch_is_first = False
@@ -1647,9 +1650,7 @@ class ContainerAgentExecutor(AgentExecutor):
             if job_name is not None and job_name != self._k8s_bound_job:
                 await self._bind_existing_job(job_name)
             if not self._k8s_initialized:
-                self._use_kubernetes_clients(
-                    await self._cluster_clients(self._k8s_cluster)
-                )
+                await self._reopen_current_cluster()
 
     async def _load_kubernetes_clients(
         self, kubeconfig: Optional[str]
@@ -1701,9 +1702,28 @@ class ContainerAgentExecutor(AgentExecutor):
 
     async def _bind_job_to_cluster(self, job_name: str, cluster: str) -> None:
         """Act on one cluster from now on; it is the only one with this Job."""
-        self._use_kubernetes_clients(await self._cluster_clients(cluster))
+        clients = await self._cluster_clients(cluster)
+        self._use_kubernetes_clients(clients)
         self._k8s_cluster = cluster
+        self._k8s_host = clients.api.configuration.host
         self._k8s_bound_job = job_name
+
+    async def _reopen_current_cluster(self) -> None:
+        """Connect to the cluster this executor last worked on, or the primary.
+
+        The two kubeconfigs may have been swapped since, so the server decides
+        which of them is that cluster, not its earlier name.
+        """
+        clients = await self._cluster_clients(self._k8s_cluster)
+        if self._k8s_host not in (None, clients.api.configuration.host):
+            other = (
+                PRIMARY_CLUSTER if self._k8s_cluster == NEXT_CLUSTER else NEXT_CLUSTER
+            )
+            candidate = await self._cluster_clients(other)
+            if candidate.api.configuration.host == self._k8s_host:
+                clients = candidate
+                self._k8s_cluster = other
+        self._use_kubernetes_clients(clients)
 
     async def _bind_existing_job(self, job_name: str) -> bool:
         """Find the cluster that has a Job and bind this executor to it.
@@ -3163,10 +3183,30 @@ class ContainerAgentExecutor(AgentExecutor):
             if e.status == 404:
                 self.logger.warning(f"Job {job_name} not found")
                 return AgentStatus.FAILED
+            if next_kubeconfig():
+                return self._status_unknown(job_name, e)
             self.logger.error(
                 f"Failed to get status for Job {job_name}: {type(e).__name__}"
             )
             return AgentStatus.FAILED
+        except (aiohttp.ClientError, OSError) as e:  # OSError covers timeouts
+            if not next_kubeconfig():
+                raise
+            return self._status_unknown(job_name, e)
+
+    def _status_unknown(self, job_name: str, error: Exception) -> AgentStatus:
+        """Keep a run going when its cluster stopped answering status reads.
+
+        The Job is looked up again next time, in case the kubeconfig changed.
+        """
+        self._k8s_bound_job = None
+        self.logger.warning(
+            "Could not read the status of Job %s on the %s execution cluster: %s",
+            job_name,
+            self._k8s_cluster,
+            type(error).__name__,
+        )
+        return AgentStatus.RUNNING
 
     @staticmethod
     def _format_kubernetes_pod_wait_message(pod: Any) -> str:

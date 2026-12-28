@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
+import aiohttp
 import pytest
 from kubernetes_asyncio.client.rest import ApiException
 
@@ -285,6 +286,34 @@ async def test_unanswered_lookup_recovers_on_the_same_executor(clusters):
     assert executor.start_observed is True
 
 
+@pytest.mark.parametrize(
+    "error",
+    [ApiException(status=503), ApiException(status=401), aiohttp.ClientError()],
+)
+async def test_bound_cluster_that_stops_answering_does_not_fail_the_run(
+    clusters, monkeypatch, error
+):
+    executor = _executor()
+    await _launch(executor)
+    clusters.old.down = error
+    assert await executor.get_status(JOB) == AgentStatus.RUNNING
+    assert await executor.get_status(JOB) == AgentStatus.RUNNING
+    clusters.old.down = None
+    clusters.old.add(succeeded=1)
+    assert await executor.get_status(JOB) == AgentStatus.SUCCEEDED
+    del clusters.old.jobs[JOB]
+    assert await executor.get_status(JOB) == AgentStatus.FAILED
+
+    # With one cluster nothing changes.
+    monkeypatch.delenv("PRELOOP_EXECUTION_NEXT_KUBECONFIG")
+    clusters.old.down = error
+    if isinstance(error, ApiException):
+        assert await _executor().get_status(JOB) == AgentStatus.FAILED
+    else:
+        with pytest.raises(aiohttp.ClientError):
+            await _executor().get_status(JOB)
+
+
 async def test_same_server_twice_is_not_evidence(clusters):
     """A half-applied swap must not make the unlisted cluster's runs fail."""
     clusters.files["/x/next"] = clusters.old
@@ -370,6 +399,16 @@ async def test_publication_removes_and_verifies_on_the_agents_cluster(clusters):
     await executor.aclose()
     await executor._init_kubernetes_clients()
     assert executor._k8s_batch_api is clusters.new
+
+
+async def test_verifier_stays_with_the_agent_across_a_swap(clusters):
+    executor = _executor()
+    await _launch(executor)
+    clusters.files.update({"/x/kubeconfig": clusters.new, "/x/next": clusters.old})
+    await remove_owned_publication_runtime(executor, JOB, EXECUTION)
+    await executor.aclose()
+    await executor._init_kubernetes_clients()
+    assert executor._k8s_batch_api is clusters.old
 
 
 async def test_unanswered_lookup_blocks_publication(clusters):
