@@ -24,7 +24,8 @@ _WORD = re.compile(r"[a-z0-9]+")
 _STOP = frozenset(
     "a an and any are as at be by can could do does for from get have how i if in "
     "into is it me my need of on or our please preloop should so some that the "
-    "their them there this to up us use want we what when where which who will "
+    "their them then there they this to up us use want we what when where which "
+    "who will "
     "with would you your".split()
 )
 
@@ -36,8 +37,8 @@ class Needs(BaseModel):
     feature: str
 
 
-class Capability(BaseModel):
-    """One thing the product does, in plain words."""
+class Feature(BaseModel):
+    """Something a person can use, as the agent and the card name it."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     id: str = Field(pattern=r"^[a-z][a-z0-9-]*$")
@@ -45,18 +46,27 @@ class Capability(BaseModel):
     summary: str = Field(max_length=200)
     # What it does and does not do, where the summary leaves two readings.
     exactly: str | None = Field(default=None, max_length=300)
-    since: str = Field(pattern=r"^\d+\.\d+\.\d+$")
     words: tuple[str, ...] = ()
     needs: Needs | None = None
+    # The operator's switch that turns it on, by its id in ``server_switches``.
+    switch: str | None = None
     setup: str | None = None
     start: str | None = None
     # The shipped preset the start form opens with, by its id.
     preset: str | None = None
     open: str | None = None
+    docs: tuple[str, ...] = ()
+
+
+class Capability(Feature):
+    """One thing the product does, in plain words."""
+
+    since: str = Field(pattern=r"^\d+\.\d+\.\d+$")
     actions: tuple[str, ...] = ()
     destinations: tuple[str, ...] = ()
-    docs: tuple[str, ...] = ()
     areas: tuple[str, ...] = ()
+    # What people ask for by itself, though it lives inside this capability.
+    parts: tuple[Feature, ...] = ()
 
 
 class Boundary(BaseModel):
@@ -112,9 +122,23 @@ def catalogue() -> Catalogue:
 
 
 @cache
-def capabilities() -> Mapping[str, Capability]:
-    """Index the capabilities by id."""
-    return {item.id: item for item in catalogue().capabilities}
+def capabilities() -> Mapping[str, Feature]:
+    """Index the capabilities and their parts by id, each part after its whole.
+
+    A part opens where its capability does and needs the same plan, unless it
+    says otherwise.
+    """
+    found: dict[str, Feature] = {}
+    for item in catalogue().capabilities:
+        found[item.id] = item
+        for part in item.parts:
+            found[part.id] = part.model_copy(
+                update={
+                    "needs": part.needs or item.needs,
+                    "open": part.open or item.open,
+                }
+            )
+    return found
 
 
 @cache
@@ -161,7 +185,9 @@ def _tokens(text: str) -> list[str]:
     for word in _WORD.findall(text.lower()):
         if word in _STOP:
             continue
-        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        if len(word) > 4 and word.endswith("ies"):
+            word = word[:-3] + "y"
+        elif len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
             word = word[:-1]
         if word not in found:
             found.append(word)
@@ -191,7 +217,7 @@ def _top(scored: Iterable[tuple[int, str]]) -> list[str]:
 
 
 def find_capabilities(query: str) -> list[str]:
-    """Rank capabilities by their name, search words and summary."""
+    """Rank capabilities and their parts by name, search words and summary."""
     words = _tokens(query)
     if not words:
         return []
@@ -208,8 +234,92 @@ def find_capabilities(query: str) -> list[str]:
             ),
             item.id,
         )
-        for item in catalogue().capabilities
+        for item in capabilities().values()
     )
+
+
+# What a sentence that sets a limit is written with.
+_LIMIT = re.compile(r"\b(?:no|not|never|cannot|only|without)\b", re.I)
+
+
+def _excluded(item: Feature, words: set[str]) -> bool:
+    """Whether the feature's own text says that it does not do this."""
+    for sentence in (item.exactly or "").split(". "):
+        shared = len(words & set(_tokens(sentence)))
+        if shared >= 2 and shared * 2 >= len(words) and _LIMIT.search(sentence):
+            return True
+    return False
+
+
+def certain(text: str) -> list[str]:
+    """Name the features that a few words describe almost completely.
+
+    Used where a mistake would be read as a fact. At least two words and three
+    quarters of them must be in the name, the search words or the summary, and
+    the feature must not exclude the same thing itself. Best first.
+    """
+    words = set(_tokens(text))
+    if len(words) < 2:
+        return []
+    found = []
+    for item in capabilities().values():
+        known = set(_tokens(" ".join([item.title, *item.words, item.summary])))
+        shared = len(words & known)
+        if shared >= 2 and shared * 4 >= len(words) * 3 and not _excluded(item, words):
+            found.append((-shared, item.id))
+    return [key for _, key in sorted(found)]
+
+
+def documented_parts(keys: Iterable[str]) -> list[str]:
+    """Name the parts whose own documentation is among these pages."""
+    wanted = set(keys)
+    return [
+        part.id
+        for item in catalogue().capabilities
+        for part in item.parts
+        if wanted.intersection(part.docs)
+    ]
+
+
+def named_pages(text: str) -> list[str]:
+    """List the pages whose title or headings hold every word of a request."""
+    words = set(_tokens(text))
+    if len(words) < 2:
+        return []
+    return [
+        page.id
+        for page in pages().values()
+        if any(words <= set(_tokens(name)) for name in (page.title, *page.headings))
+    ][:TOP]
+
+
+def named_operations(text: str, titles: Mapping[str, str]) -> list[str]:
+    """List the operations whose title holds every word of a request."""
+    words = set(_tokens(text))
+    if len(words) < 2:
+        return []
+    return [key for key, title in titles.items() if words <= set(_tokens(title))][:TOP]
+
+
+def related(text: str, names: Iterable[tuple[str, str]]) -> list[str]:
+    """Keep the findings whose name holds at least half of a request's words.
+
+    Wider than ``named_pages``: a finding like this may be what was asked for,
+    so somebody has to look. A single shared word says nothing.
+
+    Args:
+        text: The words of the request.
+        names: Ids with their title, and headings if there are any, best first.
+
+    Returns:
+        At most three ids, in the given order.
+    """
+    words = set(_tokens(text))
+    return [
+        key
+        for key, name in names
+        if (shared := len(words & set(_tokens(name)))) >= 2 and shared * 2 >= len(words)
+    ][:3]
 
 
 @cache

@@ -6,7 +6,7 @@ bounded by that index range and by the thirty minutes a step lives.
 """
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -170,6 +170,29 @@ def public_issues(db: Session, repository: str) -> models.PublicIssueList | None
         select(models.PublicIssueList)
         .filter_by(repository=repository)
         .execution_options(populate_existing=True)
+    )
+
+
+def agent_in_use(db: Session) -> bool:
+    """Whether somebody talked with the Preloop agent in the last week.
+
+    Stops at the first match: accounts with the agent on, then the
+    conversations of each one's own host.
+    """
+    host, thread = models.AgentSettings, models.FlowConversation
+    recent = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=7)
+    return bool(
+        db.scalar(
+            select(1)
+            .select_from(host)
+            .join(
+                thread,
+                (thread.flow_id == host.flow_id)
+                & (thread.account_id == host.account_id),
+            )
+            .where(host.enabled.is_(True), thread.created_at > recent)
+            .limit(1)
+        )
     )
 
 

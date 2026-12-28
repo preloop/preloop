@@ -38,9 +38,11 @@ from preloop.services import (
     agent_setup,
     agent_tool_text,
     capabilities,
+    server_switches,
 )
 from preloop.services.agent_reads import scan_text
 from preloop.services.console_destinations import DestinationSpec, registry
+from preloop.services.instance_service import is_hosted_instance
 from preloop.services.operation_classifier import CORE_ROUTES
 from preloop.tools.builtin_defs import BRIDGE_SCHEMAS
 
@@ -153,6 +155,9 @@ def _internal(text: str, typed: str) -> bool:
     said = typed.casefold()
     found = [match[0] for match in _INTERNAL.finditer(text)]
     found += [word for word in _WORD.findall(text) if word in _IDS]
+    if is_hosted_instance():
+        # Nobody who reads the answer on Preloop Cloud could change a setting.
+        found += server_switches.named(text)
     return any(term.casefold() not in said for term in found)
 
 

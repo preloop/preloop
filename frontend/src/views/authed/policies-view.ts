@@ -13,7 +13,10 @@ import {
 import '../../components/rule-directory';
 import type { ConsoleShell } from './console-shell';
 import '../../components/discovery-rule-form';
+import type { RulePanels } from './rule-panels';
 import './rule-panels';
+import { mounted } from '../../components/agent-fill';
+import type { FormRequest } from '../../services/console-form';
 import {
   hasFileDraft,
   discardFileDraft,
@@ -1014,6 +1017,15 @@ export class PoliciesView extends LitElement {
     this._loading = false;
     return true;
   }
+  /** Open a form of one of the Rules tabs for the person. */
+  async openConsoleForm(request: FormRequest): Promise<void> {
+    const panels = await mounted(() =>
+      this.renderRoot.querySelector<RulePanels>('rule-panels')
+    );
+    if (panels && !request.signal.aborted)
+      await panels.openConsoleForm(request);
+  }
+
   connectedCallback() {
     super.connectedCallback();
     this.shell = this.closest<ConsoleShell>('console-shell');

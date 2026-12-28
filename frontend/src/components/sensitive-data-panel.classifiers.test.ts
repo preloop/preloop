@@ -15,6 +15,7 @@ import sinon from 'sinon';
 import { parse } from 'yaml';
 import './sensitive-data-panel.ts';
 import type { SensitiveDataPanel } from './sensitive-data-panel';
+import { noteEdition, resetRunLocation } from '../utils/run-location';
 
 const POLICY = `version: "1.0"
 sensitive_data:
@@ -118,6 +119,42 @@ describe('sensitive-data-panel classifiers', () => {
 
   const $ = <T extends Element>(el: SensitiveDataPanel, selector: string) =>
     el.shadowRoot!.querySelector<T>(selector)!;
+
+  it('starts one new classifier, goes to its name and reuses an empty one', async () => {
+    const el = await mount();
+    await el.addClassifier();
+    await el.addClassifier();
+    const names = el.shadowRoot!.querySelectorAll<HTMLInputElement>(
+      '[data-testid="classifier-name"]'
+    );
+    expect([...names].map((input) => input.value)).to.deep.equal([
+      'program_secrets',
+      '',
+    ]);
+    expect(el.shadowRoot!.activeElement).to.equal(names[1]);
+    // It is a draft on this page. Nothing was sent.
+    expect(calls.every((call) => call.body === null)).to.equal(true);
+  });
+
+  it('names the setting only where the reader can change it', async () => {
+    const { enabled } = STATUS;
+    STATUS.enabled = false;
+    try {
+      const text = async () =>
+        $(await mount(), '#sd-classifiers + .hint').textContent!.replace(
+          /\s+/g,
+          ' '
+        );
+      noteEdition('cloud');
+      expect(await text()).to.contain('off on this server');
+      expect(await text()).not.to.contain('PRELOOP_CLASSIFIER_DETECTOR');
+      noteEdition('oss');
+      expect(await text()).to.contain('PRELOOP_CLASSIFIER_DETECTOR');
+    } finally {
+      STATUS.enabled = enabled;
+      resetRunLocation();
+    }
+  });
 
   const generated = (el: SensitiveDataPanel) =>
     parse($(el, '[data-testid="sensitive-yaml"]').textContent || '');

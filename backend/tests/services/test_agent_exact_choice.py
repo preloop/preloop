@@ -452,26 +452,24 @@ async def test_a_mixed_need_gets_the_part_that_works_and_an_offer_for_the_rest(
     )
     await desk.tool(LOOKUP, query="approval before a tool call")
     await desk.tool(LOOKUP, query="phone call for an approval decision")
-    await desk.tool(ASSESS, served="partly", scope="in", capabilities=["approvals"])
+    found = {key for e in desk.usage()["lookups"] for key in e["answer_for"]}
+    result = await desk.tool(
+        ASSESS,
+        served="partly",
+        scope="in",
+        capabilities=["approvals"],
+        missing="call my landline",
+        ruled_out=sorted(found - {"approvals"}),
+    )
     await desk.tool(
         GUIDE, steps=[_step("draft.rule.create", "Choose the tool that closes issues.")]
     )
-    blocked = {
-        key for e in desk.usage()["lookups"] for key in (*e["blocked"], *e["limits"])
-    }
-    result = await desk.tool(
-        ASSESS,
-        served="not_found",
-        scope="in",
-        about="gap",
-        ruled_out=sorted(blocked - {"approvals"}),
-    )
     assert result["may_propose_issue"] is True
     snapshot = desk.events().json()
-    whole, gap = (entry["card"] for entry in snapshot["verdicts"])
-    assert whole["served"] == "partly"
-    assert "One part is missing. The answer names it." in whole["sentences"]
-    assert gap["about"] == "gap" and gap["can_propose"] is True
+    (entry,) = snapshot["verdicts"]
+    assert entry["card"]["served"] == "partly"
+    assert "“call my landline”" in " ".join(entry["card"]["sentences"])
+    assert entry["card"]["can_propose"] is True
     (step,) = snapshot["guide"]["steps"]
     assert step["destination"] == "draft.rule.create" and step["opens"] is True
     said = _finish(

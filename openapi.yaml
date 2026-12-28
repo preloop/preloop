@@ -70317,6 +70317,7 @@ components:
           - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
+          - draft.classifier.add
           - draft.emergency.stop
           - draft.flow.create
           - draft.github.connect
@@ -70325,6 +70326,7 @@ components:
           - draft.person.invite
           - draft.review.setup
           - draft.rule.create
+          - draft.rule.model
           - draft.server.connect
           - draft.tracker.connect
           - page.agents
@@ -98974,6 +98976,7 @@ components:
           - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
+          - draft.classifier.add
           - draft.emergency.stop
           - draft.flow.create
           - draft.github.connect
@@ -98982,6 +98985,7 @@ components:
           - draft.person.invite
           - draft.review.setup
           - draft.rule.create
+          - draft.rule.model
           - draft.server.connect
           - draft.tracker.connect
           - page.agents
@@ -99157,6 +99161,7 @@ components:
           - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
+          - draft.classifier.add
           - draft.emergency.stop
           - draft.flow.create
           - draft.github.connect
@@ -99165,6 +99170,7 @@ components:
           - draft.person.invite
           - draft.review.setup
           - draft.rule.create
+          - draft.rule.model
           - draft.server.connect
           - draft.tracker.connect
           - page.agents
@@ -99284,6 +99290,7 @@ components:
           - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
+          - draft.classifier.add
           - draft.emergency.stop
           - draft.flow.create
           - draft.github.connect
@@ -99292,6 +99299,7 @@ components:
           - draft.person.invite
           - draft.review.setup
           - draft.rule.create
+          - draft.rule.model
           - draft.server.connect
           - draft.tracker.connect
           - page.agents
@@ -99396,6 +99404,7 @@ components:
           - draft.budget.edit
           - draft.budget.set
           - draft.chat.connect
+          - draft.classifier.add
           - draft.emergency.stop
           - draft.flow.create
           - draft.github.connect
@@ -99404,6 +99413,7 @@ components:
           - draft.person.invite
           - draft.review.setup
           - draft.rule.create
+          - draft.rule.model
           - draft.server.connect
           - draft.tracker.connect
           - page.agents
@@ -122624,6 +122634,10 @@ components:
         can_propose:
           type: boolean
           title: Can Propose
+        open_tracker:
+          type: boolean
+          title: Open Tracker
+          default: false
       type: object
       required:
       - id

@@ -1,6 +1,7 @@
 import { disclose } from '../../console-motion';
 import '../../components/policy-simulator';
 import '../../components/sensitive-data-panel';
+import type { SensitiveDataPanel } from '../../components/sensitive-data-panel';
 import { html, nothing } from 'lit';
 import { isMap, parseDocument, stringify } from 'yaml';
 import {
@@ -202,6 +203,8 @@ export class PolicyFiles {
   private optionsError = '';
   private openDraft = false;
   private showSimulator = false;
+  /** Detector settings were opened to add a classifier. */
+  private adding = false;
   private signal: AbortSignal;
   busy = false;
   constructor(private host: RulePanels) {
@@ -348,6 +351,7 @@ export class PolicyFiles {
   }
   private close(): void {
     this.dialog = '';
+    this.adding = false;
     this.review = undefined;
     this.error = '';
     this.source = '';
@@ -1140,6 +1144,17 @@ sensitive_data:
         : '';
     });
   }
+  /** Open the settings and start one empty classifier, unless one is there. */
+  async addClassifier(signal: AbortSignal): Promise<void> {
+    if (!this.host.manage || this.busy) return;
+    this.adding = true;
+    await this.dataEditor('Detector settings');
+    await this.host.updateComplete;
+    if (signal.aborted || !this.adding) return;
+    await this.host.renderRoot
+      .querySelector<SensitiveDataPanel>('sensitive-data-panel')
+      ?.addClassifier();
+  }
   private async changeRule(row: DataRow, remove = false): Promise<void> {
     if (!this.host.manage) return;
     const signal = this.signal;
@@ -1310,6 +1325,7 @@ sensitive_data:
       return this.failed || this.error ? nothing : this.host.skeleton();
     if (this.dialog === 'Detector settings' || this.dialog === 'Test detector')
       return html`<sensitive-data-panel
+        data-agent-form=${this.adding ? 'classifier.add' : nothing}
         .compact=${true}
         .testOnly=${this.dialog === 'Test detector'}
         .policyYaml=${this.export.text}

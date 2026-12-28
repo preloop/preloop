@@ -400,6 +400,26 @@ destinations:
         label: "Rule name"
         type: text
         max: 300
+  draft.classifier.add:
+    label: "Add a classifier"
+    permissions: ["view_policies","manage_policies"]
+    feature: "policies_console"
+    form: "classifier.add"
+    never: "the model, the policy text and the categories"
+    done: "classifier.saved"
+    fields: {}
+  draft.rule.model:
+    label: "Write a rule for model requests"
+    permissions: ["view_policies","manage_policies"]
+    feature: "policies_console"
+    form: "rule.model"
+    action: "rule.create"
+    never: "the classifier and the decision"
+    next: "Continue"
+    last: "Save rule"
+    done: "model_rule.created"
+    steps: 4
+    fields: {}
   draft.chat.connect:
     label: "Connect chat"
     permissions: ["manage_policies"]
