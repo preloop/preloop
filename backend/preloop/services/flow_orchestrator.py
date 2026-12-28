@@ -90,6 +90,7 @@ from preloop.services.flow_failure_category import (
     FAILURE_CATEGORY_EXECUTION_ERROR,
     FAILURE_CATEGORY_ORCHESTRATOR_ERROR,
     derive_failure_category,
+    is_out_of_memory,
 )
 from preloop.services.stream_stall import (
     STREAM_IDLE_TIMEOUT_CONFIG_KEY,
@@ -802,6 +803,11 @@ def _make_json_serializable(obj: Any) -> Any:
     elif isinstance(obj, (list, tuple)):
         return [_make_json_serializable(item) for item in obj]
     return obj
+
+
+def _first_line(detail: Any) -> str:
+    """Return the headline of an error, for a one-line commit status."""
+    return next(iter(str(detail).strip().splitlines()), "")
 
 
 def _exception_message(exc: BaseException) -> str:
@@ -2320,7 +2326,7 @@ class FlowExecutionOrchestrator:
             description = "Preloop execution was stopped"
         elif stored_status != "SUCCEEDED":
             detail = error_message or "Unknown error"
-            description = f"Preloop review failed: {str(detail)[:80]}"
+            description = f"Preloop review failed: {_first_line(detail)[:80]}"
         if stored_status != "SUCCEEDED":
             incomplete = self._describe_incomplete_review(stored_status, result)
             if incomplete:
@@ -10640,6 +10646,10 @@ class FlowExecutionOrchestrator:
                         },
                     )
 
+                    # The agent's own output ends at "exited with code: 137".
+                    if is_out_of_memory(result.error_message):
+                        await self._emit_execution_warning(result.error_message)
+
                     # Structured result artifact (/workspace/result.json)
                     # captured first-class from the workspace — the
                     # eval/observe contract surface (no log scraping). Fetched
@@ -13850,7 +13860,9 @@ class FlowExecutionOrchestrator:
                 status_description = "Preloop execution was stopped"
             elif stored_status != "SUCCEEDED":
                 detail = agent_result.get("error_message") or "Unknown error"
-                status_description = f"Preloop review failed: {str(detail)[:80]}"
+                status_description = (
+                    f"Preloop review failed: {_first_line(detail)[:80]}"
+                )
             if stored_status != "SUCCEEDED":
                 # A run that already submitted its review says so, and names
                 # the post-review step it never completed (#1683). It fails

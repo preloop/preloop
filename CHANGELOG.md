@@ -735,6 +735,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A run stopped because it ran out of memory says so in plain words, with the
+  limit that applied and what to change. It used to read "Runner error", or
+  "exit status 137" on a private runner. The execution page, runs list, inbox,
+  run log, commit status, Delivery Report and `preloop flow trigger --wait` now
+  give the same reason, and the API's `failure_cause` is `out_of_memory`.
+- OpenCode flows no longer run an npm audit of OpenCode's own plugin package in
+  the background. The audit could keep the agent busy for two minutes and use
+  gigabytes of memory, which stopped some runs. An `npm audit` that a flow runs
+  itself works as before.
 - Preloop agent: a greeting is answered at once with the best next step for
   the account, while a workspace starts for the question after it. An opening
   request comes with what Preloop already has for it, so the agent needs fewer

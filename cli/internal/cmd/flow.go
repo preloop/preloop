@@ -241,6 +241,7 @@ type flowStopResult struct {
 type flowExecutionStatus struct {
 	ID       string         `json:"id"`
 	Status   string         `json:"status"`
+	Error    string         `json:"error_message,omitempty"`
 	Precheck map[string]any `json:"precheck,omitempty"`
 }
 
@@ -436,6 +437,12 @@ func waitForExecutionUntil(
 			return nil
 		}
 		if terminalFailureStatuses[status] {
+			// The log can end before the reason, as when the container was
+			// killed. The rest of the message is in "flow executions show".
+			reason, _, _ := strings.Cut(strings.TrimSpace(exec.Error), "\n")
+			if reason != "" {
+				return fmt.Errorf("execution %s %s: %s", executionID, status, reason)
+			}
 			return fmt.Errorf("execution %s %s", executionID, status)
 		}
 		if flowNow().After(deadline) {

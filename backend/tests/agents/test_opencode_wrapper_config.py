@@ -188,3 +188,31 @@ def test_generated_config_path_is_inherited_by_every_invocation(
     assert script.index(export) < script.index(
         "$PRELOOP_NUDGE_TIMEOUT opencode run --session"
     )
+
+
+@pytest.mark.parametrize(("preset", "expected"), [(None, "false"), ("true", "true")])
+def test_the_background_plugin_install_runs_without_an_npm_audit(
+    preset: str | None, expected: str
+) -> None:
+    """The audit can use all of a run's memory. A value the flow set stays."""
+    script = OpenCodeAgent({})._build_opencode_script(
+        {
+            "prompt": "fixture",
+            "opencode_model": "example-vendor/unknown-fixture-9",
+            "model_provider": "preloop",
+        }
+    )
+    lines = [line for line in script.splitlines() if "npm_config_audit=" in line]
+    assert len(lines) == 1
+    assert script.index(lines[0]) < script.index("opencode run $OPENCODE_RESUME_ARGS")
+    env = {"PATH": os.environ["PATH"]}
+    if preset is not None:
+        env["npm_config_audit"] = preset
+    seen = subprocess.run(
+        ["sh", "-c", lines[0] + "\nsh -c 'echo $npm_config_audit'"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert seen.stdout.strip() == expected

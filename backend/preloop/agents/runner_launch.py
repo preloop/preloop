@@ -29,6 +29,8 @@ from preloop.utils.repository_setup import (
 )
 
 LAUNCH_VERSION = 1
+#: Harnesses a private Docker runner can start (see ``build_runner_launch``).
+PRIVATE_DOCKER_HARNESSES = frozenset({"codex", "opencode", "pi", "deepseek"})
 MAX_RESULT_BYTES = 256 * 1024
 # The private runner CLI refuses a bootstrap script or any one environment
 # value above this size (cli/internal/cmd/runner_launch.go). Checked here so
@@ -327,7 +329,10 @@ def validate_runner_completion(
     from preloop.services.flow_orchestrator import _result_artifact_confirmation
     from preloop.services.flow_artifacts import sanitize_captured_result
     from preloop.services.flow_execution_outcome import result_failure_signal
-    from preloop.services.flow_failure_messages import AGENT_REPORTED_FAILURE
+    from preloop.services.flow_failure_messages import (
+        AGENT_REPORTED_FAILURE,
+        PRIVATE_RUNNER_KILLED,
+    )
 
     status = str(message.get("status") or "FAILED").upper()
     error = str(message["error"]) if message.get("error") else None
@@ -347,9 +352,17 @@ def validate_runner_completion(
     ):
         field, value = signal
         return "FAILED", AGENT_REPORTED_FAILURE.format(field=field, value=value), result
+    # All the runner says about a killed container is Go's text for its exit
+    # code. Any other error is the runner's own, more specific reason.
+    if (
+        status == "FAILED"
+        and message.get("exit_code") == 137
+        and error == "exit status 137"
+    ):
+        return "FAILED", PRIVATE_RUNNER_KILLED, result
     if status == "SUCCEEDED" and (
         leased_job.get("launch_version") != LAUNCH_VERSION
-        or leased_job.get("agent_type") not in {"codex", "opencode", "pi", "deepseek"}
+        or leased_job.get("agent_type") not in PRIVATE_DOCKER_HARNESSES
         or message.get("completion_protocol") != "docker_v1"
         or message.get("launch_version") != LAUNCH_VERSION
         or type(message.get("exit_code")) is not int

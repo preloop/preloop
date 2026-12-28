@@ -961,11 +961,18 @@ async def test_runtime_oom_survives_monitor_and_terminal_storage(
         patch.object(
             FlowExecutionOrchestrator, "_capture_workspace_snapshot", AsyncMock()
         ),
+        patch.object(
+            FlowExecutionOrchestrator, "_emit_execution_warning", AsyncMock()
+        ) as run_log,
     ):
         orchestrator = _build_orchestrator(
             db_session, test_flow, event_data, mock_nats_client
         )
         await orchestrator.run()
+    # The container's own output ends at "exited with code: 137".
+    assert orchestrator.execution_log.error_message in [
+        call.args[0] for call in run_log.await_args_list
+    ]
     executor.start.assert_awaited_once()
     db_session.refresh(orchestrator.execution_log)
     saved = orchestrator.execution_log

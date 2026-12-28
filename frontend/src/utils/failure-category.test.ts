@@ -90,6 +90,7 @@ describe('failure-category', () => {
       'limit_budget',
       'limit_unknown',
       'provider_rate_limit',
+      'out_of_memory',
     ])
       expect(failureCategoryTooltip(cause), cause).not.to.contain(
         'does not have a description'
