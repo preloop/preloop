@@ -125,6 +125,7 @@ func (route permissionRoute) resolveClaudePrompt(raw []byte) hookDecision {
 	// Local rules already had their say. Claude Code is asking regardless.
 	req.ClientDecision = "ask"
 	req.AcceptsPromptAnswers = true
+	req.AcceptsUpdatedInput = acceptsUpdatedInput(permissionSourceClaudeCode, event, req)
 	req.AgentReasoning = claudePromptReason(event)
 	attachClaudeDefinitionHash(&req)
 	req.ApprovalRequestID = newApprovalRequestID()
@@ -162,9 +163,10 @@ func (route permissionRoute) resolveClaudePrompt(raw []byte) hookDecision {
 		if id := local.id(); result.resp.TimedOut && id != "" {
 			// Claude Code asks next. Naming the call lets the server see from
 			// the PostToolUse report whether it ran.
-			expireApprovalOnServer(baseURL, cred.Token, req.ApprovalRequestID, 0, id)
+			expireApprovalOnServer(baseURL, cred.Token, req.ApprovalRequestID, 0, id, false)
 		}
-		return claudePromptDecision(result.resp)
+		return withChangedInput(claudePromptDecision(result.resp), raw, req.AcceptsUpdatedInput,
+			result.resp.UpdatedInput, result.resp.ArgumentChangesNote)
 	}
 	waited := 0
 	if errors.Is(result.err, errPermissionWaitExpired) {
@@ -172,16 +174,16 @@ func (route permissionRoute) resolveClaudePrompt(raw []byte) hookDecision {
 	}
 	// Nobody waits for this approval any more, so no surface may offer it. An
 	// answer that landed first still counts.
-	last := expireApprovalOnServer(baseURL, cred.Token, req.ApprovalRequestID, waited, local.id())
+	last := expireApprovalOnServer(baseURL, cred.Token, req.ApprovalRequestID, waited, local.id(), req.AcceptsUpdatedInput)
 	if last.ApprovalOutcome != nil && (last.Status == "approved" || last.Status == "declined") {
 		decision := "deny"
 		if last.Status == "approved" {
 			decision = "allow"
 		}
-		return claudePromptDecision(permissionCheckResponse{
+		return withChangedInput(claudePromptDecision(permissionCheckResponse{
 			Decision: decision, Reason: last.Comment, DecidedBy: last.DecidedBy,
 			RequestID: req.ApprovalRequestID, ApprovalOutcome: last.ApprovalOutcome,
-		})
+		}), raw, req.AcceptsUpdatedInput, last.UpdatedInput, last.ArgumentChangesNote)
 	}
 	if errors.Is(result.err, errPermissionWaitExpired) {
 		return noClaudePromptDecision("Nobody answered this prompt in Preloop in time. Answer it here.")
@@ -281,6 +283,9 @@ func writeClaudePromptDecision(out io.Writer, decision hookDecision) error {
 		if decision.Behavior == "deny" {
 			inner["message"] = decision.Reason
 		}
+		if decision.InputChanged && decision.Behavior == "allow" {
+			inner["updatedInput"] = decision.UpdatedInput
+		}
 		payload["hookSpecificOutput"] = map[string]interface{}{"hookEventName": claudePromptHookEvent, "decision": inner}
 	}
 	if decision.SystemMessage != "" {
@@ -301,7 +306,7 @@ func closeClaudePromptApproval(baseURL, token, approvalID, toolUseID string) {
 		if attempt > 0 {
 			time.Sleep(time.Second)
 		}
-		if expireApprovalOnServer(baseURL, token, approvalID, 0, toolUseID).Status != "" {
+		if expireApprovalOnServer(baseURL, token, approvalID, 0, toolUseID, false).Status != "" {
 			return
 		}
 	}

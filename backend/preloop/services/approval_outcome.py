@@ -37,6 +37,15 @@ class PendingApproval(BaseModel):
     timeout_seconds: int
 
 
+class ChangedArgument(BaseModel):
+    """One argument of the call that a person changed before approving it."""
+
+    name: str
+    #: What ran instead. Left out for an argument that was removed.
+    value: Any = None
+    removed: bool = False
+
+
 class ApprovalOutcome(BaseModel):
     """Terminal decision for a call that required approval."""
 
@@ -51,6 +60,12 @@ class ApprovalOutcome(BaseModel):
     auto_approved_reason: Literal["timeout"] | None = Field(
         None, exclude_if=lambda reason: reason is None
     )
+    #: Set only when a person corrected the call: it ran with these arguments,
+    #: and the call the agent sent did not run.
+    changed_arguments: list[ChangedArgument] | None = Field(
+        None, exclude_if=lambda changes: changes is None
+    )
+    arguments_changed_by: str | None = Field(None, exclude_if=lambda who: who is None)
 
 
 def decline_count(request: models.ApprovalRequest) -> int:
@@ -220,4 +235,23 @@ def read_approval_outcome(
         comment=comment,
         reason=(comment or "Approval declined") if status == "declined" else None,
         auto_approved_reason="timeout" if automatic == "timeout" else None,
+        **_changes_told(request, status),
     )
+
+
+def _changes_told(request: models.ApprovalRequest, status: str) -> dict[str, Any]:
+    """What an approved call has instead of the agent's arguments."""
+    from preloop.services.approval_edit import edits_of, shown_changes
+
+    changes = shown_changes(request) if status == "approved" else []
+    if not changes:
+        return {}
+    return {
+        "changed_arguments": [
+            ChangedArgument(
+                name=change["name"], value=change["after"], removed=change["removed"]
+            )
+            for change in changes
+        ],
+        "arguments_changed_by": edits_of(request)[-1].get("by_name"),
+    }

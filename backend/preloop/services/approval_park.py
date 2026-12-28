@@ -227,6 +227,12 @@ def answer_from_request(
         tool_args, getattr(request, "rule_context", None)
     ):
         answer["is_call"] = True
+    from preloop.services.approval_edit import (
+        is_edited,
+        original_arguments,
+        repeat_words,
+        told_agent,
+    )
     from preloop.services.native_flow_park import (
         command_text,
         is_native_park,
@@ -238,7 +244,16 @@ def answer_from_request(
         for key in ("question", "selected_option", "structured_answer"):
             answer.pop(key, None)
     elif is_native_park(request):
-        answer["native_command"] = command_text(tool_args)
+        # The run repeats the call it made. Its hook swaps a corrected input.
+        answer["native_command"] = command_text(
+            original_arguments(request) if is_edited(request) else tool_args
+        )
+    if status == "approved" and is_edited(request):
+        answer["changed_call"] = (
+            repeat_words(request)
+            if is_native_park(request)
+            else told_agent(request, answer["answered_by"])
+        )
     return answer
 
 
@@ -386,6 +401,8 @@ def answers_prompt_block(
             f"request_id {answer.get('request_id')} once; it executes the "
             "approved call and returns its result."
         )
+    if status == "approved" and answer.get("changed_call"):
+        header += f" {answer['changed_call']}"
     lines = [header, ""]
     if session_lost or resume_mode != RESUME_NATIVE:
         # Before the human's own words, which can be long and are cut last.

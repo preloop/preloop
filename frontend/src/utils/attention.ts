@@ -292,6 +292,7 @@ export interface AttentionResult {
  */
 export interface AttentionApproval {
   id: string;
+  arguments_version?: number;
   /** The signed-in user's own vote, when they cast one. With several
       approvers a Deny or a dismissed question can be one vote of many, so
       the request stays pending for the others but no longer waits on this

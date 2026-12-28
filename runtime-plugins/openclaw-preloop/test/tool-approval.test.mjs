@@ -466,3 +466,19 @@ test("invalid URL credentials are configuration errors, not fail-open transport"
   );
   assert.equal(fetched, false);
 });
+
+test("a correction is not offered, and an unexpected one stops the call", async () => {
+  // Another handler's params win over ours, and the result cannot say what ran.
+  let body;
+  const plugin = makePlugin((_url, init) => {
+    body = JSON.parse(init.body);
+    return jsonResponse(200, { decision: "allow", updated_input: { cmd: "ls" } });
+  });
+  const result = await plugin.checkToolPermission(
+    { toolName: "exec", params: { cmd: "make deploy" } },
+    { sessionId: "s" },
+  );
+  assert.equal("accepts_updated_input" in body, false);
+  assert.equal(result.block, true);
+  assert.match(result.blockReason, /changed the arguments/);
+});

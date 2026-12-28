@@ -561,6 +561,49 @@ def test_approvals_are_redacted_except_pending_and_held(db_session, account_id):
     assert event.details["store"] == STORE_APPROVALS and event.details["rows"] == []
 
 
+def test_both_values_of_a_corrected_argument_are_redacted(db_session, account_id):
+    """The history of a correction must not keep what the rules took out."""
+
+    def edit():
+        return {
+            "by_name": "Jane Doe",
+            "changes": [
+                {"name": "to", "before": EMAIL, "after": "bob@example.com"},
+                {"name": "n", "before": 1, "after": 2},
+                {"name": "cc", "after": [EMAIL]},
+            ],
+        }
+
+    done = _approval(db_session, account_id)
+    done.argument_edits = [edit()]
+    pending = _approval(db_session, account_id, status="pending")
+    pending.argument_edits = [edit()]
+    called, corrected = _tool_rows(db_session, account_id, 2)
+    called.details = {**called.details, "argument_edits": [edit()]}
+    corrected.details = {"tool_name": "send_mail", "argument_edit": edit()}
+    db_session.flush()
+    _seal(db_session, account_id)
+
+    dry = _run(db_session, account_id, stores=[STORE_APPROVALS, STORE_AUDIT])
+    assert dry.stores[STORE_APPROVALS].changed == 1
+    assert EMAIL in str(done.argument_edits)
+
+    _run(db_session, account_id, dry_run=False, stores=[STORE_APPROVALS, STORE_AUDIT])
+    for row in (done, pending, called, corrected):
+        db_session.refresh(row)
+    stored = [
+        done.argument_edits[0],
+        called.details["argument_edits"][0],
+        corrected.details["argument_edit"],
+    ]
+    for kept in stored:
+        assert "@example.com" not in str(kept), kept
+        assert kept["by_name"] == "Jane Doe"
+        assert kept["changes"][1] == {"name": "n", "before": 1, "after": 2}
+    assert EMAIL in str(pending.argument_edits)
+    assert _verify(db_session, account_id)["status"] == "ok"
+
+
 def _runtime_session(db, account_id, *, legal_hold=False):
     now = datetime.now(UTC).replace(tzinfo=None)
     row = models.RuntimeSession(

@@ -1,6 +1,6 @@
 import { chosenUsername } from '../utils/member-name';
 import { RULE_FOR_TOOL, ruleForToolHref } from '../utils/approval-question';
-import type { ApprovalRuleContext } from '../types';
+import type { ApprovalRuleContext, ChangedArguments } from '../types';
 import {
   approvalOutcomeLabel,
   automaticApproval,
@@ -88,6 +88,16 @@ import {
   type Way,
 } from '../utils/continuation';
 import './approval-request-content';
+import './argument-changes';
+import { changedLine } from './argument-changes';
+import './argument-editor';
+import {
+  dropDraft,
+  hasDraft,
+  isEditRefusal,
+  type ArgumentCorrection,
+  type ArgumentEditDetail,
+} from './argument-editor';
 import './question-answer-panel';
 import type { QuestionAnswerDetail } from './question-answer-panel';
 
@@ -102,7 +112,11 @@ interface Vote {
 }
 
 /** The approval evidence the routed read projects for the caller. */
-export interface ApprovalEvidence {
+export interface ApprovalEvidence extends ChangedArguments {
+  /** This person can correct the arguments before approving. */
+  can_edit?: boolean;
+  /** Why the arguments cannot be changed. */
+  edit_refusal?: string | null;
   request_id: string;
   agent: string;
   /** False once the call can no longer seed a rule; missing on older servers. */
@@ -262,6 +276,24 @@ export function decidedText(
   return `${approved ? 'Approved' : 'Denied'} ${inboxToolLabel(evidence)}.`;
 }
 
+/** The same sentence for a call that was approved as somebody changed it. */
+export function correctedText(
+  recorded: string,
+  evidence: ApprovalEvidence,
+  status?: string,
+  otherApprovers = false
+): string {
+  const tool = inboxToolLabel(evidence);
+  if (status === 'pending')
+    return otherApprovers
+      ? `Your changes to ${tool} are saved. The rules ask other approvers about the changed call, so it waits for them.`
+      : `Your changes to ${tool} and your approval are recorded. Waiting on others.`;
+  const start = `Approved ${tool}`;
+  return recorded.startsWith(start)
+    ? `${start} with changes${recorded.slice(start.length)}`
+    : recorded;
+}
+
 /** Said before the decision, in place of the time left. */
 export const STOPPED_WAITING =
   'The agent stopped waiting, so this call will not run';
@@ -357,6 +389,11 @@ export function decidedLine(row: InboxRow): string {
     if (!next && evidence.did_not_run)
       parts.push('The agent had stopped waiting');
     else if (!next && evidence.awaiting_poll) parts.push(RUNS_LATER);
+    const changed = changedLine(
+      evidence.argument_changes,
+      evidence.argument_history
+    );
+    if (changed) parts.push(changed);
     const args = argumentSummary(argumentsBesideTitle(evidence.arguments));
     if (args.line)
       parts.push(args.line + (args.hidden ? ` · ${args.hidden} more` : ''));
@@ -628,6 +665,11 @@ export function requestLine(row: InboxRow): string {
         (args.line || 'No arguments') +
           (args.hidden ? ` · ${args.hidden} more` : '')
       );
+    const changed = changedLine(
+      evidence.argument_changes,
+      evidence.argument_history
+    );
+    if (changed) parts.push(changed);
     const rule = heldBy(evidence);
     if (rule) parts.push(`Held by ${shortRule(rule)}`);
     const votes = evidence.votes ?? [];
@@ -666,6 +708,7 @@ export function mustReview(evidence: ApprovalEvidence): boolean {
     !!evidence.inspection ||
     !!evidence.require_reason ||
     evidence.can_approve === false ||
+    !!evidence.argument_changes?.length ||
     args.hidden > 0 ||
     args.shortened
   );
@@ -807,9 +850,9 @@ export async function reportRefusal(
   return keep(lostText(row, approved, status, decided));
 }
 
-/** The state a refusal names: "Request already declined". */
+/** The state a refusal names: "Request already declined", with or without changes. */
 export const refusedStatus = (message?: string): string | undefined =>
-  /^Request already (\w+)/.exec(message ?? '')?.[1];
+  /^(?:Request|This request is) already (\w+)/.exec(message ?? '')?.[1];
 
 function refusal(error: unknown): string {
   const status = (error as { status?: number })?.status;
@@ -900,6 +943,11 @@ export class InboxDecision extends LitElement {
    * the buttons wait until the row was read again.
    */
   @state() private stalePlan = false;
+  /** The arguments are open as fields. */
+  @state() private editing = false;
+  /** How many of them this person changed. */
+  @state() private changed = 0;
+  private changedNames = '';
 
   private releaseScope?: () => void;
   private unwatch?: () => void;
@@ -928,6 +976,9 @@ export class InboxDecision extends LitElement {
       this.way = null;
       this.reason = typedReasons().get(this.row?.id ?? '') ?? '';
       this.reasonOpen = !!this.reason;
+      // A correction that was typed and not sent is still there.
+      this.editing = hasDraft(this.evidence?.request_id);
+      this.changed = 0;
     }
   }
 
@@ -1274,6 +1325,11 @@ export class InboxDecision extends LitElement {
       await this.askReason();
       return;
     }
+    // Neither is a correction: the closed row would approve the original.
+    if (approved && !question && this.closed && this.hasDraft) {
+      this.review();
+      return;
+    }
     if (
       !question &&
       (approved || this.bar) &&
@@ -1291,6 +1347,15 @@ export class InboxDecision extends LitElement {
       await this.updateComplete;
       this.renderRoot.querySelector('textarea')?.focus();
       return;
+    }
+    let correction: ArgumentCorrection | null = null;
+    if (approved && !question && this.editing) {
+      const answer = this.editor?.correction() ?? null;
+      if (answer === false) {
+        this.message = 'Check the marked argument, then approve.';
+        return;
+      }
+      correction = answer;
     }
     this.busy = approved ? 'approve' : 'deny';
     this.message = '';
@@ -1316,6 +1381,8 @@ export class InboxDecision extends LitElement {
       answer_text: answer?.answerText,
       answer: answer?.answer,
       ...(picked && { continue_with: picked }),
+      ...(approved && { arguments_version: evidence.arguments_version }),
+      ...correction,
     };
     try {
       const result = (await (approved
@@ -1325,8 +1392,10 @@ export class InboxDecision extends LitElement {
         awaiting_poll?: boolean;
         rule_context?: { caller_stopped_at?: string } | null;
         continuation?: unknown;
+        argument_history?: ApprovalEvidence['argument_history'];
       } | null;
       typedReasons().delete(id);
+      if (correction) dropDraft(evidence.request_id);
       const receipt = receiptOf(result?.continuation);
       // A session that goes on with the decision is not "nothing ran".
       const goesOn =
@@ -1357,7 +1426,7 @@ export class InboxDecision extends LitElement {
           !this.idle &&
           result?.status !== 'pending' &&
           (result?.awaiting_poll ?? !!evidence.awaiting_poll);
-        const text = decidedText(
+        const recorded = decidedText(
           evidence,
           question,
           approved,
@@ -1369,6 +1438,14 @@ export class InboxDecision extends LitElement {
           row.asker == null || row.asker.state === 'waiting',
           receipt
         );
+        const text = correction
+          ? correctedText(
+              recorded,
+              evidence,
+              result?.status,
+              result?.argument_history?.slice(-1)[0]?.sent_to_other_approvers
+            )
+          : recorded;
         this.said = text;
         // Before the counts settle: the last row must not leave the page
         // without the line that says what was decided.
@@ -1427,6 +1504,27 @@ export class InboxDecision extends LitElement {
         return;
       }
       settle(true);
+      if (isEditRefusal(error)) {
+        // Nothing was decided. The request still waits, maybe with other
+        // arguments, and what this person typed stays.
+        if (!here) {
+          keepRefusal({
+            id,
+            about: decisionAbout(row),
+            text: `${(error as Error).message} Your Approve did not count.`,
+            href: `/console/approvals/${encodeURIComponent(evidence.request_id)}`,
+          });
+          return;
+        }
+        this.message = (error as Error).message;
+        this.editor?.refused(error as { code?: string; argument?: string });
+        currentConsoleSession()?.cache.invalidate(
+          'console.inbox',
+          'console.home.inbox'
+        );
+        window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+        return;
+      }
       if (picked && (error as { status?: number }).status === 422 && here) {
         // The item no longer offers that way. What it offers now is not on
         // screen yet, so nothing is decided before it was read again.
@@ -1597,6 +1695,54 @@ export class InboxDecision extends LitElement {
    * The facts of a request. The bulk confirmation has no row around it, so
    * it shows all of them; an open row only what the row itself leaves out.
    */
+  private get editor(): HTMLElementTagNameMap['argument-editor'] | null {
+    return this.renderRoot.querySelector('argument-editor');
+  }
+
+  private get hasDraft(): boolean {
+    return hasDraft(this.evidence?.request_id);
+  }
+
+  /** Open the arguments as fields, or go back to them. */
+  private async edit(): Promise<void> {
+    this.editing = true;
+    this.message = '';
+    await this.updateComplete;
+    await this.editor?.focusFirst();
+  }
+
+  private renderEditor(evidence: ApprovalEvidence, late: boolean): unknown {
+    if (!this.editing || (late && !this.hasDraft)) return nothing;
+    return html`<argument-editor
+      request-id=${evidence.request_id}
+      .version=${evidence.arguments_version ?? 0}
+      ?disabled=${this.busy !== null}
+      ?late=${late}
+      @argument-edit=${(event: CustomEvent<ArgumentEditDetail>) => {
+        this.changed = event.detail.changed;
+        this.changedNames = event.detail.names;
+        this.message = '';
+      }}
+      @argument-edit-close=${() => {
+        this.editing = false;
+        void this.updateComplete.then(() =>
+          this.renderRoot
+            .querySelector<HTMLElement>('[data-edit]')
+            ?.focus({ preventScroll: true })
+        );
+      }}
+    ></argument-editor>`;
+  }
+
+  /** Why there is no Edit, for whoever looks for it. */
+  private renderNoEdit(evidence: ApprovalEvidence): unknown {
+    return !evidence.can_edit && evidence.edit_refusal
+      ? html`<p class="next" data-no-edit>
+          ${/[.!?]$/.test(evidence.edit_refusal) ? evidence.edit_refusal : `${evidence.edit_refusal}.`}
+        </p>`
+      : nothing;
+  }
+
   private renderFacts(evidence: ApprovalEvidence, all = false): unknown {
     // The row's title already has a short command in full.
     const args =
@@ -1654,6 +1800,17 @@ export class InboxDecision extends LitElement {
             </dd>
           </div>`
         : nothing,
+      evidence.argument_changes?.length
+        ? html`<div class="fact wide">
+            <dt>Changed before approval</dt>
+            <dd>
+              <argument-changes
+                .changes=${evidence.argument_changes}
+                .history=${evidence.argument_history ?? []}
+              ></argument-changes>
+            </dd>
+          </div>`
+        : nothing,
       why && (all || why !== name || name.length > RULE_LENGTH)
         ? html`<div class="fact">
             <dt>Why it was held</dt>
@@ -1680,6 +1837,11 @@ export class InboxDecision extends LitElement {
 
   /** The call in one line beside its decision, when the text is long. */
   private renderCall(evidence: ApprovalEvidence): unknown {
+    // The agent's values must not stand over a button that approves others.
+    if (this.editing && this.changed)
+      return html`<p class="call">
+        ${inboxToolLabel(evidence)}, with your changes to ${this.changedNames}
+      </p>`;
     if (this.titleHasCommand(evidence)) return nothing;
     const args = visibleApprovalArguments(evidence.arguments);
     const summary = argumentSummary(args);
@@ -1988,7 +2150,8 @@ export class InboxDecision extends LitElement {
     // The closed row names the step it takes: a call that must be read
     // first offers Review here and Approve only once it is open.
     const review =
-      this.closed && (mustReview(evidence) || !!this.reason.trim());
+      this.closed &&
+      (mustReview(evidence) || !!this.reason.trim() || this.hasDraft);
     const chosen = this.chosen;
     const approve = review
       ? html`<sl-button data-decide size="small" @click=${() => this.review()}
@@ -2001,7 +2164,7 @@ export class InboxDecision extends LitElement {
           ?loading=${this.busy === 'approve'}
           ?disabled=${this.held || evidence.can_approve === false}
           @click=${() => this.decide(true)}
-          >${chosen ? effectLabel('Approve', chosen) : 'Approve'}</sl-button
+          >${this.approveLabel(chosen)}</sl-button
         >`;
     // A required reason is asked for in the open row, for either answer.
     const deny =
@@ -2028,6 +2191,17 @@ export class InboxDecision extends LitElement {
           ></sl-button>`
         : nothing;
     if (this.bar) return html`${why}${deny}${approve}`;
+    const edit =
+      evidence.can_edit && !this.closed && !this.editing
+        ? html`<sl-button
+            data-edit
+            size="small"
+            aria-label="Edit the arguments"
+            ?disabled=${this.held}
+            @click=${() => void this.edit()}
+            >Edit</sl-button
+          >`
+        : nothing;
     const open = html`<a
       data-case
       @pointerdown=${pressConsoleLink}
@@ -2041,8 +2215,16 @@ export class InboxDecision extends LitElement {
     const ways = this.renderWays();
     return this.compact
       ? html`<span class="links">${open}${this.renderMore(evidence)}</span
-          ><span class="decide">${why}${deny}${approve}${ways}</span>`
-      : html`${deny}${approve}${ways}${open}${draft}${this.renderReasonLink(evidence)}`;
+          ><span class="decide">${why}${deny}${edit}${approve}${ways}</span>`
+      : html`${deny}${edit}${approve}${ways}${open}${draft}${this.renderReasonLink(evidence)}`;
+  }
+
+  /** The words on Approve say when the call is not the one the agent sent. */
+  private approveLabel(chosen: Way | null): string {
+    const label = chosen ? effectLabel('Approve', chosen) : 'Approve';
+    return this.editing && this.changed
+      ? label.replace(/^Approve\b/, 'Approve with changes')
+      : label;
   }
 
   render(): unknown {
@@ -2102,7 +2284,9 @@ export class InboxDecision extends LitElement {
       }
       ${open && !this.compact ? html`<p class="consequence">${this.consequence(evidence)}</p>` : nothing}
       ${late ? this.renderReadback(evidence) : nothing}
+      ${open || late ? this.renderEditor(evidence, late) : nothing}
       ${open || late ? this.renderReason(evidence, late) : nothing}
+      ${open ? this.renderNoEdit(evidence) : nothing}
       ${
         decided
           ? late
@@ -2137,12 +2321,13 @@ export class InboxDecision extends LitElement {
                       ${this.renderNext()}`
                   : html`<div class="decision">
                       ${this.renderCall(evidence)}
+                      ${this.message && this.editing ? html`<div role="alert">${this.message}</div>` : nothing}
                       <div class="actions">${this.renderActions(evidence)}</div>
                       ${this.renderNext()}
                     </div>`
       }
       ${this.closed || !evidence.prompt_agent_id ? nothing : html`<p class="consequence" data-prompt-line>${claudePromptSettingLink(evidence.prompt_agent_id, currentConsoleSession()?.permissions)}</p>`}
-      ${this.message ? html`<div role="alert">${this.message}</div>` : nothing}
+      ${this.message && !(open && this.editing) ? html`<div role="alert">${this.message}</div>` : nothing}
     `;
   }
 }

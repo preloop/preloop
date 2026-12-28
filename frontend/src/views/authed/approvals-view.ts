@@ -1683,7 +1683,9 @@ export class ApprovalsView extends AuthedElement {
     if (!this.ensureStillWaiting(request)) return;
     this.decidingId = request.id;
     try {
-      const updated = await approveRequest(request.id);
+      const updated = await approveRequest(request.id, {
+        arguments_version: request.arguments_version,
+      });
       const outcome = decisionOutcome('approved', updated);
       this.applyResolution(request.id, outcome);
       showToast(
@@ -1818,7 +1820,13 @@ export class ApprovalsView extends AuthedElement {
   ): Promise<BulkResult<T>> {
     const response = await decideApprovalsBatch(
       items.map((item) => item.id),
-      approved
+      approved,
+      undefined,
+      Object.fromEntries(
+        this.approvalRequests
+          .filter(({ id }) => items.some((item) => item.id === id))
+          .map((request) => [request.id, request.arguments_version])
+      )
     );
     const byId = new Map(
       (response?.results ?? []).map((result) => [result.id, result])

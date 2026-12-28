@@ -20,8 +20,7 @@ from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
 import httpx
-from sqlalchemy.orm import Session
-
+from fastapi import HTTPException
 from preloop.api.auth.permissions import has_permission
 from preloop.config import settings
 from preloop.models import models
@@ -33,7 +32,9 @@ from preloop.models.crud import (
 )
 from preloop.models.db.session import end_read_transaction
 from preloop.services.approval_attribution import visible_requester
+from preloop.services.approval_edit import edits_of
 from preloop.services.chat_approval_context import (
+    CHANGED_LABEL,
     approval_arguments,
     approval_context_for_request,
     escape_chat_markdown,
@@ -46,6 +47,7 @@ from preloop.services.chat_providers import (
     edit_private_reply,
 )
 from preloop.services.slack_approvals import console_url, ordinary_call
+from sqlalchemy.orm import Session
 
 ACTIONS = {"approve": "Approve", "decline": "Deny"}
 CLOSED = (
@@ -55,6 +57,10 @@ CLOSED = (
 FAILED = (
     "Preloop did not accept this decision. Open the request in Preloop to review "
     "its status and permissions."
+)
+CHANGED = (
+    "An approver changed the arguments after this message was sent. Nothing was "
+    "decided. Open the request in Preloop to read the new values."
 )
 _MAX_ARGUMENTS = 8
 # Semantic state colors from DESIGN.md.
@@ -144,6 +150,8 @@ def approval_card(
         ),
         short=True,
     )
+    if facts.get(CHANGED_LABEL):
+        field(CHANGED_LABEL, _literal(facts[CHANGED_LABEL], 900))
     for arg in args[:_MAX_ARGUMENTS]:
         if arg.withheld and not arg.value:
             continue
@@ -218,7 +226,13 @@ def prepare(
         api_key_name=api_key.name if api_key else None,
         recipients=recipients,
     )
-    return {"text": text, "attachment": attachment, "review": review}
+    return {
+        "text": text,
+        "attachment": attachment,
+        "review": review,
+        # The arguments on this card. An approval of it covers no others.
+        "arguments_version": len(edits_of(request)),
+    }
 
 
 def live_attachments(
@@ -348,6 +362,7 @@ def handle_action(
             "mattermost_decision": str(request_id),
             "receipt_id": str(receipt),
             "approved": approved,
+            "arguments_version": card.get("arguments_version", 0),
             "actor_id": str(actor.id),
         },
     )
@@ -383,12 +398,28 @@ async def decide(
             "POST",
             f"/api/v1/approval-requests/{request_id}/decide",
             "decide_approvals",
-            {"approved": row.payload["approved"], "comment": ""},
+            {
+                "approved": row.payload["approved"],
+                "comment": "",
+                **(
+                    {"arguments_version": row.payload["arguments_version"]}
+                    if row.payload["approved"]
+                    and row.payload.get("arguments_version") is not None
+                    else {}
+                ),
+            },
         )
-    except Exception:
+    except Exception as error:
         # Whatever went wrong, a post stuck on "Approving…" would hide a request
         # that still waits. A second press is safe: one member has one vote.
-        await _restore(db, connection, config, receipt_id)
+        changed = (
+            row.payload["approved"]
+            and isinstance(error, HTTPException)
+            and error.status_code == 409
+        )
+        await _restore(
+            db, connection, config, receipt_id, notice=CHANGED if changed else FAILED
+        )
         raise
     crud_chat.wake_slack_approval(db, receipt_id)
     crud_chat.transition(db, row, "delivered")
@@ -399,6 +430,8 @@ async def _restore(
     connection: models.ChatConnection,
     config: ChatProviderConfig,
     receipt_id: UUID,
+    *,
+    notice: str = FAILED,
 ) -> None:
     """Give the buttons back after a refusal, and say the vote was not saved."""
     receipt = crud_chat.work.get(
@@ -410,7 +443,7 @@ async def _restore(
     card = receipt.payload["approval_presentation"]["mattermost"]
     message_id = receipt.provider_message_id
     attachments = live_attachments(
-        config, connection.id, receipt_id, card, notice=FAILED
+        config, connection.id, receipt_id, card, notice=notice
     )
     crud_chat.wake_slack_approval(db, receipt_id)
     end_read_transaction(db)

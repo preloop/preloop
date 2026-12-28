@@ -64,6 +64,7 @@ from preloop.models.schemas.approval_request import (
     ApprovalBatchResponse,
     ApprovalRequestResponse,
     ApprovalDecision,
+    ApprovalEditForm,
     ApprovalEventResponse,
     ContinuationReceipt,
     IfDecided,
@@ -76,6 +77,12 @@ from preloop.services.question_schema import (
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
 from preloop.schemas.approval_readiness import ApprovalReadiness
+from preloop.services.approval_edit import (
+    NOT_PENDING,
+    EditRefusedError,
+    edit_form,
+    is_edited,
+)
 from preloop.services.approval_rule_context import asked_by_argument_rule
 from preloop.services.approval_readiness import describe_readiness
 from preloop.models.crud import crud_account, crud_approval_workflow
@@ -636,6 +643,35 @@ def _receipt_model(receipt: dict[str, Any] | None) -> ContinuationReceipt | None
     return ContinuationReceipt.model_validate(receipt) if receipt else None
 
 
+def _edit_refused(error: EditRefusedError) -> JSONResponse:
+    """Answer an approval whose changes, or whose version, were not accepted.
+
+    ``detail`` is the sentence for the person. ``code`` tells a client whether
+    to keep the text for another try, and ``argument`` which field it is about.
+    """
+    content: dict[str, Any] = {"detail": str(error), "code": error.code}
+    if error.argument is not None:
+        content["argument"] = error.argument
+    return JSONResponse(status_code=error.status, content=content)
+
+
+def _edit_fields(decision: ApprovalDecision) -> dict[str, Any]:
+    """The changes and the version of an approval, for the service."""
+    fields: dict[str, Any] = {}
+    if decision.arguments_version is not None:
+        fields["arguments_version"] = decision.arguments_version
+    if decision.changes_arguments:
+        fields["edited_arguments"] = decision.edited_arguments or {}
+        fields["removed_arguments"] = decision.removed_arguments or []
+    return fields
+
+
+def _refuse_edit_on_decline(decision: ApprovalDecision) -> None:
+    """Changes belong to an approval; a denial of changed text means nothing."""
+    if decision.changes_arguments:
+        raise HTTPException(422, "Arguments can be changed only when approving.")
+
+
 async def _already_decided(async_db: AsyncSession, row: Any) -> JSONResponse:
     """Refuse a decision on a decided request, with the first receipt.
 
@@ -888,6 +924,43 @@ def get_approval_original_args(
     return {"request_id": str(approval_request.id), "tool_args": original}
 
 
+@router.get("/{request_id}/edit-form", response_model=ApprovalEditForm)
+@require_permission("decide_approvals")
+def get_approval_edit_form(
+    request_id: uuid.UUID,
+    response: Response,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> ApprovalEditForm:
+    """Return the arguments of a waiting call as an approver can change them.
+
+    Approve with ``edited_arguments`` and ``arguments_version`` afterwards. A
+    request that cannot be changed answers 409, and ``detail`` says why.
+    """
+    ensure_permission_in_oss(db, current_user, "decide_approvals")
+    from preloop.models.crud import crud_chat
+
+    approval_request = _visible_request(db, request_id, current_user)
+    if approval_request.status != "pending":
+        raise HTTPException(409, NOT_PENDING)
+    if not crud_chat.eligible_approver(db, current_user, request_id):
+        raise HTTPException(403, "Only an approver of this request can change it")
+    require_decision_credential(db, current_user, approval_request)
+    try:
+        form = edit_form(db, approval_request)
+    except EditRefusedError as error:
+        raise HTTPException(error.status, str(error)) from None
+    response.headers["Cache-Control"] = "no-store"
+    return ApprovalEditForm(
+        request_id=str(approval_request.id),
+        arguments_version=approval_request.arguments_version,
+        arguments=form.arguments,
+        schema_=form.schema,
+        fixed=form.fixed,
+        changes=approval_request.argument_changes,
+    )
+
+
 @router.get("/{request_id}/history", response_model=list[ApprovalEventResponse])
 @_require_approval_permission("view_approvals")
 def get_approval_request_history(
@@ -988,6 +1061,10 @@ def _require_scopable(approval_request: Any, scope: str) -> None:
     """
     if scope == "once":
         return
+    if is_edited(approval_request):
+        # The agent asked for something else, so this says nothing about the
+        # calls it makes next.
+        raise HTTPException(400, "A call with changed arguments is approved once.")
     if approval_request.tool_name in UNSCOPABLE_TOOLS:
         raise HTTPException(
             status_code=400,
@@ -1032,6 +1109,7 @@ def _remember_scope(
         or approval_request.status != "approved"
         or approval_request.approval_scope != scope
         or approval_request.auto_approved_reason is not None
+        or is_edited(approval_request)
     ):
         # A timeout can approve the call without accepting this person's scope.
         return
@@ -1296,6 +1374,8 @@ async def approve_request(
         await _bind_plan_vote(approval_service, request, current_user, approval_request)
 
         _require_scopable(approval_request, decision.scope)
+        if decision.changes_arguments and decision.scope != "once":
+            raise HTTPException(400, "A call with changed arguments is approved once.")
 
         answer, comment = _resolve_form_answer(
             approval_request,
@@ -1309,25 +1389,29 @@ async def approve_request(
         )
 
         # Approve (pass user_id for quorum tracking)
-        with decided_by(
-            current_user,
-            choice=choice,
-            request=request,
-            typed=decision.effective_comment if decision else None,
-        ) as deciding:
-            updated = await approval_service.approve_request(
-                request_id,
-                comment,
-                user_id=current_user.id,
-                channel=_decision_channel(request, current_user),
-                **(
-                    {"result": decision.result}
-                    if getattr(decision, "result", None) is not None
-                    else {}
-                ),
-                structured_answer=answer,
-                scope=decision.scope,
-            )
+        try:
+            with decided_by(
+                current_user,
+                choice=choice,
+                request=request,
+                typed=decision.effective_comment if decision else None,
+            ) as deciding:
+                updated = await approval_service.approve_request(
+                    request_id,
+                    comment,
+                    user_id=current_user.id,
+                    channel=_decision_channel(request, current_user),
+                    **(
+                        {"result": decision.result}
+                        if getattr(decision, "result", None) is not None
+                        else {}
+                    ),
+                    structured_answer=answer,
+                    scope=decision.scope,
+                    **_edit_fields(decision),
+                )
+        except EditRefusedError as error:
+            return _edit_refused(error)
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to approve request")
         _refuse_lost_decision(
@@ -1387,6 +1471,7 @@ async def decline_request(
         HTTPException: If request not found or unauthorized
     """
     decision = _decision_for_path(decision, approving=False)
+    _refuse_edit_on_decline(decision)
     # Get base URL from request
     base_url = os.getenv("PRELOOP_URL", str(request.base_url).rstrip("/"))
 
@@ -1514,6 +1599,8 @@ async def decide_request(
                 "Or POST to /approve or /decline, which need no body."
             ),
         )
+    if not decision.approved:
+        _refuse_edit_on_decline(decision)
     # Get base URL from request
     base_url = os.getenv("PRELOOP_URL", str(request.base_url).rstrip("/"))
 
@@ -1558,37 +1645,41 @@ async def decide_request(
         )
 
         # Approve or decline based on decision (pass user_id for quorum tracking)
-        with decided_by(
-            current_user,
-            choice=choice,
-            request=request,
-            typed=decision.effective_comment if decision else None,
-        ) as deciding:
-            if decision.approved:
-                updated = await approval_service.approve_request(
-                    request_id,
-                    comment,
-                    user_id=current_user.id,
-                    channel=_decision_channel(request, current_user),
-                    **(
-                        {"result": decision.result}
-                        if getattr(decision, "result", None) is not None
-                        else {}
-                    ),
-                    structured_answer=answer,
-                )
-            else:
-                updated = await approval_service.decline_request(
-                    request_id,
-                    decision.effective_comment,
-                    user_id=current_user.id,
-                    channel=_decision_channel(request, current_user),
-                    **(
-                        {"result": decision.result}
-                        if getattr(decision, "result", None) is not None
-                        else {}
-                    ),
-                )
+        try:
+            with decided_by(
+                current_user,
+                choice=choice,
+                request=request,
+                typed=decision.effective_comment if decision else None,
+            ) as deciding:
+                if decision.approved:
+                    updated = await approval_service.approve_request(
+                        request_id,
+                        comment,
+                        user_id=current_user.id,
+                        channel=_decision_channel(request, current_user),
+                        **(
+                            {"result": decision.result}
+                            if getattr(decision, "result", None) is not None
+                            else {}
+                        ),
+                        structured_answer=answer,
+                        **_edit_fields(decision),
+                    )
+                else:
+                    updated = await approval_service.decline_request(
+                        request_id,
+                        decision.effective_comment,
+                        user_id=current_user.id,
+                        channel=_decision_channel(request, current_user),
+                        **(
+                            {"result": decision.result}
+                            if getattr(decision, "result", None) is not None
+                            else {}
+                        ),
+                    )
+        except EditRefusedError as error:
+            return _edit_refused(error)
 
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to process decision")
@@ -1779,6 +1870,11 @@ async def decide_requests_batch(
                         if getattr(decision, "result", None) is not None
                         else {}
                     ),
+                    **(
+                        {"arguments_version": decision.arguments_versions[request_id]}
+                        if request_id in decision.arguments_versions
+                        else {}
+                    ),
                 )
             else:
                 updated = await approval_service.decline_request(
@@ -1792,6 +1888,17 @@ async def decide_requests_batch(
                         else {}
                     ),
                 )
+        except EditRefusedError as error:
+            # The arguments changed since the person saw this request.
+            results.append(
+                ApprovalBatchItemResult(
+                    id=request_id,
+                    ok=False,
+                    status=approval_request.status,
+                    error=str(error),
+                )
+            )
+            continue
         except Exception as error:  # noqa: BLE001 - one bad id, not the batch
             await db.rollback()
             if isinstance(error, HTTPException) and error.status_code == 403:

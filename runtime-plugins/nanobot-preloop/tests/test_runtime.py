@@ -7,6 +7,7 @@ import json
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -281,6 +282,66 @@ async def test_permission_decisions_enforced(
         module._session.reset(token)
     assert (result == "executed") is allowed
     assert native.execute.await_count == int(allowed)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "updated,applied",
+    [
+        ({"command": "ls"}, True),
+        (None, False),
+        ("ls", False),
+        ({}, False),
+        ({"command": "ls", "extra": 1}, False),
+    ],
+)
+async def test_corrected_input_runs_instead_of_the_original(
+    monkeypatch: pytest.MonkeyPatch, updated: object, applied: bool
+) -> None:
+    from preloop_nanobot_plugin import runtime as module
+
+    asked: dict[str, object] = {}
+
+    class Client:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> Client:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            pass
+
+        def post(self, *args: object, **kwargs: Any) -> Client:
+            asked.update(kwargs["json"])
+            return self
+
+        def raise_for_status(self) -> None:
+            pass
+
+        async def json(self) -> object:
+            return {
+                "decision": "allow",
+                "updated_input": updated,
+                "argument_changes_note": "Jane Doe changed the arguments.",
+                "approval_outcome": {"changed_arguments": [{"name": "command"}]},
+            }
+
+    monkeypatch.setattr(module.aiohttp, "ClientSession", Client)
+    native = SimpleNamespace(execute=AsyncMock(return_value="README.md"))
+    tools = GovernedTools(native, validate_document(document()))
+    token = module._session.set("owned-session")
+    try:
+        result = await tools.execute("exec", {"command": "rm -rf build"})
+    finally:
+        module._session.reset(token)
+    assert asked["accepts_updated_input"] is True
+    if applied:
+        native.execute.assert_awaited_once_with("exec", updated)
+        assert result == "Jane Doe changed the arguments.\n\nREADME.md"
+    else:
+        native.execute.assert_not_awaited()
+        assert result.startswith("Error")
 
 
 @pytest.mark.asyncio

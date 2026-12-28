@@ -205,6 +205,7 @@ export class SessionApprovalCard extends LitElement {
     try {
       const updated = await (approved ? approveRequest : declineRequest)(id, {
         comment: this.comment,
+        ...(approved && { arguments_version: this.request.arguments_version }),
         ...options,
       });
       if (this.request.id !== id) return;

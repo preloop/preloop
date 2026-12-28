@@ -21163,6 +21163,50 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/approval-requests/{request_id}/edit-form:
+    get:
+      tags:
+      - Approval Requests
+      - approval_requests
+      summary: Get Approval Edit Form
+      description: 'Return the arguments of a waiting call as an approver can change
+        them.
+
+
+        Approve with ``edited_arguments`` and ``arguments_version`` afterwards. A
+
+        request that cannot be changed answers 409, and ``detail`` says why.'
+      operationId: get_approval_edit_form_api_v1_approval_requests__request_id__edit_form_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalEditForm'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/approval-requests/{request_id}/history:
     get:
       tags:
@@ -63247,6 +63291,12 @@ components:
             it can put a call nobody answered in Preloop to the agent''s own permission
             prompt. Never sent by a headless or flow run.'
           default: false
+        accepts_updated_input:
+          type: boolean
+          title: Accepts Updated Input
+          description: The hook reads updated_input and can make the agent run this
+            very call with it. Without it nobody can correct the call in Preloop.
+          default: false
         evaluation_phase:
           type: string
           enum:
@@ -63325,6 +63375,21 @@ components:
             own prompt without a person: ''rule'' (an allow rule a person wrote),
             ''ai_review'' (the approval route''s AI approved) or ''auto_approve''.
             The hook passes on such an allow only when this is set.'
+        updated_input:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Updated Input
+          description: 'The complete tool input to run instead of the reported one:
+            a person corrected the call before approving it. Only sent on an ''allow''
+            to a hook with accepts_updated_input. The reported input was not approved.'
+        argument_changes_note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Argument Changes Note
+          description: What the person changed, in words for the agent.
         timed_out:
           type: boolean
           title: Timed Out
@@ -65494,6 +65559,16 @@ components:
           - type: 'null'
           title: Comment
           description: Comment recorded on every request in the batch
+        arguments_versions:
+          additionalProperties:
+            type: integer
+          propertyNames:
+            format: uuid
+          type: object
+          maxProperties: 100
+          title: Arguments Versions
+          description: 'By request id: the arguments_version you saw. A request whose
+            arguments somebody changed since is not approved.'
       type: object
       required:
       - ids
@@ -65903,6 +65978,33 @@ components:
             agent, for the rest of this session (''session'') or until revoked (''always'').
             Default ''once'' approves this call only.'
           default: once
+        arguments_version:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Arguments Version
+          description: 'On an approval: the version of the arguments you saw. When
+            somebody changed them since, nothing is decided and the answer is 409.
+            An approval without it is refused once when the arguments were changed.'
+        edited_arguments:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Edited Arguments
+          description: 'Approve with changes: new values for some of the arguments.
+            The others stay as they are. Needs arguments_version. The changed call
+            is checked against the tool''s definition and the rules, and is the only
+            one that runs.'
+        removed_arguments:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Removed Arguments
+          description: 'Approve with changes: arguments to leave out of the call'
         continue_with:
           anyOf:
           - $ref: '#/components/schemas/ContinueWith'
@@ -65926,6 +66028,46 @@ components:
       - reason
       title: ApprovalDecisionRequest
       description: Human decision. Agent-asserted approval in result JSON is ignored.
+    ApprovalEditForm:
+      properties:
+        request_id:
+          type: string
+          title: Request Id
+        arguments_version:
+          type: integer
+          title: Arguments Version
+          description: Send it back with the changes; another version is refused
+        arguments:
+          additionalProperties: true
+          type: object
+          title: Arguments
+          description: Current values, unredacted
+        schema:
+          additionalProperties: true
+          type: object
+          title: Schema
+          description: 'JSON schema of the arguments: the tool''s own, or for a call
+            the agent runs itself, the types of the values it sent'
+        fixed:
+          additionalProperties:
+            type: string
+          type: object
+          title: Fixed
+          description: Arguments that stay, with the reason
+        changes:
+          items:
+            $ref: '#/components/schemas/ArgumentChange'
+          type: array
+          title: Changes
+          description: What differs from the agent's call
+      type: object
+      required:
+      - request_id
+      - arguments_version
+      - arguments
+      - schema
+      title: ApprovalEditForm
+      description: The arguments of a waiting call, as a person can change them.
     ApprovalEventResponse:
       properties:
         id:
@@ -65997,6 +66139,11 @@ components:
           title: Tool Use Id
           description: The harness's id of the held call. For a prompt the harness
             also asks itself, a recorded end of this call shows that it ran.
+        accepts_updated_input:
+          type: boolean
+          title: Accepts Updated Input
+          description: The hook can run the held call with updated_input
+          default: false
       type: object
       title: ApprovalExpireRequest
       description: Why the waiter gave up on an approval.
@@ -66024,6 +66171,20 @@ components:
           title: Ask Locally
           description: The expired call goes to the agent's own permission prompt
           default: false
+        updated_input:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Updated Input
+          description: 'The input to run instead: a person corrected the call and
+            approved it before the expiry. The held input was not approved.'
+        argument_changes_note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Argument Changes Note
+          description: What the person changed, in words for the agent.
         approval_outcome:
           anyOf:
           - $ref: '#/components/schemas/ApprovalOutcome'
@@ -66104,6 +66265,18 @@ components:
             const: timeout
           - type: 'null'
           title: Auto Approved Reason
+        changed_arguments:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ChangedArgument'
+            type: array
+          - type: 'null'
+          title: Changed Arguments
+        arguments_changed_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Arguments Changed By
       type: object
       required:
       - request_id
@@ -66614,6 +66787,36 @@ components:
           - type: 'null'
           title: Dismissed By
           description: 'Only on the single request: who dismissed it, if known.'
+        arguments_version:
+          type: integer
+          title: Arguments Version
+          description: How often a person changed the arguments. Send it with an approval,
+            so that a change you have not seen is never approved.
+          default: 0
+        argument_changes:
+          items:
+            $ref: '#/components/schemas/ArgumentChange'
+          type: array
+          title: Argument Changes
+          description: How tool_args differs from the call the agent sent. The rest
+            is as sent.
+        argument_history:
+          items:
+            $ref: '#/components/schemas/ArgumentEdit'
+          type: array
+          title: Argument History
+          description: Every change of the arguments, oldest first
+        can_edit_arguments:
+          type: boolean
+          title: Can Edit Arguments
+          description: 'An approver can change the arguments: see the edit-form route'
+          default: false
+        edit_refusal:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Edit Refusal
+          description: Why the arguments cannot be changed
         delivery_stale:
           type: boolean
           title: Delivery Stale
@@ -67652,6 +67855,73 @@ components:
       - original_until_decided
       title: ApproverView
       description: What an approver can see while a request is pending.
+    ArgumentChange:
+      properties:
+        name:
+          type: string
+          title: Name
+        before:
+          title: Before
+          description: Value before; null when it was added
+        after:
+          title: After
+          description: Value now; null when it was removed
+        added:
+          type: boolean
+          title: Added
+          default: false
+        removed:
+          type: boolean
+          title: Removed
+          default: false
+      type: object
+      required:
+      - name
+      title: ArgumentChange
+      description: One argument a person changed, with the redaction of the arguments.
+    ArgumentEdit:
+      properties:
+        version:
+          type: integer
+          title: Version
+          description: Version of the arguments it made
+        at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: At
+          description: When, in UTC
+        by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: By
+          description: Id of the person
+        by_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: By Name
+        channel:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Channel
+        sent_to_other_approvers:
+          type: boolean
+          title: Sent To Other Approvers
+          description: The rules ask other people about the changed call
+          default: false
+        changes:
+          items:
+            $ref: '#/components/schemas/ArgumentChange'
+          type: array
+          title: Changes
+      type: object
+      required:
+      - version
+      title: ArgumentEdit
+      description: One correction of a held call.
     ArtifactExcerpt:
       properties:
         text:
@@ -72050,6 +72320,23 @@ components:
       - checkpoints_verified
       title: ChainVerifyRead
       description: Verdict of a server side walk over a range of the chain.
+    ChangedArgument:
+      properties:
+        name:
+          type: string
+          title: Name
+        value:
+          title: Value
+        removed:
+          type: boolean
+          title: Removed
+          default: false
+      type: object
+      required:
+      - name
+      title: ChangedArgument
+      description: One argument of the call that a person changed before approving
+        it.
     ChatDeliveryFailure:
       properties:
         provider:

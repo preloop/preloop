@@ -15,6 +15,7 @@ import { denyConfirmation } from '../../actions/approval-actions';
 import { invalidateApiCaches } from '../../api';
 import './approval-view';
 import type { ApprovalView } from './approval-view';
+import { dropDraft } from '../../components/argument-editor';
 import type { WorkCase } from '../../components/work-case';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
@@ -183,6 +184,140 @@ describe('ApprovalView in the new console', () => {
     resetConsolePreferencesForTest();
     invalidateApiCaches();
     localStorage.clear();
+  });
+
+  describe('correcting a call', () => {
+    const editable = {
+      tool_args: { amount: 24000, currency: 'gbp' },
+      can_edit_arguments: true,
+      arguments_version: 0,
+      managed_agent_id: 'a-1',
+    };
+    const posts: Record<string, unknown>[] = [];
+    let answer: () => Response;
+
+    afterEach(() => dropDraft('req-1'));
+
+    async function open(current: Record<string, unknown> = request(editable)) {
+      posts.length = 0;
+      fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/edit-form'))
+          return json({
+            request_id: 'req-1',
+            arguments_version: current.arguments_version,
+            arguments: current.tool_args,
+            schema: {
+              type: 'object',
+              properties: {
+                amount: { type: 'integer' },
+                currency: { enum: ['gbp', 'usd'] },
+              },
+              required: ['amount', 'currency'],
+            },
+          });
+        if (init?.method === 'POST' && url.endsWith('/approve')) {
+          posts.push(JSON.parse(String(init.body)));
+          return answer();
+        }
+        return respond(current, url);
+      });
+      return mount();
+    }
+
+    function respond(current: Record<string, unknown>, url: string): Response {
+      if (url.endsWith('/api/v1/approval-requests/req-1')) return json(current);
+      if (url.endsWith('/api/v1/cases/approval/req-1')) return json(caseOf());
+      if (url.includes('/auth/users/me'))
+        return json({ email: 'jane@example.com', permissions: null });
+      return json([]);
+    }
+
+    const act = (view: ApprovalView, name: string) =>
+      view.shadowRoot!.querySelector<HTMLElement>(
+        `work-case > sl-button.${name}`
+      )!;
+    const field = (view: ApprovalView, name: string) =>
+      view
+        .shadowRoot!.querySelector('argument-editor')
+        ?.shadowRoot!.querySelector<HTMLInputElement>(
+          `[data-argument="${name}"]`
+        ) ?? null;
+
+    async function change(view: ApprovalView, value: string) {
+      act(view, 'edit').click();
+      await waitUntil(() => field(view, 'amount'));
+      field(view, 'amount')!.value = value;
+      field(view, 'amount')!.dispatchEvent(new Event('input'));
+      await view.updateComplete;
+    }
+
+    it('approves with changes, and never writes a standing rule from it', async () => {
+      answer = () =>
+        json(
+          request({
+            ...editable,
+            status: 'approved',
+            arguments_version: 1,
+            tool_args: { amount: 240, currency: 'gbp' },
+            argument_changes: [{ name: 'amount', before: 24000, after: 240 }],
+            argument_history: [
+              { version: 1, by_name: 'Jane Doe', changes: [] },
+            ],
+          })
+        );
+      const { view } = await open();
+      view['alwaysAllow'] = true;
+      await change(view, '240');
+      expect(text(act(view, 'approve')).trim()).to.equal(
+        'Approve with changes'
+      );
+      expect(view.shadowRoot!.querySelector('.always-allow')).to.equal(null);
+      act(view, 'approve').click();
+      await waitUntil(() => view['approvalRequest']?.status === 'approved');
+      expect(posts).to.have.length(1);
+      expect(posts[0]).to.deep.include({
+        arguments_version: 0,
+        edited_arguments: { amount: 240 },
+      });
+      expect(view['alwaysAllow']).to.equal(false);
+      await view.updateComplete;
+      const changes = view.shadowRoot!.querySelector('argument-changes')!;
+      await changes.updateComplete;
+      expect(text(changes.shadowRoot)).to.contain('Jane Doe changed amount');
+    });
+
+    it('keeps the page and the text when the change is refused', async () => {
+      answer = () =>
+        json(
+          {
+            detail: 'The rules deny the changed call: Too much.',
+            code: 'denied_by_rule',
+          },
+          422
+        );
+      const { view } = await open();
+      await change(view, '99999');
+      act(view, 'approve').click();
+      await waitUntil(() =>
+        text(view.shadowRoot).includes('The rules deny the changed call')
+      );
+      expect(field(view, 'amount')!.value).to.equal('99999');
+      expect(view['approvalRequest']?.status).to.equal('pending');
+    });
+
+    it('says why the arguments stay as they are', async () => {
+      const { view } = await open(
+        request({
+          can_edit_arguments: false,
+          edit_refusal: 'Some arguments are redacted.',
+        })
+      );
+      expect(act(view, 'edit')).to.equal(null);
+      expect(
+        text(view.shadowRoot!.querySelector('[data-testid="no-edit"]'))
+      ).to.contain('Some arguments are redacted.');
+    });
   });
 
   it("links one of Claude Code's own prompts to its setting", async () => {

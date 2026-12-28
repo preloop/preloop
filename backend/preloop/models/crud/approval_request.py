@@ -46,7 +46,7 @@ def seeds_rule(row: ApprovalRequest, now: datetime | None = None) -> bool:
 
     The one check behind the Inbox row, the approval page and the rule editor.
     A call nobody answered in time has no decision a rule could repeat, so its
-    tool gets a blank rule instead.
+    tool gets a blank rule instead. So does a call with changed arguments.
 
     Args:
         row: The held call.
@@ -55,6 +55,10 @@ def seeds_rule(row: ApprovalRequest, now: datetime | None = None) -> bool:
     Returns:
         True for a decided call, and for a waiting one before its deadline.
     """
+    if getattr(row, "argument_edits", None):
+        # A person wrote what this call says. It shows neither what the agent
+        # asks for nor what is fine to allow every time.
+        return False
     if row.status != "pending":
         return row.status in ("approved", "declined", "denied")
     if row.expires_at is None:
@@ -2136,6 +2140,43 @@ async def hand_off_pending_call(
     return request
 
 
+async def hand_over_changed_call(
+    db: AsyncSession, request_id: UUID, *, digest: Optional[str] = None
+) -> bool:
+    """Let the claim of the status tool run a corrected call.
+
+    The waiting call cannot run it: it holds the original arguments. From here
+    on the request is a call that nobody ran yet, so a caller that disconnects
+    now still finds it when it asks again.
+
+    Args:
+        db: Async session.
+        request_id: The approved request.
+        digest: Digest of the original call, so a repeat of it finds this one.
+
+    Returns:
+        Whether the call can be run now. False when it ran or was given up.
+    """
+    request = await get_approval_request_for_update_async(db, request_id)
+    if (
+        request is None
+        or request.status != "approved"
+        or not request.argument_edits
+        or request.tool_result is not None
+        or (request.rule_context or {}).get("caller_stopped_at")
+    ):
+        await db.rollback()
+        return False
+    request.rule_context = {
+        **(request.rule_context or {}),
+        "mcp_execution": "poll",
+        HANDED_OFF_AT: datetime.now(timezone.utc).isoformat(),
+        **({CALL_DIGEST: digest} if digest else {}),
+    }
+    await db.commit()
+    return True
+
+
 async def mark_caller_stopped(
     db: AsyncSession, request_id: UUID
 ) -> Optional[models.ApprovalRequest]:
@@ -2259,7 +2300,12 @@ async def left_call(
             row.requested_at >= now - oldest,
             row.tool_name == tool_name,
             row.tool_configuration_id == tool_configuration_id,
-            row.approval_workflow_id == approval_workflow_id,
+            or_(
+                row.approval_workflow_id == approval_workflow_id,
+                # A correction moved this one to the route the changed call
+                # needs. The repeat is still the call it began with.
+                row.argument_edits[0]["route"].astext == str(approval_workflow_id),
+            ),
             *asker,
             row.runtime_session_id.is_not_distinct_from(runtime_session_id),
             row.execution_id.is_not_distinct_from(

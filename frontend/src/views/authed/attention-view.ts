@@ -1846,7 +1846,10 @@ export class AttentionView extends AuthedElement {
     if (!approval || !this.permissionsReady) return;
     this.busyItemId = item.id;
     try {
-      await approveRequest(approval.id);
+      await approveRequest(approval.id, {
+        arguments_version: this.approvals.find(({ id }) => id === approval.id)
+          ?.arguments_version,
+      });
       this.resolvedApprovalIds.add(approval.id);
       this.approvals = this.approvals.filter(
         (request) => request.id !== approval.id

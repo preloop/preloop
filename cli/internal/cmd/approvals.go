@@ -77,6 +77,12 @@ type ApprovalRequest struct {
 	SessionID          string                 `json:"session_id,omitempty" yaml:"session_id,omitempty"`
 	RuntimeSessionID   string                 `json:"runtime_session_id,omitempty" yaml:"runtime_session_id,omitempty"`
 	ToolArgs           map[string]interface{} `json:"tool_args,omitempty" yaml:"tool_args,omitempty"`
+	// ArgumentsVersion counts the corrections a person made to the call, and
+	// ArgumentChanges lists what differs from the call the agent sent.
+	ArgumentsVersion int                      `json:"arguments_version,omitempty" yaml:"arguments_version,omitempty"`
+	ArgumentChanges  []map[string]interface{} `json:"argument_changes,omitempty" yaml:"argument_changes,omitempty"`
+	CanEditArguments bool                     `json:"can_edit_arguments,omitempty" yaml:"can_edit_arguments,omitempty"`
+	EditRefusal      string                   `json:"edit_refusal,omitempty" yaml:"edit_refusal,omitempty"`
 }
 
 // approvalsCmd represents the approvals command group.
@@ -137,7 +143,15 @@ var approvalsApproveCmd = &cobra.Command{
 
 Examples:
   preloop approvals approve abc123
-  preloop approvals approve abc123 --reason "Looks good"`,
+  preloop approvals approve abc123 --reason "Looks good"
+  preloop approvals approve abc123 --set amount=80 --set note="Partial refund"
+  preloop approvals approve abc123 --remove cc
+
+With --set or --remove the call runs with your changes instead of the agent's
+arguments. Text is taken as you type it; numbers, true or false, lists and
+objects are written as JSON. Preloop checks the changed call against the tool
+and your access rules before it runs, and a rule can send it to other
+approvers.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runApprovalsApprove,
 }
@@ -168,6 +182,9 @@ func init() {
 
 	// Flags for approve
 	approvalsApproveCmd.Flags().StringP("reason", "r", "", "reason for approval")
+	approvalsApproveCmd.Flags().StringArray("set", nil, "approve with this argument changed, as name=value (repeatable)")
+	approvalsApproveCmd.Flags().StringArray("remove", nil, "approve without this argument (repeatable)")
+	approvalsApproveCmd.Flags().Int("arguments-version", -1, "version of the arguments you looked at; needed when somebody changed them already")
 
 	// Flags for deny
 	approvalsDenyCmd.Flags().StringP("reason", "r", "", "reason for denial")
@@ -332,9 +349,28 @@ func runApprovalsApprove(cmd *cobra.Command, args []string) error {
 
 	path := fmt.Sprintf("%s/%s/approve", approvalRequestsPath, requestID)
 
-	request := map[string]string{}
+	request := map[string]interface{}{}
 	if reason != "" {
 		request["comment"] = reason
+	}
+	set, _ := cmd.Flags().GetStringArray("set")
+	remove, _ := cmd.Flags().GetStringArray("remove")
+	version := -1
+	if cmd.Flags().Changed("arguments-version") {
+		if version, _ = cmd.Flags().GetInt("arguments-version"); version < 0 {
+			return fmt.Errorf("--arguments-version needs a number from 0")
+		}
+		request["arguments_version"] = version
+	}
+	changed := len(set) > 0 || len(remove) > 0
+	if changed {
+		changes, err := readApprovalChanges(client, os.Stdout, requestID, set, remove, version)
+		if err != nil {
+			return err
+		}
+		request["arguments_version"] = changes.version
+		request["edited_arguments"] = changes.edited
+		request["removed_arguments"] = changes.removed
 	}
 
 	var result ApprovalRequest
@@ -342,7 +378,16 @@ func runApprovalsApprove(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to approve request: %w", err)
 	}
 
-	fmt.Printf("✓ Request '%s' approved\n", requestID)
+	switch {
+	case result.Status == "pending" && changed:
+		fmt.Printf("✓ Changes sent. Request '%s' still needs another approval of the changed call\n", requestID)
+	case result.Status == "pending":
+		fmt.Printf("✓ Vote recorded. Request '%s' still needs another approval\n", requestID)
+	case changed:
+		fmt.Printf("✓ Request '%s' approved with changes\n", requestID)
+	default:
+		fmt.Printf("✓ Request '%s' approved\n", requestID)
+	}
 	fmt.Printf("  Tool: %s\n", result.ToolName)
 	if reason != "" {
 		fmt.Printf("  Reason: %s\n", reason)

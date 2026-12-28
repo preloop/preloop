@@ -1055,6 +1055,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270313_mcp_code_flows",
         # One new, empty table that counts attempts with stopped keys.
         "20270311_refused_credential",
+        # Two nullable columns on the approval request for corrected calls.
+        "20270316_argument_edits",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

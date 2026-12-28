@@ -19,6 +19,7 @@ export type BulkChoice = 'approve' | 'deny' | 'review' | 'dismiss';
 
 interface ApprovalLike {
   request_id?: string;
+  arguments_version?: number;
   own?: boolean;
   can_approve?: boolean;
   require_reason?: boolean;
@@ -231,7 +232,14 @@ export async function runBulk(
     try {
       const response = await decideApprovalsBatch(
         [...byRequest.keys()],
-        choice === 'approve'
+        choice === 'approve',
+        undefined,
+        Object.fromEntries(
+          [...byRequest].map(([id, row]) => [
+            id,
+            (row.evidence as ApprovalLike).arguments_version,
+          ])
+        )
       );
       const results = new Map(
         (response?.results ?? []).map((result) => [String(result.id), result])

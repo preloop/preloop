@@ -802,6 +802,7 @@ async def apply_native_access_rules(
     managed_agent_name: Optional[str] = None,
     call_id: Optional[str] = None,
     server_args: Optional[dict] = None,
+    record: bool = True,
 ) -> Optional[Tuple[str, str, Optional[Any], Optional[dict]]]:
     """Evaluate blocked-tool and access rules for a native call.
 
@@ -830,6 +831,7 @@ async def apply_native_access_rules(
     ``call_id`` is the id the session timeline keeps for the same call.
     ``server_args`` repeats the fields the server stamped into ``tool_input``,
     so a request raised while the rules run can tell them from the agent's.
+    ``record=False`` asks what the rules would say, and stores nothing.
     """
     from preloop.services.policy_evaluator import evaluate_policy_async
 
@@ -847,6 +849,7 @@ async def apply_native_access_rules(
             if key != "_preloop_origin"
         },
         account_id,
+        **({} if record else {"record": False}),
         record_denials=False,
         record_unmatched_allow=record_unapplied_approval_as_allow
         and (mcp_identity is None or mcp_identity[0] != "preloop"),
@@ -951,6 +954,7 @@ async def request_agent_permission(
     runs_in_flow: bool = False,
     accepts_local_prompt: bool = False,
     server_args: Optional[dict] = None,
+    edit_binding: Optional[dict] = None,
 ) -> Tuple[str, str, Optional[str], bool]:
     """Decide whether an agent's native tool call may proceed.
 
@@ -1026,6 +1030,8 @@ async def request_agent_permission(
             context (``asked_locally_by``) tells the caller to hand it back.
             Ignored for flows, protected tools and any account that chose a
             timeout decision.
+        edit_binding: How a corrected call can run, from the caller that
+            returns its input to the hook. Without it nobody can correct it.
         tool_origin: Harness-observed MCP origin excludes native read defaults.
         evaluation_phase: ``pre_tool_use`` checks central native rules before
             the host permission decision, skipping no-rule automatic escalation.
@@ -1492,6 +1498,7 @@ async def request_agent_permission(
                         else None
                     ),
                     rule_context=rule_context,
+                    **({"edit_binding": edit_binding} if edit_binding else {}),
                 )
 
         except Exception:

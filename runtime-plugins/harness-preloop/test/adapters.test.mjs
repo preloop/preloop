@@ -155,3 +155,76 @@ test("describeMcpInitFailure keeps status and OS codes, not URLs", () => {
   assert.equal(describeMcpInitFailure({ name: "TimeoutError", message: "token=abc" }), "TimeoutError");
   assert.equal(describeMcpInitFailure({ message: "https://preloop.example/mcp" }), "unknown error");
 });
+
+/** Run one Pi tool call against a permission service that gives `answer`. */
+async function piCall(answer, event) {
+  const previous = process.env.PRELOOP_HARNESS_CONFIG;
+  const realFetch = globalThis.fetch;
+  process.env.PRELOOP_HARNESS_CONFIG = configuration("pi");
+  const hooks = new Map();
+  let asked;
+  globalThis.fetch = async (_url, init) => {
+    asked = JSON.parse(init.body);
+    return { ok: true, json: async () => answer };
+  };
+  try {
+    await piPlugin({ on: (name, handler) => hooks.set(name, handler) });
+    const ctx = { sessionManager: { getSessionId: () => "pi-session" } };
+    const decision = await hooks.get("tool_call")(event, ctx);
+    return { hooks, asked, decision };
+  } finally {
+    globalThis.fetch = realFetch;
+    if (previous === undefined) delete process.env.PRELOOP_HARNESS_CONFIG;
+    else process.env.PRELOOP_HARNESS_CONFIG = previous;
+  }
+}
+
+const changed = (updated_input) => ({
+  decision: "allow",
+  updated_input,
+  argument_changes_note: 'Jane Doe changed the arguments: command is now "ls".',
+  approval_outcome: { changed_arguments: [{ name: "command", value: "ls" }] },
+});
+
+test("Pi runs the corrected input and tells the agent", async () => {
+  const input = { command: "rm -rf build", timeout: 5 };
+  const { hooks, asked, decision } = await piCall(
+    changed({ command: "ls", timeout: 5 }),
+    { toolName: "bash", toolCallId: "one", input },
+  );
+  assert.equal(asked.accepts_updated_input, true);
+  assert.equal(decision, undefined);
+  assert.deepEqual(input, { command: "ls", timeout: 5 });
+  const result = {
+    toolCallId: "one",
+    content: [{ type: "text", text: "README.md" }],
+    structuredContent: { files: 1 },
+  };
+  const told = await hooks.get("tool_result")(result);
+  assert.match(told.content[0].text, /Jane Doe changed/);
+  assert.equal(told.content[1].text, "README.md");
+  assert.deepEqual(told.structuredContent, { files: 1 });
+  assert.equal(await hooks.get("tool_result")(result), undefined);
+});
+
+test("Pi blocks a correction it cannot apply", async () => {
+  for (const updated of [undefined, null, "ls", ["ls"], {}, { command: "ls", extra: 1 }]) {
+    const input = { command: "rm -rf build" };
+    const { decision } = await piCall(changed(updated), {
+      toolName: "bash",
+      toolCallId: "one",
+      input,
+    });
+    assert.equal(decision.block, true);
+    assert.deepEqual(input, { command: "rm -rf build" });
+  }
+  // A file tool is reported with an extra name for its path.
+  const input = { path: "/tmp/a", content: "text" };
+  const { asked, decision } = await piCall(
+    changed({ path: "/tmp/b", content: "text" }),
+    { toolName: "write", toolCallId: "one", input },
+  );
+  assert.equal("accepts_updated_input" in asked, false);
+  assert.equal(decision.block, true);
+  assert.equal(input.path, "/tmp/a");
+});
