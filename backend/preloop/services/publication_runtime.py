@@ -78,7 +78,7 @@ async def _remove_docker(executor: Any, reference: str, execution_id: str) -> No
 async def _remove_kubernetes(executor: Any, reference: str, execution_id: str) -> None:
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]", reference):
         raise PublicationError("Invalid Kubernetes publication runtime identity")
-    await executor._init_kubernetes_clients()
+    await executor._init_kubernetes_clients(reference)
     batch = executor._k8s_batch_api
     core = executor._k8s_core_api
     namespace = executor.agent_namespace
