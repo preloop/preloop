@@ -21,8 +21,10 @@ from preloop.services.flow_failure_category import (
     FAILURE_CATEGORY_BUDGET_EXCEEDED,
     FAILURE_CATEGORY_DEFAULT_LIMIT_REACHED,
     FAILURE_CATEGORY_MODEL_TRANSIENT,
+    FAILURE_CATEGORY_RUNNER_ERROR,
     FAILURE_CATEGORY_TIMEOUT,
     failure_category_label,
+    is_out_of_memory,
 )
 
 LIMIT_TURNS = "limit_turns"
@@ -33,6 +35,8 @@ LIMIT_UNPRICED = "limit_unpriced"
 LIMIT_BUDGET = "limit_budget"
 LIMIT_UNKNOWN = "limit_unknown"
 PROVIDER_RATE_LIMIT = "provider_rate_limit"
+#: Not a limit the flow holds, so ``describe_limit`` has nothing to offer.
+OUT_OF_MEMORY = "out_of_memory"
 
 #: Categories that say "a limit stopped it" without saying which.
 LIMIT_CATEGORIES = (
@@ -113,7 +117,8 @@ def cause_key(category: Optional[str], message: Optional[str]) -> Optional[str]:
         message: The stored ``error_message``.
 
     Returns:
-        A limit key, ``provider_rate_limit`` or the category unchanged.
+        A limit key, ``provider_rate_limit``, ``out_of_memory`` or the
+        category unchanged.
     """
     if category in LIMIT_CATEGORIES:
         return limit_of_message(message)
@@ -123,11 +128,15 @@ def cause_key(category: Optional[str], message: Optional[str]) -> Optional[str]:
         and re.search(RATE_LIMIT_PATTERN, message, re.IGNORECASE)
     ):
         return PROVIDER_RATE_LIMIT
+    if category == FAILURE_CATEGORY_RUNNER_ERROR and is_out_of_memory(message):
+        return OUT_OF_MEMORY
     return category
 
 
 def cause_label(key: Optional[str]) -> str:
     """Return the readable label of a refined cause key."""
+    if key == OUT_OF_MEMORY:
+        return "Out of memory"
     return LIMIT_LABELS.get(key or "") or failure_category_label(key)
 
 

@@ -263,8 +263,8 @@ export const FAILURE_CATEGORY_ORDER: string[] = Object.keys(
   FAILURE_CATEGORY_META
 );
 
-/** The exact limit behind a stop, as the server names it in a cause filter. */
-const LIMIT_CAUSE_LABELS: Record<string, string> = {
+/** The exact cause behind a category, as the server names it in a cause filter. */
+const EXACT_CAUSE_LABELS: Record<string, string> = {
   limit_turns: 'turn limit reached',
   limit_tokens: 'token limit reached',
   limit_spend: 'spending limit per run reached',
@@ -273,10 +273,11 @@ const LIMIT_CAUSE_LABELS: Record<string, string> = {
   limit_budget: 'budget reached',
   limit_unknown: 'a limit was reached, not recorded which',
   provider_rate_limit: 'provider rate limit',
+  out_of_memory: 'out of memory',
 };
 
-/** What each limit means, for the chip's tooltip. */
-const LIMIT_CAUSE_TOOLTIPS: Record<string, string> = {
+/** What each cause means, for the chip's tooltip. */
+const EXACT_CAUSE_TOOLTIPS: Record<string, string> = {
   limit_turns:
     'The run used every model call it was allowed. Raise "Maximum model calls per run" on the flow, or shorten the task.',
   limit_tokens:
@@ -293,6 +294,8 @@ const LIMIT_CAUSE_TOOLTIPS: Record<string, string> = {
     'A limit stopped this run, and the run did not record which one. Its last calls may show it.',
   provider_rate_limit:
     'The model provider refused calls because of its own rate limit. The same run may work later.',
+  out_of_memory:
+    'The agent program and the commands it started needed more memory than there was. If the flow runs tests or builds, run fewer at once or split the work. The error on the run says more.',
 };
 
 /**
@@ -321,7 +324,7 @@ export function failureCategoryLabel(value: string | null | undefined): string {
   if (!key) return '';
   const known = FAILURE_CATEGORY_META[key];
   if (known) return known.label;
-  if (LIMIT_CAUSE_LABELS[key]) return LIMIT_CAUSE_LABELS[key];
+  if (EXACT_CAUSE_LABELS[key]) return EXACT_CAUSE_LABELS[key];
   return key.replace(/[_\s]+/g, ' ');
 }
 
@@ -358,7 +361,7 @@ export function failureCategoryTooltip(
   }
   const known = FAILURE_CATEGORY_META[key];
   if (known) return known.tooltip;
-  if (LIMIT_CAUSE_TOOLTIPS[key]) return LIMIT_CAUSE_TOOLTIPS[key];
+  if (EXACT_CAUSE_TOOLTIPS[key]) return EXACT_CAUSE_TOOLTIPS[key];
   return `This run failed with the category ${failureCategoryLabel(
     key
   )}, which this console does not have a description for yet.`;

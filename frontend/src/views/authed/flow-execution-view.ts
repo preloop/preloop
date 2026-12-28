@@ -431,19 +431,13 @@ function automaticStopReason(execution: {
  * The runner writes `container_termination` onto the stored result: it is the
  * only account of a run the agent never got to summarize, because a container
  * killed for memory leaves nothing but heartbeats behind. Buried in the result
- * tree that reads as noise, so the failure summary states the reason, and for
- * a memory kill it also says what to do about it.
+ * tree that reads as noise, so the failure summary states the reason. What to
+ * do about a memory kill is in the run's own error, which knows the limit.
  */
 export interface ContainerTerminationNotice {
   reason: string;
   exitCode: number | null;
-  hint: string;
 }
-
-/** The one action that fixes a memory kill, in the words of the incident. */
-const OOM_KILLED_HINT =
-  'The agent exceeded the container memory limit; running fewer tests at ' +
-  'once usually fixes it.';
 
 export function containerTerminationNotice(
   result: unknown
@@ -460,14 +454,12 @@ export function containerTerminationNotice(
   // A clean Kubernetes exit also carries a reason ("Completed"); that is
   // not a failure and must not render as one.
   if (!oomKilled && rawReason.toLowerCase() === 'completed') return null;
-  // A runtime that reports the kill only as a flag still has a reason to show.
-  const reason = rawReason || (oomKilled ? 'OOMKilled' : '');
+  const reason = oomKilled ? 'Out of memory' : rawReason;
   if (!reason) return null;
 
   return {
     reason,
     exitCode: typeof record.exit_code === 'number' ? record.exit_code : null,
-    hint: oomKilled ? OOM_KILLED_HINT : '',
   };
 }
 
@@ -1250,11 +1242,6 @@ export class FlowExecutionView extends LitElement {
         font-family: var(--sl-font-mono);
         font-size: 12px;
         color: var(--sl-color-danger-700);
-      }
-      .termination-hint {
-        margin: 6px 0 0;
-        font-size: var(--console-text-body);
-        color: var(--sl-color-neutral-600);
       }
       .logs-panel {
         display: flex;
@@ -3790,6 +3777,8 @@ export class FlowExecutionView extends LitElement {
       ].includes(category) ||
         // The refusal names the limit; an earlier failed call does not.
         execution.stop_limit ||
+        // Nor does it explain a killed container.
+        execution.failure_cause === 'out_of_memory' ||
         (category === 'model_transient' &&
           message.startsWith('Execution timed out after ')))
     ) {
@@ -5114,16 +5103,6 @@ export class FlowExecutionView extends LitElement {
                         : ''
                     }
                   </p>
-                  ${
-                    termination.hint
-                      ? html`<p
-                          class="termination-hint"
-                          data-testid="termination-hint"
-                        >
-                          ${termination.hint}
-                        </p>`
-                      : ''
-                  }
                 </section>
               `
             : ''
@@ -7111,9 +7090,13 @@ ${execution.resolved_input_prompt}</pre>
     const [first, ...rest] = message.split('\n');
     const error =
       plainFailure(first.trim()) === errorLine.trim()
-        ? rest.join('\n').trimEnd()
+        ? rest.join('\n').replace(/^\n+/, '').trimEnd()
         : message;
-    const termination = containerTerminationNotice(execution.result);
+    // The error of a memory kill already says how the container ended.
+    const termination =
+      execution.failure_cause === 'out_of_memory'
+        ? null
+        : containerTerminationNotice(execution.result);
     const answer = this.runAnswer(execution);
     const review = reviewReport(execution.result);
     const box = (id: string, text: string) =>
@@ -7130,7 +7113,7 @@ ${text}</pre>`;
                 termination.exitCode !== null
                   ? ` (exit code ${termination.exitCode})`
                   : ''
-              }${termination.hint ? html`<br />${termination.hint}` : nothing}
+              }
             </div>`
           : nothing
       }

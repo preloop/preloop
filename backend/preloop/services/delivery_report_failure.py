@@ -6,7 +6,10 @@ import re
 from typing import Any
 
 from preloop.services.delivery_report import report_window
-from preloop.services.flow_failure_category import derive_failure_category
+from preloop.services.flow_failure_category import (
+    derive_failure_category,
+    is_out_of_memory,
+)
 
 FAILURE_STATUSES = {"FAILED", "TIMEOUT", "TIMED_OUT"}
 
@@ -68,13 +71,18 @@ def failure_reason(category: str | None, error_message: str | None = None) -> st
 
     Args:
         category: The run's failure category.
-        error_message: Its stored error. Only a refused repository setup is
-            recognized; runner output is never quoted.
+        error_message: Its stored error. Only a refused repository setup and
+            a memory kill are recognized; runner output is never quoted.
 
     Returns:
         One sentence.
     """
     reason = _REASONS.get(category or "unknown", "the report run failed")
+    if is_out_of_memory(error_message):
+        return (
+            "This Delivery Report could not finish because the agent ran out of "
+            "memory. Open the run to see what to change."
+        )
     setup = _SETUP_REFUSED.match(error_message or "")
     if setup:
         status = re.search(r": HTTP (\d{3})\b", error_message or "")

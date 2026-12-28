@@ -413,6 +413,7 @@ def failure_cause_expression() -> ColumnElement[str]:
     The message is read only for the few categories that need it.
     """
     from preloop.services import run_limits
+    from preloop.services.flow_failure_category import OUT_OF_MEMORY_PATTERN
 
     category, message = FlowExecution.failure_category, FlowExecution.error_message
     return case(
@@ -432,6 +433,13 @@ def failure_cause_expression() -> ColumnElement[str]:
                 message.op("~*")(run_limits.RATE_LIMIT_PATTERN),
             ),
             literal(run_limits.PROVIDER_RATE_LIMIT),
+        ),
+        (
+            and_(
+                category == run_limits.FAILURE_CATEGORY_RUNNER_ERROR,
+                message.op("~*")(OUT_OF_MEMORY_PATTERN),
+            ),
+            literal(run_limits.OUT_OF_MEMORY),
         ),
         else_=func.coalesce(category, literal("unknown")),
     )
