@@ -64,6 +64,8 @@ GUARDS = (
     "backend/tests/services/test_application_log_metadata.py",
     "backend/tests/services/test_ci_github_dispatch.py",
     "backend/tests/services/test_retention_purge.py",
+    # Every route must be in the restricted CI inventory.
+    "backend/tests/api/test_ci_rest_boundary.py",
     "backend/tests/api/test_shared_email_exact_user.py",
     "backend/tests/test_system_roles.py",
 )

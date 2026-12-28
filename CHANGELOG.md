@@ -681,6 +681,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- REST APIs as tools have tighter limits. An OpenAPI document that is nested too
+  deeply or repeats itself too often is refused early, and one unusable
+  parameter no longer makes the whole document unreadable. Arguments cannot add
+  query parameters nobody reviewed or replace the HTTP method. API keys in a
+  query parameter stay out of logs and error reports. Metadata services of cloud
+  providers are refused even inside `REST_API_ALLOWED_CIDRS`, and `::1` can be
+  listed there. International host names reach the host that was entered.
 - Preloop agent: it no longer calls a feature missing when Preloop has it. Before
   it says "partly" or "not found" it has to search the capability list, the
   documentation and the API operations, and use or rule out what they return. A

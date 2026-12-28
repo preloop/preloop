@@ -24,6 +24,21 @@ logger = logging.getLogger(__name__)
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
+#: Request extension with a query that must not be logged. The transport adds it
+#: below the client, where logging and error reporting record the address.
+PRIVATE_QUERY = "preloop_private_query"
+
+#: Metadata and platform services of cloud providers outside the link-local range.
+_METADATA = frozenset(
+    ipaddress.ip_address(address)
+    for address in (
+        "100.100.100.200",
+        "168.63.129.16",
+        "192.0.0.192",
+        "fd00:ec2::254",
+        "fd20:ce::254",
+    )
+)
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 #: A document address may redirect, for example to a versioned file.
@@ -132,12 +147,15 @@ def _check_address(address: IPAddress, scheme: str, networks: list[IPNetwork]) -
         address.is_link_local
         or address.is_multicast
         or address.is_unspecified
-        or address.is_reserved
+        or address in _METADATA
+        # ::1 is in a reserved range. It is private, like 127.0.0.1.
+        or (address.is_reserved and not address.is_loopback)
     ):
         raise RestApiError("This address is not allowed for a REST API.")
     if any(address in network for network in networks):
         return
-    if not address.is_global:
+    # Site-local addresses are the older form of private ones.
+    if not address.is_global or getattr(address, "is_site_local", False):
         raise RestApiError(
             "This address is on a private network. On a self-hosted instance an "
             "operator can allow it with REST_API_ALLOWED_CIDRS."
@@ -169,20 +187,28 @@ class PinnedTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         """Check every resolved address, then send to the first one."""
+        # The ASCII form: another encoding of the name could be another host.
         url = request.url
+        host = url.raw_host.decode("ascii")
+        extensions = dict(request.extensions)
+        private = extensions.pop(PRIVATE_QUERY, "")
         port = url.port or (443 if url.scheme == "https" else 80)
-        addresses = await _resolve(url.host, port)
+        addresses = await _resolve(host, port)
         networks = allowed_networks()
         for address in addresses:
             _check_address(address, url.scheme, networks)
         if not addresses:
             raise RestApiUnreachableError("Could not resolve the host name.")
+        pinned_url = url.copy_with(host=str(addresses[0]))
+        if private:
+            separator = "&" if url.query else "?"
+            pinned_url = httpx.URL(f"{pinned_url}{separator}{private}")
         pinned = httpx.Request(
             request.method,
-            url.copy_with(host=str(addresses[0])),
+            pinned_url,
             headers=request.headers,
             stream=request.stream,
-            extensions={**request.extensions, "sni_hostname": url.host},
+            extensions={**extensions, "sni_hostname": host},
         )
         return await self._transport.handle_async_request(pinned)
 
@@ -246,12 +272,14 @@ async def fetch_document(url: str) -> tuple[str, str]:
                     target = check_url(url)
                     async with client.stream(
                         "GET",
-                        target,
+                        target.copy_with(query=None),
                         headers={
                             "Accept": "application/json, application/yaml, */*;q=0.5",
                             "Accept-Encoding": "gzip",
                             "User-Agent": "Preloop",
                         },
+                        # A redirect may lead to a signed address.
+                        extensions={PRIVATE_QUERY: target.query.decode("ascii")},
                     ) as response:
                         if response.has_redirect_location:
                             url = urljoin(url, response.headers["location"])

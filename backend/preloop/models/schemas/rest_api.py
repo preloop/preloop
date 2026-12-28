@@ -6,6 +6,7 @@ import re
 from collections import Counter
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
+from urllib.parse import parse_qsl, urlsplit
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -53,6 +54,9 @@ _BLOCKED_HEADERS = frozenset(
         "x-http-method",
         "x-http-method-override",
         "x-method-override",
+        # These replace the path that was reviewed.
+        "x-original-url",
+        "x-rewrite-url",
     }
 )
 _BLOCKED_HEADER_PREFIXES = (
@@ -65,9 +69,54 @@ _BLOCKED_HEADER_PREFIXES = (
 )
 
 
+#: A parameter that some frameworks take the HTTP method from.
+METHOD_PARAMETER = "_method"
+_CREDENTIAL_PARAMETER = re.compile(
+    r"(?:.*[^a-z])?(?:access|auth|id|refresh)?(?:token|secret|password|passwd|"
+    r"api_?key|key|signature|sig|credentials?|auth|authorization)(?:\[.*)?",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def header_identity(name: str) -> str:
+    """The name as a server may read it: many turn an underscore into a dash."""
+    return name.lower().replace("_", "-")
+
+
+def is_credential_parameter(name: str) -> bool:
+    """Whether a query parameter of this name usually authenticates a request."""
+    return _CREDENTIAL_PARAMETER.fullmatch(name[:512]) is not None
+
+
+def check_document_address(url: str) -> str:
+    """Refuse a credential in the address of a document.
+
+    The address is shown to everyone who may view the service, and exported.
+
+    Args:
+        url: Address of an OpenAPI document.
+
+    Returns:
+        The address.
+
+    Raises:
+        ValueError: If it has a user name or a parameter that authenticates.
+    """
+    parts = urlsplit(url)
+    if "@" in parts.netloc or any(
+        is_credential_parameter(name)
+        for name, _ in parse_qsl(parts.query, keep_blank_values=True)
+    ):
+        raise ValueError(
+            "The OpenAPI address holds a credential, and others can see it. "
+            "Download the document and upload it instead."
+        )
+    return url
+
+
 def is_blocked_header(name: str) -> bool:
     """Whether an operation argument may never set this header."""
-    lowered = name.lower()
+    lowered = header_identity(name)
     return lowered in _BLOCKED_HEADERS or lowered.startswith(_BLOCKED_HEADER_PREFIXES)
 
 
@@ -104,6 +153,8 @@ class RestParameter(BaseModel):
             not _HEADER.fullmatch(self.name) or is_blocked_header(self.name)
         ):
             raise ValueError(f"The header {self.name!r} cannot be a tool argument.")
+        if self.location == "query" and self.name.lower() == METHOD_PARAMETER:
+            raise ValueError("The parameter _method cannot be a tool argument.")
         if self.location == "path":
             self.required = True
         if self.arg is not None and not _ARGUMENT.fullmatch(self.arg):
@@ -274,6 +325,11 @@ class RestApiDefinition(BaseModel):
         max_length=MAX_OPERATIONS,
         description="The published operations. Others stay unpublished.",
     )
+
+    @field_validator("spec_url")
+    @classmethod
+    def _address(cls, value: Optional[str]) -> Optional[str]:
+        return check_document_address(value) if value else value
 
     @model_validator(mode="after")
     def _unique(self) -> "RestApiDefinition":

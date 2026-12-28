@@ -11,7 +11,7 @@ You need permission to add MCP servers. **Each member's own** credential also ne
 1. Open **Tools** and choose **Add MCP server**. In the New UI, open **Tools → Servers** and choose **Connect a server**.
 2. Choose **REST API**.
 3. Say where the operations are described:
-    - **OpenAPI document at an address**: OpenAPI 3.x, JSON or YAML, up to 5 MB. Preloop reads it without a credential.
+    - **OpenAPI document at an address**: OpenAPI 3.x, JSON or YAML, up to 5 MB. Preloop reads it without a credential. An address with a user name, token or key in it is refused, because everyone who can view the service sees the address. Upload the document instead.
     - **OpenAPI file**: the same document, uploaded.
     - **I enter them by hand**: a method, a path such as `/v1/items/{id}`, parameters and an optional JSON Schema for the body.
 4. Check the name, the base URL and the authentication. Preloop fills them in from the document when it names them.
@@ -51,6 +51,7 @@ Prefer a header over a query parameter when the API offers both. Addresses with 
 ## What Preloop sends and returns
 
 - Path arguments are encoded, so a value always stays inside its path segment. Values that contain `.` or `..` as a segment are refused.
+- An argument can set only the query parameters, headers and body that you reviewed. It cannot add a credential or replace the HTTP method.
 - A call sends one request. Preloop never repeats it. If the answer to a write is lost, the tool says that the change may have happened.
 - Redirects are not followed, because they could take the credential to another host.
 - A request may take 30 seconds, and an answer 60 seconds in total.
@@ -75,7 +76,7 @@ On a self-hosted instance the operator can list the ranges that REST APIs may us
 REST_API_ALLOWED_CIDRS=10.20.0.0/16,192.168.10.5/32
 ```
 
-Set it on the API service. Plain `http` is accepted only for addresses in these ranges. Link-local addresses, which include cloud metadata services, are always refused.
+Set it on the API service. Plain `http` is accepted only for addresses in these ranges. For a host name such as `localhost` that also has an IPv6 address, list that one too, for example `::1/128`. Link-local addresses and the metadata services of cloud providers are always refused.
 
 ## Policy as code
 

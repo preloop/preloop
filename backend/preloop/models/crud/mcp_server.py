@@ -200,6 +200,14 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         rest = check_rest_settings(
             values.get("transport"), values.get("auth_type"), values.get("auth_config")
         )
+        if rest:
+            from preloop.services.rest_api.errors import RestApiError
+            from preloop.services.rest_api.network import normalize_base_url
+
+            try:
+                values["url"] = normalize_base_url(values["url"])
+            except RestApiError as error:
+                raise MCPServerAuthConfigError(str(error)) from None
         if values.get("connection_mode") == "per_member" and values.get(
             "auth_type"
         ) not in _member_auth_types(rest):
