@@ -619,6 +619,29 @@ describe('FlowExecutionView in the new console', () => {
     expect(text(view.shadowRoot)).to.contain(message);
   });
 
+  it('shows what to change after a memory kill, once', async () => {
+    const headline =
+      'The agent ran out of memory and the run was stopped. The limit is 4 GB.';
+    stubFetch(
+      execution({
+        error_message: `${headline}\n\nTo fix it, run fewer test workers at once.`,
+        failure_category: 'runner_error',
+        failure_cause: 'out_of_memory',
+        result: {
+          container_termination: { oom_killed: true, exit_code: 137 },
+        },
+      }),
+      runCase()
+    );
+    const { frame } = await mount();
+    const root = frame.shadowRoot!.querySelector('[data-step="result"]')!;
+    expect(text(root).split('out of memory')).to.have.length(2);
+    expect(text(root)).to.contain(headline);
+    expect(
+      root.querySelector('[data-testid="run-error"]')!.textContent!.trimEnd()
+    ).to.equal('To fix it, run fewer test workers at once.');
+  });
+
   it('does not repeat an error the Result step already holds', async () => {
     stubFetch(
       execution({

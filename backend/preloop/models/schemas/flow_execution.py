@@ -134,7 +134,7 @@ class ExecutionCauseProjection(BaseModel):
     )
     @property
     def failure_cause(self) -> Optional[str]:
-        """Refine the stored category by the limit the refusal names."""
+        """Refine the stored category by the reason the error states."""
         from preloop.services.flow_failure_category import FAILURE_STATUSES
         from preloop.services.run_limits import cause_key
 

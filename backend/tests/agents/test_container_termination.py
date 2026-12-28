@@ -20,7 +20,13 @@ LOGS = [
 ]
 
 
-def pod(name: str, reason: str, exit_code: int, created: int = 1) -> SimpleNamespace:
+def pod(
+    name: str,
+    reason: str,
+    exit_code: int,
+    created: int = 1,
+    memory: str | None = "4Gi",
+) -> SimpleNamespace:
     """Build a pod with a sidecar first and an explicitly named agent."""
 
     def container(name: str, reason: str, exit_code: int) -> SimpleNamespace:
@@ -42,6 +48,18 @@ def pod(name: str, reason: str, exit_code: int, created: int = 1) -> SimpleNames
     return SimpleNamespace(
         metadata=SimpleNamespace(
             name=name, creation_timestamp=FINISHED.replace(day=created)
+        ),
+        spec=SimpleNamespace(
+            containers=[
+                SimpleNamespace(
+                    name=container_name,
+                    resources=SimpleNamespace(limits=limits),
+                )
+                for container_name, limits in (
+                    ("sidecar", {"memory": "128Mi"}),
+                    ("agent", {"memory": memory} if memory else None),
+                )
+            ]
         ),
         status=SimpleNamespace(
             container_statuses=[
@@ -178,3 +196,99 @@ async def test_docker_uses_oom_flag_not_exit_code(oom_killed: bool) -> None:
         assert_oom(result)
     else:
         assert "OOMKilled" not in result.error_message
+
+
+HOSTED_WITH_POOL = (
+    "The agent ran out of memory and the run was stopped. The limit is 4 GB.\n\n"
+    "The agent program and every command it starts share this memory. Preloop did "
+    "not record which of them used it.\n\n"
+    "If this flow runs tests, builds, large installs or language servers, change "
+    "its prompt, setup commands or checks so that fewer test or build workers run "
+    "at once, or split the work into smaller runs. If it runs nothing like that, "
+    "run it again: the agent program's own memory use differs from run to run. "
+    "If this flow can use a private runner, you can also move it to one on a "
+    "machine with more memory.\n\n"
+    "Technical detail: OOMKilled, exit code 137."
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("hosted", "agent_type", "advice", "absent"),
+    [
+        ("1", "opencode", "private runner", "AGENT_MEMORY_LIMIT"),
+        # No private runner starts this harness, so the way out is not offered.
+        ("1", "gemini", "smaller runs", "private runner"),
+        ("", "opencode", "AGENT_MEMORY_LIMIT", "private runner"),
+    ],
+)
+async def test_memory_kill_offers_only_what_the_reader_can_do(
+    monkeypatch: pytest.MonkeyPatch,
+    hosted: str,
+    agent_type: str,
+    advice: str,
+    absent: str,
+) -> None:
+    """A hosted user cannot raise the limit; an installation's operator can."""
+    monkeypatch.setenv("PRELOOP_HOSTED", hosted)
+    executor = kubernetes_executor([pod("test-pod", "OOMKilled", 137)])
+    executor.agent_type = agent_type
+    message = (await executor.get_result("test-job")).error_message
+    assert message.splitlines()[0] == (
+        "The agent ran out of memory and the run was stopped. The limit is 4 GB."
+    )
+    assert advice in message
+    assert absent not in message
+    if agent_type == "opencode" and hosted:
+        assert message == HOSTED_WITH_POOL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("memory", "shown"),
+    [
+        ("4Gi", " The limit is 4 GB."),
+        ("1536Mi", " The limit is 1.5 GB."),
+        ("512Mi", " The limit is 512 MB."),
+        (None, ""),
+        ("many", ""),
+    ],
+)
+async def test_memory_kill_states_the_limit_the_pod_had(
+    monkeypatch: pytest.MonkeyPatch, memory: str | None, shown: str
+) -> None:
+    """The applied limit is read from the pod, not from today's setting."""
+    monkeypatch.setenv("AGENT_MEMORY_LIMIT", "64Gi")
+    executor = kubernetes_executor([pod("test-pod", "OOMKilled", 137, memory=memory)])
+    message = (await executor.get_result("test-job")).error_message
+    assert message.splitlines()[0] == (
+        f"The agent ran out of memory and the run was stopped.{shown}"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host_config", "shown"),
+    [
+        ({"Memory": 2 * 1024**3}, " The limit is 2 GB."),
+        ({"Memory": 0}, ""),
+        (None, ""),
+    ],
+)
+async def test_docker_memory_kill_states_the_container_limit(
+    host_config: dict[str, int] | None, shown: str
+) -> None:
+    executor = ContainerAgentExecutor("test", {}, "test-image", use_kubernetes=False)
+    docker = AsyncMock()
+    executor._get_docker_client = AsyncMock(return_value=docker)
+    docker.containers.get.return_value.show.return_value = {
+        "Id": "container-id",
+        "State": {"ExitCode": 137, "OOMKilled": True},
+        **({"HostConfig": host_config} if host_config is not None else {}),
+    }
+    executor.get_status = AsyncMock(return_value=AgentStatus.FAILED)
+    executor.get_logs = AsyncMock(return_value=LOGS)
+    message = (await executor.get_result("container-id")).error_message
+    assert message.splitlines()[0] == (
+        f"The agent ran out of memory and the run was stopped.{shown}"
+    )

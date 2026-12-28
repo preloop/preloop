@@ -461,6 +461,22 @@ _MODEL_AUTH_RE = re.compile(
     r"|invalid api key|incorrect api key",
     re.IGNORECASE,
 )
+# Our own sentences for a run stopped for lack of memory (see
+# ``flow_failure_messages``), and the one stored before them. Shared with
+# PostgreSQL, like the allowance pattern below.
+OUT_OF_MEMORY_PATTERN = (
+    r"^(the agent ran out of memory and the run was stopped"
+    r"|the run was stopped, most likely because it ran out of memory"
+    r"|agent container was OOMKilled)"
+)
+_OUT_OF_MEMORY_RE = re.compile(OUT_OF_MEMORY_PATTERN, re.IGNORECASE)
+
+
+def is_out_of_memory(message: Optional[str]) -> bool:
+    """Whether a stored error is our own sentence for a memory kill."""
+    return bool(message and _OUT_OF_MEMORY_RE.search(message))
+
+
 # "The monthly allowance for built-in models cannot cover this request: ..."
 # The gateway's own refusal once an account's allowance is used. It carries
 # HTTP 402 like a provider's, but no provider asked for money, so it is matched
@@ -754,6 +770,8 @@ _ORCHESTRATOR_ERROR_RE = re.compile(
 )
 
 _STRUCTURAL_MESSAGE_RULES = (
+    # First: the advice in this message names setup, checks and limits.
+    (_OUT_OF_MEMORY_RE, FAILURE_CATEGORY_RUNNER_ERROR),
     (
         re.compile(r"^Publication failed:"),
         FAILURE_CATEGORY_PUBLICATION_FAILED,

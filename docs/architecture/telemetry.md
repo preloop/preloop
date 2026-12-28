@@ -38,6 +38,23 @@ that organization's id. The extension inventory API reads the table as
 device. See
 [Claude client telemetry ingest](../guide/clients/claude-telemetry-ingest.md).
 
+### Choosing an ingest test fixture
+
+For payload handling, attribution and deduplication, use the router fixture in
+`backend/tests/endpoints/test_telemetry_otlp.py`. Each case mounts the production
+router on a fresh FastAPI instance and uses the test transaction. This keeps
+the route and its dependencies in the import graph without constructing every
+unrelated API route.
+
+Use the shared application in `test_telemetry_otlp_app.py` for checks that
+depend on route registration, middleware, key management or access to other
+endpoints. Keep successful exports for logs, metrics and traces there too.
+Run both layers together when changing ingest behavior.
+
+```sh
+pytest backend/tests/endpoints/test_telemetry_otlp{,_app}.py
+```
+
 ## Platform analytics extension primitives
 
 `models.crud.admin_analytics` provides windowed model-ledger and report-event

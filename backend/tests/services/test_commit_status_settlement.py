@@ -248,6 +248,14 @@ async def test_run_resumed_after_a_deploy_replaces_its_pending_status(
             "failure",
             "Preloop review failed: time limit reached",
         ),
+        (
+            {
+                "status": "FAILED",
+                "error_message": "The agent ran out of memory.\n\nTo fix it, split it.",
+            },
+            "failure",
+            "Preloop review failed: The agent ran out of memory.",
+        ),
         ({"status": "STOPPED"}, "failure", "Preloop execution was stopped"),
     ],
 )

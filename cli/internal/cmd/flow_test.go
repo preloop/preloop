@@ -304,6 +304,24 @@ func TestWaitForExecutionStreamsLogsAndFails(t *testing.T) {
 	}
 }
 
+func TestWaitForExecutionSaysWhyTheRunFailed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/logs") {
+			_, _ = w.Write([]byte(`{"logs":[{"type":"agent_log_line","payload":{"line":"OpenCode CLI exited with code: 137"}}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"exec-9","status":"FAILED","error_message":"The agent ran out of memory.\n\nTo fix it, split the work."}`))
+	}))
+	defer server.Close()
+
+	var out bytes.Buffer
+	err := waitForExecution(api.NewClientWithToken(server.URL, "token"), "exec-9", time.Second, &out)
+	if err == nil || err.Error() != "execution exec-9 FAILED: The agent ran out of memory." {
+		t.Fatalf("expected the reason of the failure, got %v", err)
+	}
+}
+
 func TestWaitForExecutionSucceeds(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/logs") || strings.Contains(r.URL.Path, "/logs") {

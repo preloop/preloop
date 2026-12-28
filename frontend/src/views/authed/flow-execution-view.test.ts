@@ -2264,11 +2264,25 @@ describe('FlowExecutionView', () => {
       expect(output.textContent).to.contain('Manually stopped by user');
     });
 
-    it('explains an OOMKilled container in the failure summary', async () => {
+    it('explains a memory kill, not an earlier failed model call', async () => {
       const element = await load('exec-1');
+      const headline =
+        'The agent ran out of memory and the run was stopped. The limit is 4 GB.';
+      const advice =
+        'To fix it, change the prompt so that fewer test workers run at once.';
+      (element as any).gatewayEvents = [
+        {
+          type: 'model_gateway_call',
+          timestamp: '2026-03-09T10:00:30Z',
+          payload: { status_code: 504, error_detail: 'Upstream timed out' },
+        },
+      ];
       (element as any).execution = {
         ...(element as any).execution,
         status: 'FAILED',
+        failure_category: 'runner_error',
+        failure_cause: 'out_of_memory',
+        error_message: `${headline}\n\n${advice}`,
         result: {
           container_termination: {
             runtime: 'kubernetes',
@@ -2280,23 +2294,22 @@ describe('FlowExecutionView', () => {
       };
       await element.updateComplete;
 
-      const reason = element.shadowRoot!.querySelector(
-        '[data-testid="termination-reason"]'
-      )!;
-      expect(reason.textContent!.replace(/\s+/g, ' ').trim()).to.equal(
-        'OOMKilled (exit code 137)'
+      const read = (selector: string) =>
+        element
+          .shadowRoot!.querySelector(selector)!
+          .textContent!.replace(/\s+/g, ' ')
+          .trim();
+      expect(read('[data-testid="error-line"]')).to.equal(headline);
+      expect(read('[data-testid="strip-failure-category"]')).to.equal(
+        'Out of memory'
       );
-
-      const hint = element.shadowRoot!.querySelector(
-        '[data-testid="termination-hint"]'
-      )!;
-      expect(hint.textContent!.replace(/\s+/g, ' ').trim()).to.equal(
-        'The agent exceeded the container memory limit; running fewer tests ' +
-          'at once usually fixes it.'
+      expect(read('[data-testid="termination-reason"]')).to.equal(
+        'Out of memory (exit code 137)'
       );
+      expect(read('.error-block')).to.contain(advice);
     });
 
-    it('states another termination reason without the memory hint', async () => {
+    it('states another termination reason as the runtime gave it', async () => {
       const element = await load('exec-1');
       (element as any).execution = {
         ...(element as any).execution,
@@ -2318,9 +2331,6 @@ describe('FlowExecutionView', () => {
           .textContent!.replace(/\s+/g, ' ')
           .trim()
       ).to.equal('Error (exit code 1)');
-      expect(
-        element.shadowRoot!.querySelector('[data-testid="termination-hint"]')
-      ).to.not.exist;
     });
 
     it('says nothing about the container when the runtime reported no exit', async () => {
@@ -2364,9 +2374,8 @@ describe('FlowExecutionView', () => {
       const notice = containerTerminationNotice({
         container_termination: { runtime: 'docker', oom_killed: true },
       });
-      expect(notice?.reason).to.equal('OOMKilled');
+      expect(notice?.reason).to.equal('Out of memory');
       expect(notice?.exitCode).to.equal(null);
-      expect(notice?.hint).to.contain('fewer tests');
       // Nothing to say without a termination record.
       expect(containerTerminationNotice({ status: 'success' })).to.equal(null);
       expect(containerTerminationNotice(null)).to.equal(null);

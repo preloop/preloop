@@ -19,6 +19,7 @@ from preloop.models.crud import flow_conversation as crud
 from preloop.models.crud.flow_execution import ConversationRun
 from preloop.schemas.flow_conversation import InteractiveSettings
 from preloop.services import agent_source
+from preloop.services.flow_failure_category import is_out_of_memory
 
 BUSY_NOTICE = (
     "The agent is working. Wait for its answer before sending another message."
@@ -130,6 +131,9 @@ def _native_session(
 
 #: A private conversation whose workspace is gone starts another one by itself.
 WORKSPACE_STOPPED = "The workspace stopped. Send a message to go on."
+OUT_OF_MEMORY_TURN = (
+    "The agent ran out of memory. Ask again. If it happens again, ask for less at once."
+)
 
 
 def _failure_notice(error: str, *, private: bool = False) -> str:
@@ -156,6 +160,15 @@ def _failure_notice(error: str, *, private: bool = False) -> str:
             case _:
                 detail = "The conversation runtime failed."
         return f"{detail} {advice}"
+    if is_out_of_memory(error):
+        return (
+            OUT_OF_MEMORY_TURN
+            if private
+            else (
+                "The agent ran out of memory. Start a new conversation. If it "
+                "happens again, ask for less at once."
+            )
+        )
     if private:
         return f"The agent stopped before it finished. {advice}"
     if any(word in error.lower() for word in ("resume", "checkpoint")):
@@ -549,6 +562,8 @@ def start_failure(db: Session, row: models.FlowConversation) -> str:
     run = crud.current_execution(db, row)
     if run is None:
         return START_FAILED
+    if is_out_of_memory(run.error_message):
+        return OUT_OF_MEMORY_TURN
     category = run.failure_category or derive_failure_category(
         status=run.status, error_message=run.error_message
     )
