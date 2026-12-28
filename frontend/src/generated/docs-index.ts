@@ -1020,6 +1020,23 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Add external MCP servers to Preloop and wrap their tools with approval routes.',
   },
   {
+    title: 'REST APIs',
+    section: 'Governance and approvals',
+    url: 'https://docs.preloop.ai/guide/tools/rest-api/',
+    headings: [
+      'Add an API',
+      'Reads, writes and Read-only',
+      'Authentication',
+      'What Preloop sends and returns',
+      'When the document changes',
+      'Private networks',
+      'Policy as code',
+      'Command line',
+    ],
+    excerpt:
+      'Add an API that has no MCP server. Preloop calls the API itself, and each operation you select becomes a tool. Agents see it in tools/list and call it with tools/call, like a tool of an MCP server. Access rules,…',
+  },
+  {
     title: 'Upstream connection modes',
     section: 'Governance and approvals',
     url: 'https://docs.preloop.ai/guide/tools/upstream-connection-modes/',

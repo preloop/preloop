@@ -3427,6 +3427,7 @@ async def proxied_tool_wrapper({params_str}):
 
         cause = _unwrap_exception_group(e)
         server_label = snapshot.server_name
+        server_kind = "API" if snapshot.client_config.get("transport") == "rest-api" else "MCP server"
         if isinstance(cause, MCPAuthenticationError) and cause.status_code in (401, 403):
             logger.warning(
                 "Upstream MCP authorization rejected: status=%s dispatched=%s correlation_id=%s",
@@ -3467,7 +3468,7 @@ async def proxied_tool_wrapper({params_str}):
             return _wrapper_tool_error(refusal.reason, status=outcome)
         if unavailable:
             return _wrapper_tool_error(
-                f"The '{{server_label}}' MCP server is temporarily unavailable, so the "
+                f"The '{{server_label}}' {{server_kind}} is temporarily unavailable, so the "
                 f"'{{tool_name}}' tool could not run. Please retry in a moment; if it "
                 f"keeps happening the server may be down.",
                 status=outcome,

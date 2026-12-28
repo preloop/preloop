@@ -59,7 +59,14 @@ func runMCP(t *testing.T, cmd *cobra.Command, args ...string) (string, error) {
 	// Reset only this command's own flags. Resetting inherited ones would
 	// clear the global --url and --token that pointCLIAt set, and the
 	// command would talk to the default host instead of the stub.
-	cmd.NonInheritedFlags().VisitAll(func(f *pflag.Flag) { _ = f.Value.Set(f.DefValue); f.Changed = false })
+	cmd.NonInheritedFlags().VisitAll(func(f *pflag.Flag) {
+		_ = f.Value.Set(f.DefValue)
+		// A repeatable flag has no text form that means "empty".
+		if list, ok := f.Value.(pflag.SliceValue); ok {
+			_ = list.Replace(nil)
+		}
+		f.Changed = false
+	})
 	stubURL := FlagURL
 	if err := cmd.ParseFlags(args); err != nil {
 		return "", err

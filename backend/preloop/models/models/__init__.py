@@ -153,6 +153,7 @@ from .anthropic_import import AnthropicImportConnection, AnthropicUserMapping
 from .tool_configuration import ToolConfiguration, ApprovalWorkflow
 from .mcp_server import MCPServer
 from .mcp_tool import MCPTool
+from .rest_api import RestApiOperation, RestApiService
 from .agent_control_attachment import AgentControlAttachment
 from .approval_scope_grant import ApprovalScope, ApprovalScopeGrant
 from .approval_bypass import (
@@ -499,6 +500,8 @@ __all__ = [
     "ApprovalWorkflow",
     "MCPServer",
     "MCPTool",
+    "RestApiOperation",
+    "RestApiService",
     "ApprovalBypass",
     "AgentControlAttachment",
     "ApprovalScope",

@@ -1436,6 +1436,14 @@ def _register_control_plane_routes(
         tags=["MCP Servers"],
         dependencies=[Depends(get_current_active_user)],
     )
+    from preloop.api.endpoints import rest_api_services
+
+    app.include_router(
+        rest_api_services.router,
+        prefix="/api/v1",
+        tags=["MCP Servers"],
+        dependencies=[Depends(get_current_active_user)],
+    )
     # Public MCP OAuth callback (no auth — user is redirected by external server)
     app.include_router(mcp_servers.oauth_callback_router)
     app.include_router(upstream_connections.router, prefix="/api/v1")

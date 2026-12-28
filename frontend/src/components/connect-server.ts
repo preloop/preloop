@@ -1265,6 +1265,8 @@ export class ConnectServer extends MCPServerForm {
   render(): TemplateResult<1> {
     // Keep the verified state with only one focus trap and Escape handler.
     if (this.reviewing) return html``;
+    const restApi = this.restApiForm();
+    if (restApi) return restApi;
     const choosing = this.step === 0 && !this.server && this._choosing;
     const consent =
       this.saved?.status !== 'disabled' &&

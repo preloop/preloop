@@ -393,14 +393,14 @@ capabilities:
   summary: Put MCP servers behind Preloop so agents reach their tools through one
     governed address.
   since: 0.8.0
-  words: [mcp, tool server, connect server, external tools]
+  words: [mcp, tool server, connect server, external tools, rest api, openapi]
   setup: servers
   start: draft.server.connect
   open: page.tools
   actions: [server.connect, server.disconnect]
   destinations: [page.tools, draft.server.connect]
-  docs: [architecture/mcp, guide/tools/builtin, guide/tools/external-mcp, guide/tools/upstream-connection-modes,
-    guide/tools/member-connections]
+  docs: [architecture/mcp, guide/tools/builtin, guide/tools/external-mcp, guide/tools/rest-api,
+    guide/tools/upstream-connection-modes, guide/tools/member-connections]
   areas: [mcp-servers, server-requests, tools, tool-configurations]
   parts:
   - id: own-sign-ins
