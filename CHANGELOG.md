@@ -9,10 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Helm: `environment.hostedMeterObserveOnly`, `environment.hostedMeterRefusalsStart`
-  and `environment.prepaidCreditsEnabled`, for the hosted service. With
-  observe-only on, the hosted caps on built-in models refuse nothing; a billing
-  plugin that publishes the `hosted_refusals` service decides per account.
+- The Preloop agent can read the public source of the version the server runs. It
+  searches it when its catalogue and the documentation do not settle whether
+  something exists, what a setting is called or why something behaves as it does,
+  and names the file its answer rests on. The source comes with the server image,
+  so it also works without a route to GitHub. The agent cannot change it and
+  still takes what is switched on or set up from the server and the account.
 - Move flow execution between Kubernetes clusters without a pause. A second
   kubeconfig (`agentExecution.next.kubeconfigKey`) and a list of account ids
   select which new runs start on the second cluster. The list is read at every
@@ -266,14 +268,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   models once, and stay off until someone turns them back on. Summaries are now
   written in the background, so a slow summary model no longer delays an
   agent's response.
+- Helm: `environment.hostedMeterObserveOnly`, `environment.hostedMeterRefusalsStart`
+  and `environment.prepaidCreditsEnabled`, for the hosted service. With
+  observe-only on, the hosted caps on built-in models refuse nothing; a billing
+  plugin that publishes the `hosted_refusals` service decides per account.
 
 ### Changed
 
-- Helm: `environment.hosted` now reaches every workload that runs the backend
-  (gateway, workers, scheduler, monitor, chat worker and jobs). It used to be
-  set on the API alone, so the processes that make model calls ran as
-  self-hosted. A deployment that sets it applies its hosted rules there from
-  the next upgrade. Rendering is unchanged while it is unset.
 - New console: what you type into a rule, agent, approval route, budget, server
   connection or the account settings is kept in this browser tab. Escape, a
   click outside, the menu, Back and a refresh keep it, and the form says "Your
@@ -631,13 +632,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stored. Existing rows are unchanged.
 - The scheduler logs database and table sizes with their growth every hour, and
   exports them as metrics when OTLP export is on.
+- Helm: `environment.hosted` now reaches every workload that runs the backend
+  (gateway, workers, scheduler, monitor, chat worker and jobs). It used to be
+  set on the API alone, so the processes that make model calls ran as
+  self-hosted. A deployment that sets it applies its hosted rules there from
+  the next upgrade. Rendering is unchanged while it is unset.
 
 ### Fixed
 
-- A model call that the hosted meter refuses is answered in the error format
-  of the route it came in on. `/anthropic/v1/messages` and the Gemini routes
-  returned an OpenAI error object for it. Status, message and the
-  `x-preloop-error-class` header are the same on every route.
 - **Test as a caller** now shows the saved policy decision even when shared
   sign-in is unverified. Open it above the executor’s rules in **Tools** and
   follow **Review connection in Tools** to check the affected server.
@@ -1323,6 +1325,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the main conversation. The receipt says `delivered` only after a model answered
   a request that carried the note; a failed request makes it `pending` again. The
   new receipt field `delivery_request_kind` names the conversation that got it.
+- A model call that the hosted meter refuses is answered in the error format
+  of the route it came in on. `/anthropic/v1/messages` and the Gemini routes
+  returned an OpenAI error object for it. Status, message and the
+  `x-preloop-error-class` header are the same on every route.
 
 ### Added
 

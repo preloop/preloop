@@ -18,6 +18,7 @@ from preloop.models.crud import crud_flow, crud_flow_execution, flow_artifact
 from preloop.models.crud import flow_conversation as crud
 from preloop.models.crud.flow_execution import ConversationRun
 from preloop.schemas.flow_conversation import InteractiveSettings
+from preloop.services import agent_source
 
 BUSY_NOTICE = (
     "The agent is working. Wait for its answer before sending another message."
@@ -385,6 +386,8 @@ def runtime_environment(db: Session, context: dict[str, Any]) -> dict[str, str]:
             raise ValueError("Missing owner or runtime attempt.")
         extra["builtin_attempt"] = str(run.runtime_attempt_id)
         private["PRELOOP_CONVERSATION_BOUNDED"] = "1"
+        if agent_source.available():
+            private["PRELOOP_CONVERSATION_SOURCE"] = "1"
     ttl = int(context.get("flow_timeout_seconds") or 86400) + 300
     token = jwt.encode(
         {
