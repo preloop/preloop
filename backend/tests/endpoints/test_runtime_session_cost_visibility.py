@@ -1,6 +1,7 @@
 """Per-reader cost visibility on the standalone session explorer."""
 
 import asyncio
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import Mock
@@ -229,16 +230,19 @@ def test_session_cost_visibility(
             "3.14",
             "2.92",
         )
+        # A clock reading such as 14:07:45.672 would match ":45.67" by chance.
+        shown = {
+            name: re.sub(r"\d{4}-\d{2}-\d{2}[T ][0-9:.]+", "", response.text)
+            for name, response in replies.items()
+        }
         leaked = {
             name: hits
-            for name, response in replies.items()
+            for name, text in shown.items()
             if (
                 hits := [
                     amount
                     for amount in amounts
-                    if any(
-                        prefix + amount in response.text for prefix in (":", "$", '"')
-                    )
+                    if any(prefix + amount in text for prefix in (":", "$", '"'))
                 ]
             )
         }
