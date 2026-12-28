@@ -7,7 +7,9 @@ prepared change may contain. A scripted GitHub and a fake runner throughout.
 
 import json
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 from uuid import uuid4
 
@@ -664,8 +666,13 @@ def test_a_person_starts_a_bounded_number_of_drafts_a_day(
     assert caught.value.status_code == 429
 
 
-def _plan(case: Case, read: Any) -> str:
-    """Return how PostgreSQL runs the one statement a read sends."""
+def _assert_index_serves(
+    case: Case,
+    read: Callable[[], object],
+    index: str,
+    *bounds: str,
+) -> None:
+    """Check that the intended index can serve the captured CRUD statement."""
     db = case.fx.db
     seen: list[tuple[str, Any]] = []
     connection = db.connection()
@@ -679,32 +686,98 @@ def _plan(case: Case, read: Any) -> str:
     finally:
         event.remove(connection, "before_cursor_execute", note)
     assert len(seen) == 1, seen
-    db.execute(text("SET LOCAL enable_seqscan = off"))
-    db.execute(text("SET LOCAL enable_bitmapscan = off"))
-    rows = connection.exec_driver_sql("EXPLAIN " + seen[0][0], seen[0][1])
-    return "\n".join(row[0] for row in rows)
+
+    statement, parameters = seen[0]
+    savepoint = connection.begin_nested()
+    try:
+        # Tiny fixtures make competing scans nearly equal in cost. Leave only
+        # the intended index visible. regclass renders a quoted SQL identifier.
+        competitors = (
+            connection.execute(
+                text("""
+                SELECT i.indexrelid::regclass::text
+                FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE i.indrelid = 'contribution'::regclass
+                  AND NOT i.indisprimary AND c.relname <> :index
+            """),
+                {"index": index},
+            )
+            .scalars()
+            .all()
+        )
+        for competitor in competitors:
+            connection.exec_driver_sql(f"DROP INDEX {competitor}")
+        connection.exec_driver_sql(
+            "ALTER TABLE contribution DROP CONSTRAINT contribution_pkey"
+        )
+        connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
+        connection.exec_driver_sql("SET LOCAL enable_bitmapscan = off")
+        plan = connection.exec_driver_sql(
+            "EXPLAIN (FORMAT JSON) " + statement, parameters
+        ).scalar_one()[0]["Plan"]
+    finally:
+        savepoint.rollback()
+
+    # These are single-table statements. Follow the path through Aggregate or
+    # Limit to the scan, and check its actual index condition, not its Filter.
+    scan = plan
+    while len(scan.get("Plans", [])) == 1:
+        scan = scan["Plans"][0]
+    assert scan["Node Type"] in ("Index Scan", "Index Only Scan"), (index, plan)
+    assert scan["Index Name"] == index, plan
+    for bound in bounds:
+        assert bound in scan.get("Index Cond", ""), (bound, plan)
+    if not bounds:
+        # The first watch page has no cursor bound. Its partial index must
+        # deliver rows in order directly to LIMIT.
+        assert plan["Node Type"] == "Limit" and plan["Plans"] == [scan], plan
 
 
 def test_each_count_and_the_background_pass_has_its_index(case: Case) -> None:
     """Every new statement is bounded by an index made for it."""
     fx = case.fx
-    case.published("issue")
+    opened = case.published("issue")
+    cursor = case.row(opened).id
     week = datetime.now(UTC) - timedelta(days=7)
-    plans = {
-        "ix_contribution_published": lambda: journal.issues_published(
-            fx.db, fx.user, week
-        ),
-        "ix_contribution_run": lambda: journal.runs_started(fx.db, fx.user, week),
-        "ix_contribution_owner": lambda: journal.drafts_started(fx.db, fx.user, week),
-        "ix_contribution_watched": lambda: journal.observations(fx.db, None, 32),
-    }
-    for index, read in plans.items():
-        assert index in _plan(case, read), index
-    assert "ix_contribution_owner" in _plan(
-        case, lambda: journal.waiting(fx.db, fx.user, week)
+    owner = ("account_id =", "user_id =")
+    _assert_index_serves(
+        case,
+        lambda: journal.issues_published(fx.db, fx.user, week),
+        "ix_contribution_published",
+        *owner,
+        "published_at >",
     )
-    assert "ix_contribution_published" in _plan(
-        case, lambda: journal.last_identity(fx.db, fx.user)
+    _assert_index_serves(
+        case,
+        lambda: journal.runs_started(fx.db, fx.user, week),
+        "ix_contribution_run",
+        *owner,
+        "run_at >",
+    )
+    for read in (journal.drafts_started, journal.waiting):
+        _assert_index_serves(
+            case,
+            partial(read, fx.db, fx.user, week),
+            "ix_contribution_owner",
+            *owner,
+            "updated_at >=",
+        )
+    _assert_index_serves(
+        case,
+        lambda: journal.observations(fx.db, None, 32),
+        "ix_contribution_watched",
+    )
+    _assert_index_serves(
+        case,
+        lambda: journal.observations(fx.db, cursor, 32),
+        "ix_contribution_watched",
+        "id >",
+    )
+    _assert_index_serves(
+        case,
+        lambda: journal.last_identity(fx.db, fx.user),
+        "ix_contribution_published",
+        *owner,
     )
     assert journal.last_identity(fx.db, fx.user) == (4242, LOGIN)
 
