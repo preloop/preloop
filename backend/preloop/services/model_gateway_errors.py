@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Optional
 
 from preloop.utils.secret_scrubbing import scrub_secrets
@@ -431,6 +431,31 @@ class ModelGatewayAPIError(Exception):
         super().__init__(self.message)
         if not self.error_type:
             self.error_type = _default_error_type(self.provider, self.status_code)
+
+    def for_provider(self, provider: GatewayProvider) -> "ModelGatewayAPIError":
+        """Return this error as a client of another gateway protocol reads it.
+
+        Code that refuses a call without knowing which protocol the client
+        speaks, such as the hosted meter, builds its error for one of them.
+        Status, message, code, class and retry hints stay as they were built:
+        they decide how the refusal is handled. Only the shape of the body
+        follows the protocol, and an error type that was the default for the
+        old protocol becomes the default for the new one.
+
+        Args:
+            provider: The protocol of the route the request arrived on.
+
+        Returns:
+            This error when it already speaks that protocol, else a copy.
+        """
+        if provider == self.provider:
+            return self
+        default = _default_error_type(self.provider, self.status_code)
+        return replace(
+            self,
+            provider=provider,
+            error_type=None if self.error_type == default else self.error_type,
+        )
 
     def origin_fields(self) -> dict[str, Any]:
         """Machine-readable origin fields for the error object (#2288).

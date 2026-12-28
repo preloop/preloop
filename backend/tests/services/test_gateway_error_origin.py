@@ -318,6 +318,31 @@ def test_gemini_403_conversion_keeps_origin_fields():
     assert meta["upstream_status"] == "403"
 
 
+def test_gemini_client_reads_a_provider_402_in_its_own_envelope():
+    """A provider that wants payment is not answered as an OpenAI error."""
+    from preloop.services.gemini_gateway import _as_gemini_denial
+
+    source = ModelGatewayAPIError(
+        provider="openai",
+        status_code=402,
+        message="Insufficient credits",
+        error_class="upstream_quota_exhausted",
+        terminal=True,
+        origin="upstream",
+        upstream_provider="openrouter",
+        upstream_status=402,
+    )
+    rendered = _as_gemini_denial(source)
+    assert rendered.provider == "gemini"
+    assert rendered.response_headers() == source.response_headers()
+    error = rendered.to_payload()["error"]
+    assert (error["code"], error["message"]) == (402, "Insufficient credits")
+    assert error["details"][0]["metadata"]["upstream_status"] == "402"
+    # Statuses the conversion was never asked to cover stay as they were.
+    other = ModelGatewayAPIError(provider="openai", status_code=404, message="m")
+    assert _as_gemini_denial(other) is other
+
+
 def test_principal_bound_oauth_401_keeps_preloop_recovery_text():
     """The passthrough's own recovery text must not be quoted as the provider's."""
     from preloop.services.openai_gateway import (

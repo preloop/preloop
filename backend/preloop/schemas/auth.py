@@ -241,6 +241,7 @@ class AuthUserResponse(BaseModel):
         ),
     )
     is_superuser: bool = False
+    is_instance_admin: bool = False
     is_account_owner: bool = False
     prefix_builtin_tools: bool = False
     permissions: Optional[List[str]] = None

@@ -310,6 +310,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   models once, and stay off until someone turns them back on. Summaries are now
   written in the background, so a slow summary model no longer delays an
   agent's response.
+- Helm: `environment.hostedMeterObserveOnly`, `environment.hostedMeterRefusalsStart`
+  and `environment.prepaidCreditsEnabled`, for the hosted service. With
+  observe-only on, the hosted caps on built-in models refuse nothing; a billing
+  plugin that publishes the `hosted_refusals` service decides per account.
+- The hosted caps on built-in models count use from the day refusals began,
+  when a billing plugin names that day through the `hosted_refusals_since`
+  service. What an account used while nothing was refused is not held against
+  it. Without the service, or before the day, the caps count as before.
+- The Preloop agent does not read a message with a model when a metered
+  allowance for built-in models cannot hold the reading and the request that
+  would answer it, so a turn that would be refused costs nothing. This needs a
+  metering plugin that answers `has_room`; without one nothing changes.
 
 ### Changed
 
@@ -678,6 +690,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stored. Existing rows are unchanged.
 - The scheduler logs database and table sizes with their growth every hour, and
   exports them as metrics when OTLP export is on.
+- Helm: `environment.hosted` now reaches every workload that runs the backend
+  (gateway, workers, scheduler, monitor, chat worker and jobs). It used to be
+  set on the API alone, so the processes that make model calls ran as
+  self-hosted. A deployment that sets it applies its hosted rules there from
+  the next upgrade. Rendering is unchanged while it is unset.
 
 ### Fixed
 
@@ -1389,6 +1406,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the main conversation. The receipt says `delivered` only after a model answered
   a request that carried the note; a failed request makes it `pending` again. The
   new receipt field `delivery_request_kind` names the conversation that got it.
+- A model call that the hosted meter refuses is answered in the error format
+  of the route it came in on. `/anthropic/v1/messages` and the Gemini routes
+  returned an OpenAI error object for it. Status, message and the
+  `x-preloop-error-class` header are the same on every route.
 
 ### Added
 

@@ -142,6 +142,9 @@ spec:
             - name: MATTERMOST_WEBHOOK_URL
               value: {{ $.Values.notifications.mattermostWebhookUrl | quote }}
             {{- end }}
+            {{- with (include "preloop.hostedEnv" . | trim) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- include "preloop.extraEnv" . | nindent 12 }}
           {{- with .Values.extraEnvFrom }}
           envFrom:
