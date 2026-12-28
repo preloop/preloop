@@ -161,13 +161,15 @@ def read(db: Session, account_id: UUID) -> dict[Key, dict[str, Any]]:
     ):
         pins.setdefault(owners[ident], []).append(content)
     result: dict[Key, dict[str, Any]] = {}
-    for agent, kind, ident, content, changed in db.execute(
+    for agent, kind, ident, content, changed, undated in db.execute(
         select(
             model.agent_kind,
             model.extension_kind,
             model.extension_id,
             model.content_hash,
             func.min(model.content_changed_at),
+            # One undated device had it first, so a later report is not the date.
+            func.bool_or(model.content_changed_at.is_(None)),
         )
         .where(model.account_id == account_id, model.present.is_(True))
         .group_by(
@@ -195,7 +197,7 @@ def read(db: Session, account_id: UUID) -> dict[Key, dict[str, Any]]:
         if content is None or content in held:
             continue
         facts["open"].append(content)
-        moment = aware(changed)
+        moment = None if undated else aware(changed)
         if moment and (facts["changed_at"] is None or moment > facts["changed_at"]):
             facts["changed_at"] = moment
     return result

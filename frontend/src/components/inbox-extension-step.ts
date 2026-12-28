@@ -1,10 +1,15 @@
 import { css, html, LitElement, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
-import { heldUntil, isHeld, onHeld, undoHeld } from '../approval-hold';
+import {
+  heldChoice,
+  heldUntil,
+  isHeld,
+  onHeld,
+  undoHeld,
+} from '../approval-hold';
 import type { InboxRow } from '../console-inbox-item';
 import { deliberatePressesOnly } from '../utils/deliberate-press';
-import { heldChoice } from '../extension-step-api';
 import './hold-countdown';
 
 /** A press this soon after rows moved was aimed at what stood there before. */

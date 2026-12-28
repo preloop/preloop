@@ -2909,6 +2909,8 @@ export class InboxView extends LitElement {
     choice: BulkChoice,
     opener?: HTMLElement
   ): Promise<void> {
+    // Selected before its own decision was pressed: that one is on its way.
+    rows = rows.filter((row) => !isHeld(row.id));
     if (!rows.length || this.bulkBusy) return;
     if (!bulkChoices(rows).includes(choice)) return;
     if (choice === 'dismiss') {
@@ -2968,7 +2970,8 @@ export class InboxView extends LitElement {
       const waiting = calls
         ? holdApproval(
             rows.map((row) => row.id),
-            deadline ?? null
+            deadline ?? null,
+            approve
           )
         : holdExtensions(rows, approve).then(
             (left) => new Set(left.map(({ id }) => id))
@@ -3832,7 +3835,10 @@ export class InboxView extends LitElement {
       return of(before).length > 1
         ? html`<div class="alike"><h3>Others</h3></div>`
         : nothing;
-    const open = alike.filter((row) => selectable(row) || isHeld(row.id));
+    // A held row already has its decision: the group takes only the others.
+    const open = alike.every((row) => isHeld(row.id))
+      ? alike
+      : alike.filter(selectable);
     const total = Math.max(group.count ?? 0, alike.length);
     const title = alikeTitle(group);
     const facts = [

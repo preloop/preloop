@@ -364,6 +364,53 @@ describe('extensions in the Inbox', () => {
     );
   });
 
+  for (const choice of ['Approve', 'Deny'])
+    it(`says ${choice} in every row of a mixed selection until it is sent`, async () => {
+      setUndoWindowForTest(60_000);
+      rows = [approval, extensionRow(1)];
+      const view = await mount();
+      root(view).querySelector<HTMLElement>('[data-select-several]')!.click();
+      await view.updateComplete;
+      root(view)
+        .querySelectorAll<HTMLInputElement>('.pick input')
+        .forEach((box) => box.click());
+      await view.updateComplete;
+      [...root(view).querySelectorAll<HTMLElement>('.bulk sl-button')]
+        .find((one) => one.textContent!.includes(choice))!
+        .click();
+      await confirm();
+      await waitUntil(() => button(article(view, 1), 'undo'));
+      const word = choice === 'Deny' ? 'Denying' : 'Approving';
+      expect(
+        article(view, 1)!.querySelector('inbox-extension-step')!.shadowRoot!
+          .textContent
+      ).to.contain(word);
+      const call = root(view).querySelector(
+        'article[data-id="approval:req-1"] inbox-decision'
+      )!;
+      await waitUntil(() => call.shadowRoot!.querySelector('[data-undo]'));
+      expect(call.shadowRoot!.textContent).to.contain(word);
+      expect(writes).to.deep.equal([]);
+    });
+
+  it('leaves a row with its own decision out of the group', async () => {
+    setUndoWindowForTest(60_000);
+    rows = [alike(1), alike(2), alike(3)];
+    const view = await mount();
+    button(article(view, 1), 'approve')!.click();
+    await waitUntil(() => button(article(view, 1), 'undo'));
+    await view.updateComplete;
+    const group = () => root(view).querySelector('.alike');
+    await waitUntil(() =>
+      button(group(), 'deny')?.textContent?.includes('Deny 2')
+    );
+    button(group(), 'deny')!.click();
+    await waitUntil(() => dialog());
+    expect(dialog()!.host.textContent! + dialog()!.textContent!).not.to.contain(
+      'example-1'
+    );
+  });
+
   it('keeps the title readable on a phone, with the step under it', async () => {
     await setViewport({ width: 390, height: 844 });
     try {
