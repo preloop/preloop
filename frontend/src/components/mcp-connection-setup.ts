@@ -20,7 +20,7 @@ import {
   type ToolSet,
 } from '../services/tool-sets';
 import { auditHref } from '../utils/audit-link';
-import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
+import { type McpMode, mcpModeSelector, mcpEndpoint } from './mcp-discovery';
 import { MCP_SETUP_CLIENTS, mcpSignInSetup } from '../utils/ide-configs';
 import type { ToolWithRules } from './tools-editor-component';
 import {
@@ -80,7 +80,7 @@ export class McpConnectionSetup extends LitElement {
     scan: boolean;
   };
   @property({ attribute: false }) canRegister = false;
-  @state() private discovery = false;
+  @state() private mcpMode: McpMode = 'native';
   @state() private managed = false;
   @property({ type: Boolean }) inventoryReady = false;
   @property({ type: Boolean }) setupBlocked = false;
@@ -242,7 +242,8 @@ export class McpConnectionSetup extends LitElement {
         'setupBlocked',
       ].some((key) => changed.has(key))
     ) {
-      this.discovery = this.managed = false;
+      this.mcpMode = 'native';
+      this.managed = false;
       const previous = changed.get('user') as UserProfile | null;
       if (
         previous &&
@@ -309,7 +310,8 @@ export class McpConnectionSetup extends LitElement {
     this.pending = undefined;
     this.heldButton = null;
     this.clearVerification();
-    this.discovery = this.managed = false;
+    this.mcpMode = 'native';
+    this.managed = false;
     super.disconnectedCallback();
   }
 
@@ -927,7 +929,7 @@ export class McpConnectionSetup extends LitElement {
                 .initialSet=${set ?? null}
                 .initialSetSlug=${set?.slug ?? ''}
                 .initialSetId=${set?.id ?? ''}
-                .discovery=${this.discovery}
+                .mcpMode=${this.mcpMode}
                 @deploy-cancel=${close}
                 @deploy-wizard-done=${close}
               ></preloop-deploy-wizard>
@@ -938,7 +940,7 @@ export class McpConnectionSetup extends LitElement {
 
   private renderClient(set: ToolSet | undefined, blocker: string) {
     const slug = set?.slug || this.assignedSlug;
-    const url = blocker ? '' : mcpEndpoint(slug, this.discovery);
+    const url = blocker ? '' : mcpEndpoint(slug, this.mcpMode);
     const config =
       blocker || this.client === 'other'
         ? {
@@ -976,7 +978,7 @@ export class McpConnectionSetup extends LitElement {
                     ${Object.entries(MCP_SETUP_CLIENTS).map(([id, name]) => html`<option value=${id}>${name}</option>`)}
                   </select>
                 </label>
-                ${this.memberAccess ? discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled)) : nothing}
+                ${this.memberAccess ? mcpModeSelector(this.mcpMode, (mode) => (this.mcpMode = mode)) : nothing}
                 ${this.memberAccess && config.code !== url ? this.copyBlock(url, 'Copy endpoint') : nothing}
                 ${this.copyBlock(config.code, 'Copy client configuration')}
                 <p>${config.instructions}</p>
@@ -992,20 +994,25 @@ export class McpConnectionSetup extends LitElement {
       <li>
         <h3>Verify the connection</h3>
         ${
-          this.discovery
+          this.mcpMode === 'code'
             ? html`<p>
-                Use <code>search_tools</code> to find an expected read and
-                <code>call_tool</code> to request it. This mode does not scan
-                the service or change access. Check the result in your client.
-                Activity alone does not confirm success.
+                Use <code>search</code> and <code>execute</code> to read data.
+                Check the result in your client.
               </p>`
-            : html`<p>
-                From the client, list the tools at the configured endpoint. This
-                check sends no tool call. Confirm the tools you expect appear.
-                For a first tool event, use an operation you know only reads
-                data and inspect its result. Use audit to review what was
-                allowed or blocked.
-              </p>`
+            : this.mcpMode === 'discovery'
+              ? html`<p>
+                  Use <code>search_tools</code> to find an expected read and
+                  <code>call_tool</code> to request it. This mode does not scan
+                  the service or change access. Check the result in your client.
+                  Activity alone does not confirm success.
+                </p>`
+              : html`<p>
+                  From the client, list the tools at the configured endpoint.
+                  This check sends no tool call. Confirm the tools you expect
+                  appear. For a first tool event, use an operation you know only
+                  reads data and inspect its result. Use audit to review what
+                  was allowed or blocked.
+                </p>`
         }
         <div class="actions">
           <sl-button

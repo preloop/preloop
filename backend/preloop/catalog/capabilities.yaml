@@ -401,7 +401,7 @@ capabilities:
   destinations: [page.tools, draft.server.connect]
   docs: [architecture/mcp, guide/tools/builtin, guide/tools/external-mcp, guide/tools/upstream-connection-modes,
     guide/tools/member-connections]
-  areas: [mcp-servers, server-requests, tools, tool-configurations]
+  areas: [mcp, mcp-servers, server-requests, tools, tool-configurations]
   parts:
   - id: own-sign-ins
     title: Let each person use their own sign-in

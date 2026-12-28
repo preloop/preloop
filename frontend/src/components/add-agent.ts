@@ -20,7 +20,7 @@ import { ApiError, getTools, getUserProfile } from '../api';
 import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import type { ConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
-import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
+import { type McpMode, mcpModeSelector, mcpEndpoint } from './mcp-discovery';
 import { connectSnippets } from '../utils/agent-setup';
 import { toolSetRequest, type Caller } from '../services/tool-sets';
 import {
@@ -172,7 +172,7 @@ export class AddAgent extends LitElement {
   /** Shown once. Cleared on close, on first use and on replacement. */
   @state() private token = '';
   @state() private showToken = false;
-  @state() private discovery = false;
+  @state() private mcpMode: McpMode = 'native';
   /** Which value was last copied, for the button's own feedback. */
   @state() private copied: '' | 'endpoint' | 'key' | 'snippet' | 'review' = '';
   @state() private checkedAt = '';
@@ -498,7 +498,7 @@ export class AddAgent extends LitElement {
   };
 
   private readonly retire = (): void => {
-    this.discovery = false;
+    this.mcpMode = 'native';
     this.life.abort();
     this.reviewRead?.abort();
     this.stopPolling();
@@ -523,7 +523,7 @@ export class AddAgent extends LitElement {
       this.reviewRead?.abort();
       ++this.reviewGeneration;
     }
-    if (!this.discovery) return;
+    if (this.mcpMode === 'native') return;
     const previous = changed.get('receipt') as AgentAccessReceipt | undefined;
     if (
       changed.has('session') ||
@@ -534,7 +534,7 @@ export class AddAgent extends LitElement {
           previous?.operation_id !== this.receipt?.operation_id ||
           !this.liveReceipt))
     )
-      this.discovery = false;
+      this.mcpMode = 'native';
   }
 
   protected firstUpdated(): void {
@@ -2009,7 +2009,7 @@ export class AddAgent extends LitElement {
       this.session.enabled && endpoint
         ? receipt.endpoint?.match(/^\/mcp\/v1\/sets\/([a-zA-Z0-9_-]+)$/)?.[1]
         : undefined;
-    const url = slug && this.discovery ? mcpEndpoint(slug, true) : endpoint;
+    const url = slug ? mcpEndpoint(slug, this.mcpMode) : endpoint;
     return html`<p role="status" data-created>
         ${
           this.token
@@ -2021,9 +2021,9 @@ export class AddAgent extends LitElement {
       </p>
       ${
         slug
-          ? discoveryToggle(this.discovery, (enabled) => {
+          ? mcpModeSelector(this.mcpMode, (mode) => {
               this.copied = '';
-              this.discovery = enabled;
+              this.mcpMode = mode;
             })
           : nothing
       }

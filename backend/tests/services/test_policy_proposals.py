@@ -1769,7 +1769,9 @@ def test_review_effect_and_feedback(
     )
 
 
+@pytest.mark.parametrize("removed", [False, True])
 def test_review_deny_to_allow(
+    removed: bool,
     caller: UserContext,
     client: TestClient,
     test_user: models.User,
@@ -1800,7 +1802,9 @@ def test_review_deny_to_allow(
     )
     rule = rules["tool_rules"]["pay_lookup"][0]
     app.dependency_overrides[get_current_active_user] = lambda: test_user
-    draft.update(rule_id=rule["id"], action="allow")
+    from preloop.models.crud.access_request import digest
+
+    draft.update(rule_id=rule["id"], rule_revision=digest(rule), action="allow")
     assert client.post(ROOT, json={"scoped_rule": draft}).status_code == 201
     app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
     [review] = client.get(ROOT).json()
@@ -1808,6 +1812,67 @@ def test_review_deny_to_allow(
     [group] = review["effect"]["groups"]
     assert group["before"] == "Blocked"
     assert group["after"] == "Explicitly allowed"
+
+    # A second edit wins review while the first is still pending.
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    draft.update(action="deny", description="Updated restriction", remove=removed)
+    other = client.post(ROOT, json={"scoped_rule": draft}).json()["id"]
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
+    assert client.post(f"{ROOT}/{other}/apply").status_code == 200
+    pid = review["id"]
+    failed = client.post(f"{ROOT}/{pid}/apply")
+    assert failed.status_code == 409
+    if removed:
+        assert failed.headers.get("X-Rule-Unavailable") == "true"
+        [conflict] = client.get(ROOT).json()
+        assert conflict["rule_unavailable"]
+        app.dependency_overrides[get_current_active_user] = lambda: test_user
+        [own] = client.get(ROOT + "/mine").json()
+        assert own["rule_unavailable"] and not own["can_resubmit"]
+        assert "reopen_rule" not in own
+        assert client.post(f"{ROOT}/{pid}/resubmit").status_code == 409
+        draft.update(remove=False, action="allow")
+        assert (
+            client.post(ROOT, json={"scoped_rule": draft, "replaces": pid}).status_code
+            == 409
+        )
+        assert client.get(ROOT + "/mine").json() == [own]
+        return
+    assert failed.headers.get("X-Rule-Changed") == "true"
+    [conflict] = client.get(ROOT).json()
+    assert conflict["rule_changed"] and "reopen_rule" not in conflict
+    assert (
+        client.post(
+            f"{ROOT}/{pid}/decline", json={"reason": "Reopen the rule."}
+        ).status_code
+        == 200
+    )
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    [own] = client.get(ROOT + "/mine").json()
+    assert not own["can_resubmit"]
+    assert own["reopen_rule"]["action"] == "allow"
+    assert own["reopen_rule"]["rule_id"] == rule["id"]
+    assert "rule_revision" not in own["reopen_rule"]
+    assert client.post(f"{ROOT}/{pid}/resubmit").status_code == 409
+    refreshed = crud_account.get(db_session, id=test_user.account_id)
+    assert refreshed
+    latest = get_subject_governance(
+        refreshed.meta_data, subject_type="members", subject_id=str(test_user.id)
+    )["tool_rules"]["pay_lookup"][0]
+    # The rule changed between the editor read and the replacement POST.
+    draft.update(action="allow")
+    stale = client.post(ROOT, json={"scoped_rule": draft, "replaces": pid})
+    assert stale.status_code == 409
+    assert client.get(ROOT + "/mine").json() == [own]
+    draft.update(rule_revision=digest(latest))
+    body = {"scoped_rule": draft, "replaces": pid}
+    wrong = {**body, "scoped_rule": {**draft, "rule_id": str(uuid4())}}
+    assert client.post(ROOT, json=wrong).status_code == 409
+    replacement = client.post(ROOT, json=body)
+    assert replacement.status_code == 201, replacement.text
+    assert client.post(ROOT, json=body).status_code == 409
+    [pending] = client.get(ROOT + "/mine").json()
+    assert pending["id"] == replacement.json()["id"]
 
 
 @pytest.mark.asyncio

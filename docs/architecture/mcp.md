@@ -169,18 +169,30 @@ together. Delivery links carry no decision token.
 
 An individual tool proposal binds the selected tool identities, ordered rules,
 defaults and approval routes. A caller proposal also compares saved and proposed
-access for that caller. Changes to other tools can proceed independently.
+access for that caller. The preview includes all rules. New conditional
+proposals on the same tool can apply in either order when their conditions
+are independent. Edits track the original rule by ID. A change to that rule
+still causes a conflict.
 Broader imports and older proposals without this evidence still need their
 original base. Declining with a reason records it in the proposal and audit
 log and emails the proposer when their notification settings allow it.
 
 For a caller rule in conflict, **Request an update** declines the old
 proposal and keeps the feedback in the proposer's list until expiry or
-resubmission. The original proposer can replace a live conflict or a requested
-update with `POST /api/v1/policies/proposals/{pid}/resubmit`. The console
-route locks the original, rechecks permissions and validates the saved change
-against current rules. It queues a new proposal and retires any live conflict
-in one transaction. The new proposal needs independent approval.
+resubmission. For a new rule or an unchanged original, the proposer can
+submit the saved change with `POST /api/v1/policies/proposals/{pid}/resubmit`.
+
+When the original rule has changed, **Reopen the rule** loads its current
+revision and prefills the proposed edit. After checking the edit, the
+proposer sends `POST /api/v1/policies/proposals` with the old proposal ID in
+`replaces` and the current `rule_revision` in `scoped_rule` or `member_rule`.
+A stale revision returns 409 and leaves the original proposal intact.
+If the rule is gone, neither recovery action is available. The proposer can
+check the remaining rules and start a new proposal.
+
+Both routes lock the original proposal, recheck permissions and validate
+the change against current rules. They queue a new proposal and retire any
+live conflict in one transaction. The new proposal needs independent approval.
 
 A batch of tool edits shares one proposal, expiry and decision. General
 rules use the policy import transaction. Caller rules use one explicit list
@@ -647,7 +659,7 @@ URL to preserve native tool names. For a saved set, put `/sets/{slug}` after
 | --- | --- | --- |
 | `/mcp/v1` | Individual tools | Default |
 | `/mcp/v1/discovery` | `search_tools` and `call_tool` | Existing discovery switch |
-| `/mcp/v1/code` | `search` and `execute` | Reserved, returns HTTP 404 with `code_mode_unavailable` until enabled |
+| `/mcp/v1/code` | `search` and `execute` | [Opt-in worker](../mcp-code-worker.md), HTTP 404 when unavailable |
 
 Use separate client configurations for agents that need different modes.
 There is no stored presentation preference that overrides the URL. Agent
@@ -660,8 +672,9 @@ individual permissions and approvals at the gateway before using wrappers.
 
 ### Code Mode protocol
 
-The following contract is for implementation and client development. The
-console must hide Code Mode until an isolated runtime is available.
+The console checks runtime and account availability before offering Code Mode.
+Use keys with both MCP read and write scopes, as for discovery. The write
+scope permits dispatch, while the read allowlist limits script operations.
 
 1. Call `search` with `{"query":"issues"}`. Use `server` to narrow the
    search and pass the returned `next_cursor` as `cursor` with the same
@@ -671,12 +684,13 @@ console must hide Code Mode until an isolated runtime is available.
 2. Call `execute` with one JavaScript function in `source` (up to 16 KiB
    UTF-8). Version one accepts only `mode: "read"`, the default. Optional
    `request_id` is a correlation label of 1–128 ASCII letters, digits or
-   `._:-` characters. It conveys no authority. Unknown fields are invalid.
+   `._:-` characters. Use a fresh UUIDv4 as the request ID to know the execution ID
+   before dispatch. Other labels receive a server-generated ID. Neither grants authority. Unknown fields are invalid.
 3. Use `await tools.call(id, arguments)` with a JSON object and return a small
    JSON value. For example, given an eligible ID and an output schema
    with an items array, use `async tools => (await tools.call("ID", {})).items.length`.
    A denied call, unknown effect or required approval stops read-only execution.
-4. Execution results carry a server-issued `execution_id`, `state`, `usage`,
+4. Execution results carry an `execution_id`, `state`, `usage`,
    `truncated` and either `result` or a safe `error`. Treat invalid input,
    unavailable workers, denied calls, timeouts and exceeded limits as failures.
    Check status with the same authorized identity after a disconnect. Never
@@ -698,6 +712,6 @@ The v1 execution error codes are `invalid_input`, `unavailable`, `denied`,
 `limit_exceeded`, `timeout`, `cancelled` and `tool_failed`. Never include raw
 source or upstream exceptions. Once admitted, return relative control links
 for `GET /api/v1/mcp/executions/{execution_id}` and
-`POST /api/v1/mcp/executions/{execution_id}/cancel`. These planned routes
-must verify the original caller and tenant for every request. Neither the
+`POST /api/v1/mcp/executions/{execution_id}/cancel`. These routes
+verify the original caller and tenant for every request. Neither the
 execution ID nor the link is a credential.
