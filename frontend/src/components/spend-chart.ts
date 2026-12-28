@@ -1,3 +1,4 @@
+import { feeStyles } from '../views/authed/subscription-fees';
 import { LitElement, css, html, nothing, svg } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
@@ -27,7 +28,7 @@ export const MAX_WINDOW_DAYS = 366;
 
 type SpendBucket = Pick<
   GatewayUsageByDay,
-  'date' | 'request_count' | 'estimated_cost'
+  'date' | 'request_count' | 'estimated_cost' | 'subscription_fees'
 >;
 
 interface SpendChartSnapshot {
@@ -133,6 +134,7 @@ export class SpendChart extends LitElement {
   @state() private data: SpendChartSnapshot | null = null;
   @state() private loading = false;
   @state() private error = '';
+  @state() private includeFees = false;
   @state() private hover: number | null = null;
   private generation = 0;
   private usingSnapshot = false;
@@ -260,7 +262,12 @@ export class SpendChart extends LitElement {
     const endDate = requestBoundary(end, this.period?.endDate);
     const key =
       this.period && this.snapshotWindow
-        ? 'cost-chart:v1:' + JSON.stringify([this.snapshotWindow, granularity])
+        ? 'cost-chart:v1:' +
+          JSON.stringify([
+            this.snapshotWindow,
+            granularity,
+            ...(this.includeFees ? ['fees'] : []),
+          ])
         : null;
     const scope = key ? getConsoleSnapshotScope(['view_cost']) : null;
     let settled = false;
@@ -282,14 +289,20 @@ export class SpendChart extends LitElement {
       });
     }
     try {
-      const data = await getCostTimeseries({ startDate, endDate, granularity });
+      const data = await getCostTimeseries({
+        startDate,
+        endDate,
+        granularity,
+        ...(this.includeFees ? { includeSubscriptionFees: true } : {}),
+      });
       settled = true;
       if (generation !== this.generation) return;
       const snapshot: SpendChartSnapshot = {
         startDate,
         endDate,
         buckets: (data.buckets ?? []).map(
-          ({ date, request_count, estimated_cost }) => ({
+          ({ date, request_count, estimated_cost, subscription_fees }) => ({
+            subscription_fees,
             date,
             request_count,
             estimated_cost,
@@ -409,7 +422,12 @@ export class SpendChart extends LitElement {
     const pad = { left: 56, right: 8, top: 12, bottom: 28 };
     const plotW = width - pad.left - pad.right;
     const plotH = height - pad.top - pad.bottom;
-    const max = niceMax(Math.max(0, ...rows.map((row) => row.estimated_cost)));
+    const max = niceMax(
+      Math.max(
+        0,
+        ...rows.map((row) => row.estimated_cost + (row.subscription_fees ?? 0))
+      )
+    );
     const slot = plotW / Math.max(rows.length, 1);
     const barW = Math.max(1, slot * 0.7);
     const ticks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => ratio * max);
@@ -422,6 +440,7 @@ export class SpendChart extends LitElement {
         <strong>${formatUsd(total)}</strong> across ${requests.toLocaleString()}
         ${requests === 1 ? 'request' : 'requests'}
         <span class="meta">${this.rangeLabel()}</span>
+        ${this.includeFees ? html`<span>Subscription fees (accrued) · ${formatUsd(rows.reduce((sum, row) => sum + (row.subscription_fees ?? 0), 0))}</span>` : nothing}
         ${
           interactive
             ? html`<select
@@ -459,13 +478,15 @@ export class SpendChart extends LitElement {
           })}
           ${rows.map((row, index) => {
             const h = (row.estimated_cost / max) * plotH;
+            const feeHeight = ((row.subscription_fees ?? 0) / max) * plotH;
             const x = pad.left + index * slot + (slot - barW) / 2;
             return svg`<rect class="hit" x=${pad.left + index * slot} y=${pad.top} width=${slot} height=${plotH}
                 cursor=${interactive ? 'pointer' : 'default'}
                 @click=${() => interactive && select(index)}
                 @mouseenter=${() => (this.hover = index)}></rect>
               <rect class="bar ${this.hover === index ? 'active' : ''}" x=${x}
-                y=${pad.top + plotH - h} width=${barW} height=${Math.max(h, row.estimated_cost > 0 ? 1 : 0)}></rect>`;
+                y=${pad.top + plotH - h} width=${barW} height=${Math.max(h, row.estimated_cost > 0 ? 1 : 0)}></rect>
+                ${feeHeight ? svg`<rect class="fee-bar" x=${x} y=${pad.top + plotH - h - feeHeight} width=${barW} height=${feeHeight}></rect>` : nothing}`;
           })}
         </svg>
         <div class="y-axis" aria-hidden="true">
@@ -496,6 +517,7 @@ export class SpendChart extends LitElement {
               >
                 <strong>${this.bucketLabel(hovered.date, true)}</strong>
                 <span>${formatUsd(hovered.estimated_cost)}</span>
+                ${this.includeFees ? html`<span>${formatUsd(hovered.subscription_fees)} fees</span>` : nothing}
                 <span
                   >${hovered.request_count.toLocaleString()}
                   ${hovered.request_count === 1 ? 'request' : 'requests'}</span
@@ -513,7 +535,10 @@ export class SpendChart extends LitElement {
             (row) =>
               html`<tr>
                 <th scope="row">${this.bucketLabel(row.date, true)}</th>
-                <td>${formatUsd(row.estimated_cost)}</td>
+                <td>
+                  ${formatUsd(row.estimated_cost)}
+                  ${this.includeFees ? html`+ ${formatUsd(row.subscription_fees)} fees` : nothing}
+                </td>
                 <td>${row.request_count}</td>
               </tr>`
           )}
@@ -597,6 +622,16 @@ export class SpendChart extends LitElement {
       <header>
         <h2 id="spend-chart-title">Spend over time</h2>
         <div class="controls">
+          <label class="fee-toggle"
+            ><input
+              type="checkbox"
+              .checked=${this.includeFees}
+              @change=${() => {
+                this.includeFees = !this.includeFees;
+                void this.load();
+              }}
+            />Include subscription fees</label
+          >
           ${this.period ? nothing : this.renderRangeControls()}
           <sl-button-group label="Bucket size">
             ${(['day', 'week', 'month'] as CostGranularity[]).map(
@@ -642,6 +677,7 @@ export class SpendChart extends LitElement {
   }
 
   static styles = css`
+    ${feeStyles}
     :host {
       display: block;
     }

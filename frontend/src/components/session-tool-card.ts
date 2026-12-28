@@ -1,3 +1,4 @@
+import { visibleLine, visibleText } from '../utils/visible-text';
 import { disclose } from '../console-motion';
 import { parseUTCDate } from '../utils/date';
 import { LitElement, css, html, nothing } from 'lit';
@@ -395,7 +396,7 @@ export class SessionToolCard extends LitElement {
               class="payload"
               data-testid=${`tool-${label.toLowerCase()}`}
             >
-${text}</pre>`
+${visibleText(text)}</pre>`
           : html`<p
               class="withheld"
               data-testid=${`tool-${label.toLowerCase()}-withheld`}
@@ -427,10 +428,12 @@ ${text}</pre>`
       : row.previewLines;
     const duration = formatDuration(row.durationMs);
     const head = claude
-      ? html`<span class="verb mono">${row.name}</span
-          ><span class="row-target">(${row.target})</span>`
+      ? html`<span class="verb mono">${visibleLine(row.name)}</span
+          ><span class="row-target">(${visibleLine(row.target)})</span>`
       : html`<span class="verb">${row.verb}</span>
-          <span class="row-target">${row.detail ? '' : row.target}</span>`;
+          <span class="row-target"
+            >${row.detail ? '' : visibleLine(row.target)}</span
+          >`;
     return html`<div
       class="row ${row.failed ? 'failed' : ''}"
       data-testid="session-tool-card"
@@ -441,7 +444,7 @@ ${text}</pre>`
       <div class="row-head">
         <span class="glyph" aria-hidden="true">${row.glyph}</span>
         ${head}
-        ${claude ? nothing : html`<span class="name">${row.name}</span>`}
+        ${claude ? nothing : html`<span class="name">${visibleLine(row.name)}</span>`}
         ${
           row.failed
             ? html`<sl-badge variant="danger" pill data-testid="tool-failed"
@@ -476,7 +479,7 @@ ${text}</pre>`
             : nothing
         }
       </div>
-      ${row.detail ? html`<div class="row-detail mono">└ ${row.detail}</div>` : nothing}
+      ${row.detail ? html`<div class="row-detail mono">└ ${visibleText(row.detail)}</div>` : nothing}
       ${
         row.diff
           ? html`<div class="diff" data-testid="tool-diff">
@@ -491,7 +494,7 @@ ${text}</pre>`
                           : line.kind === 'ctx'
                             ? '  '
                             : ''
-                    }${line.text}
+                    }${visibleText(line.text)}
                   </div>`
               )}
             </div>`
@@ -503,7 +506,7 @@ ${text}</pre>`
               ${lines.map(
                 (line, index) =>
                   html`<div>
-                    ${index === 0 ? (claude ? '⎿  ' : '└ ') : '   '}${line}
+                    ${index === 0 ? (claude ? '⎿  ' : '└ ') : '   '}${visibleText(line)}
                   </div>`
               )}
             </div>`
@@ -548,7 +551,7 @@ ${text}</pre>`
       }}
     >
       <summary>
-        ${captured.name} ·
+        ${visibleLine(captured.name)} ·
         ${capturedStateLabel(captured)}${
           captured.durationMs !== undefined
             ? ` · ${formatDuration(captured.durationMs)}`
@@ -561,7 +564,7 @@ ${text}</pre>`
               ></repository-chip>`
             : ''
         }
-        <div class="preview">${toolSummary(captured)}</div>
+        <div class="preview">${visibleText(toolSummary(captured))}</div>
       </summary>
       ${
         captured.redacted
@@ -571,9 +574,9 @@ ${text}</pre>`
       ${
         this.expanded
           ? html`<h4>Arguments</h4>
-              <pre>${readablePayload(captured.arguments)}</pre>
+              <pre>${visibleText(readablePayload(captured.arguments))}</pre>
               <h4>Result</h4>
-              <pre>${readablePayload(captured.result)}</pre>`
+              <pre>${visibleText(readablePayload(captured.result))}</pre>`
           : ''
       }
     </details>`;
@@ -611,7 +614,9 @@ ${text}</pre>`
         data-state=${state}
       >
         <div class="header">
-          <span class="name ${call.name ? '' : 'unnamed'}">${displayName}</span>
+          <span class="name ${call.name ? '' : 'unnamed'}"
+            >${visibleLine(displayName)}</span
+          >
           ${
             state === 'unknown'
               ? nothing
@@ -646,7 +651,7 @@ ${text}</pre>`
                 class="summary ${this.expanded ? '' : 'clamped'}"
                 data-testid="tool-summary"
               >
-                ${summary}
+                ${visibleText(summary)}
               </p>`
             : nothing
         }

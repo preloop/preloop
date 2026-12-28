@@ -784,7 +784,15 @@ class ExtensionDirectoryQuery(BaseModel):
     extension_id: str | None = Field(default=None, max_length=128)
     scope: Literal["user", "project", "managed"] | None = None
     source_kind: SourceKind | None = None
-    state: EffectiveState | Literal["waiting", "legacy", "reported"] | None = None
+    #: The two parts of ``waiting``: installed on a device, or known only from
+    #: reported loads. Agents and Devices count the first part.
+    state: (
+        EffectiveState
+        | Literal[
+            "waiting", "waiting_on_devices", "waiting_reported", "legacy", "reported"
+        ]
+        | None
+    ) = None
     capability: str | None = Field(default=None, max_length=64)
     person_id: UUID | None = None
     fingerprint: str | None = Field(default=None, max_length=128)

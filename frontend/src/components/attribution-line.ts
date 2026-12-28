@@ -1,3 +1,4 @@
+import { visibleLine } from '../utils/visible-text';
 import { consoleHref } from '../console-route-aliases';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
@@ -259,12 +260,14 @@ export class AttributionLine extends LitElement {
                   ? html`<a
                       class="value"
                       href=${item.href}
-                      title=${item.title || item.text}
-                      aria-label="${item.label}: ${item.text}"
-                      >${item.text}</a
+                      title=${visibleLine(item.title || item.text)}
+                      aria-label="${item.label}: ${visibleLine(item.text)}"
+                      >${visibleLine(item.text)}</a
                     >`
-                  : html`<span class="value" title=${item.title || item.text}
-                      >${item.text}</span
+                  : html`<span
+                      class="value"
+                      title=${visibleLine(item.title || item.text)}
+                      >${visibleLine(item.text)}</span
                     >`
               }
             </span>

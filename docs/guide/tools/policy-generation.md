@@ -109,6 +109,39 @@ preloop agents starter-policy github --apply --dry-run # validate only
    to review the result. Use the breadcrumbs to revise an earlier step.
 5. Choose **Save rule** to return to the page where you started.
 
+### Describe rules for an executor
+
+Open the executor in **Tools**, start a new rule for that tool and choose
+**Describe rules for this tool**. This creates a draft for all callers.
+Unsaved edits in the single-rule form are excluded. Review the examples,
+the approval route and **Exact rule and YAML** before saving the complete draft.
+
+For example, try “Let agents list zones without asking. Deny deletes, ask for
+approval for other changes and anything unclear.” On the Cloudflare profile,
+a GET to `/zones` can run. A script that also updates a zone waits as a unit.
+A detected DELETE is blocked. An unresolved method still goes to approval,
+so an approver must check for possible deletes before releasing the call.
+
+![Cloudflare draft showing a read, mixed script, delete, unknown method and second path](../../assets/screenshots/guide/describe-executor.png)
+
+| Tool | Example request |
+| --- | --- |
+| JavaScript with fetch inspection enabled | Allow GET requests only. Require approval for all other or unknown methods. |
+| PostgreSQL | Allow read-only SQL. Ask for writes and functions that are not known to be safe. |
+| PostHog command executor | Allow tool discovery only. Require approval for all other commands. |
+| Composio multi-execute | Allow only batches where every action is SLACK_SEND_MESSAGE to channel C_SUPPORT. Require approval for everything else. |
+
+Use the actual Slack channel ID. The batch rule checks a nonempty list,
+every tool slug and every channel. PostHog discovery matches the exact
+`tools` command. These choices depend on the upstream endpoint and schema.
+Generic JavaScript requires explicit [fetch inspection](code-call-inspection.md).
+SQL uses [strict read inspection](sql-inspection.md).
+
+Preloop evaluates sample inputs against the ordered tool rules without calling
+the provider. A conflict with an earlier rule can prevent a suggestion.
+After saving, [test as a caller](code-call-inspection.md#test-as-a-caller)
+on JavaScript tools to check the selected identity and tool sets.
+
 ### Describe a policy change
 
 1. Open **Rules** and click **Describe a change**.
@@ -140,7 +173,9 @@ when the server supplies read-only hints. Only tools explicitly marked
 read-only can run without approval. Destructive tools and tools with missing
 hints require approval. On servers without read-only hints, Preloop checks
 destructive hints and tool names. Write verbs take priority over read verbs,
-and unknown tools require approval.
+and unknown tools require approval. For a read/write split, supported script
+and SQL executors use inspection rules. Unrecognized executor formats need
+approval even if the server advertises the tool as read-only.
 
 For simple requests that name tools, such as "Allow pay and send_money on
 Demo MCP", Preloop checks each decision against the preview without another

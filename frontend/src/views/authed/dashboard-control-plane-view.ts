@@ -113,6 +113,7 @@ import '../../components/preloop-invite-dialog';
 import '../../components/preloop-flow-form';
 import '../../components/add-ai-model-modal';
 import '../../components/preloop-deploy-wizard';
+import '../../components/allowance-notice';
 import '../../components/next-steps-card';
 import { confirmDialog } from '../../components/confirm-dialog';
 import {
@@ -345,6 +346,7 @@ type OverviewFlowRun = Pick<
   | 'start_time'
   | 'end_time'
   | 'failure_category'
+  | 'failure_cause'
 >;
 
 type OverviewToolUsage = Pick<
@@ -479,6 +481,7 @@ interface FlowExecution {
   trigger_event_details?: Record<string, unknown> | null;
   /** Which layer broke a failed run (#361); absent on older servers. */
   failure_category?: string | null;
+  failure_cause?: string | null;
 }
 
 interface ApprovalRequest {
@@ -4095,6 +4098,7 @@ export class DashboardView extends AuthedElement {
           start_time,
           end_time,
           failure_category,
+          failure_cause,
         }) => ({
           id,
           flow_id,
@@ -4103,6 +4107,7 @@ export class DashboardView extends AuthedElement {
           start_time,
           end_time,
           failure_category,
+          failure_cause,
         })
       )
     );
@@ -5873,6 +5878,7 @@ export class DashboardView extends AuthedElement {
               trigger_subject_url: counted.last.trigger_subject_url,
               trigger_event_details: counted.last.trigger_event_details,
               failure_category: counted.last.failure_category,
+              failure_cause: counted.last.failure_cause,
             }
           : null,
         runs: counted?.runs ?? 0,
@@ -6501,6 +6507,7 @@ export class DashboardView extends AuthedElement {
         </span>
       </view-header>
       <div class="extra-wide" style="margin-bottom: var(--sl-spacing-large);">
+        <allowance-notice></allowance-notice>
         ${
           this.error
             ? html`<sl-alert variant="danger" open>${this.error}</sl-alert>`

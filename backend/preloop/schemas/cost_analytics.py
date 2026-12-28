@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 from typing import List, Literal, Optional
 from uuid import UUID
 
+from preloop.services.subscription_fees import SubscriptionFees
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from preloop.models.models.budget import BudgetPeriod
@@ -338,6 +339,8 @@ class CostComparison(BaseModel):
 class CostAnalyticsSummaryResponse(CostSections):
     """Open-source cost overview response."""
 
+    subscription_fees: SubscriptionFees | None = None
+    total_cost: float = 0
     has_imported_usage: Optional[bool] = Field(
         None, description="Whether the headline window contains imported events."
     )
@@ -511,10 +514,18 @@ class CostHealthResponse(BaseModel):
     status: str = Field(..., pattern="^(pass|warn|fail|skip)$")
 
 
+class CostBucket(GatewayUsageByDay):
+    """Preserve the metered-only shape unless fees were requested."""
+
+    subscription_fees: float | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
 class CostTimeseriesResponse(BaseModel):
     """Gateway spend bucketed by UTC hour, day, week or month for one window."""
 
     period_start: datetime
     period_end: datetime
     granularity: Literal["hour", "day", "week", "month"]
-    buckets: List[GatewayUsageByDay] = Field(default_factory=list)
+    buckets: list[CostBucket] = Field(default_factory=list)

@@ -5,6 +5,8 @@ import {
   hasPermission,
   type UserPermissions,
 } from '../permissions';
+import { canReviewToolRule } from '../utils/rule-authority';
+import { isUpstreamExecutor } from '../utils/upstream-executor';
 import { openRuleEditor } from '../utils/rule-motion';
 import { LitElement, html, css, nothing } from 'lit';
 import { ruleActionMeta } from '../utils/rule-actions';
@@ -27,6 +29,7 @@ import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
 import type { AgentToolLimit, GatewayUsageByTool, McpDefault } from '../types';
 import './tool-list-item';
+import './code-protection-preview';
 import '../table/table-pagination';
 import { confirmDialog } from './confirm-dialog';
 import {
@@ -516,6 +519,14 @@ export class ToolsEditorComponent extends LitElement {
     }
     .connection p {
       margin: 0.45rem 0;
+      overflow-wrap: anywhere;
+    }
+    .executor-review {
+      margin-top: var(--sl-spacing-medium);
+      padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+      border-inline-start: 3px solid var(--sl-color-primary-500);
+      background: var(--console-hover-tint);
+      font-size: var(--sl-font-size-small);
       overflow-wrap: anywhere;
     }
     .connection .facts {
@@ -1196,6 +1207,60 @@ export class ToolsEditorComponent extends LitElement {
             : 'Status unavailable';
   }
 
+  /** Coverage describes what can be inspected, never what the policy grants. */
+  private _renderExecutorReview(group: ToolGroup, readOnly: boolean) {
+    const server = group.server;
+    if (
+      this.mode !== 'global' ||
+      readOnly ||
+      server?.status !== 'active' ||
+      (server.auth_type === 'oauth' &&
+        server.connection_state !== 'connected') ||
+      !canReviewToolRule(this.permissions) ||
+      !this.can('view_tools') ||
+      !this.can('view_policies')
+    )
+      return nothing;
+    const executors = group.tools.filter(
+      (tool) =>
+        tool.is_enabled &&
+        !tool.missing_tool &&
+        !tool.shadowed &&
+        toolIsAvailable(tool) &&
+        isUpstreamExecutor(tool)
+    );
+    if (!executors.length) return nothing;
+    const button = html`<sl-button
+      data-protect-executor
+      size="small"
+      aria-label=${'Protect scripts on ' + server.name}
+      @click=${() => this.dispatchEvent(new CustomEvent('protect-executor', { detail: server.id }))}
+      >Protect scripts</sl-button
+    >`;
+    if (this.serverDirectory) return button;
+    return html`<div class="executor-review" data-executor-coverage>
+      <strong>Script execution</strong>
+      ${executors.map(
+        (tool) =>
+          html`<p>
+            <code>${tool.name}</code> ·
+            ${
+              tool.inspection_profile === 'cloudflare' ||
+              tool.inspection_profile === 'fetch' ||
+              (tool.inspection_profile === undefined && tool.code_inspection)
+                ? 'Preloop can identify supported requests in the source before forwarding it.'
+                : 'Preloop cannot identify requests with the current settings. Require approval or block the call.'
+            }
+          </p>`
+      )}
+      <p>
+        One decision covers the whole script. The provider runs it. Search has
+        separate rules.
+      </p>
+      ${button}
+    </div>`;
+  }
+
   private _renderConnection(group: ToolGroup, readOnly: boolean) {
     const server = group.server;
     if (!server) return nothing;
@@ -1212,6 +1277,7 @@ export class ToolsEditorComponent extends LitElement {
         oauth: 'Provider sign-in',
         bearer: 'API key',
         api_key: 'API key',
+        basic: 'Username and password',
         none: 'No authentication',
       } as Record<string, string>
     )[server.auth_type];
@@ -1248,7 +1314,17 @@ export class ToolsEditorComponent extends LitElement {
         }
         ${server.created_at ? html` · ${formatAbsoluteTime(server.created_at)}` : nothing}
         ${server.tool_prefix ? html` · Tool prefix <code>${server.tool_prefix}_</code>` : nothing}
+        ${server.rest_api ? ` · REST API${server.rest_api.read_only ? ', read-only' : ''}` : nothing}
       </p>
+      ${
+        server.rest_api?.pending_review
+          ? html`<p class="problem" data-testid="rest-api-pending">
+              ${server.rest_api.pending_review === 1 ? '1 operation' : `${server.rest_api.pending_review} operations`}
+              in the API document changed. Agents keep the reviewed ones until
+              you choose Edit connection and save.
+            </p>`
+          : nothing
+      }
       ${server.status === 'error' && !incompleteSignIn(server) ? html`<p class="problem">${serverProblem(server) || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
       ${
         readOnly ||
@@ -1279,6 +1355,7 @@ export class ToolsEditorComponent extends LitElement {
               >
             `
       }
+      ${this._renderExecutorReview(group, readOnly)}
     </section>`;
   }
 
@@ -1519,6 +1596,7 @@ export class ToolsEditorComponent extends LitElement {
           : tool.is_enabled;
 
       const rank = searchRank(tool, this.query, group.name);
+      const expanded = this.expandedTools.has(toolRowKey(tool));
       return html`
         <tool-list-item
           data-row-index=${index}
@@ -1542,9 +1620,29 @@ export class ToolsEditorComponent extends LitElement {
           .accountAsksByDefault=${this.accountAsksByDefault}
           .policies=${this.approvalPolicies}
           .features=${this.features}
-          .expanded=${this.expandedTools.has(toolRowKey(tool))}
+          .expanded=${expanded}
           @toggle-expand=${this._handleToggleExpand}
-        ></tool-list-item>
+        >
+          ${
+            expanded &&
+            this.detailView &&
+            this.mode === 'global' &&
+            !readOnly &&
+            this.canManageDiscovery &&
+            this.can('manage_account') &&
+            tool.source_id &&
+            tool.upstream_name &&
+            isUpstreamExecutor(tool)
+              ? html`<code-protection-preview
+                  slot="caller-preview"
+                  .toolId=${tool.source_id + '/' + tool.upstream_name}
+                  .toolName=${tool.name}
+                  .profile=${tool.inspection_profile}
+                  .inspection=${tool.code_inspection === true}
+                ></code-protection-preview>`
+              : nothing
+          }
+        </tool-list-item>
       `;
     };
 
@@ -1807,6 +1905,7 @@ export class ToolsEditorComponent extends LitElement {
                 })
               : this._noRulesSummary(group, readOnly)
           }
+          ${this._renderExecutorReview(group, readOnly)}
         </div>
         <button
           type="button"

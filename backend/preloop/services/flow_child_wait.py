@@ -59,6 +59,7 @@ from preloop.models.crud import (
     crud_flow_execution,
     crud_flow_execution_log,
 )
+from preloop.utils.approval_closure import STOP_SOURCE_DISMISSED
 from preloop.services.flow_delegation_call import (
     DELEGATION_DETAILS_KEY,
     DELEGATION_REFUSAL_LOG_TYPE,
@@ -849,6 +850,14 @@ async def resume_parent_if_ready(
         deadline_passed = expires_at is not None and expires_at <= moment
         if pending and not deadline_passed:
             return None
+        if any(
+            getattr(child, "stop_source", None) == STOP_SOURCE_DISMISSED
+            for child in children
+        ):
+            # A person closed the question of a run this one waits for. That
+            # must not start anything, so the parent ends with it.
+            await _end_with_dismissed_child(db, parent, flow.account_id)
+            return None
         expired_ids = [str(child.id) for child in pending]
         if expired_ids:
             logger.info(
@@ -884,6 +893,36 @@ async def resume_parent_if_ready(
             resume_execution_id=str(resume_id),
             expired_child_ids=tuple(expired_ids),
         )
+
+
+async def _end_with_dismissed_child(db: Any, parent: Any, account_id: Any) -> None:
+    """End a parent as cancelled once the runs it waited for have ended.
+
+    Args:
+        db: Sync session.
+        parent: The run parked on its children.
+        account_id: Account of its flow.
+    """
+    from preloop.services.flow_execution_stop import stop_execution
+
+    message = (
+        "Cancelled: the question of a run it waited for was dismissed without a "
+        "decision."
+    )
+    parent_id = parent.id
+    outcome = await stop_execution(
+        db,
+        parent,
+        account_id=account_id,
+        error_message=message,
+        stop_reason=message,
+        stop_source=STOP_SOURCE_DISMISSED,
+    )
+    if outcome.stopped:
+        crud_flow_execution.close_parked_parent_for_resume(
+            db, resume_execution_id=parent_id, status="STOPPED", commit=True
+        )
+        await notify_parent_child_finished(parent_id)
 
 
 def _release_claim(db: Any, execution_id: Any) -> None:

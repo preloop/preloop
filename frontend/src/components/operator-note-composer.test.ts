@@ -216,6 +216,12 @@ describe('operator-note-composer', () => {
             claimed_at: '2026-10-11T18:01:00Z',
           }),
           note({
+            note_id: 'gateway-claimed-receipt',
+            state: 'claimed',
+            delivery_channel: 'gateway',
+            claimed_at: '2026-10-11T18:01:30Z',
+          }),
+          note({
             note_id: 'ended-receipt',
             state: 'undeliverable',
             undeliverable_at: '2026-10-11T18:02:00Z',
@@ -235,6 +241,9 @@ describe('operator-note-composer', () => {
     );
     expect(el.shadowRoot!.textContent).to.contain(
       'Claimed, waiting for a carrying hook'
+    );
+    expect(el.shadowRoot!.textContent).to.contain(
+      'Sent, waiting for the model to answer'
     );
     const times = [...el.shadowRoot!.querySelectorAll('time')].map((time) =>
       time.getAttribute('datetime')

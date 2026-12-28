@@ -26,6 +26,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, JSONPATH, aggregate_order_by
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -2111,6 +2112,8 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         cost = meta["estimated_cost"].astext
         priced = and_(gateway, cost.op("~")(r"^[0-9]{1,15}(\.[0-9]{1,18})?$"))
         unit = case((priced, func.upper(func.coalesce(meta["currency"].astext, "USD"))))
+        # A refused request used no tokens, so it misses no price.
+        used = func.coalesce(tokens, "").op("~")("^0*[1-9][0-9]*$")
         ranked = (
             select(
                 b.id.label("turn_id"),
@@ -2137,7 +2140,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 func.min(unit).over(partition_by=b.id).label("low"),
                 func.max(unit).over(partition_by=b.id).label("high"),
                 func.count()
-                .filter(gateway, priced.is_not(True))
+                .filter(gateway, priced.is_not(True), used)
                 .over(partition_by=b.id)
                 .label("unpriced"),
             )
@@ -2179,6 +2182,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .where(r.ordinal <= case((r.role == "tool", 8), else_=1))
             .order_by(r.ordinal.desc())
         )
+        paid = self._covered_requests(db, bounds, within) if costs else {}
         # Turns that a hook opened without text, or a model call opened.
         hooked: set[UUID] = set()
         unread: set[UUID] = set()
@@ -2218,7 +2222,11 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                     int(item.tokens) if item.tokens is not None else None
                 )
                 if costs:
-                    turn.unpriced_requests = item.unpriced
+                    requests, known, covered = paid.get(turn.id, (0, 0, 0))
+                    turn.request_count = requests
+                    turn.covered_requests = covered if known == requests else None
+                    # A covered request has no price of its own and misses none.
+                    turn.unpriced_requests = max(0, item.unpriced - covered)
                     turn.currency = (
                         (item.low or "USD") if item.low == item.high else "MIXED"
                     )
@@ -2245,6 +2253,41 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 turn.last_gateway_id or turn.next_timestamp
             )
         return list(turns.values())
+
+    def _covered_requests(
+        self, db: Session, bounds: Any, within: Any
+    ) -> dict[UUID, tuple[int, int, int]]:
+        """Count, per turn, requests, those with a usage record and covered ones.
+
+        A request says itself which usage record it wrote. Coverage is read
+        from that record alone, by primary key, and never from the session:
+        a request without a record is counted and stays unknown.
+        """
+        event = models.RuntimeSessionActivity
+        usage = models.ApiUsage
+        named = event.metadata_["api_usage_id"].astext
+        record = case(
+            (
+                named.op("~*")("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"),
+                cast(named, PG_UUID(as_uuid=True)),
+            )
+        )
+        rows = db.execute(
+            select(
+                bounds.c.id,
+                func.count(event.id),
+                func.count(usage.id),
+                func.count(usage.id).filter(usage.cost_source == "subscription"),
+            )
+            .select_from(bounds)
+            .join(event, and_(within, event.activity_type == "model_gateway_call"))
+            .outerjoin(
+                usage,
+                and_(usage.id == record, usage.account_id == event.account_id),
+            )
+            .group_by(bounds.c.id)
+        )
+        return {turn: (asked, known, paid) for turn, asked, known, paid in rows}
 
     def _captured_prompts(
         self,

@@ -350,6 +350,13 @@ export function approvalStatusVariant(
   }
 }
 
+/** How a request was approved when no person looked at it. */
+export function automaticApproval(reason: string): string {
+  if (reason === 'timeout') return 'Approved at the deadline, nobody answered';
+  if (reason === 'bypass') return 'Approved by a bypass, nobody looked at it';
+  return 'Approved by a setting, nobody looked at it';
+}
+
 /** An unanswered request whose agent asked again at its own prompt. */
 export const LOCAL_PROMPT_LABELS = {
   ran: 'Allowed in the terminal',
@@ -402,6 +409,9 @@ export function localPromptOutcome(
 
 export interface LocalPromptFacts {
   status: string;
+  /** Why it ended without a decision, and who put it away. */
+  closed_reason?: string | null;
+  dismissed_by?: string | null;
   rule_context?: Partial<
     Pick<
       ApprovalRuleContext,
@@ -420,6 +430,11 @@ export function localPromptAsker(askedBy: string | null | undefined): string {
 /** The status label, except for a prompt Claude Code also asked in its terminal. */
 export function approvalOutcomeLabel(request: LocalPromptFacts): string {
   const local = localPromptOutcome(request);
+  if (request.closed_reason === 'dismissed')
+    return request.dismissed_by
+      ? `Dismissed by ${request.dismissed_by}`
+      : 'Dismissed';
+  if (request.closed_reason === 'session_ended') return 'The session ended';
   if (local) return LOCAL_PROMPT_LABELS[local];
   return approvalStatusLabel(request.status);
 }

@@ -50,6 +50,11 @@ class SessionSpawn(Base):
     stop_requested_at: Mapped[datetime | None]
     stop_reason: Mapped[str | None] = mapped_column(Text)
     parent_note_id: Mapped[str | None] = mapped_column(String(36))
+    #: The invocation this one continues after a person answered or decided.
+    #: Set only by the server, never by a supervisor.
+    continued_from_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("session_spawn.id", ondelete="SET NULL"), index=True
+    )
 
 
 class SessionOutcome(Base):

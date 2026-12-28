@@ -1,3 +1,4 @@
+import { visibleLine } from './visible-text';
 import { RESERVED_ARGUMENTS } from '../generated/reserved-arguments';
 
 export const APPROVAL_ORIGIN_KEY = '_preloop_origin';
@@ -99,8 +100,10 @@ export function formatApprovalRequester(
   toolArgs: Record<string, unknown> | null | undefined,
   fallback = 'AI agent'
 ): string {
-  const agentName = managedAgentName?.trim() || null;
-  const source = formatApprovalSource(getApprovalSource(toolArgs));
+  const agentName = visibleLine(managedAgentName?.trim() ?? '') || null;
+  const source = visibleLine(
+    formatApprovalSource(getApprovalSource(toolArgs)) ?? ''
+  );
 
   if (!agentName) return source || fallback;
   if (!source || source.toLowerCase() === agentName.toLowerCase()) {

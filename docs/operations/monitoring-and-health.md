@@ -56,7 +56,11 @@ The endpoint returns HTTP 200 even when `status` is `unhealthy`. Alert on the
 
 ### Database size and growth
 
-The scheduler reads table sizes from the PostgreSQL catalog once an hour. It
+Every five minutes the scheduler refreshes its gauges from the latest two
+rows and asks a sync worker to check for today's UTC snapshot. If it is
+missing, the worker reads physical sizes from the PostgreSQL catalog and
+records the actual sample time, even after a restart later in the day.
+The worker keeps 400 days of observations in `database_size_sample`. Once per new observation it
 logs a `Database size:` line with the total, the growth per day and the five
 largest tables. With [OTLP export](../guide/observability-otlp.md) on, it also
 exports these gauges for the 30 largest tables:
@@ -68,10 +72,30 @@ exports these gauges for the 30 largest tables:
 | `preloop.database.table.rows` | `table` | Planner row estimate |
 | `preloop.database.growth` | none | Bytes per day |
 | `preloop.database.table.growth` | `table` | Bytes per day |
+| `preloop.database.sample_time` | none | Unix time in seconds of the latest sample |
+| `preloop.database.gateway.calls` | none | Gateway usage rows on the preceding UTC day |
+| `preloop.database.gateway.bytes_per_call` | none | Net change in allocated bytes per gateway call |
 
-Growth compares with the oldest sample of the last 24 hours, so it is missing
-after a scheduler restart until the second sample. Samples are kept in memory
-only; use the metrics backend for history. Preloop does not alert on them.
+Growth uses the actual time between the two latest observations, even
+when a sample was late or an entire day was missed. Table growth
+requires the relation in both top 30 lists. The per-call gauge subtracts
+yesterday's sum of `pg_total_relation_size` from today's across all
+`CALL_TABLES` in the gateway size budget, including partitions and tables
+outside the top 30. It divides by the preceding UTC day's count of
+`model_gateway` usage records, including failures. A separate indexed
+query counts those records after the catalog sample commits. Each tick
+retries missing counts for samples dated today or the six preceding UTC
+dates, using the day before each sample for its count.
+
+The ratio is published only for adjacent UTC dates with both snapshots
+taken within 30 minutes of midnight UTC (00:00 through 00:30 inclusive).
+A missing or zero call count also leaves the ratio absent.
+
+This is net physical growth and can be negative. It includes indexes, other
+writers and dead tuples. It cannot separate bloat, page reuse, cleanup or
+TOAST compression savings from new writes. Sampling delays and late usage
+records can skew the ratio. Compare with a physical baseline, separate from
+the test's uncompressed text and JSON budget.
 `DB_MONITORING_ENABLED=false` turns the sampler off.
 
 ### Plugin health

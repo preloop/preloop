@@ -1435,6 +1435,7 @@ export class ConsoleNavigation extends LitElement {
         .impersonating=${saved.impersonating}
         .showAll=${this._all}
         .start=${this.canStart ? '/console/start' : null}
+        .anchor=${this._trigger ?? null}
         @more-close=${this._closeMore}
       ></navigation-more>`;
     }

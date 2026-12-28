@@ -33,6 +33,7 @@ from preloop.models.crud import (
     crud_runtime_session,
     crud_session_search_document,
 )
+from preloop.models.crud.database_size import CALL_TABLES
 from preloop.models.models.base import Base
 from preloop.services.gateway_usage_index_queue import get_gateway_usage_index_queue
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
@@ -47,22 +48,6 @@ BUDGET_BYTES_PER_CALL = 35_000
 MAX_SESSION_GROWTH = 1.5
 CALLS = 40
 
-#: Tables a gateway call may write. Adding one is a decision about storage:
-#: say in the PR what it holds that the others do not.
-CALL_TABLES = frozenset(
-    {
-        "api_usage",
-        "audit_log",
-        "audit_outbox",
-        "budget_spend_activities",
-        "gateway_call_body",
-        "gateway_request_context",
-        "gateway_usage_search_document",
-        "runtime_session",
-        "runtime_session_activity",
-        "session_search_document",
-    }
-)
 #: Tables keyed by gateway call, whether or not this path writes them.
 KEYED_BY_CALL = frozenset({"gateway_call_body", "gateway_usage_search_document"})
 

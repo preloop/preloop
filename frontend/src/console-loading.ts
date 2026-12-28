@@ -10,7 +10,10 @@ import { rulesRoute, toolsRoute } from './components/tools-route';
 import { flowCreationRoute } from './views/authed/flow-creation-route';
 import { flowDetailRoute } from './views/authed/flow-detail-route';
 import { CHAIN_LABELS } from './case-labels';
-import { routeLoadingRenderer } from './components/route-loading';
+import {
+  plainRouteLoading,
+  recoverMissingRoute,
+} from './components/route-loading';
 import {
   consoleLoadingRenderer,
   type ConsoleRouteShape,
@@ -319,11 +322,11 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
   );
 }
 
-export const consoleRouteLoadingRenderer: LoadingRenderer = {
+export const consoleRouteLoadingRenderer = recoverMissingRoute({
   pending(slot) {
-    return (opted(slot) ?? routeLoadingRenderer).pending(slot);
+    return (opted(slot) ?? plainRouteLoading).pending(slot);
   },
   failed(slot, error) {
-    (opted(slot) ?? routeLoadingRenderer).failed(slot, error);
+    (opted(slot) ?? plainRouteLoading).failed(slot, error);
   },
-};
+});

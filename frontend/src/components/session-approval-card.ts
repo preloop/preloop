@@ -1,3 +1,4 @@
+import { visibleText } from '../utils/visible-text';
 import { callLabel } from '../utils/tool-label';
 import { consoleHref } from '../console-route-aliases';
 import { argumentInspection } from '../utils/argument-language';
@@ -362,14 +363,14 @@ export class SessionApprovalCard extends LitElement {
           >${approvedAtTimeout ? 'Approved at timeout' : approvalStateLabel(r)}</sl-badge
         >
       </header>
-      ${r.agent_reasoning ? html`<p><strong>Why the agent wants this</strong><br />${r.agent_reasoning}</p>` : nothing}
+      ${r.agent_reasoning ? html`<p><strong>Why the agent wants this</strong><br />${visibleText(r.agent_reasoning)}</p>` : nothing}
       ${
         command
           ? html`<pre
               class="command"
               data-testid="approval-command"
-            ><code>${command}</code></pre>`
-          : html`<p>${r.summary || ''}</p>`
+            ><code>${visibleText(command)}</code></pre>`
+          : html`<p>${visibleText(r.summary || '')}</p>`
       }
       ${isAbandoned(r) && r.execution_notice ? html`<p>${r.execution_notice}</p>` : nothing}
       ${r.status === 'pending' && r.timeout_approval_notice ? html`<p>${r.timeout_approval_notice}</p>` : nothing}
@@ -470,7 +471,7 @@ export class SessionApprovalCard extends LitElement {
       ${this.voted || (r.status === 'pending' && r.my_decision) ? html`<p role="status">Your vote was recorded. Waiting for the remaining approvers.</p>` : nothing}
       ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
       ${r.resolved_at ? html`<p>Resolved ${parseUTCDate(r.resolved_at).toLocaleString()} · ${approvedAtTimeout ? 'Preloop' : r.was_bypassed ? 'Bypass' : r.decided_by_ai ? 'AI decision' : r.decided_by_human ? 'Human decision' : 'Decision attribution unavailable'}</p>` : nothing}
-      ${r.approver_comment ? html`<p>${r.approver_comment}</p>` : nothing}
+      ${r.approver_comment ? html`<p>${visibleText(r.approver_comment)}</p>` : nothing}
       <a href=${consoleHref(`/console/approval/${encodeURIComponent(r.id)}`)}
         >Approval details</a
       >

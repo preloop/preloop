@@ -75,6 +75,7 @@ def _request(summary=None):
         id=uuid.uuid4(),
         tool_name="get_weekly_summary",
         tool_args={"week": 0, "owner": "did:web:sandbox.example.org:u:abc123"},
+        rule_context=None,
         summary=summary,
         agent_reasoning=None,
         status="pending",

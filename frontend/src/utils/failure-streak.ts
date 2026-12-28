@@ -6,11 +6,14 @@
  * counted back to the first one that did not fail.
  */
 
+import { runCause } from './failure-category';
+
 /** The fields of a run this needs; the list endpoint returns all of them. */
 export interface StreakRun {
   status: string;
   start_time?: string | null;
   failure_category?: string | null;
+  failure_cause?: string | null;
 }
 
 export interface FailureStreak {
@@ -46,7 +49,7 @@ export function failureStreak(
     streak.push(run);
   }
   if (streak.length < MIN_FAILURE_STREAK) return null;
-  const categories = new Set(streak.map((run) => run.failure_category || ''));
+  const categories = new Set(streak.map((run) => runCause(run) || ''));
   const [only] = categories;
   return {
     count: streak.length,

@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 
 AgentControlEnvelopeType = Literal["command", "event", "presence", "ack", "error"]
@@ -43,6 +43,9 @@ class AgentControlSendMessageRequest(BaseModel):
 
     message: str = Field(..., min_length=1)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # Metadata only the server sets: what ties a prompt to the decision it
+    # carries. Never read from a request body.
+    _server_metadata: dict[str, Any] = PrivateAttr(default_factory=dict)
     target_session_id: Optional[UUID] = None
     start_new_session: bool = False
     working_directory: Optional[str] = Field(default=None, max_length=1024)

@@ -28,7 +28,13 @@ from preloop.api.common import get_account_or_404
 from preloop.api.endpoints import console_rules
 from preloop.api.heavy_routes import heavy_route
 from preloop.models import models
-from preloop.models.crud import console_read, crud_account, crud_api_usage
+from preloop.models.crud import (
+    console_read,
+    crud_account,
+    crud_api_usage,
+    provider_subscription,
+)
+from preloop.services import subscription_fees as fees
 from preloop.models.crud.api_usage import ModelSessionScope
 from preloop.models.crud.report_visibility import report_scope
 from preloop.models.db.session import get_db_session
@@ -211,6 +217,7 @@ def get_cost_timeseries(
     granularity: Literal["hour", "day", "week", "month"] = Query(
         "day", description="Bucket size; buckets start on UTC boundaries."
     ),
+    include_subscription_fees: bool = False,
     runtime_principal_id: Optional[str] = Query(None),
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
@@ -244,6 +251,14 @@ def get_cost_timeseries(
         runtime_principal_id=runtime_principal_id,
         granularity=granularity,
     )
+    if include_subscription_fees and not runtime_principal_id:
+        if granularity == "hour":
+            raise HTTPException(422, "Subscription fees are accrued by day")
+        lines = provider_subscription.fees_for_range(db, account.id, start, end)
+        indexed = {row["date"]: {**row, "subscription_fees": 0.0} for row in rows}
+        for day, amount in fees.buckets(lines, start, end, granularity).items():
+            indexed.setdefault(day, {"date": day})["subscription_fees"] = amount
+        rows = [indexed[day] for day in sorted(indexed)]
     return CostTimeseriesResponse(
         period_start=start,
         period_end=end,
@@ -619,6 +634,14 @@ def _build_cost_summary(
             session_offset=session_offset,
         )
         result = CostAnalyticsSummaryResponse.model_validate(summary.model_dump())
+        result.total_cost = result.estimated_cost
+        if not runtime_principal_id:
+            result.subscription_fees = fees.summarize(
+                provider_subscription.fees_for_range(
+                    db, account.id, result.period_start, result.period_end
+                )
+            )
+            result.total_cost = result.estimated_cost + result.subscription_fees.total
         if projection == "headline":
             result.has_imported_usage = crud_api_usage.has_imported_usage(
                 db,
@@ -820,7 +843,18 @@ def get_spend_series(
     response.headers["Cache-Control"] = "private, no-store"
     account = get_account_or_404(db, current_user)
     window = _spend_window(db, account, range_, month, dates)
-    return work_cost.build_series(db, account_id=str(account.id), window=window)
+    series = work_cost.build_series(db, account_id=str(account.id), window=window)
+    # A budget period can extend beyond today. The graph stops at the last
+    # observed day, so only accrue fees through that same day.
+    end = min(window.end, datetime.now(timezone.utc))
+    lines = provider_subscription.fees_for_range(db, account.id, window.start, end)
+    series.subscription_fees = fees.summarize(lines)
+    series.total_cost = series.total + series.subscription_fees.total
+    daily = fees.buckets(lines, window.start, end, "day")
+    for point in series.points:
+        if point.cumulative is not None:
+            point.subscription_fees = daily.get(point.date, 0.0)
+    return series
 
 
 @router.get("/spend/groups", response_model=SpendGroupsResponse)

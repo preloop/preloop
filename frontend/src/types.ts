@@ -540,6 +540,7 @@ export interface GatewayBudgetSummary {
 }
 
 export interface GatewayUsageByDay {
+  subscription_fees?: number;
   date: string;
   request_count: number;
   estimated_cost: number;
@@ -1154,6 +1155,8 @@ export interface OperatorNote {
   /** Which harness lifecycle point pulled it: session_start, stop, pre_tool_use. */
   delivery_event?: string | null;
   delivered_turn_index?: number | null;
+  /** Gateway only: main_conversation, subagent or unclassified. */
+  delivery_request_kind?: string | null;
   /** Sent with "Next session": no session that existed then may claim it. */
   next_session?: boolean | null;
   acknowledged_turn_id?: string | null;
@@ -1260,6 +1263,15 @@ export interface AccountManagedAgentListResponse {
   items: ManagedAgentSummary[];
 }
 
+/** How a tools-only agent connects. Never its key, which is shown once. */
+export interface ManagedAgentToolSetup {
+  /** Relative address; null once the agent left the tool set it came with. */
+  endpoint: string | null;
+  last_used_at: string | null;
+  /** Only for the person who created the agent: reopens the setup check. */
+  operation_id: string | null;
+}
+
 export interface ManagedAgentDetailResponse {
   agent: ManagedAgentSummary;
   /** A runtime access refusal applies to previously loaded pages too. */
@@ -1277,6 +1289,8 @@ export interface ManagedAgentDetailResponse {
    * fleet read access.
    */
   devices?: ManagedAgentDevice[];
+  /** Only for a tools-only agent the reader may manage. */
+  tool_setup?: ManagedAgentToolSetup | null;
 }
 
 export interface ManagedAgentDevice {
@@ -2243,7 +2257,27 @@ export interface CostHealthResponse {
   status: CostHealthStatus;
 }
 
+export interface SubscriptionFees {
+  total: number;
+  currency: string;
+  other_currencies: { currency: string; amount: number }[];
+  by_subscription: {
+    subscription_id: string;
+    provider: string;
+    plan_label: string | null;
+    amount: number;
+    currency: string;
+    price_source: string;
+    seats: number;
+  }[];
+  by_user: { user_id: string; name: string | null; amount: number }[];
+  unassigned: number;
+  unpriced: { subscription_id: string; reason: string }[];
+}
+
 export interface CostAnalyticsSummaryResponse extends AccountGatewayUsageSummaryResponse {
+  subscription_fees?: SubscriptionFees | null;
+  total_cost?: number;
   has_imported_usage?: boolean | null;
   attribution?:
     | {
@@ -2347,6 +2381,7 @@ export interface CopilotUsageSummary {
     currency: string;
     // Null when no seat price was entered: render no dollar line, not $0.
     monthly_seat_estimate: number | null;
+    counted_under_subscription_fees?: boolean;
     assigned: CopilotSeat[];
   };
   premium_requests: {
@@ -3110,6 +3145,11 @@ export interface ApprovalRequest {
   account_id: string;
   tool_configuration_id: string | null;
   tool_source?: string | null;
+  /**
+   * The tool's own name, when `tool_name` is written differently: a tool that
+   * is itself named `ask_user` arrives as `mcp/ask_user` or `agent/ask_user`.
+   */
+  called_name?: string | null;
   approval_workflow_id: string;
   execution_id: string | null;
   tool_name: string;
@@ -3123,6 +3163,10 @@ export interface ApprovalRequest {
   resolved_at: string | null;
   expires_at: string | null;
   approver_comment: string | null;
+  /** Why it ended without a decision: `dismissed` or `session_ended`. */
+  closed_reason?: string | null;
+  /** Who dismissed it, when this person may know. */
+  dismissed_by?: string | null;
   /** Set when an onboarded agent asked; links the request to its agent page. */
   managed_agent_id?: string | null;
   /** The runtime session the call came from, when the agent had one. */
@@ -3384,6 +3428,11 @@ export interface ApprovalDecisionOptions {
   answer?: Record<string, unknown> | null;
   /** How far an approval reaches (remote-control-api §5); default `once`. */
   scope?: 'once' | 'session' | 'always' | null;
+  /**
+   * One of the ways the item lists in `if_decided`. Omitted for the default,
+   * which is also what a server without continuation plans expects.
+   */
+  continue_with?: { action: string; session_id?: string | null } | null;
 }
 
 /**

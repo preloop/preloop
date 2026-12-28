@@ -133,7 +133,7 @@ version = {file = ["VERSION"]}
 # a non-editable wheel would drop preloop/static/** and the docs pages would
 # 404 their assets.
 [tool.setuptools.package-data]
-preloop = ["static/**/*", "agents/*.mjs", "catalog/*.yaml"]
+preloop = ["static/**/*", "agents/*.mjs", "catalog/*.yaml", "catalog/*.json"]
 
 [project.scripts]
 preloop-sync = "preloop.sync.cli.commands:run"

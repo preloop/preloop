@@ -1,4 +1,5 @@
 import { css, html, svg, type TemplateResult } from 'lit';
+import { selectArrowStyles } from '../styles/page-frame';
 
 /**
  * Home's miniature trend: a static, unfilled line with a text equivalent.
@@ -128,6 +129,13 @@ export const briefingBodyStyles = css`
     border-radius: var(--sl-border-radius-medium);
     min-height: 2rem;
     padding: 0 var(--sl-spacing-x-small);
+  }
+  /* The select of the page bar, not the browser's: one border, one arrow. */
+  select {
+    border-color: var(--console-button-border);
+    background-color: transparent;
+    padding-inline-start: 10px;
+    ${selectArrowStyles}
   }
   button.link {
     font: inherit;

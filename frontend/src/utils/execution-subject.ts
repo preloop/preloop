@@ -88,10 +88,33 @@ function triggerDetailsFallback(
  */
 export function executionSubjectText(exec: ExecutionSubjectSource): string {
   const subject = subjectOf(exec);
-  if (subject) return subject;
+  if (subject)
+    return namesOnlyEvent(subject) && exec.id
+      ? `${subject} · ${runReference(exec.id)}`
+      : subject;
   return (
     triggerDetailsFallback(exec.trigger_event_details) ||
     shortExecutionId(exec.id)
+  );
+}
+
+/**
+ * A run by the end of its id: ids are ordered by time, so runs of one page can
+ * share the whole beginning.
+ */
+function runReference(id: string): string {
+  return `run …${id.slice(-8)}`;
+}
+
+/**
+ * Whether a subject is only the name of an event ("Ci Failure"). Every run of
+ * the flow has the same one, so it does not say which change this run is about.
+ * How a run was started ("Manual Run", "Scheduled") is an answer of its own.
+ */
+function namesOnlyEvent(subject: string): boolean {
+  return (
+    /^[A-Z][A-Za-z]*( [A-Z][A-Za-z]*)+$/.test(subject) &&
+    !/^(Manual|Scheduled|Chat) /.test(subject)
   );
 }
 
@@ -312,13 +335,16 @@ export function executionCaseSentence(
   flowName: string,
   { verified = false }: { verified?: boolean } = {}
 ): string {
-  const subject = shortSubject(subjectOf(exec));
+  const full = subjectOf(exec);
+  const subject = shortSubject(full);
   const name = flowName.trim() || 'This run';
   // A subject that is only the flow's name would say it twice.
   const on =
-    subject && subject.toLowerCase() !== name.toLowerCase()
-      ? ` on ${subject}`
-      : '';
+    namesOnlyEvent(full) && exec.id
+      ? ` (${runReference(exec.id)})`
+      : subject && subject.toLowerCase() !== name.toLowerCase()
+        ? ` on ${subject}`
+        : '';
   switch ((exec.status || '').toUpperCase()) {
     case 'PENDING':
     case 'STARTING':

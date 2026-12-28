@@ -17,6 +17,11 @@ from pydantic import (
 
 from preloop.models.schemas.external_approval import ExternalApprovalResult
 from preloop.route_fields import RouteFields
+from preloop.utils.approval_origin import (
+    is_asking_tool,
+    is_own_tool,
+    shown_tool_name,
+)
 
 # `Notification via {channel} to {recipients} ({status})` as stored for the
 # authenticated console timeline. Recipients may be emails or usernames.
@@ -292,34 +297,48 @@ class ApprovalRequestUpdate(RouteFields):
 QUESTION_TOOL = "ask_user"
 
 
-def is_question_tool(tool_name: Any) -> bool:
+def is_question_tool(tool_name: Any, tool_args: Any, rule_context: Any) -> bool:
     """Tell whether a request is a question, not a call to approve.
 
-    The tool decides. An ``is_question`` argument does not: an agent could add
-    one to any call, and an answer would then approve the call.
+    Preloop's own ``ask_user`` decides. An ``is_question`` argument does not,
+    nor does another program's tool of that name: an answer would then approve
+    the call.
 
     Args:
         tool_name: The request's tool name.
+        tool_args: Its stored arguments, with the server's stamps.
+        rule_context: Its stored rule context.
 
     Returns:
-        True for the question tool only.
+        True for Preloop's question tool only.
     """
-    return tool_name == QUESTION_TOOL
+    return tool_name == QUESTION_TOOL and is_own_tool(tool_args, rule_context)
 
 
 def approval_question_context(
-    tool_name: str, tool_args: Optional[Dict[str, Any]]
+    tool_name: str,
+    tool_args: Optional[Dict[str, Any]],
+    rule_context: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """Describe the question or form carried by an approval request.
 
+    On a call of any other tool, arguments named ``question``, ``options``,
+    ``items`` or ``input_schema`` are the tool's own.
+
     Args:
         tool_name: The request's builtin or tool name.
-        tool_args: Its display-safe arguments.
+        tool_args: Its display-safe arguments, with the server's stamps.
+        rule_context: Its stored rule context, which says whose tool it is.
 
     Returns:
         The question fields shared by the read API and realtime messages.
     """
-    args = tool_args if isinstance(tool_args, dict) else {}
+    args = (
+        tool_args
+        if isinstance(tool_args, dict)
+        and is_asking_tool(tool_name, tool_args, rule_context)
+        else {}
+    )
     schema = args.get("input_schema")
     if not isinstance(schema, dict) or not isinstance(schema.get("properties"), dict):
         schema = None
@@ -327,7 +346,7 @@ def approval_question_context(
     options = args.get("options")
     items = args.get("items")
     return {
-        "is_question": is_question_tool(tool_name),
+        "is_question": is_question_tool(tool_name, tool_args, rule_context),
         "question": prompt if isinstance(prompt, str) else None,
         "question_options": [str(option) for option in options]
         if isinstance(options, list)
@@ -341,6 +360,70 @@ def approval_question_context(
     }
 
 
+#: What a decision can do next (services/continuation).
+ContinuationAction = Literal["reply", "prompt_parent", "resume", "start", "hold"]
+
+
+class IfDecidedAlternative(BaseModel):
+    """One other way a decision can continue the work."""
+
+    action: ContinuationAction
+    session_id: Optional[UUID] = Field(
+        None, description="The session it reaches, resumes or prompts, if one"
+    )
+    name: Optional[str] = Field(
+        None, description="The session, the agent and machine, or 'Record only'"
+    )
+
+
+class IfDecided(IfDecidedAlternative):
+    """What a decision does next, shown before the person decides."""
+
+    host: Optional[str] = Field(None, description="The machine it happens on")
+    reason: Optional[str] = Field(
+        None, description="Why this is the default, in words for a person"
+    )
+    until: Optional[str] = Field(
+        None,
+        description="For hold: until when the decision is kept (ISO 8601)",
+        json_schema_extra={"format": "date-time"},
+    )
+    alternatives: list[IfDecidedAlternative] = Field(
+        default_factory=list,
+        description="The other ways, any of which continue_with may name",
+    )
+
+
+class ContinuationReceipt(BaseModel):
+    """What a decision did next. A repeated decision returns the first one."""
+
+    action: ContinuationAction
+    session_id: Optional[UUID] = None
+    name: Optional[str] = None
+    host: Optional[str] = None
+    state: Literal["sent", "queued", "started", "failed"] = Field(
+        ...,
+        description=(
+            "sent: a session has it. queued: it waits for a turn, a machine or "
+            "the next session. started: a session was resumed or started. "
+            "failed: nothing could be delivered and the item is open again."
+        ),
+    )
+    reason: Optional[str] = None
+    fallback_from: list[ContinuationAction] = Field(
+        default_factory=list,
+        description="The actions tried first that failed, in order",
+    )
+    until: Optional[str] = Field(
+        None,
+        description="Until when a kept decision waits (ISO 8601)",
+        json_schema_extra={"format": "date-time"},
+    )
+    command_id: Optional[str] = Field(
+        None, description="The stored prompt or note, when one was written"
+    )
+
+
 class ApprovalRequestResponse(ApprovalRequestBase):
     """Schema for approval request response."""
 
@@ -348,6 +431,15 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     account_id: UUID  # Changed from str to UUID for validation, serializer converts to str for JSON
     tool_configuration_id: Optional[UUID]
     tool_source: str | None = None
+    called_name: Optional[str] = Field(
+        None,
+        description=(
+            "The tool's own name, when tool_name is written differently. An "
+            "agent or MCP tool that is itself named ask_user is sent as "
+            "agent/ask_user or mcp/ask_user, so that no client takes the call "
+            "for a question."
+        ),
+    )
     approval_workflow_id: UUID
     execution_notice: Optional[str] = None
     # The agent already has the answer pending: the call runs when it asks again.
@@ -435,6 +527,31 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     answered_by: Optional[str] = None
     requester_name: Optional[str] = None
     server_name: Optional[str] = None
+    # What a decision does next, for the reader. Set on the single-request
+    # read of an open request; None on lists, and when a decision continues
+    # nothing by itself (a flow run). Shape: services/continuation.Plan.
+    if_decided: Optional[IfDecided] = None
+    # What the first decision did next: action, session_id, name, host,
+    # state (sent, queued, started, failed), reason. None when it continued
+    # nothing. A repeated decision returns this same receipt.
+    continuation: Optional[ContinuationReceipt] = None
+    can_dismiss: bool = Field(
+        False,
+        description=(
+            "Only on the single request: the caller may close it without a "
+            "decision, with POST /console/inbox/dismiss."
+        ),
+    )
+    revision: Optional[str] = Field(
+        None, description="Only on the single request: the revision to dismiss."
+    )
+    closed_reason: Optional[Literal["dismissed", "session_ended"]] = Field(
+        None, description="Why the request ended without a decision."
+    )
+    dismissed_by: Optional[str] = Field(
+        None,
+        description="Only on the single request: who dismissed it, if known.",
+    )
     # Read from the row to derive ``delivery_stale``; never serialized.
     delivery_stale_at: Optional[datetime] = Field(None, exclude=True)
 
@@ -454,6 +571,15 @@ class ApprovalRequestResponse(ApprovalRequestBase):
 
         return effective_urgency(self.item_kind, self.last_polled_at, self.urgency)
 
+    @model_validator(mode="after")
+    def name_the_tool(self) -> "ApprovalRequestResponse":
+        """Keep a tool that is not Preloop's from passing for a question."""
+        shown = shown_tool_name(self.tool_name, self.tool_args, self.rule_context)
+        if shown != self.tool_name:
+            self.called_name = self.tool_name
+            self.tool_name = shown
+        return self
+
     @field_validator("timeout_decision", mode="before")
     @classmethod
     def default_unset_timeout_decision(cls, value: Any) -> Any:
@@ -463,7 +589,9 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     @computed_field
     def risk_level(self) -> str:
         """Display risk for the request, including unassessed hook escalations."""
-        return classify_approval_risk(self.tool_name, self.tool_args, self.rule_context)
+        return classify_approval_risk(
+            self.called_name or self.tool_name, self.tool_args, self.rule_context
+        )
 
     @computed_field
     def was_bypassed(self) -> bool:
@@ -495,7 +623,9 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     # approve/decline gate.
     @property
     def _question_context(self) -> Dict[str, Any]:
-        return approval_question_context(self.tool_name, self.tool_args)
+        return approval_question_context(
+            self.called_name or self.tool_name, self.tool_args, self.rule_context
+        )
 
     @computed_field
     def is_question(self) -> bool:
@@ -535,7 +665,8 @@ class ApprovalRequestResponse(ApprovalRequestBase):
 
         None means there is no form and the legacy options + free-text path
         applies. Present on questions AND on approvals whose decision needs
-        structured input (request_approval also accepts input_schema).
+        structured input (request_approval also accepts input_schema). Never
+        on a call of another tool, whose input_schema is its own argument.
         """
         return self._question_context["question_schema"]
 
@@ -626,6 +757,21 @@ class ApprovalEventPublic(BaseModel):
         return self
 
 
+class ContinueWith(BaseModel):
+    """How a decision continues the work, when not by the item's default."""
+
+    action: ContinuationAction = Field(
+        ...,
+        description=(
+            "One of the actions the item lists in if_decided. 'hold' with no "
+            "session records the decision only: nothing is resumed or started."
+        ),
+    )
+    session_id: Optional[UUID] = Field(
+        None, description="The session that action names in if_decided, if any"
+    )
+
+
 class ApprovalDecision(BaseModel):
     """Schema for an approval decision or a question answer."""
 
@@ -666,6 +812,14 @@ class ApprovalDecision(BaseModel):
             "On /approve: also approve later calls of this tool by this agent, "
             "for the rest of this session ('session') or until revoked "
             "('always'). Default 'once' approves this call only."
+        ),
+    )
+    continue_with: Optional[ContinueWith] = Field(
+        None,
+        description=(
+            "How the decision continues the work. Omit it for the default the "
+            "item shows in if_decided. A value the item does not list is "
+            "refused with 422."
         ),
     )
 

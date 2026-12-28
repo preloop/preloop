@@ -18,8 +18,10 @@ import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 type Section = 'spend' | 'decisions';
 interface Spend {
   requests: number;
-  measured: string;
-  reserved: string;
+  /** Null while a call on the account's own model has no price. */
+  measured: string | null;
+  /** Null when nothing is reserved: the account's own key pays. */
+  reserved: string | null;
 }
 interface Decisions {
   items: Array<{
@@ -106,15 +108,32 @@ export class ConversationActivity extends LitElement {
         ? html`
             <p>
               Measured spend ·
-              <b>${formatUsdExact(Number(this.result.measured))}</b>
+              <b
+                >${
+                  this.result.measured === null
+                    ? 'Unknown'
+                    : formatUsdExact(Number(this.result.measured))
+                }</b
+              >
             </p>
-            <p>
-              Still reserved ·
-              <b>${formatUsdExact(Number(this.result.reserved))}</b>
-            </p>
-            <p>
-              Reservations count against your limit until usage is confirmed.
-            </p>
+            ${
+              this.result.reserved === null
+                ? html`<p>
+                    ${
+                      this.result.measured === null
+                        ? 'The account’s own key pays. At least one call has no price.'
+                        : 'The account’s own key pays.'
+                    }
+                  </p>`
+                : html`<p>
+                      Still reserved ·
+                      <b>${formatUsdExact(Number(this.result.reserved))}</b>
+                    </p>
+                    <p>
+                      Reservations count against your limit until usage is
+                      confirmed.
+                    </p>`
+            }
           `
         : html`<p>No model charges recorded for this conversation.</p>`;
     const { items, next_offset } = this.result;

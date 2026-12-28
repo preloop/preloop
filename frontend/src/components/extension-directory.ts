@@ -98,6 +98,8 @@ const filters = {
 const columns = extensionsRoute.columns;
 const states: [string, string][] = [
   ['waiting', 'Needs review'],
+  ['waiting_on_devices', 'Needs review, on devices'],
+  ['waiting_reported', 'Needs review, only in reports'],
   ...Object.entries(DECISION_WORDS),
   ['legacy', 'Legacy approval'],
   ['reported', 'Reported only'],
@@ -138,6 +140,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
   @state() private panel: Panel = '';
   @state() private excluded = 0;
   @state() private waiting?: number;
+  @state() private waitingReported = 0;
   @state() private first?: Key;
   @state() private fleet?: DeviceGaps;
   @state() private failed = false;
@@ -283,6 +286,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
     );
     if (read.hit) {
       this.waiting = read.hit.value.count.matched;
+      this.waitingReported = read.hit.value.count.reported_only ?? 0;
       this.first = read.hit.value.first;
     }
     if (fleet.hit) this.fleet = fleet.hit.value;
@@ -295,6 +299,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       const { count, first } = await read.refresh;
       if (this.live && ticket === this.generation) {
         this.waiting = count.matched;
+        this.waitingReported = count.reported_only ?? 0;
         this.first = first;
       }
     } catch {
@@ -306,6 +311,28 @@ export class ExtensionDirectory extends AgentCollection<Row> {
     invalidate(this.session);
     void this.directory?.pager.refresh();
     void this.attention();
+  }
+  /**
+   * Agents and Devices count only what a device has installed. Reports name
+   * more, so the wider number here is split into the two, each with its rows.
+   */
+  private waitingText(): unknown {
+    const n = this.waiting ?? 0;
+    const reported = Math.min(this.waitingReported, n);
+    const found = n - reported;
+    const part = (state: string, text: string) =>
+      html`<a href=${inventory + '?state=' + state}>${text}</a>`;
+    return html`${n.toLocaleString()}
+    ${n === 1 ? 'extension needs' : 'extensions need'} a
+    decision${
+      !reported
+        ? '.'
+        : !found
+          ? html`, ${part('waiting_reported', 'seen only in reports')}.`
+          : html`:
+            ${part('waiting_on_devices', `${found.toLocaleString()} on devices`)},
+            ${part('waiting_reported', `${reported.toLocaleString()} seen only in reports`)}.`
+    }`;
   }
   private strip(): unknown {
     if (!this.can('manage_agents')) return nothing;
@@ -330,15 +357,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
     return html`<aside class="notice">
       <sl-icon name="exclamation-triangle"></sl-icon
       ><span
-        >${[
-          s?.machines && s.machines + ' expected machines.',
-          n &&
-            n +
-              (n === 1 ? ' extension needs' : ' extensions need') +
-              ' a decision.',
-        ]
-          .filter(Boolean)
-          .join(' ')}</span
+        >${s?.machines ? s.machines + ' expected machines. ' : ''}${n ? this.waitingText() : nothing}</span
       >
       ${
         n

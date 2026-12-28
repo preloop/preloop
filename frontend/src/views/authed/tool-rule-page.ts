@@ -1,10 +1,20 @@
+import {
+  claimDrafts,
+  draftsOutliveSession,
+  trackOwnDraft,
+  forStorage,
+} from '../../services/form-drafts';
+import { failureText } from '../../utils/save-failure';
+import { visibleLine, visibleText } from '../../utils/visible-text';
 import { disclose } from '../../console-motion';
+import { routeChoiceLabel } from '../../utils/approval-route-choice';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { setBuiltinPrefix, toolLabel } from '../../utils/tool-label';
 import { canonicalRulesAddress } from '../../components/rule-navigation';
 import { pageTitle } from '../../utils/page-title';
 import '../../components/builtin-agent-settings';
 import '../../components/write-rule';
+import '../../components/policy-generate-dialog';
 import {
   approvalChoice,
   approvalLabels,
@@ -94,6 +104,7 @@ import { activityCall, journeyId } from '../../utils/rule-source';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import '../../components/approval-workflow-dialog';
 import '../../components/code-rule-presets';
+import '../../components/code-protection-preview';
 import {
   toolMatchStyles,
   toolMatchPreview,
@@ -149,6 +160,7 @@ import {
   uniqueWorkflow,
   writableTools,
 } from '../../utils/rule-editor-review';
+import type { PolicyProposal } from '../../policy-proposals-api';
 import { EditorSession } from '../../utils/editor-session';
 import { rulePageStyles } from './tool-rule-page.styles';
 
@@ -208,6 +220,8 @@ export class ToolRulePage extends LitElement {
   @state() private catalog = new Map<string, CatalogServer | null>();
   private scoped = false;
   private canScope = false;
+  private canInspect = false;
+  private canDescribe = false;
   private canScopeAgent = false;
   private identity = '';
   private review?: EditorSession;
@@ -417,6 +431,8 @@ export class ToolRulePage extends LitElement {
 
   async onBeforeLeave(location: RouterLocation, commands: RouterCommands) {
     if (this.saving) return commands.prevent();
+    // The session ended: the same person can go on after signing in.
+    if (draftsOutliveSession()) return;
     if (
       legacyConsolePath(location.pathname) === '/console/rule-editor' &&
       journeyId(location.searchParams) === this.session
@@ -484,6 +500,7 @@ export class ToolRulePage extends LitElement {
   }
 
   private storageKey = '';
+  private untrack?: () => void;
   private storageWarning = '';
   private params = new URLSearchParams();
   @state() private builtin = false;
@@ -551,6 +568,8 @@ export class ToolRulePage extends LitElement {
   disconnectedCallback(): void {
     this.review?.dispose();
     this.releaseScope?.();
+    this.untrack?.();
+    this.untrack = undefined;
     this.ready = false;
     window.removeEventListener('beforeunload', this.beforeUnload);
     this.loadVersion++;
@@ -560,6 +579,7 @@ export class ToolRulePage extends LitElement {
 
   private async load(renewed = false): Promise<void> {
     const version = ++this.loadVersion;
+    this.untrack ??= trackOwnDraft(() => this.storageKey);
     this.bindReview();
     const cache = currentConsoleSession()?.cache;
     this.ready = false;
@@ -610,6 +630,7 @@ export class ToolRulePage extends LitElement {
     const caller = params.get('caller');
     this.intent = takeIntent(params.get('draft'));
     const ruleId = params.get('rule');
+    const reopen = params.get('reopen');
     this.back = approvalId
       ? consoleHref('/console/approvals')
       : consoleHref(ruleReturnHref(params));
@@ -645,6 +666,7 @@ export class ToolRulePage extends LitElement {
       this.identity = editorIdentity(profile);
       this.selfName = profile.full_name || profile.username || 'you';
       this.canScope = canReviewToolRule(profile.permissions);
+      this.canInspect = hasPermission(profile.permissions, 'manage_account');
       this.canScopeAgent =
         hasPermission(profile.permissions, 'view_agents') &&
         hasPermission(profile.permissions, 'manage_own_agents');
@@ -657,6 +679,7 @@ export class ToolRulePage extends LitElement {
       );
       const canRead = hasPermission(profile.permissions, 'view_policies');
       const readTools = hasPermission(profile.permissions, 'view_tools');
+      this.canDescribe = this.canScope && canRead && readTools;
       const proposals = features?.features?.rbac === true && canRead;
       const managePolicies = hasPermission(
         profile.permissions,
@@ -728,6 +751,7 @@ export class ToolRulePage extends LitElement {
       if (
         [
           'caller',
+          'reopen',
           'from_approval',
           'from_activity',
           'model',
@@ -736,7 +760,16 @@ export class ToolRulePage extends LitElement {
           'source',
         ].some((key) => params.getAll(key).length > 1) ||
         [approvalId, activityId, modelId, name].filter(Boolean).length > 1 ||
-        (ruleId && !name)
+        (ruleId && !name && !reopen) ||
+        (params.has('reopen') &&
+          (!reopen ||
+            !proposalLink ||
+            !ruleId ||
+            name ||
+            modelId ||
+            activityId ||
+            approvalId ||
+            !this.proposeTools))
       )
         throw new Error('Invalid rule link.');
       if (
@@ -749,9 +782,20 @@ export class ToolRulePage extends LitElement {
             ? 'You need permission to view and manage rules.'
             : 'You need permission to manage tools.'
         );
+      let proposed: PolicyProposal['reopen_rule'];
+      if (reopen) {
+        const [own] = await readCurrent<PolicyProposal[]>(
+          '/policies/proposals/mine?proposal=' + encodeURIComponent(reopen)
+        );
+        if (!this.current(version)) return;
+        proposed = own?.reopen_rule;
+        if (own?.id !== reopen || !proposed || proposed.rule_id !== ruleId)
+          throw new Error('This proposal is no longer available to reopen.');
+      }
       const allowModelFallback =
         this.proposeTools &&
         !caller &&
+        !reopen &&
         !name &&
         !approvalId &&
         !activityId &&
@@ -760,7 +804,10 @@ export class ToolRulePage extends LitElement {
       const [tools, servers, workflowList, defaults, request, models] =
         await Promise.all([
           this.canTools && !modelId
-            ? (getTools() as Promise<Tool[]>).catch((error) => {
+            ? (reopen
+                ? readCurrent<Tool[]>('/tools')
+                : (getTools() as Promise<Tool[]>)
+              ).catch((error) => {
                 if (!allowModelFallback) throw error;
                 inventoryFailed = true;
                 return [];
@@ -858,13 +905,16 @@ export class ToolRulePage extends LitElement {
       this.byKey = new Map(this.inventory.map((t) => [toolKey(t), t]));
       const matches = this.inventory.filter((t) =>
         request
-          ? t.name === request.tool_name &&
+          ? t.name === (request.called_name ?? request.tool_name) &&
             (!isUnmatchedHookCall(request) || t.source === 'agent') &&
             (request.tool_configuration_id
               ? t.config_id === request.tool_configuration_id
               : !request.server_name || t.source_name === request.server_name)
-          : t.name === name &&
-            (t.source_id || t.source) === params.get('source')
+          : proposed
+            ? proposed.ids[0] ===
+              (t.source_id || t.source) + '/' + (t.upstream_name || t.name)
+            : t.name === name &&
+              (t.source_id || t.source) === params.get('source')
       );
       const activity = activityId
         ? await activityCall(activityId, this.inventory)
@@ -882,6 +932,33 @@ export class ToolRulePage extends LitElement {
       const draft = initialDraft(tool, this.editing);
       draft.caller = this.editing?.caller;
       if (this.editing?.member_decides) draft.workflow = 'member';
+      if (proposed) {
+        const current = this.editing;
+        const scope = current?.caller;
+        if (
+          !scope ||
+          !current.rule_revision ||
+          proposed[`${scope.kind}_id`] !== scope.id ||
+          (!this.fullProposal &&
+            (scope.kind !== 'member' || scope.id !== profile.id))
+        )
+          throw new Error('The caller rule is no longer available.');
+        Object.assign(
+          draft,
+          initialDraft(tool, {
+            ...current,
+            action: proposed.action,
+            condition_expression: proposed.condition_expression,
+            description: proposed.description,
+            is_enabled: proposed.is_enabled,
+            approval_behavior: proposed.approval_behavior,
+            approval_workflow_id: proposed.workflow_id,
+          })
+        );
+        draft.workflow = proposed.member_decides
+          ? 'member'
+          : proposed.workflow_id || '';
+      }
       if (caller) {
         draft.caller =
           caller === 'me'
@@ -921,6 +998,16 @@ export class ToolRulePage extends LitElement {
         }
       }
       if (!this.canTools) draft.target = 'model.request';
+      const guarding =
+        params.get('detector') === 'classifier' && !this.storedModel && !tool;
+      if (guarding)
+        Object.assign(draft, {
+          target: 'model.request',
+          modelMode: 'conditions',
+          modelExpression: 'classifier.flagged == true',
+          detectors: { classifier: { name: '' } },
+          reached: 1,
+        });
       if (this.storedModel) {
         const flow = uniqueWorkflow(flows, this.storedModel.approval_workflow);
         Object.assign(draft, loadModelDraft(this.storedModel, flow?.id || ''));
@@ -963,7 +1050,7 @@ export class ToolRulePage extends LitElement {
           : 'every';
         draft.reached = 2;
       }
-      if (!this.storedModel && !this.editing?.approval_workflow_id)
+      if (!proposed && !this.storedModel && !this.editing?.approval_workflow_id)
         draft.workflow ||= flows.find((w) => w.is_default)?.id || '';
       this.storageKey = [
         'preloop.rule.v3',
@@ -983,9 +1070,12 @@ export class ToolRulePage extends LitElement {
         const raw = sessionStorage.getItem(this.storageKey);
         if (raw) {
           const recovery = JSON.parse(raw);
-          if (recovery.review === this.reviewKey(recovery.draft))
+          if (recovery.review === this.reviewKey(recovery.draft)) {
             saved = recovery.draft;
-          else
+            if (recovery.leftOut)
+              this.storageWarning =
+                'Your draft is back. Passwords and keys are never kept. Enter them again.';
+          } else
             this.storageWarning =
               'The saved draft is out of date. Review the current rule.';
         }
@@ -1056,6 +1146,21 @@ export class ToolRulePage extends LitElement {
         this.classifiers = blockToForm(readSensitiveData(yaml))
           .classifiers.map((c) => c.name)
           .filter(Boolean);
+      const { classifier } = this.draft.detectors;
+      // One classifier is no choice to make.
+      if (
+        version === this.loadVersion &&
+        this.params.get('detector') === 'classifier' &&
+        this.classifiers.length === 1 &&
+        classifier?.name === ''
+      )
+        this.draft = {
+          ...this.draft,
+          detectors: {
+            ...this.draft.detectors,
+            classifier: { name: this.classifiers[0] },
+          },
+        };
     } catch {
       /* Classifiers are optional. Retain any stored selection. */
     }
@@ -1187,17 +1292,19 @@ export class ToolRulePage extends LitElement {
     }
   }
   private reviewKey(draft: RuleDraft): string {
-    return JSON.stringify([
+    const seen = [
       this.identity,
       this.anchor?.id,
       draft.target === 'tool'
         ? draft.keys.map((key) => {
             const tool = this.byKey.get(key);
-            return tool && toolSnapshot(tool);
+            return tool && JSON.parse(toolSnapshot(tool));
           })
         : this.storedModel,
       this.workflows.find((flow) => flow.id === draft.workflow)?.name,
-    ]);
+    ];
+    // Saved conditions are stored with the draft, so they are filtered too.
+    return JSON.stringify(forStorage(seen).data);
   }
 
   private persist(): void {
@@ -1209,10 +1316,13 @@ export class ToolRulePage extends LitElement {
         sessionStorage.removeItem(this.storageKey);
         return;
       }
+      claimDrafts();
+      const { data, leftOut } = forStorage(this.draft);
       sessionStorage.setItem(
         this.storageKey,
         JSON.stringify({
-          draft: this.draft,
+          draft: data,
+          leftOut,
           review: this.reviewKey(this.draft),
         })
       );
@@ -1805,6 +1915,7 @@ export class ToolRulePage extends LitElement {
     const target = this.editing ?? this.anchor;
     const body = d.caller
       ? {
+          replaces: this.params.get('reopen') || undefined,
           [this.fullProposal ? 'scoped_rule' : 'member_rule']: {
             ...this.scopedChange(description),
             remove,
@@ -2052,7 +2163,7 @@ export class ToolRulePage extends LitElement {
       this.error =
         (completed.size
           ? completed.size + ' saved. Only the remaining tools are selected. '
-          : '') + (error instanceof Error ? error.message : String(error));
+          : '') + failureText(error);
     } finally {
       if (this.current(version)) this.saving = false;
     }
@@ -2440,12 +2551,12 @@ export class ToolRulePage extends LitElement {
     return html`<div class="argument">
       <input
         type="checkbox"
-        aria-label=${'Match ' + field}
+        aria-label=${'Match ' + visibleLine(field)}
         .checked=${selected}
         @change=${() => this.patch({ fields: toggle(d.fields, field) })}
       />
       <div>
-        <b>${field}</b>
+        <b>${visibleLine(field)}</b>
         ${
           language !== 'text'
             ? html`<approval-code
@@ -2454,11 +2565,13 @@ export class ToolRulePage extends LitElement {
               ></approval-code>`
             : long
               ? html`<details>
-                  <summary>${shortValue(literal, 96)} Full value</summary>
+                  <summary>
+                    ${shortValue(visibleText(literal), 96)} Full value
+                  </summary>
                   <pre tabindex="0">
-${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
+${visibleText(typeof value === 'string' ? value : JSON.stringify(value, null, 2))}</pre>
                 </details>`
-              : html`<pre>${literal}</pre>`
+              : html`<pre>${visibleText(literal)}</pre>`
         }
         ${
           long && selected && typeof value === 'string'
@@ -2524,7 +2637,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
           }}
         >
           <option value="">Choose a call</option>
-          ${calls.map((call, i) => html`<option value=${call.event_id || ''} ?selected=${call === this.call}>${call === this.pinned ? (this.params.has('from_activity') ? 'Activity call' : 'Approval call') : i + 1 + ' · ' + (call.called_at ? new Date(call.called_at).toLocaleString() : 'Recorded call') + ' · ' + shortValue(JSON.stringify(call.arguments), 48)}</option>`)}
+          ${calls.map((call, i) => html`<option value=${call.event_id || ''} ?selected=${call === this.call}>${call === this.pinned ? (this.params.has('from_activity') ? 'Activity call' : 'Approval call') : i + 1 + ' · ' + (call.called_at ? new Date(call.called_at).toLocaleString() : 'Recorded call') + ' · ' + shortValue(visibleLine(JSON.stringify(call.arguments)), 48)}</option>`)}
         </select></label
       >
       ${
@@ -2536,10 +2649,19 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       }`;
   }
 
+  private verifyAuthor = async (): Promise<boolean> =>
+    (await this.verified(this.loadVersion)) &&
+    this.canDescribe &&
+    !this.scoped &&
+    !this.draft.caller &&
+    !this.proposing &&
+    !this.saving;
+
   private when(): TemplateResult {
     if (this.model) return this.modelWhen();
     const d = this.draft;
     const code = this.tools.find((t) => t.free_form_code);
+    const tool = this.tools[0];
     const available = (Object.keys(modes) as Mode[])
       .filter(
         (mode) =>
@@ -2554,7 +2676,34 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
           mode === 'every' ||
           (mode === 'call' && this.pinned)
       );
-    return html`<div class="options">
+    return html`${
+        this.canDescribe &&
+        !this.proposing &&
+        !this.scoped &&
+        !this.editing &&
+        !d.caller &&
+        !this.intent &&
+        !this.pinned &&
+        !this.busy &&
+        !this.saving &&
+        this.tools.length === 1 &&
+        tool.source === 'mcp' &&
+        tool.source_name &&
+        tool.source_id
+          ? html`<policy-generate-dialog
+              .scopeServer=${tool.source_name}
+              .scopeTool=${tool.name}
+              .freeFormCode=${!!code}
+              .workflows=${this.workflows}
+              .verifyEditor=${this.verifyAuthor}
+              @policy-saved=${() => {
+                this.clearDraft();
+                Router.go(this.back);
+              }}
+            ></policy-generate-dialog>`
+          : nothing
+      }
+      <div class="options">
         ${available.map(
           (mode) =>
             html`<button
@@ -2581,7 +2730,18 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                 !this.scoped &&
                 !d.caller &&
                 this.tools.length === 1
-                  ? html`<h3>Inspection presets</h3>
+                  ? html`${
+                        this.canInspect &&
+                        code.inspection_profile &&
+                        code.upstream_name
+                          ? html`<code-protection-preview
+                              .toolId=${code.source_id + '/' + code.upstream_name}
+                              .toolName=${code.name}
+                              .profile=${code.inspection_profile}
+                            ></code-protection-preview>`
+                          : nothing
+                      }
+                      <h3>Inspection presets</h3>
                       <code-rule-presets
                         .serverId=${code.source_id}
                         .toolName=${code.name}
@@ -2743,7 +2903,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                 >
                   <option value="">Choose a route</option>
                   ${d.caller?.kind === 'member' ? html`<option value="member" ?selected=${this.memberDecides}>${memberDestination}</option>` : nothing}
-                  ${this.workflows.map((w) => html`<option value=${w.id} ?selected=${w.id === d.workflow}>${approvalRouteLabel(w.name)}</option>`)}
+                  ${this.workflows.map((w) => html`<option value=${w.id} ?selected=${w.id === d.workflow}>${routeChoiceLabel(w, this.workflows)}</option>`)}
                 </select></label
               >
               ${this.memberDecides ? html`<p class="help">Sent to this member’s Inbox and personal notifications according to their preferences.</p>` : nothing}
@@ -3134,7 +3294,11 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
           </p>
         </section>
       </main>`;
-    return html`<main data-motion="page" class=${showPreview ? 'wide' : ''}>
+    return html`<main
+      data-motion="page"
+      data-agent-form=${this.model && !this.storedModel && this.params.get('detector') === 'classifier' ? 'rule.model' : nothing}
+      class=${showPreview ? 'wide' : ''}
+    >
       <header>
         ${back}<small
           >${this.editing || this.storedModel ? 'Edit rule' : 'New rule'} ·
@@ -3145,6 +3309,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       <div class="layout">
         <section class="editor">
           <h2 tabindex="-1" data-motion=${active}>${titles[active]}</h2>
+          ${this.params.has('reopen') && this.editing ? html`<p role="status">Your proposed change is prefilled. Current rule: ${this.editing.action === 'require_approval' ? 'Ask' : this.editing.action === 'deny' ? 'Deny' : 'Allow'} · <code>${this.editing.condition_expression || 'true'}</code></p>` : nothing}
           ${this.proposing ? html`<p class="help">${this.reviewer} must approve your proposal in the Inbox before the rule changes.</p>` : nothing}
           ${this.workflowsUnavailable && this.needsWorkflow && (active === 'decision' || active === 'check') ? html`<p role="status">Approval routes are unavailable. Ask requires View requests (view_approvals).</p>` : nothing}
           <fieldset ?disabled=${this.saving}>

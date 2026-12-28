@@ -110,6 +110,44 @@ def test_definition(
     assert client.get(DEFINITION).json()["revision"] == 1
 
 
+def test_outputs_are_named_only_to_readers_who_may_see_them(
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A merged request is named with view_projects, linked with view_cost."""
+    _save(client, new_console=True)
+    url = "https://example.com/org/project/pull/7"
+    db_session.add(
+        models.IssueCostPullRequest(
+            account_id=test_user.account_id, pr_key=url, merged_at=datetime.now(UTC)
+        )
+    )
+    db_session.flush()
+    (item,) = client.get(HOME).json()["items"]
+    assert (item["subject"], item["pull_request"]) == ("org/project#7", url)
+
+    monkeypatch.setattr(console_briefing, "members_have_full_access", lambda: False)
+    for rights, subject in (
+        (["view_flows", "view_projects"], "org/project#7"),
+        (["view_flows", "view_cost"], "Pull request"),
+    ):
+        monkeypatch.setattr(
+            console_briefing, "get_user_permissions", lambda *_, r=rights: r
+        )
+        children = {"flows": ["flows"]}
+        if "view_cost" in rights:
+            children["spend"] = ["spend"]
+        monkeypatch.setattr(
+            console_briefing, "permitted_children", lambda *_, c=children: c
+        )
+        response = client.get(HOME)
+        (item,) = response.json()["items"]
+        assert item["subject"] == subject
+        assert "pull_request" not in item and url not in response.text
+
+
 def test_scoped_delivery_sources(
     client: TestClient,
     db_session: Session,

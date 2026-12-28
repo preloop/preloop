@@ -11,6 +11,7 @@ import {
   failureCategoryTooltip,
   plainFailure,
   renderFailureCategoryChip,
+  runCause,
 } from './failure-category';
 import { errorHeadline } from './attention';
 
@@ -67,6 +68,32 @@ describe('failure-category', () => {
       'cancelled',
       'unknown',
     ]);
+  });
+
+  it('names the exact limit the server found, with its own tooltip', () => {
+    const run = {
+      failure_category: 'budget_exceeded',
+      failure_cause: 'limit_turns',
+    };
+    expect(failureCategoryChipLabel(runCause(run))).to.equal(
+      'Turn limit reached'
+    );
+    // An older server sends the category alone.
+    expect(runCause({ failure_category: 'timeout' })).to.equal('timeout');
+    expect(runCause({})).to.equal(null);
+    for (const cause of [
+      'limit_turns',
+      'limit_tokens',
+      'limit_spend',
+      'limit_hosted',
+      'limit_unpriced',
+      'limit_budget',
+      'limit_unknown',
+      'provider_rate_limit',
+    ])
+      expect(failureCategoryTooltip(cause), cause).not.to.contain(
+        'does not have a description'
+      );
   });
 
   it('says a review that was not posted in words, and keeps other errors', () => {

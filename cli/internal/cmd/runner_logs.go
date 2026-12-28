@@ -350,6 +350,9 @@ func nativeRunnerResult(b *runnerLogBuffer, waitErr error) (map[string]any, erro
 	}
 	if b.harness == hostExecHarnessCodex {
 		result, err := codexRunnerResult(b.codexCapture)
+		if err != nil || result["status"] != "success" {
+			nudgeCodexLogin()
+		}
 		return noteRequestedModel(b, result, err)
 	}
 	if b.harness == hostExecHarnessOpenCode {

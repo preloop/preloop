@@ -17,6 +17,7 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints import (
     account,
     agent_control,
+    approval_requests,
     desktop,
     runner_sessions,
     runners,
@@ -518,7 +519,14 @@ def test_control_permission_allows_primary_and_holder(
         permissions.ensure_permission_in_oss(db, user, name)
         passed.append(name)
 
-    for module in (account, agent_control, desktop, runner_sessions, runners):
+    for module in (
+        account,
+        agent_control,
+        approval_requests,
+        desktop,
+        runner_sessions,
+        runners,
+    ):
         monkeypatch.setattr(module, "ensure_permission_in_oss", check)
     monkeypatch.setattr(runners, "emit_runner_updated", MagicMock())
     monkeypatch.setattr(runners, "evaluate_fleet_findings", MagicMock())

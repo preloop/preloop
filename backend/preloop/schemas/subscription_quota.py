@@ -90,6 +90,7 @@ class ProviderSeatRead(BaseModel):
     assigned_user: SubscriptionPerson | None
     identity_source: str
     tier: str | None = None
+    price_override: Decimal | None = None
     price: Price | None = None
     windows: list[SubscriptionQuotaWindow] = Field(default_factory=list)
     login_ids: list[str] = Field(
@@ -159,12 +160,22 @@ class SubscriptionRead(BaseModel):
     seat_id: str
     identity: SubscriptionIdentity
     credential_status: str
+    sign_in: Literal["required", "available"] | None = Field(
+        None,
+        description=(
+            "Whether a person can sign this login in again from the console. "
+            "`required`: it ended. `available`: it still works, but its last "
+            "renewal was refused. Null when there is nothing to do here."
+        ),
+    )
     owners: List[SubscriptionPerson]
     models: List[SubscriptionModel]
     agents: List[SubscriptionAgent]
     quota: Optional[SubscriptionQuotaRead] = None
     created_at: Optional[datetime] = None
     last_reading_at: Optional[datetime] = None
+    last_used_at: datetime | None = None
+    stale: bool = False
     idle_days: Optional[int] = Field(
         None,
         description=(
@@ -180,6 +191,28 @@ class SubscriptionRead(BaseModel):
         return self.idle_days is not None and self.idle_days >= IDLE_AFTER_DAYS
 
 
+class SubscriptionSignIn(BaseModel):
+    """A code to enter on the provider's own sign-in page."""
+
+    verification_url: str
+    user_code: str
+    interval: int = Field(..., description="Seconds between two checks.")
+    expires_at: datetime
+    handle: str = Field(..., description="Opaque state for the check request.")
+
+
+class SubscriptionSignInCheck(BaseModel):
+    """Ask whether the person has entered the code."""
+
+    handle: str = Field(..., max_length=4000)
+
+
+class SubscriptionSignInState(BaseModel):
+    """Progress of one sign-in."""
+
+    status: Literal["pending", "done"]
+
+
 class SubscriptionProviderNote(BaseModel):
     """What the console can and cannot know about one provider."""
 
@@ -190,11 +223,31 @@ class SubscriptionProviderNote(BaseModel):
     )
     subscriptions: int
     note: str
+    href: str | None = Field(None, description="Where the note says to go, if any.")
+    href_label: str | None = None
+
+
+class ParentHint(BaseModel):
+    """Only shown for an accessible parent on an empty account."""
+
+    name: str
+    count: int
+
+
+class SubscriptionOverview(BaseModel):
+    """Account-wide active totals, independent of filters or pagination."""
+
+    active: int = 0
+    seats: int = 0
+    unpriced: int = 0
+    monthly: dict[str, Decimal] = Field(default_factory=dict)
+    parent: ParentHint | None = None
 
 
 class SubscriptionListResponse(BaseModel):
     """Every subscription on the account, plus per-provider coverage."""
 
+    overview: SubscriptionOverview | None = None
     provider_subscriptions: list[ProviderSubscriptionRead]
     subscriptions: List[SubscriptionRead]
     providers: List[SubscriptionProviderNote]

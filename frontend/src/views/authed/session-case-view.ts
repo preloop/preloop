@@ -299,11 +299,17 @@ export function sessionFacts(
     else if (cost.currency === 'MIXED') facts.push('Multiple currencies');
     else if (
       !cost.subscription?.request_count &&
-      (!Number.isFinite(cost.estimated_cost) ||
-        !cost.currency ||
-        cost.unpriced_requests == null)
+      (!cost.currency ||
+        cost.unpriced_requests == null ||
+        (cost.estimated_cost == null && cost.unpriced_requests > 0))
     )
       facts.push('Price unknown');
+    else if (
+      cost.estimated_cost == null &&
+      !cost.subscription?.request_count &&
+      cost.failed_requests !== cost.requests
+    )
+      facts.push('No cost recorded');
     else facts.push(costText(cost).split(' · ')[0]);
   } else if (!cost && row.cost_withheld === false && row.request_count === 0)
     facts.push('Cost not metered');
@@ -528,9 +534,13 @@ export class SessionCaseView extends LitElement {
   private media?: MediaQueryList;
   private readonly onMedia = (event: { matches: boolean }): void => {
     this.narrow = event.matches;
-    if (!event.matches) this.condensed = false;
+    this.condensed = event.matches;
   };
-  /** A phone gives the conversation the room the header took. */
+  /**
+   * A phone gives the conversation the room the header took, from the first
+   * paint. The compact header keeps the task and the state, and "Details"
+   * opens the rest.
+   */
   @state() private condensed = false;
   /** Only Live gives the header's room to the conversation. */
   private get folded(): boolean {
@@ -699,7 +709,7 @@ export class SessionCaseView extends LitElement {
       this.readEntry(location.search);
     }
     this.media = matchMedia(SESSION_NARROW_QUERY);
-    this.narrow = this.media.matches;
+    this.narrow = this.condensed = this.media.matches;
     this.media.addEventListener('change', this.onMedia);
     this.stopReturn = onLiveReturn(() => {
       if (this.row) this.followFacts();
@@ -720,7 +730,7 @@ export class SessionCaseView extends LitElement {
 
   private reset(): void {
     this.stopReads();
-    this.condensed = false;
+    this.condensed = this.narrow;
     this.row = null;
     this.agent = null;
     this.agentFor = '';
@@ -1079,16 +1089,7 @@ export class SessionCaseView extends LitElement {
   /** End and runner stop for a recorded session that is still running. */
   private get endable(): { end: boolean; runner: boolean } {
     const row = this.row;
-    // Requests and Replay draw the reader's own toolbar, which has both.
-    const reader =
-      this.query.mode === 'replay' ||
-      (this.query.mode === 'live' && this.query.requests);
-    if (
-      !row?.runtime_session_id ||
-      this.hosted ||
-      row.state === 'ended' ||
-      reader
-    )
+    if (!row?.runtime_session_id || this.hosted || row.state === 'ended')
       return { end: false, runner: false };
     const permissions = currentConsoleSession()?.permissions ?? null;
     return {
@@ -1745,7 +1746,8 @@ export class SessionCaseView extends LitElement {
                 optimization: this.optimize,
                 auditLinks: true,
                 liveFollow: live && row.state !== 'ended',
-                endSession: true,
+                // More has it in every mode, away from the playback bar.
+                endSession: false,
                 similarSessions: true,
                 liveDesktop: true,
               }}

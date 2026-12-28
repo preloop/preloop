@@ -247,6 +247,7 @@ export function consoleChildRoutes(): Route[] {
       action: consoleRedirect('/console/cost/spend', 'work-items'),
     },
     { path: 'cost/spend', component: 'cost-view' },
+    { path: 'cost/allowance', component: 'allowance-view' },
     { path: 'cost/gateway', component: 'api-usage-view' },
     {
       path: 'cost',
@@ -384,6 +385,8 @@ export function consoleChildRoutes(): Route[] {
       },
     },
     { path: 'audit', component: 'audit-view' },
+    { path: 'code-executions', component: 'code-executions-view' },
+    { path: 'code-executions/:id', component: 'code-executions-view' },
     { path: 'attention', component: 'attention-view' },
     // The bell used to link here; the list lives under flows.
     {

@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 import httpx
@@ -36,6 +36,48 @@ from preloop.utils import permissions
 _dispatching: ContextVar[bool] = ContextVar("management_dispatch", default=False)
 
 
+class Proposer(Protocol):
+    """Host-supplied preview of a write that is outside the turn's grant."""
+
+    def plan(
+        self,
+        db: Session,
+        manifest: Manifest,
+        op: Operation,
+        arguments: dict[str, Any],
+    ) -> WritePlan:
+        """Return a plan that waits for the person, or refuse with a reason."""
+        ...
+
+    @property
+    def typed(self) -> tuple[str, ...]:
+        """The person's own messages in this conversation, and nothing else."""
+
+
+class TurnLimits(Protocol):
+    """Bounds the host sets for one admitted turn and one day."""
+
+    @property
+    def tools(self) -> int:
+        """Tool calls in one turn."""
+
+    @property
+    def read_bytes(self) -> int:
+        """Bytes of read results in one turn."""
+
+    @property
+    def direct_writes(self) -> int:
+        """Changes without a card in one turn."""
+
+    @property
+    def cards(self) -> int:
+        """Review cards opened in one turn."""
+
+    @property
+    def daily_changes(self) -> int:
+        """Objects one person changes through the agent in a UTC day."""
+
+
 @dataclass(frozen=True)
 class Admission:
     """Live intersection of the owner's intent, tool set, rules and budget.
@@ -63,6 +105,12 @@ class Admission:
     batch: dict[str, Any] | None = None
     turn: int | None = None
     runtime_key_id: UUID | None = None
+    # A write outside ``plans`` is refused unless the host can preview it.
+    proposals: Proposer | None = None
+    limits: TurnLimits | None = None
+    # Person-only operations this person could do in the console. Listed in
+    # discovery with their form, never callable. Set by ``authorize``.
+    redirects: frozenset[str] = frozenset()
 
     def runtime_id(self, caller: UserContext) -> str:
         """Serialize only the row ID verified for this caller and live attempt."""
@@ -171,6 +219,19 @@ def verify_owner(db: Session, caller: UserContext, grant: Admission) -> UUID | N
     return key.id
 
 
+_CONVERTER = re.compile(r"\{(\w+):\w+\}")
+
+
+def _template(path: str) -> str:
+    """Write a route path the way the API description does.
+
+    A route may declare a converter (``{issue_id:path}``). The description,
+    and so the reviewed table, names the same parameter without it. Path
+    values stay single segments: ``dispatch`` refuses anything else.
+    """
+    return _CONVERTER.sub(r"{\1}", path)
+
+
 class ManagementHTTP:
     """Dispatch only exact, reviewed FastAPI handlers with declared human rights."""
 
@@ -179,16 +240,22 @@ class ManagementHTTP:
         self.app = app
         self.routes = tuple(effective_routes(app))
         self.handlers: dict[str, Callable[..., Any]] = {}
+        # Permission a person needs for each person-only operation.
+        self.person_only: dict[str, str] = {}
         by_route = {(op.method, op.template): op for op in manifest.operations.values()}
         human: set[Callable[..., Any]] = set()
         for route in self.routes:
             path, methods, endpoint = route_description(route)
+            path = _template(path)
             for method in methods:
                 op = by_route.get((method, path))
                 if not op or not op.reviewed:
                     continue
                 if op.kind == Kind.PERSON_ONLY:
                     human.add(endpoint)
+                    permission = getattr(endpoint, "_management_permission", None)
+                    if permission and path.startswith("/api/v1/"):
+                        self.person_only[op.operation_id] = permission
                     continue
                 original = getattr(route, "original_route", route)
                 dependencies = {
@@ -246,6 +313,16 @@ class ManagementHTTP:
         runtime_key_id = verify_owner(db, caller, grant)
         ctx = AuthorizationContext(account_id=user.account_id, db=db, user=user)
         decisions: dict[str, bool] = {}
+
+        def holds(permission: str) -> bool:
+            """Ask once per permission, with the plugin's decision on top."""
+            if permission not in decisions:
+                decisions[permission] = (
+                    permissions.user_holds_permission(db, user, permission)
+                    and authorize(ctx, permission, None).allowed
+                )
+            return decisions[permission]
+
         result = set()
         for key in grant.operations.intersection(self.handlers):
             op = manifest.operations[key]
@@ -253,15 +330,17 @@ class ManagementHTTP:
                 caller.api_key_scopes, "mcp:write"
             ):
                 continue
-            permission = self.handlers[key].__dict__["_management_permission"]
-            if permission not in decisions:
-                decisions[permission] = (
-                    permissions.user_holds_permission(db, user, permission)
-                    and authorize(ctx, permission, None).allowed
-                )
-            if decisions[permission]:
+            if holds(self.handlers[key].__dict__["_management_permission"]):
                 result.add(key)
-        return replace(grant, runtime_key_id=runtime_key_id), frozenset(result)
+        redirects = frozenset(
+            key
+            for key, permission in self.person_only.items()
+            if grant.proposals is not None and holds(permission)
+        )
+        return (
+            replace(grant, runtime_key_id=runtime_key_id, redirects=redirects),
+            frozenset(result),
+        )
 
     async def dispatch(
         self,
@@ -292,7 +371,7 @@ class ManagementHTTP:
             if route.matches(scope)[0] == Match.FULL:
                 template, _, endpoint = route_description(route)
                 if (
-                    template != op.template
+                    _template(template) != op.template
                     or endpoint is not self.handlers[op.operation_id]
                 ):
                     raise ToolError("Ambiguous operation target.")

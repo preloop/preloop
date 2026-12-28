@@ -1066,3 +1066,33 @@ class TestPullRequestLifecycleStops:
         from preloop.sync.event_normalizer import pr_close_stop_source
 
         assert pr_close_stop_source(event_type) is None
+
+
+class TestCIFailureSubject:
+    """A CI failure names its project, branch and job, not only the event."""
+
+    def test_names_the_change_that_failed(self):
+        subject = extract_trigger_subject(
+            {
+                "source": "webhook",
+                "type": "ci_failure",
+                "payload": {
+                    "repository_slug": "example/web",
+                    "branch": "fix/login",
+                    "commit": "abcdef0123456789",
+                    "run_url": "https://example.com/runs/7",
+                    "jobs": [{"id": 1, "name": "unit tests"}, {"id": 2, "name": "e2e"}],
+                },
+            }
+        )
+        assert subject["text"] == (
+            "example/web fix/login · CI Failure · unit tests and 1 more · abcdef01"
+        )
+        assert subject["url"] == "https://example.com/runs/7"
+
+    @pytest.mark.parametrize(
+        "payload", [{}, {"repository": {"a": 1}, "branch": 3, "jobs": "x", "ref": []}]
+    )
+    def test_keeps_the_event_when_nothing_else_is_known(self, payload):
+        event = {"source": "webhook", "type": "ci_failure", "payload": payload}
+        assert extract_trigger_subject(event)["text"] == "CI Failure"

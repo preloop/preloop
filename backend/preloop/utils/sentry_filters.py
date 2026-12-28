@@ -5,8 +5,56 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 import re
-from typing import Any, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Iterator, Optional
 from urllib.parse import urlsplit
+
+from preloop.utils.credential_scrubbing import scrub_credentials
+
+if TYPE_CHECKING:
+    from sentry_sdk.scrubber import EventScrubber
+
+# Names whose values never belong in an error report, at any depth: request
+# headers and bodies of outgoing calls, and the codes and tokens of a sign-in
+# that is in progress.
+SCRUBBED_NAMES = (
+    "headers",
+    "data",
+    "device",
+    "device_code",
+    "user_code",
+    "grant",
+    "access_token",
+    "refresh_token",
+    "client_secret",
+    "bearer",
+    "x-contribution-secret",
+)
+
+
+def event_scrubber() -> EventScrubber:
+    """Scrub sensitive names from every level of an error report.
+
+    The default scrubber looks at the top level only, so a credential inside
+    a dictionary held in a local variable would be reported as it is. Values
+    that look like a credential go first, while the names that announce one
+    are still in the report: the same value may stand elsewhere without one.
+    """
+    # Imported here so that an SDK without this module costs the reports, not
+    # the start of the server.
+    from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
+
+    class CredentialScrubber(EventScrubber):
+        """Scrub by the shape of a value, then by name."""
+
+        def scrub_event(self, event: Any) -> None:
+            """Scrub one report in place."""
+            scrub_credentials(event)
+            super().scrub_event(event)
+
+    return CredentialScrubber(
+        denylist=[*DEFAULT_DENYLIST, *SCRUBBED_NAMES], recursive=True
+    )
+
 
 # Only automatic SDK captures made synchronously inside an attempt owned by the
 # gateway are noise: the gateway handles, classifies and records their outcome.
@@ -122,7 +170,9 @@ def sentry_before_send_transaction(
     event: dict[str, Any], hint: dict[str, Any]
 ) -> Optional[dict[str, Any]]:
     """Drop callback performance traces as well as exception events."""
-    return None if is_private_callback_event(event) else scrub_event_urls(event)
+    if is_private_callback_event(event):
+        return None
+    return scrub_credentials(scrub_event_urls(event))
 
 
 _BENIGN_LOG_PHRASES = (
@@ -227,4 +277,5 @@ def sentry_before_send(
     """Drop benign events before they reach GlitchTip."""
     if should_drop_sentry_event(event, hint):
         return None
-    return scrub_event_urls(event)
+    # Objects became text after the event scrubber ran, so look again.
+    return scrub_credentials(scrub_event_urls(event))

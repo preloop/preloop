@@ -16,9 +16,11 @@ When an approval is required, Preloop notifies through two kinds of channels:
 - **Per-user channels** include email, mobile push, and private messages from linked Slack, Mattermost, Discord, and Microsoft Teams bots. Each approver controls these in their notification preferences.
 - **Per-route channels**: Slack, Mattermost, and webhooks, configured on the approval route via `channel_configs`
 
-Shared chat channels show the client without the signed-in member's name.
-Private notifications can include the member when the recipient is allowed
-to see the requester. Open the request in Preloop to check who asked.
+Slack approval channels and incoming webhooks show the recorded client and
+signed-in member together. Everyone who can read the channel or open its
+webhook review link can see that label. Choose a channel with the intended
+audience. Other shared chat channels omit the member's name. Private
+notifications can include the member when the recipient can see the requester.
 
 The web dashboard always shows pending requests in real time regardless of channel configuration.
 

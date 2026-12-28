@@ -7,6 +7,7 @@ import type { CodePreset } from '../api';
 import { answerConfirmDialog } from '../utils/test-confirm-dialog';
 import { resetConfirmDialogForTests } from './confirm-dialog';
 import './write-rule';
+import { startFill, stopFill } from './agent-fill';
 import type { WriteRule } from './write-rule';
 
 const tool = {
@@ -49,6 +50,7 @@ describe('Write a rule · inspection and account settings', () => {
   let failed: boolean;
   let mismatch: boolean;
   let offered: CodePreset[];
+  let script = false;
   let ordered: CodePreset['rules'];
   let unavailable: boolean;
   let release: () => void;
@@ -93,6 +95,7 @@ describe('Write a rule · inspection and account settings', () => {
     localStorage.setItem('accessToken', 'test');
     calls = [];
     savedCaller = undefined;
+    script = false;
     offered = presets;
     ordered = [];
     unavailable = false;
@@ -155,7 +158,18 @@ describe('Write a rule · inspection and account settings', () => {
       if (path.endsWith('/detail')) {
         await detailPending;
         return Response.json({
-          tool: ordered.length ? { ...tool, revision: 'two' } : tool,
+          tool: script
+            ? {
+                ...tool,
+                id: 'reports/execute',
+                name: 'reports_execute',
+                fields: { code: 'string' },
+                inspection_profile: 'cloudflare',
+                revision: ordered.length ? 'two' : 'one',
+              }
+            : ordered.length
+              ? { ...tool, revision: 'two' }
+              : tool,
           rules: savedCaller
             ? [
                 {
@@ -209,6 +223,7 @@ describe('Write a rule · inspection and account settings', () => {
   afterEach(() => {
     resetConfirmDialogForTests();
     sinon.restore();
+    sessionStorage.clear();
     setConsoleSession(null);
     localStorage.removeItem('accessToken');
   });
@@ -238,9 +253,9 @@ describe('Write a rule · inspection and account settings', () => {
       ?.shadowRoot;
   }
   function setMode(node: WriteRule, value: string): void {
-    const field = intent(node)!.querySelector('sl-select')!;
+    const field = intent(node)!.querySelector('select')!;
     field.value = value;
-    field.dispatchEvent(new Event('sl-change'));
+    field.dispatchEvent(new Event('change'));
   }
 
   /** Choosing is a draft; the account changes on its own button. */
@@ -252,11 +267,184 @@ describe('Write a rule · inspection and account settings', () => {
     confirm()!.click();
   }
 
+  const gap = (node: WriteRule) =>
+    node.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid=rule-draft-gap]'
+    )!;
+  const when = (node: WriteRule) =>
+    node.shadowRoot!.querySelector<HTMLElement>(
+      '[data-agent-field=condition]'
+    )!;
+  const chosenWhen = (node: WriteRule) =>
+    [...when(node).querySelectorAll('select, input')].map(
+      (control) => (control as HTMLInputElement).value
+    );
+
+  it('takes the condition an agent drafted, and says when it is gone', async () => {
+    const node = await mount('?tool=reports/run_query');
+    await waitUntil(() => when(node));
+    expect(gap(node).hidden).to.equal(true);
+    try {
+      startFill(
+        'draft.rule.create',
+        { tool: 'reports_run_query', condition: 'query contains delete' },
+        { tool: tool.id }
+      );
+      await waitUntil(() => chosenWhen(node)[0] === 'field');
+      await waitUntil(() => chosenWhen(node).includes('delete'));
+      expect(chosenWhen(node)).to.deep.equal([
+        'field',
+        'query',
+        'contains',
+        'delete',
+      ]);
+      expect(gap(node).hidden).to.equal(true);
+      await waitUntil(() =>
+        node.shadowRoot!.querySelector('[data-agent-filled=condition]')
+      );
+      expect(changes()).to.be.empty;
+      // Another tool drops the condition: the wider rule is not silent.
+      choose(node, { ...tool, id: 'reports/other', name: 'other' });
+      await waitUntil(() => !gap(node).hidden);
+      expect(chosenWhen(node)[0]).to.equal('all');
+      expect(gap(node).textContent!.trim()).to.equal(
+        'This draft covers every call to this tool. Not in it: query contains delete.'
+      );
+      await waitUntil(
+        () => !node.shadowRoot!.querySelector('[data-agent-filled=condition]')
+      );
+    } finally {
+      stopFill();
+    }
+  });
+
+  it('says next to the wider choice what a draft leaves out', async () => {
+    const node = await mount('?tool=reports/run_query');
+    await waitUntil(() => when(node));
+    try {
+      startFill(
+        'draft.rule.create',
+        { tool: 'reports_run_query', not_covered: 'only landline numbers' },
+        { tool: tool.id }
+      );
+      await waitUntil(() => !gap(node).hidden);
+      expect(gap(node).textContent!.trim()).to.equal(
+        'This draft covers every call to this tool. Not in it: only landline numbers.'
+      );
+      // A note is no entry: it carries no mark of one.
+      expect(
+        node.shadowRoot!.querySelector('[data-agent-filled=not_covered]')
+      ).to.equal(null);
+      const select = when(node).querySelector('select')!;
+      select.value = 'field';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      await waitUntil(() =>
+        gap(node).textContent!.trim().startsWith('Not in this')
+      );
+      expect(gap(node).textContent!.trim()).to.equal(
+        'Not in this draft: only landline numbers.'
+      );
+    } finally {
+      stopFill();
+    }
+  });
+
+  it('never adds an amount to a draft that has no condition', async () => {
+    const node = await mount('');
+    await waitUntil(() => when(node));
+    try {
+      startFill('draft.rule.create', { not_covered: 'a condition' });
+      await waitUntil(() => !gap(node).hidden);
+      expect(gap(node).textContent).to.contain('has no tool yet');
+      choose(node, {
+        ...tool,
+        fields: { amount: 'number', currency: 'string' },
+      });
+      await waitUntil(() => gap(node).textContent!.includes('this tool.'));
+      expect(chosenWhen(node)[0]).to.equal('all');
+      expect(gap(node).textContent!.trim()).to.equal(
+        'This draft covers every call to this tool. To narrow it, choose a condition here.'
+      );
+    } finally {
+      stopFill();
+    }
+  });
+
+  it('opens the complete policy editor for a single tool and closes it on caller selection', async () => {
+    script = true;
+    const node = await mount('?source=reports&tool=reports%2Fexecute');
+    const dialog = () =>
+      node.shadowRoot!.querySelector('policy-generate-dialog');
+    await waitUntil(() => !!dialog());
+    const author = dialog()!;
+    expect(author.scopeServer).to.equal('Reports');
+    expect(author.scopeTool).to.equal('reports_execute');
+    expect(author.freeFormCode).to.be.true;
+    author
+      .shadowRoot!.querySelector<HTMLElement>('[data-describe-tool]')!
+      .click();
+    expect(author.open).to.be.true;
+    node.shadowRoot!.querySelector('rule-caller')!.dispatchEvent(
+      new CustomEvent('caller-change', {
+        detail: { kind: 'member', id: 'user-1', label: 'Member' },
+      })
+    );
+    await node.updateComplete;
+    expect(dialog()).to.be.null;
+    expect(author.open).to.be.false;
+    expect(changes()).to.be.empty;
+  });
+
+  it('uses the original executor for previews and confirms all saved decisions in order', async () => {
+    script = true;
+    session.permissions = [...(session.permissions ?? []), 'manage_account'];
+    const name = 'reports_execute';
+    offered = [
+      {
+        name: 'Deny deletes, approve other writes',
+        tool: name,
+        checks: [],
+        rules: [
+          'code.requests.exists(r, r.method == "DELETE")',
+          'code.writes',
+          'code.read_only',
+        ].map((expression, i) => ({
+          id: 'code-' + i,
+          tool: name,
+          expression,
+          action: i === 0 ? 'deny' : i === 1 ? 'require_approval' : 'allow',
+          sentence: 'Example',
+          ticked: true,
+        })),
+      },
+    ];
+    const node = await mount('?source=reports&tool=reports%2Fexecute');
+    const panel = () =>
+      node.shadowRoot!.querySelector('code-rule-presets')?.shadowRoot;
+    await waitUntil(() => !!panel()?.querySelector('summary'));
+    const preview = node.shadowRoot!.querySelector(
+      'code-protection-preview'
+    ) as any;
+    expect(preview.toolId).to.equal('reports/execute');
+    expect(preview.profile).to.equal('cloudflare');
+    expect(panel()!.querySelector('summary')!.textContent).to.contain(
+      'Code inspection'
+    );
+    expect(changes()).to.be.empty;
+    panel()!.querySelector('summary')!.click();
+    panel()!.querySelector('sl-button')!.click();
+    await waitUntil(() => !!panel()?.querySelector('[role=status]'));
+    expect(ordered).to.deep.equal(offered[0].rules);
+    expect(
+      node.shadowRoot!.querySelector('code-protection-preview')
+    ).not.to.equal(preview);
+  });
+
   it('changes nothing for the account until the change is confirmed', async () => {
     const node = await mount('?source=reports&tool=reports_run_query');
-    await waitUntil(() => intent(node)?.querySelector('sl-select'));
+    await waitUntil(() => intent(node)?.querySelector('select'));
     const stored = mode;
-    const before = intent(node)!.querySelector('sl-select')!.value as string;
+    const before = intent(node)!.querySelector('select')!.value as string;
     const other = before === 'required' ? 'off' : 'required';
     const confirm = () => intent(node)!.querySelector<HTMLElement>('.confirm');
     setMode(node, other);
@@ -270,7 +458,7 @@ describe('Write a rule · inspection and account settings', () => {
     ].find((button) => !button.hasAttribute('data-confirm'))!;
     keep.click();
     await waitUntil(() => !confirm());
-    expect(intent(node)!.querySelector('sl-select')!.value).to.equal(before);
+    expect(intent(node)!.querySelector('select')!.value).to.equal(before);
     expect(mode).to.equal(stored);
     await confirmMode(node, other);
     await waitUntil(() => mode === other);
@@ -286,7 +474,7 @@ describe('Write a rule · inspection and account settings', () => {
         !!panel()?.querySelector('[role=alert]') &&
         !!intent(node)?.querySelector('sl-button')
     );
-    expect(intent(node)?.querySelector('sl-select')).not.to.exist;
+    expect(intent(node)?.querySelector('select')).not.to.exist;
     expect(panel()?.textContent).not.to.include('private failure');
     unavailable = false;
     panel()!.querySelector('sl-button')!.click();
@@ -294,7 +482,7 @@ describe('Write a rule · inspection and account settings', () => {
     await waitUntil(
       () =>
         !!panel()?.querySelector('summary') &&
-        !!intent(node)?.querySelector('sl-select')
+        !!intent(node)?.querySelector('select')
     );
     expect(changes()).to.be.empty;
   });
@@ -713,7 +901,7 @@ describe('Write a rule · inspection and account settings', () => {
     const node = await mount('?source=reports&tool=reports_run_query');
     expect(node.shadowRoot!.textContent).to.contain('cannot save');
     expect(defaults()).to.be.empty;
-    expect(intent(node)?.querySelector('sl-select')).not.to.exist;
+    expect(intent(node)?.querySelector('select')).not.to.exist;
     session.permissions.push('view_policies');
     mode = 'optional';
     const viewer = await mount('?source=reports&tool=reports_run_query');
@@ -728,10 +916,12 @@ describe('Write a rule · inspection and account settings', () => {
     const node = await mount('', true);
     choose(node, tool);
     click(node, 'Continue');
-    await waitUntil(() => !!intent(node)?.querySelector('sl-select'));
-    const select = intent(node)!.querySelector('sl-select')!;
+    await waitUntil(() => !!intent(node)?.querySelector('select'));
+    const select = intent(node)!.querySelector('select')!;
     expect(select.value).to.equal('off');
-    expect(select.helpText).to.include('until you confirm');
+    expect(select.closest('label')!.textContent).to.include(
+      'until you confirm'
+    );
     setMode(node, 'required');
     await node.updateComplete;
     expect(changes(), 'choosing alone saves nothing').to.be.empty;
@@ -742,7 +932,9 @@ describe('Write a rule · inspection and account settings', () => {
     expect(select.value).to.equal('off');
     mismatch = false;
     await confirmMode(node, 'optional');
-    await waitUntil(() => !!intent(node)?.textContent?.includes('saved'));
+    await waitUntil(
+      () => !!intent(node)?.textContent?.includes('default saved')
+    );
     expect(changes().map((c) => c.body)).to.deep.equal([
       { justification_mode: 'required' },
       { justification_mode: 'optional' },
@@ -761,13 +953,13 @@ describe('Write a rule · inspection and account settings', () => {
 
   it('blocks competing changes while saving and drops late confirmations on a profile change', async () => {
     const node = await mount('?source=reports&tool=reports_run_query');
-    await waitUntil(() => !!intent(node)?.querySelector('sl-select'));
+    await waitUntil(() => !!intent(node)?.querySelector('select'));
     pending = new Promise((resolve) => {
       release = resolve;
     });
     await confirmMode(node, 'required');
     setMode(node, 'optional');
-    await waitUntil(() => !!intent(node)?.querySelector('sl-select')?.disabled);
+    await waitUntil(() => !!intent(node)?.querySelector('select')?.disabled);
     expect(changes()).to.have.length(1);
     session.cache.dispose();
     release();

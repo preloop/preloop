@@ -3039,6 +3039,100 @@ async def test_create_schedule_flow_without_config_rejected(
     assert "schedule_config" in exc_info.value.detail
 
 
+NEVER_FIRES = "0 0 31 2 *"
+
+
+@pytest.mark.asyncio
+async def test_create_flow_with_schedule_that_never_fires_rejected(
+    mock_account: Account, mocker: MockerFixture
+) -> None:
+    """31 February parses as cron, but such a flow would never run."""
+    mock_crud_flow = _mock_crud_flow_no_conflicts(mocker)
+    flow_in = _schedule_flow_create(schedule_config=CronSchedule(expr=NEVER_FIRES))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await maybe_await(
+            flows.create_flow(
+                db=MagicMock(), flow_in=flow_in, current_user=mock_account
+            )
+        )
+
+    assert exc_info.value.status_code == 422
+    assert "never fires" in exc_info.value.detail
+    mock_crud_flow.create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("source", "stored", "update", "refused"),
+    [
+        (
+            "schedule",
+            {"type": "cron", "expr": "0 2 * * *", "timezone": "UTC"},
+            {"schedule_config": {"type": "cron", "expr": NEVER_FIRES}},
+            True,
+        ),
+        (
+            "webhook",
+            {"type": "cron", "expr": NEVER_FIRES, "timezone": "UTC"},
+            {"trigger_event_source": "schedule"},
+            True,
+        ),
+        # A flow saved before this check stays editable, in either stored shape.
+        (
+            "schedule",
+            {"cron": NEVER_FIRES, "timezone": "UTC"},
+            {"description": "Renamed"},
+            False,
+        ),
+        (
+            "schedule",
+            {"cron": NEVER_FIRES, "timezone": "UTC"},
+            {"schedule_config": {"type": "cron", "expr": NEVER_FIRES}},
+            False,
+        ),
+        (
+            "schedule",
+            {"cron": NEVER_FIRES, "timezone": "UTC"},
+            {"schedule_config": {"type": "cron", "expr": "0 2 * * *"}},
+            False,
+        ),
+    ],
+)
+def test_update_refuses_only_a_changed_schedule_that_never_fires(
+    mock_account: Account,
+    mocker: MockerFixture,
+    source: str,
+    stored: dict,
+    update: dict,
+    refused: bool,
+) -> None:
+    """A new or changed schedule needs a run time; an unchanged one is kept."""
+    _mock_crud_flow_no_conflicts(mocker)
+    flow = MagicMock(
+        agent_type="opencode",
+        agent_config={},
+        trigger_event_source=source,
+        trigger_config=None,
+        schedule_config=stored,
+        source_preset_id=None,
+        ai_model_id=None,
+    )
+    flow_in = schemas.FlowUpdate(**update)
+
+    def prepare() -> None:
+        flows.prepare_flow_update(
+            db=MagicMock(), flow=flow, flow_in=flow_in, current_user=mock_account
+        )
+
+    if not refused:
+        prepare()
+        return
+    with pytest.raises(HTTPException) as exc_info:
+        prepare()
+    assert exc_info.value.status_code == 422
+    assert "never fires" in exc_info.value.detail
+
+
 @pytest.mark.asyncio
 async def test_create_flow_with_schedule_config_defaults_source(
     mock_account: Account, mocker: MockerFixture

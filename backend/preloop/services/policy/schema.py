@@ -87,6 +87,7 @@ from pydantic import (
 
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
 from preloop.models.schemas.mcp_server import AgentKeyHeader
+from preloop.models.schemas.rest_api import RestApiDefinition
 from preloop.route_fields import ROUTE_FIELDS, RouteFields, policy_output
 from preloop.schemas.access_rule import (
     AccessRuleDefinition,
@@ -151,6 +152,7 @@ class MCPServerAuthType(str, Enum):
     BEARER = "bearer"
     API_KEY = "api_key"
     OAUTH = "oauth"
+    BASIC = "basic"
 
 
 class MCPServerTransport(str, Enum):
@@ -160,6 +162,7 @@ class MCPServerTransport(str, Enum):
     STREAMABLE_HTTP = "streamable-http"
     STDIO = "stdio"
     SSE = "sse"
+    REST_API = "rest-api"
 
 
 class MCPServerDefinition(RouteFields):
@@ -198,8 +201,26 @@ class MCPServerDefinition(RouteFields):
         None,
         description="Auth configuration. The CLI resolves ${ENV_VAR} locally.",
     )
+    rest_api: Optional[RestApiDefinition] = Field(
+        None,
+        description=(
+            "Published operations of a REST API. Only with transport 'rest-api', "
+            "where url is the base URL."
+        ),
+    )
 
     model_config = ConfigDict(use_enum_values=True)
+
+    @model_validator(mode="after")
+    def validate_rest_api(self) -> "MCPServerDefinition":
+        """Keep the operations with the transport that can call them."""
+        if (self.transport == MCPServerTransport.REST_API.value) != (
+            self.rest_api is not None
+        ):
+            raise ValueError(
+                "rest_api is required with transport 'rest-api' and only valid there"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_introspection(self) -> "MCPServerDefinition":

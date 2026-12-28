@@ -21,6 +21,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from preloop.utils.approval_origin import is_own_tool
+
 from .account import Account
 from .tool_configuration import ApprovalWorkflow, ToolConfiguration
 
@@ -522,6 +524,13 @@ class ApprovalRequest(Base):
         return None
 
     @property
+    def asks_question(self) -> bool:
+        """Whether this is a question of Preloop's own ``ask_user``."""
+        return self.tool_name == "ask_user" and is_own_tool(
+            self.tool_args, self.rule_context
+        )
+
+    @property
     def did_not_run(self) -> bool:
         """Whether an approval came after the caller of this call had gone.
 
@@ -531,7 +540,7 @@ class ApprovalRequest(Base):
         return (
             self.status == "approved"
             and self.item_kind is None
-            and self.tool_name != "ask_user"
+            and not self.asks_question
             and self.tool_result is None
             and bool((self.rule_context or {}).get("caller_stopped_at"))
         )
@@ -547,7 +556,7 @@ class ApprovalRequest(Base):
         return (
             self.status in ("pending", "approved")
             and self.item_kind is None
-            and self.tool_name != "ask_user"
+            and not self.asks_question
             and self.tool_result is None
             and (self.rule_context or {}).get("mcp_execution") == "poll"
             and not (self.rule_context or {}).get("caller_stopped_at")

@@ -119,13 +119,22 @@ export class IssueKey extends LitElement {
     `,
   ];
 
-  show(): void {
-    if (this.open) return;
+  /** The signal closes the form when the console opens another one. */
+  show(signal?: AbortSignal): void {
+    if (this.open || signal?.aborted) return;
     const session = currentConsoleSession();
     if (!session?.enabled) return;
     this.release = session.cache.onDispose(this.close);
     this.returnTo = deepActiveElement();
     this.open = true;
+    signal?.addEventListener(
+      'abort',
+      () => {
+        // A created key is shown once. It never closes by itself.
+        if (!this.secret && !this.busy) this.close();
+      },
+      { once: true }
+    );
   }
 
   /**
@@ -280,6 +289,7 @@ export class IssueKey extends LitElement {
       <sl-input
         autofocus
         label="Key name"
+        data-agent-field="name"
         maxlength="100"
         .value=${this.name}
         ?disabled=${locked}
@@ -359,11 +369,12 @@ export class IssueKey extends LitElement {
       }
       <sl-select
         label="Expiry"
+        data-agent-field="expiry"
         .value=${this.days}
         ?disabled=${locked}
         @sl-change=${(e: Event) => (this.days = (e.target as HTMLSelectElement).value)}
       >
-        ${[7, 30, 90, 180, 365].map((days) => html`<sl-option value=${String(days)}>${days} days</sl-option>`)}
+        ${[7, 30, 90, 180, 365].map((days) => html`<sl-option value=${String(days)} data-agent-name=${`${days}days`}>${days} days</sl-option>`)}
         <sl-option value="0">No expiry</sl-option>
       </sl-select>
       <section>
@@ -443,6 +454,7 @@ export class IssueKey extends LitElement {
       !this.name.trim() ||
       (this.purpose === 'agent' && (!this.agent || !this.setId));
     return html`<sl-dialog
+      data-agent-form=${this.open && !this.secret ? 'key.issue' : nothing}
       label=${this.secret ? 'Copy your key' : 'Create API key'}
       .open=${this.open}
       @sl-request-close=${(event: CustomEvent<{ source: string }>) => {

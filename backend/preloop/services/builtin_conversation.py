@@ -1,6 +1,7 @@
 """Owner-only admission shared by the console, controller, MCP and gateway."""
 
 import os
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
@@ -33,6 +34,7 @@ from preloop.services.action_catalogue import definitions
 from preloop.services.agent_holds import digest
 from preloop.services.kill_switch import halted_scopes
 from preloop.services.model_runtime_resolver import effective_gateway_alias
+from preloop.tools.builtin_defs import COMPANIONS, FIND_OPERATIONS
 from preloop.utils.permissions import user_holds_permission
 from sqlalchemy.orm import Session
 
@@ -90,10 +92,35 @@ def human(user: models.User, authorization: str) -> str:
     return token
 
 
-def default_cap() -> Decimal | None:
-    """Use a positive installation amount only when supplied."""
+# Who pays for a turn's model calls: the deployment, for a built-in model or
+# one on the server's own cloud identity, or the account's own key.
+DEPLOYMENT = "deployment"
+ACCOUNT = "account"
+# Starting amount per person per day until an account admin sets one, for
+# what the deployment pays. A model on the account's own key has no amount.
+STARTING_CAP = Decimal("1.00")
+
+
+def default_cap(payer: str | None = None) -> Decimal | None:
+    """Return the amount a person starts with before an admin sets one.
+
+    Args:
+        payer: ``DEPLOYMENT`` or ``ACCOUNT``, who pays for the default
+            model, or None when there is no model.
+
+    Returns:
+        The account's amount for what the deployment pays: the operator's
+        ``PRELOOP_AGENT_DAILY_USD`` when it is set, and then only if it is a
+        usable positive amount, or else the starting amount when the
+        deployment pays for the default model. A model on the account's own
+        key adds no amount of its own, and none is ever applied to it:
+        ``eligibility`` and the gateway cap only what the deployment pays.
+    """
+    configured = os.getenv("PRELOOP_AGENT_DAILY_USD")
+    if configured is None:
+        return STARTING_CAP if payer == DEPLOYMENT else None
     try:
-        cap = Decimal(os.getenv("PRELOOP_AGENT_DAILY_USD", "0"))
+        cap = Decimal(configured)
         if (
             cap.is_finite()
             and 0 < cap < 10**10
@@ -105,68 +132,57 @@ def default_cap() -> Decimal | None:
     return None
 
 
-def default_model(db: Session, user: models.User) -> tuple[models.AIModel | None, str]:
-    """Resolve exactly one visible, usable default without provider I/O or fallback."""
-    from preloop.services.built_in_models import (
-        built_in_models_enabled,
-        is_available_built_in_model,
-    )
-    from preloop.services.hosted_spend_guard import hosted_model_selectable
+def _model_problem(db: Session, user: models.User, model: models.AIModel) -> str | None:
+    """Name the first reason the agent cannot run this model.
 
-    ctx = AuthorizationContext(account_id=user.account_id, db=db, user=user)
-    if (
-        not user_holds_permission(db, user, "view_ai_models")
-        or not authorize(ctx, "view_ai_models").allowed
-    ):
-        return None, "inaccessible"
-    built_in = built_in_models_enabled()
-    rows = [
-        m
-        for m in crud_ai_model.get_selectable_for_account(
-            db, account_id=user.account_id, include_built_in=built_in
+    A model needs a price and known token limits only when the deployment pays:
+    a built-in one, or one on the server's own cloud identity. They have no use
+    for a model on the account's own key.
+
+    Args:
+        db: Database session.
+        user: The person who would own the conversation.
+        model: A default already selected for that person.
+
+    Returns:
+        A short reason code, or None when the agent can use the model.
+    """
+    from preloop.services.model_gateway_budget_enforcer import (
+        maximum_agent_cost,
+        pays_for_own_model,
+    )
+    from preloop.services.pricing_overrides import resolve_pricing_override
+
+    alias = effective_gateway_alias(model)
+    if not alias:
+        return "no_alias"
+    if model.runner_id:
+        return "runner_hosted"
+    if model.is_principal_bound_oauth:
+        return "personal_sign_in"
+    if not model.has_api_key:
+        return "no_key"
+    if model.credentials_rejected:
+        return "credentials_rejected"
+    if pays_for_own_model(model, user.account_id):
+        return None
+    override = None
+    if model.account_id is not None:
+        override = resolve_pricing_override(
+            db, account_id=user.account_id, ai_model=model, requested_alias=alias
         )
-        if m.is_default and m.model_kind == "llm"
-    ]
-    # An account's own default is an explicit choice and always wins, even when
-    # this person cannot see it; the deployment's built-in default applies only
-    # when the account has none, so it never silently replaces that choice.
-    own = [m for m in rows if m.account_id == user.account_id]
-    # A shared host must have one account-wide binding even if different
-    # members can each see only one of several defaults.
-    if everyone() and len(own) > 1:
-        return None, "ambiguous"
-    visible = list(filter_viewable(db, user, VISIBLE_AI_MODEL, own))
-    if not own and built_in:
-        visible = [
-            m for m in rows if m.account_id is None and is_available_built_in_model(m)
-        ]
-    if len(visible) != 1:
-        return None, "ambiguous" if visible else "missing"
-    model: models.AIModel = visible[0]
-    if model.account_id is None and not hosted_model_selectable(model):
-        return None, "unpriced"
-    if model.account_id is None:
-        # The gateway resolves an alias to the account's own (or shared) model
-        # before a built-in one. A shadowed built-in would be routed to that
-        # other model, which the reservation pin then refuses, so it is never
-        # offered and never booked in its place.
-        alias = effective_gateway_alias(model)
-        if any(
-            m.account_id is not None and effective_gateway_alias(m) == alias
-            for m in crud_ai_model.get_selectable_for_account(
-                db, account_id=user.account_id, include_built_in=False
-            )
-        ):
-            return None, "incompatible"
-    if (
-        not effective_gateway_alias(model)
-        or model.runner_id
-        or not model.has_api_key
-        or model.credentials_rejected
-        or model.is_principal_bound_oauth
-    ):
-        return None, "incompatible"
-    from preloop.services.model_gateway_budget_enforcer import maximum_agent_cost
+    try:
+        maximum_agent_cost(model, {}, dict(override) if override else None)
+    except ValueError:
+        return "unpriced"
+    return None
+
+
+def _opening_cost(
+    db: Session, user: models.User, model: models.AIModel, message: str = ""
+) -> Decimal:
+    """The most the first request of a conversation can cost on this model."""
+    from preloop.services.model_gateway_budget_enforcer import opening_agent_cost
     from preloop.services.pricing_overrides import resolve_pricing_override
 
     override = None
@@ -177,11 +193,109 @@ def default_model(db: Session, user: models.User) -> tuple[models.AIModel | None
             ai_model=model,
             requested_alias=effective_gateway_alias(model),
         )
-    try:
-        maximum_agent_cost(model, {}, dict(override) if override else None)
-    except ValueError:
+    return opening_agent_cost(
+        model, dict(override) if override else None, message=message
+    )
+
+
+def _status(problem: str | None) -> str:
+    """Project a reason code onto the coarser public model status."""
+    if problem is None:
+        return "ready"
+    return "unpriced" if problem == "unpriced" else "incompatible"
+
+
+def _built_in_default(
+    db: Session, user: models.User, rows: list[models.AIModel]
+) -> tuple[models.AIModel | None, str]:
+    """Resolve the deployment's one available, priced and unshadowed default."""
+    from preloop.services.built_in_models import is_available_built_in_model
+    from preloop.services.hosted_spend_guard import hosted_model_selectable
+
+    found = [m for m in rows if m.account_id is None and is_available_built_in_model(m)]
+    if len(found) != 1:
+        return None, "ambiguous" if found else "missing"
+    model = found[0]
+    if not hosted_model_selectable(model):
         return None, "unpriced"
-    return model, "ready"
+    # The gateway resolves an alias to the account's own (or shared) model
+    # before a built-in one. A shadowed built-in would be routed to that
+    # other model, which the reservation pin then refuses, so it is never
+    # offered and never booked in its place.
+    alias = effective_gateway_alias(model)
+    if any(
+        m.account_id is not None and effective_gateway_alias(m) == alias
+        for m in crud_ai_model.get_selectable_for_account(
+            db, account_id=user.account_id, include_built_in=False
+        )
+    ):
+        return None, "incompatible"
+    status = _status(_model_problem(db, user, model))
+    return (model if status == "ready" else None), status
+
+
+def choose_model(
+    db: Session, user: models.User
+) -> tuple[models.AIModel | None, str, str | None]:
+    """Resolve the agent's model without provider I/O.
+
+    The account's own default wins whenever the agent can use it. Otherwise the
+    deployment's built-in default serves the turn, and the reason the account's
+    own default was passed over is returned so the choice is never silent.
+
+    Args:
+        db: Database session.
+        user: The person who would own the conversation.
+
+    Returns:
+        The model or None, its status, and why the account's own default was
+        passed over (only when the built-in model replaces it).
+    """
+    from preloop.services.built_in_models import built_in_models_enabled
+
+    ctx = AuthorizationContext(account_id=user.account_id, db=db, user=user)
+    if (
+        not user_holds_permission(db, user, "view_ai_models")
+        or not authorize(ctx, "view_ai_models").allowed
+    ):
+        return None, "inaccessible", None
+    built_in = built_in_models_enabled()
+    rows = [
+        m
+        for m in crud_ai_model.get_selectable_for_account(
+            db, account_id=user.account_id, include_built_in=built_in
+        )
+        if m.is_default and m.model_kind == "llm"
+    ]
+    own = [m for m in rows if m.account_id == user.account_id]
+    if not own:
+        if not built_in:
+            return None, "missing", None
+        return (*_built_in_default(db, user, rows), None)
+    visible = list(filter_viewable(db, user, VISIBLE_AI_MODEL, own))
+    problem: str | None
+    # A shared host must have one account-wide binding even if different
+    # members can each see only one of several defaults.
+    if len(visible) > 1 or (everyone() and len(own) > 1):
+        problem, status = "ambiguous", "ambiguous"
+    elif not visible:
+        problem, status = "hidden", "missing"
+    else:
+        problem = _model_problem(db, user, visible[0])
+        status = _status(problem)
+        if problem is None:
+            return visible[0], status, None
+    if built_in:
+        model, _ = _built_in_default(db, user, rows)
+        if model is not None:
+            return model, "ready", problem
+    return None, status, None
+
+
+def default_model(db: Session, user: models.User) -> tuple[models.AIModel | None, str]:
+    """Resolve the usable own default, else the built-in one, with its status."""
+    model, status, _ = choose_model(db, user)
+    return model, status
 
 
 def account_included(account_id: UUID | str) -> bool:
@@ -272,10 +386,16 @@ def eligibility(
     }
     enabled = policy.enabled if policy else default_on
     flag = instance_enabled()
+    from preloop.services import contribution_app
+
+    offered = contribution_app.enabled()
+    chosen = bool(policy and policy.publish)
     frame = new_console(db, user)
     member = frame and personal(user) and rollout(db, user)
-    model, model_status = (
-        default_model(db, user) if frame and flag and member else (None, "unavailable")
+    model, model_status, fallback_reason = (
+        choose_model(db, user)
+        if frame and flag and member
+        else (None, "unavailable", None)
     )
     flow = (
         crud_flow.get(
@@ -284,12 +404,27 @@ def eligibility(
         if policy and policy.flow_id
         else None
     )
-    cap = policy.daily_usd if policy else default_cap()
-    remaining = (
-        max(Decimal(0), cap - agent_reservation.charged(db, user.account_id, user.id))
-        if cap
-        else None
+    source = (
+        None if model is None else "built_in" if model.account_id is None else "own"
     )
+    # The cap limits what the deployment pays. It has no meaning while the
+    # account's own key serves the conversation.
+    from preloop.services.model_gateway_budget_enforcer import pays_for_own_model
+
+    capped = model is None or not pays_for_own_model(model, user.account_id)
+    payer = None if model is None else DEPLOYMENT if capped else ACCOUNT
+    cap = policy.daily_usd if policy else default_cap(payer)
+    now = datetime.now(UTC)
+    # Confirmed spend and the worst case still held by running requests.
+    spent, reserved = (
+        agent_reservation.day_totals(db, user.account_id, user.id, now)
+        if cap and capped
+        else (Decimal(0), Decimal(0))
+    )
+    remaining = max(Decimal(0), cap - spent - reserved) if cap and capped else None
+    from preloop.services.agent_plans import direct_writes_enabled
+
+    direct = direct_writes_enabled()
     tools = policy.tools if policy else list(TOOLS)
     from preloop.models.crud import tool_sets
 
@@ -300,7 +435,9 @@ def eligibility(
                 db, user.account_id, None, None, user_id=user.id
             )
             effective = [
-                name for name in TOOLS if surface is None or surface.allows(None, name)
+                name
+                for name in (*TOOLS, *COMPANIONS)
+                if surface is None or surface.allows(None, name)
             ]
         except LookupError:
             effective = []
@@ -334,6 +471,8 @@ def eligibility(
     needs_host = enabled and (not policy or not policy.flow_id)
     needs_model = bool(flow and flow.ai_model_id != model_id)
     reason = "available"
+    cap_resets_at = None
+    opening = Decimal(0)
     if not flag:
         reason = "instance_off"
     elif not frame:
@@ -372,10 +511,19 @@ def eligibility(
         )
     ):
         reason = "no_access"
-    elif needs_host and not cap:
+    elif capped and not cap:
         reason = "cap_missing"
-    elif not remaining:
+    elif (
+        cap
+        and remaining is not None
+        and remaining < (opening := _opening_cost(db, user, model))
+    ):
+        # Ask before Send whether the day can still hold one request.
         reason = "daily_cap"
+        if spent and cap - spent < opening <= cap:
+            cap_resets_at = datetime.combine(
+                now.date() + timedelta(days=1), time.min, UTC
+            )
     history = _readable_history(db, user, flow) if flag and member else None
     return dict(
         account=account.organization_name if account else "",
@@ -408,12 +556,44 @@ def eligibility(
         # Who pays for a turn: the deployment's built-in model draws on the
         # account allowance, the account's own model on its own provider. The
         # gateway's metered reservation stays the authority on the allowance.
-        model_source=(
-            None if model is None else "built_in" if model.account_id is None else "own"
-        ),
-        effective_tools=[name for name in effective if name in tools],
+        model_source=source,
+        # An own model on the server's cloud identity is capped as well.
+        model_capped=capped,
+        # Why the built-in model replaces the account's own default, if it does.
+        model_fallback_reason=fallback_reason,
+        effective_tools=[
+            name
+            for name in effective
+            if (FIND_OPERATIONS if name in COMPANIONS else name) in tools
+        ],
         daily_usd=cap if member else None,
         remaining_usd=remaining if member else None,
+        # Shown apart: money that was spent, and money a running request
+        # holds at its worst case until its real cost is known.
+        # Never an amount where nothing is counted: the account's own key.
+        spent_usd=spent if member and cap and capped else None,
+        reserved_usd=reserved if member and cap and capped else None,
+        # Set when only a new day makes room. Without it, requests in progress
+        # hold the rest, or the limit is below the price of one request.
+        cap_resets_at=cap_resets_at,
+        # A full day that is only reserved frees up when requests finish.
+        limit_cause=(
+            None
+            if reason != "daily_cap"
+            else "reserved"
+            if reserved and spent + opening <= (cap or 0)
+            else "spent"
+        ),
+        # Preloop charges nothing for the account's own model, so its amounts
+        # are estimates at the configured price.
+        estimate=source == "own" and not capped,
+        # Off: every change the agent makes waits for a review card.
+        direct_writes=direct and member and flag,
+        # Publishing to the public Preloop repository under the person's own
+        # GitHub name: the operator offers it and the account turned it on.
+        publish=bool(offered and chosen and member and flag),
+        publish_offered=bool(offered and member and flag),
+        publish_enabled=chosen,
         revision=digest(
             [
                 str(user.account_id),
@@ -423,6 +603,7 @@ def eligibility(
                 str(cap),
                 str(model_id),
                 model_status,
+                fallback_reason,
                 effective,
                 can_manage,
                 can_rules,
@@ -430,6 +611,9 @@ def eligibility(
                 frame,
                 member,
                 stopped,
+                direct,
+                offered,
+                chosen,
             ]
         ),
         can_manage=can_manage,
@@ -468,7 +652,109 @@ def initial_policy(user: models.User, state: dict[str, Any]) -> models.AgentSett
         tools=state["tools"],
         held=state["held"],
         revision=0,
+        publish=False,
     )
+
+
+def _unavailable(state: dict[str, Any]) -> HTTPException:
+    """Refuse a turn, in plain words when the day's amount is the reason."""
+    if state["reason"] != "daily_cap":
+        return HTTPException(403, "Preloop agent unavailable. " + state["reason"])
+    if state["cap_resets_at"]:
+        return HTTPException(403, flow_conversation.TURN_FAILURES["daily_cap"])
+    if state["limit_cause"] == "reserved":
+        return HTTPException(403, flow_conversation.TURN_FAILURES["daily_held"])
+    return HTTPException(
+        403,
+        "The daily limit is lower than the price of one request. An account "
+        "admin can raise it in the agent settings.",
+    )
+
+
+def reachable(state: dict[str, Any]) -> bool:
+    """Whether what the agent already offered still opens.
+
+    A page, a form or a finished step makes no model call, so a full day does
+    not close it. The amount is checked last, after every permission.
+    """
+    return bool(state["available"] or state["reason"] == "daily_cap")
+
+
+def _short_of(
+    db: Session,
+    user: models.User,
+    row: models.FlowConversation | None,
+    state: dict[str, Any],
+    text: str,
+) -> str | None:
+    """Name what stands in the way of the request that carries this message.
+
+    A request sends the whole conversation, so the next one is bounded by at
+    least as much as the last one, its answer and the new words. Checking that before Send
+    spares a person the wait for a workspace that could only refuse them.
+    """
+    if state["remaining_usd"] is None or not state["model_capped"]:
+        return None
+    model = crud_ai_model.get(db, id=state["model_id"])
+    if model is None:
+        return None
+    needed = _opening_cost(db, user, model, text)
+    last = agent_reservation.last_maximum(db, row) if row and row.turns else None
+    if row and last is not None:
+        turn = flow_conversation.messages(db, row.id, after=row.turns - 1, limit=1)
+        added = "".join(message.answer for message in turn) + text
+        more = _opening_cost(db, user, model, added) - _opening_cost(db, user, model)
+        needed = max(needed, last + more)
+    if needed <= state["remaining_usd"]:
+        return None
+    fits = state["spent_usd"] + needed <= state["daily_usd"]
+    return "daily_held" if fits else "daily_cap"
+
+
+def has_room(
+    db: Session,
+    user: models.User,
+    row: models.FlowConversation | None,
+    state: dict[str, Any],
+    text: str,
+) -> bool:
+    """Whether the day can hold the first request for this message."""
+    return _short_of(db, user, row, state, text) is None
+
+
+def require_room(
+    db: Session, user: models.User, row: models.FlowConversation | None, text: str
+) -> None:
+    """Refuse a message at once when the day cannot hold its first request.
+
+    Args:
+        db: Database session.
+        user: The person who sends it.
+        row: Its conversation, or None for a new one.
+        text: The message.
+
+    Raises:
+        HTTPException: The day has no room for it.
+    """
+    if reason := _short_of(db, user, row, eligibility(db, user), text):
+        raise HTTPException(403, flow_conversation.TURN_FAILURES[reason])
+
+
+def release_unfunded(db: Session, row: models.FlowConversation) -> None:
+    """Refuse this person's turns in line once a finished one filled the day.
+
+    Args:
+        db: A session with nothing uncommitted.
+        row: The conversation whose turn just ended.
+    """
+    waiting = flow_conversation.waiting_in_line(db, row)
+    user = crud_user.get(db, id=row.owner_user_id) if waiting else None
+    if user:
+        state = eligibility(db, user)
+        if state["reason"] == "daily_cap" and state["limit_cause"] == "spent":
+            for other in waiting:
+                flow_conversation.refuse_unstarted(db, other, "daily_cap")
+    db.commit()
 
 
 def start_host(db: Session, user: models.User, model_id: UUID) -> models.Flow:
@@ -476,7 +762,7 @@ def start_host(db: Session, user: models.User, model_id: UUID) -> models.Flow:
     policy = agent_settings.get(db, user.account_id, lock=True)
     state = eligibility(db, user)
     if not state["available"]:
-        raise HTTPException(403, "Preloop agent unavailable. " + state["reason"])
+        raise _unavailable(state)
     if model_id != state["model_id"]:
         raise HTTPException(409, "The default model changed. Review it before sending.")
     if state["flow_id"]:
@@ -485,6 +771,8 @@ def start_host(db: Session, user: models.User, model_id: UUID) -> models.Flow:
         )
         if not flow or not flow.builtin_agent:
             raise HTTPException(409, "The agent host is unavailable.")
+        if policy:
+            agent_settings.refresh(db, policy, flow)
         return flow
     if policy and policy.flow_id:
         # Never resume a funded runtime against a different default.
@@ -498,11 +786,26 @@ def start_host(db: Session, user: models.User, model_id: UUID) -> models.Flow:
     return flow
 
 
+def workspace_host(db: Session, user: models.User, model_id: UUID) -> bool:
+    """Whether a workspace may start for this person before they send anything.
+
+    Holds the account lock. A changed default model ends conversations on the
+    old one, and only a Send that shows the new payer may do that.
+    """
+    policy = agent_settings.get(db, user.account_id, lock=True)
+    state = eligibility(db, user)
+    return bool(
+        state["available"]
+        and state["model_id"] == model_id
+        and (state["flow_id"] or not policy or not policy.flow_id)
+    )
+
+
 def require_admission(db: Session, user: models.User, flow_id: UUID) -> dict[str, Any]:
     """Reject direct admission, including stale callers after an emergency."""
     state = eligibility(db, user)
     if not state["available"]:
-        raise HTTPException(403, "Preloop agent unavailable. " + state["reason"])
+        raise _unavailable(state)
     if state["flow_id"] != flow_id:
         raise HTTPException(409, "The default model changed. Start a new conversation.")
     return state
@@ -545,7 +848,7 @@ def live_owner(
         or not user.is_active
         or user.account_id != row.account_id
         or row.end_requested
-        or row.state not in {"starting", "working", "waiting"}
+        or row.state not in {"starting", "working", "waiting", flow_conversation.WARM}
     ):
         raise HTTPException(403, "The conversation has ended or access changed.")
     if attempt_id is not None:
@@ -569,8 +872,8 @@ def live_owner(
     return user
 
 
-def turn_intent(db: Session, user: models.User, text: str) -> dict[str, Any]:
-    """Resolve unambiguous human selections once, before retrieval or inference."""
+def fixed_intent(db: Session, user: models.User, text: str) -> dict[str, Any]:
+    """Resolve the fixed patterns, which cost nothing and are tried first."""
     import re
 
     from preloop.schemas.invitation import InvitationCreate
@@ -610,3 +913,28 @@ def turn_intent(db: Session, user: models.User, text: str) -> dict[str, Any]:
             "arguments": {"body": {"email": address}},
         }
     return {}
+
+
+def turn_intent(
+    db: Session,
+    user: models.User,
+    text: str,
+    reading: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Fix the turn's grant once, before any retrieval or inference by the agent.
+
+    Args:
+        db: Session for resolving targets.
+        user: The person who sent the message.
+        text: Their message.
+        reading: What the request reader resolved from the same message,
+            already checked by the server. Used only when no fixed pattern
+            matched.
+
+    Returns:
+        The intent stored with the message. Empty grants nothing.
+    """
+    fixed = fixed_intent(db, user, text)
+    if fixed or not reading:
+        return fixed
+    return reading

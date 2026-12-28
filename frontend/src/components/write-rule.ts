@@ -11,6 +11,7 @@ import type { CallerScope } from '../utils/rule-journey';
 import { EditorSession, sameEditorGrants } from '../utils/editor-session';
 import { editorProfile } from '../utils/rule-editor-review';
 import { canReviewToolRule } from '../utils/rule-authority';
+import { RULE_FOR_TOOL, ruleForToolHref } from '../utils/approval-question';
 import { focusRulesPage } from './rule-navigation';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -27,7 +28,12 @@ import {
   operatorsFor,
   operatorWords,
 } from '../utils/rule-page-draft';
+import { conditionText, readCondition } from '../utils/agent-condition';
 import { confirmDialog } from './confirm-dialog';
+import { FormDraft } from '../controllers/form-draft';
+import { complete } from '../services/form-drafts';
+import { failureText, gotNoAnswer } from '../utils/save-failure';
+import { ruleConflict, sameSavedRule } from './rule-conflict';
 import { DirectoryError, request, focusTitle } from './tool-directory';
 import {
   actions,
@@ -47,12 +53,15 @@ import {
   type Draft,
   type Review,
   type Result,
+  type Rule,
   type Tool,
 } from './rule-matches';
 import { originalCase, type RuleSource } from './rule-from-call';
 import './approval-workflow-dialog';
 import './approval-intent-setting';
 import './code-rule-presets';
+import './policy-generate-dialog';
+import './code-protection-preview';
 
 const value = (e: Event): string => (e.target as HTMLInputElement).value;
 const checked = (e: Event): boolean => (e.target as HTMLInputElement).checked;
@@ -70,6 +79,39 @@ const blank = (): Draft => ({
   agent_only: false,
   widen: false,
 });
+
+/** What a person entered. Sample results and reviews are read again. */
+interface TypedRule {
+  data: Draft;
+  selected?: Tool;
+  mode: string;
+  amount: string;
+  field: string;
+  operator: string;
+  argument: string;
+  sample: string;
+  caller?: CallerScope;
+  memberName: string;
+  base?: Rule;
+  place?: number;
+  step: number;
+  full: boolean;
+}
+
+/** Which rule form this is, whatever page it was opened from. */
+const formKeys = [
+  'rule',
+  'operation',
+  'copies',
+  'tool',
+  'source',
+  'server',
+  'tool_of',
+  'agent_id',
+  'from_approval',
+  'fromCase',
+  'proposal',
+];
 
 export function callAction(outcome: string, canSave: boolean): Draft['action'] {
   return canSave && outcome === 'approved' ? 'allow' : 'require_approval';
@@ -161,6 +203,9 @@ export class WriteRule extends LitElement {
   @state() private field = '';
   @state() private operator = '==';
   @state() private argument = '';
+  /** What a draft from the Preloop agent asked for, as it named it. */
+  @state() private agentCondition: string | null = null;
+  @state() private agentNote: string | null = null;
   @state() private sample = '';
   @state() private loading = false;
   @state() private saving = false;
@@ -176,7 +221,44 @@ export class WriteRule extends LitElement {
   private memberName = '';
   @state() private receipt = '';
   @state() private savedId = '';
+  /** The call cannot seed a rule. Asking again cannot change that. */
+  @state() private lostCase = false;
   @state() private dirty = false;
+  /** The rule as it is saved now, when somebody else changed it. */
+  @state() private conflict?: { rule?: Rule };
+  /** The rule and its place as this draft started from them. */
+  private base?: Rule;
+  private place?: number;
+  private readonly draft = new FormDraft<TypedRule>(this, {
+    kind: 'rule',
+    read: () =>
+      this.dirty && !this.receipt
+        ? {
+            data: { ...this.data, samples: [], sample_id: undefined },
+            selected: this.selected,
+            mode: this.mode,
+            amount: this.amount,
+            field: this.field,
+            operator: this.operator,
+            argument: this.argument,
+            sample: this.sample,
+            caller: this.callerChoice,
+            memberName: this.memberName,
+            base: this.base,
+            place: this.place,
+            step: Math.min(this.step, 1),
+            full: this.full,
+          }
+        : undefined,
+    address: () => {
+      const url = new URL(this.address);
+      if (this.overlay) {
+        url.pathname = '/console/rules';
+        url.searchParams.set('dialog', 'write');
+      }
+      return url.pathname + url.search;
+    },
+  });
   private controller?: AbortController;
   private version = 0;
   private lifetime?: EditorSession;
@@ -240,6 +322,8 @@ export class WriteRule extends LitElement {
   private get back(): string {
     if (this.caseId)
       return '/console/approvals/' + encodeURIComponent(this.caseId);
+    const toolOf = this.params.get('tool_of');
+    if (toolOf) return '/console/approvals/' + encodeURIComponent(toolOf);
     return this.params.has('back')
       ? ruleReturnHref(this.params)
       : '/console/rules';
@@ -301,6 +385,10 @@ export class WriteRule extends LitElement {
     if (!this.overlay && this.changedEditor(changes)) focusRulesPage(this);
   }
   private clear(): void {
+    this.draft.stop();
+    this.conflict = undefined;
+    this.base = undefined;
+    this.place = undefined;
     ++this.version;
     this.controller?.abort();
     this.data = blank();
@@ -319,6 +407,7 @@ export class WriteRule extends LitElement {
     this.field = '';
     this.operator = '==';
     this.argument = '';
+    this.agentCondition = this.agentNote = null;
     this.mode = 'all';
     this.amount = '100';
     this.dirty = false;
@@ -329,6 +418,7 @@ export class WriteRule extends LitElement {
     this.memberName = '';
     this.receipt = '';
     this.savedId = '';
+    this.lostCase = false;
   }
   disconnectedCallback(): void {
     super.disconnectedCallback();
@@ -343,6 +433,7 @@ export class WriteRule extends LitElement {
     const rule = this.params.get('rule') || '';
     const tool = this.params.get('tool') || '';
     const source = this.params.get('source') || '';
+    const toolOf = this.params.get('tool_of') || '';
     const agent = this.params.get('agent_id') || undefined;
     if (!this.caseId && agent)
       this.data = { ...this.data, agent_id: agent, agent_only: true };
@@ -389,10 +480,12 @@ export class WriteRule extends LitElement {
         throw Error(
           'You cannot save a rule here. An account admin can review your access.'
         );
-      else if (tool || rule) {
+      else if (tool || rule || toolOf) {
         const filters: Record<string, string> = rule
           ? { rule_id: rule }
-          : { tool, source };
+          : toolOf
+            ? { tool_of: toolOf }
+            : { tool, source };
         const read = this.session.cache.read<Detail>(
           { resource: root + '/detail', filters },
           (s) =>
@@ -409,17 +502,181 @@ export class WriteRule extends LitElement {
         if (signal.aborted) return;
         if (!this.dirty) {
           this.loadDetail(result, rule);
-          if (rule && this.manager && !this.saving) void this.check(true);
+          if (this.putBack()) {
+            const { original_revision, rule_id } = this.data;
+            if (rule_id || original_revision !== result.tool.revision)
+              this.reconcile(result);
+          } else if (rule && this.manager && !this.saving)
+            void this.check(true);
         }
       }
+      if (this.source || !(tool || rule || toolOf)) this.putBack();
     } catch (e) {
-      if (!signal.aborted) this.error = (e as Error).message;
+      if (!signal.aborted) {
+        this.error = (e as Error).message;
+        this.lostCase =
+          !!this.caseId && (e as { status?: number }).status === 404;
+      }
     } finally {
       if (!signal.aborted) {
         this.loading = false;
         if (this.overlay || this.caseId) void focusTitle(this);
       }
     }
+  }
+  /** Put a draft of this same form back. */
+  private putBack(): boolean {
+    if (this.receipt || !this.manager) return false;
+    const typed = this.draft.begin(
+      new URLSearchParams(
+        formKeys.flatMap((key) => {
+          const value = this.params.get(key);
+          return value === null ? [] : [[key, value]];
+        })
+      ).toString()
+    );
+    if (!typed) return false;
+    // The case decides what a rule from a call may do, so it is read again.
+    this.data = this.source
+      ? {
+          ...typed.data,
+          case_id: this.data.case_id,
+          proposal_id: this.data.proposal_id,
+          original_revision: typed.data.widen
+            ? typed.data.original_revision
+            : this.data.original_revision,
+        }
+      : typed.data;
+    if (typed.selected && !this.detail) this.selected = typed.selected;
+    this.mode = typed.mode;
+    this.amount = typed.amount;
+    this.field = typed.field;
+    this.operator = typed.operator;
+    this.argument = typed.argument;
+    this.sample = typed.sample;
+    this.callerChoice = typed.caller;
+    this.memberName = typed.memberName;
+    this.base = typed.base;
+    this.place = typed.place;
+    this.step = typed.step;
+    this.full ||= typed.full;
+    this.dirty = true;
+    return true;
+  }
+  private startOver(): void {
+    this.draft.finish();
+    this.dirty = false;
+    void this.start();
+  }
+  /** Fit the draft to the rules as they are saved now. Says what changed. */
+  private reconcile(saved: Detail): void {
+    const id = this.data.rule_id;
+    const rule = id ? saved.rules.find((r) => r.id === id) : undefined;
+    const stale =
+      !this.copies && this.data.original_revision !== saved.tool.revision;
+    this.detail = saved;
+    this.selected = saved.tool;
+    this.review = this.counts = undefined;
+    if (id && (!rule || !sameSavedRule(rule, this.base))) {
+      this.conflict = { rule };
+      this.error = '';
+      return;
+    }
+    this.rebase(rule);
+    if (stale)
+      this.error =
+        'The rules of this tool changed. Your draft is still here. Review it again before saving.';
+  }
+  private rebase(rule?: Rule): void {
+    const place =
+      rule && !rule.caller && !this.copies
+        ? this.detail!.rules.indexOf(rule)
+        : undefined;
+    this.data = {
+      ...this.data,
+      original_revision: this.copies ? undefined : this.selected?.revision,
+      rule_revision: rule?.rule_revision,
+      // A place nobody chose follows the saved order.
+      position: this.data.position === this.place ? place : this.data.position,
+    };
+    this.base = rule;
+    this.place = place;
+  }
+  /** Read what is saved now after the server refused an outdated draft. */
+  private async reread(refusal: DirectoryError): Promise<void> {
+    const signal = this.controller!.signal;
+    const read = (filters: Record<string, string>): Promise<Detail> =>
+      request<Detail>(root + '/detail?' + new URLSearchParams(filters), {
+        signal,
+      });
+    const tool = this.selected?.id;
+    const id = this.data.rule_id;
+    this.error = refusal.message;
+    if (!tool || this.data.widen) return;
+    try {
+      const saved = await (id
+        ? read({ rule_id: id }).catch((e) => {
+            if ((e as { status?: number }).status !== 404) throw e;
+            return read({ tool });
+          })
+        : read({ tool }));
+      if (!signal.aborted) this.reconcile(saved);
+    } catch {
+      // The refusal itself stays on the page, with the draft.
+    }
+  }
+  private keepMine(): void {
+    const rule = this.conflict?.rule;
+    this.conflict = undefined;
+    if (rule) this.rebase(rule);
+    else {
+      this.data = {
+        ...this.data,
+        rule_id: undefined,
+        copies: undefined,
+        keep_enabled: undefined,
+        position: undefined,
+      };
+      this.base = this.place = undefined;
+      this.rebase();
+    }
+    this.dirty = true;
+    void this.check();
+  }
+  private useSaved(): void {
+    const id = this.conflict?.rule?.id;
+    const saved = this.detail;
+    if (!id || !saved) return this.close();
+    this.draft.finish();
+    this.conflict = undefined;
+    this.dirty = false;
+    this.error = '';
+    this.loadDetail(saved, id);
+    this.putBack();
+    void this.check(true);
+    void this.focusStep();
+  }
+  private async focusStep(): Promise<void> {
+    await this.updateComplete;
+    const title = this.renderRoot
+      .querySelector('sl-dialog')
+      ?.shadowRoot?.querySelector<HTMLElement>('[part=title]');
+    if (title) title.tabIndex = -1;
+    const heading =
+      this.step === 2 && !this.receipt
+        ? this.renderRoot.querySelector<HTMLElement>('#comparison')
+        : null;
+    (
+      heading ??
+      title ??
+      this.renderRoot.querySelector<HTMLElement>('h1')
+    )?.focus({ preventScroll: !heading });
+  }
+  private go(step: number): void {
+    this.step = step;
+    this.error = '';
+    this.draft.stepped();
+    void this.focusStep();
   }
   private loadDetail(detail: Detail, ruleId: string): void {
     this.detail = detail;
@@ -469,6 +726,8 @@ export class WriteRule extends LitElement {
         condition_expression: rule.condition_expression || 'true',
         workflow_id: rule.approval_workflow_id || undefined,
       };
+      this.base = rule;
+      this.place = this.data.position;
       const money = /args\.amount > (\d+)$/.exec(
         this.data.condition_expression
       );
@@ -485,6 +744,54 @@ export class WriteRule extends LitElement {
     } else if (detail.tool.fields.amount && detail.tool.fields.currency)
       this.mode = 'gbp';
   }
+  /** Set the condition the agent drafted, once its tool is chosen. */
+  private fillCondition = (text: string): boolean => {
+    this.agentCondition = text;
+    const wanted = readCondition(text);
+    const type = wanted && this.selected?.fields[wanted.argument];
+    if (!wanted || !type || !operatorsFor(type).includes(wanted.comparison))
+      return false;
+    this.mode = 'field';
+    this.field = wanted.argument;
+    this.operator = wanted.comparison;
+    this.argument = wanted.value;
+    this.patch({});
+    return true;
+  };
+  private holdsCondition = (text: string): boolean => {
+    const wanted = readCondition(text);
+    return (
+      !!wanted &&
+      this.mode === 'field' &&
+      this.field === wanted.argument &&
+      this.operator === wanted.comparison &&
+      (wanted.comparison === 'empty' || this.argument === wanted.value)
+    );
+  };
+  private fillNote = (text: string): boolean => {
+    if (this.agentNote === null && this.mode === 'gbp') this.mode = 'all';
+    this.agentNote = text;
+    return true;
+  };
+  /** What a draft from the agent leaves out, beside the wider choice. */
+  private get draftGap(): string {
+    if (this.agentNote === null && this.agentCondition === null) return '';
+    const missing = [];
+    if (this.agentCondition && !this.holdsCondition(this.agentCondition))
+      missing.push(conditionText(this.agentCondition));
+    // The server's own word for a draft that names no condition at all.
+    if (this.agentNote && this.agentNote !== 'a condition')
+      missing.push(this.agentNote.replace(/\.+$/u, ''));
+    const gap = missing.join('; ');
+    if (this.mode !== 'all') return gap ? `Not in this draft: ${gap}.` : '';
+    const wide =
+      this.selected || this.data.pattern
+        ? 'This draft covers every call to this tool.'
+        : 'This draft has no tool yet and would cover every call to it.';
+    return gap
+      ? `${wide} Not in it: ${gap}.`
+      : `${wide} To narrow it, choose a condition here.`;
+  }
   private patch(change: Partial<Draft>): void {
     ++this.version;
     this.previewing = false;
@@ -499,7 +806,10 @@ export class WriteRule extends LitElement {
     this.selected = tool;
     this.field = this.argument = '';
     this.operator = '==';
-    this.mode = tool?.fields.amount && tool.fields.currency ? 'gbp' : 'all';
+    // A draft from the agent never adds an amount nobody asked for.
+    const drafted = this.agentNote !== null || this.agentCondition !== null;
+    this.mode =
+      tool?.fields.amount && tool.fields.currency && !drafted ? 'gbp' : 'all';
     this.patch({
       ids: tool ? [tool.id] : [],
       original_revision: tool?.revision,
@@ -527,9 +837,17 @@ export class WriteRule extends LitElement {
     if (this.mode === 'expression') {
       if (!this.data.condition_expression.trim())
         throw Error('Enter a condition or choose Every call.');
-      return this.data.condition_expression.trim();
+      return complete(this.data.condition_expression.trim());
     }
     return 'true';
+  }
+  /** The condition as it stands, even when it is not complete. */
+  private get words(): string {
+    try {
+      return this.expression;
+    } catch {
+      return 'Not complete';
+    }
   }
   private prepared(): Draft {
     const d = this.data;
@@ -595,8 +913,8 @@ export class WriteRule extends LitElement {
           ' · ' +
           (this.selected?.name || this.data.pattern);
   }
-  private writeError(error: unknown): void {
-    this.error = (error as Error).message;
+  private writeError(error: unknown, sent = false): void {
+    this.error = failureText(error, sent);
     if (
       error instanceof DirectoryError &&
       error.status === 403 &&
@@ -614,6 +932,7 @@ export class WriteRule extends LitElement {
     this.saving = !background;
     this.previewing = true;
     const signal = this.controller!.signal;
+    let focus = false;
     try {
       const draft = this.prepared();
       const pair = await this.lifetime?.read(() =>
@@ -631,17 +950,23 @@ export class WriteRule extends LitElement {
       this.review = review;
       this.counts = counts;
       this.step = 2;
-      if (!background) {
-        await this.updateComplete;
-        this.renderRoot.querySelector<HTMLElement>('#comparison')?.focus();
-      }
+      focus = !background;
     } catch (e) {
-      if (!signal.aborted && this.version === version) this.writeError(e);
+      if (!signal.aborted && this.version === version) {
+        this.writeError(e);
+        if (e instanceof DirectoryError && e.status === 409)
+          await this.reread(e);
+      }
     } finally {
       if (!signal.aborted) {
         if (this.version === version) this.previewing = false;
         if (!background) this.saving = false;
       }
+    }
+    // The form cannot take focus while it is inert.
+    if (focus && !signal.aborted) {
+      this.draft.stepped();
+      await this.focusStep();
     }
   }
   private async save(): Promise<void> {
@@ -685,8 +1010,11 @@ export class WriteRule extends LitElement {
       if (!(await this.lifetime?.verified()) || signal.aborted) return;
       invalidateRules(this.session);
       this.dirty = false;
+      this.draft.finish();
       this.savedId = result.ids[0];
       this.step = 3;
+      this.draft.stepped();
+      void this.focusStep();
       this.receipt = draft.remove
         ? result.ids.length > 1
           ? result.ids.length + ' rules deleted.'
@@ -746,9 +1074,11 @@ export class WriteRule extends LitElement {
       if (this.overlay && !draft.remove) this.plan = await rereadPlan();
     } catch (e) {
       if (!signal.aborted) {
-        this.writeError(e);
-        this.review = undefined;
-        if (this.step !== 3 && !this.writeDenied) this.step = 1;
+        this.writeError(e, !this.receipt);
+        // Without an answer the review still holds. A refusal needs a new one.
+        if (!gotNoAnswer(e)) this.review = undefined;
+        if (e instanceof DirectoryError && e.status === 409 && !this.receipt)
+          await this.reread(e);
       }
     } finally {
       if (!signal.aborted) this.saving = false;
@@ -790,11 +1120,20 @@ export class WriteRule extends LitElement {
       if (!signal.aborted) this.saving = false;
     }
   }
-  private close(): void {
+  /** `discard` is the Cancel button. Every other way out keeps the draft. */
+  private close(discard = false): void {
+    if (discard) this.draft.finish();
+    else this.draft.setAside();
     this.clear();
     if (this.overlay) this.dispatchEvent(new CustomEvent('close'));
     else Router.go(this.back);
   }
+  private verifyAuthor = async (): Promise<boolean> =>
+    !!(await this.lifetime?.verified()) &&
+    this.manager &&
+    !this.caller &&
+    !this.saving;
+
   private inspection(): unknown {
     const tool = this.selected;
     const d = this.data;
@@ -805,6 +1144,7 @@ export class WriteRule extends LitElement {
       !tool.name ||
       this.params.has('rule') ||
       this.caseId ||
+      this.caller ||
       d.agent_id ||
       d.agent_only ||
       d.client_id ||
@@ -823,18 +1163,52 @@ export class WriteRule extends LitElement {
     if (separator <= 0 || separator === tool.id.length - 1) return nothing;
     return keyed(
       tool.id,
-      html`<code-rule-presets
-        .session=${this.session}
-        .editorSession=${this.lifetime}
-        .serverId=${tool.id.slice(0, separator)}
-        .toolName=${tool.name}
-        .verify=${(preset: CodePreset) => this.verifyPreset(tool, preset)}
-        @code-rules-added=${() => {
-          this.patch({});
-          invalidateRules(this.session);
-          this.dispatchEvent(new CustomEvent('rule-saved'));
-        }}
-      ></code-rule-presets>`
+      html`${
+          tool.source_name &&
+          !d.member_id &&
+          !this.params.has('tool_of') &&
+          !this.saving
+            ? html`<policy-generate-dialog
+                .scopeServer=${tool.source_name}
+                .scopeTool=${tool.name}
+                .freeFormCode=${!!tool.inspection_profile || (['execute_sql', 'run_sql', 'execute_query', 'run_query', 'query'].includes(tool.id.slice(separator + 1)) && ['query', 'sql', 'statement'].some((field) => field in tool.fields))}
+                .verifyEditor=${this.verifyAuthor}
+                @policy-saved=${() => {
+                  this.dirty = false;
+                  this.step = 3;
+                  this.receipt = 'Reviewed rules saved.';
+                  invalidateRules(this.session);
+                  this.dispatchEvent(new CustomEvent('rule-saved'));
+                }}
+              ></policy-generate-dialog>`
+            : nothing
+        }
+        ${
+          tool.inspection_profile
+            ? keyed(
+                tool.revision,
+                html`<code-protection-preview
+                  .toolId=${tool.id}
+                  .toolName=${tool.name}
+                  .profile=${tool.inspection_profile}
+                  .session=${this.session}
+                ></code-protection-preview>`
+              )
+            : nothing
+        }
+        <code-rule-presets
+          .scriptProfile=${tool.inspection_profile}
+          .session=${this.session}
+          .editorSession=${this.lifetime}
+          .serverId=${tool.id.slice(0, separator)}
+          .toolName=${tool.name}
+          .verify=${(preset: CodePreset) => this.verifyPreset(tool, preset)}
+          @code-rules-added=${() => {
+            this.patch({});
+            invalidateRules(this.session);
+            this.dispatchEvent(new CustomEvent('rule-saved'));
+          }}
+        ></code-rule-presets>`
     );
   }
   private async verifyPreset(tool: Tool, preset: CodePreset): Promise<boolean> {
@@ -854,7 +1228,7 @@ export class WriteRule extends LitElement {
       saved.tool.unavailable
     )
       return false;
-    const [hold, allow] = preset.rules.map((rule) =>
+    const positions = preset.rules.map((rule) =>
       saved.rules.findIndex(
         (r) =>
           !r.caller &&
@@ -863,7 +1237,18 @@ export class WriteRule extends LitElement {
           r.condition_expression === rule.expression
       )
     );
-    if (hold < 0 || allow <= hold) return false;
+    if (
+      !positions.length ||
+      positions.some(
+        (position, i) => position < 0 || (i > 0 && position <= positions[i - 1])
+      )
+    )
+      return false;
+    if (
+      preset.rules.some((r) => r.enable_fetch_inspection) &&
+      saved.tool.inspection_profile !== 'fetch'
+    )
+      return false;
     this.detail = saved;
     this.selected = saved.tool;
     this.patch({ original_revision: saved.tool.revision });
@@ -898,6 +1283,7 @@ export class WriteRule extends LitElement {
       ${
         !this.edit && (!this.source || d.widen)
           ? html`<rule-picker
+                data-agent-field="tool"
                 .session=${this.session}
                 .source=${this.params.get('server') || ''}
                 .selected=${this.selected?.id || ''}
@@ -993,83 +1379,100 @@ export class WriteRule extends LitElement {
             ? html`<p>Only ${this.caller.label}</p>`
             : nothing
       }
-      <label
-        >When<select
-          .value=${this.mode}
-          @change=${(e: Event) => {
-            this.mode = value(e);
-            this.patch({});
-          }}
-        >
-          <option value="all" ?selected=${this.mode === 'all'}>
-            Every call
-          </option>
-          ${fields.amount && fields.currency ? html`<option value="gbp" ?selected=${this.mode === 'gbp'}>GBP amount above</option>` : nothing}
-          ${Object.keys(fields).length ? html`<option value="field" ?selected=${this.mode === 'field'}>An argument matches</option>` : nothing}
-          <option value="expression" ?selected=${this.mode === 'expression'}>
-            Condition expression
-          </option>
-        </select></label
+      <div
+        class="fields"
+        data-agent-field="condition"
+        .fillFromAgent=${this.fillCondition}
+        .holdsFromAgent=${this.holdsCondition}
       >
-      ${
-        this.mode === 'gbp'
-          ? html`<label
-                >Amount above (£)<input
-                  inputmode="decimal"
-                  .value=${this.amount}
-                  @input=${(e: Event) => {
-                    this.amount = value(e);
-                    this.patch({});
-                  }}
-              /></label>
-              <small>Currency must be GBP. ${this.units()}</small>`
-          : this.mode === 'expression'
+        <label
+          >When<select
+            .value=${this.mode}
+            @change=${(e: Event) => {
+              this.mode = value(e);
+              this.patch({});
+            }}
+          >
+            <option value="all" ?selected=${this.mode === 'all'}>
+              Every call
+            </option>
+            ${fields.amount && fields.currency ? html`<option value="gbp" ?selected=${this.mode === 'gbp'}>GBP amount above</option>` : nothing}
+            ${Object.keys(fields).length ? html`<option value="field" ?selected=${this.mode === 'field'}>An argument matches</option>` : nothing}
+            <option value="expression" ?selected=${this.mode === 'expression'}>
+              Condition expression
+            </option>
+          </select></label
+        >
+        ${
+          this.mode === 'gbp'
             ? html`<label
-                >Condition<textarea
-                  .value=${d.condition_expression}
-                  @input=${(e: Event) => this.patch({ condition_expression: value(e) })}
-                ></textarea>
-              </label>`
-            : this.mode === 'field'
-              ? html`<div class="grid">
-                    <label
-                      >Field<select
-                        @change=${(e: Event) => {
-                          this.field = value(e);
-                          this.operator = '==';
-                          this.argument = '';
-                          this.patch({});
-                        }}
+                  >Amount above (£)<input
+                    inputmode="decimal"
+                    .value=${this.amount}
+                    @input=${(e: Event) => {
+                      this.amount = value(e);
+                      this.patch({});
+                    }}
+                /></label>
+                <small>Currency must be GBP. ${this.units()}</small>`
+            : this.mode === 'expression'
+              ? html`<label
+                  >Condition<textarea
+                    .value=${d.condition_expression}
+                    @input=${(e: Event) => this.patch({ condition_expression: value(e) })}
+                  ></textarea>
+                </label>`
+              : this.mode === 'field'
+                ? html`<div class="grid">
+                      <label
+                        >Field<select
+                          @change=${(e: Event) => {
+                            this.field = value(e);
+                            this.operator = '==';
+                            this.argument = '';
+                            this.patch({});
+                          }}
+                        >
+                          <option value="">Choose a field</option>
+                          ${Object.keys(fields).map((k) => html`<option ?selected=${this.field === k}>${k}</option>`)}
+                        </select></label
                       >
-                        <option value="">Choose a field</option>
-                        ${Object.keys(fields).map((k) => html`<option ?selected=${this.field === k}>${k}</option>`)}
-                      </select></label
-                    >
-                    <label
-                      >Comparison<select
-                        @change=${(e: Event) => {
-                          this.operator = value(e);
-                          this.patch({});
-                        }}
+                      <label
+                        >Comparison<select
+                          @change=${(e: Event) => {
+                            this.operator = value(e);
+                            this.patch({});
+                          }}
+                        >
+                          ${operatorsFor(type).map((op) => html`<option value=${op} ?selected=${op === this.operator}>${operatorWords[op]}</option>`)}
+                        </select></label
                       >
-                        ${operatorsFor(type).map((op) => html`<option value=${op} ?selected=${op === this.operator}>${operatorWords[op]}</option>`)}
-                      </select></label
-                    >
-                  </div>
-                  ${
-                    this.operator === 'empty'
-                      ? nothing
-                      : html`<label
-                          >Value (${type})<input
-                            .value=${this.argument}
-                            @input=${(e: Event) => {
-                              this.argument = value(e);
-                              this.patch({});
-                            }}
-                        /></label>`
-                  }`
-              : nothing
-      }
+                    </div>
+                    ${
+                      this.operator === 'empty'
+                        ? nothing
+                        : html`<label
+                            >Value (${type})<input
+                              .value=${this.argument}
+                              @input=${(e: Event) => {
+                                this.argument = value(e);
+                                this.patch({});
+                              }}
+                          /></label>`
+                    }`
+                : nothing
+        }
+      </div>
+      <p
+        role="status"
+        data-testid="rule-draft-gap"
+        data-agent-field="not_covered"
+        data-agent-plain
+        ?hidden=${!this.draftGap}
+        .fillFromAgent=${this.fillNote}
+      >
+        ${this.draftGap}
+      </p>
     </div>`;
   }
   private get toolCount(): string {
@@ -1157,12 +1560,14 @@ export class WriteRule extends LitElement {
         hasPermission(this.session.permissions, 'view_policies') &&
         !this.workflow
           ? html`<approval-intent-setting
+              plain
               .session=${this.session}
             ></approval-intent-setting>`
           : nothing
       }
       <label
         >Rule name<input
+          data-agent-field="description"
           .placeholder=${this.suggestion()}
           .value=${d.description}
           @input=${(e: Event) => this.patch({ description: value(e) })}
@@ -1356,7 +1761,7 @@ export class WriteRule extends LitElement {
       void this.save();
       return;
     }
-    if (this.full || this.step === 1) {
+    if (this.full || this.step >= 1) {
       void this.check();
       return;
     }
@@ -1364,8 +1769,7 @@ export class WriteRule extends LitElement {
       this.error = 'Choose a tool or a name pattern.';
       return;
     }
-    this.error = '';
-    this.step = 1;
+    this.go(1);
   }
   /** The plan as it stands after this rule was saved. */
   @state() private plan?: ConsolePlan;
@@ -1380,14 +1784,25 @@ export class WriteRule extends LitElement {
         ?disabled=${busy}
         @click=${() => {
           if (!this.full && !done && this.step) {
-            this.step--;
             this.review = undefined;
-            this.error = '';
-          } else this.close();
+            this.go(this.step - 1);
+          } else this.close(true);
         }}
         >${!this.full && !done && this.step ? 'Back' : done ? 'Close' : 'Cancel'}</sl-button
       >
-      ${!done && !this.full && this.manager && this.step < 2 ? html`<sl-button size="small" ?disabled=${busy} @click=${() => (this.full = true)}>Open editor</sl-button>` : nothing}
+      ${
+        !done && !this.full && this.manager && this.step < 2
+          ? html`<sl-button
+              size="small"
+              ?disabled=${busy}
+              @click=${() => {
+                this.full = true;
+                void this.focusStep();
+              }}
+              >Open editor</sl-button
+            >`
+          : nothing
+      }
       ${
         done
           ? this.savedId
@@ -1409,9 +1824,9 @@ export class WriteRule extends LitElement {
                 size="small"
                 variant=${this.review && this.data.remove ? 'danger' : 'primary'}
                 ?outline=${!!this.review && this.data.remove}
-                ?disabled=${this.loading || busy}
+                ?disabled=${this.loading || busy || !!this.conflict}
                 @click=${this.manager ? this.next : () => this.proposal()}
-                >${this.saving ? 'Checking…' : !this.manager ? 'Propose rule' : this.review ? (this.data.remove ? 'Delete ' : 'Save ') + this.ruleCount : this.full || this.step === 1 ? 'Review rule' : 'Continue'}</sl-button
+                >${this.saving ? 'Checking…' : !this.manager ? 'Propose rule' : this.review ? (this.data.remove ? 'Delete ' : 'Save ') + this.ruleCount : this.full || this.step >= 1 ? 'Review rule' : 'Continue'}</sl-button
               >`
       }
     </footer>`;
@@ -1477,12 +1892,24 @@ export class WriteRule extends LitElement {
           ></approval-workflow-dialog>`
         : nothing;
     const content = html`<div
+      data-agent-form=${this.edit || this.caseId || this.draft.restored ? nothing : 'rule.create'}
       class="sheet"
       ?inert=${this.saving || this.settingPending}
       @setting-pending=${(e: CustomEvent<boolean>) => (this.settingPending = e.detail)}
     >
-      ${this.error ? html`<div role="alert">${this.error} ${!this.dirty && (this.manager || (this.caseId && !this.source)) ? html`<sl-button size="small" @click=${() => this.start()}>Retry</sl-button>` : nothing}</div>` : nothing}
+      ${this.error ? html`<div role="alert">${this.error} ${this.lostCase ? (canReviewToolRule(this.session.permissions) ? html`<a href=${ruleForToolHref(this.caseId)}>${RULE_FOR_TOOL}</a>` : nothing) : !this.dirty && (this.manager || (this.caseId && !this.source)) ? html`<sl-button size="small" @click=${() => this.start()}>Retry</sl-button>` : nothing}</div>` : nothing}
       ${this.canAcknowledge && this.receipt !== 'Proposal reviewed.' ? html`<sl-button size="small" @click=${() => this.proposal(true)}>Mark proposal reviewed</sl-button>` : nothing}
+      ${this.receipt || this.loading ? nothing : this.draft.notice(() => this.startOver())}
+      ${
+        this.conflict
+          ? ruleConflict(
+              this.conflict.rule,
+              { ...this.data, condition_expression: this.words },
+              () => this.keepMine(),
+              () => this.useSaved()
+            )
+          : nothing
+      }
       ${this.body()}
     </div>`;
     return html`${
@@ -1494,7 +1921,12 @@ export class WriteRule extends LitElement {
             @sl-request-close=${(e: Event) => {
               if (e.target === e.currentTarget) {
                 e.preventDefault();
-                if (!this.saving && !this.settingPending) this.close();
+                if (
+                  !this.saving &&
+                  !this.settingPending &&
+                  !this.draft.isStray(e)
+                )
+                  this.close();
               }
             }}
           >

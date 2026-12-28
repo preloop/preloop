@@ -18,6 +18,7 @@ from preloop.api.endpoints import cost, invitations
 from preloop.models import crud, models
 from preloop.plugins import account_hooks
 from preloop.services import usage_repricing
+from preloop.services.audit import get_audit_service
 
 INVITE = "/invitations/reviewed/create"
 REPRICE = "/cost/reprice/reviewed"
@@ -37,6 +38,8 @@ def writes(
     """Route synthetic requests through real checks with inert persistence."""
     user = models.User(id=uuid4(), account_id=uuid4(), username="operator")
     vars(user)["_auth_session_digest"] = "browser"
+    # An app that shut down in an earlier test turns the shared service off.
+    monkeypatch.setattr(get_audit_service(), "enabled", True)
     db = MagicMock()
     frame = SimpleNamespace(new_console=True)
     choice = MagicMock(return_value=SimpleNamespace(frame=frame))
@@ -216,8 +219,11 @@ def test_planned_receipt(writes: SimpleNamespace, empty: bool) -> None:
     writes.seats.assert_called_once()
     writes.db.commit.assert_called_once()
     writes.delivery.assert_called_once()
-    assert writes.audit.call_args.kwargs["action"] == "invitation_scope_planned"
-    assert writes.audit.call_args.kwargs["commit"] is False
+    planned, created = [call.kwargs for call in writes.audit.call_args_list]
+    assert planned["action"] == "invitation_scope_planned"
+    assert planned["commit"] is False
+    assert created["action"] == "configuration_change"
+    assert created["details"]["config_type"] == "invitation"
 
 
 def test_seat_and_scope_denials(writes: SimpleNamespace) -> None:
@@ -297,7 +303,12 @@ def test_classic(writes: SimpleNamespace, frame: SimpleNamespace | None) -> None
     assert receipt["scope_digest"] is None and "no_tools" not in receipt
     assert writes.post("/cost/reprice", json=WINDOW).status_code == 200
     assert writes.scan.call_args.kwargs["lock"] is False
-    writes.audit.assert_not_called()
+    # No receipt of a review. The invitation leaves its creation record, by id.
+    (record,) = [call.kwargs for call in writes.audit.call_args_list]
+    assert record["action"] == "configuration_change"
+    assert record["details"]["config_type"] == "invitation"
+    assert set(record["details"]["new_value"]) == {"id"}
+    assert EMAIL not in str(record["details"])
 
 
 def test_existing_tab_on_new_server(writes: SimpleNamespace) -> None:

@@ -743,6 +743,82 @@ describe('AgentDetailView', () => {
         .exist;
     });
 
+    it('shows a tools-only agent its tool endpoint, not a model script', async () => {
+      const el = await fixture<AgentDetailView>(
+        html`<agent-detail-view .agentId=${'agent-1'}></agent-detail-view>`
+      );
+      const view = el as any;
+      await waitUntil(
+        () => !view.loading && !!view.agent && !view.spendLoading
+      );
+      view.agent = {
+        ...view.agent,
+        enrolled_via: 'operator_registration',
+        onboarding_state: 'incomplete',
+        total_requests: 0,
+        last_request_at: null,
+      };
+      view.aggregate = null;
+      view.canManageAgents = true;
+      const operation = '11111111-1111-4111-8111-111111111111';
+      view.toolSetup = {
+        endpoint: '/mcp/v1/sets/agent-example',
+        last_used_at: null,
+        operation_id: operation,
+      };
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      root
+        .querySelector<HTMLAnchorElement>('[data-manual-setup-link]')!
+        .click();
+      await el.updateComplete;
+      expect(root.querySelector('[data-sdk-setup]')).not.to.exist;
+      const setup = root.querySelector('[data-tool-setup]')!;
+      const url = location.origin + '/mcp/v1/sets/agent-example';
+      expect(setup.textContent).not.to.contain('PRELOOP_GATEWAY_KEY');
+      expect(
+        setup.querySelector('[data-tool-snippet="endpoint"]')!.textContent
+      ).to.equal(url);
+      expect(
+        JSON.parse(
+          setup.querySelector('[data-tool-snippet="client"]')!.textContent!
+        ).mcpServers.preloop.url
+      ).to.equal(url);
+      const state = () =>
+        root
+          .querySelector('[data-tool-state]')!
+          .textContent!.replace(/\s+/g, ' ')
+          .trim();
+      expect(state()).to.equal('Waiting for the first tool call.');
+      const check = new URL(
+        setup.querySelector<HTMLAnchorElement>('[data-tool-check]')!.href
+      );
+      expect(check.searchParams.get('dialog')).to.equal('add');
+      expect(check.searchParams.get('operation')).to.equal(operation);
+
+      // A live tool call, or a key that was used, ends the wait.
+      view.liveActivity = { ...view.liveActivity, toolCalls: 1 };
+      await el.updateComplete;
+      expect(state()).to.equal('Connected. A tool call arrived.');
+      expect(root.querySelector('[data-manual-setup-link]')).not.to.exist;
+      view.liveActivity = { ...view.liveActivity, toolCalls: 0 };
+      view.toolSetup = {
+        ...view.toolSetup,
+        last_used_at: '2026-01-02T03:04:05Z',
+        operation_id: null,
+      };
+      await el.updateComplete;
+      expect(state()).to.contain('Connected. The key was used');
+      expect(root.querySelector('[data-tool-check]')).not.to.exist;
+
+      view.toolSetup = { ...view.toolSetup, endpoint: null };
+      await el.updateComplete;
+      expect(root.querySelector('[data-tool-snippet]')).not.to.exist;
+      view.canManageAgents = false;
+      await el.updateComplete;
+      expect(root.querySelector('[data-tool-setup]')).not.to.exist;
+    });
+
     it('loads credentials and open manual setup only inside Credentials, retaining them between tabs', async () => {
       const state = { onboarding: 'fully_onboarded', pending: false };
       serveAgent(state);
@@ -3890,6 +3966,41 @@ describe('AgentDetailView', () => {
     expect(putCall).to.exist;
     const body = JSON.parse(putCall!.args[1].body);
     expect(body.approval_workflow_id).to.equal('wf-1');
+  });
+
+  it('tells approval routes that share a name apart', async () => {
+    const element = await fixture<AgentDetailView>(
+      html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
+    );
+    await waitUntil(() => (element as any).agent !== null);
+    (element as any).activeTab = 'tools';
+    await waitUntil(() => (element as any).editorContextReady);
+    (element as any).approvalWorkflows = [
+      { id: 'wf-1', name: 'Payments', timeout_seconds: 600 },
+      { id: 'wf-2', name: 'Payments', timeout_seconds: 600 },
+    ];
+    (element as any).routeFacts = new Map([
+      [
+        'wf-2',
+        {
+          id: 'wf-2',
+          reviewers: 'Jane Doe',
+          channel: 'Inbox and Webhook',
+          unanswered: 'Refuse',
+          timeout: 600,
+        },
+      ],
+    ]);
+    await element.updateComplete;
+    const labels = [
+      ...element.shadowRoot!.querySelectorAll(
+        '#agent-approval-workflow-select sl-option'
+      ),
+    ].map((option) => option.textContent!.replace(/\s+/g, ' ').trim());
+    expect(labels.slice(1)).to.deep.equal([
+      'Payments · The console · Refuse after 10 min',
+      'Payments · Jane Doe · Inbox and Webhook · Refuse after 10 min',
+    ]);
   });
 
   it('lets the user switch native tool approvals off', async () => {

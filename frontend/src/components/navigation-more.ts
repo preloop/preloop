@@ -36,6 +36,8 @@ export class NavigationMore extends LitElement {
   /** Acting as someone else: the sidebar cannot be changed. */
   @property({ type: Boolean }) impersonating = false;
   @property({ type: Boolean }) showAll = false;
+  /** The button that opened the menu, which stands beside it. */
+  @property({ attribute: false }) anchor: HTMLElement | null = null;
   @property({ attribute: false }) start: string | null = null;
   @property({ attribute: false }) pin = revealEntry;
   @property({ attribute: false }) move = moveToMore;
@@ -72,8 +74,9 @@ export class NavigationMore extends LitElement {
         box-shadow: var(--console-raised-shadow);
         overscroll-behavior: contain;
       }
+      /* A menu, not a page: what is behind it stays readable. */
       dialog::backdrop {
-        background: color-mix(in srgb, var(--console-page) 65%, transparent);
+        background: transparent;
       }
       header,
       .row,
@@ -206,6 +209,9 @@ export class NavigationMore extends LitElement {
         }
       }
       @media (max-width: 767px) {
+        dialog::backdrop {
+          background: color-mix(in srgb, var(--console-page) 65%, transparent);
+        }
         dialog {
           inset: max(6px, env(safe-area-inset-top)) 6px auto;
           width: auto;
@@ -231,6 +237,39 @@ export class NavigationMore extends LitElement {
   protected firstUpdated(): void {
     this.dialog.showModal();
   }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener('resize', this.place);
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener('resize', this.place);
+  }
+
+  // Editing the sidebar changes the height, so the place is taken again.
+  protected updated(): void {
+    this.place();
+  }
+
+  /**
+   * Beside the More button: tops level, or as low as the window allows. The
+   * sidebar stays uncovered, with Emergency stop in it. A phone keeps the
+   * sheet at the top of the screen.
+   */
+  private place = (): void => {
+    const { style } = this.dialog;
+    style.inset = '';
+    const box = this.anchor?.getBoundingClientRect();
+    if (!box?.width || window.matchMedia('(max-width: 767px)').matches) return;
+    const edge = 8;
+    const top = Math.min(
+      box.top,
+      window.innerHeight - this.dialog.offsetHeight - edge
+    );
+    style.inset = `${Math.max(edge, top)}px auto auto ${box.right + edge}px`;
+  };
 
   private close(): void {
     this.editing = null;

@@ -149,6 +149,7 @@ def test_each_limit_is_named_with_its_setting(
     }
     detail = FlowExecutionResponse.model_validate(run, from_attributes=True)
     assert detail.stop_limit == evidence["limit"]
+    assert detail.failure_cause == cause
 
 
 def test_the_refusals_the_gateway_writes_are_recognised() -> None:
@@ -196,6 +197,23 @@ def test_two_limits_of_one_flow_are_two_notices(
         "limit_turns": (2, "Turn limit reached"),
         "limit_budget": (1, "Budget reached"),
     }
+
+
+def test_the_run_list_and_the_run_name_the_cause_runs_groups_by(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A flow's recent cases read the plain list, so it says the same."""
+    target = flow(db_session, test_user)
+    run = stopped(db_session, target, "budget_exceeded", TURNS)
+    listed = client.get(f"/api/v1/flows/executions?flow_id={target.id}")
+    assert listed.status_code == 200, listed.text
+    assert [row["failure_cause"] for row in listed.json()] == ["limit_turns"]
+    one = client.get(f"/api/v1/flows/executions/{run.id}").json()
+    assert one["failure_cause"] == "limit_turns"
+    assert one["error_message"] == TURNS
+    run.status = "SUCCEEDED"
+    db_session.flush()
+    assert FlowExecutionResponse.model_validate(run).failure_cause is None
 
 
 def test_the_runs_filter_uses_the_same_cause(

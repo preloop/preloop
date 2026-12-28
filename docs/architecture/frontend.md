@@ -80,6 +80,31 @@ signing out or changing scope clears the launcher data and cancels pending reads
 The [management bridge](mcp.md#management-bridge) reviews API operations
 independently of these menu entries.
 
+### Drafts of open forms
+
+`services/form-drafts.ts` stores what a person typed in `sessionStorage`, so a
+draft lives in one browser tab. `controllers/form-draft.ts` connects a form to
+it: `begin(target)` returns a kept draft, every update saves the fields that
+`read()` names, `setAside()` keeps the draft on close and `finish()` deletes it
+after Cancel or a save. New create and edit forms should use this controller.
+
+- A draft names its person, account and the operator acting for them. Nobody
+  else reads it. Signing in as another person removes foreign drafts and
+  signing out removes all of them. Credentials that cannot name a person store
+  nothing.
+- A form lists the fields it keeps and leaves its secret fields out. The store
+  also drops fields with secret names and replaces values that look like a key,
+  token or webhook address. In a condition it blanks what an argument with a
+  secret name is compared with. Addresses that carry a query, fragment or user
+  information are not kept.
+- When a session ends, `signOut()` asks the open form for its address, so
+  sign-in returns there. `services/session-end-notice.ts` keeps the reason.
+- The flow form and the full rule editor keep their own storage keys. They
+  share the owner note, the secret filter and the return address.
+
+`utils/save-failure.ts` holds the sentences for a save without an answer. It
+says "Nothing was saved" only when no request can have reached the server.
+
 ### Route loading and refreshes
 
 The console uses the in-house router in `src/router` rather than
@@ -316,6 +341,23 @@ exchange revision hints and reread the authorized thread. Held calls, reviewed
 examples and Undo receipts come from the server. Dictation fills a draft
 that the person can edit before sending.
 
+The box at the end of Start hands a person's own words to the panel with
+`askPreloopAgent({ fresh: true, send: true })`, the only Ask that is sent
+without a second press. Focusing the box or the panel's field also asks the
+server for a workspace (`prepareAgent()`), which carries no words. From Send to
+the last word the panel shows one line with the server's current step. It
+announces the step without the seconds and at most every four seconds, and
+reads a streamed answer to assistive technology once, when it is complete.
+
+A held card names who proposed the change and what the agent had read, both
+as the server recorded them when it froze the request. It names the first
+eight reads and folds the rest. Under
+the latest turn the panel also offers the forms the server recorded for a
+change the agent may not make. A form offer names a destination from the same
+fixed list, the reviewed name of the operation and the kinds of value the
+person types. It carries no value and opens through the same checked path as
+a suggestion.
+
 The panel can suggest one page or one prefilled draft under the latest
 answered turn (`src/components/agent-suggestion.ts`,
 `backend/preloop/services/agent_suggestions.py`). The server derives it from
@@ -329,8 +371,8 @@ left for the person); and Set up review with the repository search and the
 trigger filled in (no repository, tracker or model is selected). Opening needs
 a press. The panel rereads the conversation and requires the same suggestion
 for the same access revision, the shell rereads navigation and the Add
-catalogue, an open dialog or form page is never replaced, and the draft is
-handed over once, in the same session scope. Navigation adds a history entry,
+catalogue, an open dialog or form page is replaced only when the person chooses
+it in the panel, and the draft is handed over once, in the same session scope. Navigation adds a history entry,
 so Back returns. Opening writes nothing; the form's own Save, Send or Enable
 and every approval gate stay as they were. Other Add forms, model and server
 drafts, and suggestions from the reply itself are not supported. Set up
@@ -471,6 +513,11 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   installations that expose them through the optional findings API.
   A plan step handed to a person has its own kind, `steps`, and stands with the
   requests; notices about hand-offs stay `assignments`.
+- Dismiss, on each row of the Inbox and Home, under `E` and in bulk, calls
+  `POST /api/v1/console/inbox/dismiss` (`src/console-inbox-dismiss.ts`) for rows
+  with `can_dismiss`. Rows with `settled` stay out of the shared count and stand
+  under "Earlier" (`inbox-earlier`). See
+  [agent control](agent-control.md#subsession-supervision).
 - A decision the server refused is kept in `src/console-refusals.ts` and shown
   above every page by `refused-decisions` until the person puts it away.
 - The router asks the shell through `beforePage` before it builds another page,

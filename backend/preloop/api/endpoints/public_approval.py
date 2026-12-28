@@ -31,6 +31,7 @@ from preloop.models.schemas.approval_request import (
     ApprovalEventPublic,
     is_question_tool,
 )
+from preloop.services.approval_outcome import approval_user_label
 from preloop.services.approval_service import ApprovalService
 from preloop.services.approval_window import (
     ASKED_LOCALLY_BY,
@@ -44,6 +45,8 @@ from preloop.services.question_schema import (
     question_form,
 )
 from preloop.services import approval_rule_context as rule
+from preloop.utils.approval_closure import closed_by, closed_reason, is_dismissed
+from preloop.utils.approval_origin import shown_tool_name
 from preloop.utils.redaction import REDACTED_STRING
 
 logger = logging.getLogger(__name__)
@@ -89,6 +92,7 @@ class ApprovalRequestPublic(BaseModel):
     # Keep the response shape for older clients. Only the authenticated read
     # supplies the call arguments.
     tool_args: dict
+    managed_agent_name: Optional[str] = None
     rule_draft_eligible: bool = False
     agent_reasoning: Optional[str]
     external_url: Optional[str] = None
@@ -104,6 +108,9 @@ class ApprovalRequestPublic(BaseModel):
     requested_at: str
     expires_at: Optional[str]
     resolved_at: Optional[str] = None
+    # Why a request ended without a decision: "dismissed" or "session_ended".
+    closed_reason: Optional[str] = None
+    dismissed_by: Optional[str] = None
     history: List[ApprovalEventPublic] = Field(default_factory=list)
     # The question surface, mirrored from tool_args so the token page renders
     # the same form as the console. Nothing here is account data: it is what
@@ -203,16 +210,54 @@ def _iso_or_none(value: object) -> Optional[str]:
     return rendered if isinstance(rendered, str) else None
 
 
+def _dismissed_by(db: Session, request: models.ApprovalRequest) -> Optional[str]:
+    """Name the person who closed a request without deciding it.
+
+    The link was sent to somebody who could decide the request. They are told
+    who put it away; no other person is named on this page.
+    """
+    person = closed_by(request)
+    if person is None:
+        return None
+    return approval_user_label(db, str(request.account_id), person)
+
+
+def _ended_as(db: Session, request: models.ApprovalRequest) -> str:
+    """Say how a request ended, for a decision that came too late."""
+    if not is_dismissed(request):
+        return request.status
+    name = _dismissed_by(db, request)
+    return f"dismissed by {name}" if name else "dismissed"
+
+
 def _to_public_request(
-    approval_request: models.ApprovalRequest, events: Sequence[models.ApprovalEvent]
+    approval_request: models.ApprovalRequest,
+    events: Sequence[models.ApprovalEvent],
+    dismissed_by: Optional[str] = None,
 ) -> ApprovalRequestPublic:
     """Build the token-page payload, redacting secrets and identities."""
     from preloop.services.approval_review import policy_review
+    from preloop.services.chat_approval_context import chat_requester
+    from preloop.services.event_webhooks.approval_shim import resolve_webhook_target
 
+    # Only a Slack webhook sends a token link alongside this recorded label.
+    # Never resolve a member profile on the public page.
+    target = resolve_webhook_target(
+        getattr(approval_request, "approval_workflow", None)
+    )
+    agent_name = (
+        chat_requester(
+            _text_or_none(getattr(approval_request, "managed_agent_name", None))
+        )
+        if target and target[0] == "slack"
+        else None
+    )
     review = policy_review(approval_request)
     args = approval_request.tool_args
     args = args if isinstance(args, dict) else {}
-    is_question = review is None and is_question_tool(approval_request.tool_name)
+    is_question = review is None and is_question_tool(
+        approval_request.tool_name, args, approval_request.rule_context
+    )
     # Only questions need form fields. Ordinary tools can also have arguments
     # named "items", "options" or "question".
     question_args = args if is_question else {}
@@ -223,12 +268,15 @@ def _to_public_request(
             "rule_name": review.rule,
             "explanation": review.reason,
         }
-    schema, items = question_form(question_args)
+    schema, items = question_form(approval_request) if is_question else (None, [])
     options = question_args.get("options")
     return ApprovalRequestPublic(
         id=str(approval_request.id),
-        tool_name=approval_request.tool_name,
+        tool_name=shown_tool_name(
+            approval_request.tool_name, args, approval_request.rule_context
+        ),
         tool_args={},
+        managed_agent_name=agent_name or None,
         rule_draft_eligible=not is_question and _rule_draft_eligible(approval_request),
         agent_reasoning=None if review else approval_request.agent_reasoning,
         execution_notice=_text_or_none(
@@ -260,6 +308,8 @@ def _to_public_request(
         requested_at=_iso_or_none(approval_request.requested_at) or "",
         expires_at=_iso_or_none(approval_request.expires_at),
         resolved_at=_iso_or_none(approval_request.resolved_at),
+        closed_reason=closed_reason(approval_request),
+        dismissed_by=dismissed_by,
         external_url=getattr(approval_request, "external_url", None)
         if isinstance(getattr(approval_request, "external_url", None), str)
         else None,
@@ -338,7 +388,9 @@ def get_approval_request_public(
     history = crud_approval_event.get_by_request(
         db, approval_request_id=approval_request.id
     )
-    return _to_public_request(approval_request, history)
+    return _to_public_request(
+        approval_request, history, _dismissed_by(db, approval_request)
+    )
 
 
 class TokenDecisionBody(BaseModel):
@@ -457,10 +509,8 @@ async def _decide_with_token(
         logger.warning(
             f"Approval request {request_id} already resolved: {approval_request.status}"
         )
-        raise HTTPException(
-            status_code=400,
-            detail=f"Approval request already {approval_request.status}",
-        )
+        ended = await run_db_off_loop(lambda: _ended_as(db_sync, approval_request))
+        raise HTTPException(status_code=400, detail=f"Approval request already {ended}")
 
     if decision.action not in ("approve", "decline"):
         # The submitted action is not echoed back. This endpoint is
@@ -502,7 +552,7 @@ async def _decide_with_token(
                 # answer with no author and can fail closed on it.
                 try:
                     answer, summary = prepare_answer(
-                        approval_request.tool_args, decision.answer, author=None
+                        approval_request, decision.answer, author=None
                     )
                 except AnswerValidationError as invalid:
                     raise HTTPException(

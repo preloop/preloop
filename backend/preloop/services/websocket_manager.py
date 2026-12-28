@@ -6,6 +6,7 @@ import time
 import uuid
 from contextlib import closing
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 from collections.abc import Collection
 
@@ -21,8 +22,10 @@ from sqlalchemy.exc import (
 from preloop.sync.services.event_bus import get_task_publisher
 from preloop.sync.services.realtime_publisher import PERSISTED_FLAG
 from preloop.models.db.session import get_db_session as get_db
+from preloop.services._bounded_writer import BoundedWriter
 from preloop.services.execution_event_cost import (
     Delivery,
+    EventScope,
     ExecutionRecipient,
     delivery_scope,
 )
@@ -424,6 +427,32 @@ class RevocableConnection:
     task: asyncio.Task[None] | None = None
 
 
+# Include the frame in flight. One slow connection must not retain an
+# unbounded number of small notifications or large gateway snapshots.
+OUTBOX_MAX_MESSAGES = 128
+OUTBOX_MAX_BYTES = 4 * 1024 * 1024
+DELIVERY_TIMEOUT_SECONDS = 10.0
+
+
+@dataclass
+class _Frame:
+    data: dict
+    account: str | None
+    topic: str | None
+    scope: EventScope
+    encoded: str
+    public: dict
+    queued_at: float
+    masked: str | None = None
+
+
+@dataclass
+class _Pending:
+    frame: _Frame
+    recipient: ExecutionRecipient | None
+    stream: SessionStreamFilter | None
+
+
 class WebSocketManager:
     """
     Manages WebSocket connections for real-time updates with account-based filtering.
@@ -442,6 +471,10 @@ class WebSocketManager:
         self.connection_topics: Dict[str, Set[str]] = {}  # connection_id -> topics
         # connection_id -> filter, for sockets attached to one session
         self.session_streams: Dict[str, "SessionStreamFilter"] = {}
+        self._next_scope_log = 0.0
+        self._next_delivery_log = 0.0
+        self._outboxes: dict[str, BoundedWriter[_Pending]] = {}
+        self._closing_tasks: set[asyncio.Task[None]] = set()
         self.revocable_connections: dict[str, RevocableConnection] = {}
 
     def watch_user_connection(
@@ -682,6 +715,9 @@ class WebSocketManager:
         """
         Disconnects a WebSocket and removes account association.
         """
+        box = self._outboxes.pop(connection_id, None)
+        if box is not None:
+            box.stop()
         if connection_id in self.active_connections:
             del self.active_connections[connection_id]
             logger.info(f"WebSocket connection {connection_id} closed.")
@@ -772,13 +808,20 @@ class WebSocketManager:
         stream = self.session_streams.get(key)
         return stream is None or stream.accepts(data, topic)
 
-    async def broadcast_json(self, data: dict, account_id: str | None = None) -> None:
+    async def broadcast_json(
+        self,
+        data: dict,
+        account_id: str | None = None,
+        *,
+        wait_for_delivery: bool = True,
+    ) -> None:
         """
         Broadcasts a JSON message to connected clients, optionally filtered by account_id.
 
         Args:
             data: Data to broadcast as JSON
             account_id: If provided, only send to connections with matching account_id
+            wait_for_delivery: False for NATS callbacks to return after enqueue.
         """
         # Skip logging for high-frequency message types when no one is listening
         # to avoid log spam that can crash the pod
@@ -808,7 +851,12 @@ class WebSocketManager:
         ]
         if not connections:
             return
+        started = time.monotonic()
         scope = await delivery_scope(data, account_id)
+        scope_ms = (time.monotonic() - started) * 1000
+        if scope_ms >= 100 and started >= self._next_scope_log:
+            self._next_scope_log = started + 60
+            logger.warning("Slow WebSocket visibility check scope_ms=%.1f", scope_ms)
         if scope is None:
             return
         high_freq_types = {
@@ -854,55 +902,115 @@ class WebSocketManager:
                 f"Broadcasting {msg_type} to all {len(self.active_connections)} connections"
             )
 
-        sent_count = 0
-        encoded = json.dumps(data)
-        public = without_live_usage(data)
-        masked = None
-        for connection_id, connection, recipient, stream in connections:
-            if (
-                self.active_connections.get(connection_id) is not connection
-                or self.execution_recipients.get(connection_id) is not recipient
-                or self.session_streams.get(connection_id) is not stream
-                or not self._accepts_event(connection_id, data, account_id, topic)
-            ):
+        frame = _Frame(
+            data,
+            account_id,
+            topic,
+            scope,
+            json.dumps(data),
+            without_live_usage(data),
+            time.monotonic(),
+        )
+        for key, socket, recipient, stream in connections:
+            if self.active_connections.get(key) is not socket:
                 continue
-            message = encoded
-            if scope.execution_id or scope.account_notice or stream is not None:
-                if recipient is None or str(recipient.account_id) != account_id:
-                    continue
-                decision = await recipient.delivery(
-                    scope,
-                    attached=stream.runtime_session_id if stream else None,
-                    metered=public is not data,
+            box = self._outboxes.get(key)
+            if box is None:
+                box = BoundedWriter(
+                    partial(self._deliver, key, socket),
+                    partial(self._retire, key, socket),
+                    max_items=OUTBOX_MAX_MESSAGES,
+                    max_bytes=OUTBOX_MAX_BYTES,
+                    timeout=DELIVERY_TIMEOUT_SECONDS,
                 )
-                # Disconnect and reauthentication can race a slow lookup.
-                if (
-                    decision not in (Delivery.FULL, Delivery.PROJECT)
-                    or self.active_connections.get(connection_id) is not connection
-                    or self.connection_accounts.get(connection_id) != account_id
-                    or self.execution_recipients.get(connection_id) is not recipient
-                    or self.session_streams.get(connection_id) is not stream
-                    or not self._accepts_event(connection_id, data, account_id, topic)
-                ):
-                    continue
-                if decision is Delivery.PROJECT:
-                    if masked is None:
-                        masked = json.dumps(public)
-                    message = masked
-            try:
-                await connection.send_text(message)
-                sent_count += 1
-            except Exception as e:
-                logger.warning(
-                    f"Failed to send message to connection {connection_id}: {type(e).__name__}"
-                )
+                self._outboxes[key] = box
+            # json.dumps defaults to ASCII, so length is also the wire byte count.
+            done = box.enqueue(
+                _Pending(frame, recipient, stream),
+                len(frame.encoded),
+                wait_for_delivery=wait_for_delivery,
+            )
+            # Direct broadcasts retain their sequential completion contract.
+            # NATS schedules every recipient before yielding to the writers.
+            if done is not None:
+                await done.wait()
+        if not wait_for_delivery:
+            # A buffered NATS subscription can run callbacks without yielding.
+            await asyncio.sleep(0)
 
-        if account_id and sent_count > 0:
-            logger.debug(
-                "Broadcast complete: sent %s message(s) for account %s topic=%s",
-                sent_count,
-                account_id,
-                topic,
+    def _retire(
+        self,
+        key: str,
+        socket: WebSocket,
+        box: BoundedWriter[_Pending],
+        reason: str | None,
+    ) -> None:
+        """Remove only the retiring writer and close failed sockets asynchronously."""
+        if self._outboxes.get(key) is not box:
+            return
+        self._outboxes.pop(key)
+        if reason is None or self.active_connections.get(key) is not socket:
+            return
+        logger.warning(
+            "WebSocket delivery stopped reason=%s pending=%d bytes=%d",
+            reason,
+            box.pending_count,
+            box.pending_bytes,
+        )
+        self.disconnect(key)
+        task = asyncio.create_task(self._close_slow_socket(socket))
+        self._closing_tasks.add(task)
+        task.add_done_callback(self._closing_tasks.discard)
+
+    @staticmethod
+    async def _close_slow_socket(socket: WebSocket) -> None:
+        try:
+            async with asyncio.timeout(5):
+                await socket.close(code=1013)
+        except (RuntimeError, WebSocketDisconnect, OSError, TimeoutError):
+            logger.debug("Slow WebSocket already closed or unresponsive")
+
+    async def _deliver(self, key: str, socket: WebSocket, item: _Pending) -> None:
+        """Recheck frozen recipients at dequeue and after asynchronous authorization."""
+        frame, recipient, stream = item.frame, item.recipient, item.stream
+
+        def current() -> bool:
+            return (
+                self.active_connections.get(key) is socket
+                and self.execution_recipients.get(key) is recipient
+                and self.session_streams.get(key) is stream
+                and self._accepts_event(key, frame.data, frame.account, frame.topic)
+            )
+
+        if not current():
+            return
+        started = time.monotonic()
+        message = frame.encoded
+        scope = frame.scope
+        if scope.execution_id or scope.account_notice or stream is not None:
+            if recipient is None or str(recipient.account_id) != frame.account:
+                return
+            decision = await recipient.delivery(
+                scope,
+                attached=stream.runtime_session_id if stream else None,
+                metered=frame.public is not frame.data,
+            )
+            if decision not in (Delivery.FULL, Delivery.PROJECT) or not current():
+                return
+            if decision is Delivery.PROJECT:
+                if frame.masked is None:
+                    frame.masked = json.dumps(frame.public)
+                message = frame.masked
+        sending = time.monotonic()
+        await socket.send_text(message)
+        finished = time.monotonic()
+        if finished - frame.queued_at >= 0.1 and finished >= self._next_delivery_log:
+            self._next_delivery_log = finished + 60
+            logger.info(
+                "WebSocket delivery queue_ms=%.1f authorization_ms=%.1f send_ms=%.1f",
+                (started - frame.queued_at) * 1000,
+                (sending - started) * 1000,
+                (finished - sending) * 1000,
             )
 
 
@@ -974,9 +1082,11 @@ async def nats_consumer(manager: "WebSocketManager"):
             if not matches_subject(msg.subject, data):
                 return
             if account_id:
-                await manager.broadcast_json(data, account_id=str(account_id))
+                await manager.broadcast_json(
+                    data, account_id=str(account_id), wait_for_delivery=False
+                )
             elif msg.subject == "admin.activity":
-                await manager.broadcast_json(data)
+                await manager.broadcast_json(data, wait_for_delivery=False)
 
         except json.JSONDecodeError:
             error_msg = "Received a malformed realtime message."

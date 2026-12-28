@@ -39,6 +39,7 @@ from preloop.models.models.access_values import (
 from preloop.services import budget_delivery
 from preloop.services.configuration_gating import authorize_budget_configuration
 from preloop.services.model_gateway_budget_enforcer import budget_decision
+from preloop.utils.audit import log_config_change
 from preloop.utils.email import email_is_configured
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
@@ -349,8 +350,13 @@ def _validate_delivery(
             raise HTTPException(422, "Choose a reachable recipient.")
 
 
-def _save_and_warn(db: Session, policy: models.BudgetPolicy) -> BudgetPolicyResponse:
-    """Publish the policy and any immediate crossing atomically."""
+def _save_and_warn(
+    db: Session,
+    policy: models.BudgetPolicy,
+    user: models.User,
+    action: Literal["created", "updated"],
+) -> BudgetPolicyResponse:
+    """Publish the policy and any immediate crossing atomically, then record it."""
     result = _policy_to_response(db, policy)
     if (
         policy.reviewed_delivery
@@ -371,6 +377,13 @@ def _save_and_warn(db: Session, policy: models.BudgetPolicy) -> BudgetPolicyResp
                 kinds=["warning"],
             )
     db.commit()
+    log_config_change(
+        db,
+        user=user,
+        config_type="budget",
+        action=action,
+        new_value={"id": str(result.id), "subject_type": result.subject_type},
+    )
     return result
 
 
@@ -452,7 +465,7 @@ def create_budget_policy(
             "notification_emails": policy_in.notification_emails,
         },
     )
-    return _save_and_warn(db, new_policy)
+    return _save_and_warn(db, new_policy, current_user, "created")
 
 
 class BudgetPage(BaseModel):
@@ -657,7 +670,7 @@ def update_budget_policy(
     policy = crud_budget_policy.update(
         db, db_obj=policy, obj_in=update_data, commit=False
     )
-    return _save_and_warn(db, policy)
+    return _save_and_warn(db, policy, current_user, "updated")
 
 
 @router.delete("/policies/{policy_id}")
@@ -719,6 +732,9 @@ class BudgetRow(BudgetPolicyResponse):
     receipts: list[BudgetReceipt]
     gaps: list[str]
     version: str
+    # False when this person cannot open the agent or model the budget is for:
+    # removed, in another account, or outside their permissions.
+    target_available: bool
 
 
 class BudgetWindow(BaseModel):
@@ -795,8 +811,16 @@ def page_budgets(
                 )
             }
         )
+    opens = {
+        kind: user_holds_permission(db, current_user, permission)
+        for kind, permission in (
+            ("managed_agent", "view_agents"),
+            ("ai_model", "view_ai_models"),
+        )
+        if any(row[0].subject_type == kind for row in rows)
+    }
     items = []
-    for policy, name, amount, state, scope, _ in rows:
+    for policy, name, amount, state, scope, found, _ in rows:
         details = _policy_response_fields(policy)
         if not manager:
             details.notification_user_ids = details.notification_team_ids = (
@@ -835,6 +859,7 @@ def page_budgets(
                 receipts=receipts,
                 gaps=[r.recipient for r in entries if r.kind == "unpriced"],
                 version=_version(policy),
+                target_available=found and opens.get(policy.subject_type, True),
             )
         )
     return BudgetWindow(items=items, next_cursor=after)
@@ -1110,7 +1135,9 @@ def review_budget(
             account_id=account_id,
         )
         policy = crud_budget_policy.create(db, obj_in=fields, commit=False)
-    result.saved = _save_and_warn(db, policy)
+    result.saved = _save_and_warn(
+        db, policy, current_user, "updated" if existing is not None else "created"
+    )
     return result
 
 

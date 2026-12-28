@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal, Optional
 
+from preloop.services.subscription_fees import SubscriptionFees
 from pydantic import BaseModel, Field
 
 SpendDimension = Literal["person", "agent", "flow", "model"]
@@ -38,6 +39,7 @@ class SpendPoint(BaseModel):
 
     date: str
     amount: Optional[float] = None
+    subscription_fees: float | None = None
     cumulative: Optional[float] = None
     requests: int = 0
     unpriced: int = 0
@@ -57,6 +59,8 @@ class SpendSeriesResponse(BaseModel):
 
     window: SpendWindow
     points: list[SpendPoint]
+    subscription_fees: SubscriptionFees | None = None
+    total_cost: float | None = None
     total: float
     unpriced_requests: int
     volume: SpendVolume = Field(default_factory=SpendVolume)

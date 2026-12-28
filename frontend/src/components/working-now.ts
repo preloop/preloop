@@ -51,7 +51,7 @@ function label(row: SessionRow): string {
 }
 
 /**
- * What agents are doing now, on one line of Home. It reads the first rows of
+ * What agents are doing now, on one line of Home, or two on a phone. It reads the first rows of
  * the Live list, and keeps the same height while loading, empty or full, so
  * nothing below it moves.
  */
@@ -96,6 +96,23 @@ export class WorkingNow extends LitElement {
       button {
         flex: none;
         margin-inline-start: auto;
+      }
+      /* A phone has no room for a task between the count and Open Live. The
+         first task gets the second line whole; Open Live has the others. */
+      @media (max-width: 767px) {
+        p {
+          flex-wrap: wrap;
+          align-content: flex-start;
+          gap: 0 var(--sl-spacing-small);
+          height: 3em;
+        }
+        .rows {
+          order: 1;
+          flex: 0 0 100%;
+        }
+        .other {
+          display: none;
+        }
       }
     `,
   ];
@@ -167,11 +184,13 @@ export class WorkingNow extends LitElement {
           .slice(0, SHOWN)
           .map(
             (row, i) =>
-              html`${i ? ' · ' : ''}<a
+              html`<span class=${i ? 'other' : ''}
+                >${i ? ' · ' : ''}<a
                   href=${sessionCaseHref(row.id, { mode: 'live' })}
                   >${label(row)}</a
-                >`
-          )}${rest > 0 ? ` · ${rest.toLocaleString()} more` : ''}</span
+                ></span
+              >`
+          )}${rest > 0 ? html`<span class="other"> · ${rest.toLocaleString()} more</span>` : nothing}</span
       >
       <a href="/console/sessions?status=live">Open Live</a>
     </p>`;

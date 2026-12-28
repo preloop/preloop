@@ -66,6 +66,26 @@ describe('inline session decisions', () => {
     expect(text).to.contain('this call will not run');
     expect(text).to.not.contain('Expires');
   });
+  it('shows an input_schema argument of a call as an argument', async () => {
+    // The server sends no form for it, so the call is approved as it is.
+    const el = await mount(
+      request({
+        tool_name: 'register_tool',
+        is_question: false,
+        has_answer_form: false,
+        question_schema: null,
+        tool_args: {
+          name: 'create_ticket',
+          input_schema: { properties: { title: { type: 'string' } } },
+        },
+      })
+    );
+    const root = el.shadowRoot!;
+    expect(root.querySelector('answer-form')).to.equal(null);
+    const content = root.querySelector('approval-request-content')!;
+    expect(content.shadowRoot!.textContent).to.contain('input_schema');
+    expect(root.querySelector('.actions')!.textContent).to.contain('Approve');
+  });
   it('labels agent intent before the command in the card payload', async () => {
     const el = await mount(
       request({

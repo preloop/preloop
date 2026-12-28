@@ -9,6 +9,166 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Tools > Add MCP server > REST API** adds an API that has no MCP server.
+  Preloop reads an OpenAPI 3.x document from an address or a file, or takes
+  operations entered by hand, and shows the method, host and path of each one.
+  Nothing is published until an administrator selects it. Selected operations
+  are ordinary tools for rules, approvals, tool sets, audit and per-member
+  credentials. A read-only switch, on by default, refuses every method except
+  GET and HEAD when a tool is called. Bearer tokens, API keys in a header or a
+  query parameter, and basic authentication are stored encrypted and are sent
+  only to the host of the base URL. Refreshing the document marks new, changed
+  and removed operations and changes nothing for agents until they are
+  reviewed. Policy files carry the operations, and the CLI has
+  `preloop mcp-servers add-rest`, `operations` and `select-operations`.
+  Private addresses are refused unless the operator lists their ranges in
+  `REST_API_ALLOWED_CIDRS`.
+- Preloop agent: publish an issue or a pull request to Preloop under your own
+  GitHub name. When something you need is missing, the agent drafts a public
+  issue in the conversation. You review the exact title and text, enter a short
+  code on GitHub, and the issue is opened as you. A pull request takes two
+  approvals: the first starts a run with a quoted cost ceiling, the second
+  shows every changed file before anything is public. A missing fork or app
+  installation is shown as a step with a link. Publishing is off until the
+  operator sets `PRELOOP_AGENT_PUBLISH=true` and an account administrator
+  turns on **Publish to Preloop as me**; until then an issue opens GitHub's
+  own form as before. A pull request also needs a runner installed by the
+  host. `PRELOOP_CONTRIBUTIONS_REPOSITORY` chooses the destination. The review
+  asks for the GitHub name you publish under, and nothing is published unless
+  GitHub confirms that account. Publishing under another account than last
+  time is confirmed in the review. The code to enter is shown only in the tab
+  that approved. Every changed file has to be opened before the second
+  approval, and a change in line endings or the final line break is said in
+  words. If GitHub opens something that cannot be confirmed as what you
+  approved, the console links it with a warning. An operator can set
+  `PRELOOP_CONTRIBUTIONS_READ_TOKEN`, a read-only token for public data, for
+  the reads that follow a publication.
+- **Spend > Built-in allowance** shows what is used of the allowance for
+  built-in models, where it went by source, kind, flow, person, model and day,
+  and how to continue with credit or your own model. Home, Spend, Models and the
+  Inbox say when 50, 75, 90 and 100 percent is used. Servers without plan limits
+  for built-in models show none of this.
+- A flow run refused because the allowance is used says so on its run page, with
+  the renewal date and how to continue, and is no longer reported as a problem
+  of the model provider. Its flow sends one notice about it per month.
+- The Preloop agent can read the public source of the version the server runs. It
+  searches it when its catalogue and the documentation do not settle whether
+  something exists, what a setting is called or why something behaves as it does,
+  and names the file its answer rests on. The source comes with the server image,
+  so it also works without a route to GitHub. The agent cannot change it and
+  still takes what is switched on or set up from the server and the account.
+- Move flow execution between Kubernetes clusters without a pause. A second
+  kubeconfig (`agentExecution.next.kubeconfigKey`) and a list of account ids
+  select which new runs start on the second cluster. The list is read at every
+  launch. Runs in flight finish on the cluster where they started.
+- A Codex subscription login that ended is restored in one step. The next Codex
+  session or prompt says so and opens the sign-in once, or shows a code on a host
+  without a browser. Plain `codex login` is enough: the next prompt sends the new
+  login to Preloop, also in a session that was already open. **Settings >
+  Subscriptions** and the Inbox item have **Sign in again**, which works from any
+  device.
+- One Inbox item and one notice say "Codex sign-in expired" with the number of
+  waiting flows. Failures the expired login caused are counted there. A runner
+  reports Codex as signed out meanwhile, so routed runs wait and then start.
+- API: `POST /api/v1/account/subscriptions/logins/{id}/sign-in` and `/check`
+  renew a Codex login with OpenAI's device code. Subscriptions carry `sign_in`
+  and the credential marker carries `login_id` and `sign_in_required_since`.
+- Describe executor rules in English and review sample decisions for JavaScript,
+  SQL, PostHog discovery and Composio Slack batches before saving.
+
+- Administrators can test saved rules for an upstream MCP executor as a
+  specific caller and review detected requests before sending a script.
+
+- Inbox: a decision continues the work (#3597). An open approval, question or
+  worker question says what your decision will do: the session that asked reads
+  it, the session that started a worker takes it as a prompt, the session that
+  asked is resumed, a new session starts in the same directory, or the decision
+  is kept and the item says for whom and until when. Approve and decline both
+  continue, with or without a comment. Only Dismiss does not. A resume that
+  fails is replaced once by a new session, and then the decision is kept.
+- API: Inbox items and `GET /api/v1/approval-requests/{id}` carry the plan as
+  `if_decided`. The approve, decline and decide routes and
+  `POST /api/v1/console/inbox/workers/{spawn_id}/answer` take an optional
+  `continue_with: {action, session_id}` and return a `continuation` receipt
+  with the action, the session, the state (`sent`, `queued`, `started` or
+  `failed`), the reason and what was tried first. `{"action": "hold"}` records
+  the decision only. A choice the item does not list is refused with 422.
+- A late approval of a native tool call allows that exact call once: the same
+  tool and arguments, agent and session, within one hour. Changed arguments
+  ask again. An emergency stop, a rule that now denies the call and a revoked
+  agent win over it.
+- A worker that an answer resumes or starts again gets a new record under the
+  same parent and task and is told how to report on it. The parent session is
+  told that the worker runs again.
+- New console: Start ends with a box for the Preloop agent. Describe what you
+  need in your own words and press Send; the answer opens in the panel. When
+  every outcome is already chosen, the box comes first.
+- The Preloop agent shows what it is doing from Send to the answer: starting the
+  workspace, connecting tools, thinking, the tool it uses or writing, with the
+  seconds it has taken. The answer appears while it is written.
+- A reply of the Preloop agent can be stopped without ending the conversation. A
+  message sent while it works waits in view and is sent when the reply finishes,
+  and **New conversation** no longer needs **End** first. A question that was not
+  answered says so and offers to ask again.
+- The Preloop agent's workspace starts when you open its panel or select the box
+  on Start, not on Send. An unused one stops after two minutes, makes no model
+  request and is not a conversation. Operators can limit how many may wait with
+  `AGENT_WARM_WORKSPACES_MAX` (default 2, 0 turns this off).
+- New console, Preloop agent: the agent can now read what your role lets you
+  read, and ask for any change you are allowed to make. Text written by other
+  people or outside systems is labelled as outside content, secrets are masked
+  by value as well as by field name, and other people's session transcripts,
+  raw logs, exports and credentials are never sent to it. A change waits for a
+  review card that says whether you asked for it or the agent proposed it, and
+  what the agent had read. A change that needs an address, a person, an amount
+  or a credential you did not type opens as a form for you to fill in. Changes
+  reserved for a person are listed with their form and stay refused. Deleting
+  anything, deactivating a person and editing a flow beyond its name,
+  description, schedule and on/off state are made in the console. What another
+  person typed to an agent, a session or a run is not sent to it, nor are
+  session titles, aliases, search matches and other people's notes.
+- Preloop agent: a turn stops at 30 tool calls, 16 model requests and 3 review
+  cards, and a person at 200 changes a day. The panel shows money spent apart
+  from money reserved by requests in progress, labels amounts on your own
+  model as an estimate, and says when a request was refused because of a
+  reservation. A card can still be approved after the daily amount is used up.
+- Preloop agent: each person starts with $1.00 a day on a built-in model
+  until an account admin sets an amount. The account's own model gets no
+  starting amount. `PRELOOP_AGENT_DIRECT_WRITES=true` lets a pause or resume the
+  person named run without a card (off by default).
+  `PRELOOP_AGENT_REQUEST_READING=off` turns off the model reading of the
+  request.
+- Preloop agent: it can take you to a page or form of the New console and fill
+  in part of it. Filled values are marked "Filled by Preloop agent" until you
+  change them. Secrets and server addresses stay empty, an invited address or a
+  budget amount is filled only when you typed it, and nothing is saved until you
+  save the form. Steps are shown one at a time and marked done from the server's
+  own records. The conversation is still there after you connect GitHub and
+  come back.
+- Preloop agent: ask whether Preloop can do something and it answers with a card
+  that says fully, partly or not found, what is missing in your setup and where
+  to go next. The server writes the card after checking the shipped capability
+  list, documentation and API operations.
+- Preloop agent: when Preloop does not do what you need, it can draft a public
+  issue. You review the exact title and text, secrets and private addresses are
+  blocked, and names from your account stay out unless you allow each one. You
+  then post it on GitHub yourself: Preloop opens GitHub's form and sends nothing.
+  Open issue titles are read every six hours to find duplicates.
+  `PRELOOP_AGENT_PUBLIC_ISSUES=false` turns that off, and with it the offer to
+  draft an issue.
+- Preloop agent: it opens with next steps for your account, such as the first
+  rule for agents that have none or a limit for spend that has none, each with
+  the page where you do it. A vague request such as "Pause a flow" gets the
+  flows you can pause and a question, not a refusal. Proposing a missing feature
+  is now something the conversation leads to after a check, not a button.
+- Preloop agent: a form it sends you to opens with the choice already made. New
+  flow opens on the preset, tracker and repository it names, Set up review on the
+  repository, and a budget opens for editing with the limit and warning you typed.
+  In a wide window the form opens beside the answer. You still press the final
+  button.
+- Every iOS alert says `mutable-content: 1`, so the app can hide the text of
+  alerts for accounts the phone is not signed in to. Behind a push proxy, the
+  proxy's own server has to run this version.
 - The [Claude organization guide](https://docs.preloop.ai/guide/clients/claude-organization/)
   explains what Team and Enterprise owners can deliver in one block, which
   extensions Preloop checks and how to remove the setup from a device.
@@ -19,6 +179,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and flow failure pushes respect theirs from now on.
 - The flow failure push opens the newest failed run. Budget pushes carry the
   budget's name, spend, limit and reset time, and every push names its account.
+- New console: **Dismiss** closes an Inbox item without deciding it, on each row
+  of the Inbox and Home, with `E`, or for a selection of any kinds. It never
+  starts, resumes or prompts a session or a run. A waiting agent is told that
+  nobody decided, and a parked run ends as cancelled. The request records who
+  dismissed it, and an old link or Slack message then says so. An agent
+  credential cannot dismiss. API: `POST /api/v1/console/inbox/dismiss`.
+- New console: worker questions and failures that need nobody any more move to a
+  closed **Earlier** group with the reason on each row, and leave the badge and
+  Home. Requests that hold up a live agent come first. When a session ends, its
+  pending permission-hook calls expire with the reason "the session ended".
 - New console: supervised workers that need you are in the Inbox and on Home. A
   worker's question can be answered in the row. The answer goes to the worker
   while it runs, and to the session that started it after that; the row says
@@ -143,6 +313,102 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Preloop agent: a contribution is always published by the person. The shared
+  publishing account, its credit line and its monthly allowance are gone. The
+  limits are per person: one open pull request, two runs a day and three
+  published issues a week. The state of a published issue or pull request is
+  read from GitHub's public data. Hosts that embed the API supply a runner
+  through the contribution host contract in `TESTING.md`; the earlier publisher
+  interface is removed.
+
+- New console: what you type into a rule, agent, approval route, budget, server
+  connection or the account settings is kept in this browser tab. Escape, a
+  click outside, the menu, Back and a refresh keep it, and the form says "Your
+  draft is back." with Start over beside it. Cancel discards it. Only you see
+  it: signing out or another person signing in removes it. Keys, passwords and
+  webhook addresses are never kept.
+- When a session ends while you type, the sign-in page says why, and the same
+  person returns to the same form with the draft.
+- When somebody else saves the same rule or approval route first, the form shows
+  the saved values beside your draft. Continue with yours or take theirs.
+- Write a rule: the tool search lists its results under the field and says how
+  many tools match. Arrow keys and Enter choose one.
+- A question to the Preloop agent no longer waits behind idle conversations. When
+  the account is at its limit of running work, the conversation that has been
+  idle for the longest time closes its workspace. It stays readable and goes on
+  with the next message. Running flows, open turns and open reviews are never
+  stopped for this, and flows queue as before.
+- A question that has to wait says what holds the workspaces, from what the
+  person may see, and offers to end their oldest conversation.
+- The Preloop agent panel shows the day's total beside the amount spent. The
+  reset is shown in local time with its zone. Conversations under Sessions are
+  named by the first words of the question.
+
+- Preloop agent: it answers questions about your repositories, trackers, agents,
+  rules, budgets and flows from your account's facts instead of looking them up
+  first, and says what it is looking up when it has to. A plain question no longer
+  waits for a second model to read it.
+- Preloop agent: a need Preloop covers in part gets the part that works, a plain
+  sentence on what is missing and an offer to propose it. A need outside Preloop
+  gets a short no and the nearest thing Preloop does.
+- A decision is continued exactly once (#3597). A repeated decision on an
+  approval request still returns 400, now with the first `continuation`
+  receipt. A repeated answer to a worker's question returns 200 with the first
+  receipt instead of 409, and sends nothing.
+- A decision resumes or starts a session only for a signed-in person who may
+  already start sessions of that agent, on the machine the session ran on.
+  Chat buttons, one-time links and batch decisions never resume or start one.
+  Flow runs keep their own rules.
+- A decision that nobody took (an approval by timeout or bypass, an AI
+  reviewer) continues nothing, also when a person presses a button just after
+  it. A decision made
+  with an agent's own key or a chat command never resumes or starts a session.
+  Sending a decision to an open session needs the permission to send prompts to
+  agents.
+- An item whose agent asked only for a record of the answer
+  (`continuation.mode: record`) carries no `if_decided`, and its answer
+  resumes or starts nothing.
+- The session that continues is told which words the person typed, which ones
+  Preloop recorded for them, and when the approval route hides the comment.
+- A continued Codex worker runs in the sandbox of the Agent Control plugin
+  (`codex_sandbox_mode`). Under the default it cannot reach Preloop to report;
+  see "Answer a worker's question" in the spawning guide.
+- A worker that `preloop spawn` started in its own process can be resumed after
+  it ended. A subagent that ran inside its parent's process still cannot.
+- An answer to a worker's question is always taken. Where it used to be refused
+  because no session could read it, it is now kept as a note and the row says
+  so. `evidence.can_answer` and `evidence.answer_delivery` follow the plan.
+- An `ask_user` question outside a flow run outlives the wait of the call. When
+  the wait ends, the tool returns `question_open` with the request id. The
+  question stays answerable for 7 days. The same question from the same agent
+  while one is open updates the open one and counts the repeat. The tool's
+  arguments are unchanged.
+- When a session ends, a native call it left waiting stays open while a
+  decision could still resume the session or start a new one in its place.
+- Preloop agent: its reads of session, approval, usage and audit rows carry a
+  member's text only for that member's own sessions. A session row keeps its
+  ids, state, times and links on every read. The title, alias and terminal
+  labels of a session, the question an agent asked and the answer it got are
+  sent only for the person's own sessions, decided from the stored owner. A
+  session's opening prompt and summary and the text a content rule matched are
+  not sent. The agent can read the names of your own sessions again. It does
+  not search or filter session lists by text, and a tool server's address is
+  shown without its path. Tool arguments and audit details stay readable, with
+  credentials masked.
+- The Preloop agent suggests first questions about approvals for risky actions,
+  pull request reviews, token spend and limits, and the agents an account runs.
+- New hosted OpenCode conversations use OpenCode 1.18.32 from a pinned image. A
+  flow that sets `opencode_cli_version` to 1.18.29 keeps it.
+- Models on the New console marks the account default with a chip, offers
+  **Remove default** with a review of what follows it and Undo, and has a
+  checkbox on each of the account's own rows instead of a selection mode.
+  Classic's row menu can remove the default too.
+- `PUT /api/v1/ai-models/{id}` takes an optional `expected_default_model_id`
+  with `is_default`. It answers 409 and changes nothing when the account's
+  default is another one, so Undo never replaces a default chosen meanwhile.
+- `GET /api/v1/auth/api-usage` now excludes new session GETs for approval
+  lists, account gateway summaries, runner notices, approval bypass status
+  and kill switch status. Traffic totals and historical counts are unchanged.
 - **Use Classic** and **New console** build the page again, so no page of one
   console stays inside the other. Unsaved edits, also an unsaved flow draft, are
   asked about first; **Stay** keeps the page and the console.
@@ -415,6 +681,159 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preloop agent: it no longer calls a feature missing when Preloop has it. Before
+  it says "partly" or "not found" it has to search the capability list, the
+  documentation and the API operations, and use or rule out what they return. A
+  turn gives one card, and the card names the missing part.
+- Preloop agent: it knows which features the operator switched off on this server.
+  It says that such a feature is part of Preloop and switched off here, and names
+  the setting that turns it on. On Preloop Cloud it says that the feature is not
+  available on this server.
+- Preloop agent: it knows the classifier detector, which lets your own model judge
+  requests before they go to a public model, and takes you to the form that adds a
+  classifier and to the rule that uses it. The shipped capability list describes
+  many more features by what people ask for.
+- Preloop agent: without a copy of the public issue list the card links to the
+  issue tracker, and the server log says once why the copy is missing.
+- Creating, changing and deleting a rule for model requests is recorded in the
+  audit log.
+- **Test as a caller** now shows the saved policy decision even when shared
+  sign-in is unverified. Open it above the executor’s rules in **Tools** and
+  follow **Review connection in Tools** to check the affected server.
+- Preloop agent: a rule draft carries the tool and the condition you asked for,
+  such as "state is closed". What the rule editor cannot express is named beside
+  **When** and in the answer, so a draft for every call is never silent.
+- Preloop agent: a form that is already open takes the values of the next step.
+  If a different form is open, the panel says so at once and lets you keep it or
+  replace it. After a reload the proposed values are in the form again, or the
+  panel says that the form closed. The card also says when you closed a form.
+- Preloop agent: answers and cards name the buttons a form really has. A request
+  to pause a flow without a name gets the list of running flows, lookup notes
+  are at most one line, and the number of requests waiting for you is the one
+  Home shows. Reports, rule conditions, approvals and review setup are described
+  the same way every time.
+- Preloop agent: the first suggestions follow what you chose on Start or at
+  sign-up. On a day whose amount is used up, "Open Budgets" typed in the panel
+  opens the page.
+- Codex subscription logins survive sleep and lost connections. Preloop renews
+  its copy at half the token's lifetime, also without traffic. A renewal that
+  times out or is refused no longer ends a login whose access token still works.
+  A newer login on the enrolled machine repairs an ended one, and the Codex
+  sidecar and the runner check for that every minute.
+- A model request on a Codex login that ended is answered with 403, not 401. Codex
+  answered each 401 by renewing the login on its machine, which spent a single-use
+  token every time.
+- A new local Codex login reaches Preloop also when Preloop answers slowly or an
+  earlier attempt failed within the last minute. When it did not arrive in time,
+  Codex says so and the upload finishes in the background.
+- The screen with an agent's one-time key no longer closes on Escape or an
+  outside click before the key is copied. Done still closes it.
+- "Finish setup" for a tools-only agent shows its tool endpoint and MCP snippet
+  instead of a model script, and waits for the first tool call.
+  `GET /api/v1/agents/{id}` returns them as `tool_setup` to people who may
+  manage the agent; the key is never part of it.
+- A save that gets no answer keeps you on the same step and says so in plain
+  words instead of "Failed to fetch".
+- A schedule that can never fire, such as 31 February, is refused when a flow is
+  created or its schedule changes, and a flow that has one says so.
+- Dialog steps move the focus to their heading, and closing a dialog returns it
+  to the button that opened it.
+- A tool server's page lists its recorded calls again, also calls recorded
+  before this version, and names held, expired and cancelled calls as such.
+- The Cost tab of a pull request reviewer counts reviews started from CI. An
+  attempt whose review Preloop cannot match says "Cannot count", never "posted
+  no review".
+- A review run shows its verdict and findings under "What it reported" instead
+  of the model's closing notes, which stay under Output and Transcript. The
+  Report tab reads findings kept in the result, and says so when a run stored
+  none instead of drawing an empty table.
+- Retire on several selected flows no longer fails with an error.
+- A request link in Spend > Breakdowns opens Gateway traffic with the same
+  range, agent or flow. `GET /api/v1/account/gateway-usage/requests` and its
+  `/count` take `agent_id` and `flow_id`.
+- A person's page lists calls made through a signed-in app or a personal key. An
+  agent added with a key is no longer shown as waiting for its first call after
+  a call worked.
+- After Stop during the start of a conversation, the Preloop agent has its tools
+  again in the next turn.
+- A tool call that the model wrote out as text is no longer shown as an answer.
+  What it said before the call is kept; otherwise the turn fails and can be
+  asked again.
+- Start: Send stays off until it is known that the day has room for a question.
+- The Preloop agent counts agents and flows the way Home does, and says when a
+  number leaves out decommissioned agents or presets.
+- The Preloop agent no longer says that a form is open. The console opens it and
+  the card shows it.
+- A message to the Preloop agent no longer waits up to 30 seconds when the
+  workspace's own request for it gets lost. It asks again after five.
+- Preloop agent: an answer counts toward the day's amount at what it cost. Some
+  answers on the built-in model were counted at the most they could have cost,
+  so the day was used up after a few questions.
+- Preloop agent: a question that fails or is refused no longer ends the
+  conversation. The answers stay, and "Ask again" works in place. A message the
+  day's amount cannot cover is refused at once instead of after waiting in line.
+- Preloop agent: when the day's amount is used up, the conversation, pages and
+  forms stay in reach. The panel, Find and Start say when it resets in your time
+  and how to continue with your own model. The amounts shown are read again after
+  each answer.
+- Preloop agent: a setup question no longer stops at the limit of model requests.
+  At the limit the agent says what it found and what to do next.
+- An answer to a waiting question is no longer lost when the caller
+  disconnects (#3597). The question stays open and its answer is delivered to
+  the session that asked or to the one that continues its work.
+- Hosted conversations no longer wait about 30 seconds on every start. OpenCode
+  never answers a request it receives while it boots, and the runtime waited for
+  that answer. Starts also no longer download OpenCode or its plugin package.
+- The Preloop agent's panel no longer goes blank while the agent works.
+- New console, findings of a full walk through every page:
+  - A tab that was open during a deploy opens the page you asked for with the new
+    version, instead of "This page could not load". When something is typed and not
+    sent, it leaves the reload to you. The Helm chart can also keep the previous
+    version's files available (`console.previousImage`).
+  - Inbox: an expired call offers a blank rule for its tool. A vote is shown apart
+    from the outcome, and says when it came after the deadline. A worker's question
+    names who reads the answer, above the answer. **Mark as handled for everyone**
+    says whom it affects. Requests, problems and discoveries are counted apart.
+  - A run that hit a limit names the same limit in Inbox, Runs, the flow and the
+    run. CI failure runs name the project, branch and job. A run's effort, short
+    reference and model routing receipt are above its timeline.
+  - Spend and sessions: refused requests no longer count as missing a price, a reply
+    covered by a subscription says so, and tables keep their place while amounts
+    load. A budget whose agent or model is gone says so instead of linking to an
+    error.
+  - Models, extensions, devices and delivery reports say what each count covers:
+    failing or acknowledged, on devices or only reported, known or reporting, and
+    how many repositories a failed week was for.
+  - Delivery on Home names and links each output. An agent's recent cases read as in
+    the Inbox, with **Auto-approved** where nobody looked.
+  - Approval routes that share a name show who is asked, where and for how long.
+  - Tables show whole triggers, devices and owners. Audit filters have room for
+    their values. **More** opens beside its button. Setup and rule forms use one
+    kind of dropdown, and **Connection setup** is on the Tools page.
+  - Phone: agents show when they were seen and their cost, sessions open on the
+    conversation, and Home shows the whole name of the live task.
+- The Preloop agent answers again on the built-in model. A model request that
+  fails or loses its client no longer holds the person's daily amount for the
+  rest of the day. A request holds what it can cost itself instead of the
+  model's largest possible request, and its answer is limited to 8,192 tokens.
+- When the model refuses or cannot be reached, the agent's turn ends within
+  seconds and says why and what to do next. The panel reports a used-up day
+  before Send, with the time it resets.
+- Activity on Home answers quickly for an account with a very large audit log,
+  for every period, filter, agent and further page. Each of these used to read
+  every event of the period first. The upgrade builds two indexes on the audit
+  log without blocking writes.
+- Console: state pills on **Agents**, **Connections**, **Rules** and a session's
+  held calls are tints like the pills on every other page, not solid colour. A
+  pill needs no class for that. Only a pill that asks by name stays solid.
+- New console: the dropdowns of the **Usage** and **Activity** sections on Home,
+  of the **Spend** chart and of settings toolbars have the console's border and
+  arrow, not the browser's, beside the styled dropdowns of the same page.
+- The console writes out characters that hide text or turn it around, such as
+  `\u{202E}`, in every text of a call: tool, arguments, summary, question,
+  options, agent and its reasoning. Pushes did so already. The Inbox, the
+  approval pages, the session, the audit log and the rule editor all show the
+  same. Answers, copies and rules keep the text as it came.
 - An agent can no longer hide part of a call from the person who approves it. A
   call with an argument name that Preloop reserves (`_preloop_*` and a few
   others) is refused with a message that names the argument. An `is_question`
@@ -622,6 +1041,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The account menu no longer goes missing after Home loads.
 - **Your plan** counts the steps an account has already done, also when it has
   several servers or flows and none was chosen for the plan.
+- Built-in Preloop agent: a default model on the account's own key needs no
+  price and has no daily cap, and the agent can be turned on without one. The
+  daily limit counts only what the server pays: the built-in model, and an own
+  model that uses the server's cloud credentials. Budgets the
+  account sets itself still apply. A call without a price shows an unknown cost,
+  not zero.
+- Built-in Preloop agent: when the account's own default model cannot be used,
+  for example because it has no key, the agent uses the built-in model where the
+  server offers one. The panel says before the first Send that the account
+  allowance pays and why the account's default was passed over. A default that
+  works is still used first.
 - Built-in Preloop agent: its model and tool calls work again. They were refused
   with 401 because the check of the agent's own key could not see the private
   conversation the key belongs to. Other people still cannot read it.
@@ -945,6 +1375,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A worker that connects late after an upgrade no longer logs "Plugin status
   reporting unavailable" as an error. It retries after five seconds, and logs
   one error with the kind of failure when the outage lasts.
+- An operator note sent through the model gateway now stays in the agent's
+  conversation. The gateway added it to one request only, so the agent saw it for
+  a single model call, or never when a title, search, compaction or subagent
+  request took it. It is now repeated at the same place in every later request of
+  the main conversation. The receipt says `delivered` only after a model answered
+  a request that carried the note; a failed request makes it `pending` again. The
+  new receipt field `delivery_request_kind` names the conversation that got it.
 
 ### Added
 
@@ -1011,6 +1448,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Error reports no longer contain sign-ins. Session tokens, API keys, gateway and
+  flow tokens, and the values of `Authorization`, `Cookie` and `X-*` credential
+  headers are removed from every part of a report, whatever name they are stored
+  under. Local variables and all other fields are still reported.
+- A tool of an agent or an MCP server that is itself named `ask_user` is an
+  approval, not a question, in the API, the console, chat and push. The API
+  sends it as `agent/ask_user` or `mcp/ask_user`, with the real name in
+  `called_name`. Webhooks keep the real name in `tool_name` and add
+  `called_name`.
+- An `input_schema` argument is an answer form only when Preloop's own `ask_user`
+  or `request_approval` sends it. On any other call it is shown as an argument,
+  and the call can be approved from a row, from an alert and at timeout.
+- `preloop answer` refuses a request that is not a question. Any text used to
+  approve the call.
 - Helm nginx returns 404 for common scanner paths such as `/.env`, `/.git`,
   and `/wp-admin` instead of the console single-page app.
 

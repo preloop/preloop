@@ -1,3 +1,4 @@
+import { visibleLine } from '../utils/visible-text';
 import './approval-request-content';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -31,7 +32,10 @@ function callLabel(args: Record<string, unknown>): string {
   return shortValue(
     values
       .slice(0, 2)
-      .map(([k, v]) => k + ' ' + shortValue(String(v), 24))
+      .map(
+        ([k, v]) =>
+          visibleLine(k) + ' ' + shortValue(visibleLine(String(v)), 24)
+      )
       .join(' · ') || 'Recorded call',
     60
   );

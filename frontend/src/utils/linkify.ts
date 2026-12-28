@@ -1,3 +1,4 @@
+import { visibleText } from './visible-text';
 import { html, type TemplateResult } from 'lit';
 
 /**
@@ -23,7 +24,10 @@ export function safeHttpUrl(candidate: string): string | null {
   }
 }
 
-/** Split text into string parts and link templates, in order. */
+/**
+ * Split text into string parts and link templates, in order. Hidden characters
+ * are written out in what is read; the link still opens the address as sent.
+ */
 export function linkify(text: string): Array<string | TemplateResult> {
   const parts: Array<string | TemplateResult> = [];
   let last = 0;
@@ -41,12 +45,14 @@ export function linkify(text: string): Array<string | TemplateResult> {
     }
     const href = safeHttpUrl(raw);
     if (!href) continue;
-    if (start > last) parts.push(text.slice(last, start));
+    if (start > last) parts.push(visibleText(text.slice(last, start)));
     parts.push(
-      html`<a href=${href} target="_blank" rel="noopener noreferrer">${raw}</a>`
+      html`<a href=${href} target="_blank" rel="noopener noreferrer"
+        >${visibleText(raw)}</a
+      >`
     );
     last = start + raw.length;
   }
-  if (last < text.length) parts.push(text.slice(last));
+  if (last < text.length) parts.push(visibleText(text.slice(last)));
   return parts;
 }

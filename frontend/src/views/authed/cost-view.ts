@@ -1,3 +1,5 @@
+import '../../components/allowance-notice';
+import { feeDetails, feeComparison, feeStyles } from './subscription-fees';
 import '../../components/page-filters';
 import { pageFrameStyles } from '../../styles/page-frame';
 import '../../components/conversation-activity';
@@ -227,6 +229,7 @@ type AgentGroupRow = {
 
 // Aggregated row for the Users tab (grouped sessions by resolved owner).
 type UserGroupRow = {
+  fees?: number;
   username: string;
   requests: number;
   /** The in/out/cache split behind the row, or null when unmeasured. */
@@ -323,6 +326,10 @@ function spendPart(): SpendPart | undefined {
   );
   return panel && panel in SPEND_PARTS ? (panel as SpendPart) : undefined;
 }
+
+/** What the Agents breakdown adds up, said before and after its rows load. */
+const ATTRIBUTION_NOTE =
+  'Estimated gateway cost by flow, agent or principal. Unmatched requests stay separate.';
 
 @customElement('cost-view')
 export class CostView extends AuthedElement {
@@ -555,6 +562,7 @@ export class CostView extends AuthedElement {
   }
 
   static styles = [
+    feeStyles,
     investigationStyles,
     tableScrollStyles,
     [
@@ -738,6 +746,13 @@ export class CostView extends AuthedElement {
           gap: var(--sl-spacing-medium);
         }
 
+        .metric-grid.subscription-usage {
+          grid-template-columns: repeat(
+            auto-fit,
+            minmax(min(100%, 210px), 1fr)
+          );
+        }
+
         .subscription-usage-heading {
           grid-column: 1 / -1;
           color: var(--sl-color-neutral-700);
@@ -790,6 +805,13 @@ export class CostView extends AuthedElement {
         /* Room for a few rows, so the totals below stay where they are. */
         .chosen-above [data-section][aria-busy='true'] {
           min-height: 23rem;
+        }
+        /* The export button arrives with the rows and must not push them. */
+        .chosen-above .investigation:has(+ .breakdown-part) {
+          min-height: var(--sl-input-height-small);
+        }
+        .chosen-above > .tab-panel-body {
+          padding: var(--sl-spacing-medium) 0;
         }
         @media (min-width: 768px) {
           .analytics-card:has(.chosen-above) {
@@ -860,6 +882,23 @@ export class CostView extends AuthedElement {
           display: grid;
           grid-template-columns: 1fr;
           gap: var(--sl-spacing-medium);
+        }
+
+        /* The button belongs to the two fields: it stands beside them. */
+        .connection-form {
+          grid-template-columns: minmax(10rem, 14rem) minmax(14rem, 26rem) auto;
+          align-items: end;
+          justify-content: start;
+          margin-top: var(--sl-spacing-medium);
+        }
+        @media (max-width: 767px) {
+          .connection-form {
+            grid-template-columns: 1fr;
+            justify-content: stretch;
+          }
+          .connection-form sl-button {
+            justify-self: start;
+          }
         }
 
         .empty {
@@ -2113,6 +2152,12 @@ export class CostView extends AuthedElement {
         >
       </div>`;
     }
+    if (
+      this.section === 'breakdowns' &&
+      section === this.activeTab &&
+      section in this.pendingTables
+    )
+      return this.renderPendingBreakdown(section);
     return html`<div
       data-section=${section}
       role="status"
@@ -2120,6 +2165,38 @@ export class CostView extends AuthedElement {
       aria-busy="true"
     >
       <sl-spinner></sl-spinner> Loading ${section}…
+    </div>`;
+  }
+
+  /** The breakdowns drawn as one table, with that table's own headers. */
+  private readonly pendingTables: Record<
+    string,
+    { table: () => ListTable<any>; label: string }
+  > = {
+    agents: { table: () => this.agentTable, label: 'Spend by agent' },
+    models: { table: () => this.modelTable, label: 'Spend by model' },
+    tools: { table: () => this.toolTable, label: 'Tool schema cost' },
+    users: { table: () => this.userTable, label: 'Spend by user' },
+  };
+
+  /**
+   * A breakdown before its rows: the table it is about to be, with its headers
+   * and room for rows, so nothing appears out of an empty card.
+   */
+  private renderPendingBreakdown(section: string) {
+    const { table, label } = this.pendingTables[section];
+    return html`<div
+      class="tab-panel-body"
+      data-section=${section}
+      aria-busy="true"
+    >
+      ${
+        section === 'agents'
+          ? html`<div class="investigation">${ATTRIBUTION_NOTE}</div>
+              <h3 class="breakdown-part">Agents</h3>`
+          : nothing
+      }
+      ${this.renderSpendTable(table(), [], label, section, true)}
     </div>`;
   }
 
@@ -2698,19 +2775,38 @@ export class CostView extends AuthedElement {
     const projectedPeriodCost = this.getProjectedPeriodCost();
     return html`
       <div class="metric-grid" role="region" aria-label="Cost summary metrics">
+        ${
+          summary?.subscription_fees
+            ? html`<div class="metric-card">
+                <div class="metric-label">Total cost</div>
+                <div class="metric-value">
+                  ${formatUsd(summary.total_cost ?? summary.estimated_cost + summary.subscription_fees.total)}
+                </div>
+                <div class="metric-detail">
+                  ${formatUsd(summary.estimated_cost)} metered +
+                  ${formatUsd(summary.subscription_fees.total)} fees
+                </div>
+              </div>`
+            : nothing
+        }
         <div class="metric-card">
           <div class="metric-label">
             ${
-              !this.digestPeriod &&
-              (this.renderedRange ?? this.selectedRange) === 'this-month'
-                ? 'Month to date'
-                : `$ est. · ${this.rangeChipLabel()}`
+              summary?.subscription_fees
+                ? 'Metered spend'
+                : !this.digestPeriod &&
+                    (this.renderedRange ?? this.selectedRange) === 'this-month'
+                  ? 'Month to date'
+                  : `$ est. · ${this.rangeChipLabel()}`
             }
           </div>
           <div class="metric-value">
             ${html`<span title=${formatUsdExact(summary?.estimated_cost)}>${formatUsd(summary?.estimated_cost)}</span>`}
           </div>
-          <div class="metric-detail">${this.spendComparisonDetail()}</div>
+          <div class="metric-detail">
+            ${this.spendComparisonDetail()}
+            ${summary?.subscription_fees ? 'Budgets apply to metered spend.' : nothing}
+          </div>
         </div>
         <div class="metric-card">
           <div class="metric-label">Requests · ${this.rangeChipLabel()}</div>
@@ -2760,13 +2856,25 @@ export class CostView extends AuthedElement {
   }
 
   /**
-   * Subscription workload stays apart from marginal API spend (#1401): its
-   * spend is $0, the API-equivalent figure is an estimate, and billed
-   * subscription dollars are not tracked, so they are shown as unavailable.
+   * Show fees even when there were no subscription requests in this period.
    */
   private renderSubscriptionUsage() {
-    const block = this.summary?.subscription_usage;
-    if (!block?.request_count) return nothing;
+    const fees = this.summary?.subscription_fees;
+    const block = this.summary?.subscription_usage ?? {
+      request_count: 0,
+      total_tokens: 0,
+      prompt_tokens: 0,
+      completion_tokens: 0,
+      coverage: null,
+      covered_requests: 0,
+      api_equivalent_cost: null,
+    };
+    if (
+      !block.request_count &&
+      !fees?.by_subscription.length &&
+      !fees?.unpriced.length
+    )
+      return nothing;
     const coverage =
       block.coverage === null || block.coverage === undefined
         ? 'unknown'
@@ -2777,9 +2885,7 @@ export class CostView extends AuthedElement {
         role="region"
         aria-label="Subscription workload"
       >
-        <div class="subscription-usage-heading">
-          Subscription workload · not included in spend above
-        </div>
+        <div class="subscription-usage-heading">Subscription workload</div>
         <div class="metric-card">
           <div class="metric-label">Subscription requests</div>
           <div
@@ -2813,13 +2919,14 @@ export class CostView extends AuthedElement {
             of ${this.formatNumber(block.request_count)} requests carry an
             estimate
           </div>
+          ${feeComparison(block.api_equivalent_cost, fees)}
         </div>
-        <div class="metric-card" data-testid="subscription-billed">
-          <div class="metric-label">Billed subscription cost</div>
-          <div class="metric-value">Not tracked</div>
-          <div class="metric-detail">
-            No provider billing source; not derived from tokens
+        <div class="metric-card" data-testid="subscription-fees">
+          <div class="metric-label">Subscription fees</div>
+          <div class="metric-value">
+            ${fees ? formatUsd(fees.total) : 'Unavailable'}
           </div>
+          ${fees ? feeDetails(fees) : nothing}
         </div>
       </div>
     `;
@@ -3283,6 +3390,25 @@ export class CostView extends AuthedElement {
       existing.cost += session.estimated_cost || 0;
       groups.set(owner, existing);
     }
+    const fees = this.summary?.subscription_fees;
+    for (const user of fees?.by_user ?? []) {
+      const username = user.name || user.user_id;
+      const row = groups.get(username) ?? {
+        username,
+        requests: 0,
+        tokenUsage: null,
+        cost: 0,
+      };
+      groups.set(username, { ...row, fees: user.amount });
+    }
+    if (fees?.unassigned)
+      groups.set('unassigned-seats', {
+        username: 'Unassigned seats',
+        requests: 0,
+        tokenUsage: null,
+        cost: 0,
+        fees: fees.unassigned,
+      });
     return [...groups.values()];
   }
 
@@ -3893,7 +4019,7 @@ export class CostView extends AuthedElement {
           organization <strong>admin</strong> API key (not an inference key);
           the key is stored encrypted and never shown again.
         </sl-alert>
-        <div class="form-grid" style="margin-top: var(--sl-spacing-medium);">
+        <div class="form-grid connection-form">
           <sl-select
             label="Provider"
             .value=${this.connectionProvider}
@@ -4250,7 +4376,8 @@ export class CostView extends AuthedElement {
     table: ListTable<T>,
     rows: T[],
     label: string,
-    noun: string
+    noun: string,
+    loading = false
   ) {
     table.data = rows;
     return html`
@@ -4258,10 +4385,14 @@ export class CostView extends AuthedElement {
         table,
         searchPlaceholder: `Search ${noun}`,
         searchLabel: `Search ${label.toLowerCase()}`,
-        count: `${table.totalRows ?? rows.length} ${noun}`,
+        count: loading
+          ? `Loading ${noun}…`
+          : `${table.totalRows ?? rows.length} ${noun}`,
       })}
       <div class="analytics-table-wrap">
         <data-table
+          ?loading=${loading}
+          .skeletonRows=${8}
           .table=${table}
           .rows=${table.rows}
           .stickyHeader=${false}
@@ -4378,8 +4509,7 @@ export class CostView extends AuthedElement {
                   @click=${this.exportAttribution}
                   >Export all attribution (JSON)</sl-button
                 >
-                Estimated gateway cost by flow, agent or principal. Unmatched
-                requests stay separate.
+                ${ATTRIBUTION_NOTE}
               </div>`
             : nothing
         }
@@ -4656,6 +4786,13 @@ export class CostView extends AuthedElement {
           html`<span title=${formatUsdExact(r.cost)}
             >${formatUsd(r.cost)}</span
           >`,
+      },
+      {
+        key: 'fees',
+        label: 'Subscription fees',
+        numeric: true,
+        value: (r) => r.fees ?? 0,
+        cell: (r) => formatUsd(r.fees ?? 0),
       },
     ];
   }
@@ -5644,6 +5781,7 @@ export class CostView extends AuthedElement {
           headerText="Spend"
           description="Estimated gateway spend by attribution. Imported GitHub Copilot and Claude Code usage is separate. Check reconciliation for billed amounts."
         ></view-header>
+        <allowance-notice></allowance-notice>
         ${body} ${this.renderDialogs()}
       </div>
     `;
@@ -5668,6 +5806,7 @@ export class CostView extends AuthedElement {
             >Set a budget</sl-button
           >
         </view-header>
+        <allowance-notice always></allowance-notice>
         <spend-console .canManageBudgets=${canBudget}></spend-console>
       </div>
     `;
@@ -5682,10 +5821,18 @@ export class CostView extends AuthedElement {
         : !this.summary && !(part === 'imports' && this.currentPeriod)
           ? this.error || !this.loading
             ? nothing
-            : html`<div class="loading-state" role="status" aria-busy="true">
-                <sl-spinner></sl-spinner>
-                <span>Loading ${title.toLowerCase()}…</span>
-              </div>`
+            : part === 'breakdowns' && this.activeTab in this.pendingTables
+              ? html`<div class="main-column">
+                  <sl-card class="analytics-card"
+                    ><div class="chosen-above">
+                      ${this.renderPendingBreakdown(this.activeTab)}
+                    </div></sl-card
+                  >
+                </div>`
+              : html`<div class="loading-state" role="status" aria-busy="true">
+                  <sl-spinner></sl-spinner>
+                  <span>Loading ${title.toLowerCase()}…</span>
+                </div>`
           : html`<div
               class="results ${updating ? 'is-updating' : ''}"
               aria-busy=${updating ? 'true' : 'false'}

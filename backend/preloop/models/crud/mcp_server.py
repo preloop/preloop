@@ -43,6 +43,81 @@ def is_call_error(last_error: str | None) -> bool:
     )
 
 
+#: The secret field of each authentication type with one shared credential.
+_SHARED_SECRETS = {"bearer": "token", "api_key": "api_key", "basic": "password"}
+
+#: Every place a REST API service may keep a secret, by authentication type.
+_REST_SECRETS = {
+    "bearer": ("token",),
+    "api_key": ("api_key",),
+    "basic": ("password", "basic_credentials"),
+}
+
+
+def is_rest(transport: Any) -> bool:
+    """Whether the server row is a REST API service."""
+    from preloop.models.schemas.rest_api import REST_TRANSPORT
+
+    return bool(transport == REST_TRANSPORT)
+
+
+def _member_auth_types(rest: bool) -> set[str]:
+    """Authentication types a member can supply their own credential for."""
+    return {"bearer", "api_key", "basic" if rest else "oauth"}
+
+
+def check_rest_settings(transport: Any, auth_type: Any, config: Any) -> bool:
+    """Keep REST-only settings off MCP servers and the reverse.
+
+    Args:
+        transport: Transport the server will have.
+        auth_type: Authentication type it will have.
+        config: Authentication settings it will have.
+
+    Returns:
+        Whether this is a REST API service.
+
+    Raises:
+        MCPServerAuthConfigError: If the combination cannot work.
+    """
+    from preloop.models.schemas.rest_api import REST_AUTH_TYPES, is_blocked_header
+
+    config = config if isinstance(config, dict) else {}
+    if not is_rest(transport):
+        if auth_type == "basic" or config.get("key_in") == "query":
+            raise MCPServerAuthConfigError(
+                "Basic authentication and query keys work only with a REST API."
+            )
+        return False
+    if (auth_type or "none") not in REST_AUTH_TYPES:
+        raise MCPServerAuthConfigError(
+            "A REST API uses no authentication, a bearer token, an API key or basic."
+        )
+    if config.get("introspection") is not None:
+        raise MCPServerAuthConfigError(
+            "Grant introspection is not available for a REST API."
+        )
+    if auth_type == "api_key":
+        where = config.get("key_in", "header")
+        name = config.get("key_name", "X-API-Key")
+        if where not in {"header", "query"}:
+            raise MCPServerAuthConfigError("key_in must be header or query.")
+        if not isinstance(name, str) or not re.fullmatch(
+            r"[A-Za-z0-9_][A-Za-z0-9_.\[\]-]{0,127}"
+            if where == "query"
+            else r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}",
+            name,
+        ):
+            raise MCPServerAuthConfigError("Enter a valid name for the API key.")
+        if (
+            where == "header"
+            and name.lower() != "authorization"
+            and is_blocked_header(name)
+        ):
+            raise MCPServerAuthConfigError("Choose a dedicated authentication header.")
+    return True
+
+
 class CRUDMCPServer(CRUDBase[models.MCPServer]):
     """CRUD operations for MCPServer model."""
 
@@ -122,9 +197,12 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
     ) -> models.MCPServer:
         """Create with OAuth material protected by the existing secret backend."""
         values = dict(obj_in)
+        rest = check_rest_settings(
+            values.get("transport"), values.get("auth_type"), values.get("auth_config")
+        )
         if values.get("connection_mode") == "per_member" and values.get(
             "auth_type"
-        ) not in {"bearer", "api_key", "oauth"}:
+        ) not in _member_auth_types(rest):
             raise MCPServerAuthConfigError(
                 "Choose OAuth, bearer token or API key for member sign-in."
             )
@@ -188,7 +266,14 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         old_header = server.agent_key_header
         mode = changes.get("connection_mode", old_mode)
         auth_type = changes.get("auth_type", old_type)
-        if mode == "per_member" and auth_type not in {"bearer", "api_key", "oauth"}:
+        transport = changes.get("transport") or old_transport
+        rest = is_rest(transport)
+        if rest != is_rest(old_transport):
+            raise MCPServerAuthConfigError(
+                "A REST API service and an MCP server cannot be converted into each "
+                "other. Add a new one instead."
+            )
+        if mode == "per_member" and auth_type not in _member_auth_types(rest):
             raise MCPServerAuthConfigError(
                 "Choose OAuth, bearer token or API key for member sign-in."
             )
@@ -197,10 +282,7 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
                 raise MCPServerAuthConfigError(
                     "Complete administrator OAuth sign-in to switch to Shared connection."
                 )
-            field = {
-                "bearer": "token",
-                "api_key": "api_key",
-            }.get(auth_type)
+            field = _SHARED_SECRETS.get(auth_type)
             explicit = merge_auth_config(changes.get("auth_config"), None) or {}
             if not field or not explicit.get(field):
                 raise MCPServerAuthConfigError(
@@ -226,6 +308,19 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         )
         if invalid:
             raise MCPServerAuthConfigError(invalid)
+        if rest or "auth_type" in obj_in or "auth_config" in obj_in:
+            check_rest_settings(transport, auth_type, next_config)
+        if rest:
+            next_config = self._without_other_secrets(auth_type, next_config)
+            if "url" in changes:
+                changes["url"] = self._check_rest_address(
+                    old_url,
+                    changes["url"],
+                    mode,
+                    auth_type,
+                    obj_in.get("auth_config"),
+                    config,
+                )
         # A new discovery token does not change a member's provider account.
         binding_fields = (
             "issuer",
@@ -236,6 +331,7 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             "scope",
             "scopes",
             "resource",
+            "key_in",
             "key_name",
             "authorization_params",
             "token_endpoint_auth_method",
@@ -322,7 +418,7 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
                 if "auth_config" in obj_in
                 else None
             )
-        elif "auth_config" in obj_in:
+        elif rest or "auth_config" in obj_in:
             server.auth_config = next_config
         if commit:
             db.commit()
@@ -330,6 +426,75 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             db.flush()
         db.refresh(server)
         return server
+
+    @staticmethod
+    def _without_other_secrets(auth_type: str | None, config: Any) -> Any:
+        """Forget secrets that the authentication type does not use.
+
+        A secret that stayed behind would skip the address check below and come
+        back into use when the type is changed back.
+        """
+        if not isinstance(config, dict):
+            return config
+        used = _REST_SECRETS.get(auth_type or "none", ())
+        unused = {
+            field for fields in _REST_SECRETS.values() for field in fields
+        }.difference(used)
+        return {key: value for key, value in config.items() if key not in unused}
+
+    @staticmethod
+    def _check_rest_address(
+        old_url: str,
+        url: str,
+        mode: str,
+        auth_type: str,
+        incoming: Any,
+        stored: Any,
+    ) -> str:
+        """Require the credential again when a REST API moves to another host.
+
+        Someone who may edit the service but not read its credential could
+        otherwise have it sent to an address of their choice.
+
+        Args:
+            old_url: Address the service has.
+            url: Address it will have.
+            mode: Connection mode it will have.
+            auth_type: Authentication type it will have.
+            incoming: Authentication settings of the request, if any.
+            stored: Authentication settings it has.
+
+        Returns:
+            The normalized new address.
+
+        Raises:
+            MCPServerAuthConfigError: If the address is refused or a stored
+                secret would be used with it.
+        """
+        from preloop.services.rest_api.errors import RestApiError
+        from preloop.services.rest_api.network import normalize_base_url, origin
+
+        try:
+            url = normalize_base_url(url)
+            moved = origin(url) != origin(old_url)
+        except RestApiError as error:
+            raise MCPServerAuthConfigError(str(error)) from None
+        fields = _REST_SECRETS.get(auth_type, ())
+        if (
+            not moved
+            or mode != "shared"
+            or not any((stored or {}).get(field) for field in fields)
+        ):
+            return url
+        from preloop.utils.redaction import REDACTED_STRING
+
+        sent = incoming if isinstance(incoming, dict) else {}
+        values = [sent[field] for field in fields if sent.get(field)]
+        if not values or REDACTED_STRING in values:
+            raise MCPServerAuthConfigError(
+                "Enter the credential again to use it with another address."
+            )
+        return url
 
     def get(
         self,

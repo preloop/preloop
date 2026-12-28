@@ -61,7 +61,7 @@ REPO = Path(__file__).resolve().parents[2]
 class ProbeAgent(CodexAgent):
     """Exercise production provisioning/script hooks without invoking a model."""
 
-    async def _init_kubernetes_clients(self) -> None:
+    async def _init_kubernetes_clients(self, job_name: str | None = None) -> None:
         """Never fall back to an operator context, including after-import env changes."""
         if self._k8s_initialized:
             return

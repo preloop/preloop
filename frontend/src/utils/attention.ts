@@ -1,3 +1,4 @@
+import { visibleLine } from './visible-text';
 import {
   SESSION_SUMMARIES_HREF,
   type SessionSummarySetting,
@@ -38,6 +39,7 @@ import {
   failureCategoryBreakdown,
   failureCategoryLabel,
   plainFailure,
+  runCause,
 } from './failure-category';
 import { isAbandoned, NO_LONGER_WAITING } from './approvals';
 import { sessionBelongsToAgent } from './agent-display';
@@ -354,6 +356,7 @@ export interface AttentionFlowExecution {
   trigger_subject_url?: string | null;
   /** One of the closed failure vocabulary (#361), on failed runs only. */
   failure_category?: string | null;
+  failure_cause?: string | null;
 }
 
 export interface AttentionInputs {
@@ -528,8 +531,9 @@ function approvalItems(
         !approval.my_decision
     )
     .map((approval) => {
-      const subject =
-        approval.summary || callLabel(approval) || 'Approval request';
+      const subject = visibleLine(
+        approval.summary || callLabel(approval) || 'Approval request'
+      );
       const title = approval.is_question ? `Question: ${subject}` : subject;
       // The server-resolved name first: `managed_agent_name` is denormalized
       // and empty on rows whose agent was only ever known by its id.
@@ -1076,10 +1080,8 @@ function flowItems(
     // confirmation" is a different morning than "5 failed: 5 runner conflict".
     // Empty on servers that do not categorise, and the sentence falls back to
     // the count it had before.
-    const breakdown = failureCategoryBreakdown(
-      runs.map((run) => run.failure_category)
-    );
-    const singleCategory = failureCategoryLabel(latest.failure_category);
+    const breakdown = failureCategoryBreakdown(runs.map(runCause));
+    const singleCategory = failureCategoryLabel(runCause(latest));
     const detail =
       runs.length === 1
         ? joinReasons([
@@ -1117,7 +1119,7 @@ function flowItems(
         errorMessage: (run.error_message || '').trim(),
         subject: run.trigger_subject || null,
         subjectUrl: run.trigger_subject_url || null,
-        failureCategory: run.failure_category || null,
+        failureCategory: runCause(run),
       };
     });
 

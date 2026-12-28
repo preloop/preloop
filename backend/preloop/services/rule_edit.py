@@ -587,7 +587,65 @@ def _tool_dump(tool: ToolDefinition) -> Any:
 # ----------------------------------------------------------------------
 
 
-def _decide(document: PolicyDocument, key: ToolKey, args: Dict[str, Any]) -> str:
+def _example_context(
+    document: PolicyDocument,
+    key: ToolKey,
+    args: Dict[str, Any],
+    inventory: ToolInventory | None,
+) -> Dict[str, Any]:
+    """Build inspection bindings from the candidate's actual route, never its args."""
+    from preloop.services.code_call_profiles import (
+        InspectionProfile,
+        inspect_arguments,
+        inspection_root,
+        resolve_profile,
+    )
+    from preloop.services.policy_evaluator import EXTRA_BINDINGS_KEY
+    from preloop.services.sql_inspection import SQL_TOOLS, sql_profile
+
+    if not inventory:
+        return {}
+    server, route = inventory.find(*key)
+    if not server or not route or route.shadowed:
+        return {}
+    tool = next((t for t in document.tools or [] if tool_key(t) == key), None)
+    if not tool:
+        return {}
+    # As in the policy loader, a supplied custom_config replaces the route settings.
+    settings = tool.custom_config or {}
+    name, schema = route.upstream_name, route.input_schema
+    profile: InspectionProfile | None
+    if (
+        name in SQL_TOOLS
+        or "sql_inspection" in settings
+        or (not settings and route.sql_setting is not None)
+    ):
+        profile = sql_profile(
+            name,
+            schema,
+            settings.get("sql_inspection") if settings else route.sql_setting,
+        )
+    else:
+        profile = resolve_profile(
+            server.url,
+            name,
+            schema,
+            settings.get("code_inspection") if settings else route.inspection_setting,
+        )
+    binding = inspect_arguments(profile, args)
+    if profile is None or binding is None:
+        return {}
+    return {EXTRA_BINDINGS_KEY: {inspection_root(profile): binding}}
+
+
+def _decide(
+    document: PolicyDocument,
+    key: ToolKey,
+    args: Dict[str, Any],
+    inventory: ToolInventory | None = None,
+    *,
+    context: Dict[str, Any] | None = None,
+) -> str:
     """The action the evaluator takes for one call under ``document``."""
     from preloop.services.policy.loader import _detect_condition_type
     from preloop.services.policy_evaluator import _evaluate_loaded_access_rules
@@ -629,7 +687,9 @@ def _decide(document: PolicyDocument, key: ToolKey, args: Dict[str, Any]) -> str
         tool_config=config,
         tool_name=tool.name,
         tool_args=args,
-        context={},
+        context=context
+        if context is not None
+        else _example_context(document, key, args, inventory),
         account_id=uuid.UUID(int=0),
         user_id=None,
         execution_id=None,
@@ -727,7 +787,11 @@ def check_amount_omissions(
                     break
 
 
-def _touches(conditions: Sequence[ToolCondition], args: Dict[str, Any]) -> bool:
+def _touches(
+    conditions: Sequence[ToolCondition],
+    args: Dict[str, Any],
+    context: Dict[str, Any] | None = None,
+) -> bool:
     """True when one of ``conditions`` matches the call (or cannot be read)."""
     from preloop.services.policy.loader import _detect_condition_type
     from preloop.services.policy_evaluator import _evaluate_rule_condition
@@ -738,7 +802,8 @@ def _touches(conditions: Sequence[ToolCondition], args: Dict[str, Any]) -> bool:
                 condition.expression,
                 _detect_condition_type(condition.expression),
                 args,
-                {},
+                context or {},
+                action=_action(condition),
             ):
                 return True
         except Exception:
@@ -779,18 +844,24 @@ def run_examples(
         One check per example call.
     """
     checks: List[ExampleCheck] = []
-    source = scope.server.name.lower() if scope.server else "mcp"
-    for example in scope.server.examples() if scope.server else []:
+    if scope.server is None:
+        return checks
+    source = scope.server.name.lower()
+    inventory = ToolInventory(servers={scope.server.name: scope.server})
+    for example in scope.server.examples():
         key = (source, example.tool)
-        before = _decide(current, key, example.args)
-        after = _decide(proposed, key, example.args)
+        previous = _example_context(current, key, example.args, inventory)
+        candidate = _example_context(proposed, key, example.args, inventory)
+        before = _decide(current, key, example.args, context=previous)
+        after = _decide(proposed, key, example.args, context=candidate)
         default = before
         about_request = concerns_example(scope, example.tool, example.args)
         if (
             edit is not None
             and about_request
-            and _touches(
-                edit.added.get(key, []) + edit.removed.get(key, []), example.args
+            and (
+                _touches(edit.added.get(key, []), example.args, candidate)
+                or _touches(edit.removed.get(key, []), example.args, previous)
             )
         ):
             default = after

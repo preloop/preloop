@@ -405,10 +405,10 @@ def test_slack_composite_visibility(
         "own_work_user_id",
         Mock(return_value=None if recipient == "permitted" else actor.id),
     )
-    requester = slack_approvals.visible_requester(
+    requester = slack_approvals.slack_requester(
         db, request_row, None if recipient == "shared" else actor
     )
-    visible = recipient in {"self", "permitted"}
+    visible = recipient != "restricted"
     for kind in ("hold", "runner", "question", "ordinary"):
         if kind != "hold":
             request_row.rule_context = (

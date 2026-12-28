@@ -38,12 +38,24 @@ export interface HeldChange {
   changes: FieldChange[];
 }
 
+/** Outside content the agent had read, as the server recorded it. */
+export interface HeldRead {
+  operation_id: string;
+  title: string;
+  path: Record<string, string>;
+}
+
 export interface HeldCard {
   request_id: string;
   digest: string;
   expires_at: string;
   conversation_id: string;
   operation_id: string;
+  /** Who thought of the change: the person in their words, or the agent. */
+  proposer: 'person' | 'agent';
+  /** The reviewed name of the operation, from the server. */
+  title?: string | null;
+  read: HeldRead[];
   changes: HeldChange[];
   workflows: string[];
   workflow_required: boolean;
@@ -61,12 +73,47 @@ export interface HeldCard {
 
 export type Decision = 'committed' | 'cancelled';
 
-/** The action a frozen operation performs, in the console's words. */
-export function heldTitle(card: Pick<HeldCard, 'operation_id'>): string {
-  if (card.operation_id.startsWith('update_flow')) return 'Pause a flow';
-  if (card.operation_id.startsWith('create_invitation'))
-    return 'Invite a person';
-  return 'Agent change';
+const UPDATE_FLOW = 'update_flow_api_v1_flows__flow_id__put';
+const INVITE = 'create_invitation_api_v1_invitations_post';
+
+/** Whether a card turns exactly one flow off or on, and nothing else. */
+function flowSwitch(
+  card: Pick<HeldCard, 'operation_id' | 'changes'>
+): 'pause' | 'resume' | null {
+  const fields = card.changes?.[0]?.changes;
+  if (
+    card.operation_id !== UPDATE_FLOW ||
+    card.changes.length !== 1 ||
+    fields?.length !== 1 ||
+    fields[0].field !== 'is_enabled'
+  )
+    return null;
+  if (fields[0].before === true && fields[0].after === false) return 'pause';
+  if (fields[0].before === false && fields[0].after === true) return 'resume';
+  return null;
+}
+
+/**
+ * The action a frozen operation performs. A pause, a resume and an
+ * invitation have the console's own words. Any other change is named by the
+ * server's reviewed title of the operation, never by the agent.
+ */
+export function heldTitle(
+  card: Pick<HeldCard, 'operation_id' | 'changes' | 'title'>
+): string {
+  const flow = flowSwitch(card);
+  if (flow) return flow === 'pause' ? 'Pause a flow' : 'Resume a flow';
+  if (card.operation_id === INVITE) return 'Invite a person';
+  return card.title?.trim() || 'Agent change';
+}
+
+/** How many of the agent's reads a card names before folding the rest. */
+const READS_SHOWN = 8;
+
+/** One thing the agent had read, by the operation's name and its ids. */
+export function readLabel(read: HeldRead): string {
+  const ids = Object.values(read.path ?? {}).join(', ');
+  return ids ? `${read.title} · ${ids}` : read.title;
 }
 
 function shown(value: unknown): string {
@@ -315,6 +362,17 @@ export class AgentApproval extends LitElement {
             )
         ) ||
         !Array.isArray(card.workflows) ||
+        !['person', 'agent'].includes(card.proposer) ||
+        !Array.isArray(card.read) ||
+        !card.read.every(
+          (read) =>
+            read &&
+            typeof read.title === 'string' &&
+            read.title &&
+            Object.values(read.path ?? {}).every(
+              (value) => typeof value === 'string'
+            )
+        ) ||
         (card.preview &&
           (card.preview.subject?.kind !== 'invitee' ||
             card.preview.subject.id !== card.changes[0].id ||
@@ -356,13 +414,11 @@ export class AgentApproval extends LitElement {
   private canApprove(card: HeldCard): boolean {
     if (!card.can_approve || card.workflow_required || card.workflows.length)
       return false;
-    if (card.operation_id === 'update_flow_api_v1_flows__flow_id__put')
-      return true;
-    return (
-      card.operation_id === 'create_invitation_api_v1_invitations_post' &&
-      !!card.preview &&
-      card.changes.length === 1
-    );
+    // An invitation is approved only beside its access preview. Every other
+    // card shows its whole effect in the fields above.
+    if (card.operation_id === INVITE)
+      return !!card.preview && card.changes.length === 1;
+    return true;
   }
 
   private async decide(approve: boolean): Promise<void> {
@@ -445,8 +501,17 @@ export class AgentApproval extends LitElement {
   }
 
   private renderPreview(card: HeldCard): unknown {
-    if (card.operation_id === 'update_flow_api_v1_flows__flow_id__put')
-      return html`<p>New runs will pause. Access stays the same.</p>`;
+    const flow = flowSwitch(card);
+    if (flow)
+      return html`<p>
+        ${flow === 'pause' ? 'New runs will pause.' : 'New runs can start again.'}
+        Access stays the same.
+      </p>`;
+    if (card.operation_id !== INVITE)
+      return html`<p data-testid="approval-effect">
+        Approving sends exactly the fields shown above. What follows from them
+        is not listed here.
+      </p>`;
     const draft = card.preview;
     return html`<h3>What this allows</h3>
       ${
@@ -524,6 +589,28 @@ export class AgentApproval extends LitElement {
         Acts as ${card.actor} ·
         ${this.expired ? approvalStatusLabel('expired') : 'Waiting for you · expires in ' + minutesLeft(card.expires_at, Date.now()) + ' min'}.
         The built-in rule needs your OK. Otherwise nothing changes.
+      </p>
+      <p data-testid="approval-proposer">
+        ${card.proposer === 'agent' ? 'Proposed by the agent.' : 'You asked for this.'}
+        ${
+          card.read.length
+            ? html`<span data-testid="approval-read"
+                  >The agent had read:
+                  ${card.read.slice(0, READS_SHOWN).map(readLabel).join('; ')}${
+                    card.read.length > READS_SHOWN ? ';' : '.'
+                  }</span
+                >${
+                  card.read.length > READS_SHOWN
+                    ? html`<details data-testid="approval-read-more">
+                        <summary>
+                          and ${card.read.length - READS_SHOWN} more
+                        </summary>
+                        ${card.read.slice(READS_SHOWN).map(readLabel).join('; ')}.
+                      </details>`
+                    : nothing
+                }`
+            : nothing
+        }
       </p>
       <dl>
         ${card.changes.map(

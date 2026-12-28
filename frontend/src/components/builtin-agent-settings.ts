@@ -16,6 +16,7 @@ import {
   consoleDialogMotion,
 } from '../console-transition';
 import { askPreloopAgent } from './agent-ask';
+import { withLocalReset } from './agent-day';
 import {
   isNewConsole,
   getConsolePreferences,
@@ -33,6 +34,10 @@ const toolNames: Record<string, string> = {
   preloop_call: 'Call an operation',
   preloop_find_operations: 'Find operations',
   preloop_code_mode: 'Dry run',
+  preloop_lookup: 'Look up what Preloop does',
+  preloop_assess: 'Judge whether a goal fits',
+  preloop_guide: 'Send you to a page or form',
+  preloop_propose_contribution: 'Draft a public issue for your review',
 };
 const tabs = ['Activity', 'Access', 'Rules', 'Cost', 'Extensions'];
 const readKey = { resource: 'agent.eligibility' };
@@ -45,6 +50,10 @@ interface Access {
   account: string;
   instance_enabled: boolean;
   enabled: boolean;
+  /** The operator lets accounts publish to Preloop as the person. */
+  publish_offered?: boolean;
+  /** This account turned it on. */
+  publish_enabled?: boolean;
   available: boolean;
   reason: string;
   rollout: boolean;
@@ -63,6 +72,8 @@ interface Access {
   stopped: boolean;
   model?: string;
   model_status?: string;
+  /** False only when the account's own key pays, so nothing is capped. */
+  model_capped?: boolean;
   effective_tools?: string[];
   daily_usd: number | null;
   remaining_usd: number | null;
@@ -155,6 +166,7 @@ export class BuiltinAgentSettings extends LitElement {
   @state() private review = false;
   @state() private confirmed = false;
   @state() private enabled = false;
+  @state() private publish = false;
   @state() private cap = '';
   @state() private scope = 'all';
   private get management(): boolean {
@@ -625,6 +637,7 @@ export class BuiltinAgentSettings extends LitElement {
 
   private resetDraft(data: Access): void {
     this.enabled = data.enabled;
+    this.publish = !!data.publish_enabled;
     this.scope = tools.every((name) => data.tools.includes(name))
       ? 'all'
       : tools.filter((name) => data.tools.includes(name)).join(',') || 'none';
@@ -659,7 +672,8 @@ export class BuiltinAgentSettings extends LitElement {
           count_only,
           cursor,
           limit,
-          include_snippet_text: false,
+          // The first words tell the rows apart. Only their writer has a row.
+          include_snippet_text: true,
         },
         'POST'
       );
@@ -709,9 +723,12 @@ export class BuiltinAgentSettings extends LitElement {
     if (
       this.mode === 'settings' &&
       ((this.cap !== '' && !(Number(this.cap) > 0)) ||
-        (this.enabled && !this.cap))
+        (this.enabled && !this.cap && data.model_capped !== false))
     ) {
-      this.error = 'Set a daily cap before turning on.';
+      this.error =
+        this.cap === ''
+          ? 'Set a daily cap before turning on.'
+          : 'Set a daily cap above zero.';
       return;
     }
     if (this.mode === 'settings' && !this.review) {
@@ -752,6 +769,7 @@ export class BuiltinAgentSettings extends LitElement {
               enabled: this.enabled,
               daily_usd: this.cap || null,
               tools: this.allowedTools,
+              ...(data.publish_offered ? { publish: this.publish } : {}),
             }
           : { held: Array.from(this.held), confirm_narrowing: this.confirmed };
       const receipt = await request<Access>('/agent/' + this.mode, signal, {
@@ -770,6 +788,8 @@ export class BuiltinAgentSettings extends LitElement {
       const matches =
         this.mode === 'settings'
           ? saved.enabled === this.enabled &&
+            (!data.publish_offered ||
+              !!saved.publish_enabled === this.publish) &&
             Number(saved.daily_usd) === Number(this.cap) &&
             equal(saved.tools, this.allowedTools)
           : equal(saved.held, Array.from(this.held));
@@ -1094,7 +1114,7 @@ export class BuiltinAgentSettings extends LitElement {
       case 'cost':
         return html`<section class="links">
           <h2>Your daily allowance</h2>
-          ${this.item(data.remaining_usd === null ? 'No cap set' : formatUsd(Number(data.remaining_usd)) + ' left', 'Includes reserved requests. Resets at midnight UTC.')}
+          ${data.model_capped === false ? this.item('No cap', 'The account’s own key pays for its default model.') : this.item(data.remaining_usd === null ? 'No cap set' : formatUsd(Number(data.remaining_usd)) + ' left', withLocalReset('Includes reserved requests. Resets at midnight UTC.'))}
           ${data.can_cost ? html`<a href="/console/spend">Open Spend</a>` : nothing}
         </section>`;
       case 'extensions':
@@ -1171,8 +1191,11 @@ export class BuiltinAgentSettings extends LitElement {
                     </p>
                     ${this.item(this.enabled ? 'On' : 'Off', this.allowedTools.join(', ') || 'No management tools')}
                     ${this.item('Daily cap', this.cap ? formatUsd(Number(this.cap)) : 'No cap')}
+                    ${data.publish_offered ? this.item('Publish to Preloop as me', this.publish ? 'On. Each person approves the exact text or change first.' : 'Off') : nothing}
                     ${data.enabled ? html`<p>Saving ends current conversations and cancels pending changes.</p>` : nothing} `
-                : html`<p>The switch requires a model and a daily cap.</p>
+                : html`<p>
+                      ${data.model_capped === false ? 'The daily cap applies only when this server pays. A default model on the account’s own key does not need one.' : 'The switch requires a model and a daily cap.'}
+                    </p>
                     <label class="check"
                       ><input
                         type="checkbox"
@@ -1180,6 +1203,21 @@ export class BuiltinAgentSettings extends LitElement {
                         @change=${(e: Event) => (this.enabled = (e.target as HTMLInputElement).checked)}
                       />Enable the Preloop agent for ${data.account}</label
                     >
+                    ${
+                      data.publish_offered
+                        ? html`<label class="check"
+                            ><input
+                              type="checkbox"
+                              data-testid="agent-publish"
+                              .checked=${this.publish}
+                              @change=${(e: Event) => (this.publish = (e.target as HTMLInputElement).checked)}
+                            />Publish to Preloop as me: people may send an issue
+                            or a pull request to the public Preloop repository
+                            under their own GitHub name, after they approve the
+                            exact text or change</label
+                          >`
+                        : nothing
+                    }
                     <div class="fields">
                       <label
                         >Daily USD per person<input
@@ -1327,7 +1365,7 @@ export class BuiltinAgentSettings extends LitElement {
       <header>
         ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
         ${this.error && !this.dialog?.open ? html`<div class="info" role="alert">${this.error} ${this.retryRead ? html`<sl-button @click=${this.load}>Retry</sl-button>` : nothing}</div>` : nothing}
-        ${data && !data.available ? html`<div class="info">${data.reason === 'no_model' ? setup : reasons[data.reason]} ${!data.model && data.can_choose_model && ['no_model', 'account_off'].includes(data.reason) ? html`<a href="/console/models">Open Models</a>` : nothing}</div>` : nothing}
+        ${data && !data.available ? html`<div class="info">${data.reason === 'no_model' ? setup : withLocalReset(reasons[data.reason] ?? '')} ${!data.model && data.can_choose_model && ['no_model', 'account_off'].includes(data.reason) ? html`<a href="/console/models">Open Models</a>` : nothing}</div>` : nothing}
         ${
           data && this.page === 'agent'
             ? html`<div class="facts">
@@ -1347,7 +1385,7 @@ export class BuiltinAgentSettings extends LitElement {
                 <div>
                   <small>Daily cap per person</small
                   ><strong
-                    >${data.daily_usd ? formatUsd(Number(data.daily_usd)) : 'Not set'}</strong
+                    >${data.model_capped === false ? 'None on your own key' : data.daily_usd ? formatUsd(Number(data.daily_usd)) : 'Not set'}</strong
                   >
                 </div>
               </div>`

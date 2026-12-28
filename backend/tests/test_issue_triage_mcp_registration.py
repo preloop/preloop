@@ -250,7 +250,10 @@ async def test_triage_endpoint_rejects_unauthenticated_call(
 def authenticated(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Authenticate one tool call without touching a database or provider."""
     db = MagicMock()
-    user = SimpleNamespace(account_id="authorized-account")
+    user = SimpleNamespace(id=uuid4(), account_id=uuid4(), is_active=True)
+    # No owner or reviewer shortcut. The requested permission is granted.
+    db.query.return_value.filter.return_value.first.return_value = None
+    db.scalar.return_value = True
     monkeypatch.setattr(mcp_router, "_get_tool_db", lambda: db)
     monkeypatch.setattr(
         mcp_router,
@@ -594,12 +597,11 @@ async def test_triage_tracker_scope_denial_propagates(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cache_failure", [False, True])
 async def test_authorized_triage_preserves_provider_outcome_on_cache_failure(
-    monkeypatch: pytest.MonkeyPatch, cache_failure: bool
+    authenticated: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, cache_failure: bool
 ) -> None:
     from preloop.schemas.issue_triage import IssueTriageResult, TriageIssue
 
-    db = MagicMock()
-    user = SimpleNamespace(account_id="authorized-account")
+    db, user = authenticated.db, authenticated.user
     stored = SimpleNamespace(meta_data={"other": "preserved"})
     provider = object()
     observed = TriageIssue(

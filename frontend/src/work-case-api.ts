@@ -97,6 +97,8 @@ export interface ApprovalCase {
   own_refusal: boolean;
   access_request_state?: string | null;
   rule_draft: {
+    /** The link opens a blank rule for the tool, not one from this call. */
+    blank?: boolean;
     propose_only?: boolean;
     tool_name: string;
     server_name: string | null;

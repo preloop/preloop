@@ -794,7 +794,14 @@ export class Router {
       if (renderId !== this.#renderId) return 'failed';
       if (!this.#loading) throw error;
       stopPending?.();
-      this.#loading.failed({ ...slot, ...target }, error);
+      this.#loading.failed(
+        {
+          ...slot,
+          ...target,
+          isCurrent: () => renderId === this.#renderId,
+        },
+        error
+      );
       return 'failed';
     } finally {
       stopPending?.();

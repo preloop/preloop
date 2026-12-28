@@ -84,7 +84,7 @@ import {
   focusConsoleHeading,
 } from '../../console-transition';
 import '../../components/console-route-skeleton';
-import { REVIEW_PERMISSIONS, decisionRoute, flowsRoute } from './flows-route';
+import { decisionRoute, flowsRoute } from './flows-route';
 import { showToast } from '../../components/confirm-dialog';
 import '../../components/plan-choice-screen';
 import { consoleDialogStyles } from '../../styles/console-dialog';
@@ -154,6 +154,7 @@ import {
 } from '../../utils/console-nav-choice';
 import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import { pageTitle } from '../../utils/page-title';
+import { agentDayNotice } from '../../components/agent-day';
 import {
   askPreloopAgent,
   clearPendingAsk,
@@ -163,10 +164,19 @@ import {
   SUGGESTION_OPEN_EVENT,
   clearDraft,
   destinationOf,
+  hrefFor,
   offerDraft,
   type OpenOutcome,
   type OpenRequest,
 } from '../../components/agent-suggestion';
+import {
+  mounted,
+  openForm,
+  page,
+  startFill,
+  stopFill,
+} from '../../components/agent-fill';
+import type { ReviewSetup } from '../../components/review-setup';
 
 /** Longest wait for `confirmAccess` before another page is built. */
 const ACCESS_PATIENCE_MS = 1000;
@@ -283,6 +293,42 @@ export function newFrameOffset(width: number): number {
 
 //     `];
 
+/** Forms the Add menu opens through the mounted page. */
+const LAUNCHED_FORMS: ReadonlySet<string> = new Set([
+  'person.invite',
+  'tracker.connect',
+  'github.connect',
+  'model.add',
+  'server.connect',
+  'agent.add',
+]);
+
+/** Forms outside the Add menu, with the page component that opens each. */
+const FORM_HOSTS: Readonly<Record<string, string>> = {
+  'key.issue': 'api-keys-view',
+  'chat.connect': 'chat-connections-view',
+  'budget.set': 'budget-policy-editor',
+  'budget.edit': 'budget-policy-editor',
+  'classifier.add': 'policies-view',
+};
+
+/**
+ * A page this person can reach: in the permitted tree, or below an entry of
+ * it. Settings pages are listed inside Settings and checked by permission.
+ */
+function withinNavigation(href: string, entries: readonly NavEntry[]): boolean {
+  return (
+    href.startsWith('/console/settings/') ||
+    entries.some((entry) =>
+      [entry, ...entry.links].some(
+        (link) =>
+          link.href === href ||
+          (link.href !== '/console' && href.startsWith(`${link.href}/`))
+      )
+    )
+  );
+}
+
 @customElement('console-shell')
 export class ConsoleShell extends LitElement {
   declare location?: RouterLocation;
@@ -328,6 +374,8 @@ export class ConsoleShell extends LitElement {
   /** Opaque membership and permission revision for the open launchers. */
   @state() private _scope = '';
   @state() private _agentStatus: AgentStatus = 'idle';
+  /** Why the agent takes no words today, as read when Find opened. */
+  @state() private _agentDay = { scope: '', notice: '' };
   @state() private _catalogue?: ActionCatalogue;
   private readonly _actions = new ActionCatalogueStore();
   @state() private _actionCache?: ConsoleReadCache;
@@ -1460,6 +1508,7 @@ export class ConsoleShell extends LitElement {
     setConsoleSession({
       enabled: this._newFrame,
       agentOffered: this._agentOffered(),
+      mcpCodeMode: this.features.mcp_code_mode === true,
       permissions: this._permissions ?? null,
       waiting:
         this._newFrame && session?.cache === cache
@@ -1616,6 +1665,19 @@ export class ConsoleShell extends LitElement {
   private _refreshFindActions(): void {
     void this._refreshActions();
     void this._checkActivityHome();
+    void this._checkAgentDay();
+  }
+
+  /** Find must not take words the agent would only refuse. */
+  private async _checkAgentDay(): Promise<void> {
+    if (!this._agentOffered()) return;
+    const scope = this._scope;
+    const notice = await agentDayNotice();
+    if (scope === this._scope) this._agentDay = { scope, notice };
+  }
+
+  private _agentDayNotice(): string {
+    return this._agentDay.scope === this._scope ? this._agentDay.notice : '';
   }
 
   private _forms(catalogue?: ActionCatalogue): {
@@ -1717,48 +1779,89 @@ export class ConsoleShell extends LitElement {
     if (!this._newFrame || this._windowMode || !scope || scope !== this._scope)
       return 'denied';
     const spec = destinationOf(suggestion);
+    const href = spec.href && hrefFor(suggestion);
+    if (!href) return 'failed';
     const origin = location.href;
     const [nav, catalogue] = await Promise.all([
       this._readNavigation(),
-      spec.form ? this._refreshActions() : undefined,
+      spec.action ? this._refreshActions() : undefined,
     ]);
     if (scope !== this._scope || origin !== location.href) return 'failed';
-    if (!nav || (spec.form && !catalogue)) return 'failed';
+    if (!nav || (spec.action && !catalogue)) return 'failed';
     const { tree, foot, actions } = this._forms(catalogue);
     const target = new URL(spec.href, location.origin);
-    if (this._deniedPermissionForPath(target.pathname)) return 'denied';
-    if (spec.form === 'person.invite') {
-      if (!actions.some((action) => action.id === 'person.invite'))
-        return 'denied';
-      await this._launch('person.invite', suggestion.draft.email);
-      return location.pathname.startsWith('/console/people') &&
-        new URL(location.href).searchParams.get('dialog') === 'invite'
-        ? 'opened'
-        : 'failed';
+    if (
+      !spec.permissions.every((p) => hasPermission(this._permissions, p)) ||
+      this._deniedPermissionForPath(target.pathname)
+    )
+      return 'denied';
+    const { form } = spec;
+    const fill = (): void =>
+      startFill(suggestion.destination, suggestion.draft, suggestion.chosen);
+    const action = actions.find(
+      (item) => item.id === spec.action || item.id === form
+    );
+    if (spec.action && !action) return 'denied';
+    // Set up review is open with another repository chosen: the page keeps it
+    // and offers the suggested one beside it.
+    const setup = page('review-setup') as ReviewSetup | null;
+    if (
+      form === 'review.setup' &&
+      setup?.suggest?.(suggestion.draft, suggestion.chosen)
+    ) {
+      stopFill();
+      return 'opened';
     }
-    if (spec.form === 'review.setup') {
-      if (
-        !actions.some((action) => action.id === 'flow.create') ||
-        !REVIEW_PERMISSIONS.every((p) => hasPermission(this._permissions, p))
-      )
-        return 'denied';
+    // The form of this step is already open: its values go into it as it is.
+    const open = openForm(form);
+    if (open) {
+      // Open for another object: what is in it belongs to that one.
+      const object = open.dataset.agentObject;
+      if (object && !Object.values(suggestion.chosen ?? {}).includes(object))
+        return 'busy';
+      fill();
+      return 'opened';
+    }
+    if (action && form && LAUNCHED_FORMS.has(form)) {
+      await this._launch(action.id, suggestion.draft.email);
+      if (form === 'person.invite') {
+        if (
+          !location.pathname.startsWith('/console/people') ||
+          new URL(location.href).searchParams.get('dialog') !== 'invite'
+        )
+          return 'failed';
+      } else if (!(await mounted(() => openForm(form)))) return 'failed';
+      fill();
+      return 'opened';
+    }
+    if (form === 'review.setup') {
       const cache = currentConsoleSession()?.cache;
       if (!cache || cache.disposed) return 'failed';
       offerDraft('review.setup', cache, suggestion.draft);
-    } else if (
-      ![...tree, ...foot].some(
-        (entry) =>
-          entry.href === spec.href ||
-          entry.links.some((link) => link.href === spec.href)
-      )
-    )
+    } else if (!form && !withinNavigation(spec.href, [...tree, ...foot]))
       return 'denied';
     const previous = router.location;
-    await router.render(spec.href, { history: 'push' });
+    await router.render(href, { history: 'push' });
     if (previous === router.location || location.pathname !== target.pathname) {
       clearDraft();
       return 'failed';
     }
+    const host = form && FORM_HOSTS[form];
+    if (host) {
+      this._form?.abort();
+      this._form = new AbortController();
+      const { signal } = this._form;
+      const view = await mounted(() => page(host) as FormHost | null);
+      if (!view || signal.aborted || scope !== this._scope) return 'failed';
+      await view.openConsoleForm({
+        id: form,
+        chosen: suggestion.chosen,
+        fields: Object.keys(suggestion.draft),
+        signal,
+      });
+      if (!(await mounted(() => openForm(form)))) return 'failed';
+    }
+    if (form) fill();
     return 'opened';
   }
 
@@ -3426,7 +3529,7 @@ export class ConsoleShell extends LitElement {
                                       this._pendingApprovalsCount > 0 &&
                                       this._canAccess('/console/approvals')
                                         ? html`<sl-badge
-                                            class="nav-section-badge"
+                                            class="nav-section-badge solid"
                                             variant="primary"
                                             pill
                                             >${this._pendingApprovalsCount}</sl-badge
@@ -3441,6 +3544,7 @@ export class ConsoleShell extends LitElement {
                                         >Approvals${
                                           this._pendingApprovalsCount > 0
                                             ? html`<sl-badge
+                                                class="solid"
                                                 slot="suffix"
                                                 variant="primary"
                                                 pill
@@ -3868,11 +3972,12 @@ export class ConsoleShell extends LitElement {
 
   /**
    * Why Find cannot offer Ask, in the new frame only. Said plainly, so a
-   * person is not left with a control that does nothing. No agent request.
+   * person is not left with a control that does nothing. Asks the agent
+   * nothing: today's amount was read when Find opened.
    */
   private _agentUnavailableReason(): string {
     if (!this._newFrame || this._windowMode || !this._featuresLoaded) return '';
-    if (this._agentOffered()) return '';
+    if (this._agentOffered()) return this._agentDayNotice();
     if (this._featuresUnavailable)
       return 'Could not check whether the Preloop agent is available.';
     return 'The Preloop agent is not turned on for this Preloop instance.';
@@ -4063,7 +4168,7 @@ export class ConsoleShell extends LitElement {
         }
         .canStartSession=${canStartRunnerSession(this._permissions)}
         .launch=${this._launch}
-        ?ask=${this._agentOffered()}
+        ?ask=${this._agentOffered() && !this._agentDayNotice()}
         askUnavailable=${this._agentUnavailableReason()}
         @refresh-actions=${this._refreshFindActions}
         scope=${this._scope}

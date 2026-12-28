@@ -1134,6 +1134,40 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             ),
         )
 
+    def origin(
+        self, db: Session, id: Any, *, account_id: Any
+    ) -> Optional[tuple[dict[str, Any], Any, Any]]:
+        """Read only what says how one run of this account was started.
+
+        One row by primary key, joined to its flow for the account. No run
+        content is loaded.
+
+        Args:
+            db: Session to read with.
+            id: The execution id.
+            account_id: The account the run's flow must belong to.
+
+        Returns:
+            The run's trigger details, its parent and its root execution id,
+            or None when the account has no such run.
+        """
+        run = models.FlowExecution
+        row = (
+            db.query(run)
+            .join(models.Flow, models.Flow.id == run.flow_id)
+            .filter(run.id == id, models.Flow.account_id == account_id)
+            .with_entities(
+                run.trigger_event_details,
+                run.parent_execution_id,
+                run.root_execution_id,
+            )
+            .first()
+        )
+        if row is None:
+            return None
+        details = row[0] if isinstance(row[0], dict) else {}
+        return details, row[1], row[2]
+
     def get_without_workspace(
         self, db: Session, id: Any, *, account_id: Any, refresh: bool = False
     ) -> Optional[models.FlowExecution]:
@@ -6759,6 +6793,31 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             ),
         )
 
+    def admitted_flow_ids(
+        self, db: Session, *, account_id: Any, stale_after_seconds: int = 120
+    ) -> list[uuid.UUID]:
+        """Name the flow of every hosted run that holds a slot of one account."""
+        from preloop.services.runner_service import runner_assigned_execution_clause
+
+        run = models.FlowExecution
+        stale_before = datetime.now(timezone.utc) - timedelta(
+            seconds=max(1, stale_after_seconds)
+        )
+        query = (
+            select(run.flow_id)
+            .join(models.Flow, models.Flow.id == run.flow_id)
+            .where(
+                models.Flow.account_id == account_id,
+                run.status.in_(self.ACTIVE_ORCHESTRATOR_STATUSES),
+                self._admitted_predicate(stale_before),
+                ~runner_assigned_execution_clause(
+                    reference_column=run.agent_session_reference,
+                    runner_id_column=run.runner_id,
+                ),
+            )
+        )
+        return list(db.scalars(query))
+
     def count_admitted_by_account(
         self,
         db: Session,
@@ -7273,10 +7332,15 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 exclude_execution_id=row.id,
                 hosted_only=True,
             ).get(account_id, 0)
+            from .agent_slots import make_room
+
             if admitted >= cap:
                 if row.queued_reason != QUEUED_REASON_ACCOUNT_CAP:
                     row.queued_reason = QUEUED_REASON_ACCOUNT_CAP
                     db.add(row)
+                    db.flush()
+                # A person's question does not wait behind idle conversations.
+                make_room(db, row, free=cap - admitted, admitted=False)
                 db.commit()
                 logger.info(
                     "Not claiming execution %s: account %s already has %s/%s "
@@ -7288,6 +7352,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                     QUEUED_REASON_ACCOUNT_CAP,
                 )
                 return None
+            make_room(db, row, free=cap - admitted - 1, admitted=True)
 
         row.orchestrator_worker_id = worker_id
         row.orchestrator_claimed_at = now
@@ -7417,6 +7482,32 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
 
     #: Statuses of runs that wait for a runner and have not started yet.
     WAITING_FOR_RUNNER_STATUSES = ("PENDING", "QUEUED", "INITIALIZING")
+
+    def flows_waiting_for_sign_in(
+        self, db: Session, *, account_id: Any, agent_type: str
+    ) -> int:
+        """Count flows whose queued runs wait for a signed-in agent.
+
+        Args:
+            db: Database session.
+            account_id: Account of the flows.
+            agent_type: The agent the flows run, for example ``codex``.
+
+        Returns:
+            Distinct flows with a run that no runner takes for that reason.
+        """
+        return (
+            db.query(func.count(func.distinct(FlowExecution.flow_id)))
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .filter(
+                Flow.account_id == account_id,
+                Flow.agent_type == agent_type,
+                FlowExecution.status.in_(self.WAITING_FOR_RUNNER_STATUSES),
+                FlowExecution.routing_reason == "harness_signed_out",
+            )
+            .scalar()
+            or 0
+        )
 
     def count_waiting_by_flow(
         self, db: Session, *, flow_ids: List[Any]

@@ -2,7 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { pageUrl, readNav, readPage, renderIndex } from './build-docs-index.mjs';
+import {
+  pageId,
+  pageUrl,
+  readNav,
+  readPage,
+  readText,
+  renderIndex,
+  renderServerIndex,
+} from './build-docs-index.mjs';
 
 test('the docs index parser is pinned as a direct dev dependency', () => {
   const require = createRequire(import.meta.url);
@@ -14,12 +22,50 @@ test('the docs index parser is pinned as a direct dev dependency', () => {
 // freshness check runs wherever the docs and mkdocs.yml are present.
 const docsSources = existsSync(new URL('../../mkdocs.yml', import.meta.url));
 
-test('the committed docs index matches the published docs', { skip: !docsSources && 'docs sources absent' }, async () => {
-  const committed = readFileSync(
-    new URL('../src/generated/docs-index.ts', import.meta.url),
-    'utf8'
+test(
+  'the committed docs index matches the published docs',
+  { skip: !docsSources && 'docs sources absent' },
+  async () => {
+    const committed = readFileSync(
+      new URL('../src/generated/docs-index.ts', import.meta.url),
+      'utf8'
+    );
+    assert.equal(
+      committed,
+      await renderIndex(),
+      'run node scripts/build-docs-index.mjs'
+    );
+  }
+);
+
+test(
+  'the committed server index matches the published docs',
+  { skip: !docsSources && 'docs sources absent' },
+  () => {
+    const committed = readFileSync(
+      new URL('../../backend/preloop/catalog/docs_index.json', import.meta.url),
+      'utf8'
+    );
+    assert.equal(
+      committed,
+      renderServerIndex(),
+      'run node scripts/build-docs-index.mjs'
+    );
+  }
+);
+
+test('the server text keeps prose and lists and drops code', () => {
+  assert.equal(
+    readText(
+      '# Title\n\nEditions: all.\n\n- One [link](x.md)\n\n```\nsecret = 1\n```\n\n| A | B |\n| --- | --- |\n| c | d |\n'
+    ),
+    'Title One link A B c d'
   );
-  assert.equal(committed, await renderIndex(), 'run node scripts/build-docs-index.mjs');
+  assert.equal(
+    pageId('https://docs.preloop.ai/guide/flows/x/'),
+    'guide/flows/x'
+  );
+  assert.equal(pageId('https://docs.preloop.ai/'), 'index');
 });
 
 test('nav entries keep their section and quoted titles', () => {
@@ -36,8 +82,14 @@ test('nav entries keep their section and quoted titles', () => {
 });
 
 test('pages map to public signed-out addresses', () => {
-  assert.equal(pageUrl('guide/flows/pull-request-review.md'), 'https://docs.preloop.ai/guide/flows/pull-request-review/');
-  assert.equal(pageUrl('guide/providers/index.md'), 'https://docs.preloop.ai/guide/providers/');
+  assert.equal(
+    pageUrl('guide/flows/pull-request-review.md'),
+    'https://docs.preloop.ai/guide/flows/pull-request-review/'
+  );
+  assert.equal(
+    pageUrl('guide/providers/index.md'),
+    'https://docs.preloop.ai/guide/providers/'
+  );
   assert.equal(pageUrl('index.md'), 'https://docs.preloop.ai/');
 });
 
@@ -79,7 +131,9 @@ test('incomplete tags stop at the current heading or paragraph', () => {
 });
 
 test('broken markup cannot join fragments into a script tag', () => {
-  const { excerpt } = readPage('Use <<b>script</b> or <scr<script>ipt> safely.');
+  const { excerpt } = readPage(
+    'Use <<b>script</b> or <scr<script>ipt> safely.'
+  );
   assert.doesNotMatch(excerpt, /<script/iu);
   assert.match(excerpt, /^Use .* safely\.$/u);
 });

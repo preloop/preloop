@@ -1,3 +1,4 @@
+import { visibleLine, visibleText } from '../../utils/visible-text';
 import { disclose } from '../../console-motion';
 import { ActivityRefresh, isAgentActivity } from '../../utils/activity-refresh';
 import {
@@ -19,6 +20,7 @@ import { decideMCPFinding, type MCPFinding } from '../../mcp-findings-api';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { formatUsd, formatUsdExact } from '../../utils/money';
+import { recoverStaleBuild } from '../../utils/stale-build';
 import { css, html, nothing, unsafeCSS } from 'lit';
 import {
   unifiedInboxChosen,
@@ -42,6 +44,7 @@ import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import '../../components/attribution-line.ts';
 import '../../components/budget-limits-dialog.ts';
 import '../../components/spend-outlier-settings-dialog.ts';
+import '../../components/route-loading';
 import '../../components/view-header.ts';
 import '../../components/policy-proposals';
 import { keyed } from 'lit/directives/keyed.js';
@@ -771,6 +774,9 @@ export class AttentionView extends AuthedElement {
   /** True once the new console hands this address to the unified Inbox. */
   @state() private unified = false;
   @state() private choosing = false;
+  /** Seam for tests, which cannot take a file off the server. */
+  importInbox = (): Promise<unknown> => import('./inbox-view');
+  @state() private missing?: 'unsaved' | 'failed';
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -782,11 +788,23 @@ export class AttentionView extends AuthedElement {
     this.choosing = true;
     void unifiedInboxChosen().then(async (unified) => {
       if (!this.isConnected) return;
-      if (unified) await import('./inbox-view');
+      if (unified && !(await this.loadInbox())) return;
       this.choosing = false;
       this.unified = unified;
       if (!unified) this.startLegacy();
     });
+  }
+
+  /** Load the Inbox, or say why it is not there: a blank page tells nothing. */
+  private async loadInbox(): Promise<boolean> {
+    try {
+      await this.importInbox();
+      return true;
+    } catch (error) {
+      const outcome = await recoverStaleBuild(error);
+      if (outcome !== 'reloading') this.missing = outcome;
+      return false;
+    }
   }
 
   private startLegacy(): void {
@@ -1506,7 +1524,7 @@ export class AttentionView extends AuthedElement {
                         selected_option: option,
                       })}
                   >
-                    ${option}
+                    ${visibleText(option)}
                     ${
                       option === human.defaultOption
                         ? html`<span class="suggested-label">suggested</span>`
@@ -1541,7 +1559,9 @@ export class AttentionView extends AuthedElement {
       context.source ? `From: ${context.source}` : '',
     ].filter(Boolean);
     return parts.length > 0
-      ? html`<span class="row-detail human-context">${parts.join(' · ')}</span>`
+      ? html`<span class="row-detail human-context"
+          >${visibleLine(parts.join(' · '))}</span
+        >`
       : nothing;
   }
 
@@ -1554,7 +1574,7 @@ export class AttentionView extends AuthedElement {
     if (!brief) return nothing;
     return html`<div class="agent-brief">
       <span class="agent-brief-label">Agent's plan (written by the agent)</span>
-      <span class="agent-brief-text">${brief}</span>
+      <span class="agent-brief-text">${visibleText(brief)}</span>
     </div>`;
   }
 
@@ -1583,8 +1603,8 @@ export class AttentionView extends AuthedElement {
     return html`<span class="default-note"
       >${
         human.dueAt
-          ? ` · ${human.defaultOption} applies ${formatLocalDateTime(human.dueAt)}`
-          : ` · ${human.defaultOption} suggested`
+          ? ` · ${visibleLine(human.defaultOption)} applies ${formatLocalDateTime(human.dueAt)}`
+          : ` · ${visibleLine(human.defaultOption)} suggested`
       }</span
     >`;
   }
@@ -1605,11 +1625,13 @@ export class AttentionView extends AuthedElement {
           <span class="row-spacer"></span>
           <span class="severity-dot ${item.severity}" aria-hidden="true"></span>
           <div class="row-body">
-            <a class="row-title" href=${item.href}>${item.title}</a>
+            <a class="row-title" href=${item.href}
+              >${visibleLine(item.title)}</a
+            >
             <span
               class="row-detail"
               title=${item.at ? formatLocalDateTime(item.at) : nothing}
-              >${item.detail}${this.renderExpiry(item)}${this.renderDueChip(
+              >${visibleLine(item.detail)}${this.renderExpiry(item)}${this.renderDueChip(
                 human.dueAt
               )}${this.renderDefaultNote(human)}</span
             >
@@ -1659,10 +1681,10 @@ export class AttentionView extends AuthedElement {
           <span class="severity-dot low" aria-hidden="true"></span>
           <div class="row-body">
             <a class="row-title" href=${`/console/approval/${row.id}`}
-              >${row.question}</a
+              >${visibleLine(row.question)}</a
             >
             <span class="row-detail answered-answer"
-              ><strong>${row.answer || 'Answered'}</strong> ·
+              ><strong>${visibleLine(row.answer || 'Answered')}</strong> ·
               <span class="answer-provenance">${row.provenance}</span></span
             >
             ${this.renderHumanContext(row)} ${this.renderAgentBrief(row.brief)}
@@ -1729,7 +1751,13 @@ export class AttentionView extends AuthedElement {
           <div class="section-title">
             <sl-icon name=${ATTENTION_KIND_META.approval.icon}></sl-icon>
             Needs you
-            ${waiting ? html`<sl-badge variant="neutral" pill>${waiting}</sl-badge>` : nothing}
+            ${
+              waiting
+                ? html`<sl-badge class="solid" variant="neutral" pill
+                    >${waiting}</sl-badge
+                  >`
+                : nothing
+            }
           </div>
         </div>
         ${
@@ -1840,7 +1868,7 @@ export class AttentionView extends AuthedElement {
       title: 'Deny this request?',
       message: `${approval.toolName} will not run.`,
       detail: approval.requester
-        ? `${approval.requester} is told no and continues without it.`
+        ? `${visibleLine(approval.requester)} is told no and continues without it.`
         : 'The agent is told no and continues without it.',
       confirmLabel: 'Deny',
       variant: 'danger',
@@ -2639,11 +2667,13 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
           }
           <span class="severity-dot ${item.severity}" aria-hidden="true"></span>
           <div class="row-body">
-            <a class="row-title" href=${item.href}>${item.title}</a>
+            <a class="row-title" href=${item.href}
+              >${visibleLine(item.title)}</a
+            >
             <span
               class="row-detail"
               title=${item.at ? formatLocalDateTime(item.at) : nothing}
-              >${item.detail}${firstSeen ? html` · First seen <time datetime=${firstSeen} title=${firstSeen}>${formatRelativeTime(firstSeen)}</time>` : nothing}${this.renderExpiry(item)}</span
+              >${visibleLine(item.detail)}${firstSeen ? html` · First seen <time datetime=${firstSeen} title=${firstSeen}>${formatRelativeTime(firstSeen)}</time>` : nothing}${this.renderExpiry(item)}</span
             >
             ${
               // Deciding here means deciding without opening the request, so
@@ -2778,9 +2808,11 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
             <sl-icon name=${meta.icon}></sl-icon>
             ${meta.plural}
             <!-- A section count stays a solid pill (wave 4): it is a
-                 badge on a heading, not a state on a row. The page's own
-                 .chip class is the filter strip, so it is not used here. -->
-            <sl-badge variant="neutral" pill>${items.length}</sl-badge>
+                 badge on a heading, not a state on a row. It says so with
+                 .solid, because a pill without it is a tint. -->
+            <sl-badge class="solid" variant="neutral" pill
+              >${items.length}</sl-badge
+            >
           </div>
           ${
             baselineKeys.length
@@ -2835,7 +2867,9 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
                 ({ item, dismissal }) => html`
                   <div class="dismissed-row">
                     <div class="row-body">
-                      <a class="row-title" href=${item.href}>${item.title}</a>
+                      <a class="row-title" href=${item.href}
+                        >${visibleLine(item.title)}</a
+                      >
                       <span class="row-detail">
                         ${
                           DISMISS_REASON_LABELS[dismissal.reason] ||
@@ -2912,6 +2946,10 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
       this.style.maxWidth = 'none';
       return html`<inbox-view></inbox-view>`;
     }
+    if (this.missing)
+      return html`<route-load-error
+        ?unsaved=${this.missing === 'unsaved'}
+      ></route-load-error>`;
     if (this.choosing) return nothing;
     const { items, dismissed, needsYou } = this.derived;
     const result =

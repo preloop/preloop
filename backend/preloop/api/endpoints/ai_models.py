@@ -25,8 +25,12 @@ from preloop.api.auth.permissions import has_permission
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.utils.audit import log_config_change
 from preloop.models import models
-from preloop.models.crud.ai_model import SubscriptionCredentialConflictError
+from preloop.models.crud.ai_model import (
+    DefaultModelConflictError,
+    SubscriptionCredentialConflictError,
+)
 from preloop.models.crud.api_usage import ModelSessionScope
+from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 from preloop.models.crud import (
     crud_account,
     crud_flow,
@@ -97,6 +101,7 @@ from preloop.services.model_directory import (
     USAGE_SORTS,
     DirectoryCount,
     DirectoryPage,
+    acknowledged,
     directory,
     registration,
     shared_registration,
@@ -823,6 +828,24 @@ def get_model_directory(
                 covered=covered.get(key, False),
             )
         )
+    # A failure somebody answered is no open work: rows, counts and filters all
+    # read this one status, so they cannot disagree.
+    failing = {row.id: row for row in rows if row.health == "Failing"}
+    if failing and available:
+        dismissals = {
+            row.item_id: row
+            for row in crud_attention_dismissal.get_active_for_account(
+                db, account_id=account.id
+            )
+            if row.item_id.startswith("model:")
+        }
+        for model in registrations:
+            row = failing.get(str(model.id))
+            # A broken sign-in is still broken, whoever has seen it.
+            if row is not None and row.credentials != "Repair":
+                groups = usage.get(row.id, {}).get("failure_groups", [])
+                if acknowledged(_alias_failures(groups, asked_since=False), dismissals):
+                    row.health = "Acknowledged"
     result = directory(
         rows,
         group=group,
@@ -1526,7 +1549,7 @@ def update_ai_model(
             obj_in=obj_in,
             **({"model_only": True} if model_only else {}),
         )
-    except SubscriptionCredentialConflictError as exc:
+    except (DefaultModelConflictError, SubscriptionCredentialConflictError) as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(
@@ -2179,6 +2202,10 @@ def read_ai_model_credential_marker(
         last_refresh=_credential_last_refresh(db_model),
         credentials_status=status_raw if isinstance(status_raw, str) else None,
         account_id=str(payload.get("account_id") or "").strip() or None,
+        login_id=secret.id if isinstance(secret, models.SecretReference) else None,
+        sign_in_required_since=service.sign_in_required_since(secret)
+        if isinstance(secret, models.SecretReference)
+        else None,
     )
 
 

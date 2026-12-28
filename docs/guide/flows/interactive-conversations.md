@@ -44,7 +44,10 @@ so native conversation state is paired with the same repository checkout.
 
 ## Live turns and resume
 
-OpenCode is pinned to **1.18.29**. Its documented `serve` process stays alive
+New OpenCode conversations use **1.18.32**, which the default conversation image
+already contains. **1.18.29** also works: a flow that sets it in
+`opencode_cli_version` keeps it, and a stopped conversation resumes with the
+version that saved it. Its documented `serve` process stays alive
 inside the container; `run --attach` submits each turn to that server with an
 explicit session ID. The server's `/event` stream supplies assistant text deltas.
 The client can exit before it prints its last events, so the driver reads the

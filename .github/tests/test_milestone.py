@@ -232,6 +232,7 @@ def test_workflow_uses_default_branch_and_job_scoped_token() -> None:
     assert job["permissions"] == {
         "contents": "read",
         "issues": "write",
+        "pull-requests": "write",
     }
     checkout = job["steps"][0]
     assert checkout["uses"].startswith("actions/checkout@")

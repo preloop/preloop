@@ -43,6 +43,26 @@ _SETUP_REFUSED = re.compile(
 )
 
 
+def targeted_repositories(error_message: str | None) -> int | None:
+    """How many repositories a failed setup was for, when its error says so.
+
+    Args:
+        error_message: The stored error of the run.
+
+    Returns:
+        The count, or None when this is not a setup failure that names it.
+    """
+    error = error_message or ""
+    if match := _SETUP_REFUSED.match(error):
+        return int(match[1])
+    if derive_failure_category(status="FAILED", error_message=error) != (
+        "launch_payload_too_large"
+    ):
+        return None
+    match = re.search(r"\b(\d+) repositories", error)
+    return int(match[1]) if match else None
+
+
 def failure_reason(category: str | None, error_message: str | None = None) -> str:
     """The plain-language sentence for a failed report run.
 

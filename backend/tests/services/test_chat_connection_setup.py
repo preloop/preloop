@@ -114,14 +114,14 @@ async def test_create_runs_identity_lookup_from_asgi_worker_thread(
     monkeypatch.setattr(chat, "has_permission", lambda *args: True)
     monkeypatch.setattr("preloop.utils.permissions._rbac_checks_enabled", lambda: False)
     monkeypatch.setattr(chat, "encrypt_value", lambda value: value)
+    monkeypatch.setattr(chat, "log_config_change", MagicMock())
     monkeypatch.setattr(
-        chat, "public_connection", lambda db, connection, current_user: connection
+        chat, "public_connection", lambda db, connection, current_user: vars(connection)
     )
     create = MagicMock(
-        side_effect=lambda db, obj_in: {
-            **obj_in,
-            "account_id": str(obj_in["account_id"]),
-        }
+        side_effect=lambda db, obj_in: SimpleNamespace(
+            **{**obj_in, "account_id": str(obj_in["account_id"])}, id="connection"
+        )
     )
     monkeypatch.setattr(chat.crud_chat.connections, "create", create)
     context = MagicMock()

@@ -1,3 +1,4 @@
+import { routeChoiceLabel } from '../utils/approval-route-choice';
 import { approvalRouteLabel } from '../utils/approval-route-label';
 import { toolLabel } from '../utils/tool-label';
 import { consoleHref } from '../console-route-aliases';
@@ -42,6 +43,7 @@ const preloopBadgeSvg = `<svg width="20px" height="18px" viewBox="0 0 1024 914" 
 
 export interface Tool {
   free_form_code?: boolean;
+  inspection_profile?: 'cloudflare' | 'fetch' | 'unsupported' | null;
   read_only_hint?: boolean;
   destructive_hint?: boolean;
   name: string;
@@ -1729,7 +1731,7 @@ export class ToolCard extends LitElement {
                                           ${this.policies.map(
                                             (policy) => html`
                                               <sl-option value=${policy.id}
-                                                >${approvalRouteLabel(policy.name)}</sl-option
+                                                >${routeChoiceLabel(policy, this.policies)}</sl-option
                                               >
                                             `
                                           )}
@@ -1774,7 +1776,7 @@ export class ToolCard extends LitElement {
                                           ${this.policies.map(
                                             (policy) => html`
                                               <sl-option value=${policy.id}
-                                                >${approvalRouteLabel(policy.name)}</sl-option
+                                                >${routeChoiceLabel(policy, this.policies)}</sl-option
                                               >
                                             `
                                           )}

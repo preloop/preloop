@@ -9,7 +9,18 @@
  */
 import type { SessionState } from '../session-reader-api';
 import type { AgentRangeWindow, AgentRecentCase } from '../agent-page-api';
-import { approvedCallLabel, LOCAL_PROMPT_LABELS } from './approvals';
+import {
+  approvedCallLabel,
+  automaticApproval,
+  LOCAL_PROMPT_LABELS,
+} from './approvals';
+import {
+  agentCallTitle,
+  isGeneratedSummary,
+  summaryAmounts,
+} from './call-title';
+import { inboxToolLabel } from './tool-label';
+import { visibleLine } from './visible-text';
 
 export type AgentPageTab =
   'activity' | 'access' | 'rules' | 'cost' | 'extensions';
@@ -212,7 +223,11 @@ export type CaseTone = 'ok' | 'warn' | 'bad' | '';
 export function caseDecision(
   row: Pick<
     AgentRecentCase,
-    'status' | 'did_not_run' | 'awaiting_poll' | 'local_prompt'
+    | 'status'
+    | 'did_not_run'
+    | 'awaiting_poll'
+    | 'local_prompt'
+    | 'auto_approved_reason'
   >
 ): {
   label: string;
@@ -225,7 +240,10 @@ export function caseDecision(
     return { label: LOCAL_PROMPT_LABELS[row.local_prompt], tone: '' };
   switch (row.status) {
     case 'approved':
-      return { label: 'Approved', tone: 'ok' };
+      // Nobody looked at it, so it does not get the green of a decision.
+      return row.auto_approved_reason
+        ? { label: 'Auto-approved', tone: '' }
+        : { label: 'Approved', tone: 'ok' };
     case 'declined':
       return { label: 'Denied', tone: 'bad' };
     case 'pending':
@@ -239,12 +257,44 @@ export function caseDecision(
   }
 }
 
-/** One plain sentence for a case: what the agent asked to do. */
+/** The tool of a case by the name the Inbox gives it. */
+function caseTool(row: AgentRecentCase): string {
+  return inboxToolLabel({ tool: row.tool_name, server: row.server_name });
+}
+
+/**
+ * What the agent asked to do, titled as in the Inbox: the agent's own words
+ * and the command, else a written summary, else the tool. A summary the server
+ * made only repeats the arguments, so it goes to the line below.
+ */
 export function caseSentence(row: AgentRecentCase, agentName: string): string {
+  const said = agentCallTitle(agentName, caseTool(row), row.arguments);
+  if (said) return said;
   const summary = row.summary?.replace(/\s+/g, ' ').trim();
-  if (summary) return /[.!?]$/.test(summary) ? summary : summary + '.';
-  const where = row.server_name ? ' on ' + row.server_name : '';
-  return agentName + ' called ' + row.tool_name + where + '.';
+  if (summary && !isGeneratedSummary(summary, row.tool_name))
+    return /[.!?]$/.test(summary) ? summary : summary + '.';
+  if (!summary) {
+    const where = row.server_name ? ' on ' + row.server_name : '';
+    return agentName + ' asked to run ' + row.tool_name + where + '.';
+  }
+  const amounts = summaryAmounts(summary, row.tool_name);
+  return `${agentName} asked to run ${caseTool(row)}${amounts ? ` with ${amounts}` : ''}`;
+}
+
+/** The arguments a case's title leaves out, so like calls stay apart. */
+export function caseDetail(row: AgentRecentCase, agentName: string): string {
+  const summary = row.summary?.replace(/\s+/g, ' ').trim() ?? '';
+  if (
+    !isGeneratedSummary(summary, row.tool_name) ||
+    agentCallTitle(agentName, caseTool(row), row.arguments)
+  )
+    return '';
+  return visibleLine(
+    summary
+      .slice(`Allow ${row.tool_name}`.length)
+      .replace(/^ with /, '')
+      .replace(/\?$/, '')
+  );
 }
 
 /** Who decided a case, for its meta line. */
@@ -252,6 +302,12 @@ export function caseApprover(row: AgentRecentCase): string {
   if (row.status === 'pending') return 'Waiting for an approver';
   if (row.approver) return row.approver;
   if (row.approver_hidden) return 'An approver';
+  if (row.status === 'approved' && row.auto_approved_reason)
+    return automaticApproval(row.auto_approved_reason);
+  if (row.decided_by_ai && row.status === 'approved')
+    return 'Approved by the AI approver';
+  if (row.decided_by_ai && row.status === 'declined')
+    return 'Denied by the AI approver';
   if (row.decided_by_rule) return 'Decided by a rule';
   return '';
 }

@@ -29,6 +29,44 @@ required string argument named `code`, `script` or `source`, adding a preset
 enables the generic JavaScript `fetch` profile. A policy-as-code tool definition
 can enable it with `custom_config: {code_inspection: fetch}`.
 
+## Test as a caller
+
+1. [Connect the upstream MCP server](external-mcp.md) and scan its tools.
+   In the new console, choose **Protect** beside the executor after scanning.
+   For an existing server, open its execute tool under **Tools**. Give the
+   agent the Preloop endpoint and remove any direct connection to the provider.
+   Set rules for search separately.
+2. Choose a preset, check its position against earlier rules and save. Use
+   **Every call needs approval** or deny access if Preloop cannot inspect
+   the provider's request format. An unrecognized script can still run if
+   your saved policy allows it.
+3. As an administrator, open **Tools**, select the server and expand its
+   executor. Above the saved rules, open **Test as a caller**. Select the agent,
+   member, client or key that will use the tool. Choose **Read + write** or
+   paste a script without secrets, then select **Test saved rules**.
+   Unsaved edits are excluded. The preview sends the source to Preloop for
+   evaluation without executing it, contacting the provider or opening an approval.
+4. Compare **Policy decision** with **Overall result**. An access rule can
+   allow a script even when Preloop cannot verify the server’s shared sign-in.
+   In that case, choose **Review connection in Tools** to open the server in
+   another tab, or ask your administrator to check the connection.
+5. Check the matched rule, tool sets and configured provider identity. The
+   provider may still reject a credential or request at runtime. Data policies
+   can hide request details. Try **Unknown method** and verify that the
+   decision is as restrictive as you intended.
+
+Here the saved policy requires approval for the entire script. Preloop
+cannot confirm the shared sign-in, so the overall result remains uncertain.
+
+![Saved policy decision and connection check](../../assets/screenshots/guide/code-call-connection.png)
+
+[View the same preview on mobile](../../assets/screenshots/guide/code-call-connection-mobile.png)
+
+In this example, a GET and a PUT share one approval. The GET also waits.
+Preloop can only govern traffic routed through it.
+
+![Example saved policy holding both requests for approval for the Release agent](../../assets/screenshots/guide/code-call-preview.png)
+
 ## Write a condition
 
 Use `code.writes` to match both writes and uncertainty. Use `code.read_only` to

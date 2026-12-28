@@ -635,6 +635,49 @@ def _reviewer_flow(template: str, **changes: object) -> MagicMock:
     return MagicMock(**{**values, **changes})
 
 
+@pytest.mark.parametrize("customized", [False, True])
+def test_pre_completion_reviewer_preserves_guidelines(customized: bool) -> None:
+    """Older presets end the removal step without a Step 8.2 heading."""
+    from preloop.services.review_publication import (
+        github_review_prompt,
+        managed_github_reviewer,
+        reactionless_review_prompt,
+    )
+
+    tail = "Keep our review checklist.\n══════════\nCRITICAL GUIDELINES\nRead once."
+    template = (
+        "<!-- preloop-review:flow-id:pr-reviewer -->\n"
+        + _LEGACY_REACTION_STEPS.split("**Step 8.2:", 1)[0]
+        + tail
+    )
+    flow = _reviewer_flow(template, prompt_customized=customized)
+    assert managed_github_reviewer(flow, {"source": "github"})
+    for resolved in (github_review_prompt(template), reactionless_review_prompt(flow)):
+        assert "Step 8.1" not in resolved
+        assert "`remove_reaction`" not in resolved
+        assert "`add_reaction`" not in resolved
+        assert "Check the repository policy." in resolved
+        assert resolved.endswith("PHASE 8: COMPLETE REVIEW\n\n" + tail)
+
+
+def test_custom_legacy_reaction_step_stays_with_its_author() -> None:
+    """A customized removal step must still opt out of managed writes."""
+    from preloop.services.review_publication import (
+        managed_github_reviewer,
+        reactionless_review_prompt,
+    )
+
+    template = (
+        "<!-- preloop-review:flow-id:pr-reviewer -->\n"
+        + _LEGACY_REACTION_STEPS.split("**Step 8.2:", 1)[0].replace(
+            "Step 8.1:", "Step 8.1: Preserve this procedure."
+        )
+    )
+    flow = _reviewer_flow(template, prompt_customized=True)
+    assert not managed_github_reviewer(flow, {"source": "github"})
+    assert reactionless_review_prompt(flow).endswith(template)
+
+
 @pytest.mark.parametrize("source", ["bitbucket", "bitbucket_dc", "azure_devops"])
 @pytest.mark.parametrize("customized", [False, True])
 def test_reviewer_sends_no_reactions_where_there_are_none(

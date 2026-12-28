@@ -9,6 +9,7 @@ import {
   consoleSessionResolving,
 } from '../../../console-session';
 import { ModelDirectory } from '../model-providers';
+import { reviewDefaultRemoval } from '../default-model';
 import '../model-providers';
 import {
   isNewConsole,
@@ -132,6 +133,7 @@ import {
 } from '../../../utils/view-mode';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import { consoleDialogStyles } from '../../../styles/console-dialog';
+import '../../../components/allowance-notice';
 import '../../../components/view-header';
 
 function modelCatalogueSnapshot(models: AIModel[]): AIModel[] {
@@ -690,6 +692,7 @@ export class AIModelsView extends LitElement {
     this.stopClassic();
   }
   private stopClassic(): void {
+    this.defaultReview?.abort();
     this.acceptAdditionNotice = false;
     this.additionalModelsWarning = null;
     this.unsubscribeSnapshotReset?.();
@@ -1448,6 +1451,7 @@ export class AIModelsView extends LitElement {
       <div class="column-layout narrow">
         <div class="main-column">
           <div class="page">
+            <allowance-notice></allowance-notice>
             ${
               this.additionalModelsWarning
                 ? html`<sl-alert
@@ -1750,6 +1754,13 @@ export class AIModelsView extends LitElement {
         label: 'Set default',
         icon: 'star',
         onClick: () => void this.handleSetDefault(model),
+      });
+    } else {
+      actions.push({
+        id: 'remove-default',
+        label: 'Remove default',
+        icon: 'star',
+        onClick: () => void this.handleRemoveDefault(model),
       });
     }
     // Danger outline, last, after a gap (DESIGN.md "Destructive actions"): a
@@ -2432,6 +2443,19 @@ export class AIModelsView extends LitElement {
       this.error =
         error instanceof Error ? error.message : 'Failed to set default model';
     }
+  }
+
+  private defaultReview?: AbortController;
+
+  async handleRemoveDefault(model: AIModel): Promise<void> {
+    this.additionalModelsWarning = null;
+    this.defaultReview?.abort();
+    this.defaultReview = new AbortController();
+    await reviewDefaultRemoval(
+      { id: model.id, name: model.name, kind: model.model_kind || 'llm' },
+      this.defaultReview.signal,
+      () => (this.isConnected ? this.fetchModels() : undefined)
+    );
   }
 
   async deleteModel() {

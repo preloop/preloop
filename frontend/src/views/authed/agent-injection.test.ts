@@ -31,8 +31,9 @@ function eligibility() {
     rollout: true,
     reason: 'available',
     revision: 'first',
-    daily_usd: 1,
-    remaining_usd: 1,
+    daily_usd: 1 as number | null,
+    remaining_usd: 1 as number | null,
+    model_capped: true,
     model: 'Example model',
     tools: ['preloop_find_operations'],
     held: ['person.invite'],
@@ -58,7 +59,11 @@ describe('Hosted agent owner controls', () => {
   let state: ReturnType<typeof eligibility>;
   let fetch: sinon.SinonStub;
   let writes: Record<string, unknown>[];
-  let queries: { filters: { source: string }; count_only: boolean }[];
+  let queries: {
+    filters: { source: string };
+    count_only: boolean;
+    include_snippet_text: boolean;
+  }[];
   let read: () => Promise<Response>;
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-only');
@@ -224,6 +229,16 @@ describe('Hosted agent owner controls', () => {
     ).to.equal(true);
     expect(writes).to.have.length(0);
   });
+  it('names the rows by the first words and the reset by the local clock', async () => {
+    Object.assign(state, { available: false, reason: 'daily_cap' });
+    const root = await mount('conversations');
+    await waitUntil(() => queries.length);
+    expect(queries.every((query) => query.include_snippet_text)).to.be.true;
+    expect(root.querySelector('.info')!.textContent).to.match(
+      /It resets at \d{1,2}:\d{2}( [AP]M)? \S+?\./
+    );
+  });
+
   it('ends only the selected conversation after review and verifies its state', async () => {
     const root = await mount('conversations');
     await waitUntil(() => !!root.textContent?.includes('68'));
@@ -275,6 +290,82 @@ describe('Hosted agent owner controls', () => {
     expect(root.textContent).to.include('Agent settings saved');
     expect(fetch.callCount).to.equal(3);
   });
+  it('offers the publishing switch only where the operator allows it, off by default', async () => {
+    const root = await mount();
+    await waitUntil(() => !!root.querySelector('[data-settings]'));
+    root.querySelector<HTMLElement>('[data-settings]')!.click();
+    await nextFrame();
+    expect(root.querySelector('[data-testid=agent-publish]')).to.be.null;
+    root.querySelector('dialog')!.close();
+    Object.assign(state, { publish_offered: true, publish_enabled: false });
+    read = async () =>
+      response({
+        ...state,
+        publish_enabled:
+          (state as { publish?: boolean }).publish ??
+          (state as { publish_enabled?: boolean }).publish_enabled,
+      });
+    const again = await mount();
+    await waitUntil(() => !!again.querySelector('[data-settings]'));
+    again.querySelector<HTMLElement>('[data-settings]')!.click();
+    await nextFrame();
+    const dialog = again.querySelector('dialog')!;
+    const box = dialog.querySelector<HTMLInputElement>(
+      '[data-testid=agent-publish]'
+    )!;
+    expect(box.checked).to.be.false;
+    expect(box.parentElement!.textContent).to.include(
+      'under their own GitHub name'
+    );
+    box.click();
+    const submit = (): void =>
+      dialog.querySelector<HTMLElement>('[data-save]')!.click();
+    submit();
+    await nextFrame();
+    // The review names the change before anything is written.
+    expect(writes).to.have.length(0);
+    expect(dialog.textContent).to.include('Publish to Preloop as me');
+    expect(dialog.textContent).to.include(
+      'Each person approves the exact text or change first'
+    );
+    submit();
+    await waitUntil(() => !dialog.open);
+    expect(writes).to.deep.equal([
+      {
+        revision: 'first',
+        daily_usd: '1',
+        enabled: true,
+        tools: ['preloop_find_operations'],
+        publish: true,
+      },
+    ]);
+  });
+  for (const source of ['own', 'built_in'])
+    it(`${source === 'own' ? 'turns on without a cap for' : 'still needs a cap for'} the ${source} model`, async () => {
+      Object.assign(state, {
+        model_capped: source !== 'own',
+        daily_usd: null,
+        remaining_usd: null,
+      });
+      const root = await mount();
+      await waitUntil(() => !!root.querySelector('[data-settings]'));
+      root.querySelector<HTMLElement>('[data-settings]')!.click();
+      await nextFrame();
+      const dialog = root.querySelector('dialog')!;
+      const submit = (): void =>
+        dialog.querySelector<HTMLElement>('[data-save]')!.click();
+      submit();
+      await nextFrame();
+      if (source === 'built_in') {
+        expect(dialog.textContent).to.include('Set a daily cap before');
+        expect(writes).to.have.length(0);
+        return;
+      }
+      submit();
+      await waitUntil(() => !dialog.open);
+      expect(writes[0]).to.include({ enabled: true, daily_usd: null });
+      expect(root.textContent).to.include('None on your own key');
+    });
   it('preserves a saved pair without implicitly adding dry runs', async () => {
     state.tools = ['preloop_find_operations', 'preloop_call'];
     const root = await mount();

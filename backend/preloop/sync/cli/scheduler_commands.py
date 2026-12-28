@@ -241,6 +241,35 @@ async def run_scheduler_async(
             catalog_sync_interval_hours,
         )
 
+    # The Preloop agent says when a missing feature was already asked for. It
+    # searches a local copy of the public issue titles, read in bulk here.
+    from preloop.services.db_executor import run_db_async
+    from preloop.services.public_issues import enabled as public_issues_enabled
+    from preloop.services.public_issues import report_unscheduled
+
+    if public_issues_enabled():
+
+        async def _publish_public_issues() -> None:
+            try:
+                await event_bus_service.publish_task("refresh_public_issues")
+            except Exception:
+                logger.error("Failed to publish public issue refresh task")
+
+        scheduler.add_job(
+            _publish_public_issues,
+            trigger=IntervalTrigger(hours=6),
+            id="public_issue_titles_job",
+            name="Refresh Public Issue Titles",
+            replace_existing=True,
+            misfire_grace_time=3600,
+            next_run_time=datetime.now(pytz.utc) + timedelta(minutes=2),
+        )
+    else:
+        try:
+            await run_db_async(report_unscheduled)
+        except Exception:
+            logger.warning("Could not check why public issues are not refreshed")
+
     async def _publish_feedback_tick() -> None:
         try:
             await event_bus_service.publish_task("reconcile_flow_feedback")
@@ -408,24 +437,23 @@ async def run_scheduler_async(
         next_run_time=datetime.now(pytz.utc) + timedelta(minutes=1),
     )
 
-    # Table sizes and growth, from the catalog. Runs here rather than as a
-    # worker task because growth needs the previous sample, and only the
-    # scheduler is a single process.
+    # Workers persist the daily sample. The scheduler exports its history.
     from preloop.services.database_size_sampler import (
-        SAMPLE_INTERVAL,
-        sample_database_size,
+        REFRESH_INTERVAL,
+        refresh_database_gauges,
     )
     from preloop.services.db_pool_monitor import db_monitoring_enabled
 
-    async def _sample_database_size() -> None:
-        await asyncio.to_thread(sample_database_size)
+    async def _refresh_database_gauges() -> None:
+        await asyncio.to_thread(refresh_database_gauges)
+        await event_bus_service.publish_task("sample_database_size")
 
     if db_monitoring_enabled():
         scheduler.add_job(
-            _sample_database_size,
-            trigger=IntervalTrigger(seconds=int(SAMPLE_INTERVAL.total_seconds())),
-            id="database_size_sample",
-            name="Sample Database Size",
+            _refresh_database_gauges,
+            trigger=IntervalTrigger(seconds=int(REFRESH_INTERVAL.total_seconds())),
+            id="database_size_gauges",
+            name="Refresh Database Gauges",
             replace_existing=True,
             max_instances=1,
             misfire_grace_time=600,

@@ -17,6 +17,11 @@ from sqlalchemy.orm import Session
 from preloop.models.crud import pull_request_cost as crud
 from preloop.schemas.pull_request_cost import Window
 from preloop.services import work_item_cost
+from preloop.services.review_publication import (
+    REASON_LOOKUP_FAILED,
+    STATUS_PUBLISHED,
+    STATUS_UNVERIFIED,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -354,7 +359,12 @@ def _summary(units: list[Unit]) -> dict[str, Any]:
 def reviews(
     rows: list[Any], window: Window, verified: set[UUID] | None = None
 ) -> dict[str, Any]:
-    """Count every attempt on reviewed targets and separate undelivered work."""
+    """Count every attempt on reviewed targets and separate the rest.
+
+    An attempt whose own record shows no delivery posted no review. One that
+    reported a delivery this count could not match may have posted: it goes to
+    ``unknown``, never to ``no_review``.
+    """
     posted = {
         r.key
         for r in rows
@@ -364,16 +374,39 @@ def reviews(
         and window.start <= r.posted_at.replace(tzinfo=UTC) < window.end
     }
     groups: dict[str, Part] = defaultdict(Part)
-    other, all_runs = Part(), Part()
+    other, unknown, all_runs = Part(), Part(), Part()
     for r in rows:
         part = attempt(r)
         all_runs.add(part)
-        (groups[r.key] if r.key in posted else other).add(part)
+        if r.key in posted:
+            groups[r.key].add(part)
+        elif _may_have_posted(r):
+            unknown.add(part)
+        else:
+            other.add(part)
     return dict(
         **average(list(groups.values())),
         attempts=all_runs.count,
         attempts_amount=all_runs.amount,
         no_review=dict(attempts=other.count, amount=other.amount),
+        unknown=dict(attempts=unknown.count, amount=unknown.amount),
+    )
+
+
+def _may_have_posted(row: Any) -> bool:
+    """Whether a missing match proves nothing about the attempt's review."""
+    if getattr(row, "receipted", False) or getattr(row, "posted", False):
+        return True
+    outcome = getattr(row, "outcome", None)
+    if outcome is None:
+        # Runs from before the gate, or without it, record no outcome.
+        return str(getattr(row, "status", None) or "").upper() in {
+            "SUCCEEDED",
+            "COMPLETED",
+        }
+    return (
+        outcome in {STATUS_PUBLISHED, STATUS_UNVERIFIED}
+        or getattr(row, "outcome_reason", None) == REASON_LOOKUP_FAILED
     )
 
 

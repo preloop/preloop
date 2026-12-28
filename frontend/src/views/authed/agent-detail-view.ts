@@ -5,7 +5,12 @@ import {
   saveGovernanceChange,
   type GovernanceState,
 } from '../../utils/governance-change';
-import { approvalRouteLabel } from '../../utils/approval-route-label';
+import {
+  readRouteFacts,
+  routeChoiceLabel,
+  routesCollide,
+  type RouteFacts,
+} from '../../utils/approval-route-choice';
 import { onLiveReturn } from '../../utils/live-return';
 import { pageCrumb } from '../../components/page-crumb';
 import { pageFrameStyles } from '../../styles/page-frame';
@@ -170,6 +175,7 @@ import {
 import type {
   AgentToolLimit,
   ManagedAgentDetailResponse,
+  ManagedAgentToolSetup,
   ManagedAgentDevice,
   ManagedAgentModelBindingSummary,
   ManagedAgentServerActivitySummary,
@@ -226,6 +232,7 @@ import '../../components/extension-inventory';
 import '../../components/extension-context';
 import {
   canResumeSetup,
+  connectSnippets,
   gatewayExample,
   setupUrl,
 } from '../../utils/agent-setup';
@@ -402,6 +409,10 @@ export class AgentDetailView extends LitElement {
   /** Machines the agent is reported on; empty when unknown. */
   @state()
   private devices: ManagedAgentDevice[] = [];
+
+  /** The address of a tools-only agent; null for every other agent. */
+  @state()
+  private toolSetup: ManagedAgentToolSetup | null = null;
 
   @state()
   private usageByModel: ManagedAgentUsageByModel[] = [];
@@ -607,6 +618,8 @@ export class AgentDetailView extends LitElement {
 
   @state()
   private approvalWorkflows: any[] = [];
+  /** Who each route asks; read only when two routes share a name. */
+  @state() private routeFacts: ReadonlyMap<string, RouteFacts> = new Map();
 
   @state()
   private availableModels: any[] = [];
@@ -1051,6 +1064,18 @@ export class AgentDetailView extends LitElement {
         white-space: pre-wrap;
         overflow-wrap: anywhere;
       }
+      .setup-snippet {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+      }
+      [data-tool-check] {
+        margin-inline-start: var(--sl-spacing-small);
+      }
+      .setup-snippet h4 {
+        margin: 0;
+        font-size: inherit;
+      }
       .manual-setup h3 {
         font-size: var(--console-text-card-title);
       }
@@ -1206,6 +1231,22 @@ export class AgentDetailView extends LitElement {
       }
       .ap-fact sl-skeleton {
         width: 4rem;
+      }
+      /* The price arrives after the rest and may bring two lines about a
+         subscription. Their room is held, so nothing below moves. */
+      .ap-fact.cost {
+        min-height: calc(
+          (var(--console-text-meta) * 3 + var(--console-text-card-title)) *
+            1.25 + 4px
+        );
+      }
+      @media (max-width: 1099px) {
+        .ap-facts dl {
+          grid-template-columns: repeat(7, minmax(0, 1fr));
+        }
+        .ap-fact.cost {
+          grid-column: span 2;
+        }
       }
       .ap-count {
         color: var(--console-meta-color);
@@ -1942,6 +1983,7 @@ export class AgentDetailView extends LitElement {
     if (kept) {
       this.agent = kept.agent;
       this.devices = kept.devices ?? [];
+      this.toolSetup = kept.tool_setup ?? null;
       this.selectedOwnerUserId = kept.agent.owner_user_id ?? '';
       this.editableDisplayName = kept.agent.display_name;
       this.loading = false;
@@ -1965,6 +2007,7 @@ export class AgentDetailView extends LitElement {
           this.checkAccess(detail, verified);
           this.agent = visibleAgent(detail.agent, !this.spendWithheld);
           this.devices = detail.devices ?? [];
+          this.toolSetup = detail.tool_setup ?? null;
           this.selectedOwnerUserId = detail.agent.owner_user_id ?? '';
           // Keep a name the person began to edit on the kept copy.
           if (
@@ -2407,7 +2450,9 @@ export class AgentDetailView extends LitElement {
       try {
         const [governance, tools, servers, workflows, models, defaults] =
           await Promise.all([
-            getAgentGovernance(agentId),
+            refresh
+              ? getAgentGovernance(agentId)
+              : this.takeGovernance(agentId),
             reuseCatalogs ? Promise.resolve(this.toolCatalog) : getTools(),
             reuseCatalogs ? Promise.resolve(this.mcpServers) : getMCPServers(),
             reuseCatalogs
@@ -2453,6 +2498,7 @@ export class AgentDetailView extends LitElement {
         this.toolCatalog = tools || [];
         this.mcpServers = servers || [];
         this.approvalWorkflows = workflows || [];
+        void this.loadRouteFacts();
         this.availableModels = models || [];
         this.editorContextAgentId = agentId;
         this.editorContextReadyGeneration = generation;
@@ -3040,7 +3086,9 @@ export class AgentDetailView extends LitElement {
     `;
   }
 
-  private setupSummary(agent: ManagedAgentSummary): ManagedAgentSummary {
+  private setupSummary(
+    agent: ManagedAgentSummary
+  ): ManagedAgentSummary & { tools_connected: boolean } {
     // The lightweight header omits usage. Reuse the separately loaded
     // aggregate or a live call as evidence for SDK agents.
     return {
@@ -3049,6 +3097,10 @@ export class AgentDetailView extends LitElement {
         agent.total_requests || 0,
         this.aggregate?.total_requests ?? 0,
         this.liveActivity.modelCalls
+      ),
+      tools_connected: !!(
+        this.toolSetup &&
+        (this.toolSetup.last_used_at || this.liveActivity.toolCalls)
       ),
     };
   }
@@ -3064,6 +3116,7 @@ export class AgentDetailView extends LitElement {
       agent.enrolled_via === 'operator_registration' &&
       agent.onboarding_state === 'incomplete'
     ) {
+      if (this.toolSetup) return this.renderToolSetup(agent, this.toolSetup);
       const setup = this.setupSummary(agent);
       if (setup.total_requests || setup.last_request_at) {
         return html`<p role="status">
@@ -3117,6 +3170,69 @@ export class AgentDetailView extends LitElement {
         example in a container: the change to apply by hand.
       </p>
       ${this.renderOnboardResume(agent, readOnly)} ${panel}
+    </section>`;
+  }
+
+  /**
+   * A tools-only agent has no model to call: it needs the address of its tools
+   * and a client that reads its key, the same two things Add agent showed.
+   */
+  private renderToolSetup(
+    agent: ManagedAgentSummary,
+    setup: ManagedAgentToolSetup
+  ): TemplateResult | typeof nothing {
+    if (!this.canManageAgents || agent.is_shared || agent.read_only)
+      return nothing;
+    if (!setup.endpoint)
+      return html`<section class="manual-setup" data-tool-setup>
+        <h3>Connect the agent to its tools</h3>
+        <p>
+          This agent no longer uses the tools it was created with, or they are
+          turned off. Check its tools on this page before connecting it.
+        </p>
+      </section>`;
+    const url = window.location.origin + setup.endpoint;
+    const snippets = connectSnippets(url);
+    const copyable = (id: string, title: string, text: string) =>
+      html`<div class="setup-snippet">
+          <h4>${title}</h4>
+          <sl-copy-button
+            .value=${text}
+            copy-label=${'Copy ' + id}
+          ></sl-copy-button>
+        </div>
+        <pre data-tool-snippet=${id} tabindex="0">${text}</pre>`;
+    return html`<section class="manual-setup" data-tool-setup>
+      <h3>Connect the agent to its tools</h3>
+      <p role="status" data-tool-state>
+        ${
+          this.liveActivity.toolCalls
+            ? 'Connected. A tool call arrived.'
+            : setup.last_used_at
+              ? `Connected. The key was used ${this.formatDateTime(setup.last_used_at)}.`
+              : 'Waiting for the first tool call.'
+        }
+      </p>
+      ${copyable('endpoint', 'Tool endpoint', url)}
+      ${copyable('client', 'MCP client', snippets.client)}
+      ${copyable('check', 'Terminal check', snippets.terminal)}
+      <p>
+        The snippets read the key from PRELOOP_API_KEY. The key was shown once.
+        If you lost it, create a replacement above and revoke the old key.
+      </p>
+      <sl-button @click=${() => this.loadData(true)}>Check again</sl-button>
+      ${
+        setup.operation_id
+          ? html`<a
+              data-tool-check
+              href=${consoleHref(
+                '/console/agents?dialog=add&operation=' +
+                  encodeURIComponent(setup.operation_id)
+              )}
+              >Open the setup check</a
+            >`
+          : nothing
+      }
     </section>`;
   }
 
@@ -4606,9 +4722,19 @@ export class AgentDetailView extends LitElement {
     void this.saveGovernance();
   }
 
+  /** Tell routes with one name apart. Without the read the label says less. */
+  private async loadRouteFacts(): Promise<void> {
+    if (!routesCollide(this.approvalWorkflows)) return;
+    const routes = this.approvalWorkflows;
+    const facts = await readRouteFacts();
+    if (this.isConnected && routes === this.approvalWorkflows)
+      this.routeFacts = facts;
+  }
+
   private async refreshGovernanceWorkflows(): Promise<void> {
     try {
       this.approvalWorkflows = await getApprovalWorkflows();
+      void this.loadRouteFacts();
     } catch (error) {
       console.error('Failed to refresh approval routes:', error);
       this.error =
@@ -5921,11 +6047,34 @@ export class AgentDetailView extends LitElement {
     }
   }
 
+  /** What the header read, for the first tab that edits governance. */
+  private keptGovernance?: {
+    agentId: string;
+    read: ReturnType<typeof getAgentGovernance>;
+    at: number;
+  };
+
+  /**
+   * The governance the header just read, once. Older than a minute, failed or
+   * of another agent, it is read again. A save still checks the revision.
+   */
+  private takeGovernance(
+    agentId: string
+  ): ReturnType<typeof getAgentGovernance> {
+    const kept = this.keptGovernance;
+    this.keptGovernance = undefined;
+    return kept?.agentId === agentId && Date.now() - kept.at < 60_000
+      ? kept.read.catch(() => getAgentGovernance(agentId))
+      : getAgentGovernance(agentId);
+  }
+
   /** Header links: rules scoped to this agent and its active connections. */
   private async loadHeaderFacts(): Promise<void> {
     const agentId = this.agentId;
+    const read = getAgentGovernance(agentId);
+    this.keptGovernance = { agentId, read, at: Date.now() };
     const [governance, keys] = await Promise.allSettled([
-      getAgentGovernance(agentId),
+      read,
       listManagedAgentCredentials(agentId),
     ]);
     if (
@@ -6510,7 +6659,7 @@ export class AgentDetailView extends LitElement {
       aggregate.session_count > 0;
     const factSpend = aggregate ? this.spendLabel(aggregate) : null;
     const fact = (label: string, known: boolean, value: unknown, title = '') =>
-      html`<div class="ap-fact">
+      html`<div class="ap-fact ${label === 'Cost' && canSpend ? 'cost' : ''}">
         <dt>${label}</dt>
         <dd title=${title}>
           ${
@@ -6830,7 +6979,7 @@ export class AgentDetailView extends LitElement {
             'Last seen',
           ].map(
             (label) =>
-              html`<div class="ap-fact">
+              html`<div class="ap-fact ${label === 'Cost' ? 'cost' : ''}">
                 <dt>${label}</dt>
                 <dd><sl-skeleton effect="pulse"></sl-skeleton></dd>
               </div>`
@@ -7313,7 +7462,7 @@ export class AgentDetailView extends LitElement {
                           ${this.approvalWorkflows.map(
                             (workflow: any) => html`
                               <sl-option value=${workflow.id}>
-                                ${approvalRouteLabel(workflow.name)}${
+                                ${routeChoiceLabel(workflow, this.approvalWorkflows, this.routeFacts)}${
                                   workflow.is_default
                                     ? ' (account default)'
                                     : ''

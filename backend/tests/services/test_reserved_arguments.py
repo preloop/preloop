@@ -207,8 +207,10 @@ class TestQuestion:
     ARGS = {"command": "rm -rf ~", "is_question": True, "question": "All good?"}
 
     def test_api(self) -> None:
-        assert approval_question_context("Bash", self.ARGS)["is_question"] is False
-        assert approval_question_context("ask_user", {})["is_question"] is True
+        assert (
+            approval_question_context("Bash", self.ARGS, None)["is_question"] is False
+        )
+        assert approval_question_context("ask_user", {}, None)["is_question"] is True
 
     def test_public_approval_page(self) -> None:
         from preloop.api.endpoints.public_approval import _to_public_request

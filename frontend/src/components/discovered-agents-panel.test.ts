@@ -63,6 +63,9 @@ describe('discovered-agents-panel', () => {
       'Not yet governed'
     );
     expect(root.querySelector('sl-badge')?.textContent?.trim()).to.equal('2');
+    // A count on a heading is one of the two pills that stay solid.
+    expect(root.querySelector('h2 sl-badge')!.classList.contains('solid')).to.be
+      .true;
     expect(root.textContent).to.not.contain('Showing the first');
     const rows = root.querySelectorAll('tbody tr');
     expect(rows.length).to.equal(2);

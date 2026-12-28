@@ -42,8 +42,17 @@ from tests.services.test_agent_injection import (  # noqa: F401 - fixture import
 
 
 @pytest.fixture
-def panel(rig: Fixture) -> Fixture:  # noqa: F811 - fixture reuse
-    """Mount the panel routes ahead of the settings routes, as the app does."""
+def panel(
+    rig: Fixture,  # noqa: F811 - fixture reuse
+    monkeypatch: pytest.MonkeyPatch,
+) -> Fixture:
+    """Mount the panel routes ahead of the settings routes, as the app does.
+
+    The operator's direct-write switch is on here, so a pause the person asked
+    for by name commits with a receipt and Undo. With the switch off the same
+    pause waits for a card (``test_agent_acting.py``).
+    """
+    monkeypatch.setenv("PRELOOP_AGENT_DIRECT_WRITES", "true")
     routes = rig.app.router.routes
     before = len(routes)
     rig.app.include_router(agent_panel.router, prefix="/api/v1")
@@ -365,8 +374,12 @@ def test_stamp_names_inverse_or_reason() -> None:
         PAUSE,
         {"changes": [{"field": "is_enabled", "before": False, "after": True}]},
     )
-    assert resumed["inverse_ref"] is None
-    assert resumed["undo_reason"] == action_inverse.NO_INVERSE
+    assert resumed["inverse_ref"] == "flow.pause" and resumed["expires_at"]
+    edited = action_inverse.stamp(
+        PAUSE, {"changes": [{"field": "name", "before": "Review", "after": "Triage"}]}
+    )
+    assert edited["inverse_ref"] is None
+    assert edited["undo_reason"] == action_inverse.NO_INVERSE
     invited = action_inverse.stamp(INVITE, {"changes": []})
     assert invited["inverse_ref"] == "invitation.cancel"
     assert invited["expires_at"] is None

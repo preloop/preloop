@@ -11,6 +11,7 @@
  * key). A one-time key lives in memory until the dialog closes and is never
  * cached, logged or put in history.
  */
+import { selectArrowStyles } from '../styles/page-frame';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -262,6 +263,8 @@ export class OnboardAgents extends LitElement {
         border-radius: var(--sl-border-radius-medium);
         min-height: var(--target);
         max-width: 100%;
+        padding-inline-start: 10px;
+        ${selectArrowStyles}
       }
       label.field {
         display: grid;

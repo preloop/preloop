@@ -101,6 +101,7 @@ from preloop.utils.agent_kind import (
     is_valid_agent_kind,
     normalize_agent_kind,
 )
+from preloop.utils.audit import log_config_change
 from preloop.utils.email import (
     EmailError,
     send_password_reset_email,
@@ -2031,7 +2032,7 @@ def create_api_key(
             },
         )
 
-        return ApiKeyResponse(
+        response = ApiKeyResponse(
             id=new_key.id,
             name=new_key.name,
             key=key_value,
@@ -2041,6 +2042,15 @@ def create_api_key(
             user_id=new_key.user_id,
             last_used_at=new_key.last_used_at,
         )
+        # The name and the id only. The key is shown once and never recorded.
+        log_config_change(
+            session,
+            user=current_user,
+            config_type="api_key",
+            action="created",
+            new_value={"id": str(response.id), "name": response.name},
+        )
+        return response
     except IntegrityError as e:
         session.rollback()
         if _is_duplicate_name_for_account_error(e):
@@ -2426,7 +2436,7 @@ def reveal_key(
         raise HTTPException(403, "Choose an allowed scope.") from exc
     except (ValueError, IntegrityError) as exc:
         raise HTTPException(409, "Check the name and review the change again.") from exc
-    return ApiKeyResponse(
+    issued = ApiKeyResponse(
         id=key.id,
         name=key.name,
         key=secret,
@@ -2435,6 +2445,15 @@ def reveal_key(
         scopes=key.scopes,
         user_id=current_user.id,
     )
+    # The name and the id only. The key itself is never recorded.
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="api_key",
+        action="created",
+        new_value={"id": str(issued.id), "name": issued.name},
+    )
+    return issued
 
 
 @router.get("/api-keys", response_model=List[ApiKeySummary])
@@ -2796,9 +2815,14 @@ def get_api_usage(
 ) -> ApiUsageStatistics:
     """Get API usage statistics for the current user.
 
-    Aggregates in SQL (not in Python). When neither date is provided, the
-    window defaults to the last 30 days. Endpoint breakdown is capped to
-    the top 50 endpoints by request count.
+    Counts stored usage records attributed to this user, including gateway
+    calls and tracked API mutations. New session GETs for approval lists,
+    account gateway summaries, runner notices, approval bypass status and
+    kill switch status count only in aggregate traffic. Earlier records
+    remain in these totals. Other recorded reads still count.
+
+    When neither date is provided, the window defaults to the last 30 days.
+    Endpoint breakdown is capped to the top 50 endpoints by request count.
 
     Args:
         start_date: Optional start date for filtering.

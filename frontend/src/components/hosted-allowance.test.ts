@@ -115,6 +115,9 @@ describe('hosted inventory and durable allowance', () => {
     ).to.equal('50');
     expect(root.querySelector('h2')).to.equal(null);
     expect(root.querySelector('sl-badge')).to.equal(null);
+    const link = root.querySelector('a')!;
+    expect(link.textContent).to.equal('See where it went');
+    expect(link.getAttribute('href')).to.equal('/console/spend/allowance');
   });
   it('compact card marks unknown balances with a badge, never zero', async () => {
     stub(true, true);

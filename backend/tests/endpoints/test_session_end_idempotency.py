@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import account
 from preloop.models import crud, models
+from preloop.models.db.session import async_db_pool_scope
 from tests.endpoints.test_agent_permission_session import (
     permission_credential as make_credential,
 )
@@ -222,15 +223,22 @@ def test_concurrent_session_end_calls_have_one_winner(
         with Session(db_engine) as db:
             user = crud.crud_user.get(db, id=committed_identity["user_id"])
             owner = crud.crud_account.get(db, id=account_id)
-            return asyncio.run(
-                account.update_account_runtime_session(
-                    runtime_session_id=str(session_id),
-                    update=account.RuntimeSessionUpdateRequest(action="end"),
-                    account=owner,
-                    current_user=user,
-                    db=db,
-                )
-            ).model_dump(mode="json")
+
+            async def request() -> dict[str, Any]:
+                # As the server does: a loop owns its async engine. The engine
+                # shared by loops without one cannot make its first connection
+                # from several loops at once.
+                async with async_db_pool_scope():
+                    ended = await account.update_account_runtime_session(
+                        runtime_session_id=str(session_id),
+                        update=account.RuntimeSessionUpdateRequest(action="end"),
+                        account=owner,
+                        current_user=user,
+                        db=db,
+                    )
+                return ended.model_dump(mode="json")
+
+            return asyncio.run(request())
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         responses = list(pool.map(end, range(12)))

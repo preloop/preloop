@@ -32,6 +32,7 @@ from preloop.services.approval_review import (
 )
 from preloop.services.chat_approval_context import (
     approval_context_for_request,
+    recorded_member,
     shorten,
     approval_arguments,
 )
@@ -45,6 +46,12 @@ from preloop.services.chat_providers import (
 from preloop.services.chat_questions import question_lines
 from preloop.services.chat_setup import provider_request
 from preloop.services.external_approval import agent_visible_comment, uses_external_link
+from preloop.utils.approval_closure import (
+    SESSION_ENDED,
+    closed_by,
+    closed_reason,
+    is_dismissed,
+)
 from preloop.utils.redaction import omit_preloop_markers, redact_dict
 from sqlalchemy.orm import Session
 
@@ -78,7 +85,9 @@ def excerpt_block(excerpt: Excerpt) -> dict[str, Any]:
 
 def ordinary_call(request: models.ApprovalRequest) -> bool:
     """Keep specialized questions, external workflows and reviews unchanged."""
-    question = approval_question_context(request.tool_name, request.tool_args or {})
+    question = approval_question_context(
+        request.tool_name, request.tool_args or {}, request.rule_context
+    )
     return not (
         question["is_question"]
         or question["question_schema"]
@@ -86,6 +95,24 @@ def ordinary_call(request: models.ApprovalRequest) -> bool:
         or policy_review(request)
         or uses_external_link(request.approval_workflow)
     )
+
+
+def slack_requester(
+    db: Session, request: models.ApprovalRequest, actor: models.User | None
+) -> str | None:
+    """Keep the recorded Slack label without publishing a profile lookup.
+
+    Channels receive only the stored suffix. For a DM, apply the existing
+    visibility check even when OAuth supplied no separately resolvable owner.
+    """
+    from preloop.services.member_scope import own_work_user_id
+
+    recorded = recorded_member(request.managed_agent_name)
+    if actor is None:
+        return recorded
+    if recorded and own_work_user_id(db, actor) is None:
+        return recorded
+    return visible_requester(db, request, actor)
 
 
 def call_blocks(
@@ -97,7 +124,7 @@ def call_blocks(
 ) -> tuple[list[dict[str, Any]], str, str, str, bool]:
     """Render the same permitted facts in the message and review form."""
     headline, rows = approval_context_for_request(
-        request, api_key_name=api_key_name, requester=requester
+        request, api_key_name=api_key_name, requester=requester, slack=True
     )
     facts = dict(rows)
     # The stored client label already identifies the signed-in member.
@@ -260,9 +287,11 @@ def approval_message(
     context = request.rule_context or {}
     args = omit_preloop_markers(redact_dict(request.tool_args or {}))
     headline, rows = approval_context_for_request(
-        request, api_key_name=api_key_name, requester=requester
+        request, api_key_name=api_key_name, requester=requester, slack=True
     )
-    question = approval_question_context(request.tool_name, args)
+    question = approval_question_context(
+        request.tool_name, redact_dict(request.tool_args or {}), context
+    )
     can_answer = False
     interactive_question = question["is_question"] and not uses_external_link(workflow)
     contextual = context.get("source") in {
@@ -299,12 +328,16 @@ def approval_message(
     progress = sum(v.get("decision") == "approved" for v in votes)
     timed_out = getattr(request, "auto_approved_reason", None) == "timeout"
     final = ["Automatically approved at timeout" if timed_out else status.capitalize()]
+    if is_dismissed(request):
+        final = ["Dismissed"]
+    elif closed_reason(request) == SESSION_ENDED:
+        final.append("The session that asked has ended")
     if status == "pending" and recipient_voted:
         final.append("Your response was recorded")
     if status == "pending" and required > 1:
         final.append(f"{progress} of {required} approved")
     if deciders and not timed_out:
-        if status in {"approved", "declined"}:
+        if status in {"approved", "declined"} or is_dismissed(request):
             final[0] += " by " + ", ".join(deciders)[:500]
         else:
             final.append(", ".join(deciders)[:500])
@@ -349,7 +382,7 @@ def approval_message(
     if active:
         if question["is_question"]:
             actions = ([("answer", "Answer")] if can_answer else []) + [
-                ("decline", "Dismiss")
+                ("decline", "Decline to answer")
             ]
         elif question["question_schema"]:
             actions = [("decline", "Decline")]
@@ -596,6 +629,8 @@ async def deliver_approval(
                 f"{name} ({decision})" if request.status == "pending" else name
             )
     names = list(dict.fromkeys(names))
+    if person := closed_by(request):
+        names = [approval_user_label(db, str(connection.account_id), person)]
     if request.status in ("approved", "declined") and not names:
         if request.decided_by_ai:
             names.append("AI review")
@@ -631,10 +666,7 @@ async def deliver_approval(
         asked=payload.get("chat_recipient_context", "") if actor is not None else "",
         frozen=frozen,
         recipient_voted=recipient_voted,
-        requester=visible_requester(db, request, actor)
-        if ordinary_call(request)
-        or ", signed in as " in (request.managed_agent_name or "")
-        else None,
+        requester=slack_requester(db, request, actor),
         api_key_name=api_key.name if api_key else None,
     )
     excerpt = None
@@ -881,8 +913,10 @@ def handle_interaction(
             text="This request is closed or you are not an eligible approver.",
         )
         return {}
+    requester = slack_requester(
+        db, request, actor if row.payload.get("actor_id") else None
+    )
     name = None
-    requester = None
     if ordinary_call(request):
         api_key = (
             crud_api_key.get(
@@ -892,9 +926,6 @@ def handle_interaction(
             else None
         )
         name = api_key.name if api_key else None
-        requester = visible_requester(
-            db, request, actor if row.payload.get("actor_id") else None
-        )
     if action == "review" or (action == "approve" and ordinary_call(request)):
         if not ordinary_call(request):
             raise ChatProviderError("Invalid Slack action")
@@ -914,14 +945,21 @@ def handle_interaction(
         ):
             raise ChatProviderError("Invalid Slack action")
     elif not submission and action in {"decline", "answer"}:
+        view = (
+            answer_modal(str(receipt))
+            if action == "answer"
+            else decline_modal(str(receipt), ordinary_call(request))
+        )
+        headline, _ = approval_context_for_request(
+            request, api_key_name=name, requester=requester, slack=True
+        )
+        view["blocks"].insert(0, {"type": "section", "text": plain(headline)})
         background.add_task(
             _interaction_response,
             config,
             "views.open",
             trigger_id=event,
-            view=answer_modal(str(receipt))
-            if action == "answer"
-            else decline_modal(str(receipt), ordinary_call(request)),
+            view=view,
         )
         return {}
     if submission or action == "approve":
@@ -959,9 +997,14 @@ def handle_interaction(
                 )
             else:
                 status = "Approving..." if action == "approve" else "Declining..."
+                headline, _ = approval_context_for_request(
+                    request, requester=requester, slack=True
+                )
+                text = f"{status} {headline}"
                 message = {
-                    "text": status,
-                    "blocks": [{"type": "section", "text": plain(status)}],
+                    "text": text,
+                    "mrkdwn": False,
+                    "blocks": [{"type": "section", "text": plain(text)}],
                 }
             background.add_task(
                 _acknowledge_decision,

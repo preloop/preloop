@@ -61,6 +61,11 @@ the app can add the choices or Approve and Decline.
 - APNs approval categories are `APPROVAL_REQUEST` and, for read-only tools,
   `LOW_RISK_APPROVAL`: register Approve, Decline and Details for both.
   `REVIEW_APPROVAL` and `EXTERNAL_APPROVAL` only open the request.
+- Every APNs push with an alert carries `mutable-content: 1`, so an app's
+  notification service extension can change the text before it is drawn. A push
+  without an alert doesn't.
+- The push proxy gets the title, body, `data`, category and thread, not a ready
+  `aps`. It builds `aps` itself and has to set `mutable-content: 1` on it.
 - The push proxy receives `data_only: true` for requests destined for Android
   and the APNs `category` and `thread_id` for iOS. The proxy must preserve the
   data fields and use the requested delivery mode, category and thread.

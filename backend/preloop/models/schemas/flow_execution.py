@@ -117,6 +117,32 @@ class ExecutionModelProjection(BaseModel):
     model_config = ConfigDict(from_attributes=True, protected_namespaces=())
 
 
+class ExecutionCauseProjection(BaseModel):
+    """The one name of a failed run's cause, for every place that shows it."""
+
+    status: str
+    failure_category: Optional[str] = None
+    error_message: Optional[str] = None
+
+    @computed_field(
+        description=(
+            "Why a failed execution failed, as Runs groups it: the "
+            "failure_category, or the exact limit (limit_turns, limit_tokens, "
+            "limit_spend, limit_budget, ...) when a limit stopped it. Null "
+            "for an execution that did not fail."
+        )
+    )
+    @property
+    def failure_cause(self) -> Optional[str]:
+        """Refine the stored category by the limit the refusal names."""
+        from preloop.services.flow_failure_category import FAILURE_STATUSES
+        from preloop.services.run_limits import cause_key
+
+        if (self.status or "").upper() not in FAILURE_STATUSES:
+            return None
+        return cause_key(self.failure_category, self.error_message)
+
+
 class ExecutionRunner(BaseModel):
     """Where an execution ran: a private CLI runner or Preloop hosted.
 
@@ -513,7 +539,9 @@ class ForwardedCIEventReceipt(BaseModel):
     reason: Optional[str] = Field(None, description="Why re-admission was skipped.")
 
 
-class FlowExecutionResponse(FlowExecutionBase, ExecutionModelProjection):
+class FlowExecutionResponse(
+    FlowExecutionBase, ExecutionCauseProjection, ExecutionModelProjection
+):
     native_review_recoverable: bool = False
     paused_project_revision: int | None = None
     refinalization: Optional[Dict[str, Any]] = Field(
@@ -632,7 +660,7 @@ class FlowExecutionResponse(FlowExecutionBase, ExecutionModelProjection):
 ExecutionRetryKind = Literal["ordinary", "manual_repair", "blocked"]
 
 
-class FlowExecutionListResponse(ExecutionModelProjection):
+class FlowExecutionListResponse(ExecutionCauseProjection, ExecutionModelProjection):
     """Lightweight flow execution row for list views."""
 
     id: uuid.UUID

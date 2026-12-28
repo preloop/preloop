@@ -1024,6 +1024,29 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270307_session_summary_setting",
         # Four price and date checks and a partial index on manual seats.
         "20270308_provider_prices",
+        # One daily observation, with no backfill.
+        "20270308_database_size",
+        # Two partial audit log indexes built without blocking writes.
+        "20270309_activity_feed_idx",
+        # One nullable column, one relaxed NOT NULL and an index on the
+        # per-person journal of agent changes; no existing row changes.
+        "20270308_agent_acts_as_person",
+        # Two new tables and one more allowed source of a message.
+        "20270309_agent_guides",
+        # One nullable self-reference on session_spawn, with its index.
+        "20270310_spawn_continued",
+        # Two partial audit log indexes built without blocking writes, again.
+        "20270311_audit_identity",
+        # One new table and an index on the small monthly ledger.
+        "20270312_allowance_notice",
+        # One constant-default switch on the agent settings, and two nullable
+        # moments with three partial indexes on the small table of
+        # contributions; no existing row changes and nothing is dropped.
+        "20270313_publish_as_person",
+        "20270310_mcp_code_execution",
+        # Two new tables for REST API services; no existing row changes.
+        "20270314_rest_api_services",
+        "20270311_mcp_code_reviews",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

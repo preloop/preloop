@@ -4132,7 +4132,7 @@ export class PreloopSessionObserver extends LitElement {
           ${this.renderLiveDesktopButton(session)} ${this.renderTalkButton()}
           ${this.renderMoreActions(session)}
           ${
-            session && this.isLiveRunnerSession(session)
+            !this.caseMode && session && this.isLiveRunnerSession(session)
               ? html`<sl-button
                   class="destructive runner-stop"
                   data-testid="runner-session-stop"

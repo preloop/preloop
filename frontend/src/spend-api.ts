@@ -126,6 +126,7 @@ export interface SpendDates {
 }
 
 export interface SpendPoint {
+  subscription_fees?: number | null;
   date: string;
   amount: number | null;
   cumulative: number | null;
@@ -134,6 +135,8 @@ export interface SpendPoint {
 }
 
 export interface SpendSeries {
+  subscription_fees?: import('./types').SubscriptionFees | null;
+  total_cost?: number | null;
   window: SpendWindow;
   points: SpendPoint[];
   total: number;
@@ -566,6 +569,8 @@ export interface TrafficQuery {
   providerName?: string;
   modelAlias?: string;
   apiKeyId?: string;
+  agentId?: string;
+  flowId?: string;
   offset?: number;
   limit?: number;
 }
@@ -580,6 +585,8 @@ function trafficParams(value: TrafficQuery): URLSearchParams {
   if (value.providerName) params.set('provider_name', value.providerName);
   if (value.modelAlias) params.set('model_alias', value.modelAlias);
   if (value.apiKeyId) params.set('api_key_id', value.apiKeyId);
+  if (value.agentId) params.set('agent_id', value.agentId);
+  if (value.flowId) params.set('flow_id', value.flowId);
   return params;
 }
 

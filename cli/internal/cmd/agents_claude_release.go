@@ -134,6 +134,12 @@ func syncClaudeReleasePins(ctx context.Context, agent AgentConfig, state *localE
 	}
 	probes, cancel := context.WithDeadline(ctx, deadline.Add(-300*time.Millisecond))
 	defer cancel()
+	reconcileClaudeReleasePins(ctx, probes, agent, state)
+}
+
+// reconcileClaudeReleasePins stops network work when probes expires and can
+// still persist confirmed pins while the enclosing context is active.
+func reconcileClaudeReleasePins(ctx, probes context.Context, agent AgentConfig, state *localEnrollmentState) {
 	if state.ModelRoutingDisabled || state.RestoredAt != nil || state.OffboardArchived {
 		return
 	}

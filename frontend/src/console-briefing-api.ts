@@ -203,6 +203,9 @@ export interface DeliveryItem {
   session_id?: string;
   execution_id?: string;
   flow_id?: string;
+  approval_id?: string;
+  /** The key of a merged request's own page in Spend, when it may be read. */
+  pull_request?: string;
   estimated_cost?: number;
 }
 
@@ -267,6 +270,8 @@ export interface GatewayDetails {
 export interface InventoryDetails {
   counts?: Partial<Record<InventoryTab, number | null>>;
   first?: InventoryTab | null;
+  /** Machines that sent a report in the last days, of the devices counted. */
+  reported?: { machines: number; days: number };
   sorts?: Partial<Record<InventoryTab, string[]>>;
   tab?: InventoryTab;
   sort?: string;

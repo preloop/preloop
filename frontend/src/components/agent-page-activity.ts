@@ -28,6 +28,7 @@ import {
   allSessionsHref,
   caseApprover,
   caseDecision,
+  caseDetail,
   caseSentence,
   type CaseTone,
   type AgentRangeChoice,
@@ -231,12 +232,13 @@ export class AgentPageActivity extends LitElement {
       </li>`;
     } else if (!activity?.cases.length) {
       body = html`<li class="ap-empty" data-testid="agent-cases-empty">
-        Once this agent acts, its cases appear here.
+        ${activity?.totals?.tool_calls ? html`No call needed a decision in this range. Tool calls: ${activity.totals.tool_calls}.` : 'No calls that needed a decision in this range.'}
       </li>`;
     } else {
       body = html`${activity.cases.map((row) => {
         const decision = caseDecision(row);
         const approver = caseApprover(row);
+        const detail = caseDetail(row, this.agentName);
         return html`<li class="ap-row" data-testid="agent-case">
           <div class="ap-row-main">
             <div class="ap-row-title">${caseSentence(row, this.agentName)}</div>
@@ -245,7 +247,7 @@ export class AgentPageActivity extends LitElement {
                 datetime=${row.requested_at}
                 title=${formatAbsoluteTime(row.requested_at)}
                 >${formatRelativeTime(row.requested_at)}</time
-              >${row.denial_reason ? html` · <span data-testid="agent-case-reason">Reason: “${row.denial_reason}”</span>` : nothing}
+              >${row.denial_reason ? html` · <span data-testid="agent-case-reason">Reason: “${row.denial_reason}”</span>` : nothing}${detail ? html` · <span data-testid="agent-case-detail">${detail}</span>` : nothing}
             </div>
           </div>
           <div class="ap-row-side">

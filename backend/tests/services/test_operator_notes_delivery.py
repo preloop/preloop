@@ -4,7 +4,8 @@ These tests drive :func:`operator_notes.deliver_gateway_notes` with fixture
 request bodies in each wire shape the gateway speaks, because that function is
 what the six gateway entry points call immediately after the request policy has
 run. What matters: the note lands once, in a place the model reads, with the
-label Preloop stamped, and the store says so afterwards.
+label Preloop stamped, and the store says so afterwards. The request sequence
+of a real harness is covered in ``endpoints/test_gateway_note_persistence.py``.
 """
 
 from __future__ import annotations
@@ -105,8 +106,20 @@ def _send(
     )
 
 
-def _deliver(db_session, account, agent, runtime_session, *, protocol, payload, key):
-    return operator_notes.deliver_gateway_notes(
+def _deliver(
+    db_session,
+    account,
+    agent,
+    runtime_session,
+    *,
+    protocol,
+    payload,
+    key,
+    answered=True,
+    **kwargs,
+):
+    """Send one request; ``answered=None`` leaves its outcome unknown."""
+    carried = operator_notes.deliver_gateway_notes(
         db_session,
         account_id=str(account.id),
         managed_agent_id=str(agent.id),
@@ -114,6 +127,29 @@ def _deliver(db_session, account, agent, runtime_session, *, protocol, payload, 
         protocol=protocol,
         payload=payload,
         messages=payload[key],
+        **kwargs,
+    )
+    if answered is not None and carried:
+        operator_notes.settle_gateway_notes(
+            db_session,
+            account_id=str(account.id),
+            carried=carried,
+            answered=answered,
+        )
+    return carried.notes
+
+
+def _chat(db_session, account, agent, runtime_session, payload, **kwargs):
+    """One OpenAI chat request."""
+    return _deliver(
+        db_session,
+        account,
+        agent,
+        runtime_session,
+        protocol=operator_notes.PROTOCOL_OPENAI_CHAT,
+        payload=payload,
+        key="messages",
+        **kwargs,
     )
 
 
@@ -176,7 +212,7 @@ def test_openai_responses_request_gains_an_input_text_entry(
         protocol=operator_notes.PROTOCOL_OPENAI_RESPONSES,
         payload=payload,
         messages=messages,
-    )
+    ).notes
 
     assert len(delivered) == 1
     assert len(payload["input"]) == 2
@@ -265,42 +301,25 @@ def test_anthropic_note_after_an_assistant_turn_opens_a_new_user_turn(
 # --- exactly once, and the cases that deliver nothing -----------------------
 
 
-def test_a_retried_request_does_not_deliver_the_note_twice(
+def test_a_retried_request_repeats_the_note_without_a_second_delivery(
     db_session, account, agent, runtime_session
 ) -> None:
-    """The note is claimed before the upstream call, so a replay finds none."""
+    """The retry is the same turn: same text, same place, one receipt."""
     _send(db_session, account, agent, runtime_session)
     first = {"messages": [{"role": "user", "content": "go"}]}
     second = {"messages": [{"role": "user", "content": "go"}]}
 
-    assert (
-        len(
-            _deliver(
-                db_session,
-                account,
-                agent,
-                runtime_session,
-                protocol=operator_notes.PROTOCOL_OPENAI_CHAT,
-                payload=first,
-                key="messages",
-            )
-        )
-        == 1
-    )
-    assert (
-        _deliver(
-            db_session,
-            account,
-            agent,
-            runtime_session,
-            protocol=operator_notes.PROTOCOL_OPENAI_CHAT,
-            payload=second,
-            key="messages",
-        )
-        == []
-    )
+    assert len(_chat(db_session, account, agent, runtime_session, first)) == 1
+    assert _chat(db_session, account, agent, runtime_session, second) == []
+
     assert len(first["messages"]) == 2
-    assert second["messages"] == [{"role": "user", "content": "go"}]
+    assert second == first
+    entries = crud_audit_log.get_by_account(
+        db_session,
+        account_id=account.id,
+        action=operator_notes.AUDIT_NOTE_DELIVERED,
+    )
+    assert len(entries) == 1
 
 
 def test_delivery_marks_the_note_delivered_with_channel_and_turn(
@@ -375,7 +394,7 @@ def test_a_note_is_never_delivered_into_another_account(
         protocol=operator_notes.PROTOCOL_OPENAI_CHAT,
         payload=payload,
         messages=payload["messages"],
-    )
+    ).notes
 
     assert delivered == []
     assert len(payload["messages"]) == 1
@@ -431,36 +450,283 @@ def test_a_store_failure_never_fails_the_model_call(
     assert len(payload["messages"]) == 1
 
 
-def test_a_non_store_failure_does_not_keep_a_dirty_claim(
+def test_a_failure_after_the_claim_gives_the_note_back(
     db_session, account, agent, runtime_session, monkeypatch
 ) -> None:
-    """A failed claim must not survive into a later gateway commit."""
+    """A note that did not make it into the request is not held or delivered."""
+    note = _send(db_session, account, agent)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("could not place the block")
+
+    monkeypatch.setattr(operator_notes, "_insert_blocks", _boom)
+    payload = {"messages": [{"role": "user", "content": "a"}]}
+
+    assert _chat(db_session, account, agent, runtime_session, payload) == []
+
+    db_session.commit()
+    db_session.refresh(note)
+    assert note.status == "pending"
+    assert note.claimed_at is None
+    assert note.delivery_channel is None
+    assert note.runtime_session_id is None
+    assert payload == {"messages": [{"role": "user", "content": "a"}]}
+
+
+def test_a_failed_receipt_is_settled_by_the_next_request(
+    db_session, account, agent, runtime_session, monkeypatch
+) -> None:
+    """The model read the note; the record catches up without a second copy."""
     note = _send(db_session, account, agent, runtime_session)
+    payload = {"messages": [{"role": "user", "content": "a"}]}
 
     def _boom(*args, **kwargs):
         raise RuntimeError("timeline writer exploded")
 
-    monkeypatch.setattr(operator_notes, "_record_delivery", _boom)
-    payload = {"messages": [{"role": "user", "content": "a"}]}
+    with monkeypatch.context() as patched:
+        patched.setattr(operator_notes, "_record_delivery", _boom)
+        _chat(db_session, account, agent, runtime_session, payload)
+    db_session.refresh(note)
+    assert note.status == "claimed"
 
-    assert (
-        _deliver(
+    again = {"messages": [{"role": "user", "content": "a"}]}
+    _chat(db_session, account, agent, runtime_session, again)
+    db_session.refresh(note)
+    assert note.status == "delivered"
+    assert again == payload
+
+
+# --- staying in the conversation, and the two channels ----------------------
+
+
+def test_the_hook_does_not_take_a_note_the_gateway_holds(
+    db_session, account, agent, runtime_session
+) -> None:
+    """One channel carries a note. A failed gateway request frees it."""
+    note = _send(db_session, account, agent, runtime_session)
+    identity = {
+        "account_id": str(account.id),
+        "managed_agent_id": str(agent.id),
+        "runtime_session_id": str(runtime_session.id),
+        "channel": operator_notes.CHANNEL_HOOK,
+    }
+
+    def request() -> dict:
+        return {"messages": [{"role": "user", "content": "a"}]}
+
+    carried = operator_notes.deliver_gateway_notes(
+        db_session,
+        account_id=str(account.id),
+        managed_agent_id=str(agent.id),
+        runtime_session_id=str(runtime_session.id),
+        protocol=operator_notes.PROTOCOL_OPENAI_CHAT,
+        payload=(payload := request()),
+        messages=payload["messages"],
+    )
+    db_session.refresh(note)
+    assert note.status == "claimed"
+    assert operator_notes.claim_pending_notes(db_session, **identity) == []
+
+    operator_notes.settle_gateway_notes(
+        db_session, account_id=str(account.id), carried=carried, answered=False
+    )
+    claimed = operator_notes.claim_pending_notes(db_session, **identity)
+    assert [row.command_id for row in claimed] == [note.command_id]
+
+    # The harness stored the hook's text, so the gateway adds nothing.
+    payload = request()
+    assert _chat(db_session, account, agent, runtime_session, payload) == []
+    assert payload == request()
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "status"),
+    [
+        ([("first", False), ("second", True)], "delivered"),
+        ([("second", False), ("first", True)], "delivered"),
+        ([("first", True), ("second", False)], "delivered"),
+        ([("first", True), ("second", True)], "delivered"),
+        ([("first", False), ("second", False)], "pending"),
+        ([("second", False), ("first", False)], "pending"),
+        # The first client disconnected: what its model read is unknown.
+        ([("second", False)], "claimed"),
+    ],
+)
+def test_overlapping_requests_agree_on_one_receipt(
+    db_session,
+    account,
+    agent,
+    runtime_session,
+    outcomes: list[tuple[str, bool]],
+    status: str,
+) -> None:
+    """A note is given back only when no request that carries it can answer."""
+    note = _send(db_session, account, agent, runtime_session)
+
+    def start() -> operator_notes.GatewayNotes:
+        payload = {"messages": [{"role": "user", "content": "go"}]}
+        carried = operator_notes.deliver_gateway_notes(
             db_session,
-            account,
-            agent,
-            runtime_session,
+            account_id=str(account.id),
+            managed_agent_id=str(agent.id),
+            runtime_session_id=str(runtime_session.id),
             protocol=operator_notes.PROTOCOL_OPENAI_CHAT,
             payload=payload,
-            key="messages",
+            messages=payload["messages"],
         )
-        == []
-    )
-    db_session.commit()
+        assert len(payload["messages"]) == 2
+        return carried
+
+    requests = {"first": start(), "second": start()}
+    for name, answered in outcomes:
+        operator_notes.settle_gateway_notes(
+            db_session,
+            account_id=str(account.id),
+            carried=requests[name],
+            answered=answered,
+        )
+
     db_session.refresh(note)
-    assert note.status == "pending"
-    assert note.delivered_at is None
-    assert note.delivery_channel is None
-    assert len(payload["messages"]) == 1
+    assert note.status == status
+    entries = crud_audit_log.get_by_account(
+        db_session, account_id=account.id, action=operator_notes.AUDIT_NOTE_DELIVERED
+    )
+    assert len(entries) == (1 if status == "delivered" else 0)
+
+
+def test_a_long_conversation_keeps_its_oldest_note(
+    db_session, account, agent, runtime_session
+) -> None:
+    """No number of later notes takes an earlier one out of the history."""
+    bodies = [f"Note number {index}." for index in range(60)]
+    for body in bodies:
+        _send(db_session, account, agent, runtime_session, body=body)
+    payload: dict = {}
+    for _ in range(0, len(bodies), operator_notes.MAX_NOTES_PER_DELIVERY):
+        payload = {"messages": [{"role": "user", "content": "go"}]}
+        _chat(db_session, account, agent, runtime_session, payload)
+
+    text = str(payload["messages"])
+    assert [body for body in bodies if body not in text] == []
+
+
+def test_a_chat_conversation_keeps_each_note_where_it_landed(
+    db_session, account, agent, runtime_session
+) -> None:
+    """Two notes, taken at different turns, keep their own places."""
+
+    def tool_turn(call: str) -> list[dict]:
+        return [
+            {"role": "assistant", "content": None, "tool_calls": [{"id": call}]},
+            {"role": "tool", "tool_call_id": call, "content": "same"},
+        ]
+
+    history = [
+        {"role": "system", "content": "You are a coding agent."},
+        {"role": "user", "content": "go"},
+    ]
+    sent = []
+    for call, body in ((None, "First."), ("c1", None), ("c2", "Second."), ("c3", None)):
+        if call:
+            history += tool_turn(call)
+        if body:
+            _send(db_session, account, agent, runtime_session, body=body)
+        payload = {"messages": [dict(m) for m in history], "tools": [{}]}
+        _chat(db_session, account, agent, runtime_session, payload)
+        sent.append(payload["messages"])
+
+    for earlier, later in zip(sent, sent[1:], strict=False):
+        assert later[: len(earlier)] == earlier
+    final = [str(message["content"]) for message in sent[-1]]
+    assert sum("First." in text for text in final) == 1
+    assert sum("Second." in text for text in final) == 1
+
+
+def test_a_responses_conversation_keeps_the_note_and_a_stored_one_does_not_repeat(
+    db_session, account, agent, runtime_session
+) -> None:
+    """``previous_response_id`` means the provider already has the note."""
+    _send(db_session, account, agent, runtime_session)
+
+    def respond(payload: dict, text: str) -> dict:
+        operator_notes.settle_gateway_notes(
+            db_session,
+            account_id=str(account.id),
+            carried=operator_notes.deliver_gateway_notes(
+                db_session,
+                account_id=str(account.id),
+                managed_agent_id=str(agent.id),
+                runtime_session_id=str(runtime_session.id),
+                protocol=operator_notes.PROTOCOL_OPENAI_RESPONSES,
+                payload=payload,
+                messages=[{"role": "user", "content": text}],
+            ),
+            answered=True,
+        )
+        return payload
+
+    first = respond({"input": "go"}, "go")
+    assert [item["role"] for item in first["input"]] == ["user", "user"]
+
+    second = respond(
+        {
+            "input": [
+                {"role": "user", "content": [{"type": "input_text", "text": "go"}]},
+                {"type": "reasoning", "id": "r1"},
+                {"type": "function_call", "call_id": "c1", "name": "shell"},
+                {"type": "function_call_output", "call_id": "c1", "output": "ok"},
+            ]
+        },
+        "go",
+    )
+    assert second["input"][:2] == first["input"]
+    assert len(second["input"]) == 5
+
+    stored = respond({"input": "next", "previous_response_id": "resp_1"}, "next")
+    assert stored["input"] == "next"
+
+
+def test_a_toolless_request_does_not_move_a_tool_conversations_note(
+    db_session, account, agent, runtime_session
+) -> None:
+    """A client that names no conversation still makes title requests."""
+    _send(db_session, account, agent, runtime_session)
+    main = {"messages": [{"role": "user", "content": "go"}], "tools": [{}]}
+    _chat(db_session, account, agent, runtime_session, main)
+
+    title = {"messages": [{"role": "user", "content": "Title this."}]}
+    _chat(db_session, account, agent, runtime_session, title)
+
+    assert title == {"messages": [{"role": "user", "content": "Title this."}]}
+
+
+def test_a_client_that_rewrites_its_history_stops_getting_the_note(
+    db_session, account, agent, runtime_session
+) -> None:
+    """Without a stable place the note is repeated a few times, not forever."""
+    _send(db_session, account, agent, runtime_session)
+    carried = 0
+    for index in range(operator_notes.MAX_NOTE_PLACEMENTS + 3):
+        payload = {"messages": [{"role": "user", "content": f"rewrite {index}"}]}
+        _chat(db_session, account, agent, runtime_session, payload)
+        carried += len(payload["messages"]) - 1
+    assert carried == operator_notes.MAX_NOTE_PLACEMENTS
+
+
+def test_an_earlier_release_delivery_is_not_brought_back(
+    db_session, account, agent, runtime_session
+) -> None:
+    """A note delivered before places were recorded stays delivered once."""
+    note = _send(db_session, account, agent, runtime_session)
+    note.status = "delivered"
+    note.delivery_channel = operator_notes.CHANNEL_GATEWAY
+    note.claimed_at = note.delivered_at = datetime.now(UTC)
+    db_session.flush()
+    payload = {"messages": [{"role": "user", "content": "go"}]}
+
+    _chat(db_session, account, agent, runtime_session, payload)
+
+    assert payload == {"messages": [{"role": "user", "content": "go"}]}
 
 
 # --- the label the model reads ---------------------------------------------
@@ -535,7 +801,7 @@ def test_several_pending_notes_ride_one_block(
 # --- the record -------------------------------------------------------------
 
 
-def test_delivery_writes_an_audit_row_before_the_request_leaves(
+def test_delivery_writes_an_audit_row_once_the_model_answered(
     db_session, account, agent, runtime_session
 ) -> None:
     """A note the model saw is never missing from the audit log."""
@@ -563,6 +829,7 @@ def test_delivery_writes_an_audit_row_before_the_request_leaves(
     assert entries[0].details["delivery_channel"] == operator_notes.CHANNEL_GATEWAY
     assert entries[0].details["turn_index"] == 1
     assert entries[0].details["author_display"] == "Ada Lovelace"
+    assert entries[0].details["delivery_request_kind"] == "unclassified"
 
 
 def test_delivery_enqueues_the_agent_note_delivered_event(

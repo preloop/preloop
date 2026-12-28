@@ -1,6 +1,7 @@
 import { expect, fixture, html } from '@open-wc/testing';
 
 import {
+  executionCaseSentence,
   executionSubjectText,
   executionSubjectUrl,
   executionSubjectCiText,
@@ -272,6 +273,33 @@ describe('execution subjects', () => {
       expect(element.textContent).not.to.contain('via ');
       expect(element.querySelector('a.execution-subject-ci-link')).to.be.null;
       expect(element.querySelector('span.execution-subject-ci')).to.be.null;
+    });
+  });
+
+  describe('a subject that is only the name of an event', () => {
+    const exec = {
+      id: '0198aaaa-0000-7000-8000-00001234abcd',
+      status: 'FAILED',
+      trigger_subject: 'Ci Failure',
+    };
+
+    it('adds the run, so two runs of a flow can be told apart', () => {
+      expect(executionSubjectText(exec)).to.equal('Ci Failure · run …1234abcd');
+      expect(executionCaseSentence(exec, 'Triage')).to.equal(
+        'Triage could not finish (run …1234abcd)'
+      );
+    });
+
+    it('leaves every subject that says more', () => {
+      for (const subject of [
+        'example/web fix/login · CI Failure · abcdef01',
+        'Manual Test Run',
+        'Scheduled',
+        'example/web #7',
+      ])
+        expect(
+          executionSubjectText({ ...exec, trigger_subject: subject })
+        ).to.equal(subject);
     });
   });
 

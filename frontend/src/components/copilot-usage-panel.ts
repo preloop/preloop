@@ -484,18 +484,22 @@ export class CopilotUsagePanel extends AuthedElement {
             </div>
           </div>
           ${
-            seats.monthly_seat_estimate === null
-              ? nothing
-              : html`<div class="stat" data-testid="copilot-seat-estimate">
-                  <div class="stat-label">Monthly seat estimate</div>
-                  <div class="stat-value">
-                    ${html`<span title=${formatCurrencyAmountExact(seats.monthly_seat_estimate, seats.currency)}>${formatCurrencyAmount(seats.monthly_seat_estimate, seats.currency)}</span>`}
-                  </div>
-                </div>`
+            seats.counted_under_subscription_fees
+              ? html`<p>Counted under Subscription fees</p>`
+              : seats.monthly_seat_estimate === null
+                ? nothing
+                : html`<div class="stat" data-testid="copilot-seat-estimate">
+                    <div class="stat-label">Monthly seat estimate</div>
+                    <div class="stat-value">
+                      ${html`<span title=${formatCurrencyAmountExact(seats.monthly_seat_estimate, seats.currency)}>${formatCurrencyAmount(seats.monthly_seat_estimate, seats.currency)}</span>`}
+                    </div>
+                  </div>`
           }
         </div>
         ${
-          seats.monthly_seat_estimate === null && seats.total_seats !== null
+          !seats.counted_under_subscription_fees &&
+          seats.monthly_seat_estimate === null &&
+          seats.total_seats !== null
             ? html`<p class="muted" data-testid="copilot-no-seat-price">
                 Enter your seat price to see a monthly seat estimate. GitHub
                 does not report it.

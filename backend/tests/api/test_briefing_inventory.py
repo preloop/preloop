@@ -16,6 +16,7 @@ from tests.api.test_briefing_traffic import ROOT
 from tests.api.test_console_navigation import _seed
 from tests.api.test_console_preferences import _save
 from tests.models.crud.test_overview_pulse import _audit
+from tests.test_discovery_progress import observe
 
 URL = ROOT + "inventory"
 
@@ -38,6 +39,8 @@ def test_six_tabs(
     for user in [test_viewer_user, test_user]:
         for source in ["agent", "run", "model", "device", "tool_rule"]:
             row = _seed(db_session, user, source)
+            if source == "device":
+                row.workstation_fingerprint = "a" * 64
             if source == "run":
                 row.trigger_event_details = {
                     "_subject": {
@@ -128,8 +131,9 @@ def test_inventory_counts_and_agent_seen_use_their_stated_sources(
     linked.managed_agent_id = agent.id
     linked.last_seen_at = now
     discovered = _seed(db_session, test_user, "candidate")
+    linked.workstation_fingerprint = discovered.workstation_fingerprint = "b" * 64
     device = _seed(db_session, test_user, "device")
-    device.workstation_fingerprint = discovered.workstation_fingerprint
+    device.workstation_fingerprint = "b" * 64
     assert device.reported_by_user_id is None
     active = _seed(db_session, test_user, "flow")
     _seed(db_session, test_user, "flow").retired_at = datetime.now(UTC)
@@ -158,6 +162,45 @@ def test_inventory_counts_and_agent_seen_use_their_stated_sources(
         datetime.fromisoformat(classic[0]["last_seen_at"]).replace(tzinfo=None)
     )
     assert datetime.fromisoformat(managed["last_seen_at"]).replace(tzinfo=None) == now
+
+
+def test_home_counts_every_machine_the_devices_page_lists(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A machine known without an inventory report is counted, and said to be so."""
+    monkeypatch.setattr(
+        console_navigation.get_plugin_manager(),
+        "get_enabled_features",
+        lambda: {"features": {"fleet_coverage": True}},
+    )
+    _save(client, new_console=True)
+    silent = _seed(db_session, test_user, "candidate")
+    silent.workstation_fingerprint = "c" * 64
+    known = _seed(db_session, test_user, "device")
+    known.workstation_fingerprint = "d" * 64
+    observe(db_session, test_user, "d" * 64)
+    observe(db_session, test_user, "e" * 64, age=24 * 9)
+    # Another account's machine is in nobody else's total.
+    foreign = _seed(db_session, test_viewer_user, "device")
+    foreign.workstation_fingerprint = "f" * 64
+    db_session.flush()
+
+    details = client.get(URL).json()["details"]
+    progress = client.get("/api/v1/agents/discovery-progress?count=true").json()
+    assert details["counts"]["devices"] == progress["total"] == 3
+    assert details["reported"] == {"machines": 1, "days": 7}
+    assert progress["reporting"] == 1
+    rows = client.get(URL + "/page?tab=devices").json()["items"]
+    assert {row["name"]: bool(row["last_seen"]) for row in rows} == {
+        "Machine dddddddd": True,
+        "Machine cccccccc": False,
+        "Machine eeeeeeee": False,
+    }
+    assert "c" * 64 not in str(rows)
 
 
 def test_home_counts_equal_the_pages_they_open(

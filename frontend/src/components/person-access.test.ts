@@ -45,6 +45,27 @@ function stub(person: Record<string, unknown> = member()) {
   return calls;
 }
 
+/** The page after its two activity reads settled. */
+async function withCalls(items: unknown[]): Promise<Element> {
+  const calls = stub();
+  (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.includes('count=true'))
+      return json({ total: items.length, matched: items.length });
+    if (url.includes('/activity'))
+      return json({ first: items[0] ?? null, items, next_cursor: null });
+    return json(member());
+  });
+  const page = await fixture(
+    html`<person-access memberId="m"></person-access>`
+  );
+  await waitUntil(() =>
+    page.shadowRoot!.querySelector('.facts, console-windowed-list')
+  );
+  return page;
+}
+
 async function roleCard(summary: Record<string, unknown>): Promise<Element> {
   stub({ ...member(), can_manage: false, ...summary });
   const page = await fixture(
@@ -263,6 +284,49 @@ describe('person-access role and membership work', () => {
     );
     // Nothing is written before the confirmation.
     expect(calls.some((c) => c.startsWith('PATCH'))).to.equal(false);
+  });
+
+  it('lists a call of a signed-in app, which has no session', async () => {
+    const page = await withCalls([
+      {
+        id: 'audit-1',
+        runtime_session_id: null,
+        tool_name: 'refund',
+        server_name: 'Shop',
+        status: 'declined',
+        timestamp: new Date().toISOString(),
+      },
+      {
+        id: 'audit-2',
+        runtime_session_id: null,
+        tool_name: 'lookup',
+        server_name: 'Shop',
+        status: 'failure',
+        timestamp: new Date().toISOString(),
+      },
+    ]);
+    const words = (root: ParentNode): string =>
+      root.textContent +
+      [...root.querySelectorAll('*')]
+        .map((node) => (node.shadowRoot ? words(node.shadowRoot) : ''))
+        .join('');
+    await waitUntil(() => words(page.shadowRoot!).includes('Failed'));
+    expect(words(page.shadowRoot!)).to.contain('Refused');
+    await waitUntil(() =>
+      page.shadowRoot!.textContent!.includes('Signed-in app')
+    );
+    const first =
+      page.shadowRoot!.querySelector<HTMLAnchorElement>('.first a')!;
+    expect(first.textContent).to.equal('refund · Shop');
+    expect(first.getAttribute('href')).not.to.contain('sessionId');
+  });
+
+  it('never says that a member still has to sign in', async () => {
+    const page = await withCalls([]);
+    await waitUntil(() =>
+      page.shadowRoot!.textContent!.includes('No calls recorded with')
+    );
+    expect(page.shadowRoot!.textContent).not.to.contain('after they sign in');
   });
 });
 

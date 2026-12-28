@@ -11,6 +11,7 @@ from typing import Any, Dict
 
 
 from preloop.agents.resources import docker_memory_bytes
+from preloop.services import agent_source
 from preloop.utils.execve_limits import (
     PROMPT_FILE_PATH,
     build_prompt_delivery_guard,
@@ -44,13 +45,22 @@ from .stream_recovery import (
     build_stream_recovery_block,
 )
 from .container import ContainerAgentExecutor
-from .images import default_agent_image
+from .images import (
+    DEFAULT_AGENT_IMAGES,
+    OPENCODE_CONVERSATION_IMAGE,
+    OPENCODE_CONVERSATION_VERSIONS,
+    default_agent_image,
+)
 from .kubernetes import detect_kubernetes_environment
+from .opencode_conversation import SOURCE_ROOT
 
 logger = logging.getLogger(__name__)
 
 # Where the JSON log filter records the session id of the current run.
 OPENCODE_SESSION_ID_PATH = "/tmp/preloop-cli-session-id"
+
+# The hook that keeps the Preloop agent's file tools in the public source.
+SOURCE_TOOLS_PATH = "/tmp/preloop-source-tools.mjs"
 
 # Shell expression for OpenCode's session storage (not the full data dir,
 # which also holds the pinned runtime under bin/ and LLM caches). Matches
@@ -111,6 +121,57 @@ def _opencode_provider_local_model_id(model: str, provider: str) -> str:
         rest = m[len(prefix) :].strip()
         return rest if rest else m
     return m
+
+
+def _source_permissions() -> Dict[str, Any]:
+    """Allow the file tools on the public source and refuse every other path.
+
+    The live server runs in that directory. OpenCode asks ``read`` for each
+    path, relative to the file system's root outside a git checkout, and
+    ``external_directory`` for every path outside the session's directory. A
+    session saved by an earlier release has another one, so the source is
+    named there as well.
+    """
+    root = SOURCE_ROOT.as_posix()
+    inside = {root: "allow", f"{root}/*": "allow"}
+    return {
+        "read": {"*": "deny", **{path.lstrip("/"): "allow" for path in inside}},
+        "grep": "allow",
+        "glob": "allow",
+        "external_directory": {"*": "deny", **inside},
+    }
+
+
+def _is_conversation(execution_context: Dict[str, Any]) -> bool:
+    """Whether this container serves an interactive conversation."""
+    event = execution_context.get("trigger_event_data") or {}
+    return bool(event.get("_conversation_id"))
+
+
+def _accepted_versions(execution_context: Dict[str, Any], pinned: str) -> list[str]:
+    """List the OpenCode releases this run may use without an install.
+
+    A saved session is only restored by the release that wrote it. A flow that
+    pins a release keeps it. Any other conversation, including the built-in
+    agent whose stored pin nobody chose, accepts every tested release.
+
+    Args:
+        execution_context: The run's context.
+        pinned: The configured or default release.
+
+    Returns:
+        Acceptable releases. The first one is installed when none is present.
+    """
+    if not _is_conversation(execution_context):
+        return [pinned]
+    event = execution_context["trigger_event_data"]
+    if resume := event.get("_resume"):
+        saved = str((resume.get("cli_session") or {}).get("harness_version") or "")
+        return [saved if saved in OPENCODE_CONVERSATION_VERSIONS else pinned]
+    config = execution_context.get("agent_config") or {}
+    if "opencode_cli_version" in config and not config.get("management_only"):
+        return [pinned]
+    return list(OPENCODE_CONVERSATION_VERSIONS)
 
 
 class OpenCodeAgent(ContainerAgentExecutor):
@@ -197,6 +258,14 @@ class OpenCodeAgent(ContainerAgentExecutor):
                 "Set model_identifier or agent_config.model."
             )
         opencode_context["opencode_model"] = model
+
+        # An operator's own image or environment profile is never replaced.
+        if (
+            _is_conversation(execution_context)
+            and self.environment_profile is None
+            and self.image == DEFAULT_AGENT_IMAGES["opencode"]
+        ):
+            self.image = OPENCODE_CONVERSATION_IMAGE
 
         self.logger.info(f"Starting OpenCode CLI with model={model}")
 
@@ -421,6 +490,7 @@ fi
         )
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", cli_version):
             raise ValueError("opencode_cli_version must be an exact release version")
+        accepted = _accepted_versions(execution_context, cli_version)
         prompt = execution_context["prompt"]
         native_resume_guard = (
             '"0"'
@@ -443,7 +513,10 @@ fi
                 "{ echo PRELOOP_SETUP_FAILED environment_harness_version_mismatch; exit 78; }"
             )
             if self.environment_profile
-            else f"npm install -g opencode-ai@{cli_version}"
+            else (
+                f'case "$(opencode --version 2>/dev/null)" in {"|".join(accepted)}) ;; '
+                f"*) npm install -g opencode-ai@{accepted[0]} ;; esac"
+            )
         )
         init_commands = self._prepare_init_commands(execution_context)
         git_config = execution_context.get("git_clone_config") or {}
@@ -861,6 +934,12 @@ exit $OPENCODE_EXIT_CODE
             script = script.split(
                 "# Signal to the orchestrator that the agent is about to start."
             )[0]
+            if opencode_config.get("plugin"):
+                source_tools = base64.b64encode(
+                    Path(__file__).with_name("opencode_source_tools.mjs").read_bytes()
+                ).decode()
+                script += f"""
+printf '%s' '{source_tools}' | base64 -d > {SOURCE_TOOLS_PATH}"""
             script += f"""
 printf '%s' '{driver}' | base64 -d > /tmp/preloop-opencode-conversation.py
 printf '%s' '{shared_driver}' | base64 -d > /tmp/conversation_runtime.py
@@ -1020,6 +1099,10 @@ exit "$OPENCODE_EXIT_CODE"
             }
         }
 
+        management_only = bool(
+            (execution_context.get("agent_config") or {}).get("management_only")
+        )
+        source = management_only and agent_source.available()
         config: Dict[str, Any] = {
             "$schema": "https://opencode.ai/config.json",
             "model": model_qualified,
@@ -1029,14 +1112,23 @@ exit "$OPENCODE_EXIT_CODE"
             "enabled_providers": [effective_model_provider],
             "permission": {
                 "*": "deny",
+                **(_source_permissions() if source else {}),
                 "preloop_preloop_call": "allow",
                 "preloop_preloop_code_mode": "allow",
                 "preloop_preloop_find_operations": "allow",
+                "preloop_preloop_lookup": "allow",
+                "preloop_preloop_assess": "allow",
+                "preloop_preloop_guide": "allow",
+                "preloop_preloop_propose_contribution": "allow",
             }
-            if (execution_context.get("agent_config") or {}).get("management_only")
+            if management_only
             else "allow",
             "mcp": mcp,
         }
+        if source:
+            config["plugin"] = [SOURCE_TOOLS_PATH]
+            # A read would otherwise start, and download, a language server.
+            config["lsp"] = False
 
         # Build the full provider models map.  When authorized_gateway_models
         # is present in the execution context all authorized models are

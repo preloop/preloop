@@ -3,6 +3,8 @@ import sinon from 'sinon';
 import { BudgetsView, warningSuggestion } from './budgets-view';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
+import { startFill, stopFill } from '../../components/agent-fill';
+import { memberToken } from '../../test-helpers/member-token';
 import { forgetPriceGapTargets } from '../../components/price-gap-fix';
 
 const budget = {
@@ -109,6 +111,7 @@ describe('Budget periods and delivery', () => {
   afterEach(() => {
     fetchStub.restore();
     setConsoleSession(null);
+    sessionStorage.clear();
     history.replaceState({}, '', previous);
   });
   const mount = async (readOnly = false): Promise<BudgetsView> => {
@@ -118,6 +121,14 @@ describe('Budget periods and delivery', () => {
     await waitUntil(() => el.shadowRoot!.textContent!.includes('296 total'));
     return el;
   };
+  const openDetails = async (): Promise<ShadowRoot> => {
+    history.replaceState({}, '', '/console/spend/budgets?policy=p1');
+    const root = (await mount()).shadowRoot!;
+    await waitUntil(() =>
+      root.textContent!.includes('No delivery receipts this period')
+    );
+    return root;
+  };
   const input = (el: BudgetsView, amount: string): void => {
     const field =
       el.shadowRoot!.querySelector<HTMLInputElement>('input[type=number]')!;
@@ -126,6 +137,121 @@ describe('Budget periods and delivery', () => {
   };
   const primary = (el: BudgetsView): HTMLElement =>
     el.shadowRoot!.querySelector<HTMLElement>('sl-button[variant=primary]')!;
+  it('keeps a typed limit when the form closes, and only then', async () => {
+    localStorage.setItem('accessToken', memberToken(1, 'self'));
+    const el = await mount();
+    el.openEditor();
+    await waitUntil(() => el.shadowRoot!.querySelector('input[type=number]'));
+    input(el, '25');
+    await el.updateComplete;
+    const dialog = el.shadowRoot!.querySelector('sl-dialog')!;
+    dialog.dispatchEvent(new CustomEvent('sl-hide'));
+    await el.updateComplete;
+    el.openEditor();
+    await el.updateComplete;
+    const limit = (): string =>
+      el.shadowRoot!.querySelector<HTMLInputElement>('input[type=number]')!
+        .value;
+    expect(limit()).to.equal('25');
+    expect(el.shadowRoot!.querySelector('[data-draft-notice]')).to.exist;
+    [...el.shadowRoot!.querySelectorAll('sl-button')]
+      .find((button) => button.textContent!.trim() === 'Cancel')!
+      .click();
+    await el.updateComplete;
+    el.openEditor();
+    await el.updateComplete;
+    expect(limit()).to.equal('');
+  });
+  it('gives the focus back to the button that opened the dialog', async () => {
+    const el = await mount();
+    const root = el.shadowRoot!;
+    const opener = document.createElement('button');
+    root.append(opener);
+    opener.focus();
+    el.openEditor();
+    const dialog = () => root.querySelector('sl-dialog')!;
+    await waitUntil(() => dialog()?.open);
+    await waitUntil(() => root.activeElement !== opener, 'focus moved in');
+    (
+      dialog() as unknown as { requestClose(source: string): void }
+    ).requestClose('keyboard');
+    await waitUntil(() => !dialog().open, 'closed');
+    await waitUntil(() => root.activeElement === opener, 'focus is back');
+  });
+
+  it('keeps the review when a save gets no answer', async () => {
+    const el = await mount();
+    el.openEditor();
+    await waitUntil(() => el.shadowRoot!.querySelector('input[type=number]'));
+    input(el, '25');
+    await el.updateComplete;
+    primary(el).click();
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('What this allows')
+    );
+    fetchStub
+      .withArgs(sinon.match('/budget/review'))
+      .rejects(new TypeError('Failed to fetch'));
+    primary(el).click();
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('Preloop did not answer')
+    );
+    expect(el.shadowRoot!.textContent).to.include('What this allows');
+    expect(el.shadowRoot!.textContent).not.to.include('Failed to fetch');
+  });
+  it('can replace the typed values with what somebody else saved', async () => {
+    localStorage.setItem('accessToken', memberToken(1, 'self'));
+    const el = await mount();
+    el.openEditor({ ...budget } as never);
+    await waitUntil(() => el.shadowRoot!.querySelector('input[type=number]'));
+    input(el, '25');
+    await el.updateComplete;
+    el.remove();
+    over = { version: '2', hard_limit_usd: 40 };
+    const again = await mount();
+    again.openEditor({ ...budget, ...over } as never);
+    await waitUntil(() =>
+      again.shadowRoot!.querySelector('input[type=number]')
+    );
+    const limit = (): string =>
+      again.shadowRoot!.querySelector<HTMLInputElement>('input[type=number]')!
+        .value;
+    expect(limit()).to.equal('25');
+    expect(again.shadowRoot!.textContent).to.include(
+      'Somebody else changed this budget'
+    );
+    again.shadowRoot!.querySelector<HTMLElement>('[data-use-saved]')!.click();
+    await again.updateComplete;
+    expect(limit()).to.equal('40');
+  });
+  it('explains a budget whose agent this person cannot open, without a dead link', async () => {
+    over = {
+      name: 'Unavailable agent',
+      scope: 'managed_agent',
+      subject_type: 'managed_agent',
+      subject_id: 'agent-1',
+      target_available: false,
+    };
+    const root = await openDetails();
+    expect(root.textContent!.replace(/\s+/g, ' ')).to.contain(
+      'This agent was removed, or you do not have access to it. The budget is still in place. You can change its limits or remove it.'
+    );
+    expect(root.querySelector('a[href*="agent-1"]')).to.equal(null);
+    expect(root.querySelector('a[href*="Unavailable"]')).to.equal(null);
+    expect(root.textContent).to.contain('Edit budget');
+  });
+  it('opens the agent of a budget this person can see', async () => {
+    over = {
+      name: 'Docs writer',
+      scope: 'managed_agent',
+      subject_type: 'managed_agent',
+      subject_id: 'agent-1',
+      target_available: true,
+    };
+    const root = await openDetails();
+    await waitUntil(() => root.querySelector('a[href*="agents/agent-1"]'));
+    expect(root.textContent).not.to.contain('do not have access');
+  });
   it('suggests editable dollars and never rounds up to the limit', () => {
     expect(warningSuggestion('')).to.equal('');
     expect(warningSuggestion('1500')).to.equal('1200');
@@ -409,6 +535,59 @@ describe('Budget periods and delivery', () => {
     await el.updateComplete;
     expect(root.querySelector('sl-dialog[open]')).not.to.exist;
     expect(writes).to.be.empty;
+  });
+
+  it('opens one budget to edit and takes a new limit and warning, saving nothing', async () => {
+    // The page may open by the same address: the editor still opens once.
+    history.replaceState({}, '', '/console/spend/budgets?dialog=set&policy=p1');
+    const el = await mount();
+    await el.launchEditor(new AbortController().signal, {
+      policy: 'p1',
+      fields: ['limit_usd', 'warn_usd'],
+    });
+    await el.updateComplete;
+    const form = el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-agent-form="budget.edit"]'
+    )!;
+    expect(form.dataset.agentObject).to.equal('p1');
+    const field = (name: string): HTMLInputElement =>
+      form.querySelector(`[data-agent-field="${name}"]`)!;
+    expect(field('limit_usd').value).to.equal('10');
+    try {
+      startFill('draft.budget.edit', { limit_usd: '50', warn_usd: '40' });
+      await waitUntil(() => field('warn_usd').value === '40');
+      await el.updateComplete;
+      expect(field('limit_usd').value).to.equal('50');
+      expect(form.querySelectorAll('[data-agent-filled]')).to.have.length(2);
+    } finally {
+      stopFill();
+    }
+    expect(writes).to.be.empty;
+  });
+
+  it('shows the limit of a warning-only budget when a limit is on its way', async () => {
+    over = { hard_limit_usd: null };
+    const el = await mount();
+    const limit = () =>
+      el.shadowRoot!.querySelector('[data-agent-field="limit_usd"]');
+    await el.launchEditor(new AbortController().signal, { policy: 'p1' });
+    await el.updateComplete;
+    expect(limit()).to.equal(null);
+    await el.launchEditor(new AbortController().signal, {
+      policy: 'p1',
+      fields: ['limit_usd'],
+    });
+    await el.updateComplete;
+    expect(limit()).to.exist;
+  });
+
+  it('says why when the budget of a launch cannot be read, and opens nothing', async () => {
+    const el = await mount();
+    failRead = true;
+    await el.launchEditor(new AbortController().signal, { policy: 'p1' });
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('sl-dialog[open]')).not.to.exist;
+    expect(el.shadowRoot!.textContent).to.contain('Read failed');
   });
 
   it('requires explicit warning opt-out and permits zero only when off', async () => {

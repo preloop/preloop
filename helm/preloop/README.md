@@ -518,6 +518,7 @@ Resources are configured per-component to allow fine-grained control:
 | `api.resources.requests.memory`   | API server memory request          | `256Mi`       |
 | `api.resources.limits.cpu`        | API server CPU limit               | `1`           |
 | `api.resources.limits.memory`     | API server memory limit            | `1Gi`         |
+| `console.previousImage` | Image of the console release being replaced; keeps its hashed files available to tabs opened before the upgrade | `""` |
 | `console.resources.requests.cpu` | Frontend (nginx) CPU request       | `50m`         |
 | `console.resources.requests.memory` | Frontend memory request         | `64Mi`        |
 | `console.resources.limits.cpu`   | Frontend CPU limit                 | `200m`        |
@@ -1118,9 +1119,59 @@ in the Job's environment entries instead. Do not mount these credentials into
 agent Pods. When the execution kubeconfig is configured, `agentExecution.namespace.name`
 selects the remote destination even when `namespace.create` is false, and the
 chart skips local agent namespace/RBAC/quota/network-policy resources. Provision
-those resources separately in the execution cluster. Drain
-existing hosted executions before changing clusters, including before rollback,
-because existing runtime references do not record their cluster.
+those resources separately in the execution cluster. Existing
+runtime references do not record their cluster. Pointing `kubeconfig` at another
+cluster while runs are active marks them failed. Either drain them first or
+move with a second cluster as described below.
+
+#### Move flow execution between clusters
+
+A second cluster lets new runs move account by account while runs already in
+flight finish where they started. Prepare it like the first: the same
+`agentExecution.namespace.name`, permissions, quotas and network policies, any
+configured PriorityClass or RuntimeClass, and access to `apiUrl` and
+`gatewayUrl`. These settings are shared by both clusters.
+
+1. Add the second kubeconfig and an empty account list to the Secret, then set
+   `agentExecution.next.kubeconfigKey` and deploy:
+
+   | Secret key | Content |
+   | --- | --- |
+   | `kubeconfig` | current cluster |
+   | `next-kubeconfig` | new cluster |
+   | `next-accounts` | account ids separated by commas or whitespace, or `*` |
+
+   ```yaml
+   agentExecution:
+     kubeconfigSecret: example-execution
+     next:
+       kubeconfigKey: next-kubeconfig
+   ```
+
+2. Add account ids to `next-accounts`. The file is read at every launch, so no
+   restart is needed once Kubernetes has updated the mounted Secret (usually
+   within two minutes). To roll an account back, remove its id. Runs already
+   started on either cluster continue there. The worker log says which cluster
+   each run was started on: `Execution ... of account ... runs on the next
+   execution cluster`.
+3. When `next-accounts` is `*` and has settled, swap the clusters in **one**
+   Secret update: `kubeconfig` becomes the new cluster, `next-kubeconfig` the old
+   one and `next-accounts` empty. The old cluster is now only used to look up its
+   remaining runs.
+4. When the old cluster has no agent or verifier Jobs left, clear
+   `agentExecution.next.kubeconfigKey`, deploy, and then remove the two keys.
+
+A Job is reported missing only when both clusters say so. Keep both reachable
+during the move. If one does not answer, a run that is not found on the other
+stays in its current state (a stop stays unconfirmed) until the cluster answers,
+the run reaches its deadline, or the second kubeconfig is removed. First launches
+continue on the cluster selected for the account, after a wait of up to ten
+seconds for each lookup; an interrupted launch waits, because it may already be
+running there.
+
+Outside Helm, set `PRELOOP_EXECUTION_NEXT_KUBECONFIG` and
+`PRELOOP_EXECUTION_NEXT_ACCOUNTS_FILE` to the two file paths on every process
+that has `PRELOOP_EXECUTION_KUBECONFIG`.
 
 
 ### Chat worker

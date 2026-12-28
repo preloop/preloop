@@ -1432,7 +1432,7 @@ export class UpstreamConnections extends LitElement {
             >`
           : nothing
       }
-      ${(!this.principalId || this.choice === 'service') && !signIn && (!methods || supportsKeys) ? html`<label> ${row.auth_type !== 'bearer' ? 'Restricted API key' : 'Provider token'}<input type="password" name="token" autocomplete="off" required ?disabled=${this.reviewBlocked} /></label>` : nothing}
+      ${(!this.principalId || this.choice === 'service') && !signIn && (!methods || supportsKeys) ? html`<label> ${row.auth_type === 'basic' ? 'Username and password, as user:password' : row.auth_type !== 'bearer' ? 'Restricted API key' : 'Provider token'}<input type="password" name="token" autocomplete="off" required ?disabled=${this.reviewBlocked} /></label>` : nothing}
       <div class="buttons">
         <sl-button
           size="small"
@@ -1578,7 +1578,7 @@ export class UpstreamConnections extends LitElement {
       !['owner', 'member', 'service', 'personal', 'unassigned'].includes(
         a.mode
       ) ||
-      !['oauth', 'api_key', 'bearer'].includes(row.auth_type) ||
+      !['oauth', 'api_key', 'bearer', 'basic'].includes(row.auth_type) ||
       (!own && a.credential_kind != null) ||
       (own &&
         ((a.credential_kind === undefined &&

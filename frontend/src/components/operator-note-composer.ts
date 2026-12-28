@@ -53,7 +53,9 @@ const MAX_NOTE_CHARS = 4096;
 export function noteStateLabel(note: OperatorNote): string {
   switch (note.state) {
     case 'claimed':
-      return 'Claimed, waiting for a carrying hook';
+      return note.delivery_channel === 'gateway'
+        ? 'Sent, waiting for the model to answer'
+        : 'Claimed, waiting for a carrying hook';
     case 'delivered':
       if (note.delivery_event === 'stop') {
         return 'Delivered to keep the run going';

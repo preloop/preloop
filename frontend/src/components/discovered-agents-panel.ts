@@ -204,7 +204,9 @@ export class DiscoveredAgentsPanel extends LitElement {
       <section aria-labelledby="not-yet-governed">
         <h2 id="not-yet-governed">
           Not yet governed
-          <sl-badge variant="warning" pill>${this.total}</sl-badge>
+          <sl-badge class="solid" variant="warning" pill
+            >${this.total}</sl-badge
+          >
         </h2>
         <p class="hint">
           Agent tools reported automatically by runners or by

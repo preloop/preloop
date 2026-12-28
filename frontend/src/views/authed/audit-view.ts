@@ -1,3 +1,4 @@
+import { visibleLine, visibleText } from '../../utils/visible-text';
 import '../../components/page-filters';
 import { pageFrameStyles } from '../../styles/page-frame';
 import { disclose } from '../../console-motion';
@@ -1242,7 +1243,9 @@ export class AuditView extends AuthedElement {
         >
       </view-header>
       <div class="records-page">
-        <div class="record-grid">
+        <div
+          class="record-grid ${this.moreFilters || this.range === 'custom' ? 'filtering' : ''}"
+        >
           <div>
             ${this.renderSelected()}
             ${
@@ -1345,6 +1348,7 @@ export class AuditView extends AuthedElement {
                         ${['agent', 'actor', 'decider', 'conversation_id'].map((k) => html`<label>${humaniseAction(k)}<input .value=${this.extra[k] ?? ''} @change=${(e: Event) => this.changeRecord(k, (e.target as HTMLInputElement).value)} /></label>`)}
                         <label
                           >Decision<select
+                            class="page-select"
                             .value=${this.extra.decision || ''}
                             @change=${(e: Event) => this.changeRecord('decision', (e.target as HTMLSelectElement).value)}
                           >
@@ -1354,6 +1358,7 @@ export class AuditView extends AuthedElement {
                         >
                         <label
                           >Sort by<select
+                            class="page-select"
                             .value=${this.extra.order || ''}
                             @change=${(e: Event) => this.changeRecord('order', (e.target as HTMLSelectElement).value)}
                           >
@@ -2376,9 +2381,9 @@ export class AuditView extends AuthedElement {
   }
 
   private _prettyDetailLabel(key: string): string {
-    return key
-      .replace(/_/g, ' ')
-      .replace(/\b\w/g, (char) => char.toUpperCase());
+    return visibleLine(
+      key.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase())
+    );
   }
 
   private _renderDetailItem(label: string, value: unknown) {
@@ -2387,7 +2392,7 @@ export class AuditView extends AuthedElement {
     return html`
       <div class="detail-item">
         <span class="detail-label">${label}</span>
-        <span class="detail-value">${rendered}</span>
+        <span class="detail-value">${visibleText(rendered)}</span>
       </div>
     `;
   }
@@ -2531,7 +2536,7 @@ export class AuditView extends AuthedElement {
     return html`
       <div class="detail-block">
         <span class="detail-label">${label}</span>
-        <pre class="detail-json">${rendered}</pre>
+        <pre class="detail-json">${visibleText(rendered)}</pre>
       </div>
     `;
   }
@@ -3341,12 +3346,12 @@ export class AuditView extends AuthedElement {
               size="small"
               removable
               data-testid="audit-tools-tag"
-              title=${this._toolFilters.join(', ')}
+              title=${visibleLine(this._toolFilters.join(', '))}
               @sl-remove=${() => {
                 this._toolFilters = [];
                 this._applyFilters();
               }}
-              >Tools: ${this._toolFilters.join(', ')}</sl-tag
+              >Tools: ${visibleLine(this._toolFilters.join(', '))}</sl-tag
             >`
           : nothing
       }
@@ -3576,7 +3581,9 @@ export class AuditView extends AuthedElement {
       this._approvalPhrase(group),
     ].filter(Boolean);
     if (!words.length) return nothing;
-    return html`<span class="why approval-phrase">${words.join(' · ')}</span>`;
+    return html`<span class="why approval-phrase"
+      >${visibleLine(words.join(' · '))}</span
+    >`;
   }
 
   private _renderGroup(group: AuditGroup) {
@@ -3602,7 +3609,10 @@ export class AuditView extends AuthedElement {
         .map((sub) => this._upstreamLabel(sub.details))
         .find(Boolean);
     const argsSummary = isToolCall
-      ? event.amount_summary?.join(', ') || this._getArgsSummary(event.details)
+      ? visibleLine(
+          event.amount_summary?.join(', ') ||
+            this._getArgsSummary(event.details)
+        )
       : '';
     const execTime =
       event.details?.execution_time_ms ?? event.details?.duration_ms;
@@ -3623,7 +3633,9 @@ export class AuditView extends AuthedElement {
               name=${this._getActionIcon(event.action)}
               class="action-icon"
             ></sl-icon>
-            <span class="primary-label">${this._getPrimaryLabel(event)}</span>
+            <span class="primary-label"
+              >${visibleLine(this._getPrimaryLabel(event))}</span
+            >
             ${upstream ? html`<span class="upstream" title=${upstream}>Upstream · ${upstream}</span>` : nothing}
             ${this.timeline && isToolCall ? this.renderWhy(group) : nothing}
             ${
@@ -3895,7 +3907,7 @@ export class AuditView extends AuthedElement {
           name="book"
           style="margin-right: 6px; color: var(--console-meta-color);"
         ></sl-icon>
-        <strong>Summary:</strong> ${story}
+        <strong>Summary:</strong> ${visibleLine(story)}
       </div>
     `;
   }
@@ -3933,11 +3945,13 @@ export class AuditView extends AuthedElement {
         ></sl-icon>
         <div class="sub-content">
           <div class="sub-main-row">
-            <span class="sub-label">${this._getSubEventLabel(sub)}</span>
+            <span class="sub-label"
+              >${visibleLine(this._getSubEventLabel(sub))}</span
+            >
             ${
               sub.details?.condition_matched
                 ? html`<code class="condition-code"
-                    >${sub.details.condition_matched}</code
+                    >${visibleText(sub.details.condition_matched)}</code
                   >`
                 : nothing
             }
@@ -4142,6 +4156,23 @@ export class AuditView extends AuthedElement {
         align-items: center;
         gap: 0.5rem;
         margin-bottom: 1rem;
+      }
+      /* The pane beside the guidance is narrower than the classic page, so
+         a field wraps before its value is cut. */
+      .records-page .filter-bar {
+        grid-template-columns: repeat(
+          auto-fit,
+          minmax(min(100%, 9.25rem), 1fr)
+        );
+        align-items: end;
+      }
+      .records-page .record-fields {
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+      }
+      /* While filters are open the results need the width; the guidance waits
+         below them. */
+      .records-page .record-grid.filtering {
+        grid-template-columns: minmax(0, 1fr);
       }
       .filter-bar sl-input,
       .filter-bar sl-select {

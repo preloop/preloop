@@ -22,7 +22,7 @@ No extra model input tokens when there is no note. The agent never polls, never
 decides to check an inbox, never spends a token asking. Delivery is a piece of
 work Preloop is doing anyway: the gateway is already assembling the outbound request body, and
 the permission hook is already making a round trip for the tool call. A session
-with no pending note reads one indexed row and appends nothing.
+with no note makes two indexed lookups and appends nothing.
 
 Native model-input plugins also use bounded note API requests at the model
 boundary. These add a network round trip even when the inbox is empty, but no
@@ -35,7 +35,8 @@ input pricing for the segment it lands in and writes a new cache entry for the
 turns after it. On Anthropic, where the note becomes one more text block on the
 trailing user message, that means the final cache segment; on OpenAI, where
 caching is prefix-automatic, it means the tail of the prompt. One turn, once
-per note batch. It is the same cost as the human having typed the sentence
+per note batch: later requests repeat the note at the same place, so the prefix
+stays identical and is cached like the rest of the history. It is the same cost as the human having typed the sentence
 themselves, which is exactly what happened.
 
 ## Sending one
@@ -384,7 +385,7 @@ never mid-stream.
 **Gateway (primary, any harness).** Every governed model call passes through
 the gateway, which already knows the account, the managed agent and the runtime
 session. Immediately after the request policy runs, and before anything is sent
-upstream, a pending note is appended to the end of the conversation in the
+upstream, a pending note is added to the end of the conversation in the
 protocol's own shape:
 
 | Protocol | Where the note lands |
@@ -396,6 +397,20 @@ protocol's own shape:
 
 Streaming and non-streaming entry points behave identically: the note goes in
 before the stream opens.
+
+A harness builds each request from its own transcript, and a note added by the
+gateway is not in it. The gateway therefore repeats the note, at the same place,
+in every later request of that conversation. When that place is gone because the
+history was compacted or rewound, the note moves to the end of the next request,
+at most eight times. A request that continues history the provider stores
+(`previous_response_id`) is not sent the note again.
+
+Not every request is a turn of the conversation. For Claude Code, title, web
+search, compaction and similar side requests never take a note, and neither does
+a subagent unless the note was sent to the subagent's own session. The note stays
+`pending` for the next main request or for the hook, whichever comes first. Other
+clients do not say which conversation a request belongs to; their receipt reads
+`delivery_request_kind: unclassified`.
 
 **Hook (agents that bypass the gateway).** The permission hook your harness
 already runs carries the note back with the decision, so a note costs no extra
@@ -412,8 +427,9 @@ ways at once: the raw envelopes, the rendered block, and a ready
 gateway path. `event` names the harness lifecycle point that asked
 (`session_start`, `stop` or `pre_tool_use`) and is stamped on the delivery, so
 a Stop rescue is distinguishable from the ordinary next-tool-call path. Call it
-from the hook or bridge process, never from the model. Gateway and carrying
-hooks record claim and delivery together. A non-carrying hook uses
+from the hook or bridge process, never from the model. Carrying hooks record
+claim and delivery together. A gateway claim becomes a delivery when the model
+answers. A non-carrying hook uses
 `defer_delivery=true` and gets a `claimed` receipt. After writing the block into
 carrying output, it posts `/api/v1/agents/notes/ack` with `note_ids` and the
 harness `session_id`. Receipt failures do not change the tool decision. Foreign,
@@ -533,12 +549,16 @@ tested and this evidence does not cover other Cursor versions.
 | State | Meaning | Receipt time |
 | --- | --- | --- |
 | `pending` | Waiting for a carrying call or hook | `created_at` |
-| `claimed` | A hook has spooled the block or a native carrier is awaiting model-input confirmation | `claimed_at` |
-| `delivered` | Included in the gateway request, carrying hook output, or admitted native model input | `claimed_at`, `delivered_at`, `delivery_channel` |
+| `claimed` | A hook has spooled the block, a native carrier is awaiting model-input confirmation, or a gateway request carrying the note has not been answered yet | `claimed_at` |
+| `delivered` | A model answered the gateway request that carried it, or it was in carrying hook output or admitted native model input | `claimed_at`, `delivered_at`, `delivery_channel` |
 | `acknowledged` | The harness recorded the model's acknowledgment | `delivered_at`, `acknowledged_turn_id` |
 | `expired` | An uncarried note passed its TTL | `expired_at` |
 | `cancelled` | The operator withdrew a pending note | `cancelled_at` |
 | `undeliverable` | The only target session ended, or the local spool dropped the block | `undeliverable_at`, `undeliverable_reason` |
+
+A gateway receipt also has `delivery_request_kind`: `main_conversation`,
+`subagent` (the note was sent to that subagent's session) or `unclassified`.
+`delivered` says the model was given the note, not that it followed it.
 
 `undeliverable_reason` is `session_ended` or `spool_dropped`. A session end sweeps
 pending and claimed notes for that exact session. Agent notes that still have
@@ -631,16 +651,17 @@ and an operator note is a human turn, not the agent's own output.
 
 ## Exactly once
 
-A note is marked delivered before the request that carries it leaves Preloop,
-by an update guarded on the note still being pending. Two concurrent turns
-cannot both claim it; the loser delivers nothing rather than sending the
-instruction twice. A retried upstream attempt re-enters nothing, and a client
-that replays the whole request finds no pending note.
+A note is claimed before the request that carries it leaves Preloop, by an
+update guarded on the note still being pending. The gateway and the hook use the
+same guard, so exactly one of them takes it and the other delivers nothing. A
+client that replays a request gets the note at the same place, with one receipt.
 
-The failure this trades away is a note marked delivered into an upstream call
-that then failed. That is the better failure of the two. A second delivery
-would arrive with no idea the first one happened, and the sender can see the
-delivery state either way and resend deliberately.
+The note is marked delivered when a model answers. If the request fails, the
+note is pending again and the next main request or hook can take it. When
+requests of one session overlap, both carry the note: the first answer delivers
+it, and it is pending again only when all of them failed. If the
+client disconnects first, nobody knows what the model read: the note stays
+`claimed`, and the next request of the conversation repeats and settles it.
 
 ## Who can send, and what is recorded
 
@@ -669,7 +690,7 @@ describe:
 | Action | Written when |
 | --- | --- |
 | `agent.note_sent` | Before the API tells the author it worked |
-| `agent.note_delivered` | Before the request carrying the note leaves Preloop |
+| `agent.note_delivered` | When a carrying hook takes the note or confirms it, or when a model answers the gateway request that carried it |
 | `agent.note_scope_denied` | Instead of a note, when an agent's target was out of [its scope](#which-agent-may-note-which-target) |
 | `agent.note_undeliverable` | When session-only notes can no longer arrive (`session_ended`), or a local spool drops a claimed block (`spool_dropped`) |
 

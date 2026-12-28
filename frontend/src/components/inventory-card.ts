@@ -32,7 +32,7 @@ import {
   renderExecutionSubject,
   type ExecutionSubjectSource,
 } from '../utils/execution-subject';
-import { renderFailureCategoryChip } from '../utils/failure-category';
+import { renderFailureCategoryChip, runCause } from '../utils/failure-category';
 import { renderAgentIcon } from '../utils/agent-icons';
 import type { AgentStatusChip } from '../utils/agent-display';
 import type { GatewayTokenUsage } from '../types';
@@ -59,6 +59,7 @@ export interface InventoryFlowRun extends ExecutionSubjectSource {
   end_time?: string | null;
   /** Which layer broke the run (#361); absent unless the run failed. */
   failure_category?: string | null;
+  failure_cause?: string | null;
 }
 
 export interface InventoryAgentRow {
@@ -1555,7 +1556,7 @@ export class InventoryCard extends LitElement {
         >
         <!-- The category sits with the status it qualifies, before the
              subject, so "Failed · runner conflict" reads as one statement. -->
-        ${renderFailureCategoryChip(run.failure_category)}
+        ${renderFailureCategoryChip(runCause(run))}
         ${renderExecutionSubject(run)}
         <span class="meta" title=${this.absolute(run.start_time)}
           >${this.relative(run.start_time)}${

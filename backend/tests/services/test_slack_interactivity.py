@@ -117,7 +117,9 @@ real_app = fixtures.real_app
 @pytest.mark.parametrize(
     ("decision", "required"), [("approve", 1), ("decline", 1), ("approve", 2)]
 )
+@pytest.mark.parametrize("oauth", [False, True])
 async def test_slack_button_to_console_audit(
+    oauth: bool,
     fixture_db: SimpleNamespace,
     real_app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
@@ -126,6 +128,7 @@ async def test_slack_button_to_console_audit(
 ) -> None:
     """Exercise signed Slack callbacks, the durable worker and the actual decision route."""
     f = fixture_db
+    caller = "Example client, signed in as Member A" if oauth else "API key Automation"
     workspace = f.connection.workspace_id
     target = "CEXAMPLE"
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -165,10 +168,15 @@ async def test_slack_button_to_console_audit(
                     else {}
                 ),
             },
-            "api_key_id": key.id,
+            "api_key_id": None if oauth else key.id,
+            "managed_agent_name": caller if oauth else None,
             "requester_session_digest": None,
             "rule_context": {
-                "requester_user_id": str(f.user.id),
+                **(
+                    {"mcp_execution": "poll"}
+                    if oauth
+                    else {"requester_user_id": str(f.user.id)}
+                ),
                 "rule_name": "Review larger batches",
                 "expression": "args.count > 1",
             },
@@ -196,10 +204,7 @@ async def test_slack_button_to_console_audit(
     await process_one(f.db, real_app)
     method, message = calls.pop()
     assert method == "chat.postMessage" and "count: 2" in str(message)
-    assert (
-        "API key Automation wants to run sample_tool"
-        in message["blocks"][0]["text"]["text"]
-    )
+    assert f"{caller} wants to run sample_tool" in message["blocks"][0]["text"]["text"]
     assert "keep-private" not in str(message)
     assert "count: 2" not in message["text"]
     assert "<!date^" in str(message) and "{ago}" in str(message)
@@ -212,7 +217,8 @@ async def test_slack_button_to_console_audit(
         assert calls[-1][1]["channel"] == "DEXAMPLE"
         # Click the button from the private message that the member received.
         dm_message = calls[-1][1]
-        assert f.user.username in str(dm_message["blocks"])
+        assert (caller if oauth else f.user.username) in str(dm_message["blocks"])
+        assert caller in dm_message["text"]
         assert f.user.username not in str(message["blocks"])
         calls.clear()
     deliveries = [
@@ -314,6 +320,7 @@ async def test_slack_button_to_console_audit(
     if button_action == "review":
         method, modal = calls.pop()
         assert method == "views.open"
+        assert caller in str(modal)
         assert "keep-private" not in str(modal)
         assert "x" * 1240 in str(modal)
         denied = {
@@ -336,7 +343,8 @@ async def test_slack_button_to_console_audit(
         assert (await callback(submission)).status_code == 200
     if decision == "decline":
         method, modal = calls.pop()
-        assert method == "views.open" and modal["view"]["blocks"][0]["optional"]
+        assert method == "views.open" and modal["view"]["blocks"][-1]["optional"]
+        assert caller in str(modal)
         submission = {
             "type": "view_submission",
             "user": click["user"],
@@ -357,6 +365,7 @@ async def test_slack_button_to_console_audit(
         }
         assert (await callback(submission)).status_code == 200
     method, interim = calls.pop()
+    assert caller in interim["text"] and caller in str(interim["blocks"])
     assert method == "chat.update"
     label = "Approving…" if decision == "approve" else "Denying…"
     assert label in str(interim["blocks"]) and "count: 2" in str(interim["blocks"])
@@ -387,6 +396,7 @@ async def test_slack_button_to_console_audit(
     assert receipt.next_attempt_at <= datetime.utcnow()
     await process_one(f.db, real_app)
     method, update = calls.pop()
+    assert caller in update["text"] and caller in str(update["blocks"])
     assert method == "chat.update" and update["channel"] == target
     assert f.user.username in str(update["blocks"])
     f.db.expire_all()
@@ -403,6 +413,8 @@ async def test_slack_button_to_console_audit(
         )
         if decision == "decline":
             summary += "\nReason: Review the count"
+        elif oauth:
+            summary += " · The call runs when the agent asks again."
         assert update["blocks"][-2]["elements"][0]["text"] == summary
         timing = next(
             element["text"]
@@ -542,6 +554,31 @@ def test_slack_display_names_oauth_caller_and_catalog_amount() -> None:
     assert "Example member" not in str(message)
     assert body.count("amount 80.00 (sent as 8000 cents)") == 1
     assert "omit me" not in body
+
+
+@pytest.mark.parametrize(
+    "status,reason,names,expected",
+    [
+        ("cancelled", "dismissed", ["Jane Doe"], "Dismissed by Jane Doe"),
+        ("expired", "session_ended", [], "The session that asked has ended"),
+    ],
+)
+def test_slack_says_why_a_request_closed_without_a_decision(
+    status: str, reason: str, names: list[str], expected: str
+) -> None:
+    """A dismissed request is not shown as denied, and takes no decision."""
+    from preloop.services.slack_approvals import approval_message
+
+    approval = models.ApprovalRequest(
+        tool_name="review_sample",
+        status=status,
+        rule_context={"closure": {"reason": reason}},
+        approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
+    )
+    message, pending = approval_message(approval, uuid4(), names)
+    assert not pending
+    assert expected in str(message["blocks"])
+    assert "Denied" not in str(message) and "'actions'" not in str(message)
 
 
 @pytest.mark.parametrize("visible", [True, False])

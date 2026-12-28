@@ -341,11 +341,15 @@ export function resetConfirmDialogForTests(): void {
  * the operator stuck ("your browser blocked the window" needs "open in a new
  * tab" next to it). An action holds the toast open until it is dismissed:
  * a button that disappears after four seconds is a trap.
+ *
+ * `low` puts it in the bottom corner, for a message about something the person
+ * may press again at once: the stack covers a page's own buttons.
  */
 export function showToast(
   message: string,
   variant: 'primary' | 'success' | 'neutral' | 'warning' | 'danger' = 'primary',
-  action?: { label: string; onClick: () => void }
+  action?: { label: string; onClick: () => void },
+  low = false
 ): void {
   const icon =
     variant === 'danger' || variant === 'warning'
@@ -372,6 +376,16 @@ export function showToast(
     });
     alert.append(button);
   }
+  if (low)
+    Object.assign(alert.style, {
+      display: 'block',
+      position: 'fixed',
+      insetBlockEnd: '0',
+      insetInlineEnd: '0',
+      width: '28rem',
+      maxWidth: '100%',
+      boxSizing: 'border-box',
+    });
   document.body.append(alert);
   void (alert as unknown as { toast: () => Promise<void> }).toast();
 }

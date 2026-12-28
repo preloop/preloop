@@ -167,7 +167,8 @@ export class AccountSwitcher extends LitElement {
     }
     @media (max-width: 767px) {
       :host([new-frame]) .trigger-name {
-        max-width: 26vw;
+        /* All the room that the icon, Add and the picture leave. */
+        max-width: calc(100vw - 222px);
       }
     }
     .dialog-error {
@@ -232,7 +233,19 @@ export class AccountSwitcher extends LitElement {
     this.toggleAttribute('new-frame', this.newFrame);
   }
 
+  private openMenu = (): void => {
+    this.renderRoot
+      .querySelector<HTMLElement>('[data-testid="account-trigger"]')
+      ?.click();
+  };
+
+  disconnectedCallback(): void {
+    window.removeEventListener('open-account-switcher', this.openMenu);
+    super.disconnectedCallback();
+  }
+
   connectedCallback() {
+    window.addEventListener('open-account-switcher', this.openMenu);
     super.connectedCallback();
     const { memberships, accountId } = this.context;
     if (

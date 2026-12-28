@@ -1,3 +1,4 @@
+import { visibleText } from '../utils/visible-text';
 import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
@@ -28,6 +29,11 @@ export class ApprovalCode extends LitElement {
     }
   }
 
+  /** A Windows line end is a line end here, not a hidden character. */
+  private get lines(): string {
+    return this.source.replace(/\r\n/g, '\n');
+  }
+
   private async read(): Promise<void> {
     const revision = ++this.revision;
     this.expanded = new Set();
@@ -35,13 +41,13 @@ export class ApprovalCode extends LitElement {
     try {
       const { readArgument } = await import('../utils/argument-tokens');
       if (revision === this.revision)
-        this.reading = readArgument(this.source, this.language, this.raw);
+        this.reading = readArgument(this.lines, this.language, this.raw);
     } catch {
       if (revision === this.revision)
         this.reading = {
           folded: false,
           formatted: false,
-          lines: this.source.split('\n').map((text) => [{ text }]),
+          lines: this.lines.split('\n').map((text) => [{ text }]),
         };
     }
     if (this.full && revision === this.revision)
@@ -63,8 +69,8 @@ export class ApprovalCode extends LitElement {
     const file = piece.file;
     if (file === undefined)
       return piece.tone
-        ? html`<span class=${piece.tone}>${piece.text}</span>`
-        : piece.text;
+        ? html`<span class=${piece.tone}>${visibleText(piece.text)}</span>`
+        : visibleText(piece.text);
     const language = argumentLanguage(file);
     const lines = file.split(/\r\n?|\n/).length;
     return html`<details
@@ -119,7 +125,7 @@ export class ApprovalCode extends LitElement {
         aria-label="Argument"
         class=${this.wrap ? 'lines wrap' : 'lines'}
       >
-        ${view ? view.lines.map((line, i) => html`<div class="line"><span aria-hidden="true" class="number">${i + 1}</span><code>${line.map((piece) => this.renderPiece(piece))}</code></div>`) : html`<pre>${this.source}</pre>`}
+        ${view ? view.lines.map((line, i) => html`<div class="line"><span aria-hidden="true" class="number">${i + 1}</span><code>${line.map((piece) => this.renderPiece(piece))}</code></div>`) : html`<pre>${visibleText(this.source)}</pre>`}
       </div>`;
   }
 

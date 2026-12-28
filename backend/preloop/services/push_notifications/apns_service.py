@@ -13,6 +13,25 @@ from preloop.utils.visible_text import visible_push_payload
 logger = logging.getLogger(__name__)
 
 
+def _with_mutable_content(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Let the iOS app change an alert before the phone draws it.
+
+    The app's notification service extension hides the text of alerts for
+    accounts the phone is not signed in to. iOS runs it only for an alert that
+    says ``mutable-content: 1``; without the extension the field does nothing.
+
+    Args:
+        payload: An APNs payload.
+
+    Returns:
+        A copy with the field for an alert; a push without one unchanged.
+    """
+    aps = payload.get("aps")
+    if not isinstance(aps, dict) or not aps.get("alert"):
+        return payload
+    return {**payload, "aps": {**aps, "mutable-content": 1}}
+
+
 class APNsService:
     """Service for sending push notifications via Apple Push Notification service.
 
@@ -146,7 +165,9 @@ class APNsService:
             500/503: Server error → RETRY
         """
         url = f"{self.apns_server}/3/device/{device_token}"
-        payload = visible_push_payload(payload)
+        # The hosted push proxy builds its own ``aps`` and sends it from here
+        # too, so this one place covers both paths.
+        payload = _with_mutable_content(visible_push_payload(payload))
 
         headers = {
             "authorization": f"bearer {self._generate_jwt_token()}",

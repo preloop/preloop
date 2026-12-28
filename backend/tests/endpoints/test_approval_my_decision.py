@@ -389,6 +389,28 @@ def test_uncollected_human_items_before_pagination(
     assert {str(r.id) for r in rows} <= {r["id"] for r in everything.json()}
 
 
+def test_an_answer_after_the_wait_ended_is_awaiting_delivery(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The list follows ``human_items.answer_is_owed`` for a wait that ended."""
+    from preloop.services import human_items
+
+    row = _pending_with_vote(db_session, test_user.account_id, test_user.id, "approved")
+    row.status = "approved"
+    row.item_kind = "decide"
+    now = datetime.now(UTC).replace(tzinfo=None)
+    row.rule_context = {"wait_ended_at": now.isoformat()}
+    db_session.flush()
+
+    assert human_items.answer_is_owed(row)
+    page = client.get(
+        "/api/v1/approval-requests",
+        params={"status": "approved", "uncollected_human_items": "true"},
+    )
+    assert page.status_code == 200, page.text
+    assert [r["id"] for r in page.json()] == [str(row.id)]
+
+
 def test_in_band_history_cannot_displace_a_resume_answer(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

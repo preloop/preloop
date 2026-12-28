@@ -27,10 +27,61 @@ const WHOLE_WINDOW = [
   /^\/console\/agents\/[^/]+\/talk$/,
 ];
 
+/**
+ * On a phone a session opens on its conversation, under a compact header of
+ * its own. Details opens the header that has to hold the frame.
+ */
+const OPENS_COMPACT =
+  /^\/console\/((sessions|runtime-sessions)\/csp-sweep|flow-conversations\/csp-sweep\/talk)$/;
+
+const CONTROL = {
+  version: 'v1',
+  delivery: null,
+  mode: 'local',
+  turn_state: 'idle',
+  controller: 'local',
+  can_release: false,
+  queued_prompts: 0,
+  owner: false,
+  offline_reason: null,
+  remaining_turns: null,
+  idle_deadline: null,
+};
+
+/** A whole session: an empty answer stops its page before the header can open. */
+const SESSION = {
+  id: 'csp-sweep',
+  runtime_session_id: 'csp-sweep',
+  conversation_id: null,
+  execution_id: null,
+  flow_id: null,
+  title: 'Check the invoice export',
+  display_title: 'Check the invoice export',
+  source: 'claude_code',
+  state: 'live',
+  agent_id: null,
+  agent_kind: 'claude_code',
+  agent_name: 'Example agent',
+  model: 'example-model',
+  started_at: '2026-01-01T10:00:00Z',
+  last_activity_at: '2026-01-01T10:10:00Z',
+  last_exchange_at: null,
+  duration_seconds: 600,
+  turn_count: 1,
+  request_count: 1,
+  estimated_cost: 0.01,
+  cost_withheld: false,
+  can_continue: false,
+  control: CONTROL,
+};
+
 /** The sweep's account, with the rule pages on. */
 function frameApi(): (pathname: string) => unknown {
   const api = sweepApi(true);
   return (pathname) => {
+    if (pathname === '/api/v1/sessions/resolve') return SESSION;
+    if (/^\/api\/v1\/sessions\/.+\/turns$/.test(pathname))
+      return { items: [], total: 0, reset: true, control: CONTROL };
     const body = api(pathname) as { features?: Record<string, boolean> };
     if (pathname === '/api/v1/features')
       body.features = { ...body.features, policies_console: true };
@@ -147,6 +198,15 @@ async function walk(
   for (const url of urls) {
     await page.goto(origin + url, { waitUntil: 'load' });
     await page.waitForLoadState('networkidle', { timeout: 10_000 });
+    if (phone && OPENS_COMPACT.test(new URL(url, origin).pathname)) {
+      const details = page.locator('.details-toggle');
+      const opened = await details
+        .click({ timeout: 5_000 })
+        .then(() => details.waitFor({ state: 'hidden', timeout: 5_000 }))
+        .then(() => true)
+        .catch(() => false);
+      if (!opened) found.push(`${url}: Details does not open the header`);
+    }
     let frame: Frame | null = null;
     await expect
       .poll(async () => (frame = await page.evaluate(readFrame)), {

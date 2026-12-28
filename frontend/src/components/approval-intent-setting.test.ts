@@ -79,6 +79,26 @@ describe('Account justification access', () => {
     );
   }
 
+  it('is a plain select in a form of plain selects', async () => {
+    const field = await fixture<ApprovalIntentSetting>(
+      html`<approval-intent-setting
+        plain
+        .viewer=${{ ...reader, permissions: editor }}
+      ></approval-intent-setting>`
+    );
+    field['mode'] = 'optional';
+    await field.updateComplete;
+    const select = field.shadowRoot!.querySelector('select')!;
+    expect(field.shadowRoot!.querySelector('sl-select')).to.equal(null);
+    expect(select.value).to.equal('optional');
+    select.value = 'required';
+    select.dispatchEvent(new Event('change'));
+    await field.updateComplete;
+    expect(field.shadowRoot!.querySelector('.confirm')!.textContent).to.contain(
+      'Required'
+    );
+  });
+
   it('does not read or expose a default while the scoped editor is pending or after revocation', async () => {
     const page = new ToolRulePage();
     Object.assign(page, {

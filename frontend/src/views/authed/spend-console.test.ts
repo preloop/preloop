@@ -1,3 +1,7 @@
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
 import { Router } from '../../router';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -198,6 +202,7 @@ describe('spend-console', () => {
   });
 
   afterEach(() => {
+    resetConsolePreferencesForTest();
     localStorage.removeItem('preloop.spend.chart');
     setConsoleSession(null);
     fetchStub.restore();
@@ -219,6 +224,46 @@ describe('spend-console', () => {
 
   const text = (element: SpendConsole): string =>
     element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+
+  // protects=per-person fees and vacant seats / fails_when=estimate included / no_claim=allocation to agents
+  it('labels plan prices and keeps them separate from account limits', async () => {
+    setNewConsoleForTest(true);
+    routes['/cost/spend/series'] = () =>
+      json({
+        ...series(),
+        total_cost: 1334,
+        points: series().points.map((p) => ({ ...p, subscription_fees: 1 })),
+        subscription_fees: {
+          total: 50,
+          currency: 'USD',
+          unpriced: [{ reason: 'needs_price' }],
+          other_currencies: [],
+          by_user: [{ user_id: 'user-0', name: 'Member', amount: 25 }],
+          unassigned: 25,
+          by_subscription: [
+            {
+              plan_label: 'Claude Team',
+              amount: 50,
+              currency: 'USD',
+              price_source: 'list',
+            },
+          ],
+        },
+      });
+    const el = await mount();
+    const root = el.shadowRoot!;
+    expect(text(el)).to.include('Total cost');
+    expect(text(el)).to.include('includes list prices');
+    expect(text(el)).to.include('Unassigned seats');
+    expect(root.querySelector('tr.group')?.textContent).to.include('$25.00');
+    expect(root.querySelector('.fee-detail a')?.getAttribute('href')).to.equal(
+      '/console/settings/account/subscriptions'
+    );
+    expect(root.querySelector('.fee-bar')).to.equal(null);
+    root.querySelector<HTMLInputElement>('.fee-toggle input')!.click();
+    await waitUntil(() => root.querySelector('rect.fee-bar'));
+    expect(text(el)).to.include('Subscription fees (accrued)');
+  });
 
   it('opens a linked pull request outside the period and groups on the server', async () => {
     const key = 'https://github.com/example/api/pull/42';
@@ -353,6 +398,95 @@ describe('spend-console', () => {
     retry.click();
     await waitUntil(() => text(element).includes('of 348'));
     expect(calls('/cost/spend/groups')).to.have.length(1);
+  });
+
+  it('names what is pending instead of counting nothing', async () => {
+    const rows = Promise.withResolvers<Response>();
+    routes['/cost/spend/groups'] = () => rows.promise;
+    routes['/cost/spend/groups/count'] = () =>
+      json({ dimension: 'person', count: 10, named: 8 });
+    const element = await fixture<SpendConsole>(
+      html`<spend-console></spend-console>`
+    );
+    await waitUntil(() => element['count'] !== null);
+    await element.updateComplete;
+    expect(text(element)).to.contain('Loading people…');
+    expect(text(element)).to.not.contain('0 of');
+    rows.resolve(json(groups(10)));
+    await waitUntil(() => text(element).includes('8 people · 1–10 of 10 rows'));
+    expect(text(element)).to.not.contain('Loading people…');
+  });
+
+  it('holds the room the chart card had, so the groups do not move', async () => {
+    const answer = Promise.withResolvers<Response>();
+    const first = await mount();
+    await waitUntil(() => first.shadowRoot!.querySelector('.headline .total'));
+    const card = (el: SpendConsole) =>
+      el.shadowRoot!.querySelector<HTMLElement>('.chart-card')!;
+    const height = card(first).offsetHeight;
+    first.remove();
+    cache = new ConsoleReadCache({
+      person: 'self',
+      effectivePerson: 'self',
+      scope: 'scope',
+      accessRevision: '2',
+      account: 'account',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    routes['/cost/spend/series'] = () => answer.promise;
+    const again = await mount();
+    expect(again.shadowRoot!.querySelector('.headline .total')).to.equal(null);
+    expect(card(again).offsetHeight).to.equal(height);
+    answer.resolve(json(series()));
+    await waitUntil(() => again.shadowRoot!.querySelector('.headline .total'));
+    expect(card(again).offsetHeight).to.equal(height);
+  });
+
+  it('marks the list price of covered use until it is read', async () => {
+    const price = Promise.withResolvers<Response>();
+    routes['/cost/spend/series'] = () =>
+      json({
+        ...series(),
+        volume: {
+          requests: 100,
+          tokens: 5000,
+          subscription_requests: 80,
+          subscription_tokens: 4000,
+        },
+      });
+    routes['/cost/summary'] = () => price.promise;
+    const element = await mount();
+    const covered = (): string =>
+      element.shadowRoot!.querySelector('[data-testid="covered-use"]')
+        ?.textContent ?? '';
+    await waitUntil(() => covered().includes('list price loading…'));
+    price.resolve(
+      json({
+        subscription_usage: {
+          request_count: 80,
+          covered_requests: 80,
+          api_equivalent_cost: 12.5,
+        },
+      })
+    );
+    await waitUntil(() => covered().includes('about $12.50 at list price'));
+    expect(covered()).to.not.contain('loading');
+  });
+
+  it('says so when the list price could not be read', async () => {
+    routes['/cost/spend/series'] = () =>
+      json({
+        ...series(),
+        volume: {
+          requests: 100,
+          tokens: 5000,
+          subscription_requests: 80,
+          subscription_tokens: 4000,
+        },
+      });
+    routes['/cost/summary'] = () => json({}, 504);
+    const element = await mount();
+    await waitUntil(() => text(element).includes('list price not available'));
   });
 
   it('reads series, notice, groups and count independently', async () => {
@@ -676,6 +810,26 @@ describe('spend-console', () => {
     expect(last.searchParams.get('dimension')).to.equal('model');
     expect(last.searchParams.get('search')).to.equal('gpt');
     expect(last.searchParams.get('offset')).to.equal('100');
+  });
+
+  it('draws the period select of the chart like the Group by select', async () => {
+    const element = await mount();
+    const look = (label: string) =>
+      getComputedStyle(
+        element.shadowRoot!.querySelector(`[aria-label="${label}"]`)!
+      );
+    const period = look('Period');
+    const by = look('Group by');
+    expect(period.appearance).to.equal('none');
+    for (const property of [
+      'height',
+      'fontSize',
+      'borderTopColor',
+      'borderTopLeftRadius',
+      'backgroundImage',
+    ] as const) {
+      expect(period[property], property).to.equal(by[property]);
+    }
   });
 
   const WEEK = 'start_date=2026-03-02T00:00:00Z&end_date=2026-03-09T00:00:00Z';
@@ -1273,7 +1427,7 @@ describe('spend-console helpers', () => {
 
   it('writes the visible range with a lagging count', () => {
     expect(rangeLabel(0, 50, 348, 'people')).to.equal('1–50 of 348 people');
-    expect(rangeLabel(50, 50, null, 'people')).to.equal('51–100 people');
+    expect(rangeLabel(50, 50, null, 'people')).to.equal('Rows 51–100');
     expect(rangeLabel(0, 0, 0, 'people')).to.equal('0 of 0 people');
     expect(rangeLabel(0, 4, { count: 4, named: 2 }, 'agents')).to.equal(
       '2 agents · 1–4 of 4 rows'

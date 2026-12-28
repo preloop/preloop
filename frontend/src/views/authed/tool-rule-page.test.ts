@@ -6,7 +6,7 @@ import {
   endTestSession,
 } from '../../test-helpers/console-session';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
-import { invalidateApiCaches } from '../../api';
+import { invalidateApiCaches, signOut } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { Router, type RouterLocation } from '../../router';
@@ -458,6 +458,76 @@ describe('Shared rule page', () => {
     });
   });
 
+  it('keeps the draft when the session ends, without its secrets', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const page = await mount(url + '&step=check');
+    const secret = 'sk-' + 'example1'.repeat(3);
+    input(
+      page.shadowRoot!.querySelector('textarea')!,
+      'Ask first. Bearer ' + secret
+    );
+    await page.updateComplete;
+    const stored = () =>
+      Object.keys(sessionStorage)
+        .filter((key) => key.startsWith('preloop.rule.v3:'))
+        .map((key) => sessionStorage.getItem(key)!);
+    await waitUntil(() => stored().some((raw) => raw.includes('Ask first.')));
+    expect(stored().join()).not.to.contain(secret);
+
+    const prevent = sinon.stub().returns('stay');
+    const leaving = {
+      pathname: '/login',
+      searchParams: new URLSearchParams(),
+    } as unknown as Parameters<ToolRulePage['onBeforeLeave']>[0];
+    const commands = { prevent } as unknown as Parameters<
+      ToolRulePage['onBeforeLeave']
+    >[1];
+    void signOut({
+      destination: '/login',
+      rememberLocation: true,
+      serverSignOut: false,
+      navigate: () => undefined,
+    });
+    await page.onBeforeLeave(leaving, commands);
+    expect(prevent.called, 'nothing to ask: the draft is kept').to.equal(false);
+    page.remove();
+    expect(stored().join()).to.contain('Ask first.');
+
+    // Somebody else signs in on this tab.
+    localStorage.setItem('accessToken', memberToken(1, 'somebody-else'));
+    invalidateApiCaches();
+    expect(stored()).to.deep.equal([]);
+  });
+
+  it('does not store what a secret argument is compared with', async () => {
+    const page = await mount(url + '&step=check');
+    const draft = (page as any).draft;
+    (page as any).patch({
+      mode: 'conditions',
+      description: 'Kept words',
+      rows: [
+        { field: 'password', operator: '==', value: 'hunter2', type: 'string' },
+      ],
+      expression: 'args.password == "hunter2"',
+      matches: { password: { operator: 'contains', text: 'hunter2' } },
+    });
+    expect((page as any).draft).not.to.equal(draft);
+    const stored = () => Object.values(sessionStorage).join();
+    await waitUntil(() => stored().includes('Kept words'));
+    expect(stored()).to.contain('password');
+    expect(stored()).not.to.contain('hunter2');
+
+    page.remove();
+    const again = await mount(url + '&step=check');
+    await waitUntil(() =>
+      again.shadowRoot!.textContent!.includes('Passwords and keys are never')
+    );
+    expect((again as any).draft.rows[0].value).to.equal('');
+    (again as any).patch({ mode: 'expression' });
+    await again.updateComplete;
+    expect(again.shadowRoot!.textContent).to.contain('Enter the value again');
+  });
+
   it('finishes verification once after membership renewal during the profile read', async () => {
     localStorage.setItem('accessToken', memberToken(1, 'viewer'));
     const page = await mount(url + '&step=check');
@@ -891,6 +961,7 @@ describe('Shared rule page', () => {
     const page = await mount(url);
     const root = page.shadowRoot!;
     expect(!!root.querySelector('code-rule-presets')).to.be.false;
+    expect(root.querySelector('policy-generate-dialog')).to.be.null;
     expect(root.textContent).not.to.contain('inspection preset');
     enter(page, url + '&step=decision');
     await waitUntil(() => !!root.querySelector('button.allow'));
@@ -1514,6 +1585,68 @@ describe('Shared rule page', () => {
     );
   }
 
+  it('refuses to reopen a proposal on a different rule', async () => {
+    reader();
+    overrides['policies/proposals/mine'] = [
+      { id: 'original', reopen_rule: { rule_id: 'other' } },
+    ];
+    const page = await fixture<ToolRulePage>(
+      html`<tool-rule-page></tool-rule-page>`
+    );
+    enter(page, 'rule=personal&intent=propose&reopen=original');
+    await waitUntil(() =>
+      page.shadowRoot!.textContent!.includes('no longer available to reopen')
+    );
+    expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
+    expect(writes()).to.be.empty;
+  });
+
+  it('reopens the proposed edit with the current caller revision', async () => {
+    reader();
+    overrides.tools = [
+      {
+        ...tool,
+        caller_rules: [
+          {
+            ...tool.access_rules[0],
+            id: 'personal',
+            rule_revision: 'current',
+            caller: { kind: 'member', id: 'reader', label: 'Me' },
+            proposal_only: true,
+          },
+        ],
+      },
+    ];
+    overrides['policies/proposals/mine'] = [
+      {
+        id: 'original',
+        reopen_rule: {
+          ids: ['payments/issue_refund'],
+          rule_id: 'personal',
+          member_id: 'reader',
+          action: 'deny',
+          condition_expression: 'true',
+          description: 'Limit refunds',
+          is_enabled: true,
+        },
+      },
+    ];
+    const page = await mount(
+      'rule=personal&step=check&intent=propose&reopen=original'
+    );
+    expect(page.shadowRoot!.textContent).to.contain('Current rule: Ask');
+    click(page, 'Propose change');
+    await settled(page);
+    expect(proposalBody()).to.have.property('replaces', 'original');
+    expect(proposalBody().member_rule).to.include({
+      action: 'deny',
+      rule_id: 'personal',
+      rule_revision: 'current',
+      description: 'Limit refunds',
+      member_id: 'reader',
+    });
+  });
+
   it('routes removal of a personal restriction to owner review', async () => {
     reader();
     overrides.tools = [
@@ -1955,6 +2088,10 @@ describe('Shared rule page', () => {
       status: 503,
     });
     const page = await mount(url);
+    const author = page.shadowRoot!.querySelector('policy-generate-dialog')!;
+    expect(author.scopeServer).to.equal(tool.source_name);
+    expect(author.scopeTool).to.equal(tool.name);
+    expect(author.freeFormCode).to.be.true;
     const presets = page.shadowRoot!.querySelector('code-rule-presets')!;
     await waitUntil(
       () => !!presets.shadowRoot!.querySelector('[role="alert"]')
@@ -2016,6 +2153,38 @@ describe('Shared rule page', () => {
     });
   }
 
+  for (const names of [['guard'], ['guard', 'second']]) {
+    it(`opens a model rule with the classifier detector chosen (${names.length} configured)`, async () => {
+      overrides['policies/export'] = new Response(
+        'sensitive_data:\n  detectors:\n    classifiers:\n' +
+          names
+            .map((name) => `      - {name: ${name}, model: local}\n`)
+            .join('')
+      );
+      const page = await mount(
+        'draft=guard&editor=advanced&detector=classifier&step=when'
+      );
+      const root = page.shadowRoot!;
+      expect(root.querySelector('[data-agent-form="rule.model"]')).not.to.equal(
+        null
+      );
+      expect(
+        root.querySelector<HTMLInputElement>('[data-detector=classifier]')!
+          .checked
+      ).to.equal(true);
+      expect(root.querySelector('textarea')!.value).to.equal(
+        'classifier.flagged == true'
+      );
+      const choice = () =>
+        [...root.querySelectorAll('select')].find((select) =>
+          select.textContent!.includes('Pick a classifier')
+        )!;
+      await waitUntil(() => choice().options.length === names.length + 1);
+      // One classifier is chosen. Between two the person decides.
+      expect(choice().value).to.equal(names.length === 1 ? 'guard' : '');
+      expect(writes()).to.deep.equal([]);
+    });
+  }
   it('creates model presets, allows Notify and keeps it out of tool decisions', async () => {
     const page = await mount('draft=model');
     const root = page.shadowRoot!;

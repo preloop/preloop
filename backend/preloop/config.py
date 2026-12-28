@@ -422,6 +422,17 @@ class Settings(BaseSettings):
             "192.168.1.0/24 or 127.0.0.0/8."
         ),
     )
+    rest_api_allowed_cidrs: str = Field(
+        "",
+        description=(
+            "Comma-separated CIDRs a REST API service or its OpenAPI address "
+            "may use beyond the public internet (REST_API_ALLOWED_CIDRS). Empty "
+            "refuses loopback and private addresses, including hostnames that "
+            "resolve there. Plain http is accepted only for a listed range. "
+            "Link-local addresses, which include cloud metadata services, are "
+            "always refused. Preloop Cloud leaves this empty."
+        ),
+    )
     PROMPTS_FILE: str = Field(
         "backend/preloop/prompts.yaml",
         description="Path to the prompts YAML file",
@@ -1751,6 +1762,18 @@ class Settings(BaseSettings):
             "concurrency instead and is not counted here. An account may "
             "override this through "
             "account.meta_data['flow_execution_max_running_per_account']."
+        ),
+    )
+    agent_warm_workspaces_max: int = Field(
+        2,
+        ge=0,
+        description=(
+            "How many unused Preloop agent workspaces may wait at once on "
+            "this instance. One starts when a person focuses the chat box, so "
+            "the first answer does not wait for a container. It stops after "
+            "two minutes without a message, uses a hosted slot while it "
+            "waits, and is refused when the account or a worker is nearly "
+            "full. Set 0 to start every workspace on Send."
         ),
     )
     flow_execution_redispatch_backoff_max_seconds: int = Field(

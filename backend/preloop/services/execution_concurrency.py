@@ -58,6 +58,10 @@ QUEUED_REASON_ACCOUNT_CAP = "account_concurrency_cap"
 #: inside one reaper interval (30s).
 ACCOUNT_CAP_NAK_DELAY_SECONDS = 10
 
+#: The same for a question to the Preloop agent. A person watches that wait, and
+#: the slot it needs is being freed, so it asks again as soon as it can be gone.
+QUESTION_NAK_DELAY_SECONDS = 1
+
 
 def _coerce(value: Any) -> Optional[int]:
     """Positive int or None; a garbage setting must not decide admission."""

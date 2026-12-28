@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from itertools import groupby
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, and_, func, or_, select
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session, aliased, defer
 
 from preloop.models import models
 from preloop.services.provider_plans import PLANS, match_label
+from preloop.services.subscription_fees import FeeLine, dates, fee_lines
 
 from . import provider_seat_quota
 from .audit_log import crud_audit_log
@@ -296,6 +298,11 @@ def _find_or_create_seat(
         sub.plan_source = "unknown"
     _plan_basis(sub)
     _clear_shared_owner(sub)
+    # Both stored logins and newly forwarded identities can change the plan,
+    # billable seat count or assignee. Publish the revision with the mutation.
+    from preloop.models.crud import crud_account
+
+    crud_account.bump_cost_revision(db, account_id=account_id)
     return seat
 
 
@@ -391,7 +398,11 @@ def _attach(
         ):
             sub = db.get(models.ProviderSubscription, previous.subscription_id)
             assert sub is not None
+            from preloop.models.crud import crud_account
+
             _apply_device_hint(db, login, previous, sub, secret.version, None)
+            if db.is_modified(sub):
+                crud_account.bump_cost_revision(db, account_id=account_id)
         return previous
     seat = _find_or_create_seat(db, account_id, provider, identity, secret_id)
     now = datetime.now(timezone.utc)
@@ -537,6 +548,41 @@ def list_for_account(
     if not result:
         return entries
     secret_ids = list(result)
+    usage, model, audit = models.ApiUsage, models.AIModel, models.AuditLog
+    # Look up the latest gateway request per bound model through the existing
+    # timestamp index. A quota reading can belong to a different login.
+    last_request = (
+        select(usage.timestamp)
+        .where(
+            usage.account_id == account_id,
+            usage.ai_model_id == model.id,
+            usage.action_type == "model_gateway",
+        )
+        .order_by(usage.timestamp.desc(), usage.id.desc())
+        .limit(1)
+        .correlate(model)
+        .scalar_subquery()
+    )
+    for key, used in db.execute(
+        select(model.credentials_secret_id, func.max(last_request))
+        .where(
+            model.account_id == account_id, model.credentials_secret_id.in_(secret_ids)
+        )
+        .group_by(model.credentials_secret_id)
+    ):
+        result[key]["last_used_at"] = used
+    for secret_id, refreshed in db.execute(
+        select(audit.resource_id, func.max(audit.timestamp))
+        .where(
+            audit.account_id == account_id,
+            audit.resource_type == "secret_reference",
+            audit.action == "subscription.refreshed",
+            audit.status == "success",
+            audit.resource_id.in_([str(key) for key in secret_ids]),
+        )
+        .group_by(audit.resource_id)
+    ):
+        result[UUID(secret_id)]["refreshed"] = refreshed
     ai_models = (
         db.execute(
             select(models.AIModel)
@@ -767,14 +813,162 @@ def finish_identity(
     db.flush()
 
 
-def seats_for_billing(
-    db: Session, account_id: UUID, ids: list[UUID]
-) -> dict[UUID, dict[UUID, models.ProviderSubscriptionSeat]]:
-    """Include off-page seats when pricing subscriptions on a filtered page."""
-    seat = models.ProviderSubscriptionSeat
-    result: dict[UUID, dict[UUID, models.ProviderSubscriptionSeat]] = {}
-    for member in db.scalars(
-        select(seat).where(seat.account_id == account_id, seat.subscription_id.in_(ids))
-    ):
-        result.setdefault(member.subscription_id, {})[member.id] = member
+def fee_subscription_scope(
+    account_id: UUID, start: datetime, end: datetime
+) -> ColumnElement[bool]:
+    """Match subscriptions that can accrue fees in the window.
+
+    Args:
+        account_id: Account whose subscriptions are visible.
+        start: First included instant.
+        end: Exclusive upper bound.
+
+    Returns:
+        An account and date predicate for the subscription table.
+    """
+    first, stop = dates(start, end)
+    sub = models.ProviderSubscription
+    return and_(
+        sub.account_id == account_id,
+        or_(sub.started_on.is_(None), sub.started_on < stop),
+        or_(sub.ended_on.is_(None), sub.ended_on >= first),
+    )
+
+
+def fees_for_range(
+    db: Session, account_id: UUID, start: datetime, end: datetime
+) -> list[FeeLine]:
+    """Load one account's charges and assignees in a single bounded round trip.
+
+    Args:
+        db: Caller-owned session.
+        account_id: Account whose plan prices are visible.
+        start: First included instant, UTC.
+        end: Exclusive upper bound, UTC.
+
+    Returns:
+        Unrounded fee lines including explicit gaps for unknown prices.
+    """
+    sub, seat, user = (
+        models.ProviderSubscription,
+        models.ProviderSubscriptionSeat,
+        models.User,
+    )
+    query = (
+        select(sub, seat, user.username)
+        .options(defer(seat.last_reading))
+        .select_from(sub)
+        .outerjoin(
+            seat, and_(seat.subscription_id == sub.id, seat.account_id == account_id)
+        )
+        .outerjoin(
+            user, and_(user.id == seat.assigned_user_id, user.account_id == account_id)
+        )
+        .where(fee_subscription_scope(account_id, start, end))
+        .order_by(sub.id, seat.id)
+    )
+    charges: list[FeeLine] = []
+    for plan, group in groupby(db.execute(query), key=lambda row: row[0]):
+        seats = []
+        names = {}
+        for _, member, name in group:
+            if member is not None:
+                seats.append(member)
+                if member.assigned_user_id and name:
+                    names[member.assigned_user_id] = name
+        charges.extend(fee_lines(plan, seats, names, start, end))
+    return charges
+
+
+def covers_copilot_organization(
+    db: Session, account_id: UUID, organization: str, start: datetime, end: datetime
+) -> bool:
+    """Whether an overlapping Copilot plan names this same organization."""
+    sub = models.ProviderSubscription
+    first, stop = dates(start, end)
+    return (
+        db.scalar(
+            select(sub.id)
+            .where(
+                sub.account_id == account_id,
+                sub.provider == "github_copilot",
+                sub.plan_key.in_(("copilot_business", "copilot_enterprise")),
+                func.lower(sub.external_ref) == organization.strip().lower(),
+                or_(sub.started_on.is_(None), sub.started_on < stop),
+                or_(sub.ended_on.is_(None), sub.ended_on >= first),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def directory_billing(
+    db: Session, account_id: UUID, ids: list[UUID] | None = None
+) -> dict[
+    models.ProviderSubscription, list[tuple[models.ProviderSubscriptionSeat, int]]
+]:
+    """Group seats by pricing inputs in SQL, optionally for just the visible plans."""
+    sub, seat = models.ProviderSubscription, models.ProviderSubscriptionSeat
+    result: dict[
+        models.ProviderSubscription, list[tuple[models.ProviderSubscriptionSeat, int]]
+    ] = {}
+    query = (
+        select(sub, seat.seat_tier, seat.price_amount, func.count(seat.id))
+        .select_from(sub)
+        .outerjoin(
+            seat, and_(seat.account_id == account_id, seat.subscription_id == sub.id)
+        )
+        .where(sub.account_id == account_id)
+        .group_by(sub.id, seat.seat_tier, seat.price_amount)
+    )
+    if ids is not None:
+        query = query.where(sub.id.in_(ids))
+    for plan, tier, amount, count in db.execute(query):
+        groups = result.setdefault(plan, [])
+        if count:
+            groups.append((seat(seat_tier=tier, price_amount=amount), count))
     return result
+
+
+def parent_overview(
+    db: Session, account: models.Account, user: models.User
+) -> tuple[models.User, str, int] | None:
+    """Return only the count for a parent with an explicit active membership.
+
+    The parent is the entry before the account itself in ``hierarchy_path``,
+    like every other tree walk, so this holds at any depth.
+    """
+    path = list(account.hierarchy_path or [])
+    if len(path) < 2 or not user.person_id or account.id != user.account_id:
+        return None
+    parent_id = path[-2]
+    member, parent, sub = models.User, models.Account, models.ProviderSubscription
+    row = db.execute(
+        select(member, parent.organization_name, func.count(sub.id))
+        .select_from(member)
+        .join(parent, parent.id == member.account_id)
+        .join(sub, sub.account_id == parent.id)
+        .where(
+            member.person_id == user.person_id,
+            member.is_active,
+            parent.id == parent_id,
+            parent.is_active,
+        )
+        .group_by(member.id, parent.id)
+    ).first()
+    return (row[0], row[1] or "Parent account", row[2]) if row else None
+
+
+def assignment_options(db: Session, account_id: UUID) -> list[tuple[UUID, str]]:
+    """Read only display names and IDs for the account member picker."""
+    user = models.User
+    name = func.coalesce(func.nullif(user.full_name, ""), user.username)
+    return [
+        (key, label)
+        for key, label in db.execute(
+            select(user.id, name)
+            .where(user.account_id == account_id, user.is_active)
+            .order_by(name, user.id)
+        )
+    ]

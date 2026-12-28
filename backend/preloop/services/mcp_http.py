@@ -13,7 +13,7 @@ from functools import partial
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, Request, HTTPException
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken
 from sqlalchemy.orm import Session
@@ -66,6 +66,33 @@ class MCPPathRewriteMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
+        # Never silently downgrade a Code Mode connection to native tools.
+        code_path = re.fullmatch(
+            r"/mcp(?:/v1)?(?:/sets/[a-z0-9]+(?:-[a-z0-9]+)*)?"
+            r"(/discovery)?/code(/discovery)?/?",
+            path,
+        )
+        if scope["type"] == "http" and code_path:
+            from preloop.services.mcp_code_gateway import available
+
+            if not any(code_path.groups()) and await asyncio.to_thread(available):
+                rewritten = dict(scope)
+                rewritten["preloop.code_mode"] = True
+                rewritten[MCP_ORIGINAL_PATH_KEY] = path
+                rewritten["path"] = "/mcp/v1"
+                rewritten["raw_path"] = b"/mcp/v1"
+                if "/sets/" in path:
+                    rewritten["preloop.tool_set_slug"] = path.split("/sets/")[1].split(
+                        "/"
+                    )[0]
+                await self.app(rewritten, receive, send)
+                return
+            await JSONResponse(
+                {"error": "code_mode_unavailable"},
+                status_code=404,
+                headers={"Cache-Control": "no-store"},
+            )(scope, receive, send)
+            return
         selected = re.fullmatch(
             r"/mcp(?:/v1)?(?:/sets/([a-z0-9]+(?:-[a-z0-9]+)*))?(/discovery)?/?",
             path,

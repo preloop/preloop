@@ -6,7 +6,11 @@ import { REST_API_PREFIX } from '../../api-path';
 import type { ConsoleSession } from '../../console-session';
 import { hasPermission } from '../../permissions';
 import { focusFormTitle } from '../../services/console-form';
-import { discoveryToggle, mcpEndpoint } from '../../components/mcp-discovery';
+import {
+  type McpMode,
+  mcpModeSelector,
+  mcpEndpoint,
+} from '../../components/mcp-discovery';
 import {
   Directory,
   request,
@@ -155,7 +159,7 @@ export class ConnectAgent extends LitElement {
   @state() private step = 0;
   @state() private options?: Setup;
   @state() private managed = false;
-  @state() private discovery = false;
+  @state() private mcpMode: McpMode = 'native';
   @state() private kind: 'app' | 'key' = 'app';
   @state() private selected = '';
   @state() private endpoint = '';
@@ -223,7 +227,8 @@ export class ConnectAgent extends LitElement {
 
   private invalidateSetup(): void {
     this.options = this.baseline = undefined;
-    this.discovery = this.confirmed = this.verified = false;
+    this.mcpMode = 'native';
+    this.confirmed = this.verified = false;
     this.step = this.provider = 0;
     this.error =
       'Could not verify the connection. Check your access and try again.';
@@ -319,7 +324,8 @@ export class ConnectAgent extends LitElement {
     this.managedFocus?.abort();
     this.options = this.baseline = undefined;
     this.confirmed = this.verified = false;
-    this.managed = this.discovery = false;
+    this.managed = false;
+    this.mcpMode = 'native';
     this.generation++;
     this.life.abort();
     this.choices?.pager.disconnect();
@@ -338,7 +344,7 @@ export class ConnectAgent extends LitElement {
     );
   }
   private choose(kind: 'app' | 'key'): void {
-    this.discovery = false;
+    this.mcpMode = 'native';
     this.kind = kind;
     this.options = this.baseline = undefined;
     this.selected = this.endpoint = '';
@@ -386,7 +392,7 @@ export class ConnectAgent extends LitElement {
       const machine = this.kind === 'key' && !!this.selected;
       const row = this.selectedRow;
       if (this.options && !this.sameAccess(options, this.options))
-        this.discovery = false;
+        this.mcpMode = 'native';
       if (
         this.step > 0 &&
         machine &&
@@ -435,7 +441,7 @@ export class ConnectAgent extends LitElement {
       return options;
     } catch {
       if (ticket === this.generation && this.live) {
-        this.discovery = false;
+        this.mcpMode = 'native';
         this.step = this.provider = 0;
         this.verified = this.confirmed = false;
         this.baseline = this.options = undefined;
@@ -467,11 +473,11 @@ export class ConnectAgent extends LitElement {
   }
 
   private get url(): string {
-    return mcpEndpoint(this.options?.slug ?? '', this.discovery);
+    return mcpEndpoint(this.options?.slug ?? '', this.mcpMode);
   }
   private mode(): unknown {
     return this.session.enabled
-      ? discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))
+      ? mcpModeSelector(this.mcpMode, (mode) => (this.mcpMode = mode))
       : nothing;
   }
   private allowed(row: Connection): boolean {
@@ -516,7 +522,8 @@ export class ConnectAgent extends LitElement {
     // blurs to body, the still-active trap would pull focus back to Close.
     if (this.step === 0 && !this.managed)
       this.renderRoot.querySelector('sl-dialog')?.modal.deactivate();
-    this.discovery = this.managed = false;
+    this.mcpMode = 'native';
+    this.managed = false;
     this.dispatchEvent(new Event('setup-close'));
   };
   private async oauth(s: Service): Promise<void> {
@@ -714,7 +721,8 @@ export class ConnectAgent extends LitElement {
       this.choices?.pager.pageFailed ||
       (this.selected && !this.selectedRow)
     ) {
-      this.discovery = this.verified = this.confirmed = this.busy = false;
+      this.mcpMode = 'native';
+      this.verified = this.confirmed = this.busy = false;
       this.step = this.provider = 0;
       this.selected = this.endpoint = '';
       this.baseline = this.options = undefined;
@@ -735,7 +743,7 @@ export class ConnectAgent extends LitElement {
     if (!result) return;
     const baseline = this.baseline;
     if (!baseline || !this.sameAccess(result, baseline)) {
-      this.discovery = false;
+      this.mcpMode = 'native';
       this.provider = 0;
       this.confirmed = false;
       this.step = 1;
@@ -777,7 +785,7 @@ export class ConnectAgent extends LitElement {
             this.selected = input(e);
             this.error = '';
             if (this.step === 0) {
-              this.discovery = false;
+              this.mcpMode = 'native';
               this.endpoint = '';
               void this.read();
             }
@@ -839,7 +847,7 @@ export class ConnectAgent extends LitElement {
   private async changeToolSet(event: Event): Promise<void> {
     const field = event.currentTarget as HTMLSelectElement;
     const dialog = field.closest('sl-dialog');
-    this.discovery = false;
+    this.mcpMode = 'native';
     this.endpoint = field.value;
     if (!field.matches(':focus')) {
       await this.read();
@@ -1115,7 +1123,7 @@ export class ConnectAgent extends LitElement {
             </details>`
           : nothing
       }
-      ${this.discovery ? html`<small>Use <code>search_tools</code> to find available tools and <code>call_tool</code> to request one. Check the result in your app. Activity alone does not confirm success.</small>` : nothing}
+      ${this.mcpMode === 'discovery' ? html`<small>Use <code>search_tools</code> to find available tools and <code>call_tool</code> to request one. Check the result in your app. Activity alone does not confirm success.</small>` : nothing}
       ${
         this.verified
           ? html`<p role="status">
@@ -1143,7 +1151,7 @@ export class ConnectAgent extends LitElement {
           ? html`<preloop-deploy-wizard
               .initialPath=${'custom'}
               .initialUsage=${'mcp'}
-              .discovery=${this.discovery}
+              .mcpMode=${this.mcpMode}
               .initialSetSlug=${this.endpoint ? (this.options?.slug ?? '') : ''}
               .initialSetId=${this.endpoint}
               @deploy-cancel=${this.returnToConnection}

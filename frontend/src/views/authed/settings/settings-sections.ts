@@ -1,4 +1,5 @@
 import '../../../components/view-header';
+import { selectArrowStyles } from '../../../styles/page-frame';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import {
   css,
@@ -118,6 +119,9 @@ export const settingsStyles = css`
     padding: 0 var(--sl-spacing-small);
     min-height: 34px;
     border-radius: var(--sl-border-radius-medium);
+  }
+  .settings-controls select {
+    ${selectArrowStyles}
   }
   .settings-button {
     width: auto;

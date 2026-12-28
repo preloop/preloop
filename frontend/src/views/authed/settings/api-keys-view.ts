@@ -85,6 +85,7 @@ import {
   serializeScopedToolRules,
   type ScopedToolRules,
 } from '../../../utils/scoped-governance';
+import type { FormRequest } from '../../../services/console-form';
 import { consoleDialogStyles } from '../../../styles/console-dialog';
 import '../../../components/view-header';
 import '../../../components/tool-set-binding';
@@ -1014,6 +1015,14 @@ export class ApiKeysView extends LitElement {
     if (event.detail?.source !== 'close-button') {
       event.preventDefault();
     }
+  }
+
+  /** Open Create API key for the person, with nothing sent. */
+  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
+    if (id !== 'key.issue' || signal.aborted || !isNewConsole()) return;
+    await this.updateComplete;
+    if (signal.aborted) return;
+    this.renderRoot.querySelector<IssueKey>('issue-key')?.show(signal);
   }
 
   private _handleExpirySelect(e: CustomEvent) {

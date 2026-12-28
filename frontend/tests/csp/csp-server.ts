@@ -150,7 +150,8 @@ export async function startConsoleServer(options: {
   dist: string;
   policy: string;
   analyticsTags?: string;
-  api: (pathname: string) => unknown;
+  /** The second argument lets a fixture tell a read from a write. */
+  api: (pathname: string, method: string) => unknown;
 }): Promise<RunningServer> {
   const dist = path.resolve(options.dist);
   if (!fs.existsSync(path.join(dist, 'index.html'))) {
@@ -166,7 +167,9 @@ export async function startConsoleServer(options: {
         'Cache-Control': 'no-store',
         'Content-Security-Policy': options.policy,
       });
-      response.end(JSON.stringify(options.api(url.pathname)));
+      response.end(
+        JSON.stringify(options.api(url.pathname, request.method ?? 'GET'))
+      );
       return;
     }
     const file = resolve(dist, decodeURIComponent(url.pathname));

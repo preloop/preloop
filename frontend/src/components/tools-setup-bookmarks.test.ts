@@ -982,7 +982,11 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     expect(primary[0].textContent?.trim()).to.equal('Connect a server');
     expect(
       Array.from(header.querySelectorAll('sl-menu-item'), (item) => item.value)
-    ).to.deep.equal(['setup', 'advanced', 'import', 'export']);
+    ).to.deep.equal(['advanced', 'import', 'export']);
+    // Setup stands beside the other way in, not inside More.
+    const setup = button.previousElementSibling!;
+    expect(setup.textContent?.trim()).to.equal('Connection setup');
+    expect(setup.getAttribute('href')).to.equal('/console/tools?setup=mcp');
     expect(reads).not.to.include('/tool-sets/mine');
 
     button.focus();

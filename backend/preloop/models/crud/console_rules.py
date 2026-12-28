@@ -25,6 +25,7 @@ from preloop.models.crud import (
     console_inbox,
     tool_inventory,
 )
+from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.approval_workflow import MEMBER_RULE, generated_consent_route
 from preloop.models.crud.owner_consent import visible_approval
 from preloop.models.crud.tool_configuration import get_or_create_tool_configuration_sync
@@ -556,7 +557,7 @@ def routed_case(
             a.id == case_id,
             a.account_id == user.account_id,
             a.item_kind.is_(None),
-            a.tool_name != "ask_user",
+            ~crud_approval_request.asks_question(),
             visible_approval(None),
             true() if reviewer else console_inbox._routed(db, user),
         )

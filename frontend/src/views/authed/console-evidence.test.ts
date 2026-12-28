@@ -723,6 +723,43 @@ describe('Audit evidence in the new console', () => {
     });
   }
 
+  it('gives every open filter room for its value and the results the full width', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+    // The page beside the open sidebar.
+    view.style.cssText = 'display: block; width: 1144px';
+    const root = view.shadowRoot!;
+    await waitUntil(() => !!table(view)?.querySelector('.name a'));
+    const results = root.querySelector('.record-table')!;
+    const beside = results.getBoundingClientRect().width;
+    expect(beside).to.be.lessThan(800);
+    [...root.querySelectorAll<HTMLElement>('button')]
+      .find((b) => b.textContent!.trim() === 'Filters')!
+      .click();
+    await waitUntil(() => root.querySelector('.filter-bar'));
+    const fields = [
+      ...root.querySelectorAll('.filter-bar :is(sl-input, sl-select)'),
+      ...root.querySelectorAll('.record-fields label'),
+    ];
+    expect(fields).to.have.length(13);
+    for (const field of fields)
+      expect(
+        field.getBoundingClientRect().width,
+        field.getAttribute('label') ?? field.textContent!
+      ).to.be.at.least(147);
+    const selects = [
+      ...root.querySelectorAll<HTMLSelectElement>('.record-fields select'),
+    ];
+    expect(selects).to.have.length(2);
+    for (const select of selects)
+      expect(getComputedStyle(select).appearance).to.equal('none');
+    expect(results.getBoundingClientRect().width).to.be.greaterThan(1100);
+    // The guidance is still there, below the results.
+    expect(
+      root.querySelector('aside')!.getBoundingClientRect().top
+    ).to.be.at.least(results.getBoundingClientRect().bottom);
+  });
+
   it('resolves a case entry as a child event and closes its legacy link', async () => {
     history.replaceState(null, '', '/console/audit?entry=example');
     const view = await fixture<AuditView>(html`<audit-view></audit-view>`);

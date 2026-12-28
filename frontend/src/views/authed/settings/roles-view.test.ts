@@ -123,6 +123,23 @@ describe('Role definitions', () => {
     expect(root.textContent).to.contain('Tool proposals');
   });
 
+  it('requires both proposal reads to be grantable', async () => {
+    fetch.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+      Response.json({
+        id: 'member',
+        account_id: 'account',
+        permissions: ['view_users', 'propose_rule_changes', 'view_policies'],
+      })
+    );
+    const root = await mount();
+    root.querySelector<HTMLElement>('view-header sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    expect(
+      root.querySelector<HTMLInputElement>('[value=propose_rule_changes]')!
+        .disabled
+    ).to.be.true;
+  });
+
   it('offers proposal authority separately from rule changes', async () => {
     const root = await mount();
     root.querySelector<HTMLElement>('[data-edit]')!.click();
@@ -139,12 +156,18 @@ describe('Role definitions', () => {
     );
     field.click();
     await waitUntil(() => field.checked);
+    const tools = root.querySelector<HTMLInputElement>('[value=view_tools]')!;
+    await waitUntil(() => tools.checked);
+    tools.click();
+    await waitUntil(() => !field.checked);
+    field.click();
+    await waitUntil(() => tools.checked);
     root.querySelector('form')!.requestSubmit();
     const update = fetch.withArgs('/api/v1/roles/two');
     await waitUntil(() => update.called);
     expect(
       JSON.parse(update.firstCall.args[1].body).permissions
-    ).to.have.members(['view_policies', 'propose_rule_changes']);
+    ).to.have.members(['view_policies', 'view_tools', 'propose_rule_changes']);
   });
 
   it('retains the focused custom role and grants across membership renewal', async () => {

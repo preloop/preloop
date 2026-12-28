@@ -109,6 +109,52 @@ describe('Reports in the new frame', () => {
         expect(root.querySelector('console-windowed-list')).to.equal(null);
       }
     );
+  it('never shows the flow of a failed week as its repository', async () => {
+    const week = (id: string, extra: object) => ({
+      ...items[0],
+      id,
+      projects: [],
+      flow_id: 'flow-1',
+      flow_name: 'Delivery Report',
+      status: 'FAILED',
+      report_status: 'error',
+      ...extra,
+    });
+    setup([
+      {
+        path: path + '/page',
+        method: 'POST',
+        body: {
+          items: [
+            week('known', { targeted_repositories: 12 }),
+            week('unknown', { targeted_repositories: null }),
+          ],
+          nextCursor: null,
+        },
+      },
+      ...weeks.slice(1),
+    ]);
+    const el = await fixture(
+      html`<delivery-reports-view></delivery-reports-view>`
+    );
+    const list = await waitUntil(() => {
+      const found = el.shadowRoot!.querySelector('console-windowed-list');
+      return found?.shadowRoot?.querySelectorAll('tr.data').length === 2;
+    }).then(
+      () => el.shadowRoot!.querySelector('console-windowed-list')!.shadowRoot!
+    );
+    const [known, unknown] = list.querySelectorAll('tr.data');
+    expect(known.textContent).to.contain('12 repositories targeted');
+    expect(unknown.textContent).to.contain('No repository data');
+    for (const row of [known, unknown])
+      expect(
+        row.querySelector('.fact:nth-child(3)')!.textContent
+      ).not.to.contain('Delivery Report');
+    known.querySelector<HTMLElement>('.action button')!.click();
+    await waitUntil(() =>
+      list.querySelector('a[href="/console/flows/flow-1"]')
+    );
+  });
   for (const [name, extra, words] of [
     [
       'a flow',

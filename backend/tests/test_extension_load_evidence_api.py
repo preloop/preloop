@@ -251,3 +251,38 @@ def test_evidence_only_approval_states_cost_no_query_per_row(
     assert sorted(row["extension_id"] for row in approved) == [
         f"server-b{n}" for n in range(6)
     ]
+
+
+def test_waiting_extensions_split_by_where_they_were_seen(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects=the directory's waiting total is the installed part, which is
+    the number Agents and Devices state, plus the part only reports name, and
+    each part lists its own rows; fails_when=a part counts or lists a row of
+    the other; no_claim=the strip's words (frontend tests)."""
+    assert client.post(REPORTS, json=report()).status_code == 202
+    for name in ("only-reported", "also-reported"):
+        _evidence(
+            db_session,
+            test_user.account_id,
+            kind="mcp_server",
+            ext_id=name,
+            seat="jane.doe@example.com",
+        )
+    directory = EXTENSIONS + "/directory"
+
+    def read(state: str) -> tuple[int, set[str]]:
+        params = {"state": state}
+        count = client.get(directory, params={**params, "count": "true"})
+        rows = client.get(directory, params=params)
+        assert count.status_code == rows.status_code == 200, rows.text
+        return count.json()["matched"], {
+            row["extension_id"] for row in rows.json()["items"]
+        }
+
+    assert read("waiting_on_devices") == (1, {"reviewer@community"})
+    assert read("waiting_reported") == (2, {"only-reported", "also-reported"})
+    total, rows = read("waiting")
+    assert total == len(rows) == 3
+    summary = client.get("/api/v1/agents/discovery-summary").json()
+    assert summary["definitions"] == 1

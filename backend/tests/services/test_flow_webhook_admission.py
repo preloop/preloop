@@ -129,7 +129,10 @@ async def test_second_project_failure_is_delivered_once_on_the_operator_note_pat
     assert len(delivered) == 2
     assert note_id in delivered[-1]["content"]
     assert '"run_id":2' in delivered[-1]["content"]
-    assert len(inject()) == 1
+    gateway._settle_operator_notes(200)
+    # The next request repeats it in place. There is no second delivery.
+    assert inject() == delivered
+    assert not gateway._carried_notes
     assert (await trigger(_event(str(uuid4()), 5)))["status"] == "daily_execution_limit"
     assert (
         db_session.query(models.FlowExecution).filter_by(flow_id=flow.id).count() == 2

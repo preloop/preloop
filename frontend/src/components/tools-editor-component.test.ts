@@ -3,6 +3,7 @@ import type SlButton from '@shoelace-style/shoelace/dist/components/button/butto
 import sinon from 'sinon';
 
 import './tools-editor-component';
+import type { CodeProtectionPreview } from './code-protection-preview';
 import type { MCPServer } from './mcp-server-card';
 import type { ToolsEditorComponent } from './tools-editor-component';
 import type { ToolWithRules } from './tools-editor-component';
@@ -29,6 +30,141 @@ describe('ToolsEditorComponent – MCP server actions', () => {
     config_id: null,
     access_rules: [],
   };
+
+  describe('Script protection after discovery', () => {
+    const permissions = [
+      'manage_policies',
+      'view_approvals',
+      'manage_tools',
+      'view_policies',
+      'view_tools',
+    ];
+    const executor: ToolWithRules = {
+      ...tool,
+      source: 'mcp',
+      name: 'edge_execute',
+      upstream_name: 'execute',
+      inspection_profile: 'cloudflare',
+    };
+
+    function discovered(directory = false): Promise<ToolsEditorComponent> {
+      return fixture<ToolsEditorComponent>(html`
+        <tools-editor-component
+          .permissions=${permissions}
+          .detailView=${!directory}
+          .serverDirectory=${directory}
+          .mcpServers=${[{ ...server, status: 'active' }]}
+          .tools=${[executor]}
+        ></tools-editor-component>
+      `);
+    }
+
+    it('lets an administrator test saved rules from the expanded server executor', async () => {
+      sessionStorage.removeItem('preloopExpandedTools');
+      const el = await discovered();
+      el.permissions = [...permissions, 'manage_account'];
+      el.canManageDiscovery = true;
+      await el.updateComplete;
+      const row = el.shadowRoot!.querySelector('tool-list-item')!;
+      const preview = () =>
+        row.querySelector<CodeProtectionPreview>('code-protection-preview');
+      expect(preview()).to.equal(null);
+      row
+        .shadowRoot!.querySelector<HTMLButtonElement>('.expand-toggle')!
+        .click();
+      await waitUntil(
+        () => !!row.shadowRoot!.querySelector('tool-rule-ladder')
+      );
+      expect(preview()?.toolId).to.equal('srv-1/execute');
+      expect(preview()?.toolName).to.equal('edge_execute');
+      expect(preview()?.profile).to.equal('cloudflare');
+      expect(preview()?.assignedSlot).to.exist;
+      expect(preview()?.shadowRoot!.textContent).to.contain('Test as a caller');
+      expect(preview()?.expanded).to.equal(false);
+
+      el.permissions = permissions;
+      await el.updateComplete;
+      expect(preview()).to.equal(null);
+      el.permissions = [...permissions, 'manage_account'];
+      el.canManageDiscovery = false;
+      await el.updateComplete;
+      expect(preview()).to.equal(null);
+      el.canManageDiscovery = true;
+      el.tools = [{ ...executor, inspection_profile: null }];
+      await el.updateComplete;
+      expect(preview()).to.equal(null);
+      sessionStorage.removeItem('preloopExpandedTools');
+    });
+
+    it('opens the same review from the server card and server details', async () => {
+      for (const directory of [false, true]) {
+        const el = await discovered(directory);
+        const cta = el.shadowRoot!.querySelector<SlButton>(
+          '[data-protect-executor]'
+        )!;
+        expect(cta.textContent).to.contain('Protect scripts');
+        const open = sinon.spy();
+        el.addEventListener('protect-executor', open);
+        cta.click();
+        expect(open.calledOnce).to.equal(true);
+        expect(open.firstCall.args[0].detail).to.equal(server.id);
+      }
+    });
+
+    it('distinguishes inspection coverage from permission in server details', async () => {
+      const el = await discovered();
+      const text = () =>
+        el
+          .shadowRoot!.querySelector('[data-executor-coverage]')
+          ?.textContent?.replace(/\s+/g, ' ');
+      expect(text()).to.include('edge_execute');
+      expect(text()).to.include('whole script');
+      expect(text()).to.include('Search');
+      el.tools = [
+        {
+          ...executor,
+          inspection_profile: 'unsupported',
+          code_inspection: true,
+        },
+      ];
+      await el.updateComplete;
+      expect(text()).to.include('cannot identify requests');
+      el.permissions = ['view_tools'];
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('[data-protect-executor]')).to.be
+        .null;
+    });
+
+    it('omits unavailable tools, search, shared servers, and SQL executors', async () => {
+      const el = await discovered();
+      for (const candidate of [
+        { ...executor, is_enabled: false },
+        { ...executor, missing_tool: true },
+        { ...executor, shadowed: true },
+        {
+          ...executor,
+          free_form_code: true,
+          inspection_profile: undefined,
+          upstream_name: 'execute_sql',
+        },
+        { ...executor, inspection_profile: null, upstream_name: 'search' },
+      ]) {
+        el.tools = [candidate];
+        await el.updateComplete;
+        expect(el.shadowRoot!.querySelector('[data-protect-executor]')).to.be
+          .null;
+      }
+      el.tools = [
+        { ...executor, inspection_profile: undefined, free_form_code: true },
+      ];
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('[data-protect-executor]')).to.exist;
+      el.mcpServers = el.mcpServers.map((s) => ({ ...s, is_shared: true }));
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('[data-protect-executor]')).to.be
+        .null;
+    });
+  });
 
   it('requires both policy and tool management for direct writes', async () => {
     for (const permissions of [

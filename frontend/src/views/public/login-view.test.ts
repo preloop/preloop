@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import './login-view';
 import { LoginView } from './login-view';
 import { invalidateApiCaches } from '../../api';
+import { rememberLostSession } from '../../services/session-end-notice';
 import { startupRetry } from '../../utils/startup-retry';
 
 describe('LoginView', () => {
@@ -39,6 +40,16 @@ describe('LoginView', () => {
     // Clean up BRAND_CONFIG
     delete (window as any).BRAND_CONFIG;
     invalidateApiCaches();
+  });
+
+  it('says why the person has to sign in again, once', async () => {
+    rememberLostSession(true);
+    const page = await fixture<LoginView>(html`<login-view></login-view>`);
+    expect(page.shadowRoot!.textContent).to.contain(
+      'Your session ended. Sign in to continue. Your draft is kept.'
+    );
+    const next = await fixture<LoginView>(html`<login-view></login-view>`);
+    expect(next.shadowRoot!.textContent).not.to.contain('Your session ended');
   });
 
   it('says Preloop is still starting and retries by itself', async () => {

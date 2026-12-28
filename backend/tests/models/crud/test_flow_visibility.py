@@ -1,6 +1,7 @@
 """Cross-version resource visibility on the current PostgreSQL schema."""
 
 import inspect
+import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -371,12 +372,67 @@ def test_runtime_bindings(
             )
             is None
         )
-    assert (
-        runtime.get_account_session_summary(
-            db, account_id=str(aid), runtime_session_id=str(direct.id)
+    # Reads of one session follow only its ancestors. They must hide the same rows.
+    for row in (
+        direct,
+        native,
+        principal,
+        child,
+        descendant,
+        idle,
+        history,
+        usage,
+        attributed,
+        activity,
+    ):
+        source = dict(
+            session_source_type=row.session_source_type,
+            session_source_id=row.session_source_id,
         )
-        is None
+        assert (
+            runtime.get_account_session_summary(
+                db, account_id=str(aid), runtime_session_id=str(row.id)
+            )
+            is None
+        )
+        assert runtime.get_by_source(db, account_id=aid, **source) is None
+        with pytest.raises(ValueError):
+            runtime.get_by_source(db, account_id=aid, for_upsert=True, **source)
+        assert runtime.client_source(
+            db,
+            account_id=str(aid),
+            kind=row.session_source_type,
+            identity=row.session_source_id,
+        ) == (None, False)
+        assert (
+            runtime.owner_user_ids_for(db, account_id=aid, session_ids=[row.id]) == {}
+        )
+    source = dict(
+        session_source_type=shared_session.session_source_type,
+        session_source_id=shared_session.session_source_id,
     )
+    for upsert in (False, True):
+        found = runtime.get_by_source(db, account_id=aid, for_upsert=upsert, **source)
+        assert found is shared_session
+    assert runtime.client_source(
+        db,
+        account_id=str(aid),
+        kind=shared_session.session_source_type,
+        identity=shared_session.session_source_id,
+    ) == (str(shared_session.id), False)
+    assert set(
+        runtime.owner_user_ids_for(
+            db, account_id=aid, session_ids=[shared_session.id, direct.id]
+        )
+    ) == {str(shared_session.id)}
+    missing = runtime.get_by_source(
+        db,
+        account_id=aid,
+        session_source_type="local",
+        session_source_id="missing",
+        for_upsert=True,
+    )
+    assert missing is None
     result = runtime.list_account_sessions(
         db, account_id=str(aid), query="Example", limit=1
     )
@@ -428,6 +484,52 @@ def test_runtime_bindings(
                 client.get(f"/runtime-sessions/{shared_session.id}/control").status_code
                 == expected
             )
+
+
+def test_one_session_reads_do_not_scan_the_account(
+    db_session: Session, test_user: models.User, reserved: models.Flow
+) -> None:
+    """Agents make these reads on every heartbeat, so each must stay bounded.
+
+    Without a target, one read evaluated a million usage rows and kept the
+    production database at its CPU limit.
+    """
+    db, aid = db_session, test_user.account_id
+    row = _runtime(db, aid)
+    db.flush()
+    statements: list[str] = []
+
+    def record(_c: Any, _u: Any, sql: str, *_: Any) -> None:
+        if "api_usage" in sql and "builtin_agent" in sql:
+            statements.append(" ".join(sql.split()))
+
+    runtime = crud_runtime_session
+    source = dict(
+        session_source_type=row.session_source_type,
+        session_source_id=row.session_source_id,
+    )
+    connection = db.connection()
+    event.listen(connection, "before_cursor_execute", record)
+    try:
+        runtime.get_account_session(
+            db, account_id=str(aid), runtime_session_id=str(row.id)
+        )
+        runtime.get_by_source(db, account_id=aid, **source)
+        runtime.get_by_source(db, account_id=aid, for_upsert=True, **source)
+        runtime.client_source(
+            db,
+            account_id=str(aid),
+            kind=row.session_source_type,
+            identity=row.session_source_id,
+        )
+        runtime.owner_user_ids_for(db, account_id=aid, session_ids=[row.id])
+    finally:
+        event.remove(connection, "before_cursor_execute", record)
+    assert len(statements) == 5
+    for sql in statements:
+        # The usage check reads the ancestor list, never the session table.
+        assert re.search(r"api_usage\.runtime_session_id = anon_\d+\.id", sql)
+        assert "runtime_session.id IN (SELECT api_usage.runtime_session_id" not in sql
 
 
 def test_model_references(db_session: Session, reserved: models.Flow) -> None:

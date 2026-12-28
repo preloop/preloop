@@ -77,6 +77,12 @@ def live(db_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[Fixture
             db.commit()
 
 
+@pytest.fixture
+def direct(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn the operator's direct-write switch on. It is off by default."""
+    monkeypatch.setenv("PRELOOP_AGENT_DIRECT_WRITES", "true")
+
+
 def _flow(fx: Fixture, name: str) -> models.Flow:
     """Commit one enabled flow."""
     flow = crud_flow.create(
@@ -224,7 +230,9 @@ async def test_a_request_closed_without_a_decision_is_not_held(live: Fixture) ->
 
 
 @pytest.mark.asyncio
-async def test_a_change_without_approval_reports_success(live: Fixture) -> None:
+async def test_a_change_without_approval_reports_success(
+    live: Fixture, direct: None
+) -> None:
     """The agent hears that the flow was paused, and a retry changes nothing."""
     flow = _flow(live, "Nightly review")
     caller = _caller(live, "Pause Nightly review")
@@ -249,7 +257,7 @@ async def test_a_change_without_approval_reports_success(live: Fixture) -> None:
 
 @pytest.mark.asyncio
 async def test_a_retry_after_a_lost_answer_returns_the_receipt(
-    live: Fixture, monkeypatch: pytest.MonkeyPatch
+    live: Fixture, monkeypatch: pytest.MonkeyPatch, direct: None
 ) -> None:
     """The change is applied, the answer fails, and the retry finds it."""
     flow = _flow(live, "Nightly review")
@@ -342,7 +350,9 @@ async def test_a_retired_flow_does_not_make_a_name_ambiguous(live: Fixture) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_flow_is_found_in_any_case_but_never_guessed(live: Fixture) -> None:
+async def test_a_flow_is_found_in_any_case_but_never_guessed(
+    live: Fixture, direct: None
+) -> None:
     """Upper and lower case do not matter, unless two flows then match."""
     flow = _flow(live, "Nightly Review")
     caller = _caller(live, "pause the flow nightly review")
@@ -358,19 +368,21 @@ async def test_a_flow_is_found_in_any_case_but_never_guessed(live: Fixture) -> N
 
 
 @pytest.mark.asyncio
-async def test_two_flows_that_differ_only_in_case_are_refused(live: Fixture) -> None:
-    """The person has to choose in the console."""
+async def test_two_flows_that_differ_only_in_case_are_never_guessed(
+    live: Fixture, direct: None
+) -> None:
+    """Neither runs directly. Each waits for the person on a card."""
     first, second = _flow(live, "Nightly Review"), _flow(live, "nightly review")
     caller = _caller(live, "Pause Nightly Review")
     for flow in (first, second):
-        with pytest.raises(ToolError):
-            await _call(
-                live,
-                caller,
-                operation_id=PAUSE,
-                path={"flow_id": str(flow.id)},
-                body={"is_enabled": False},
-                request_id=str(uuid4()),
-            )
+        held = await _call(
+            live,
+            caller,
+            operation_id=PAUSE,
+            path={"flow_id": str(flow.id)},
+            body={"is_enabled": False},
+            request_id=str(uuid4()),
+        )
+        assert held["status"] == "held" and held["proposer"] == "agent"
         live.db.rollback()
         assert live.enabled(flow)

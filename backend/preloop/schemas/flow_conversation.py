@@ -39,7 +39,7 @@ class ConversationMessage(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     turn: int
-    input_source: Literal["typed", "voice"] = "typed"
+    input_source: Literal["typed", "voice", "server"] = "typed"
     text: str
     answer: str
     status: str
@@ -75,3 +75,17 @@ class RuntimeTurnUpdate(BaseModel):
     finished: bool = False
     error: bool = False
     interrupted: bool = False
+    reason: (
+        Literal[
+            "daily_cap",
+            "daily_held",
+            "allowance",
+            "budget",
+            "request_limit",
+            "model_unavailable",
+        ]
+        | None
+    ) = None
+    #: The step the runtime is at. Absent from runtimes of earlier releases.
+    activity: Literal["connecting", "thinking", "tool", "writing"] | None = None
+    tool: str | None = Field(default=None, max_length=256)

@@ -309,6 +309,26 @@ def check_vote(
         plan.status = "denied"
 
 
+def end_review(db: Session, row: models.ApprovalRequest) -> None:
+    """End the plan of a review that a person dismisses without a decision.
+
+    Nobody can approve the plan any more, so its other requests close too. A
+    plan that is no longer waiting stays as it is.
+
+    Args:
+        db: Active session, in the transaction that closes the request.
+        row: The locked request, still pending.
+    """
+    try:
+        plan_id = UUID(str((row.rule_context or {}).get("agent_plan")))
+    except ValueError:
+        return
+    plan = action_plan.for_vote(db, row.account_id, plan_id)
+    if plan is not None:
+        action_plan.cancel_requests(db, plan, deciding=row.id)
+        plan.status = "denied"
+
+
 def _votes(db: Session, row: models.ApprovalRequest, owner: models.User) -> bool:
     """Require the service's completed quorum and matching current routed people."""
     from preloop.services import builtin_conversation as agent

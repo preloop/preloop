@@ -1,3 +1,4 @@
+import { selectArrowStyles } from '../styles/page-frame';
 import { disclose } from '../console-motion';
 import { toolLabel } from '../utils/tool-label';
 import { Router } from '../router';
@@ -23,7 +24,7 @@ import { ruleActionLabel } from '../utils/rule-actions';
 import type { ToolSummary } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { confirmDialog } from './confirm-dialog';
-import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
+import { type McpMode, mcpModeSelector, mcpEndpoint } from './mcp-discovery';
 import './grant-access-wizard';
 import './console-windowed-list';
 import './tool-set-directory';
@@ -80,7 +81,7 @@ export class ToolSetsPanel extends LitElement {
   @state() private page = 0;
   @state() private busy = false;
   @state() private error = '';
-  @state() private discovery = false;
+  @state() private mcpMode: McpMode = 'native';
   @state() private selected: ToolSet | null = null;
   @state() private creating = false;
   @state() private showIntroduction = false;
@@ -210,6 +211,11 @@ export class ToolSetsPanel extends LitElement {
         border: 1px solid var(--sl-input-border-color);
         padding: 0.45rem 0.65rem;
         border-radius: 4px;
+        ${selectArrowStyles}
+      }
+      /* As in every dialog: Cancel, then the action, at the right edge. */
+      sl-dialog footer {
+        justify-content: flex-end;
       }
       .catalogue {
         display: grid;
@@ -345,7 +351,7 @@ export class ToolSetsPanel extends LitElement {
       this.selected?.slug !== toolSet?.slug ||
       !toolSet?.enabled
     )
-      this.discovery = false;
+      this.mcpMode = 'native';
     this.selected = toolSet;
     this.creating = false;
     if (toolSet) this.edit(toolSet);
@@ -888,6 +894,7 @@ export class ToolSetsPanel extends LitElement {
 
       ${this.error ? html`<div role="alert">${this.error}</div>` : nothing}
       <footer>
+        ${this.creating ? html`<sl-button ?disabled=${this.busy} @click=${this.cancelCreation}>Cancel</sl-button>` : nothing}
         <sl-button
           type="submit"
           variant="primary"
@@ -895,7 +902,6 @@ export class ToolSetsPanel extends LitElement {
           ?disabled=${!this.dirty || !draft.slug || !draft.name.trim()}
           >${this.creating ? 'Create tool set' : 'Save changes'}</sl-button
         >
-        ${this.creating ? html`<sl-button ?disabled=${this.busy} @click=${this.cancelCreation}>Cancel</sl-button>` : nothing}
       </footer>
     </form>`;
     return this.creating
@@ -929,7 +935,7 @@ export class ToolSetsPanel extends LitElement {
     const selected = this.selected;
     const url =
       selected && !this.setupBlocked && !selectedSetBlocker(selected)
-        ? mcpEndpoint(selected.slug, this.discovery)
+        ? mcpEndpoint(selected.slug, this.mcpMode)
         : '';
     return html`<header>
         ${
@@ -1062,7 +1068,7 @@ export class ToolSetsPanel extends LitElement {
                         .value=${url}
                         copy-label="Copy MCP URL"
                       ></sl-copy-button>
-                      ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
+                      ${mcpModeSelector(this.mcpMode, (mode) => (this.mcpMode = mode))}
                     </div>`
                   : selectedSetBlocker(selected)
                     ? html`<p>${selectedSetBlocker(selected)}</p>`

@@ -172,6 +172,33 @@ describe('SubscriptionsView', () => {
     expect(text(el)).to.contain('What each provider reports');
   });
 
+  it('links a note to the exact import it names', async () => {
+    stub({
+      subscriptions: [],
+      providers: [
+        ...PROVIDERS,
+        {
+          provider: 'github-copilot',
+          label: 'GitHub Copilot',
+          tracked: false,
+          subscriptions: 0,
+          note: 'Connect the Copilot usage import.',
+          href: '/console/spend/imports',
+          href_label: 'Connect the Copilot import',
+        },
+      ],
+    });
+    const el = await fixture<SubscriptionsView>(
+      html`<subscriptions-view></subscriptions-view>`
+    );
+    await waitUntil(() => text(el).includes('GitHub Copilot'));
+    const links = [...el.shadowRoot!.querySelectorAll('dd a')];
+    expect(links.map((a) => a.textContent!.trim())).to.deep.equal([
+      'Connect the Copilot import',
+    ]);
+    expect(links[0].getAttribute('href')).to.equal('/console/spend/imports');
+  });
+
   it('groups logins and spans the Owner cell for each seat', async () => {
     // protects: grouped rows and seat ownership / fails_when: owners repeat
     // or a pending login disappears / no_claim: provider lookup or quota.

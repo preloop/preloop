@@ -67,6 +67,9 @@ from preloop.services.mcp_catalogue import (
     catalogue_store,
     declares_param_headers,
 )
+from preloop.services import mcp_code_gateway
+from preloop.services.mcp_code_catalog import CodeCatalog, CodeEntry
+from preloop.services.mcp_code_outbound import current_write
 from preloop.services.mcp_discovery import (
     CallTool,
     SearchTools,
@@ -2403,6 +2406,7 @@ class DynamicFastMCP(FastMCP):
         if (
             caller is None
             # The facade's own two tools declare no headers.
+            or getattr(caller, "code_mode", False) is True
             or getattr(caller, "discovery_mode", False) is True
             or not self._api_key_scope_allowed("mcp:read")
             or not (
@@ -2530,6 +2534,17 @@ class DynamicFastMCP(FastMCP):
             visible = list(await super().list_tools(run_middleware=True))
             # Only change the protocol list. Dispatch and approval replay use
             # the full caller-specific catalogue, including its route metadata.
+            if called is None and getattr(user_context, "code_mode", False) is True:
+                if not self._api_key_scope_allowed("mcp:write"):
+                    return []
+                effects = mcp_code_gateway.routes(user_context.account_id)
+                catalog = CodeCatalog.build(
+                    user_context,
+                    visible,
+                    builtin_server=BUILTIN_SERVER_NAME,
+                    effects=effects,
+                )
+                return mcp_code_gateway.wrappers() if catalog.has_entries else []
             if discovery and called is None and visible:
                 return discovery_tools()
             return (
@@ -2850,7 +2865,12 @@ class DynamicFastMCP(FastMCP):
 
         except Exception as e:
             logger.error(f"Error loading proxied tools: {type(e).__name__}")
-            if discovery or surface is not None or self._restricted_protocol():
+            if (
+                discovery
+                or getattr(user_context, "code_mode", False) is True
+                or surface is not None
+                or self._restricted_protocol()
+            ):
                 return []
             # Continue with just default tools
 
@@ -3001,7 +3021,12 @@ class DynamicFastMCP(FastMCP):
             logger.error(
                 f"Error filtering tools through subject governance: {type(e).__name__}"
             )
-            if discovery or surface is not None or self._restricted_protocol():
+            if (
+                discovery
+                or getattr(user_context, "code_mode", False) is True
+                or surface is not None
+                or self._restricted_protocol()
+            ):
                 return []
 
         if self._restricted_protocol() and not any(
@@ -3416,6 +3441,7 @@ async def proxied_tool_wrapper({params_str}):
 
         cause = _unwrap_exception_group(e)
         server_label = snapshot.server_name
+        server_kind = "API" if snapshot.client_config.get("transport") == "rest-api" else "MCP server"
         if isinstance(cause, MCPAuthenticationError) and cause.status_code in (401, 403):
             logger.warning(
                 "Upstream MCP authorization rejected: status=%s dispatched=%s correlation_id=%s",
@@ -3456,7 +3482,7 @@ async def proxied_tool_wrapper({params_str}):
             return _wrapper_tool_error(refusal.reason, status=outcome)
         if unavailable:
             return _wrapper_tool_error(
-                f"The '{{server_label}}' MCP server is temporarily unavailable, so the "
+                f"The '{{server_label}}' {{server_kind}} is temporarily unavailable, so the "
                 f"'{{tool_name}}' tool could not run. Please retry in a moment; if it "
                 f"keeps happening the server may be down.",
                 status=outcome,
@@ -3560,6 +3586,27 @@ async def proxied_tool_wrapper({params_str}):
             mapped[target] = value
         return mapped
 
+    async def _code_catalog(
+        self, effects: dict[tuple[str | None, str], str]
+    ) -> CodeCatalog:
+        """Rebuild the caller's full filtered catalog before each Code Mode RPC."""
+        caller = self._get_current_user_context()
+        if (
+            caller is None
+            or caller.code_mode is not True
+            or not self._api_key_scope_allowed("mcp:read")
+            or _invocation_catalogue.get() is not None
+        ):
+            raise PermissionError("Code Mode unavailable")
+        caller.mcp_tools_cache = None
+        caller.mcp_catalogue_use = None
+        caller.mcp_proxy_server_names = None
+        caller.mcp_proxied_tools = None
+        visible = list(await super().list_tools(run_middleware=True))
+        return CodeCatalog.build(
+            caller, visible, builtin_server=BUILTIN_SERVER_NAME, effects=effects
+        )
+
     async def _invocation_tools(self, name: str) -> list[Tool]:
         """Get canonical tools for dispatch, including on the discovery endpoint."""
         token = _invocation_catalogue.set(name)
@@ -3575,6 +3622,7 @@ async def proxied_tool_wrapper({params_str}):
         *,
         version=None,
         run_middleware: bool = True,
+        _code_child: tuple[CodeEntry, str] | None = None,
     ):
         """Override tool execution for access validation and name translation.
 
@@ -3599,6 +3647,13 @@ async def proxied_tool_wrapper({params_str}):
         # Unwrap once, before any policy, justification or audit decisions.
         # FastMCP re-entry and translated proxy names are already dispatched.
         caller = self._get_current_user_context()
+        if (
+            run_middleware
+            and getattr(caller, "code_mode", False) is True
+            and _code_child is None
+            and not _is_proxy_translation_var.get(False)
+        ):
+            return await mcp_code_gateway.handle(self, caller, name, arguments)
         discovery = (
             run_middleware
             and caller is not None
@@ -3770,7 +3825,7 @@ async def proxied_tool_wrapper({params_str}):
         # call. Every outcome of this invocation — including a refusal that
         # never reaches the tool — must share one id so the usage row and the
         # audit trail can be joined.
-        correlation_id = str(uuid.uuid4())
+        correlation_id = _code_child[1] if _code_child else str(uuid.uuid4())
         _correlation_id_var.set(correlation_id)
         _tool_outcome_var.set(None)
         scope_server_name = self._catalogue_server_name(user_context, name)
@@ -3779,6 +3834,7 @@ async def proxied_tool_wrapper({params_str}):
             text: str, identity: dict[str, str] | None = None
         ) -> ToolResult:
             """Record a refused call (usage and audit rows), return its error."""
+            mcp_code_gateway.refuse_script()
             audit_fields = await asyncio.to_thread(
                 self._audit_refused_tool_call,
                 user_context,
@@ -3874,7 +3930,7 @@ async def proxied_tool_wrapper({params_str}):
             else await self._invocation_tools(name)
         )
         listed = any(tool.name == name for tool in available_tools)
-        if discovery and not listed:
+        if (discovery or _code_child) and not listed:
             # Do not reveal configuration or justification rules for a hidden tool.
             return await _refuse("Access denied: tool is not available")
         proxy_names = user_context.mcp_proxy_server_names
@@ -3882,6 +3938,10 @@ async def proxied_tool_wrapper({params_str}):
         is_proxied = listed and name in (
             proxy_names if proxy_names is not None else self._proxied_tool_servers
         )
+        if _code_child:
+            entry = _code_child[0]
+            if entry.name != name or is_proxied != (entry.server_id is not None):
+                return await _refuse("Code Mode route changed")
         if bridge_read and is_proxied and not self._api_key_scope_allowed("mcp:write"):
             return await _refuse("Access denied: API key requires mcp:write")
         if proxy_names is None:
@@ -4100,6 +4160,19 @@ async def proxied_tool_wrapper({params_str}):
                 )
             if denial := await self._tool_set_refusal(user_context, name, snapshot):
                 return _tool_error_result(denial)
+            if _code_child and (
+                str(snapshot.client_config["server_id"]) != _code_child[0].server_id
+                or snapshot.upstream_name != _code_child[0].upstream
+            ):
+                return await _refuse("Code Mode route changed")
+            if _code_child and _code_child[0].effect == "write":
+                guard = current_write.get()
+                if (
+                    guard is None
+                    or guard.entry is not _code_child[0]
+                    or not guard.matches_route(snapshot)
+                ):
+                    return await _refuse("Code Mode write binding changed")
             _grant_dispatch_var.set(snapshot)
             if grant is not None:
                 grant_binding = grant.binding
@@ -4458,7 +4531,7 @@ async def proxied_tool_wrapper({params_str}):
 
             # Planning cannot file requests or notify a workflow. Never skip
             # an outer approval rule to run the dry run.
-            if name == CODE_MODE and _rule_workflow_id_var.get(None):
+            if (name == CODE_MODE or _code_child) and _rule_workflow_id_var.get(None):
                 return await _refuse("Dry run requires independent approval.")
 
             # Gate even builtins without their own wrapper (e.g. approval polling).
@@ -5100,6 +5173,10 @@ async def proxied_tool_wrapper({params_str}):
         )
 
         replay = scope_replay.get()
+        write = current_write.get()
+        if write and (replay or not write.matches(snapshot, arguments)):
+            mcp_code_gateway.refuse_script()
+            return _wrapper_tool_error("Code Mode write changed", status="refused")
         if replay and (
             replay.get("server_id") != snapshot.client_config["server_id"]
             or replay.get("upstream_name") != snapshot.upstream_name
@@ -5143,25 +5220,41 @@ async def proxied_tool_wrapper({params_str}):
                 lambda db: check_dispatch(db, current, user_context, touch=True)
             )
 
+        async def verify_write() -> bool:
+            # Run after session setup, directly before the SDK sends tools/call.
+            assert write is not None
+            if snapshot.grant_revision and not await verify_dispatch(snapshot):
+                return False
+            if not write.matches(snapshot, arguments):
+                return False
+            write.dispatched = True
+            return True
+
         try:
             result = await client.call_tool(
                 snapshot.upstream_name,
                 arguments,
                 correlation_id=correlation_id,
                 **(
-                    {"read_only": True}
+                    {"reviewed_write": True, "before_dispatch": verify_write}
+                    if write
+                    else {"read_only": True}
                     if snapshot.read_only_arguments == arguments
                     else {}
                 ),
                 **(
                     {"before_dispatch": lambda: verify_dispatch(snapshot)}
-                    if snapshot.grant_revision
+                    if snapshot.grant_revision and not write
                     else {}
                 ),
             )
         except MCPConnectionChangedError as exc:
+            if write:
+                mcp_code_gateway.refuse_script()
             return _wrapper_tool_error(str(exc), status="refused")
         except Exception as exc:
+            if write:
+                raise
             if replay:
                 return _wrapper_tool_error(
                     outcome_error(
@@ -5183,7 +5276,7 @@ async def proxied_tool_wrapper({params_str}):
                         status="failed",
                     )
                 return result
-            if not scope_refusal(result):
+            if write or not scope_refusal(result):
                 return result
             refusal = result
 
@@ -6769,6 +6862,7 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             auth_user.access_token, "oauth_token_id", None
         )
         user_context.tool_set_slug = scope.get("preloop.tool_set_slug")
+        user_context.code_mode = scope.get("preloop.code_mode") is True
         user_context.discovery_mode = scope.get("preloop.discovery_mode") is True
         bound_id = getattr(api_key, "tool_set_id", None)
         if api_key is None and isinstance(user_context.oauth_client_id, str):

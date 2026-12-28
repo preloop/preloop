@@ -655,6 +655,8 @@ def _traffic_query(
     model_alias: Optional[str],
     provider_name: Optional[str],
     api_key_id: Optional[str],
+    agent_id: Optional[str],
+    flow_id: Optional[str],
     columns: list[Any],
     session_scope: ModelSessionScope | None,
 ) -> Any:
@@ -699,6 +701,11 @@ def _traffic_query(
         query = query.filter(usage.provider_name == provider_name)
     if api_key_id:
         query = query.filter(cast(usage.api_key_id, String) == api_key_id)
+    # The same rule Breakdowns groups by, so its count opens the same requests.
+    if agent_id:
+        query = query.filter(_group_condition("agent", agent_id))
+    if flow_id:
+        query = query.filter(_group_condition("flow", flow_id))
     if search:
         escaped = search.replace("\\", "\\\\").replace("%", "\\%")
         pattern = "%" + escaped.replace("_", "\\_") + "%"
@@ -731,6 +738,8 @@ def list_traffic(
     model_alias: Optional[str] = None,
     provider_name: Optional[str] = None,
     api_key_id: Optional[str] = None,
+    agent_id: Optional[str] = None,
+    flow_id: Optional[str] = None,
     session_scope: ModelSessionScope | None = None,
     limit: int = 50,
     offset: int = 0,
@@ -751,6 +760,8 @@ def list_traffic(
         model_alias: Only this model.
         provider_name: Only this provider.
         api_key_id: Only this key.
+        agent_id: Only this agent, or every flow run for ``flow_runs``.
+        flow_id: Only this flow.
         session_scope: Current access to linked sessions and runs.
         limit: Page size.
         offset: Rows skipped.
@@ -770,6 +781,8 @@ def list_traffic(
             model_alias=model_alias,
             provider_name=provider_name,
             api_key_id=api_key_id,
+            agent_id=agent_id,
+            flow_id=flow_id,
             session_scope=session_scope,
             columns=[
                 usage.id,
@@ -841,6 +854,8 @@ def count_traffic(
     model_alias: Optional[str] = None,
     provider_name: Optional[str] = None,
     api_key_id: Optional[str] = None,
+    agent_id: Optional[str] = None,
+    flow_id: Optional[str] = None,
     session_scope: ModelSessionScope | None = None,
 ) -> int:
     """Count the requests of the same selection as :func:`list_traffic`."""
@@ -855,6 +870,8 @@ def count_traffic(
             model_alias=model_alias,
             provider_name=provider_name,
             api_key_id=api_key_id,
+            agent_id=agent_id,
+            flow_id=flow_id,
             session_scope=session_scope,
             columns=[func.count(models.ApiUsage.id)],
         ).scalar()

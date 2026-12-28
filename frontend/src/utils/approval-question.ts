@@ -1,3 +1,4 @@
+import { visibleLine } from './visible-text';
 import { callLabel } from '../utils/tool-label';
 import { consoleHref } from '../console-route-aliases';
 import type { ApprovalRequest } from '../types';
@@ -51,7 +52,7 @@ export function approvalQuestion(request: ApprovalRequest): string {
   } else if (summary?.['pii.found']) {
     reason = ' with content flagged by a sensitive data rule';
   }
-  return `${requester} wants to ${action}${reason}. Allow it?`;
+  return visibleLine(`${requester} wants to ${action}${reason}. Allow it?`);
 }
 
 /**
@@ -155,6 +156,16 @@ export function approvalRuleAction(
     ),
     reason: null,
   };
+}
+
+/** The way on from a call that can no longer seed a rule. */
+export const RULE_FOR_TOOL = 'Write a rule for this tool';
+
+/** A blank rule for the tool of a held call. The server resolves the tool. */
+export function ruleForToolHref(requestId: string): string {
+  return consoleHref(
+    `/console/rule-editor?tool_of=${encodeURIComponent(requestId)}`
+  );
 }
 
 /** Link only calls whose stored payload contains the original arguments. */

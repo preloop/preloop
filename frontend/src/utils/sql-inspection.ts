@@ -1,3 +1,4 @@
+import { visibleLine } from './visible-text';
 import { html, nothing, type TemplateResult } from 'lit';
 import type { ApprovalRuleContext } from '../types';
 
@@ -11,7 +12,7 @@ export function sqlStatements(
         html`<div>
           <code
             ><bdi
-              >${[kind, relations.join(', ')].filter(Boolean).join(' ')}</bdi
+              >${visibleLine([kind, relations.join(', ')].filter(Boolean).join(' '))}</bdi
             ></code
           >
         </div>`

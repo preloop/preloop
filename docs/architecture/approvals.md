@@ -55,8 +55,19 @@ decide on less than the tool receives.
   server passes its own stamps in `server_args`, never in `tool_args`.
 - Clients hide only the exact names on the list. Nested names, a tool's own `_`
   names and unknown `_preloop_*` names on older requests are shown.
-- A request is a question only when its tool is `ask_user`. An `is_question`
-  argument is an ordinary argument.
+- A request is a question only when its tool is Preloop's own `ask_user`. An
+  `is_question` argument is an ordinary argument.
+- An agent's native tool or an MCP server's tool can also be named `ask_user`.
+  `create_approval_request` records whose tool it is in
+  `rule_context["tool_source"]`. Clients get such a call as `agent/ask_user` or
+  `mcp/ask_user`, with the real name in `called_name`: the phone apps take the
+  bare name for a question. The API and live updates do this. Webhooks keep the
+  real name in `tool_name` and set `called_name` too. A rule or a filter made
+  from a request uses `called_name` when it is set.
+- `input_schema` and `items` describe an answer form only when Preloop's own
+  `ask_user` or `request_approval` sends them (`is_asking_tool()`). On any other
+  call they are arguments, are shown as such, and do not change how the call is
+  decided.
 
 Two names of one object that are the same name in another encoding (`é` as one
 character or as two) are refused in the same places, at any depth. The iOS app
@@ -64,7 +75,12 @@ reads them as one name and would show one of the two values. This covers
 canonical equivalence only: no client folds case or compatibility forms.
 
 Older requests are not rewritten. Characters that hide or reverse text are
-written out (`\u{202E}`) in the title, subtitle and body of every push.
+written out (`\u{202E}`) in the title, subtitle and body of every push, and
+wherever the console draws a text of a call. The list is `HIDDEN_RANGES` in
+`preloop.utils.visible_text`; run `python scripts/generate_hidden_characters.py`
+after changing it. The console applies the rule only where it draws
+(`frontend/src/utils/visible-text.ts`): the API, answers, copied text and rules
+keep the text as it came.
 
 ## Check native approval readiness
 
@@ -231,6 +247,45 @@ During the transition, REST accepts both spellings and returns both, including
 return HTTP 422 with `error_code` set to `approval_route_conflict`. Use
 `reason_code` for hook outcomes and `issue_codes` for readiness diagnostics.
 For example, `approval_route_missing` means no route is configured.
+
+**What a decision does next.** `services/continuation.py` holds one plan for
+native tool approvals of a session, `ask_user` questions and worker questions:
+`reply`, `prompt_parent`, `resume`, `start`, then `hold`. `decide(facts)` is
+pure, and the facts are read once per item. The Inbox and the single-request
+read return the plan as `if_decided`. `approve_request` and `decline_request`
+run it after the decision is committed, only inside a person's decision
+(`PersonDecides`), never for an automatic decision, an expiry or a
+cancellation, which is what Dismiss records. Only a decision that arrived on an
+authenticated route carries a person who may resume or start a session; chat
+buttons, one-time links and the batch route leave the plan at `reply` or
+`hold`. The continuation is claimed with one conditional update on
+`rule_context.continuation` before anything is sent, and the receipt replaces
+the claim, so a repeat reads the first receipt. Flow runs are left out: a
+request with an `execution_id` has no plan.
+
+A hook-recorded approval of a session's native call stores the fingerprint of
+the call under a reserved argument. When such a request is approved and no
+caller waits on it, `services/session_grant.py` records a grant in
+`rule_context.late_grant`. The permission check spends it with the conditional
+update that unattended runs already use (`consume_native_grant`), for the same
+agent, session, tool and fingerprint, within one hour. Deny rules and the
+credential are checked before that point and the emergency stop right before
+the spend; an unreadable halt state spends nothing. A waiting call that takes
+the approval marks it used, so one approval never allows two runs.
+
+For `ask_user` outside a flow run, the wait and the question are separate
+(`services/approval_helper.py`). The request's expiry is moved to seven days
+after creation, the end of the wait is recorded as `rule_context.wait_ended_at`
+(also when the caller disconnects), and the tool returns `question_open`. The
+same question from the same agent, found by a digest of its arguments, updates
+the open request and raises `rule_context.asked_count`. Human items treat an
+ended wait like a stopped caller, so `answer_is_owed` becomes true.
+
+When a session ends, `left_by_ended_session`
+(`models/crud/session_end_approvals.py`) selects the pending native calls it
+left behind for expiry. `continuation.usable_after_end` keeps a call out of
+that selection while a late approval could still allow it and the session can
+be resumed or replaced.
 
 **Approval outcomes for agents.** A completed MCP call that required approval
 appends a separately labelled text block and includes the same decision in

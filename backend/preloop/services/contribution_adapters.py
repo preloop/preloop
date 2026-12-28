@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from typing import Annotated, Literal
+from decimal import Decimal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import FastAPI
@@ -73,50 +74,68 @@ class Access(Evidence):
     observed_at: AwareDatetime
 
 
+# What a reader answers when the public text or change is not the approved one.
+MISMATCH: Literal["mismatch"] = "mismatch"
+# What it answers when nothing of the kind is public, well after the attempt.
+NOT_FOUND: Literal["not_found"] = "not_found"
+Lookup = Callable[
+    [public.PublicRequest, Mapping[str, Any]],
+    "Upstream | Literal['mismatch', 'not_found'] | None",
+]
+
+
 @dataclass(frozen=True)
 class Adapters:
     """Operator-owned dependencies. All four observation readers are local only.
 
-    The forge reader resolves the opaque operation key in its authenticated
-    journal. Only the two private readers receive membership identifiers.
+    Publishing needs none of them: it uses the person's own authorisation.
+    ``funding`` supplies the runner for a pull request and who pays for it.
+    Without ``forge`` the state of a publication is read from GitHub's public
+    data. Only the two private readers receive membership identifiers.
     """
 
     funding: runs.Funding = runs.unavailable
-    forge: Callable[[str], Upstream | None] | None = None
+    forge: Lookup | None = None
     release: Callable[[int, str], Inclusion | None] | None = None
     running: Callable[[UUID], Running | None] | None = None
     access: Callable[[UUID, UUID, str], Access | None] | None = None
     receipt_key: bytes | None = field(default=None, repr=False)
 
     def resources(self, user: models.User, model_id: UUID) -> runs.Resources:
-        """Refuse publication without readback or with combined runner authority."""
+        """Refuse a runner that could publish, and a ceiling that is no amount."""
         try:
             policy = self.funding(user, model_id)
         except (LookupError, OSError):
             return runs.Resources()
         if not isinstance(policy, runs.Resources):
             return runs.Resources()
-        if type(policy.cloud_cap) is not int or not 0 <= policy.cloud_cap < 2**31:
-            policy = replace(policy, cloud_cap=None)
-        if (
-            not callable(self.forge)
-            or not callable(getattr(policy.publisher, "open", None))
-            or getattr(policy.publisher, "repository", None) != public.REPOSITORY
-            or getattr(policy.publisher, "bot", None) != public.BOT
-            or hasattr(policy.runner, "open")
-            or hasattr(policy.publisher, "start")
+        if policy.ceiling is not None and (
+            not isinstance(policy.ceiling, Decimal)
+            or not policy.ceiling.is_finite()
+            or policy.ceiling <= 0
         ):
-            return replace(policy, publisher=None)
+            return replace(policy, runner=None, ceiling=None)
         if (
-            getattr(policy.publisher, "fork", None) != public.FORK
-            or not callable(getattr(policy.runner, "start", None))
+            not callable(getattr(policy.runner, "start", None))
             or not callable(getattr(policy.runner, "lookup", None))
+            # The worker has no way to publish.
+            or hasattr(policy.runner, "open")
+            or hasattr(policy.runner, "publish")
         ):
             return replace(policy, runner=None)
         return policy
 
 
 def configured(app: FastAPI) -> Adapters:
-    """Use only the server's explicitly installed contract."""
+    """Use only the server's explicitly installed contract.
+
+    An embedding host passes it to the application factory. A plugin offers
+    it as the service ``contribution_adapters``.
+    """
     adapters = getattr(app.state, "contribution_adapters", None)
-    return adapters if isinstance(adapters, Adapters) else Adapters()
+    if isinstance(adapters, Adapters):
+        return adapters
+    from preloop.plugins import get_plugin_manager
+
+    offered = get_plugin_manager().get_service("contribution_adapters")
+    return offered if isinstance(offered, Adapters) else Adapters()

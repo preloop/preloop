@@ -36,7 +36,7 @@ from preloop.utils.permissions import (
     user_holds_permission,
 )
 
-SCOPED_REVIEW_VERSION = 2
+SCOPED_REVIEW_VERSION = 3
 
 router = APIRouter(prefix="/policies/proposals")
 Db = Annotated[Session, Depends(get_db_session)]
@@ -108,12 +108,14 @@ class MemberEdit(BaseModel, extra="forbid"):
     """Request a restriction for the signed-in member only."""
 
     member_rule: editor.rules.RuleChange
+    replaces: UUID | None = None
 
 
 class ScopedEdit(BaseModel, extra="forbid"):
     """Request a caller restriction for review by a rule manager."""
 
     scoped_rule: editor.rules.RuleChange
+    replaces: UUID | None = None
 
 
 class ModelEdit(RouteFields, extra="forbid"):
@@ -197,10 +199,36 @@ def propose(
     """Queue an editor change without giving the submitter audit replay data."""
     ensure_permission_in_oss(db, current_user, "view_policies")
     account = current_user.account_id
-    if isinstance(body, MemberEdit):
-        return _propose_scoped(db, current_user, body.member_rule, personal=True)
-    if isinstance(body, ScopedEdit):
-        return _propose_scoped(db, current_user, body.scoped_rule, personal=False)
+    if isinstance(body, (MemberEdit, ScopedEdit)):
+        change = body.member_rule if isinstance(body, MemberEdit) else body.scoped_rule
+        original = None
+        if body.replaces:
+            original = queue.fetch(
+                db, account, body.replaces, proposer_id=current_user.id, lock=True
+            )
+            if not original:
+                raise HTTPException(404, "Proposal unavailable")
+            draft = _recovery(db, original, current_user).get("reopen_rule")
+            if (
+                not draft
+                or not change.rule_revision
+                or draft["rule_id"] != str(change.rule_id)
+                or draft["ids"] != change.ids
+                or any(
+                    draft[key] != value
+                    for key, value in change.model_dump(
+                        mode="json", include={"member_id", "agent_id", "client_id"}
+                    ).items()
+                )
+            ):
+                raise HTTPException(409, "Reopen the original proposal to try again.")
+        return _propose_scoped(
+            db,
+            current_user,
+            change,
+            personal=isinstance(body, MemberEdit),
+            replaces=original,
+        )
     if isinstance(body, ToolEdits):
         if not user_holds_permission(db, current_user, "view_tools"):
             raise HTTPException(403, "Permission to view tools required")
@@ -284,6 +312,55 @@ def _can_resubmit(row: models.PolicyProposal, user: models.User) -> bool:
     )
 
 
+def _recovery(
+    db: Session, row: models.PolicyProposal, user: models.User
+) -> dict[str, Any]:
+    """Offer the original draft only to its author when its base rule changed."""
+    eligible = _can_resubmit(row, user)
+    patch = row.patch.get("scoped_rule") or row.patch.get("member_rule") or {}
+    if (
+        not (eligible or row.status == "conflict")
+        or not patch.get("rule_id")
+        or len(patch.get("ids", [])) != 1
+    ):
+        return {"can_resubmit": eligible}
+    change = editor.rules.RuleChange.model_validate(patch)
+    kind, key = change.subject
+    config = editor.get_subject_governance(
+        editor.account_for(db, user).meta_data, subject_type=kind, subject_id=key
+    )
+    matches = [
+        rule
+        for rules in (config.get("tool_rules") or {}).values()
+        for rule in rules
+        if rule.get("id") == patch["rule_id"]
+    ]
+    if len(matches) != 1:
+        return {"can_resubmit": False, "rule_unavailable": True}
+    if editor.rules.digest(matches[0]) == change.rule_revision:
+        return {"can_resubmit": eligible}
+    result: dict[str, Any] = {"can_resubmit": False, "rule_changed": True}
+    if eligible and not change.remove:
+        result["reopen_rule"] = change.model_dump(
+            mode="json",
+            include={
+                "ids",
+                "rule_id",
+                "action",
+                "condition_expression",
+                "description",
+                "approval_behavior",
+                "is_enabled",
+                "workflow_id",
+                "member_decides",
+                "member_id",
+                "agent_id",
+                "client_id",
+            },
+        )
+    return result
+
+
 @router.get("")
 @require_permission("manage_policies")
 def pending(
@@ -313,7 +390,7 @@ def pending(
         item["can_withdraw"] = row.status == "pending" and row.proposer.get(
             "user_id"
         ) == str(current_user.id)
-        item["can_resubmit"] = _can_resubmit(row, current_user)
+        item.update(_recovery(db, row, current_user))
         item["own_proposal"] = _own_proposal(row, current_user)
         item["proposer_name"] = names.get(row.proposer.get("user_id", ""))
         change = row.patch.get("scoped_rule") or row.patch.get("member_rule")
@@ -348,7 +425,7 @@ def mine(
         {
             **display(row, summary_only=True),
             "can_withdraw": row.status == "pending",
-            "can_resubmit": _can_resubmit(row, current_user),
+            **_recovery(db, row, current_user),
             "reason": row.review.get("reason"),
         }
         for row in rows
@@ -384,7 +461,7 @@ def resubmit(pid: UUID, db: Db, current_user: Human) -> dict[str, str]:
     )
     if not row:
         raise HTTPException(404, "Proposal unavailable")
-    if not _can_resubmit(row, current_user):
+    if not _recovery(db, row, current_user)["can_resubmit"]:
         raise HTTPException(
             409, "This proposal cannot be resubmitted. Refresh the list."
         )
@@ -598,11 +675,12 @@ def _propose_scoped(
                 subject_type=change.subject[0],
                 subject_id=change.subject[1],
             )
+            rules = (config.get("tool_rules") or {}).get(target["name"], [])
             previous = next(
-                r
-                for r in config["tool_rules"][target["name"]]
-                if r["id"] == str(change.rule_id)
+                (r for r in rules if r.get("id") == str(change.rule_id)), None
             )
+            if previous is None:
+                raise HTTPException(409, "The original rule is no longer available.")
             item["old_value"] = {
                 **subject,
                 "condition": previous.get("condition_expression"),
@@ -682,7 +760,7 @@ def _apply_scoped(
     patch = row.patch["member_rule" if personal else "scoped_rule"]
     change = editor.rules.RuleChange.model_validate(patch)
     version = row.review.get("scoped_revision", 1)
-    if version == 2:
+    if version in (2, 3):
         # The editor's timestamp-bound revision was checked on submission.
         # The scoped digest below now guards the selected schemas and rules.
         change.original_revision = None
@@ -728,6 +806,17 @@ def _apply_scoped(
                 row.review = {**row.review, "current_effect": current}
     except (HTTPException, ValueError, LookupError) as exc:
         queue.finish(db, row, "conflict", reviewer.id)
+        recovery = _recovery(db, row, reviewer)
+        if recovery.get("rule_unavailable"):
+            raise HTTPException(
+                409,
+                "The original rule is no longer available.",
+                headers={"X-Rule-Unavailable": "true"},
+            ) from exc
+        if recovery.get("rule_changed"):
+            raise HTTPException(
+                409, "The caller rule changed.", headers={"X-Rule-Changed": "true"}
+            ) from exc
         raise HTTPException(409, "Review the caller and current rules again.") from exc
     if row.base_digest != revision:
         queue.finish(db, row, "conflict", reviewer.id)

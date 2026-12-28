@@ -317,6 +317,8 @@ export class ListBulkBar extends LitElement {
    * the operator can reach while the header checkbox is scrolled away.
    */
   @property({ type: Number }) total = 0;
+  /** Replaces "Select all N" where the list has more rows than it loaded. */
+  @property({ attribute: 'select-all-label' }) selectAllLabel = '';
   /** Id of the action currently running, if any. */
   @property({ type: String }) running: string | null = null;
   /** Items finished so far in the running action. */
@@ -357,7 +359,8 @@ export class ListBulkBar extends LitElement {
       padding: 0;
       border-top: none;
       border-bottom: none;
-      flex-wrap: nowrap;
+      /* A page whose row is two lines tall on a phone can use both. */
+      flex-wrap: var(--bulk-bar-wrap, nowrap);
     }
     .status {
       display: flex;
@@ -382,7 +385,7 @@ export class ListBulkBar extends LitElement {
       color: var(--console-meta-color);
     }
     .bulk-actions {
-      flex: 1 1 auto;
+      flex: 1 1 var(--bulk-actions-basis, auto);
       min-width: 0;
     }
     /* Bulk actions read left to right after the count, not right-aligned the
@@ -454,7 +457,7 @@ export class ListBulkBar extends LitElement {
                 data-action="select-all"
                 @click=${() => this.emit('selection-select-all')}
               >
-                Select all ${this.total}
+                ${this.selectAllLabel || `Select all ${this.total}`}
               </sl-button>`
             : nothing
         }

@@ -1,3 +1,4 @@
+import { visibleLine } from '../utils/visible-text';
 import type { ConfirmDialogOptions } from '../components/confirm-dialog';
 import { consoleHref } from '../console-route-aliases';
 /**
@@ -41,19 +42,20 @@ export function denyConfirmation(call: {
   agent?: string | null;
   approvalsRequired?: number | null;
 }): ConfirmDialogOptions {
-  const agent = call.agent || 'The agent';
+  const agent = visibleLine(call.agent || 'The agent');
+  const tool = visibleLine(call.tool);
   const needed = call.approvalsRequired;
   return {
     title: 'Deny this request?',
     ...(needed === 1
       ? {
-          message: `${call.tool} will not run.`,
+          message: `${tool} will not run.`,
           detail: `${agent} is told it was denied.`,
         }
       : {
           message: needed
-            ? `${call.tool} will not run unless enough other people approve it.`
-            : `${call.tool} will not run, unless this request needs several approvals and others give them.`,
+            ? `${tool} will not run unless enough other people approve it.`
+            : `${tool} will not run, unless this request needs several approvals and others give them.`,
           detail: `${agent} is told when the request closes.`,
         }),
     confirmLabel: 'Deny',
@@ -64,11 +66,12 @@ export function denyConfirmation(call: {
 /**
  * A question is answered in its own panel, not approved or denied.
  *
- * Only the server's word and the tool name count. An `is_question` argument
- * is the agent's, and is drawn like any other argument.
+ * Only the server's word counts. An `is_question` argument is the agent's, and
+ * a tool named `ask_user` can be somebody else's. The name decides only when
+ * the server said nothing.
  */
 export function isApprovalQuestion(request: ApprovalRequest): boolean {
-  return request.is_question === true || request.tool_name === 'ask_user';
+  return request.is_question ?? request.tool_name === 'ask_user';
 }
 
 /**
@@ -77,14 +80,12 @@ export function isApprovalQuestion(request: ApprovalRequest): boolean {
  * Such a request cannot be decided from a row or in bulk: the decision is the
  * filled-in form, and one shared comment cannot fill four different forms.
  * The row links to the page that can, and the server refuses the shortcut.
+ * Only the server says so: an `input_schema` in `tool_args` can be an argument
+ * of the call itself.
  */
 export function requestNeedsForm(request: ApprovalRequest): boolean {
   if (request.has_answer_form === true) return true;
-  const schema = request.question_schema;
-  return (
-    Boolean(schema && Object.keys(schema.properties ?? {}).length > 0) ||
-    Boolean(request.tool_args?.input_schema?.properties)
-  );
+  return Object.keys(request.question_schema?.properties ?? {}).length > 0;
 }
 
 /** Pending, unexpired and not a question: the requests a person can decide. */

@@ -14,12 +14,19 @@ from sqlalchemy.orm import Session
 from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints import agent_review, effective_access
 from preloop.models import models
-from preloop.models.crud import agent_hold, agent_reservation, flow_conversation
+from preloop.models.crud import (
+    agent_hold,
+    agent_reservation,
+    crud_ai_model,
+    crud_api_usage,
+    flow_conversation,
+)
 from preloop.models.crud import agent_settings as crud
 from preloop.models.db.session import get_db_session
 from preloop.services import agent_holds
 from preloop.services import builtin_conversation as agent
 from preloop.services.builtin_management import release
+from preloop.services.model_gateway_budget_enforcer import pays_for_own_model
 from preloop.utils.permissions import _check_authorizer, require_permission
 
 router = APIRouter(prefix="/agent", tags=["Preloop agent"])
@@ -41,6 +48,9 @@ class AgentSettingsUpdate(Review):
         default=None, gt=0, max_digits=18, decimal_places=8
     )
     tools: set[Literal["preloop_find_operations", "preloop_call", "preloop_code_mode"]]
+    # People may publish to the public Preloop repository under their own
+    # GitHub name, each time with their approval. Absent leaves it unchanged.
+    publish: StrictBool | None = None
 
 
 class AgentRuleUpdate(Review):
@@ -87,10 +97,14 @@ def save_agent_settings(
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> dict[str, Any]:
-    """Apply the access and daily cap to each eligible person."""
+    """Apply the access and daily cap to each eligible person.
+
+    The cap limits what the server pays, so a default model on the account's
+    own key can be turned on without one.
+    """
     policy, state = reviewed(db, current_user, body, authorization, "can_manage")
     if body.enabled:
-        if not body.daily_usd:
+        if not body.daily_usd and state["model_capped"]:
             raise HTTPException(422, "Set a daily cap before turning on.")
         if not state["model_id"] or not state["hosted"] or state["stopped"]:
             raise HTTPException(
@@ -105,6 +119,8 @@ def save_agent_settings(
     policy.enabled = body.enabled
     policy.daily_usd = body.daily_usd
     policy.tools = sorted(body.tools)
+    if body.publish is not None:
+        policy.publish = body.publish
     if body.enabled:
         crud.provision(db, policy, state["model_id"])
     crud.store(db, policy, current_user.id, "agent.configure")
@@ -168,14 +184,15 @@ def pending(
         or hold.status not in ({"held", "committed"} if committed else {"held"})
         or hold.payload.get("agent_id") != agent.AGENT
         or not hold.payload.get("runtime_key_id")
-        or not state["available"]
+        # Confirming a card makes no model call, so a used-up daily amount
+        # leaves it open. Every other refusal closes it.
+        or state["reason"] not in {"available", "daily_cap"}
+        or "preloop_call" not in state["effective_tools"]
     ):
         raise HTTPException(404, "Request unavailable.")
-    if not (
-        hold.payload.get("operation_id") == agent_review.INVITE
-        and state["can_invite"]
-        or hold.payload.get("operation_id") == agent_review.PAUSE
-        and state["can_pause"]
+    operation = hold.payload.get("operation_id")
+    if (operation == agent_review.INVITE and not state["can_invite"]) or (
+        operation == agent_review.PAUSE and not state["can_pause"]
     ):
         raise HTTPException(403, "You cannot review this change.")
     _check_authorizer("view_owner_consent", {"current_user": user, "db": db})
@@ -211,6 +228,11 @@ def read_agent_hold(
         request_id=request_id,
         digest=hold.digest,
         expires_at=hold.expires_at,
+        # Signed with the change when it was frozen: who thought of it, the
+        # reviewed name of the operation and what the turn had read.
+        proposer=hold.payload.get("proposer", "person"),
+        title=hold.payload.get("title"),
+        read=hold.payload.get("read", []),
         **{
             key: hold.payload[key]
             for key in ("conversation_id", "changes", "workflows", "operation_id")
@@ -366,10 +388,14 @@ def decide_agent_hold(
 
 
 class ConversationSpend(BaseModel):
-    """Confirmed cost and the remaining reservations are distinct amounts."""
+    """Confirmed cost and the remaining reservations are distinct amounts.
 
-    measured: Decimal
-    reserved: Decimal
+    Nothing is reserved for a model on the account's own key: ``reserved`` is
+    then null, and ``measured`` is null while a call has no price.
+    """
+
+    measured: Decimal | None
+    reserved: Decimal | None
     requests: int
 
 
@@ -387,6 +413,48 @@ class ConversationDecisions(BaseModel):
 
     items: list[ConversationDecision]
     next_offset: int | None
+
+
+def own_model_spend(
+    db: Session, thread: models.FlowConversation, *, reserved: bool
+) -> ConversationSpend | None:
+    """Total the recorded usage of a conversation on the account's own key.
+
+    A conversation keeps one model, so its recorded calls name the payer.
+    Reservations from before such models stopped being reserved are ignored:
+    the recorded usage already covers those calls.
+
+    Args:
+        db: Database session.
+        thread: The owner's conversation.
+        reserved: Whether the conversation has any reservation.
+
+    Returns:
+        The spend, with an unknown cost when any call has no price, or None
+        when the reservations describe the conversation.
+    """
+    rows = crud_api_usage.get_execution_spend_by_model(
+        db,
+        account_id=thread.account_id,
+        execution_ids=flow_conversation.executions(db, thread.id),
+    )
+    if not rows:
+        return None
+    if reserved:
+        for row in rows:
+            model = (
+                crud_ai_model.get(db, id=row.ai_model_id) if row.ai_model_id else None
+            )
+            if model is None or not pays_for_own_model(model, thread.account_id):
+                return None
+    known = all(row.cost is not None and not row.unpriced for row in rows)
+    return ConversationSpend(
+        measured=sum((Decimal(str(row.cost)) for row in rows), Decimal(0))
+        if known
+        else None,
+        reserved=None,
+        requests=sum(row.requests for row in rows),
+    )
 
 
 @router.get("/conversations/{conversation_id}/{section}")
@@ -413,6 +481,8 @@ def conversation_activity(
         raise HTTPException(404, "Conversation unavailable.")
     if section == "spend":
         measured, reserved, count = agent_reservation.conversation_totals(db, thread)
+        if own := own_model_spend(db, thread, reserved=bool(count)):
+            return own
         return ConversationSpend(measured=measured, reserved=reserved, requests=count)
 
     rows = agent_hold.conversation_decisions(db, thread, offset=offset, limit=51)
@@ -424,7 +494,8 @@ def conversation_activity(
     return ConversationDecisions(
         items=[
             ConversationDecision(
-                action=labels.get(row.payload.get("template", ""), "Agent change"),
+                action=labels.get(row.payload.get("template", ""))
+                or str(row.payload.get("title") or "Agent change")[:200],
                 status="expired"
                 if row.status in {"held", "ready"} and row.expires_at <= now
                 else row.status,

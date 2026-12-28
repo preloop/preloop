@@ -7,21 +7,16 @@ from uuid import UUID
 from fastapi import HTTPException
 from fastmcp.exceptions import ToolError
 from preloop.models import models
-from preloop.models.crud import (
-    agent_settings,
-    crud_flow,
-    flow_conversation,
-)
+from preloop.models.crud import agent_settings, flow_conversation
 from preloop.services import builtin_conversation as agent
-from preloop.services.action_catalogue import definitions
 from preloop.services.agent_cancellation import cancel_owner
-from preloop.services.agent_guard import Change, Effect
-from preloop.services.agent_holds import Projection, WritePlan, digest
+from preloop.services.agent_holds import WritePlan, digest
+from preloop.services.agent_plans import LIMITS, PERSON, Context
 from preloop.services.db_executor import run_db_async
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.management_auth import Admission, parse_runtime_key_id
-from preloop.services.management_tools import intent_key
 from preloop.services.operation_classifier import CORE_ROUTES
+from preloop.services.operation_classifier import OperationClass as Kind
 from sqlalchemy.orm import Session
 
 # Only bounded, reviewed reads. In particular no configuration exports,
@@ -35,118 +30,36 @@ READS = frozenset(
         "flows/summary",
     )
 )
-FLOW = CORE_ROUTES["GET", "/api/v1/flows/{flow_id}"][0]
-INVITATIONS = CORE_ROUTES["GET", "/api/v1/invitations"][0]
+# Every reviewed operation that is not reserved for a person. The handler's
+# own permission check, the read kind and the write lane decide the rest.
+OPERATIONS = frozenset(
+    operation for operation, kind in CORE_ROUTES.values() if kind != Kind.PERSON_ONLY
+)
 
 
 def plan_for(
-    row: models.FlowConversation,
-    message: models.FlowConversationMessage,
-    state: dict[str, Any],
+    context: Context, message: models.FlowConversationMessage
 ) -> tuple[frozenset[str], dict[str, WritePlan]]:
-    """Offer no mutation for ambiguous, compound, absent or unsupported intent."""
+    """Offer no granted change for ambiguous, absent or unsupported intent.
+
+    The grant is fixed here, from what the server resolved out of the
+    person's own message when the turn was admitted. It cannot grow.
+    """
     intent = message.agent_intent or {}
-    if intent.get("action") == "code.preview":
-        operations = READS
-        plans = {}
-        for target in intent["targets"]:
-            ids, selected = _target(row, target, state)
-            operations = operations | ids
-            plans.update(selected)
-        return operations, plans
-    return _target(row, intent, state)
-
-
-def _target(
-    row: models.FlowConversation, intent: dict[str, Any], state: dict[str, Any]
-) -> tuple[frozenset[str], dict[str, WritePlan]]:
-    """Build the same checked projection for a single or selected operation."""
-    action = next(
-        (a for a in definitions().actions if a.id == intent.get("action")), None
-    )
-    if (
-        not action
-        or action.id not in {"flow.pause", "flow.retire", "person.invite"}
-        or not action.operation_id
-    ):
-        return READS, {}
-    invite = action.id == "person.invite"
-    retire = action.id == "flow.retire"
-    read = INVITATIONS if invite else FLOW
-    args = intent["arguments"]
-    target = intent["target"]
-    revision = state["revision"]
-    account, owner, thread, turn = row.account_id, row.owner_user_id, row.id, row.turns
-
-    def project(current: Any) -> Projection:
-        """Bind the preview to the resolved target, exact version and governance."""
-        if invite:
-            if (
-                not isinstance(current, dict)
-                or not isinstance(current.get("invitations"), list)
-                or any(entry.get("email") == target for entry in current["invitations"])
-            ):
-                raise ToolError(
-                    "Check existing invitations before inviting this person."
-                )
-            change = Change(target, "Invite " + target, "absent", None, args["body"])
-        else:
-            if (
-                not isinstance(current, dict)
-                or current.get("id") != target
-                or current.get("revision") != intent["version"]
-                or current.get("name") != intent["name"]
-            ):
-                raise ToolError("The flow changed. Choose it again.")
-            change = Change(
-                target,
-                intent["name"],
-                str(intent["version"]),
-                {
-                    "is_enabled": current["is_enabled"],
-                    **({"retired": False} if retire else {}),
-                },
-                {"is_enabled": False, "retired": True} if retire else args["body"],
-            )
-        return Projection(
-            (change,),
-            (Effect(frozenset({target}), revision, revision),),
-            requires_consent=action.id in state["held"],
-        )
-
-    def verify(db: Session, changes: tuple[Change, ...]) -> bool:
-        """Keep the live policy, human turn and projected object locked to commit."""
-        from preloop.models.crud import crud_user
-
-        user = crud_user.get(db, id=owner)
-        live = flow_conversation.get(db, thread, account, lock=True)
-        if (
-            not user
-            or not live
-            or live.turns != turn
-            or live.end_requested
-            or live.state in {"ended", "failed"}
-        ):
-            return False
-        current = agent.eligibility(db, user)
-        if not current["available"] or current["revision"] != revision:
-            return False
-        if invite:
-            # The invitation handler serializes seats and rechecks duplicates.
-            return True
-        flow = crud_flow.get(db, id=target, account_id=account, for_update=True)
-        return bool(
-            flow
-            and flow.config_revision == intent["version"]
-            and flow.retired_at is None
-            and (retire or flow.is_enabled)
-            and flow.name == intent["name"]
-        )
-
-    plan = WritePlan(read, args.get("path", {}), {}, project, verify)
-    return READS | {read, action.operation_id}, {
-        intent_key(action.operation_id, args): plan
-    }
+    batch = intent.get("action") == "code.preview"
+    if batch or intent.get("action") == "turn.grant":
+        entries = intent.get("targets") or []
+        if not batch:
+            entries = entries[: LIMITS.direct_writes]
+    else:
+        entries = [intent]
+    operations: frozenset[str] = READS
+    plans: dict[str, WritePlan] = {}
+    for entry in entries:
+        ids, selected = context.curated(entry, proposer=PERSON, batch=batch)
+        operations = operations | ids
+        plans.update(selected)
+    return operations, plans
 
 
 def admission(
@@ -196,10 +109,33 @@ def admission(
             cancel_owner(db, account, row.owner_user_id)
         return None
     state = agent.eligibility(db, user)
-    if not state["available"] or not state["effective_tools"]:
+    # Confirming an open card makes no model call, so the day's money amount
+    # does not close it. A stop, lost access or a switched-off agent does.
+    usable = state["available"] or (
+        human_release is not None and state["reason"] == "daily_cap"
+    )
+    if not usable or not state["effective_tools"]:
         return None
     message = flow_conversation.messages(db, row.id, after=row.turns - 1, limit=1)[0]
-    operations, plans = plan_for(row, message, state)
+    batch = (message.agent_intent or {}).get("action") == "code.preview"
+    context = Context(
+        account_id=account,
+        owner_id=user.id,
+        conversation_id=row.id,
+        turn=row.turns,
+        revision=state["revision"],
+        held=frozenset(state["held"]),
+        direct=bool(state["direct_writes"]),
+        # Only the person's own words. Never an answer, a tool result or a
+        # message the server wrote after a step was done.
+        typed=tuple(
+            item.text
+            for item in flow_conversation.messages(db, row.id, limit=200)
+            if item.input_source != "server"
+        ),
+        release=human_release is not None,
+    )
+    operations, plans = plan_for(context, message)
     return Admission(
         account,
         user.id,
@@ -207,19 +143,23 @@ def admission(
         row.id,
         digest([state["revision"], str(message.request_id)]),
         proof,
-        operations,
+        # A reviewed dry run keeps the narrow surface it was selected with.
+        operations if batch else OPERATIONS,
         human_release=human_release,
         available_tools=frozenset(state["effective_tools"]),
         plans=plans,
         turn=row.turns,
-        batch=message.agent_intent
-        if (message.agent_intent or {}).get("action") == "code.preview"
-        else None,
-        reserved=frozenset({str(row.flow_id)}),
+        batch=message.agent_intent if batch else None,
+        # The agent's own host and model are never a target it can change.
+        reserved=frozenset(
+            {str(row.flow_id), *([str(state["model_id"])] if state["model_id"] else [])}
+        ),
         attempt_id=attempt,
         preloop_agent=True,
         account_enabled=True,
         new_console=True,
+        proposals=None if batch else context,
+        limits=LIMITS,
     )
 
 

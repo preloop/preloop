@@ -1,3 +1,4 @@
+import { visibleLine, visibleText } from '../utils/visible-text';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -354,7 +355,7 @@ export class ArgsDiff extends LitElement {
           class="sign"
           aria-hidden="true"
           >${sign}</span
-        ><span class="text">${line.text || ' '}</span>
+        ><span class="text">${visibleText(line.text) || ' '}</span>
       </div>
     `;
   }
@@ -386,7 +387,9 @@ export class ArgsDiff extends LitElement {
     const text = plan.collapsed
       ? rawLines.slice(0, plan.visible).join('\n')
       : this.raw;
-    return html`<div class="raw" data-testid="args-raw">${text}</div>
+    // On one line with its tags: this block keeps white space.
+    const shown = visibleText(text);
+    return html`<div class="raw" data-testid="args-raw">${shown}</div>
       ${this.renderExpand(plan)}`;
   }
 
@@ -437,7 +440,7 @@ export class ArgsDiff extends LitElement {
     const beside = argumentsBesideDiff(this.args);
     return html`
       <div class="toolbar">
-        <span class="path">${path ?? ''}</span>
+        <span class="path">${visibleLine(path ?? '')}</span>
         <!--
           The label says what the next click does rather than carrying
           aria-pressed: sl-button is a host with no button role of its own and

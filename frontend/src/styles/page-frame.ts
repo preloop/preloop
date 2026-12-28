@@ -1,5 +1,37 @@
 import { css } from 'lit';
 
+const selectArrowImage = css`url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23888892' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 5 6 6 6-6'/%3E%3C/svg%3E")`;
+
+/**
+ * The console's arrow for a native select that keeps a box of its own.
+ * Declarations, not a rule: put them last in the rule that draws the box, so
+ * a `background` shorthand above cannot leave the select without an arrow.
+ */
+export const selectArrowStyles = css`
+  appearance: none;
+  padding-inline-end: 28px;
+  background-image: ${selectArrowImage};
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 12px;
+  text-overflow: ellipsis;
+`;
+
+const selectBox = css`
+  appearance: none;
+  height: var(--page-control, 32px);
+  min-height: var(--page-control, 32px);
+  box-sizing: border-box;
+  padding: 0 28px 0 10px;
+  border: 1px solid var(--console-button-border);
+  border-radius: var(--sl-border-radius-medium);
+  background: no-repeat right 9px center / 12px ${selectArrowImage};
+  color: inherit;
+  font: inherit;
+  font-size: var(--console-text-meta);
+  text-overflow: ellipsis;
+`;
+
 /**
  * The page frame of the New console.
  *
@@ -229,22 +261,12 @@ export const pageFrameStyles = css`
     font-weight: 500;
     white-space: nowrap;
   }
+  /* A select in a card of the page takes the same box with
+     class="page-select"; --page-control gives it the frame's height. */
   .page-top select,
   .page-bar select,
   select.page-select {
-    appearance: none;
-    height: var(--page-control);
-    min-height: var(--page-control);
-    box-sizing: border-box;
-    padding: 0 28px 0 10px;
-    border: 1px solid var(--console-button-border);
-    border-radius: var(--sl-border-radius-medium);
-    background: no-repeat right 9px center / 12px
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23888892' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 5 6 6 6-6'/%3E%3C/svg%3E");
-    color: inherit;
-    font: inherit;
-    font-size: var(--console-text-meta);
-    text-overflow: ellipsis;
+    ${selectBox}
   }
 
   .page-actions,

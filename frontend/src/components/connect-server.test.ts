@@ -5,6 +5,7 @@ import './connect-server';
 import type { ConnectServer } from './connect-server';
 import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
+import { memberToken } from '../test-helpers/member-token';
 
 const ADDRESS = 'http://10.0.0.5:8080/mcp';
 const FAILURE = 'The server refused the connection.';
@@ -19,10 +20,14 @@ describe('Connecting a server by its address', () => {
   let check: () => Response;
   let saved: Record<string, unknown>;
   let scan: () => Response;
+  let inventorySort: string | null;
+  let tools: Record<string, unknown>[];
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test');
     sent = [];
+    inventorySort = null;
+    tools = [];
     saved = {};
     check = () => Response.json({ detail: PRIVATE }, { status: 422 });
     scan = () => Response.json({ detail: 'Scan failed.' }, { status: 502 });
@@ -68,11 +73,13 @@ describe('Connecting a server by its address', () => {
       }
       if (path === '/mcp-servers/s1/scan') return scan();
       if (path === '/mcp-servers/s1') return Response.json(saved);
+      if (path === '/mcp-servers/inventory' && url.searchParams.has('limit'))
+        inventorySort = url.searchParams.get('sort');
       if (path === '/mcp-servers/inventory')
         return Response.json(
           url.searchParams.has('count')
             ? { total: 5, no_rule: 5, matched: 5 }
-            : { items: [], nextCursor: null }
+            : { items: tools, nextCursor: null }
         );
       if (path === '/mcp-servers') return Response.json([]);
       return Response.json({});
@@ -128,6 +135,123 @@ describe('Connecting a server by its address', () => {
     primary(el).click();
     await waitUntil(() => words(el).includes('Step 4 of 4'));
   }
+
+  describe('what a person typed', () => {
+    const escape = (el: Element, source = 'keyboard'): void => {
+      find(el, 'sl-dialog').dispatchEvent(
+        new CustomEvent('sl-request-close', {
+          detail: { source },
+          cancelable: true,
+        })
+      );
+    };
+    const reopen = async (): Promise<ConnectServer> =>
+      fixture<ConnectServer>(
+        html`<connect-server
+          .canList=${true}
+          .canScan=${true}
+        ></connect-server>`
+      );
+    beforeEach(() => localStorage.setItem('accessToken', memberToken(1)));
+
+    it('comes back after Escape, without the credential', async () => {
+      const el = await refused();
+      find(el, '[data-unchecked]').click();
+      await waitUntil(() => find(el, '[name="auth_type"]'));
+      (el as unknown as { bearerToken: string }).bearerToken = 'plain-words';
+      await el.updateComplete;
+      expect(Object.values(sessionStorage).join()).to.contain('10.0.0.5');
+      expect(Object.values(sessionStorage).join()).not.to.contain(
+        'plain-words'
+      );
+      escape(el);
+      el.remove();
+      const again = await reopen();
+      expect(find<HTMLInputElement>(again, '[name="url"]').value).to.equal(
+        ADDRESS
+      );
+      expect(words(again)).to.contain('Keys and secret addresses are never');
+    });
+
+    it('never keeps an address that can carry a key', async () => {
+      const el = await custom();
+      type(el, 'name', 'Private tools');
+      type(el, 'url', 'https://mcp.example.test/mcp?key=abc');
+      await el.updateComplete;
+      const stored = Object.values(sessionStorage).join();
+      expect(stored).to.contain('Private tools');
+      expect(stored).not.to.contain('key=abc');
+    });
+
+    it('stays open for the second click of a double click', async () => {
+      const el = await refused();
+      let closed = false;
+      el.addEventListener('close-modal', () => (closed = true));
+      find(el, '[data-unchecked]').click();
+      await waitUntil(() => find(el, '[name="auth_type"]'));
+      escape(el, 'overlay');
+      expect(closed).to.equal(false);
+    });
+
+    it('says what to change after a refusal, and keeps the step', async () => {
+      const el = await refused();
+      find(el, '[data-unchecked]').click();
+      await waitUntil(() => find(el, '[name="auth_type"]'));
+      primary(el).click();
+      await waitUntil(() => words(el).includes('Step 3 of 4'));
+      const stub = window.fetch as sinon.SinonStub;
+      stub
+        .withArgs(sinon.match('/mcp-servers/reviewed/create'))
+        .resolves(Response.json({}, { status: 409 }));
+      primary(el).click();
+      await waitUntil(() => words(el).includes('Go back and choose'));
+      expect(words(el)).to.contain('Step 3 of 4');
+      find(el, 'footer sl-button').click();
+      await waitUntil(() => words(el).includes('Step 2 of 4'));
+    });
+
+    it('leaves no draft after Start over on a saved server', async () => {
+      const server = {
+        id: 's1',
+        name: 'Documents',
+        url: ADDRESS,
+        tool_prefix: 'docs',
+        status: 'active',
+        auth_type: 'none',
+        connection_mode: 'shared',
+      } as any;
+      const edit = async () => {
+        const el = await fixture<ConnectServer>(
+          html`<connect-server .server=${server}></connect-server>`
+        );
+        await waitUntil(() => find(el, '[name="url"]'));
+        return el;
+      };
+      const first = await edit();
+      type(first, 'name', 'Typed name');
+      await first.updateComplete;
+      expect(Object.values(sessionStorage).join()).to.contain('Typed name');
+      first.remove();
+      const el = await edit();
+      find(el, '[data-draft-notice] sl-button').click();
+      await waitUntil(
+        () => find<HTMLInputElement>(el, '[name="name"]')?.value === 'Documents'
+      );
+      await el.updateComplete;
+      expect(Object.keys(sessionStorage).join()).not.to.contain('form-draft');
+      el.remove();
+      const again = await edit();
+      expect(find(again, '[data-draft-notice]')).to.equal(null);
+    });
+
+    it('forgets the draft on Start over', async () => {
+      (await refused()).remove();
+      const el = await reopen();
+      find(el, '[data-draft-notice] sl-button').click();
+      await waitUntil(() => find(el, '[data-catalog-id="custom"]'));
+      expect(Object.keys(sessionStorage).join()).not.to.contain('form-draft');
+    });
+  });
 
   it('says a private address was not checked, and offers to connect it anyway', async () => {
     const el = await refused();
@@ -188,6 +312,46 @@ describe('Connecting a server by its address', () => {
     const el = await refused();
     await save(el);
     await waitUntil(() => words(el).includes('5 tools'));
+  });
+
+  it('links only the verified executor to the rule editor with its original route', async () => {
+    saved = { last_scan_at: '2026-12-24T08:00:00' };
+    const executor = {
+      name: 'edge_execute',
+      upstream_name: 'execute',
+      source_id: 's1',
+      code_executor: true,
+      is_enabled: true,
+      shared: false,
+      shadowed: false,
+    };
+    tools = [
+      {
+        ...executor,
+        name: 'edge_search',
+        upstream_name: 'search',
+        code_executor: false,
+      },
+      { ...executor, name: 'edge_disabled', is_enabled: false },
+      { ...executor, source_id: 'other' },
+      executor,
+    ];
+    const el = await refused();
+    await save(el);
+    await waitUntil(() => words(el).includes('5 tools'));
+    expect(find(el, '[data-protect-executor]')).to.be.null;
+    el.canWrite = true;
+    await el.updateComplete;
+    const links = el.shadowRoot!.querySelectorAll<HTMLAnchorElement>(
+      '[data-protect-executor]'
+    );
+    expect(inventorySort).to.equal('executors');
+    expect(links.length).to.equal(1);
+    expect(links[0].getAttribute('href')).to.equal(
+      '/console/rules/edit?server=s1&source=s1&tool=s1%2Fexecute'
+    );
+    expect(words(el)).to.include('whole script');
+    expect(sent.length).to.equal(2);
   });
 
   it('can still edit a saved server on a private address', async () => {

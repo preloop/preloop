@@ -188,6 +188,7 @@ class UserContext:
         self.tool_set_unavailable = False
         self.prefix_builtin_tools = False
         self.discovery_mode = False
+        self.code_mode = False
         self.user_id = user_id
         self.account_id = account_id
         self.username = username
@@ -816,7 +817,7 @@ class DynamicMCPServer:
                     + (f": {final_comment}" if final_comment else "")
                 )
             elif final_status == "cancelled":
-                raise PermissionError("Tool execution cancelled")
+                raise PermissionError(final_comment or "Tool execution cancelled")
             elif final_status != "approved":
                 raise Exception(f"Unexpected approval status: {final_status}")
 

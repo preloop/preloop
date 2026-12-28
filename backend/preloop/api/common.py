@@ -173,6 +173,74 @@ def project_scope_denial(
     return None
 
 
+def resolve_tracker_project(
+    organization_id: Union[str, UUID],
+    project_id: Union[str, UUID],
+    db: Session,
+    account_id: Any,
+) -> tuple[Any, Project]:
+    """Resolve the organization and project a tracker call is addressed to.
+
+    The one place that turns the two identifiers of a tracker call into
+    rows, so that anything shown before such a call names the same project.
+
+    Args:
+        organization_id: The organization ID or identifier.
+        project_id: The project ID, slug or identifier.
+        db: Database session.
+        account_id: The account both must belong to.
+
+    Returns:
+        The organization and the project inside it.
+
+    Raises:
+        HTTPException: If the organization or the project is not found.
+    """
+    # Check if organization_id is a UUID or an identifier
+    if isinstance(organization_id, UUID) or (
+        isinstance(organization_id, str) and len(organization_id) == 36
+    ):
+        organization = crud_organization.get(
+            db, id=organization_id, account_id=account_id
+        )
+    else:
+        organization = crud_organization.get_by_identifier(
+            db, identifier=str(organization_id), account_id=account_id
+        )
+
+    if not organization:
+        raise HTTPException(status_code=404, detail="Organization not found")
+
+    # Resolve project
+    project: Optional[Project] = None
+    if isinstance(project_id, UUID) or (
+        isinstance(project_id, str) and len(project_id) == 36
+    ):
+        project = crud_project.get(db, id=project_id, account_id=account_id)
+        # Verify it belongs to the correct organization
+        if project and project.organization_id != organization.id:
+            logger.warning(
+                f"Project ID {project_id} found but belongs to wrong org ({project.organization_id} != {organization.id})"
+            )
+            project = None  # Treat as not found in this context
+    else:
+        # Assume project_id is a slug or identifier if not a UUID
+        project = crud_project.get_by_slug_or_identifier(
+            db,
+            organization_id=organization.id,
+            slug_or_identifier=project_id,
+            account_id=account_id,
+        )
+
+    if not project:
+        # If project is still None after trying ID and slug/identifier
+        raise HTTPException(
+            status_code=404,
+            detail=f"Project '{project_id}' not found within organization '{organization.identifier}'.",
+        )
+    return organization, project
+
+
 async def get_tracker_client(
     organization_id: Union[str, UUID],
     project_id: Union[str, UUID],
@@ -198,50 +266,9 @@ async def get_tracker_client(
         HTTPException: If the organization or project is not found, if the user
             does not have access, or if a tracker client cannot be created.
     """
-    # Check if organization_id is a UUID or an identifier
-    if isinstance(organization_id, UUID) or (
-        isinstance(organization_id, str) and len(organization_id) == 36
-    ):
-        organization = crud_organization.get(
-            db, id=organization_id, account_id=current_user.account_id
-        )
-    else:
-        organization = crud_organization.get_by_identifier(
-            db, identifier=str(organization_id), account_id=current_user.account_id
-        )
-
-    if not organization:
-        raise HTTPException(status_code=404, detail="Organization not found")
-
-    # Resolve project
-    project: Optional[Project] = None
-    if isinstance(project_id, UUID) or (
-        isinstance(project_id, str) and len(project_id) == 36
-    ):
-        project = crud_project.get(
-            db, id=project_id, account_id=current_user.account_id
-        )
-        # Verify it belongs to the correct organization
-        if project and project.organization_id != organization.id:
-            logger.warning(
-                f"Project ID {project_id} found but belongs to wrong org ({project.organization_id} != {organization.id})"
-            )
-            project = None  # Treat as not found in this context
-    else:
-        # Assume project_id is a slug or identifier if not a UUID
-        project = crud_project.get_by_slug_or_identifier(
-            db,
-            organization_id=organization.id,
-            slug_or_identifier=project_id,
-            account_id=current_user.account_id,
-        )
-
-    if not project:
-        # If project is still None after trying ID and slug/identifier
-        raise HTTPException(
-            status_code=404,
-            detail=f"Project '{project_id}' not found within organization '{organization.identifier}'.",
-        )
+    organization, project = resolve_tracker_project(
+        organization_id, project_id, db, current_user.account_id
+    )
 
     # Get tracker details from the organization
     tracker = organization.tracker

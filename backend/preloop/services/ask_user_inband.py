@@ -127,7 +127,7 @@ def format_question_notice(
     """
     lines: List[str] = []
     # The tool decides, not an argument: an agent can send ``is_question``.
-    if is_question_tool(tool_name):
+    if is_question_tool(tool_name, arguments, None):
         question = str(arguments.get("question") or "").strip()
         lines.append("[Preloop] Question for the human operator:")
         if question:

@@ -948,6 +948,40 @@ describe('Flows shared list behind the personal switch', () => {
       }
     });
 
+  it('reads a long trigger and schedule whole in the table', async () => {
+    await setViewport({ width: 1280, height: 900 });
+    const events = ['pull_request_opened', 'pull_request_ready_for_review'];
+    page = async () =>
+      response([
+        { ...flow(1), trigger_event_types: events },
+        {
+          ...flow(2),
+          trigger_event_source: 'schedule',
+          schedule_state: {
+            active: true,
+            description: 'At 06:30, Monday through Friday, in Europe/Lisbon',
+          },
+        },
+      ]);
+    const view = await mount(cache);
+    await waitUntil(() => list(view)?.rows.length === 2);
+    const cells = [
+      ...list(view)!.shadowRoot!.querySelectorAll<HTMLElement>(
+        'tr.data:not([aria-hidden]) td.trigger'
+      ),
+    ];
+    expect(cells).to.have.length(2);
+    for (const cell of cells) {
+      expect(cell.scrollWidth).to.be.at.most(cell.clientWidth + 1);
+      expect(cell.closest('tr')!.getBoundingClientRect().bottom).to.be.at.least(
+        cell.getBoundingClientRect().bottom - 1
+      );
+      expect(getComputedStyle(cell).whiteSpace).to.equal('normal');
+    }
+    // Longer than its column, so it takes a second line.
+    expect(cells[0].getBoundingClientRect().height).to.be.above(30);
+  });
+
   it('keeps trigger, outcome and window totals visible in phone cards', async () => {
     await setViewport({ width: 390, height: 844 });
     page = async () =>

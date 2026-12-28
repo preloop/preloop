@@ -13,7 +13,10 @@ import {
   flowExecutionStatusQuery,
   type FlowExecutionStatus,
 } from '../../utils/list-filters';
-import { failureCategoryLabel } from '../../utils/failure-category';
+import {
+  failureCategoryChipLabel,
+  runCause,
+} from '../../utils/failure-category';
 import { visibleExecution } from './execution-cost';
 
 /** Raw statuses per outcome, as RUN_OUTCOME_STATUSES on the server. */
@@ -74,8 +77,8 @@ export function toRunRow(
     failure_category: row.failure_category ?? null,
     cause_label:
       outcome === 'failed'
-        ? row.failure_category
-          ? failureCategoryLabel(row.failure_category)
+        ? runCause(row)
+          ? failureCategoryChipLabel(runCause(row))
           : 'Cause unknown'
         : null,
     start_time: row.start_time ?? null,

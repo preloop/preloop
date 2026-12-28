@@ -525,6 +525,11 @@ describe('CostView', () => {
       );
       expect(root.querySelector('sl-tab-group') === null).to.equal(true);
       expect(root.querySelector('spend-chart') === null).to.equal(true);
+      // The button is as wide as its words, not as the form.
+      const form = root.querySelector<HTMLElement>('.connection-form')!;
+      expect(form.querySelector('sl-button')!.offsetWidth).to.be.below(
+        form.offsetWidth / 2
+      );
     } finally {
       resetConsolePreferencesForTest();
     }
@@ -1659,6 +1664,8 @@ describe('CostView', () => {
     const allowance = element.shadowRoot!.querySelector('hosted-allowance')!;
     expect(allowance.hasAttribute('compact')).to.equal(true);
     expect(allowance.closest('.side-column')).to.exist;
+    // A crossed line is told above everything, in the classic layout too.
+    expect(element.shadowRoot!.querySelector('allowance-notice')).to.exist;
     // The old strip and its extra summary request are gone.
     expect(
       fetchStub
@@ -3351,9 +3358,27 @@ describe('CostView', () => {
       return element;
     }
 
+    // protects=separate estimates / fails_when=fee counted twice / no_claim=provider invoices
     it('shows subscription workload apart from spend, labelled as an estimate with coverage', async () => {
       summaryPayload = {
         ...summary,
+        total_cost: 9,
+        subscription_fees: {
+          total: 0.5,
+          currency: 'USD',
+          other_currencies: [],
+          unassigned: 0.5,
+          by_user: [],
+          by_subscription: [
+            {
+              plan_label: 'Cursor',
+              amount: 0.5,
+              price_source: 'list',
+              currency: 'USD',
+            },
+          ],
+          unpriced: [{ reason: 'needs_price' }],
+        },
         subscription_usage: {
           request_count: 4,
           prompt_tokens: 300,
@@ -3380,14 +3405,18 @@ describe('CostView', () => {
       );
       expect(block).to.exist;
       const text = (block?.textContent ?? '').replace(/\s+/g, ' ');
-      expect(text).to.contain('not included in spend above');
+      expect(text).not.to.contain('not included in spend above');
+      expect(spend?.textContent).to.contain('Total cost');
+      expect(spend?.textContent).to.contain('$9.00');
+      expect(text).to.contain('2.5 times the fees');
+      expect(block?.querySelector('a')?.textContent).to.contain(
+        '1 subscription has no price'
+      );
       expect(text).to.contain('API-equivalent cost (estimate)');
       expect(text).to.contain('$1.25');
       expect(text).to.contain('Coverage 75%: 3 of 4 requests');
-      const billed = block?.querySelector(
-        '[data-testid="subscription-billed"]'
-      );
-      expect(billed?.textContent).to.contain('Not tracked');
+      const billed = block?.querySelector('[data-testid="subscription-fees"]');
+      expect(billed?.textContent).to.contain('$0.50');
     });
 
     it('renders no subscription block when the window has none', async () => {

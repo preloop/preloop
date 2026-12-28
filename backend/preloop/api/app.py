@@ -236,6 +236,32 @@ def _record_traffic(
     )
 
 
+_CONSOLE_POLL_PATHS = frozenset(
+    {
+        "/api/v1/approval-requests",
+        "/api/v1/account/gateway-usage/summary",
+        "/api/v1/runner-notices",
+        "/api/v1/approval-bypasses/status",
+        "/api/v1/account/kill-switch/status",
+    }
+)
+
+
+def is_console_poll(request: Request) -> bool:
+    """Identify session reads counted only in the traffic rollup.
+
+    Authentication identifies the principal during dispatch. A bearer header
+    alone cannot distinguish a console session from a key or agent.
+    """
+    from preloop.api.traffic_attribution import traffic_principal
+
+    return (
+        request.method == "GET"
+        and request.url.path.rstrip("/") in _CONSOLE_POLL_PATHS
+        and traffic_principal(request).kind == "session"
+    )
+
+
 class ApiUsageMiddleware(BaseHTTPMiddleware):
     """Middleware to track API usage."""
 
@@ -280,6 +306,9 @@ class ApiUsageMiddleware(BaseHTTPMiddleware):
                 f"[SlowRequest] {request.method} {path} took {duration:.2f}s "
                 f"(status: {response.status_code})"
             )
+
+        if is_console_poll(request):
+            return response
 
         # Extract tracking information
         method = request.method
@@ -816,10 +845,14 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # vendored snapshot lacks is priced without waiting for a miss (#801).
     price_map_refresher = start_price_map_refresh()
     identity_worker = None
+    codex_login_worker = None
     if not is_testing and is_api_role:
         from preloop.services.provider_identity import run_identity_backfill
 
         identity_worker = asyncio.create_task(run_identity_backfill())
+        from preloop.services.codex_login_renewal import run_codex_login_renewal
+
+        codex_login_worker = asyncio.create_task(run_codex_login_renewal())
     set_model_io_approval_loop(asyncio.get_running_loop())
     if not is_testing:
         # Tests start many applications in one process; none is the last.
@@ -830,6 +863,9 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if identity_worker is not None:
             identity_worker.cancel()
             await asyncio.gather(identity_worker, return_exceptions=True)
+        if codex_login_worker is not None:
+            codex_login_worker.cancel()
+            await asyncio.gather(codex_login_worker, return_exceptions=True)
         if owner_consent_notifications is not None:
             owner_consent_notifications.cancel()
             await asyncio.gather(owner_consent_notifications, return_exceptions=True)
@@ -1133,6 +1169,7 @@ def _register_control_plane_routes(
         issue_duplicates,
         issues,
         kill_switch,
+        mcp_code_executions,
         mcp_servers,
         upstream_connections,
         notification_preferences,
@@ -1394,8 +1431,17 @@ def _register_control_plane_routes(
     app.include_router(flow_governor.router, prefix="/api/v1")
 
     app.include_router(connected_mcp_clients.router, prefix="/api/v1")
+    app.include_router(mcp_code_executions.router, prefix="/api/v1")
     app.include_router(
         mcp_servers.router,
+        prefix="/api/v1",
+        tags=["MCP Servers"],
+        dependencies=[Depends(get_current_active_user)],
+    )
+    from preloop.api.endpoints import rest_api_services
+
+    app.include_router(
+        rest_api_services.router,
         prefix="/api/v1",
         tags=["MCP Servers"],
         dependencies=[Depends(get_current_active_user)],
@@ -1989,6 +2035,7 @@ def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
         ) or section in {
             "ai-models",
             "auth",
+            "effective-access",
             "invitations",
             "mcp-servers",
             "oauth",

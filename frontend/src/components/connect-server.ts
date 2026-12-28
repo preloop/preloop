@@ -38,6 +38,9 @@ import {
   withPlan,
 } from '../utils/plan-return';
 import { showToast } from './confirm-dialog';
+import { FormDraft } from '../controllers/form-draft';
+import { plainAddress } from '../services/form-drafts';
+import { failureText, NOT_REACHED } from '../utils/save-failure';
 import { MCPServerForm, normalizeToolPrefix } from './mcp-server-form';
 import {
   toolsStyles,
@@ -81,6 +84,22 @@ interface Receipt {
   last_error?: string | null;
 }
 
+/** What a person entered. Keys and client secrets are never part of it. */
+interface TypedServer {
+  entry?: string;
+  name: string;
+  url: string;
+  prefix: string;
+  transport: string;
+  auth: string;
+  header: string;
+  mode: string;
+  clientId: string;
+  issuer: string;
+  scope: string;
+  checked: boolean;
+}
+
 const value = (e: Event): string => (e.target as HTMLInputElement).value;
 
 /** The classic and guided forms share catalog selection, write-only fields and OAuth. */
@@ -114,6 +133,39 @@ export class ConnectServer extends MCPServerForm {
   /** The person goes on without a check of this address. */
   @state() private unchecked = false;
   private switching = false;
+  /** The catalog entry of a draft, until the catalog is here. */
+  private draftEntry = '';
+  private readonly draft = new FormDraft<TypedServer>(this, {
+    kind: 'server',
+    read: () => ({
+      entry: this._catalogEntry?.id ?? this.draftEntry,
+      name: this.serverName,
+      url: plainAddress(this.serverUrl.trim()),
+      prefix: this.toolPrefix,
+      transport: this.transport,
+      auth: this.authType,
+      header: this.agentKeyHeader,
+      mode: this.connectionMode,
+      clientId: this.oauthClientId,
+      issuer: plainAddress(this.oauthIssuer.trim()),
+      scope: this.oauthScope,
+      checked: !!this.checkedUrl && this.checkedUrl === this.serverUrl,
+      // Named so that the draft store leaves these out and says so.
+      token: this.bearerToken,
+      client_secret: this.oauthClientSecret,
+      address_secret:
+        this.serverUrl.trim() && !plainAddress(this.serverUrl.trim())
+          ? 'left out'
+          : '',
+    }),
+    address: () =>
+      this.server
+        ? ''
+        : '/console/tools?dialog=connect' +
+          (this.request
+            ? '&server_request=' + encodeURIComponent(this.request)
+            : ''),
+  });
   private checkedUrl = '';
   private readonly lifetime = new AbortController();
 
@@ -233,6 +285,8 @@ export class ConnectServer extends MCPServerForm {
   connectedCallback(): void {
     super.connectedCallback();
     this.bearerToken = '';
+    if (!this.resume && !this.sample && !this.request)
+      this.putBack(this.server ? 'edit:' + this.server.id : 'new');
     if (!this.resume && !this.server) void this.loadConnections();
     if (this.resume) {
       this.step = 3;
@@ -241,7 +295,50 @@ export class ConnectServer extends MCPServerForm {
     }
     void focusTitle(this);
   }
+  /** Put back what was typed. The server is checked again before saving. */
+  private putBack(target: string): void {
+    const typed = this.draft.begin(target);
+    if (!typed) return;
+    this._choosing = false;
+    this.draftEntry = typed.entry ?? '';
+    this.serverName = typed.name;
+    this.serverUrl = typed.url;
+    this.toolPrefix = typed.prefix;
+    this.transport = typed.transport;
+    this.authType = typed.auth;
+    this.agentKeyHeader = typed.header;
+    this.connectionMode = typed.mode;
+    this.oauthClientId = typed.clientId;
+    this.oauthIssuer = typed.issuer;
+    this.oauthScope = typed.scope;
+    // Keep the sign-in choice when the same address is checked again.
+    if (typed.checked) this.checkedUrl = typed.url;
+  }
+  private startOver(): void {
+    this.draft.finish();
+    this.draftEntry = '';
+    if (this.server) {
+      // The saved settings are not typed work, so they come first.
+      this.fillFromServer();
+      this.bearerToken = '';
+      this.oauthClientSecret = '';
+      this.checkedUrl = '';
+      this.draft.begin('edit:' + this.server.id);
+      this.go(0);
+    } else {
+      this._pickCatalog(null);
+      this.step = 0;
+      this._showCatalog();
+      this.draft.begin(this.request ? 'request:' + this.request : 'new');
+    }
+    this.requestUpdate();
+  }
   protected willUpdate(): void {
+    if (this.draftEntry && this._catalogLoaded) {
+      const entry = this._catalog.find((item) => item.id === this.draftEntry);
+      if (entry) this._catalogEntry = entry;
+      this.draftEntry = '';
+    }
     if (this.sample && this._catalogLoaded && !this.askStarted) {
       this.askStarted = true;
       const entry = this._catalog.find((item) => item.sample);
@@ -281,6 +378,7 @@ export class ConnectServer extends MCPServerForm {
         this.serverUrl = asked.url ?? '';
         this.toolPrefix = prefixFrom(asked.name);
       }
+      this.putBack('request:' + this.request);
     } catch {
       if (!this.lifetime.signal.aborted)
         this.askedNotice =
@@ -319,6 +417,7 @@ export class ConnectServer extends MCPServerForm {
 
   protected _pickCatalog(entry: CatalogServer | null): void {
     super._pickCatalog(entry);
+    this.draft.settle();
     if (entry && entry.id === this.leftRequest?.catalog_id) {
       this.asked = this.leftRequest;
       this.leftRequest = undefined;
@@ -361,7 +460,9 @@ export class ConnectServer extends MCPServerForm {
   }
   private go(step: number): void {
     this.errorMessage = '';
+    this.refused = false;
     this.step = step;
+    this.draft.stepped();
     void focusTitle(this);
   }
   private async check(): Promise<void> {
@@ -410,7 +511,7 @@ export class ConnectServer extends MCPServerForm {
       const refused = error instanceof DirectoryError ? error : undefined;
       if (refused?.code === 'private_address' && refused.detail?.impact)
         this.privateImpact = refused.detail.impact as Impact;
-      else this.errorMessage = (error as Error).message;
+      else this.errorMessage = failureText(error, false);
     } finally {
       this.isLoading = false;
     }
@@ -445,6 +546,8 @@ export class ConnectServer extends MCPServerForm {
     }
     const first = this.checkedUrl !== this.serverUrl;
     this.checkedUrl = this.serverUrl;
+    // The check chose the sign-in; only what a person typed makes a draft.
+    if (!this.draft.kept) this.draft.settle();
     this.go(
       first && this._catalogEntry?.auth_type === 'none' && !result.required
         ? 2
@@ -502,6 +605,9 @@ export class ConnectServer extends MCPServerForm {
     return this.saved?.id ?? this.server?.id;
   }
 
+  /** The server refused these settings and saved nothing. */
+  @state() private refused = false;
+
   private async createReviewed(
     payload: Record<string, unknown>,
     current: () => boolean,
@@ -525,6 +631,11 @@ export class ConnectServer extends MCPServerForm {
     const access =
       'Check your sign-in and access with an account admin before connecting a server.';
     if (!session || !allowed()) return stop(access);
+    /** The server answered that it did not save this. */
+    const refuse = (message: string): undefined => {
+      if (current()) this.errorMessage = message;
+    };
+    if (!navigator.onLine) return refuse(NOT_REACHED);
 
     // Older handlers ignore query options, even after a successful preview.
     const response = await this._api
@@ -545,14 +656,16 @@ export class ConnectServer extends MCPServerForm {
       return stop(
         'Connecting a server requires an updated API. Close this dialog and reopen it after the update.'
       );
+    // The same settings would be refused again: they have to change first.
+    if ([409, 422].includes(response.status)) this.refused = true;
     if (response.status === 409)
-      return stop(
-        'This name or prefix is in use. Close this dialog and start again with a different name or prefix.'
+      return refuse(
+        'This name or prefix is in use. Go back and choose a different one.'
       );
     if ([401, 403].includes(response.status)) return stop(access);
     if (response.status === 422)
-      return stop(
-        'The server settings were refused. Close this dialog and check the settings again.'
+      return refuse(
+        'The server settings were refused. Go back and check them again.'
       );
     if (response.status !== 201) return stop();
 
@@ -619,6 +732,7 @@ export class ConnectServer extends MCPServerForm {
       result = created;
     }
     this.saved = result;
+    this.draft.finish();
     this.bearerToken = this.oauthClientSecret = '';
     this.go(3);
     this.dispatchEvent(new CustomEvent('inventory-change'));
@@ -687,7 +801,7 @@ export class ConnectServer extends MCPServerForm {
         inventory + '?tools=true&server_id=' + encodeURIComponent(id);
       const [count, first] = await Promise.all([
         request<Totals>(path + '&count=true', opts),
-        request<{ items: ToolRoute[] }>(path + '&limit=5', opts),
+        request<{ items: ToolRoute[] }>(path + '&limit=5&sort=executors', opts),
       ]);
       if (opts.signal.aborted) return;
       this.verification = {
@@ -920,6 +1034,8 @@ export class ConnectServer extends MCPServerForm {
       ></sl-input>
       <sl-input
         name="name"
+        data-agent-field="name"
+        ?data-agent-default=${this.serverName === this.suggestedName}
         required
         label="Display name"
         maxlength="255"
@@ -1043,6 +1159,54 @@ export class ConnectServer extends MCPServerForm {
       !!planStepLink(this.plan, 'rule', !!this.resume)
     );
   }
+  /** Inventory rows identify possible executors by name. Check the actual
+   * inspection profile in the editor before making a coverage claim. */
+  private protectScripts(): unknown {
+    const row = this.saved;
+    const scan = this.verification;
+    if (
+      !this.canWrite ||
+      !row ||
+      !scan ||
+      row.status !== 'active' ||
+      !row.account_id ||
+      (row.auth_type === 'oauth' && row.connection_state !== 'connected') ||
+      row.account_id !== currentConsoleSession()?.cache.scope.account ||
+      row.last_scan_at !== scan.time ||
+      scan.count.rules_available === false
+    )
+      return nothing;
+    const executors = scan.tools.filter(
+      (tool) =>
+        tool.source_id === row.id &&
+        tool.code_executor &&
+        tool.upstream_name &&
+        tool.is_enabled &&
+        !tool.shared &&
+        !tool.shadowed
+    );
+    if (!executors.length) return nothing;
+    return html`<div class="facts">
+      <strong>Review script access</strong>
+      <p>
+        For tools that run code, approval covers the whole script. Check
+        inspection support before allowing reads. Search has separate rules.
+      </p>
+      ${executors.map((tool) => {
+        // Anchor to the upstream route even if its display prefix changes.
+        const params = new URLSearchParams({
+          server: row.id,
+          source: row.id,
+          tool: row.id + '/' + tool.upstream_name,
+        });
+        return html`<a
+          data-protect-executor
+          href=${withPlan('/console/rules/edit?' + params, !!this.resume)}
+          >Protect ${tool.name}</a
+        >`;
+      })}
+    </div>`;
+  }
   private receipt(): unknown {
     const r = this.verification;
     if (!r && this.isLoading)
@@ -1060,7 +1224,7 @@ export class ConnectServer extends MCPServerForm {
                 business call has run.</small
               >
               ${r.tools.map((t) => html`<div class="line">${t.name}<small>${t.read_hint ? 'Read hint' : 'No read hint'}</small></div>`)}
-              ${this.presetAction()}`
+              ${this.protectScripts()} ${this.presetAction()}`
           : html`
               <p role="status">
                 ${this.saved?.status === 'unknown' ? 'Server status unavailable.' : this.scanFailure ? 'Server saved, but the scan failed.' : 'Server saved, discovery unverified.'}
@@ -1101,6 +1265,8 @@ export class ConnectServer extends MCPServerForm {
   render(): TemplateResult<1> {
     // Keep the verified state with only one focus trap and Escape handler.
     if (this.reviewing) return html``;
+    const restApi = this.restApiForm();
+    if (restApi) return restApi;
     const choosing = this.step === 0 && !this.server && this._choosing;
     const consent =
       this.saved?.status !== 'disabled' &&
@@ -1119,6 +1285,7 @@ export class ConnectServer extends MCPServerForm {
             : 'Done',
     ][this.step];
     return html`<sl-dialog
+      data-agent-form=${this.server || this.draft.restored ? nothing : 'server.connect'}
       open
       data-console-form
       label="Connect a server"
@@ -1129,6 +1296,9 @@ export class ConnectServer extends MCPServerForm {
       @sl-request-close=${(e: Event) => {
         if (e.target === e.currentTarget) {
           e.preventDefault();
+          const saving = this.isLoading && this.step === 2;
+          if (saving || this.draft.isStray(e)) return;
+          this.draft.setAside();
           this.closeModal();
         }
       }}
@@ -1145,6 +1315,7 @@ export class ConnectServer extends MCPServerForm {
         ?inert=${this.isLoading}
         @sl-input=${() => (this.errorMessage = '')}
       >
+        ${this.step < 3 ? this.draft.notice(() => this.startOver()) : nothing}
         ${this.savedConnection(this.step === 3 ? this.saved : (this.refreshed ?? this.server))}
         ${choosing ? this._renderCatalog() : this.step === 0 ? this.serverFields() : this.step === 1 ? this.signin() : this.step === 2 ? this.impactReview() : this.receipt()}
       </div>
@@ -1163,9 +1334,12 @@ export class ConnectServer extends MCPServerForm {
               this.step === 3 ||
               choosing ||
               (this.step === 0 && this.server)
-            )
+            ) {
+              // After an unclear save the entries help to check or repeat it.
+              if (this.unverifiedSave) this.draft.setAside();
+              else this.draft.finish();
               this.closeModal();
-            else if (this.step === 0) this._showCatalog();
+            } else if (this.step === 0) this._showCatalog();
             else this.go(this.step - 1);
           }}
           >${this.nextRule ? 'Done' : this.unverifiedSave || this.step === 3 ? 'Close' : choosing || (this.step === 0 && this.server) ? 'Cancel' : 'Back'}</sl-button
@@ -1183,7 +1357,7 @@ export class ConnectServer extends MCPServerForm {
               ? html`<sl-button
                   size="small"
                   variant="primary"
-                  ?disabled=${this.unverifiedSave}
+                  ?disabled=${this.unverifiedSave || this.refused}
                   ?loading=${this.isLoading || this.oauthConnecting}
                   @click=${() => {
                     if (this.step === 0) void this.check();

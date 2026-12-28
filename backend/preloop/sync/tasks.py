@@ -43,10 +43,12 @@ DISPATCHABLE_TASKS: tuple[str, ...] = (
     "send_optimization_digest",
     "reconcile_stripe_subscriptions",
     "sync_model_catalog",
+    "refresh_public_issues",
     "execute_flow",
     "resume_flow_execution",
     "cleanup_flow_workspaces",
     "maintain_gateway_activity",
+    "sample_database_size",
     "reconcile_flow_feedback",
     "reconcile_azure_review_requests",
     "refresh_pull_request_records",
@@ -64,6 +66,15 @@ DISPATCHABLE_TASKS: tuple[str, ...] = (
     "governance_session_digest_sweep",
     "governance_weekly_review",
 )
+
+
+async def sample_database_size() -> None:
+    """Record the daily storage snapshot off the worker event loop."""
+    from preloop.models.crud.database_size import record_daily_storage
+
+    from preloop.services.db_executor import run_db_async
+
+    await run_db_async(record_daily_storage)
 
 
 async def scan_tracker_task(
@@ -535,6 +546,17 @@ async def ingest_anthropic_usage(account_id: str | None = None) -> object | None
     except Exception as e:
         logger.error("Anthropic usage import failed: %s", type(e).__name__)
         return None
+
+
+async def refresh_public_issues() -> int | None:
+    """Refresh the local copy of the public issue titles, where it is kept.
+
+    The switch is checked again here, so a queued task after it was turned
+    off makes no request.
+    """
+    from preloop.services.public_issues import refresh
+
+    return await refresh()
 
 
 async def sync_model_catalog(account_id: str | None = None) -> dict[str, int] | None:
@@ -1037,6 +1059,7 @@ async def expire_stale_approvals() -> int:
 
     The list can already present the default expiry without writing it.
     Requests that can approve on timeout use the approval decision service.
+    Calls whose session ended are closed too: nobody can use a decision on them.
 
     Returns:
         The number of requests settled by this pass.
@@ -1053,7 +1076,11 @@ async def expire_stale_approvals() -> int:
 
     # The sweep is blocking database work; keep it off the worker event loop.
     expired = await asyncio.to_thread(_sweep)
-    return expired + await resolve_due_timeout_approvals()
+    from preloop.services.session_end_approvals import close_left_approvals
+
+    return (
+        expired + await resolve_due_timeout_approvals() + await close_left_approvals()
+    )
 
 
 async def resolve_due_timeout_approvals() -> int:

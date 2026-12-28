@@ -46,6 +46,7 @@ from preloop.services.chat_setup import (
     SLACK_BOT_SCOPES,
 )
 from preloop.services.slack_oauth import slack_token_revoked
+from preloop.utils.audit import log_config_change
 from preloop.utils.encryption import encrypt_value, decrypt_value
 from preloop.utils.permissions import ensure_permission_in_oss
 
@@ -517,6 +518,18 @@ def finish_setup(
         raise HTTPException(403, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    if not existing:
+        log_config_change(
+            db,
+            user=user,
+            config_type="chat_connection",
+            action="created",
+            new_value={
+                "id": str(connection.id),
+                "provider": connection.provider,
+                "name": connection.name,
+            },
+        )
     if provider == "discord":
         try:
             from_thread.run(

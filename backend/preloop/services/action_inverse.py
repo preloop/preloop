@@ -23,15 +23,20 @@ from preloop.utils.permissions import user_holds_permission
 from sqlalchemy.orm import Session
 
 PAUSE = "flow.pause"
+RESUME = "flow.resume"
 INVITE = "person.invite"
 NO_INVERSE = "This change has no recorded inverse."
 # The invitation and its receipt commit in one transaction.
 SAME_CHANGE_SECONDS = 60
 
 # Forward actions whose inverse this module can run, and nothing else.
-RUNNABLE = frozenset({PAUSE, INVITE})
+RUNNABLE = frozenset({PAUSE, RESUME, INVITE})
 # The inverse runs with the person's current rights, never the agent's.
-INVERSE_PERMISSION = {"flow.resume": "edit_flows", "invitation.cancel": "invite_users"}
+INVERSE_PERMISSION = {
+    "flow.resume": "edit_flows",
+    "flow.pause": "edit_flows",
+    "invitation.cancel": "invite_users",
+}
 
 
 class UndoRefusedError(Exception):
@@ -69,10 +74,10 @@ def _action_for(operation_id: str, change: dict[str, Any]) -> str | None:
             or not action.undo
         ):
             continue
-        if action.id == PAUSE:
+        if action.id in {PAUSE, RESUME}:
             enabled = fields.get("is_enabled")
-            if enabled and enabled.get("after") is False:
-                return PAUSE
+            if enabled and enabled.get("after") is (action.id == RESUME):
+                return action.id
             continue
         return action.id
     return None
@@ -142,8 +147,9 @@ def _receipt(
 def _flow_state(
     db: Session, row: models.AuditLog, details: dict[str, Any], *, lock: bool
 ) -> tuple[models.Flow, str]:
-    """Return the paused flow if nobody changed it after the agent did."""
+    """Return the flow if nobody changed it after the agent paused or resumed it."""
     change = details.get("change") or {}
+    resumed = details.get("inverse_ref") == PAUSE
     flow = crud_flow.get(
         db, id=change.get("id", ""), account_id=row.account_id, for_update=lock
     )
@@ -151,15 +157,21 @@ def _flow_state(
         raise UndoRefusedError("The flow no longer exists.")
     if flow.retired_at is not None:
         raise UndoRefusedError("The flow was retired after this change.")
-    if flow.is_enabled:
-        raise UndoRefusedError("Someone already resumed this flow.")
+    if flow.is_enabled != resumed:
+        raise UndoRefusedError(
+            "Someone already paused this flow."
+            if resumed
+            else "Someone already resumed this flow."
+        )
     try:
         paused_at = int(change.get("version", "")) + 1
     except ValueError:
         paused_at = None
     if paused_at is None or flow.config_revision != paused_at:
         raise UndoRefusedError(
-            "The flow changed after this pause. Review it on the flow page."
+            "The flow changed after this change. Review it on the flow page."
+            if resumed
+            else "The flow changed after this pause. Review it on the flow page."
         )
     return flow, str(flow.config_revision)
 
@@ -199,9 +211,13 @@ def preview(db: Session, user: models.User, change_id: UUID) -> UndoPreview:
     """
     row, details = _receipt(db, user, change_id)
     inverse = details["inverse_ref"]
-    if inverse == "flow.resume":
+    if inverse in {"flow.resume", PAUSE}:
         flow, version = _flow_state(db, row, details, lock=False)
-        description = f"Resume {flow.name}. New runs can start again."
+        description = (
+            f"Pause {flow.name}. New runs will not start."
+            if inverse == PAUSE
+            else f"Resume {flow.name}. New runs can start again."
+        )
         target = str(flow.id)
     else:
         invitation, version = _invitation_state(db, row, details, lock=False)
@@ -230,16 +246,17 @@ def apply(
     """
     row, details = _receipt(db, user, change_id, lock=True)
     inverse = details["inverse_ref"]
-    if inverse == "flow.resume":
+    if inverse in {"flow.resume", PAUSE}:
         flow, version = _flow_state(db, row, details, lock=True)
         target = str(flow.id)
         if _revision(change_id, inverse, target, version) != revision:
             raise UndoRefusedError("Review the change again.")
-        crud_flow.set_lifecycle(db, flow=flow, is_enabled=True, commit=False)
+        enable = inverse == "flow.resume"
+        crud_flow.set_lifecycle(db, flow=flow, is_enabled=enable, commit=False)
         change = {
             "id": target,
             "target": flow.name,
-            "changes": [{"field": "is_enabled", "before": False, "after": True}],
+            "changes": [{"field": "is_enabled", "before": not enable, "after": enable}],
         }
     else:
         invitation, version = _invitation_state(db, row, details, lock=True)

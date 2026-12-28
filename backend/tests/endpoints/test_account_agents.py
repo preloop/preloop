@@ -6,6 +6,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -2399,6 +2400,29 @@ def test_account_agent_governance_round_trip(client, db_session, test_user):
     verify_response = client.get(f"/api/v1/agents/{agent_id}/governance")
     assert verify_response.status_code == 200
     assert verify_response.json()["config"] == updated["config"]
+
+
+def test_agent_reads_check_visibility_without_adding_up_usage(
+    client, db_session, test_user
+):
+    """Opening an agent page sums its usage for the cost, not for each part."""
+    agent = _bindings_agent(client, db_session, test_user, "opencode-visible")
+    seen: list[str] = []
+
+    def record(_conn, _cursor, statement, *_rest) -> None:
+        seen.append(statement)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        for part in ("governance", "credentials", "model-bindings"):
+            response = client.get(f"/api/v1/agents/{agent.id}/{part}")
+            assert response.status_code == 200, response.text
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert seen
+    assert not [text for text in seen if "sum(api_usage.estimated_cost)" in text]
+    assert client.get(f"/api/v1/agents/{uuid4()}/credentials").status_code == 404
 
 
 def test_agent_governance_change_never_restores_what_somebody_removed(

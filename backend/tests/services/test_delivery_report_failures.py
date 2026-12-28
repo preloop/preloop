@@ -67,6 +67,24 @@ def test_failed_report_without_result_has_visible_reason() -> None:
     assert detail.window.start == "2026-01-05T07:00:00+00:00"
 
 
+def test_failed_row_names_how_many_repositories_it_was_for() -> None:
+    """The list can say what a failed week was aimed at, and only then."""
+    execution = failed_execution()
+    assert views.report_row(execution).targeted_repositories == 500
+    execution.failure_category = "setup_failed"
+    execution.error_message = (
+        "Could not deliver repository setup for 12 repositories: HTTP 413"
+    )
+    row = views.report_row(execution)
+    assert row.targeted_repositories == 12
+    assert row.projects == []
+    # Other errors may mention repositories without naming what was targeted.
+    execution.error_message = "The agent read 3 repositories and stopped."
+    assert views.report_row(execution).targeted_repositories is None
+    execution.status, execution.error_message = "SUCCEEDED", None
+    assert views.report_row(execution).targeted_repositories is None
+
+
 @pytest.mark.asyncio
 async def test_report_failure_emails_recipients_once_without_flow_notifications() -> (
     None

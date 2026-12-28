@@ -556,6 +556,7 @@ def test_complete_report_receipt_visibility(
         )
     assert snapshot["request_count"] == 9
     assert snapshot["total_gateway_cost_usd"] == 37.75
+    assert snapshot["subscription_fees_usd"] == 0.0
     assert snapshot["agents"] == agents[:-1]
     assert snapshot["flows"] == [
         dict(
@@ -567,6 +568,55 @@ def test_complete_report_receipt_visibility(
             estimated_cost=7.5,
         )
     ]
+
+
+def test_weekly_fees_only_read_overlapping_usd_subscriptions(
+    db_session: Session,
+    create_account: Callable[..., models.Account],
+    create_user: Callable[..., models.User],
+) -> None:
+    """Skip unrelated plans and accrue assigned fees even with no gateway usage."""
+    from preloop.models.crud.weekly_report_data import usage_snapshot
+
+    db = db_session
+    account = create_account()
+    member = create_user(account=account, hashed_password=None).id
+    account_id = account.id
+    foreign_id = create_account().id
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(days=1)
+    subscriptions = CRUDBase(models.ProviderSubscription)
+    plan = dict(provider="openai", price_source="manual", price_amount=31)
+    for fields in (
+        dict(account_id=foreign_id),
+        dict(account_id=account_id, currency="EUR"),
+        dict(account_id=account_id, started_on=end.date()),
+        dict(account_id=account_id, ended_on=(start - timedelta(days=1)).date()),
+    ):
+        subscriptions.create(db, obj_in={**plan, **fields})
+
+    window: dict[str, Any] = dict(
+        account_id=account_id, start=start, end=end, user_id=member
+    )
+    with _report_reads(db, expected=4):
+        snapshot = usage_snapshot(db, **window)
+    assert snapshot["subscription_fees_usd"] == 0.0
+
+    subscription = subscriptions.create(db, obj_in={**plan, "account_id": account_id})
+    CRUDBase(models.ProviderSubscriptionSeat).create(
+        db,
+        obj_in=dict(
+            account_id=account_id,
+            subscription_id=subscription.id,
+            assigned_user_id=member,
+            identity_source="manual",
+        ),
+    )
+    # The subscription and seat read runs once when a matching plan exists.
+    with _report_reads(db, expected=5):
+        snapshot = usage_snapshot(db, **window)
+    assert snapshot["request_count"] == 0
+    assert snapshot["subscription_fees_usd"] == 1.0
 
 
 def test_cost_visibility_candidates_follow_filters(

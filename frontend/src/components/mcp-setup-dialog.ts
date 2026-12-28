@@ -10,7 +10,7 @@ import '@shoelace-style/shoelace/dist/components/option/option.js';
 import './upstream-connections';
 import type { MCPServer } from './mcp-server-card';
 import './preloop-deploy-wizard';
-import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
+import { type McpMode, mcpModeSelector, mcpEndpoint } from './mcp-discovery';
 import {
   assignmentBlocker,
   type MemberAccess,
@@ -212,7 +212,7 @@ export class MCPSetupDialog extends LitElement {
     `,
   ];
   /** The New tool set row can already have an explicit URL choice. */
-  @property({ attribute: false }) initialDiscovery = false;
+  @property({ attribute: false }) initialMode: McpMode = 'native';
   @property({ attribute: false }) servers: ClientServer[] = [];
   @property({ attribute: false }) assignedSets: string[] = [];
   /** The personal endpoint can inherit a set without directly assigning it. */
@@ -228,7 +228,7 @@ export class MCPSetupDialog extends LitElement {
   private focusCustomName = false;
   @state() private scope: ClaudeMcpScope = 'project';
   @state() private key = '';
-  @state() private discovery = false;
+  @state() private mcpMode: McpMode = 'native';
   @state() private pending = false;
   @state() private error = '';
   private generation = 0;
@@ -327,20 +327,21 @@ export class MCPSetupDialog extends LitElement {
     if ((changed.has('open') && !this.open) || this.blocker) {
       this.generation++;
       this.custom = false;
-      this.discovery = false;
+      this.mcpMode = 'native';
       this.key = '';
       this.error = '';
       this.pending = false;
     }
     if (changed.has('open') && this.open && !this.blocker)
-      this.discovery = this.initialDiscovery;
+      this.mcpMode = this.initialMode;
   }
 
   disconnectedCallback(): void {
     this.open = false;
     this.generation++;
     this.key = this.error = '';
-    this.pending = this.custom = this.discovery = false;
+    this.pending = this.custom = false;
+    this.mcpMode = 'native';
     super.disconnectedCallback();
   }
 
@@ -421,7 +422,7 @@ export class MCPSetupDialog extends LitElement {
                 initial-path="custom"
                 initial-usage="mcp"
                 .focusNameOnOpen=${this.focusCustomName}
-                .discovery=${this.discovery && (!!this.setSlug || !this.inheritedSlug)}
+                .mcpMode=${this.setSlug || !this.inheritedSlug ? this.mcpMode : 'native'}
                 .initialSet=${this.selectedSet}
                 .initialSetSlug=${this.setSlug}
                 .initialSetId=${this.setId}
@@ -443,7 +444,7 @@ export class MCPSetupDialog extends LitElement {
     );
     const origin = window.location.origin;
     const client = MCP_SETUP_CLIENTS[this.client];
-    const url = mcpEndpoint(this.setSlug || this.inheritedSlug, this.discovery);
+    const url = mcpEndpoint(this.setSlug || this.inheritedSlug, this.mcpMode);
     const signIn = mcpSignInSetup(client, origin, this.scope, url);
     const connector = client === 'Claude Desktop / Claude web';
     const agentName =
@@ -470,7 +471,7 @@ export class MCPSetupDialog extends LitElement {
                 Access is limited to tools shared by all your assigned sets
                 (${this.assignedSets.join(', ')}).
               </p>
-              ${this.discovery ? nothing : html`<code>${url}</code>`}`
+              ${this.mcpMode !== 'native' ? nothing : html`<code>${url}</code>`}`
           : nothing
       }
       ${
@@ -530,10 +531,15 @@ export class MCPSetupDialog extends LitElement {
         )}
         <sl-option value="custom">Custom agent or any MCP client</sl-option>
       </sl-select>
-      ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
+      ${mcpModeSelector(this.mcpMode, (mode) => (this.mcpMode = mode))}
       ${
-        this.discovery && !connector
-          ? this.renderCommand(url, 'Copy discovery URL')
+        this.mcpMode !== 'native' && !connector
+          ? this.renderCommand(
+              url,
+              this.mcpMode === 'code'
+                ? 'Copy Code Mode URL'
+                : 'Copy discovery URL'
+            )
           : nothing
       }
       <section>

@@ -14,7 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, lazyload
 
 from preloop.models import models
-from preloop.models.crud import briefing_snapshot
+from preloop.models.crud import account_inventory, briefing_snapshot
 from preloop.models.crud import overview_pulse as pulse
 from preloop.models.crud.console_inbox import InboxAccess
 from preloop.models.crud.session_supervision import _owned_sessions
@@ -199,9 +199,7 @@ class Read:
         """Visible agent identities in the active work scope."""
         agent = models.ManagedAgent
         condition = self.resource(agent, account_hooks.VISIBLE_MANAGED_AGENT)
-        if self.owner:
-            condition &= agent.owner_user_id == self.owner
-        return condition
+        return account_inventory.agent_scope(condition, self.owner)
 
     def flows(self) -> Any:
         """Only runs of authorized flows owned in this scope."""

@@ -333,10 +333,17 @@ func answerPairs(out io.Writer, client decisionClient, args []string) error {
 		id, answer := strings.TrimSpace(args[i]), args[i+1]
 		base := approvalRequestsPath + "/" + url.PathEscape(id)
 		var req struct {
-			ToolArgs map[string]any `json:"tool_args"`
+			ToolArgs   map[string]any `json:"tool_args"`
+			IsQuestion *bool          `json:"is_question"`
 		}
 		if err := client.Get(base, &req); err != nil {
 			fmt.Fprintf(out, "✗ %s: %v\n", id, err) //nolint:errcheck
+			failed++
+			continue
+		}
+		// An answer approves the request, so a call must not take one.
+		if req.IsQuestion != nil && !*req.IsQuestion {
+			fmt.Fprintf(out, "✗ %s: this is a call to approve, not a question; decide it in Preloop\n", id) //nolint:errcheck
 			failed++
 			continue
 		}

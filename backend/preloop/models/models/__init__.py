@@ -11,7 +11,7 @@ from .flow_governor_policy import FlowGovernorPolicy
 from .agent_control_command import AgentControlCommand
 from .action_plan import ActionPlan
 from .contribution import Contribution
-from .contribution_quota import ContributionQuota
+from .agent_guide import AgentGuideStep, PublicIssueList
 from .agent_hold import AgentHold
 from .agent_settings import AgentSettings
 from .agent_reservation import AgentReservation
@@ -45,6 +45,7 @@ from .execution_result_grant import ExecutionResultGrant
 from .review_publication_receipt import ReviewPublicationReceipt
 from .platform_review_publication import PlatformReviewPublication
 from .api_usage import ApiUsage
+from .database_size import DatabaseSizeSample
 from .api_traffic import ApiTrafficEvent, ApiTrafficRollup
 from .audit_log import AuditLog
 from .evidence_job import EvidenceJob
@@ -150,8 +151,10 @@ from .provider_billing import ProviderBillingConnection, ProviderBillingSnapshot
 from .copilot_import import CopilotImportConnection, CopilotUserMapping
 from .anthropic_import import AnthropicImportConnection, AnthropicUserMapping
 from .tool_configuration import ToolConfiguration, ApprovalWorkflow
+from .mcp_code_execution import MCPCodeExecution
 from .mcp_server import MCPServer
 from .mcp_tool import MCPTool
+from .rest_api import RestApiOperation, RestApiService
 from .agent_control_attachment import AgentControlAttachment
 from .approval_scope_grant import ApprovalScope, ApprovalScopeGrant
 from .approval_bypass import (
@@ -251,6 +254,7 @@ from .oauth_mcp_token import (
 from .budget_notice import BudgetNotice
 from .budget import BudgetPolicy, BudgetSpendActivity, BudgetPeriod
 from .billing_operation import BillingOperation
+from .hosted_allowance_notice import HostedAllowanceNotice
 from .hosted_spend import HostedSpendAccount, HostedSpendMonth, HostedSpendReservation
 from .hosted_credit import (
     HostedCreditAccount,
@@ -335,6 +339,7 @@ __all__ = [
     "OAuthConnectionTransaction",
     "BillingOperation",
     "HostedSpendAccount",
+    "HostedAllowanceNotice",
     "HostedSpendMonth",
     "HostedSpendReservation",
     "HostedCreditAccount",
@@ -370,10 +375,11 @@ __all__ = [
     "SubscriptionQuota",
     "HALT_SCOPES",
     "AgentControlCommand",
+    "AgentGuideStep",
     "AgentHold",
     "ActionPlan",
     "Contribution",
-    "ContributionQuota",
+    "PublicIssueList",
     "AgentSettings",
     "AgentReservation",
     "Tracker",
@@ -410,6 +416,7 @@ __all__ = [
     "ExtensionLoadLink",
     "CiPrincipal",
     "ApiUsage",
+    "DatabaseSizeSample",
     "ApiTrafficEvent",
     "ApiTrafficRollup",
     "AuditLog",
@@ -492,8 +499,11 @@ __all__ = [
     "CopilotUserMapping",
     "ToolConfiguration",
     "ApprovalWorkflow",
+    "MCPCodeExecution",
     "MCPServer",
     "MCPTool",
+    "RestApiOperation",
+    "RestApiService",
     "ApprovalBypass",
     "AgentControlAttachment",
     "ApprovalScope",

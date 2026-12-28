@@ -553,11 +553,10 @@ describe('AccountView', () => {
     const element = await fixture<AccountView>(
       html`<account-view></account-view>`
     );
-    await waitUntil(() => !(element as any)._loading);
-    await element.updateComplete;
-    const summary = element.shadowRoot!.querySelector(
-      '[data-testid="billing-summary"]'
-    )!;
+    const billingSummary = () =>
+      element.shadowRoot!.querySelector('[data-testid="billing-summary"]');
+    await waitUntil(billingSummary, 'the billing summary should render');
+    const summary = billingSummary()!;
     expect(summary.textContent).to.contain('Pro Plan');
     expect(summary.querySelector('a')!.getAttribute('href')).to.equal(
       '/console/settings/plan'
@@ -1413,8 +1412,11 @@ describe('AccountView', () => {
     const element = await fixture<AccountView>(
       html`<account-view></account-view>`
     );
-    await waitUntil(() => !(element as any)._loading, 'load');
-    await element.updateComplete;
+    await waitUntil(
+      () =>
+        element.shadowRoot!.querySelector('[data-testid="billing-summary"]'),
+      'the initial billing summary should render'
+    );
     const before = summaryGets();
 
     window.dispatchEvent(new Event(BILLING_SUBSCRIPTION_CHANGED));
@@ -1454,16 +1456,24 @@ describe('AccountView', () => {
 
   it('ignores a composed child event: only a window dispatch refreshes', async () => {
     fetchStub = createFetchStub({ billing: true });
+    const initial = Promise.withResolvers<Response>();
+    fetchStub
+      .withArgs('/api/v1/billing/summary', sinon.match.any)
+      .onFirstCall()
+      .returns(initial.promise);
     const element = await fixture<AccountView>(
       html`<account-view></account-view>`
     );
-    await waitUntil(() => !(element as any)._loading, 'load');
-    await element.updateComplete;
-    const card = element.shadowRoot!.querySelector('.current-plan');
-    expect(card, 'expected the current plan card').to.exist;
+    await waitUntil(() =>
+      copy(element).includes('Loading subscription details')
+    );
+    initial.resolve(json({ subscription: { status: 'active' } }));
+    const currentPlan = () =>
+      element.shadowRoot!.querySelector('[data-testid="billing-summary"]');
+    await waitUntil(currentPlan, 'the current plan should render');
     const before = summaryGets();
 
-    card!.dispatchEvent(
+    currentPlan()!.dispatchEvent(
       new CustomEvent(BILLING_SUBSCRIPTION_CHANGED, {
         bubbles: true,
         composed: true,
@@ -1782,5 +1792,30 @@ describe('AccountView', () => {
         .some((call) => String(call.args[0]).includes('/sso/'))
     ).to.equal(false);
     window.history.replaceState({}, '', location.pathname);
+  });
+
+  it('keeps a typed account name through the menu until it is saved', async () => {
+    localStorage.setItem('accessToken', accountToken('acc-1', 1));
+    const open = async (): Promise<AccountView> =>
+      (await saveButton(['manage_account'])).el;
+    const field = (el: AccountView): HTMLInputElement =>
+      el.shadowRoot!.querySelector('sl-input[label="Account name"]')!;
+    const first = await open();
+    await waitUntil(() => !!field(first));
+    const saved = field(first).value;
+    field(first).value = 'Northwind Trading';
+    field(first).dispatchEvent(new CustomEvent('sl-input'));
+    await first.updateComplete;
+    first.remove();
+    fetchStub.restore();
+    invalidateApiCaches();
+    const second = await open();
+    await waitUntil(() => field(second)?.value === 'Northwind Trading');
+    second
+      .shadowRoot!.querySelector<HTMLElement>('[data-draft-notice] sl-button')!
+      .click();
+    await second.updateComplete;
+    expect(field(second).value).to.equal(saved);
+    expect(Object.keys(sessionStorage).join()).not.to.contain('form-draft');
   });
 });

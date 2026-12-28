@@ -10,7 +10,14 @@ import {
   serverNameFrom,
   signInWords,
 } from '../utils/server-catalog';
-import { LitElement, html, css, render, nothing } from 'lit';
+import {
+  LitElement,
+  html,
+  css,
+  render,
+  nothing,
+  type TemplateResult,
+} from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import * as api from '../api';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -28,6 +35,8 @@ import '@shoelace-style/shoelace/dist/components/tab/tab.js';
 import '@shoelace-style/shoelace/dist/components/tab-panel/tab-panel.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import './capability-extension';
+import './rest-api-form';
+import { REST_TRANSPORT } from '../utils/rest-api';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -289,6 +298,9 @@ export class MCPServerForm extends LitElement {
   @state() private _category = '';
   @state() protected _catalogLoaded = false;
   @state() protected _catalogEntry: api.CatalogServer | null = null;
+  /** The person chose to add a REST API instead of an MCP server. */
+  @state() private addingRestApi = false;
+
   static styles = [
     consoleDialogStyles,
     css`
@@ -480,25 +492,27 @@ export class MCPServerForm extends LitElement {
           })
           .catch(() => undefined);
       }
-      this.agentKeyHeader = this.server.agent_key_header || 'Authorization';
-      this.connectionMode = this.server.connection_mode || 'shared';
-      this.serverName = this.server.name;
-      this.serverUrl = this.server.url;
-      this.transport = this.server.transport || 'http-streaming';
-      this.authType = this.useApiKey
-        ? 'bearer'
-        : this.server.auth_type || 'none';
-      this.bearerToken =
-        this.server.auth_config?.token ||
-        this.server.auth_config?.api_key ||
-        '';
-      this.toolPrefix = this.server.tool_prefix || '';
-      this.oauthClientId = this.server.auth_config?.client_id || '';
-      this.oauthIssuer = this.server.auth_config?.issuer || '';
-      const scope =
-        this.server.auth_config?.scope ?? this.server.auth_config?.scopes ?? '';
-      this.oauthScope = Array.isArray(scope) ? scope.join(' ') : scope;
+      this.fillFromServer();
     }
+  }
+
+  /** Show the settings as they are saved. */
+  protected fillFromServer(): void {
+    if (!this.server) return;
+    this.agentKeyHeader = this.server.agent_key_header || 'Authorization';
+    this.connectionMode = this.server.connection_mode || 'shared';
+    this.serverName = this.server.name;
+    this.serverUrl = this.server.url;
+    this.transport = this.server.transport || 'http-streaming';
+    this.authType = this.useApiKey ? 'bearer' : this.server.auth_type || 'none';
+    this.bearerToken =
+      this.server.auth_config?.token || this.server.auth_config?.api_key || '';
+    this.toolPrefix = this.server.tool_prefix || '';
+    this.oauthClientId = this.server.auth_config?.client_id || '';
+    this.oauthIssuer = this.server.auth_config?.issuer || '';
+    const scope =
+      this.server.auth_config?.scope ?? this.server.auth_config?.scopes ?? '';
+    this.oauthScope = Array.isArray(scope) ? scope.join(' ') : scope;
   }
 
   updated(changedProperties: Map<string, unknown>) {
@@ -527,7 +541,45 @@ export class MCPServerForm extends LitElement {
     return this.useApiKey || Boolean(this._catalogEntry && !this.server);
   }
 
+  /** Whether this dialog can save a REST API, and not only ask for a server. */
+  protected get offersRestApi(): boolean {
+    return true;
+  }
+
+  /** The form of a REST API, which replaces the form of an MCP server. */
+  protected restApiForm(): TemplateResult<1> | undefined {
+    if (!this.addingRestApi && this.server?.transport !== REST_TRANSPORT)
+      return undefined;
+    if (!this.opened) return html``;
+    return html`<rest-api-form
+      .server=${this.server}
+      .canManageDiscovery=${this.canManageDiscovery}
+      .back=${this.server ? undefined : () => this._showCatalog()}
+      .confirmReset=${async (
+        settings: { mode: string; authType: string },
+        switching: boolean
+      ) => {
+        this.connectionMode = settings.mode;
+        this.authType = settings.authType;
+        const { id } = this.server;
+        return this.confirmModeChange(id, switching, () => this.active());
+      }}
+      @rest-api-saved=${(event: CustomEvent<{ server: MCPServer }>) => {
+        this.dispatchEvent(
+          new CustomEvent(this.server ? 'server-updated' : 'server-added', {
+            detail: event.detail,
+          })
+        );
+        this.dispatchEvent(new CustomEvent('inventory-change'));
+        this.closeModal(true);
+      }}
+      @close-form=${() => this.closeModal()}
+    ></rest-api-form>`;
+  }
+
   render() {
+    const restApi = this.restApiForm();
+    if (restApi) return restApi;
     const choosing = !this.server && this._choosing;
     const entry = this._catalogEntry;
     return html`
@@ -1058,6 +1110,22 @@ export class MCPServerForm extends LitElement {
               ><strong>${this.catalogWords.custom}</strong>
               <small>${this.catalogWords.customNote}</small>
             </button>
+            ${
+              this.offersRestApi
+                ? html`<button
+                    class="catalog-card"
+                    data-catalog-id="rest-api"
+                    @click=${() => (this.addingRestApi = true)}
+                  >
+                    <span class="initial" aria-hidden="true">{}</span
+                    ><strong>REST API</strong>
+                    <small
+                      >No MCP server needed. Use an OpenAPI document or enter
+                      operations by hand.</small
+                    >
+                  </button>`
+                : ''
+            }
           </div>
         </sl-tab-panel>
         <sl-tab-panel name="connected">
@@ -1103,6 +1171,7 @@ export class MCPServerForm extends LitElement {
     this.agentKeyHeader = 'Authorization';
     this.bearerToken = this.oauthClientSecret = '';
     this._catalogEntry = null;
+    this.addingRestApi = false;
     this._choosing = true;
     this.errorMessage = '';
     this.updateComplete.then(() =>

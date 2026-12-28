@@ -116,6 +116,25 @@ describe('Owner conversation links', () => {
     expect(root.textContent).not.to.contain('Late result');
   });
 
+  it('shows an unpriced own model as unknown, never as zero', async () => {
+    (window.fetch as sinon.SinonStub).callsFake(() =>
+      Promise.resolve(
+        Response.json({ requests: 2, measured: null, reserved: null })
+      )
+    );
+    const host = await fixture<HTMLElement>(
+      html`<conversation-activity
+        section="spend"
+        conversation="thread-1"
+      ></conversation-activity>`
+    );
+    const text = () => host.shadowRoot!.querySelector('section')!.textContent!;
+    await waitUntil(() => text().includes('Measured spend'));
+    expect(text()).to.contain('Unknown');
+    expect(text()).to.contain('At least one call has no price.');
+    expect(text()).not.to.match(/\$|reserved/);
+  });
+
   for (const section of ['spend', 'decisions']) {
     it(`keeps ${section} scoped and clears on access loss`, async () => {
       const spend = section === 'spend';

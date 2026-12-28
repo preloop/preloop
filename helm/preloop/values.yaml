@@ -148,6 +148,11 @@ console:
   repository: ghcr.io/preloop/console
   tag: "latest"  # Latest stable release. A version tag moves this; main does not.
   pullPolicy: Always
+  # Image reference (repository:tag) of the console release this one replaces.
+  # When set, its hashed files stay available, so a tab opened before the
+  # upgrade can still open pages. The image must stay pullable: a pod cannot
+  # start without it. Empty keeps only the current build's files.
+  previousImage: ""
   # Preloop Console frontend resources (nginx - lightweight)
   resources:
     requests:
@@ -1066,6 +1071,15 @@ agentExecution:
   # Existing Secret with key kubeconfig; credentials target the execution cluster.
   # Provision its namespace, quotas and RBAC there before enabling this option.
   kubeconfigSecret: ""
+  # Optional second execution cluster, for moving flow execution to it account
+  # by account. Both values name keys of kubeconfigSecret. See "Move flow
+  # execution between clusters" in the chart README.
+  next:
+    # Key with the second cluster's kubeconfig. Empty disables the feature.
+    kubeconfigKey: ""
+    # Key with the account ids whose new runs start there, separated by commas
+    # or whitespace; "*" means every account. Read at each launch, no restart.
+    accountsKey: next-accounts
   priorityClassName: ""
   # Public or privately routed endpoints reachable from the execution cluster.
   apiUrl: ""

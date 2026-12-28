@@ -47,6 +47,13 @@ from preloop.config import settings
 from preloop.services.approval_outcome import ApprovalOutcome, read_approval_outcome
 from preloop.services.chain_replay import EarlierWork, describe, load_runs
 from preloop.services.native_result import NATIVE_RESULT_RECORD_KEY
+from preloop.utils.approval_closure import (
+    DISMISSED_RUN_MESSAGE,
+    STOP_SOURCE_DISMISSED,
+    closed_by,
+    is_dismissed,
+)
+from preloop.utils.approval_origin import ASKING_TOOLS, is_own_tool
 
 logger = logging.getLogger(__name__)
 
@@ -76,10 +83,8 @@ DECIDED_STATUSES = frozenset({"approved", "declined", "cancelled", "expired"})
 
 _MAX_ANSWER_CHARS = 8000
 
-#: Tools whose approval IS the answer (nothing to replay). Mirrors
-#: ``approval_helper._QUESTION_TOOLS``; kept local so this module stays
-#: import-light.
-_QUESTION_TOOLS = frozenset({"ask_user", "request_approval"})
+#: Tools whose approval IS the answer (nothing to replay).
+_QUESTION_TOOLS = ASKING_TOOLS
 
 #: Tool a resumed agent calls to run an approved, gated call exactly once.
 APPROVAL_STATUS_TOOL = "get_approval_status"
@@ -218,6 +223,10 @@ def answer_from_request(
         answer["approval_outcome"] = outcome.model_dump()
     if isinstance(structured, dict) and structured:
         answer["structured_answer"] = structured
+    if answer["tool_name"] in _QUESTION_TOOLS and not is_own_tool(
+        tool_args, getattr(request, "rule_context", None)
+    ):
+        answer["is_call"] = True
     from preloop.services.native_flow_park import (
         command_text,
         is_native_park,
@@ -363,7 +372,9 @@ def answers_prompt_block(
             "command once more, unchanged; Preloop lets it through one time. "
             "A different or repeated command goes through the rules again."
         )
-    elif status == "approved" and answer.get("tool_name") not in _QUESTION_TOOLS:
+    elif status == "approved" and (
+        answer.get("is_call") or answer.get("tool_name") not in _QUESTION_TOOLS
+    ):
         # The gated call itself never ran: the session was killed while it
         # waited. Calling the tool again opens a fresh approval and parks the
         # run again, forever. get_approval_status executes the approved call
@@ -759,9 +770,11 @@ async def resume_parked_executions(
         )
         from preloop.services import native_flow_park
 
-        if native_flow_park.is_execution_gate(
-            request
-        ) and native_flow_park.refused_or_expired(request):
+        if (
+            not is_dismissed(request)
+            and native_flow_park.is_execution_gate(request)
+            and native_flow_park.refused_or_expired(request)
+        ):
             # An unattended run paused on a command a human refused, or that
             # nobody decided in time, ends here. Continuing would run the
             # rest of the task without the step the rule protected.
@@ -773,6 +786,9 @@ async def resume_parked_executions(
                     db.rollback()
             return started
         if not parked_rows:
+            return started
+        if is_dismissed(request):
+            await _end_dismissed(db, request, parked_rows)
             return started
         outcome = read_approval_outcome(db, request)
         resolved_answer = answer or answer_from_request(request, outcome=outcome)
@@ -808,6 +824,79 @@ async def resume_parked_executions(
                 continue
             started.append(str(new_id))
     return started
+
+
+async def _end_dismissed(db: Any, request: Any, executions: List[Any]) -> None:
+    """End runs whose question a person dismissed: cancelled, never resumed.
+
+    The ordinary stop does the write, so the run reads as cancelled, raises no
+    failure notice and starts no retry. The sweep retries what fails here.
+
+    Args:
+        db: Sync session.
+        request: The dismissed approval request.
+        executions: Runs that wait for it.
+    """
+    from preloop.models.crud import crud_flow, crud_flow_execution
+    from preloop.services.flow_child_wait import notify_parent_child_finished
+    from preloop.services.flow_execution_stop import stop_execution
+
+    for execution in executions:
+        execution_id = execution.id
+        try:
+            flow = crud_flow.get(db, id=str(execution.flow_id))
+            if flow is None:
+                continue
+            outcome = await stop_execution(
+                db,
+                execution,
+                account_id=flow.account_id,
+                error_message=DISMISSED_RUN_MESSAGE,
+                stop_reason=DISMISSED_RUN_MESSAGE,
+                stop_source=STOP_SOURCE_DISMISSED,
+                user_id=closed_by(request),
+            )
+            if not outcome.stopped:
+                continue
+            crud_flow_execution.close_parked_parent_for_resume(
+                db, resume_execution_id=execution_id, status="STOPPED", commit=True
+            )
+            from preloop.services.issue_cost_rollup import (
+                record_execution_finished_safely,
+            )
+
+            record_execution_finished_safely(db, execution_id)
+        except Exception:
+            logger.error("Could not end dismissed execution %s", execution_id)
+            db.rollback()
+            continue
+        await notify_parent_child_finished(execution_id)
+
+
+async def cancel_unleased_execution(approval_request_id: Any) -> None:
+    """End the run that waited for the runner owner who dismissed its request.
+
+    Args:
+        approval_request_id: The dismissed owner consent request.
+    """
+    from preloop.models.crud import crud_flow_execution, owner_consent
+    from preloop.models.db.session import get_session_factory
+
+    with get_session_factory()() as db:
+        request = _load_request(db, approval_request_id)
+        if (
+            request is None
+            or not is_dismissed(request)
+            or not owner_consent.asks_for_runner(db, approval_id=request.id)
+        ):
+            return
+        execution = crud_flow_execution.get(db, id=str(request.execution_id))
+        reference = str(getattr(execution, "agent_session_reference", None) or "")
+        if execution is None or (
+            reference and not reference.startswith("runner:queued:")
+        ):
+            return
+        await _end_dismissed(db, request, [execution])
 
 
 def _release_claim(db: Any, execution_id: Any) -> None:

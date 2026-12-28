@@ -46,6 +46,9 @@ describe('spend-chart', () => {
                 date: '2026-03-30',
                 request_count: 3,
                 estimated_cost: chartCost,
+                ...(url.searchParams.has('include_subscription_fees')
+                  ? { subscription_fees: 1 }
+                  : {}),
               },
             ],
           }),
@@ -85,6 +88,25 @@ describe('spend-chart', () => {
     // Axis ticks are labelled in dollars.
     expect(el.shadowRoot!.querySelector('.y-axis')!.textContent).to.contain(
       '$5.00'
+    );
+  });
+
+  // protects=separate stack / fails_when=fees requested by default / no_claim=calendar arithmetic
+  it('requests fees on demand and keeps the meter total', async () => {
+    const el = await chart();
+    expect(last().searchParams.has('include_subscription_fees')).to.equal(
+      false
+    );
+    el.shadowRoot!.querySelector<HTMLInputElement>(
+      '.fee-toggle input'
+    )!.click();
+    await waitUntil(() => el.shadowRoot!.querySelector('rect.fee-bar'));
+    expect(last().searchParams.get('include_subscription_fees')).to.equal(
+      'true'
+    );
+    expect(el.shadowRoot!.textContent).to.include('$4.50');
+    expect(el.shadowRoot!.textContent).to.include(
+      'Subscription fees (accrued)'
     );
   });
 

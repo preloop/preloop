@@ -124,9 +124,12 @@ def select_connection(
             key_id=None if exc.personal else key,
         ) from None
     auth = connections.credentials(row)
-    required = {"bearer": "token", "api_key": "api_key", "oauth": "access_token"}.get(
-        server.auth_type
-    )
+    required = {
+        "basic": "basic_credentials",
+        "bearer": "token",
+        "api_key": "api_key",
+        "oauth": "access_token",
+    }.get(server.auth_type)
     if row.is_service_key:
         if (
             server.auth_type != "oauth"
@@ -166,6 +169,7 @@ def select_connection(
         if k
         in {
             "introspection",
+            "key_in",
             "key_name",
             "send_identity_headers",
             "send_instance_id",

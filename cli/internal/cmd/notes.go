@@ -66,6 +66,7 @@ type operatorNoteResponse struct {
 	DeliveryChannel     string          `json:"delivery_channel,omitempty"`
 	DeliveryEvent       string          `json:"delivery_event,omitempty"`
 	DeliveredTurnIndex  *int            `json:"delivered_turn_index,omitempty"`
+	DeliveryRequestKind string          `json:"delivery_request_kind,omitempty"`
 	AcknowledgedTurnID  string          `json:"acknowledged_turn_id,omitempty"`
 	Author              json.RawMessage `json:"author,omitempty"`
 	ManagedAgentID      string          `json:"managed_agent_id"`

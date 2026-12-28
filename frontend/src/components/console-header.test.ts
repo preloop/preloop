@@ -1342,6 +1342,9 @@ describe('console-header bell approvals', () => {
         options: ['None'],
         input_schema: { properties: { records: { type: 'array' } } },
       },
+      // Sent beside the arguments: the server says that this is a form.
+      question_schema: { properties: { records: { type: 'array' } } },
+      has_answer_form: true,
     });
     await el.updateComplete;
     const row = el.shadowRoot!.querySelector('.approval-item')!;

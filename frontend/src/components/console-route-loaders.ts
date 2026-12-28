@@ -21,6 +21,7 @@ export const consoleRouteLoaders = {
   'issues-dependencies-view': () =>
     import('../views/authed/issues-dependencies-view'),
   'api-usage-view': () => import('../views/authed/api-usage-view'),
+  'allowance-view': () => import('../views/authed/allowance-view'),
   'cost-view': () => import('../views/authed/cost-view'),
   'issue-cost-view': () => import('../views/authed/issue-cost-view'),
   'work-item-cost-view': () => import('../views/authed/work-item-cost-view'),
@@ -81,6 +82,7 @@ export const consoleRouteLoaders = {
   'approval-view': () => import('../views/authed/approval-view'),
   'approvals-view': () => import('../views/authed/approvals-view'),
   'policies-view': () => import('../views/authed/policies-view'),
+  'code-executions-view': () => import('../views/authed/code-executions-view'),
   'audit-view': () => import('../views/authed/audit-view'),
   'agents-view': () => import('../views/authed/agents-view'),
   'agent-detail-view': () => import('../views/authed/agent-detail-view'),

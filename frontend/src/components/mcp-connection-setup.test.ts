@@ -592,6 +592,18 @@ describe('MCP connection setup', () => {
     expect(copy(el)).to.be.null;
   });
 
+  it('asks for a service before it says anything about its tools', async () => {
+    const el = await mount(user, null, []);
+    el.servers = [server];
+    await waitUntil(() => content(el).includes('Choose a service in step 1'));
+    expect(content(el)).not.to.contain('No enabled tools found');
+    expect(content(el)).not.to.contain('No enabled set with individual tools');
+    expect(content(el)).not.to.contain('Saved tool set for this client');
+    // A set can still be made before the service is chosen.
+    await waitUntil(() => content(el).includes('Open Tool sets'));
+    expect(content(el)).not.to.contain('No enabled set with');
+  });
+
   it('excludes zero-tool and whole-server scopes and copies scoped MCP-only configuration', async () => {
     const broad: ToolSet = {
       ...readSet,

@@ -389,6 +389,7 @@ const UNSCOPABLE_TOOLS = new Set([
 export function scopesForRequest(
   request: {
     tool_name?: string | null;
+    called_name?: string | null;
     is_question?: boolean;
     managed_agent_id?: string | null;
     runtime_session_id?: string | null;
@@ -401,7 +402,8 @@ export function scopesForRequest(
   supported: Array<'session' | 'always'>
 ): Array<'session' | 'always'> {
   if (request.is_question) return [];
-  if (UNSCOPABLE_TOOLS.has(request.tool_name ?? '')) return [];
+  if (UNSCOPABLE_TOOLS.has(request.called_name ?? request.tool_name ?? ''))
+    return [];
   if (!request.managed_agent_id) return [];
   if (askedByArgumentRule(request)) return [];
   return supported.filter(

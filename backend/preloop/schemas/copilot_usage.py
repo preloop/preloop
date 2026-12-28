@@ -191,6 +191,7 @@ class CopilotSeatSummary(BaseModel):
     as_of: Optional[datetime] = None
     seat_price_monthly: Optional[float] = None
     currency: str = "USD"
+    counted_under_subscription_fees: bool = False
     monthly_seat_estimate: Optional[float] = Field(
         None,
         description=(

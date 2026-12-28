@@ -100,11 +100,18 @@ def tokens() -> Any:
     return func.greatest(USAGE.total_tokens, parts)
 
 
-def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
-    """Aggregate disjoint UTC ranges without sorting all receipts in the window."""
-    # Keep the first bucket's display label even when its lower bound is clipped.
-    # The exclusive end of the last bucket is the exact request cutoff.
-    buckets = values(
+def bucket_ranges(w: pulse.Window) -> Any:
+    """List each bucket with its bounds, for one range count per bucket.
+
+    Args:
+        w: Reporting window.
+
+    Returns:
+        ``bucket``, ``lo`` and ``hi`` rows. The first bucket keeps its display
+        label even when its lower bound is clipped, and the exclusive end of
+        the last one is the exact request cutoff.
+    """
+    return values(
         column("bucket", DateTime()),
         column("lo", DateTime()),
         column("hi", DateTime()),
@@ -115,6 +122,11 @@ def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
             for start, stop in pairwise((*w.starts, w.until))
         ]
     )
+
+
+def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
+    """Aggregate disjoint UTC ranges without sorting all receipts in the window."""
+    buckets = bucket_ranges(w)
     totals = (
         select(
             func.count().label("requests"),
@@ -290,7 +302,7 @@ def _held_outcomes(read: Read, window: pulse.Window) -> tuple[Any, Any]:
 UNDECIDED_CALL = ("declined", "denied", "expired", "cancelled")
 
 
-def _decided_since(read: Read, window: pulse.Window) -> Any:
+def _decided_since(read: Read, window: pulse.Window) -> tuple[Any, Any]:
     """Read what became of the request behind each refused or abandoned call.
 
     A call names its request by id, or by a correlation that only one request
@@ -301,12 +313,15 @@ def _decided_since(read: Read, window: pulse.Window) -> Any:
         window: Reporting window of the calls.
 
     Returns:
-        ``call_id`` and the request's ``status``, at most one row per call.
+        The calls, once each, and the status of a call's request or NULL.
     """
     request = models.ApprovalRequest
     calls = (
         select(
             AUDIT.id,
+            AUDIT.timestamp,
+            AUDIT.resource_id,
+            AUDIT.status,
             func.nullif(AUDIT.details["correlation_id"].astext, "").label("cid"),
             func.nullif(AUDIT.details["approval_id"].astext, "").label("aid"),
         )
@@ -319,37 +334,44 @@ def _decided_since(read: Read, window: pulse.Window) -> Any:
         )
         .cte()
     )
-    mine = (
-        request.account_id == read.account,
-        request.requested_at < window.until,
-    )
-    status = request.status.cast(String)
-    single = (
-        select(request.correlation_id.label("cid"), func.min(status).label("status"))
-        .where(
-            *mine,
-            request.correlation_id.in_(select(calls.c.cid).where(calls.c.cid > "")),
+
+    def by_key(key: Any, wanted: Any) -> Any:
+        """Map each wanted key that one request has to that request's status."""
+        # Look the calls up in two maps, each built once. PostgreSQL expects
+        # hardly any of these calls, so given a join it may compare every call
+        # with every request: refused calls times requests in a busy month.
+        only = (
+            select(
+                key.label("key"),
+                func.min(request.status.cast(String)).label("status"),
+            )
+            .where(
+                request.account_id == read.account,
+                request.requested_at < window.until,
+                key
+                == func.any(
+                    func.array(select(wanted).correlate(None).scalar_subquery())
+                ),
+            )
+            .group_by(key)
+            .having(func.count() == 1)
+            .subquery()
         )
-        .group_by(request.correlation_id)
-        .having(func.count() == 1)
-        .subquery()
+        found = select(func.jsonb_object_agg(only.c.key, only.c.status))
+        return found.scalar_subquery().op("->>", return_type=String())(wanted)
+
+    c = calls.c
+    status = case(
+        (c.aid.is_not(None), by_key(request.id.cast(String), c.aid)),
+        else_=by_key(request.correlation_id, c.cid),
     )
-    return union_all(
-        select(calls.c.id.label("call_id"), status.label("status")).join(
-            request, and_(request.id.cast(String) == calls.c.aid, *mine)
-        ),
-        select(calls.c.id, single.c.status).where(
-            calls.c.aid.is_(None), calls.c.cid == single.c.cid
-        ),
-    ).subquery()
+    return calls, status
 
 
 def decided_status(read: Read, window: pulse.Window, recorded: Any) -> Any:
     """Give a refused call the state of its request, else what was recorded."""
-    since = _decided_since(read, window)
-    states = select(
-        func.jsonb_object_agg(since.c.call_id, since.c.status)
-    ).scalar_subquery()
+    calls, status = _decided_since(read, window)
+    states = select(func.jsonb_object_agg(calls.c.id, status)).scalar_subquery()
     return case(
         (
             and_(AUDIT.action == "tool_call", AUDIT.status.in_(UNDECIDED_CALL)),
@@ -391,15 +413,11 @@ def tool_buckets(
         *within, AUDIT.status.not_in((pulse.HELD_STATUS, *UNDECIDED_CALL))
     )
     # Only a refused call needs its details: its request may be decided since.
-    since = _decided_since(read, w)
-    refused = (
-        select(
-            AUDIT.timestamp,
-            AUDIT.resource_id,
-            func.coalesce(since.c.status, AUDIT.status),
-        )
-        .outerjoin(since, since.c.call_id == AUDIT.id)
-        .where(*within, AUDIT.status.in_(UNDECIDED_CALL))
+    undecided, decided = _decided_since(read, w)
+    refused = select(
+        undecided.c.timestamp,
+        undecided.c.resource_id,
+        func.coalesce(decided, undecided.c.status),
     )
     held, resolved = _held_outcomes(read, w)
     outcomes = select(
@@ -554,9 +572,12 @@ def usage(read: Read, unit: str) -> Result:
     }
     if "audit" in read.rights:
         result.details["tool_calls"] = read.db.scalar(
-            select(func.count(AUDIT.id)).where(
+            # Count rows, not ids: the partial index alone answers this.
+            select(func.count())
+            .select_from(AUDIT)
+            .where(
                 AUDIT.account_id == read.account,
-                AUDIT.action == "tool_call",
+                AUDIT.action == literal_column("'tool_call'"),
                 AUDIT.timestamp >= read.window.since,
                 AUDIT.timestamp < read.window.until,
             )

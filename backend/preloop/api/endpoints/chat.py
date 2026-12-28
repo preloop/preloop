@@ -40,6 +40,7 @@ from preloop.services.chat_providers import (
     verify_slack_signature,
 )
 from preloop.services.chat_setup import SLACK_LIFECYCLE_EVENTS
+from preloop.utils.audit import log_config_change
 from preloop.utils.encryption import encrypt_value, decrypt_value
 from preloop.utils.permissions import require_permission, ensure_permission_in_oss
 
@@ -260,6 +261,17 @@ def create_connection(
             "workspace_id": payload.workspace_id,
             "name": payload.name,
             "credentials_encrypted": encrypt_value(json.dumps(credentials)),
+        },
+    )
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="chat_connection",
+        action="created",
+        new_value={
+            "id": str(connection.id),
+            "provider": connection.provider,
+            "name": connection.name,
         },
     )
     return public_connection(db, connection, current_user)

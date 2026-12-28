@@ -316,6 +316,8 @@ async def test_marker_returns_rotation_fields_without_tokens(
         "last_refresh": "2026-09-27T08:35:17Z",
         "credentials_status": "active",
         "account_id": "chatgpt-account",
+        "login_id": None,
+        "sign_in_required_since": None,
     }
     assert "codex-access-secret" not in str(body)
     assert "codex-refresh-secret" not in str(body)

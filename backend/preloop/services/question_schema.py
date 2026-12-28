@@ -77,6 +77,8 @@ import json
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from preloop.utils.approval_origin import is_asking_tool
+
 #: Hard ceilings. A question is a form for a human, not a data transfer
 #: format: anything past these numbers is a mistake or an abuse, and both are
 #: better refused at the edge than rendered into an unusable page.
@@ -957,10 +959,23 @@ def answer_field_names(schema: Optional[Dict[str, Any]]) -> Tuple[str, ...]:
 
 
 def question_form(
-    tool_args: Any,
+    request: Any,
 ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Read ``(input_schema, items)`` off a stored approval's ``tool_args``."""
-    if not isinstance(tool_args, dict):
+    """Read the answer form of a stored approval request.
+
+    Args:
+        request: The stored request.
+
+    Returns:
+        ``(input_schema, items)``; ``(None, [])`` for a call of any tool other
+        than Preloop's asking ones, whose arguments of that name are its own.
+    """
+    tool_args = getattr(request, "tool_args", None)
+    if not isinstance(tool_args, dict) or not is_asking_tool(
+        getattr(request, "tool_name", None),
+        tool_args,
+        getattr(request, "rule_context", None),
+    ):
         return None, []
     schema = tool_args.get("input_schema")
     items = tool_args.get("items")
@@ -971,7 +986,7 @@ def question_form(
 
 
 def prepare_answer(
-    tool_args: Any,
+    request: Any,
     answer: Any,
     *,
     author: Optional[str] = None,
@@ -985,7 +1000,7 @@ def prepare_answer(
     form and the answer is therefore not ours to interpret. Raises
     :class:`AnswerValidationError` when the submitted answer does not fit.
     """
-    schema, _items = question_form(tool_args)
+    schema, _items = question_form(request)
     if schema is None:
         return None, None
     cleaned = validate_answer(schema, answer)

@@ -3,8 +3,9 @@
 A suggestion is derived on the server from the person's own words in their
 latest turn, never from model text or a retrieved instruction. It names one
 destination from a fixed list and, for a draft, only the non-sensitive fields
-that destination accepts. It carries no address, identifier, credential, role
-or arbitrary parameter. The console resolves the destination to its own route,
+that destination accepts. It carries no address, credential, role or arbitrary
+parameter, and the only identifier is one the server found itself for a name
+the person typed. The console resolves the destination to its own route,
 checks access and the revision again when the person chooses it, and opens
 the form for review. Nothing is saved, sent or submitted by opening it.
 """
@@ -16,41 +17,48 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal
 
-Destination = Literal[
-    "page.home",
-    "page.inbox",
-    "page.approvals",
-    "page.sessions",
-    "page.audit",
-    "page.agents",
-    "page.flows",
-    "page.rules",
-    "page.models",
-    "page.tools",
-    "page.people",
-    "draft.person.invite",
-    "draft.review.setup",
-]
+from fastmcp.exceptions import ToolError
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.services import agent_choices
+from preloop.services.console_destinations import Destination, registry
+
+# The words a person uses for a page. The registry says who may open it.
+_WORDS: dict[str, Destination] = {
+    "home": "page.home",
+    "start": "page.home",
+    "inbox": "page.inbox",
+    "approvals": "page.approvals",
+    "sessions": "page.sessions",
+    "audit": "page.audit",
+    "audit log": "page.audit",
+    "agents": "page.agents",
+    "flows": "page.flows",
+    "workflows": "page.flows",
+    "rules": "page.rules",
+    "models": "page.models",
+    "tools": "page.tools",
+    "tool servers": "page.tools",
+    "people": "page.people",
+    "members": "page.people",
+    "trackers": "page.trackers",
+    "runners": "page.runners",
+    "spend": "page.spend",
+    "costs": "page.spend",
+    "budgets": "page.budgets",
+    "settings": "page.settings.account",
+    "api keys": "page.settings.keys",
+    "webhooks": "page.settings.webhooks",
+    "documentation": "page.documentation",
+    "docs": "page.documentation",
+}
 
 # Page words, the destination and every permission it needs (empty: anyone).
 PAGES: dict[str, tuple[Destination, tuple[str, ...]]] = {
-    "home": ("page.home", ()),
-    "start": ("page.home", ()),
-    "inbox": ("page.inbox", ()),
-    "approvals": ("page.approvals", ("view_approvals",)),
-    "sessions": ("page.sessions", ()),
-    "audit": ("page.audit", ("view_audit_logs",)),
-    "audit log": ("page.audit", ("view_audit_logs",)),
-    "agents": ("page.agents", ("view_agents",)),
-    "flows": ("page.flows", ("view_flows",)),
-    "workflows": ("page.flows", ("view_flows",)),
-    "rules": ("page.rules", ("view_policies",)),
-    "models": ("page.models", ("view_ai_models",)),
-    "tools": ("page.tools", ("view_mcp_servers",)),
-    "people": ("page.people", ("view_users",)),
-    "members": ("page.people", ("view_users",)),
+    word: (destination, registry()[destination].permissions)
+    for word, destination in _WORDS.items()
 }
 
 # The same set the console requires before it offers Set up review.
@@ -64,7 +72,7 @@ REVIEW_PERMISSIONS = (
 )
 
 MAX_TEXT = 500
-# Repository words only filter the list; they never select a repository.
+# Repository words that match no single repository only filter the list.
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,79}")
 EMAIL = re.compile(r"[^\s@<>,;\"']{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 
@@ -77,6 +85,19 @@ _PAGE = re.compile(
 _INVITE = re.compile(
     r"(?:open|draft|prepare|start|fill(?: in)?)\s+(?:an?\s+|the\s+)?"
     r"invit(?:e|ation)(?:\s+form)?\s+(?:for|to)\s+(?P<email>\S+?)",
+    re.I,
+)
+# Someone to invite, but nobody named yet: the form opens empty.
+_INVITE_ANYONE = re.compile(
+    r"(?:(?:how\s+(?:do|can|should)\s+(?:i|we)|help\s+me(?:\s+to)?|"
+    r"(?:can|could)\s+you\s+help\s+me(?:\s+to)?|i\s+(?:want|need|would\s+like)\s+to|"
+    r"let\s+me|please)\s+)?"
+    r"(?:(?:invite|add)\s+(?:an?\s+|another\s+|some\s+|my\s+|our\s+|new\s+|more\s+)*"
+    r"(?:person|people|someone|somebody|colleagues?|co-?workers?|team\s?mates?|"
+    r"team\s+members?|team|members?|users?)"
+    r"(?:\s+to\s+(?:the\s+|my\s+|our\s+|this\s+)?(?:account|team|preloop|workspace))?|"
+    r"(?:open|start|show(?:\s+me)?)\s+(?:an?\s+|the\s+)?invit(?:e|ation)"
+    r"(?:\s+form)?)",
     re.I,
 )
 # An imperative ("Set up code review") or the plain question ("How do I set up
@@ -105,6 +126,8 @@ class Suggestion:
 
     destination: Destination
     draft: dict[str, str] = field(default_factory=dict)
+    # The object the server found for a name the person typed, by field.
+    chosen: dict[str, str] = field(default_factory=dict)
 
     def key(self, message_id: str, revision: str) -> str:
         """Bind the suggestion to its turn and the person's access revision."""
@@ -114,9 +137,37 @@ class Suggestion:
         return hashlib.sha256(material.encode()).hexdigest()[:32]
 
 
+def asks_to_go(text: str) -> bool:
+    """Whether a message is only a request to open one known page.
+
+    The console may then move without a further click.
+    """
+    return len(text) <= MAX_TEXT and _PAGE.fullmatch(_words(text)) is not None
+
+
 def _words(text: str) -> str:
     """Trim the person's words and drop trailing punctuation."""
     return text.strip()[:MAX_TEXT].rstrip(" .!?")
+
+
+def choose(
+    db: Session,
+    user: models.User,
+    allowed: Callable[[str], bool],
+    found: Suggestion,
+) -> Suggestion:
+    """Make the choices the person named, where exactly one object matches.
+
+    Otherwise their words stay what they were: a search in the form.
+    """
+    picks = registry()[found.destination].fields
+    if not any(picks[name].pick for name in found.draft):
+        return found
+    try:
+        made = agent_choices.resolve(db, user, allowed, found.destination, found.draft)
+    except ToolError:
+        return found
+    return Suggestion(found.destination, made.fields, made.chosen)
 
 
 def suggest(text: str, allowed: Callable[[str], bool]) -> Suggestion | None:
@@ -155,6 +206,8 @@ def suggest(text: str, allowed: Callable[[str], bool]) -> Suggestion | None:
         if not EMAIL.fullmatch(email) or not allowed("invite_users"):
             return None
         return Suggestion("draft.person.invite", {"email": email})
+    if _INVITE_ANYONE.fullmatch(words):
+        return Suggestion("draft.person.invite") if allowed("invite_users") else None
     page = _PAGE.fullmatch(words)
     if page:
         destination, needs = PAGES[page["page"].lower()]

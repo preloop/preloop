@@ -460,6 +460,17 @@ class CRUDFlow(CRUDBase[models.Flow]):
             joinedload(self.model.ai_model).options(self._health_secret_option())
         )
 
+    def private_ids(self, db: Session, ids: List[UUID]) -> set[UUID]:
+        """Tell which of these flows are hosts of the built-in agent."""
+        if not ids:
+            return set()
+        flow = self.model
+        return set(
+            db.scalars(
+                select(flow.id).where(flow.id.in_(ids), flow.builtin_agent.is_(True))
+            )
+        )
+
     def get(
         self,
         db: Session,
@@ -721,6 +732,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
                     self.model.id,
                     self.model.account_id,
                     self.model.name,
+                    # Retirement matches dependents on this name too.
+                    self.model.chat_alias,
                     self.model.is_enabled,
                     self.model.is_preset,
                     self.model.retired_at,

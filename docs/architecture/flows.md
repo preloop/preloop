@@ -1034,12 +1034,19 @@ The operator enables `PRELOOP_AGENT` and sets `PRELOOP_AGENT_ROLLOUT` to
 `internal` (the default, superusers), `opt-in` (administrators in the comma-separated
 `PRELOOP_AGENT_ACCOUNTS` list), `admins`, or `all` (every active member of an
 active account). Unknown values admit nobody. Only the New console offers
-chat. The account needs one visible, priced default language model on the
-gateway, direct upload for hosted checkpoints, and a positive daily USD cap.
+chat. The account needs one visible default language model on the gateway and
+direct upload for hosted checkpoints. A model that the deployment pays for also
+needs a price and a positive daily USD cap. Until an account admin sets one,
+each person starts with $1.00 a day on such a model, or with
+`PRELOOP_AGENT_DAILY_USD` when the operator set it. Neither amount is ever
+applied to a model on the account's own key: it is not capped, whatever the
+variable says.
 
 Set `PRELOOP_AGENT_DEFAULT_ON=true` to enable accounts without a settings row.
-The first Send creates the policy and private flow under the account lock,
-using `PRELOOP_AGENT_DAILY_USD` as the initial per-person cap. Reading eligibility
+The first Send, or the first workspace started ahead of it, creates the policy
+and private flow under the account lock,
+using `PRELOOP_AGENT_DAILY_USD` as the initial per-person cap on what the
+deployment pays. Reading eligibility
 creates neither. An explicit account setting always wins, including an admin's
 decision to turn the agent off. Without this option, admins enable the agent
 in account settings.
@@ -1050,15 +1057,150 @@ The worker rechecks the owner and execution binding. Session history keeps
 its separate read checks, and tools still run with the person's own access.
 Account settings and rules still require an eligible administrator.
 
+The agent has four tools beside the management bridge, and none of them
+changes anything outside its own conversation. `preloop_lookup` searches the
+shipped capability list, documentation index and operation list on the server.
+`preloop_assess` submits a verdict on a goal, which the server checks against
+those lookups before it writes the card. `preloop_guide` stores up to five
+steps. `preloop_propose_contribution` stores a private draft of a public issue.
+With `implement` it also suggests that the draft could become a pull request.
+The tool starts nothing and publishes nothing.
+
+A draft becomes public only after the person reviews its exact title and text
+in the console and confirms. By default the console then opens GitHub's own
+new-issue form with that text. With `PRELOOP_AGENT_PUBLISH=true` and
+**Publish to Preloop as me** turned on by an account administrator, the person
+can instead publish from the console under their own GitHub name: they name
+the GitHub account in the review, enter a short code on GitHub, and the server
+posts the approved text once, and only if GitHub names that account. A pull
+request takes two approvals. The first starts a run with a quoted cost
+ceiling. The run works in a public checkout and cannot publish. The second
+approval shows every changed file and the added lines, and only then is the
+branch written to the person's fork and the pull request opened. A missing
+fork, or the app not being installed on it, is shown as a step with a link.
+Text and added lines are checked for secrets, private addresses and paths and
+for names from the account before either approval screen. Settings, limits and
+the runner a host must supply are in
+[TESTING.md](https://github.com/preloop/preloop/blob/main/TESTING.md#publishing-contributions-as-the-person). The
+server keeps no token: GitHub issues one for that publication and the server
+drops it when the request ends. Afterwards the execution monitor reads the
+public state of what was published, less often as it ages and with one list
+request for all open items. A pull request is prepared by a runner the
+host installs through the
+[contribution host contract](https://github.com/preloop/preloop/blob/main/TESTING.md#contribution-host-contract); the
+default installation has none.
+
+The console owns every place a step can name, in
+`frontend/src/services/console-destinations.ts`. After changing it, run
+`node scripts/build-destinations.mjs` in `frontend` to update the server's copy
+in `backend/preloop/catalog/destinations.yaml`, which holds no routes.
+
+A form field with `pick` names one object that exists: a preset, a tracker, a
+repository, a budget or a tool. The agent gives a name.
+`backend/preloop/services/agent_choices.py` looks for it among what the person
+may see, refuses a name that matches nothing or several things, and stores the id
+beside the step. The console puts that id under the query parameter the field
+declares, so the page opens with the object chosen. Steps, opening steps,
+suggestions and verdict cards all use this. A new form joins by adding `pick` to
+its field; a new kind of object also needs a lookup in `agent_choices.py`.
+
+A rule draft carries one condition, such as `state == closed`. The server checks
+the argument, the comparison and the value against the tool, and leaves out a
+number the person did not type. What the editor cannot express goes into
+`not_covered`. The rule editor shows it beside **When**, together with the
+sentence that the draft covers every call. A rule draft without a condition
+always carries the note, and the answer says the same.
+
+`next`, `last` and `steps` in the console's list are the form's own buttons and
+its number of steps. The agent gets them with each step it proposes, the card
+shows what saves, and the answer check replaces an invented button name.
+
+When the panel stays beside the page (1440 pixels and wider), the form an answer
+is about opens by itself, once, for a turn sent from that view. If another form
+is open, the panel says so at once and offers to keep it or replace it. If it is
+the same form, the values go into it. Elsewhere the card's button opens it, unless the person asked
+to go there. The person always presses the final button. The tab keeps the id of
+the step whose form is open, never a value: after a reload the proposed values go
+into the form again, or the panel says that the form closed. When the person
+closes the form, the card says that no change was recorded.
+
+A step is
+done when the audit log, or the attached GitHub installation, shows that the
+person finished it after it was offered. Steps expire after 30 minutes without
+progress. The person hands finished steps back with Continue, which is an
+ordinary turn whose text the server writes.
+
+The first message of a conversation carries two to four next steps for the
+account, chosen without a model (`services/agent_openers.py`). They come from
+counts, states and amounts in the person's own reach: agents connected and
+whether a rule covers them, this month's spend and whether a limit exists,
+decisions waiting for the person, the parts of setup that are missing, and the
+person's role. What waits for a decision comes first, then the steps that serve
+what the person chose on Start or at sign-up, then the rest. The number of
+waiting requests is the one Home shows. The agent also gets the facts most questions need, so it can answer
+without a lookup: repositories by path and which already have a flow, trackers by
+provider, budgets with their amounts and spend, how many agents a rule covers and
+flows by shipped preset. Counts use the same scopes as Home
+(`models/crud/account_inventory.py`), and the facts say what is counted when a
+list also holds decommissioned agents or presets. Names and text that members
+type are left out, and so is a repository path that is not made of ordinary path
+characters. A greeting, or a
+question about what Preloop can do, also shows the steps as a card before the
+model answers. If the account cannot be read, the turn goes on without them.
+
+Each final answer is checked before it is shown (`services/agent_answer.py`).
+Sentences that name an operation, a tool or the agent's own permissions are
+dropped, and so are claims that a form is open or filled, because only the
+console knows that. Notes about looking something up are left out, except for one
+line while nothing else is written yet. A request to pause or resume a flow that
+names none is always answered by the server with the flows it can apply to. When
+nothing useful is left, the server writes the answer: the flows
+the person can pause or resume, or where in the console to go on. The next turn
+tells the agent what the person read.
+
+Every console action, destination, documentation page and API area needs a home
+in `backend/preloop/catalog/capabilities.yaml`. A test fails until it has one.
+`exactly` holds what is settled about a capability and is often asked, such as
+where reports are delivered or what a rule can match. It is sent with the first
+message, so the same question gets the same answer. Change it with the feature.
+`parts` lists what a person may ask for under another name than the page's, with
+its own words, limits and place in the console.
+
+A capability or part that an operator turns on or off names its `switch`, a key
+of `backend/preloop/services/server_switches.py`. The facts the agent reads say
+which ones are off on this server, and a verdict on one of them is "Preloop does
+this, switched off here", never partly or not found. The setting is named only
+where the reader's organisation runs the server. On Preloop Cloud the card says
+that the feature is not available on this server. When you add a switch for a
+feature, add it there and name it in the catalogue.
+
+A turn has one verdict and one card. "Partly" and "not found" are refused until
+the capability list, the documentation and the operations have been searched, and
+until each feature, documentation page or operation that matched those searches
+closely is used or ruled out. A page or an operation matches closely when its
+title or headings hold at least half of the words searched for. The card names the missing part in the person's words. If the server finds
+that part in the catalogue, the verdict becomes "Preloop does this".
+
+A scheduled task copies the titles of open public issues of `preloop/preloop`
+every six hours, without sending anything about the account. Set
+`PRELOOP_AGENT_PUBLIC_ISSUES=false` to turn it off. Without a local copy no
+public issue is offered: the card links to the public issue tracker instead. A
+server where the agent is in use and the copy is missing logs that once per
+process as an error, with the reason.
+
 The panel sends the displayed model ID with each turn. If the account changes
 its default, the person reviews the new payer before starting a new conversation.
 In `all` mode, the first Send on that default rebinds the shared host and ends
 conversations on the old model so they cannot resume under a different payer.
 
-The account's own default model always wins, even when the person cannot see
-it. Only when the account has no default of its own, and the deployment provides
+The account's own default model wins whenever the agent can use it. When the
+account has no default, or its own cannot be used, and the deployment provides
 hosted models, the agent uses the single enabled, non-retired built-in default
-the gateway can price and bound. Two candidates are ambiguous and nothing is
+the gateway can price and bound. Eligibility then reports why the own default was
+passed over in `model_fallback_reason`: `hidden`, `ambiguous`, `unpriced`,
+`no_alias`, `runner_hosted`, `no_key`, `credentials_rejected` or
+`personal_sign_in`. The panel states it before the first Send. When the built-in
+cannot be used either, `model_status` describes the account's own default. Two candidates are ambiguous and nothing is
 guessed. A built-in whose gateway alias one of the account's own models also uses
 is not offered: the gateway routes that alias to the own model first, so the
 agent would never book the built-in. Built-in requests pass the gateway's hosted
@@ -1066,19 +1208,285 @@ allowance reservation as well as the per-person daily reservation. Admission doe
 not read the account allowance: the metering service offers no such read, and the
 gateway's metered reservation decides each request (402 when neither the allowance
 nor any prepaid credit can cover it, 429 while it is held by calls in progress).
+Where the metering service does not cover an account, the daily hold alone bounds
+the request, at the operator's tariff.
 Eligibility reports `model_source` (`built_in` or `own`) so the panel can say
 before a send whether a turn uses the built-in model or the account's own
 provider. The panel identifies the payer even when the hosted catalog cannot
 verify the current balance. It offers model selection to people who can change
 the default and directs other members to an account administrator.
 
+The daily cap and its reservations limit what the deployment pays, so they apply
+only when the deployment pays: to the built-in model, and to an account's own
+model that runs on the server's cloud identity. An own model on the account's own
+key needs no price or known token limits, and it has no reservation, no
+`daily_cap` or `cap_missing` reason and no worst-case bound. Eligibility reports
+this as `model_capped: false`. Budgets the account sets on the
+gateway apply to both. The gateway first refuses any model other than the one
+bound to the conversation, then reads that stored row's owner and credentials, so nothing in a
+request can select the uncapped path. Calls without a price are recorded with an
+unknown cost.
+
+The container of a new conversation can start before the first Send. When a
+person focuses the panel's field or the box on Start, the console calls
+`POST /agent/workspace`. The server applies the same eligibility and model check
+as Send, and adds stricter capacity rules (`services/agent_workspace.py`): the
+account keeps a free slot, a worker keeps two, and at most
+`AGENT_WARM_WORKSPACES_MAX` unused workspaces wait on the instance (`0` turns
+this off). A refusal is not an error, because Send then starts the container.
+The row has the state `warm` and no turns, so conversation lists, sessions and
+open-work counts leave it out. It makes no model request, has no broker session
+and connects no tools until the first message claims it. The runtime ends it
+after two minutes without a message; writing on extends that to at most ten.
+Waiting time counts toward the conversation's wall-clock limit once claimed.
+A repeated first message is recognised by its request ID, with or without the
+workspace, and is not read or run again.
+
+The runtime reports the step of an open turn: connecting, thinking, a tool or
+writing. The server stores it as a fixed sentence in the conversation's notice
+(`services/conversation_progress.py`), and the panel's snapshot returns it as
+`progress` with the seconds since Send. No model or tool text enters it.
+
+`POST /agent/conversations/{id}/stop` gives up the open turn and keeps the
+conversation. The server marks the turn `stopping`, removes the person's broker
+session and closes its holds in one transaction, so the agent can no longer read
+or change the account in that turn. The runtime reads `interrupt` on its next
+poll, aborts the model request and reports the turn `interrupted`; the
+conversation then waits for the next message. A runtime from an earlier release
+ignores the request and finishes the turn without tools.
+A turn whose run no worker has taken, for example one held back at the account's
+limit, has no runtime to ask. Its run is stopped in the same transaction and
+never starts. A conversation with an earlier run goes back to that run's
+checkpoint; one that never started ends.
+
+A runtime takes one prompt at a time. A message sent during a turn is therefore
+queued in the panel, shown as waiting, and sent when the turn ends. The queue is
+in that view's memory only. It goes back to the draft when the conversation
+cannot take it, and it waits while a held call needs the person's decision.
+
+The conversation image is pinned by digest and already contains a tested
+OpenCode, so a start installs nothing. An operator's `OPENCODE_IMAGE`, an
+environment profile, a flow's own version pin and the version of a saved session
+still win; a missing version is then installed as before.
+
 Each turn binds the authenticated owner, thread, worker attempt and permitted
 effects before retrieval. The broker keeps the owner's encrypted session outside
 the harness until the turn finishes. A held request requires a fresh human
-session and revalidation of the original request. The gateway reserves a maximum
-per request against the owner's UTC day and releases unused credit only on
-measured usage. Emergency stop, disabling the agent and loss of access invalidate
-pending work. Recovery requires a new request.
+session and revalidation of the original request. Emergency stop, disabling the
+agent and loss of access invalidate pending work. Recovery requires a new request.
+
+When the deployment pays, the gateway holds the most each request can cost
+against the owner's UTC day before it sends the request:
+
+- **Input** is bounded by the bytes of the request body plus a fixed allowance for
+  the provider's chat template, because a token covers at least one byte. Media,
+  stored context and unknown fields are not bounded by the body, so they take the
+  model's whole input limit.
+- **Output** is limited to 8,192 tokens, or less if the request or the model says
+  so. The gateway sends that limit upstream.
+
+A hold ends with its request. An answer whose usage the provider reported is
+charged that usage at the tariff that bounded it, whoever the provider is and
+whether or not the hosted meter covers the account (`services/reported_usage.py`).
+The usage is read from the provider's own chunks, because the client library
+fills a missing report with an estimate, and an estimate settles nothing.
+A request that was never sent, or that the provider refused, costs nothing. If the
+provider may have generated text and nobody can confirm how much, the hold's own
+bound is charged, and the gateway does not repeat that request by itself. A gateway
+that stops cannot settle its holds; they stop counting ten minutes after they were
+made, which is longer than any agent request can run. A restarted gateway needs no
+cleanup, and a late measurement still counts.
+
+Eligibility reports settled charges (`spent_usd`) and holds (`reserved_usd`)
+separately. The reason is `daily_cap` as soon as the rest of the day cannot hold
+one opening request. `cap_resets_at` is set when only a new day helps. It is null
+when requests in progress hold the rest, or when the limit is lower than the price
+of one request.
+
+The workspace driver limits model retries for this agent. It ends the turn when
+the gateway asks for a long wait, after three refused attempts, or when a request
+fails after a minute without progress. It reports a reason code (`daily_cap`,
+`daily_held`, `allowance`, `budget`, `request_limit` or `model_unavailable`), and
+the server owns the text the person reads. A run that fails without reporting is
+shown as failed from its execution status. Other conversations keep the harness's
+own retries.
+
+A failed or refused turn never ends a conversation with this agent. The answers
+stay, the workspace waits for the next message when it still runs, and otherwise
+the next message starts a new one. If the saved session cannot be restored, the
+new workspace gets the last turns as text, marked as data. Send refuses at once
+when the day cannot hold the request that carries the message: at least the fixed
+opening and the new words, and in a conversation also its last request and answer. When a turn ends and the day is spent, the owner's turns
+that still wait for a slot are refused then, not after the wait.
+
+While the reason is `daily_cap`, the panel keeps the conversation, the pages and
+the forms, because none of them needs a model call. It disables Send, and Find
+and Start take no question for the agent. The panel reads eligibility again when
+it opens, when a turn ends or is refused, and once a minute while the day is full.
+
+#### The source the agent reads
+
+The server image carries `preloop-source.tar.gz`: the public source of the
+version it runs, packed by `scripts/pack_source.py` while the image is built.
+It holds source text below `backend/preloop`, `backend/presets`, `cli`,
+`frontend/src` and `runtime-plugins`, and `VERSION`. Tests, fixtures, migrations,
+generated and vendored files, documentation, charts, dotfiles and links are left
+out, and the build stops when source that is not public is in those directories.
+A server without the archive, for example one started from a checkout, offers no
+source, and its agent is not told about any.
+
+The workspace fetches the archive from the server that started it when the agent
+first uses `read`, `grep` or `glob`
+(`GET /flow-conversations/{id}/source`, with the conversation's own runtime
+capability). It needs no route to a code host, the version always matches the
+server, and a conversation that never looks transfers nothing. The tools wait for
+the whole tree. If it cannot be fetched they say so, because an empty result would
+read as "Preloop does not have this".
+
+OpenCode runs in `/tmp/preloop-source`. Its permission rules deny every tool that
+is not listed, every read outside that directory and every search of another
+directory. A hook in the workspace (`agents/opencode_source_tools.mjs`) checks
+each path again with links resolved. It returns at most 200 lines of a file and 40
+matches, at most 60 KB for one message, and adds to each result that the source
+does not show what is switched on or set up. The agent has no shell and no tool
+that writes. The source is a copy in the workspace, so nothing there can change
+the server.
+
+The agent's instructions put the account's facts, the lookups and the operations
+first. The source settles whether something exists, what a setting is called and
+why something behaves as it does. Whether it is on here comes only from the setup.
+
+#### What the agent may read and change
+
+The agent acts as the person through Preloop's own API and nothing else. The
+handler's permission checks decide what a read returns, exactly as on the
+page. Every reviewed read also has one kind in
+`catalog/operation_classes.yaml`:
+
+| Kind | Returned as |
+|---|---|
+| `plain` | Data, masked by field name and by value, with a note that the names and titles in it were written by people. |
+| `content` | The same, wrapped and labelled with its source as outside content. Its size counts against the turn. |
+| `closed` | Not sent. The agent gets the operation's name and a console page from a fixed list. A read without a reviewed kind is closed. |
+
+Every read that reached a handler is recorded for the turn, plain or content,
+so a later review card can name it.
+
+Other people's session transcripts are closed for everyone, an admin
+included. Session lists travel as rows: ids, times, states and the names
+of shared objects such as the agent and the flow. Text travels only under a
+reviewed field name (`ROW_TEXT`), so a field added to a row later is closed
+until it is reviewed. Text taken from a transcript (the opening prompt, the
+summary, what a search of session content matched) does not travel for
+anyone. What a session is called (its title, alias and terminal labels)
+travels only when the session is the person's own.
+
+The same holds on every other read. A session embedded in another reply (an
+agent's sessions, the session a held call came from) is a session row, and
+any row that names a session by id is that session's row: usage by session,
+an approval request, an audit entry. Its title or subject travels only for
+the person's own session, and so do the question an agent asked its person
+and the answer and comment the person typed. A read of one approval request
+is about the session the request came from, found from the stored request
+named in the path, so an event of its history, which names no session,
+carries its comment only for that session's owner. Tool arguments, an agent's
+reasoning, a request's summary and audit details are content for every
+member, with credentials masked. The text a content rule matched is never
+sent.
+
+Whose a session is comes from stored owner ids, looked up on the server for
+each reply: a session belongs to the owner of the agent it ran as, a hosted
+conversation to the person who started it. Nothing a row says about itself
+is asked, and a session without a stored owner is nobody's. A read of session
+rows takes paging, state, kind and time arguments and ids from the agent; a
+search or any other free-text argument is refused before the handler runs,
+because the number of rows a search returns is itself an answer.
+
+Another
+person's operator note travels as its id, state, target and times. A private agent conversation is content only
+for its owner. The same holds for what a person typed to start, continue or
+steer a run: every read of a run that came from a conversation is closed
+unless the caller owns that conversation, and a run that a person started or
+answered by hand records no owner, so its reads are closed for everyone. A
+child run follows its parent and its root. In a list such a run keeps its row
+and loses its prompt, output and result.
+
+Results are masked by field name and then scanned by value. Environment,
+header, command and file blocks are masked whole. Fields named like a
+credential are masked in snake or camel case. Known token shapes, private key
+blocks, long random strings, the sign-in part and query values of a web
+address, and a value assigned to a credential name in free text are replaced
+wherever they appear (`services/agent_reads.py`). A delivery address inside a
+notification channel's configuration is masked, and the address of a tool
+server keeps its host and loses its path, which can carry a key. The scan is by shape and
+name: a secret written as ordinary words in free text is not recognised. The
+account's current policy document and the original arguments of an approval
+request are closed.
+
+A write takes one of three ways (`services/agent_plans.py`):
+
+- **Directly**, only when the operator set `PRELOOP_AGENT_DIRECT_WRITES=true`
+  (off by default), the action is pause or resume of one flow, the account has
+  not put it on hold, and the person named the action and one flow in their
+  own message. With the switch off these wait for a card as well.
+- **A review card** for every other write the server can preview: a curated
+  action, or a plain before and after drawn from the server's own read of the
+  object. Updates of a readable object are drawn this way, and so is a short
+  reviewed list of named actions whose name states their whole effect, such
+  as a tracker comment or a sync. The read is made with the same selectors as
+  the write, and the card is drawn only when the object it returns is the one
+  the write names. A flow card carries the name, description, schedule and
+  on/off state only. The card says who thought of the change ("You asked for
+  this" or "Proposed by the agent") and names what the agent had read. It
+  states the fields it sends and does not claim to list what follows from
+  them. The person's confirmation applies
+  exactly the frozen request, once. A write whose handler may deliver outside
+  Preloop is consumed before it runs and is never sent twice. A preview the
+  agent asks for of its own idea names the fields that would change and
+  returns none of their values.
+- **A console form** when the operation is reserved for a person, changes
+  what the agent itself may do, decides or governs what a call may do (rules,
+  approval routes, decisions), starts or steers a run, needs a credential or
+  an outside sign-in, has no object the server can read first, deletes
+  anything, deactivates a person, edits any other field of a flow, carries a
+  selector the read of the object does not take, or carries a value the
+  person did not type. Email addresses, people, teams and roles,
+  web addresses, amounts and limits, and credential references must appear
+  literally in the person's own messages in the conversation. Text inside a
+  quoted or code block does not count, and an address written outside plain
+  ASCII is never taken as typed. The offer names the form and the kinds of
+  value left empty. It never carries a value.
+
+Before a turn reaches the agent, the server reads the person's message with
+one metered call to the default model (`services/agent_request.py`,
+`PRELOOP_AGENT_REQUEST_READING=off` disables it). That call sees fixed
+instructions, the list of action ids and titles, and the message. It sees no
+earlier reply, tool result or object name. The server checks that every
+quoted target is literally in the message, that the person's own verb for
+the action stands directly before that name in the same clause, that every
+other clause of the message is another request in the same form or a
+greeting, that no sentence refuses or sets a condition, and that the name
+resolves to exactly one object the person can see.
+What passes is the turn's grant, fixed before any reading starts. A long
+message, one with a quoted or code block, and a bare "yes" grant nothing.
+On a built-in model the call goes through the hosted meter or is not made.
+The call is made only for a message that will be sent: a turn that is refused
+for its model, its allowance or the conversation's limits is not read. When the account has rules for
+what may be sent to a model, the same check runs on the call's input first,
+and the reading is skipped unless it passes unchanged. No classifier runs for
+this call, so an enabled rule that names one skips the reading whatever the
+rule does when its classifier is unavailable. The call itself goes
+to the provider directly, not through the gateway.
+
+One turn is bounded at 30 tool calls, 16 model requests, 200 KB of read
+results, 3 direct writes and 3 review cards. One person is bounded at 200
+changes through the agent per UTC day. Each bound refuses at its number and
+keeps the receipts of what was already committed. The last model request of a
+turn carries no tools and asks for the answer: what was found and the next step.
+A used-up daily amount
+stops new turns but leaves an open card confirmable, because confirming makes
+no model call. Eligibility reports money spent and money reserved apart, and
+says which of the two refused.
 
 ## Explicit Azure review requests
 

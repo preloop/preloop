@@ -463,8 +463,11 @@ def _codex_oauth_service_and_model():
     return service, ai_model
 
 
-def test_resolve_openai_codex_credentials_maps_refresh_failure_to_401():
-    """A burned Codex refresh token must map to a 401, not escape as a 500.
+def test_resolve_openai_codex_credentials_maps_refresh_failure_to_403():
+    """A burned Codex refresh token must map to a 403, not escape as a 500.
+
+    Never a 401: Codex answers each of those by renewing its own login, which
+    spends a single-use token every time.
 
     Regression guard for Codex CLI live validation: OpenAI answered the token
     refresh with 401 ``refresh_token_reused`` and the gateway surfaced it as
@@ -489,11 +492,11 @@ def test_resolve_openai_codex_credentials_maps_refresh_failure_to_401():
         with pytest.raises(ModelGatewayAPIError) as exc_info:
             service._resolve_openai_codex_credentials(ai_model)
 
-    assert exc_info.value.status_code == 401
+    assert exc_info.value.status_code == 403
     assert exc_info.value.error_type == "authentication_error"
     assert exc_info.value.code == "refresh_token_reused"
     assert "could not be refreshed" in exc_info.value.message
-    assert 'reconnect "Codex CLI" --from-local' in exc_info.value.message
+    assert "preloop agents" not in exc_info.value.message
     assert "enrollment is preserved" in exc_info.value.message
     assert "codex login" in exc_info.value.message
     assert service._last_upstream_credential_type is None

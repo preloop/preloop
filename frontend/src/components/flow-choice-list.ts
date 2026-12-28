@@ -133,6 +133,8 @@ export class FlowChoiceList extends LitElement {
   @state() private busy = true;
   @state() private error = false;
   private generation = 0;
+  /** Show a choice the page or the agent made, once. Never move after a click. */
+  private reveal = true;
   private timer?: number;
   private release?: () => void;
   private read?: AbortController;
@@ -165,6 +167,15 @@ export class FlowChoiceList extends LitElement {
       this.search = '';
       void this.load();
     }
+  }
+  protected updated(): void {
+    if (!this.reveal || this.busy) return;
+    const chosen = this.rows.find((row) => this.selected.includes(row.id));
+    if (!chosen) return;
+    this.reveal = false;
+    void this.renderRoot
+      .querySelector<FlowChoiceWindow>('flow-choice-window')
+      ?.restore({ id: chosen.id, offset: 0 });
   }
   public async load(offset = 0): Promise<void> {
     this.stop();
@@ -220,6 +231,36 @@ export class FlowChoiceList extends LitElement {
     }
   }
 
+  /**
+   * Choose the row with this id, or the preset with exactly this name, once
+   * the list shows it. A row the page already opened with counts as chosen.
+   */
+  fillFromAgent(value: string, id?: string): boolean {
+    if (id && this.selected.includes(id)) return true;
+    if (
+      !(this.kind === 'preset' || (this.kind === 'project' && id)) ||
+      this.busy ||
+      this.error
+    )
+      return false;
+    const wanted = value.trim().toLowerCase();
+    const row = this.rows.find((item) =>
+      id
+        ? item.id === id
+        : item.slug === wanted || item.name.toLowerCase() === wanted
+    );
+    // The reviewer preset has its own setup page, with its own step.
+    if (row && !reviewPreset(row)) {
+      this.dispatchEvent(new CustomEvent('choice', { detail: row }));
+      return true;
+    }
+    if (!row && !this.search && (this.matched ?? 0) > this.rows.length) {
+      this.search = value.trim();
+      void this.load();
+    }
+    return false;
+  }
+
   private facts(row: FlowChoice): string {
     const group = row.account_id
       ? row.origin
@@ -269,12 +310,16 @@ export class FlowChoiceList extends LitElement {
     return html`<button
       type="button"
       class="choice"
+      data-agent-pick
       data-id=${row.id}
       aria-pressed=${selected}
       ?disabled=${blocked}
       @focus=${() => this.warm(row)}
       @pointerenter=${() => this.warm(row)}
-      @click=${() => this.dispatchEvent(new CustomEvent('choice', { detail: row }))}
+      @click=${() => {
+        this.reveal = false;
+        this.dispatchEvent(new CustomEvent('choice', { detail: row }));
+      }}
     >
       <span
         ><strong>${name}</strong>

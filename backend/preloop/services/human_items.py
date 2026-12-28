@@ -760,6 +760,8 @@ def answer_is_owed(row: Any) -> bool:
     rule_context = getattr(row, "rule_context", None)
     caller_stopped = isinstance(rule_context, dict) and bool(
         rule_context.get("caller_stopped_at")
+        # The wait of an ``ask_user`` call ended, or its caller disconnected.
+        or rule_context.get("wait_ended_at")
     )
     return caller_stopped or getattr(row, "dialog_shown", None) is not None
 
@@ -798,15 +800,27 @@ def answer_text_for(db: Any, row: Any) -> str:
     )
 
 
-def deliver_answer(db: Any, row: Any, *, now: Optional[datetime] = None) -> bool:
+def deliver_answer(
+    db: Any, row: Any, *, now: Optional[datetime] = None, force: bool = False
+) -> bool:
     """Queue an answered item for its user's sessions in its repository.
 
     The answer row lives until it is acknowledged or for 14 days (not the
     one-day note TTL). Returns True when a row was written.
+
+    Args:
+        db: Database session.
+        row: The answered item.
+        now: Override for tests.
+        force: Queue it although no stopped caller was recorded: the
+            continuation plan found nobody waiting (see
+            ``services/continuation.py``).
     """
     from preloop.models.crud import human_items as crud_items
 
-    if not answer_is_owed(row):
+    if getattr(row, "item_kind", None) is None:
+        return False
+    if not force and not answer_is_owed(row):
         return False
     user_id = crud_items.item_user_id(db, row)
     if user_id is None:

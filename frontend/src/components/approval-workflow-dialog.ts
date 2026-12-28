@@ -10,6 +10,9 @@ import {
 import { currentConsoleSession } from '../console-session';
 import { isNewConsole } from '../utils/console-preferences';
 import { confirmDialog } from './confirm-dialog';
+import { savedBesideDraft } from './saved-beside-draft';
+import { FormDraft } from '../controllers/form-draft';
+import { failureText, gotNoAnswer } from '../utils/save-failure';
 import './approval-intent-setting';
 import type { IntentViewer } from './approval-intent-setting';
 import {
@@ -25,6 +28,7 @@ import {
   getConfigurationCapabilities,
   getTeams,
   getAIModels,
+  getApprovalWorkflow,
   createApprovalWorkflow,
   updateApprovalWorkflow,
   sendSlackTestMessage,
@@ -104,6 +108,58 @@ interface Team {
   name: string;
 }
 
+/** What a person entered. A webhook address is a credential, so it is not. */
+interface TypedRoute {
+  name: string;
+  description: string;
+  type: string;
+  timeout: number;
+  unanswered: 'decline' | 'approve';
+  isDefault: boolean;
+  isAsync: boolean;
+  users: string[];
+  teams: string[];
+  closeOnDecline: boolean;
+  required: number;
+  aiModel: string;
+  aiGuidelines: string;
+  aiConfidence: number;
+  aiFallback: 'escalate' | 'approve' | 'deny';
+  escalation: string;
+  channel: string;
+  slackId: string;
+  slackChannel: string;
+  slackDms: boolean;
+  webhook_url?: string;
+  /** The saved route that this draft started from. */
+  base: string;
+}
+
+/** What a saved route says, to see whether somebody changed it. */
+const routeFacts = (route: ApprovalWorkflow | null): string =>
+  route
+    ? JSON.stringify([
+        route.name,
+        route.description || '',
+        route.approval_type,
+        route.timeout_seconds,
+        route.timeout_decision,
+        !!route.is_default,
+        !!route.async_approval_enabled,
+        !!route.close_on_decline,
+        route.approvals_required || 1,
+        route.approver_user_ids || [],
+        route.approver_team_ids || [],
+        route.ai_model || '',
+        route.ai_guidelines || '',
+        route.ai_confidence_threshold,
+        route.ai_fallback_behavior,
+        route.escalation_workflow_id || '',
+        route.channel || '',
+        route.channel_configs?.slack_bot,
+      ])
+    : '';
+
 @customElement('approval-workflow-dialog')
 export class ApprovalWorkflowDialog extends LitElement {
   @property({ type: Boolean }) open = false;
@@ -130,6 +186,46 @@ export class ApprovalWorkflowDialog extends LitElement {
   @state() private _capabilitiesLoading = true;
   @state() private _loading = false;
   @state() private _error: string | null = null;
+  /** The route as somebody else saved it while this form was open. */
+  @state() private conflict?: ApprovalWorkflow;
+  private base = '';
+  private savedWebhook = '';
+  private readonly draft = new FormDraft<TypedRoute>(this, {
+    kind: 'route',
+    read: () => ({
+      name: this._name,
+      description: this._description,
+      type: this._approvalType,
+      timeout: this._timeoutSeconds,
+      unanswered: this._timeoutDecision,
+      isDefault: this._isDefault,
+      isAsync: this._asyncApprovalEnabled,
+      users: this._approverUserIds,
+      teams: this._approverTeamIds,
+      closeOnDecline: this._closeOnDecline,
+      required: this._approvalsRequired,
+      aiModel: this._aiModel,
+      aiGuidelines: this._aiGuidelines,
+      aiConfidence: this._aiConfidenceThreshold,
+      aiFallback: this._aiFallbackBehavior,
+      escalation: this._escalationWorkflowId,
+      channel: this._channel,
+      slackId: this._slackId,
+      slackChannel: this._slackChannel,
+      slackDms: this._slackDms,
+      // Named so that the draft store leaves it out and says so.
+      webhook_url:
+        this._webhookUrl === this.savedWebhook ? undefined : this._webhookUrl,
+      base: this.base,
+    }),
+    // Inside another form, that form is the one to return to.
+    address: () =>
+      location.pathname === '/console/inbox/approval-routes'
+        ? location.pathname +
+          '?edit_workflow=' +
+          encodeURIComponent(this.policy?.id ?? 'new')
+        : '',
+  });
   private directoryLoad = 0;
   @state() private usersError = '';
   @state() private teamsError = '';
@@ -388,17 +484,24 @@ export class ApprovalWorkflowDialog extends LitElement {
       changedProperties.has('policy') ||
       (changedProperties.has('open') && this.open)
     ) {
+      this.draft.stop();
       this.route = undefined;
+      this.conflict = undefined;
+      this._error = null;
       this._populateForm();
       if (this.reviewed && this.initialModel) {
         this._approvalType = 'ai_driven';
         this._aiModel = this.initialModel;
       }
       if (this.open) {
+        this.base = routeFacts(this.policy);
+        this.savedWebhook = this._webhookUrl;
+        this._putBack(this.draft.begin(this.policy?.id ?? 'new'));
         void this._loadSlackConnections();
         if (changedProperties.has('open')) void this._loadData();
       }
     } else if (changedProperties.has('open')) {
+      this.draft.stop();
       this.directoryLoad++;
       this._slackLoad++;
       this._channelLoad++;
@@ -408,6 +511,102 @@ export class ApprovalWorkflowDialog extends LitElement {
   protected updated(changes: PropertyValues<this>): void {
     if (this.reviewed && this.open && changes.has('open'))
       void focusTitle(this);
+  }
+
+  private _putBack(typed?: TypedRoute): void {
+    if (!typed) return;
+    this._name = typed.name;
+    this._description = typed.description;
+    this._approvalType = typed.type;
+    this._timeoutSeconds = typed.timeout;
+    this._timeoutDecision = typed.unanswered;
+    this._isDefault = typed.isDefault;
+    this._asyncApprovalEnabled = typed.isAsync;
+    this._approverUserIds = typed.users;
+    this._approverTeamIds = typed.teams;
+    this._closeOnDecline = typed.closeOnDecline;
+    this._approvalsRequired = typed.required;
+    this._aiModel = typed.aiModel;
+    this._aiGuidelines = typed.aiGuidelines;
+    this._aiConfidenceThreshold = typed.aiConfidence;
+    this._aiFallbackBehavior = typed.aiFallback;
+    this._escalationWorkflowId = typed.escalation;
+    this._channel = typed.channel;
+    this._slackId = typed.slackId;
+    this._slackChannel = typed.slackChannel;
+    this._slackDms = typed.slackDms;
+    this.base = typed.base;
+  }
+
+  /** Forget the draft and show the route as it is saved, or an empty form. */
+  private _startOver(): void {
+    this.draft.finish();
+    this.conflict = undefined;
+    this._error = null;
+    this._populateForm();
+    this.base = routeFacts(this.policy);
+    this.draft.begin(this.policy?.id ?? 'new');
+    this.requestUpdate();
+  }
+
+  /** Whether somebody saved this route after the form opened. */
+  private async _changedElsewhere(): Promise<boolean> {
+    if (!this.policy) return false;
+    const id = this.policy.id;
+    // The review itself reports a route that cannot be read any more.
+    const saved: ApprovalWorkflow | undefined = await getApprovalWorkflow(
+      encodeURIComponent(id)
+    ).catch(() => undefined);
+    if (saved?.id !== id || this.policy?.id !== id) return false;
+    if (routeFacts(saved) === this.base) return false;
+    this.route = undefined;
+    this.conflict = saved;
+    return true;
+  }
+
+  private _renderConflict(): unknown {
+    const saved = this.conflict;
+    if (!saved) return '';
+    const answer = (value?: string): string =>
+      value === 'approve' ? 'Approve' : 'Deny';
+    const people = (users?: string[], teams?: string[]): string =>
+      `${users?.length ?? 0} people, ${teams?.length ?? 0} teams`;
+    return savedBesideDraft({
+      what: 'route',
+      rows: [
+        ['Name', saved.name, this._name],
+        [
+          'Description',
+          saved.description || 'None',
+          this._description || 'None',
+        ],
+        [
+          'Timeout',
+          duration(saved.timeout_seconds || 300),
+          duration(this._timeoutSeconds),
+        ],
+        [
+          'If nobody answers',
+          answer(saved.timeout_decision),
+          answer(this._timeoutDecision),
+        ],
+        [
+          'Approvers',
+          people(saved.approver_user_ids, saved.approver_team_ids),
+          people(this._approverUserIds, this._approverTeamIds),
+        ],
+      ],
+      keep: () => {
+        this.base = routeFacts(saved);
+        this.conflict = undefined;
+        void focusTitle(this);
+      },
+      useSaved: () => {
+        this.policy = saved;
+        this._startOver();
+        void focusTitle(this);
+      },
+    });
   }
 
   private async _loadData(): Promise<void> {
@@ -722,7 +921,9 @@ export class ApprovalWorkflowDialog extends LitElement {
           revision: this.route?.revision,
         };
         if (!this.route) {
+          if (await this._changedElsewhere()) return;
           this.route = await send<Destination>('/routing', body);
+          this.draft.stepped();
           await this.updateComplete;
           this.renderRoot
             .querySelector<HTMLElement>('.routing-preview h3')
@@ -743,10 +944,19 @@ export class ApprovalWorkflowDialog extends LitElement {
           composed: true,
         })
       );
+      this.draft.finish();
       this._handleClose();
-    } catch (error: any) {
-      this.route = undefined;
-      this._error = error.message || 'Failed to save approval route';
+    } catch (error) {
+      this._error = failureText(
+        error,
+        !this.reviewed || !!this.route,
+        'Could not save the approval route.'
+      );
+      // Without an answer the review still holds. A refusal needs a new one.
+      if (!gotNoAnswer(error)) {
+        this.route = undefined;
+        if (this.reviewed) await this._changedElsewhere();
+      }
     } finally {
       this._loading = false;
     }
@@ -1290,8 +1500,17 @@ DENY if:
               : 'Create approval route'
         }
         ?open=${this.open}
-        @sl-request-close=${this._handleClose}
+        @sl-request-close=${(event: Event) => {
+          if (event.target !== event.currentTarget) return;
+          if (this._loading || this.draft.isStray(event)) {
+            event.preventDefault();
+            return;
+          }
+          this.draft.setAside();
+          this._handleClose();
+        }}
       >
+        ${this.draft.notice(() => this._startOver())} ${this._renderConflict()}
         ${
           this._error
             ? html`
@@ -1474,8 +1693,14 @@ DENY if:
         <div slot="footer" class="dialog-footer">
           <sl-button
             @click=${() => {
-              if (this.route) this.route = undefined;
-              else this._handleClose();
+              if (this.route) {
+                this.route = undefined;
+                this.draft.stepped();
+                void focusTitle(this);
+              } else {
+                this.draft.finish();
+                this._handleClose();
+              }
             }}
             >${this.route ? 'Back' : 'Cancel'}</sl-button
           >
@@ -1483,7 +1708,7 @@ DENY if:
             variant="primary"
             @click=${this._handleSave}
             ?loading=${this._loading}
-            ?disabled=${this._capabilitiesLoading || !this._isFormValid()}
+            ?disabled=${this._capabilitiesLoading || !!this.conflict || !this._isFormValid()}
           >
             ${this.reviewed ? (this.route ? 'Save route' : 'Review routing') : this.policy ? 'Save Changes' : 'Create route'}
           </sl-button>

@@ -13,6 +13,8 @@ import type { ConsolePager } from '../../../console-paging';
 import { isNewConsole } from '../../../utils/console-preferences';
 import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/chat-setup-wizard';
+import { mounted } from '../../../components/agent-fill';
+import type { FormRequest } from '../../../services/console-form';
 import {
   createFlow,
   getAccountAgents,
@@ -682,11 +684,25 @@ export class ChatConnectionsView extends LitElement {
     });
   }
 
+  /** Open Connect chat for the person once their access is known. */
+  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
+    if (id !== 'chat.connect') return;
+    const ready = await mounted(() => (this.loading ? null : this));
+    if (!ready || signal.aborted || !this.isConnected || !this.canManage)
+      return;
+    this.showForm = true;
+    signal.addEventListener('abort', () => (this.showForm = false), {
+      once: true,
+    });
+    await this.updateComplete;
+  }
+
   private connectSlack =
     new URLSearchParams(location.search).get('connect') === 'slack';
 
   private renderForm() {
     return html`<chat-setup-wizard
+      data-agent-form="chat.connect"
       .provider=${this.connectSlack ? 'slack' : ''}
       @chat-connection-created=${(
         event: CustomEvent<ChatConnection & { replaced_connection_id?: string }>

@@ -174,6 +174,71 @@ describe('Grouped extension decisions', () => {
     button(root, label).click();
     await nextFrame();
   }
+  it('tints every state in the directory, a denied one too', async () => {
+    const rows = [
+      ['approved', false],
+      ['approved', true],
+      ['unapproved', false],
+      ['content_changed', false],
+      ['unknown', false],
+    ].map(([effective_state, legacy], i) => ({
+      ...key,
+      id: 'row' + i,
+      name: 'Lookup ' + i,
+      decidable: true,
+      revision: 3,
+      effective_state,
+      legacy,
+      device_count: 1,
+      installations: 1,
+    }));
+    const base = page().body as (c: RecordedCall) => unknown;
+    api = mockApi({
+      routes: [
+        {
+          path: directory,
+          body: (call: RecordedCall) => {
+            const body = base(call) as Record<string, unknown>;
+            return (body.items as unknown[])?.length === 50
+              ? { items: rows, nextCursor: null }
+              : body;
+          },
+        },
+      ],
+    });
+    const el = await fixture(
+      html`<extension-directory
+        .session=${session}
+        address=${inventory + '?state=all'}
+      ></extension-directory>`
+    );
+    // The theme's tones, which this page does not load.
+    for (const tone of ['neutral', 'primary', 'success', 'warning', 'danger'])
+      (el as HTMLElement).style.setProperty(
+        `--sl-color-${tone}-500`,
+        'rgb(120, 40, 200)'
+      );
+    const pills = (): Element[] => {
+      const found: Element[] = [];
+      const walk = (root: ParentNode): void =>
+        root.querySelectorAll('*').forEach((node) => {
+          if (node.localName === 'sl-badge') found.push(node);
+          if (node.shadowRoot) walk(node.shadowRoot);
+        });
+      walk(el.shadowRoot!);
+      return found;
+    };
+    await waitUntil(() => pills().length >= rows.length);
+    await nextFrame();
+    for (const pill of pills()) {
+      const base = pill.shadowRoot!.querySelector('[part~=base]')!;
+      const colour = getComputedStyle(base).backgroundColor;
+      expect(colour, pill.textContent!.trim()).to.match(/[/,] *0?\.16\)$/);
+    }
+    expect(
+      pills().some((pill) => pill.getAttribute('variant') === 'danger')
+    ).to.equal(true);
+  });
   it('limits Inbox approval to the routed bytes and preserves scoped review on save', async () => {
     api = mockApi({
       routes: [
@@ -433,6 +498,18 @@ describe('Grouped extension decisions', () => {
         address=${inventory}
       ></extension-directory>`
     );
+    await waitUntil(() => !!find(el.shadowRoot!, 'Review all 212 together'));
+    // Agents and Devices count the first part only, so the strip names both.
+    const strip = el.shadowRoot!.querySelector('.notice')!;
+    expect(strip.textContent!.replace(/\s+/g, ' ')).to.contain(
+      '212 extensions need a decision: 211 on devices, 1 seen only in reports.'
+    );
+    expect(
+      [...strip.querySelectorAll('span a')].map((a) => a.getAttribute('href'))
+    ).to.deep.equal([
+      inventory + '?state=waiting_on_devices',
+      inventory + '?state=waiting_reported',
+    ]);
     await click(el.shadowRoot!, 'Review all 212 together');
     await waitUntil(() =>
       el
@@ -665,6 +742,8 @@ describe('Grouped extension decisions', () => {
     const notice = root.querySelector('.notice')!;
     const links = [...notice.querySelectorAll('a')];
     const expected = [
+      inventory + '?state=waiting_on_devices',
+      inventory + '?state=waiting_reported',
       '/console/agents/extensions/claude_code/skill/lookup?review=1',
       '/console/devices/' + 'b'.repeat(64) + '?tab=evidence',
     ];

@@ -173,6 +173,8 @@ def test_owner_refresh(case: str) -> None:
         text="example turn",
         answer="example update",
         status="pending",
+        created_at=None,
+        agent_usage=None,
     )
     state: dict[str, object] = {
         "history_flow_id": None if case == "rollout" else flow,
