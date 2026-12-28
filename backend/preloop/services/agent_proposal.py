@@ -1,7 +1,9 @@
 """Let the agent store a private draft of a public issue, and nothing more.
 
 The draft goes through the same scan, signature and review as one the person
-writes. No tool of the agent can confirm it, and this module contacts nobody.
+writes. The agent may add that the gap looks small enough for a pull request.
+Whether one is prepared is the person's choice in the review. No tool of the
+agent can confirm anything, and this module contacts nobody.
 """
 
 from typing import Any
@@ -23,6 +25,7 @@ def propose(
     turn: int,
     title: str,
     description: str,
+    implement: bool = False,
 ) -> dict[str, Any]:
     """Store one draft for the person to read, change, submit or discard.
 
@@ -33,6 +36,9 @@ def propose(
         turn: The admitted turn number.
         title: The proposed title, one line.
         description: The proposed text.
+        implement: The agent judges the gap small and clear enough that a
+            pull request could implement it. The review then offers one
+            beside the issue.
 
     Returns:
         That a draft exists, and how much of it the person has to look at.
@@ -48,15 +54,21 @@ def propose(
         )
     try:
         state = contribution_run.access(db, user, conversation_id)
+        # The agent's drafts count against the person's day like their own.
+        contribution_run.room(db, user)
         row = models.Contribution(
             id=uuid4(),
             account_id=user.account_id,
             user_id=user.id,
             conversation_id=conversation_id,
             status="draft",
-            review={"private_run": None, "prepared_by": "agent"},
+            review={
+                "private_run": None,
+                "prepared_by": "agent",
+                "suggested": "pull" if implement else None,
+            },
         )
-        # An issue the person submits needs no publisher, funding or runner.
+        # A draft is an issue. Nothing is published, funded or run here.
         contribution_run.preview(
             db,
             user,
@@ -65,7 +77,6 @@ def propose(
             contribution_run.Resources(),
             " ".join(title.split()),
             description,
-            False,
             "issue",
         )
     except HTTPException as exc:
@@ -83,6 +94,6 @@ def propose(
         "names_to_decide": findings[1],
         "note": (
             "Only the person can see the draft. They review it, change it and "
-            "submit it on GitHub themselves. Nothing was published."
+            "decide whether it is published. Nothing was published."
         ),
     }

@@ -1039,6 +1039,10 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270311_audit_identity",
         # One new table and an index on the small monthly ledger.
         "20270312_allowance_notice",
+        # One constant-default switch on the agent settings, and two nullable
+        # moments with three partial indexes on the small table of
+        # contributions; no existing row changes and nothing is dropped.
+        "20270313_publish_as_person",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

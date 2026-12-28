@@ -1052,6 +1052,44 @@ async def test_agent_can_only_store_a_private_proposal(
 
 
 @pytest.mark.asyncio
+async def test_agent_may_suggest_a_change_and_starts_nothing(
+    public: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent can say a gap looks small. Only the person can act on it."""
+    calls = _silent(monkeypatch)
+    row = _open(public, "Can Preloop record my phone calls?")
+    _issues(public, "Something else")
+    await _not_found(public)
+    stored = await public.tool(
+        PROPOSE,
+        title="Record calls",
+        description="Keep the audio of a telephone call.",
+        implement=True,
+    )
+    assert stored["status"] == "draft_stored"
+    assert "Nothing was published" in stored["note"]
+    draft_id = public.events().json()["contribution_draft"]
+    draft = public.rig.client.get(f"/api/v1/contribution/{draft_id}").json()
+    # Still a private draft of an issue. Nothing is confirmed, run or funded.
+    assert draft["status"] == "draft" and draft["kind"] == "issue"
+    assert draft["suggested"] == "pull" and draft["prepared_by"] == "agent"
+    assert draft["path"] == "browser" and draft["funding"]["blocked"] is None
+    assert draft["change"] is None and draft["authorization"] is None
+    # The agent has no way to turn its suggestion into a run or a publication.
+    for step in ("confirm", "cancel"):
+        for send in (public.call, public.script):
+            with pytest.raises(ToolError):
+                await send(
+                    f"{step}_contribution_api_v1_contribution_drafts__request_id__"
+                    f"{step}_post",
+                    path={"request_id": draft_id},
+                    body={"revision": draft["revision"]},
+                )
+    assert public.rig.client.get(f"/api/v1/contribution/{draft_id}").json() == draft
+    assert calls == [] and row.turns == 1
+
+
+@pytest.mark.asyncio
 async def test_verdict_leaves_a_record_with_its_capabilities(
     desk: Desk,  # noqa: F811
 ) -> None:
@@ -1407,6 +1445,19 @@ def test_a_need_in_the_persons_words_carries_the_facts_without_a_card(
     # Later turns carry the facts only when the person asks what to do.
     desk.say("And post the result to our channel.")
     assert _sent(desk) == "And post the result to our channel."
+
+
+def test_an_answer_never_passes_on_a_code_to_enter_at_github(
+    desk: Desk,  # noqa: F811
+) -> None:
+    """Such a code is only ever shown in the console's publishing dialog."""
+    _open(desk, "How do I publish this?")
+    relayed = "Open https://github.com/login/device and enter WDJB-MJHT."
+    for finished in (False, True):
+        read = _finish(desk, relayed, finished=finished)
+        assert read == agent_answer.DEVICE_CODE
+        assert "WDJB" not in read
+    assert "only ever shown" in agent_answer.DEVICE_CODE
 
 
 def test_facts_that_cannot_be_read_never_stop_the_message(

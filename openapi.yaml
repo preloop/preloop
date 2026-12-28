@@ -38787,8 +38787,8 @@ paths:
       tags:
       - Preloop agent
       summary: Edit Contribution
-      description: Require a fresh preview for any changed title, body, destination
-        or credit.
+      description: Require a fresh preview for any changed title, text, path or kept
+        name.
       operationId: edit_contribution_api_v1_contribution_drafts__request_id__put
       security:
       - bearerAuth: []
@@ -38841,7 +38841,12 @@ paths:
       tags:
       - Preloop agent
       summary: Cancel Contribution
-      description: Discard private text and make the reviewed revision unusable.
+      description: 'Discard private text and make the reviewed revision unusable.
+
+
+        While GitHub waits for the person''s code, cancelling only stops the wait:
+
+        the approved text or change stays for another try.'
       operationId: cancel_contribution_api_v1_contribution_drafts__request_id__cancel_post
       security:
       - bearerAuth: []
@@ -39047,7 +39052,15 @@ paths:
       tags:
       - Preloop agent
       summary: Check Contribution
-      description: Reconcile an accepted operation, never create another one.
+      description: 'Continue or reconcile an accepted operation, never create another
+        one.
+
+
+        While GitHub waits for the person''s code, each check from the tab that
+
+        asked for it asks GitHub once. When the code was entered, the same check
+
+        publishes and reads back. A check from anywhere else only reads.'
       operationId: check_contribution_api_v1_contribution__request_id__check_post
       security:
       - bearerAuth: []
@@ -63514,6 +63527,11 @@ components:
           type: array
           uniqueItems: true
           title: Tools
+        publish:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Publish
       additionalProperties: false
       type: object
       required:
@@ -79919,17 +79937,20 @@ components:
           maxLength: 12000
           minLength: 1
           title: Description
-        credit:
-          type: boolean
-          title: Credit
-          default: false
         kind:
           type: string
           enum:
           - pull
           - issue
           title: Kind
-          default: pull
+          default: issue
+        via:
+          type: string
+          enum:
+          - browser
+          - person
+          title: Via
+          default: browser
         keep:
           items:
             type: string
@@ -79938,6 +79959,16 @@ components:
           type: array
           maxItems: 200
           title: Keep
+        login:
+          anyOf:
+          - type: string
+            maxLength: 40
+          - type: 'null'
+          title: Login
+        other_account:
+          type: boolean
+          title: Other Account
+          default: false
         conversation_id:
           type: string
           format: uuid
@@ -80134,17 +80165,20 @@ components:
           maxLength: 12000
           minLength: 1
           title: Description
-        credit:
-          type: boolean
-          title: Credit
-          default: false
         kind:
           type: string
           enum:
           - pull
           - issue
           title: Kind
-          default: pull
+          default: issue
+        via:
+          type: string
+          enum:
+          - browser
+          - person
+          title: Via
+          default: browser
         keep:
           items:
             type: string
@@ -80153,6 +80187,16 @@ components:
           type: array
           maxItems: 200
           title: Keep
+        login:
+          anyOf:
+          - type: string
+            maxLength: 40
+          - type: 'null'
+          title: Login
+        other_account:
+          type: boolean
+          title: Other Account
+          default: false
       additionalProperties: false
       type: object
       required:

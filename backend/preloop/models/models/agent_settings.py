@@ -3,7 +3,7 @@
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, Numeric
+from sqlalchemy import ForeignKey, Numeric, false
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -25,3 +25,6 @@ class AgentSettings(Base):
     tools: Mapped[list[str]] = mapped_column(JSONB)
     held: Mapped[list[str]] = mapped_column(JSONB)
     revision: Mapped[int] = mapped_column(default=0)
+    # People of this account may publish to the public Preloop repository under
+    # their own GitHub name. Each publication still needs their approval.
+    publish: Mapped[bool] = mapped_column(default=False, server_default=false())

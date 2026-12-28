@@ -19,9 +19,9 @@ closed counters join the existing audit hash chain. Session-end lifecycle writes
 are idempotent. See [refusal counters and chain sealing](docs/architecture/security.md#refusal-counters-and-chain-sealing).
 
 The console keeps contribution consent and delivery evidence in a private
-journal. The API execution monitor reads local host observations for confirmed
-requests. The default installation supplies no publisher or observation
-authority. See the [contribution host contract](TESTING.md#contribution-host-contract).
+journal. Where publishing is turned on, an approved issue or pull request is
+published under the person's own GitHub name. See
+the [private console agent](docs/architecture/flows.md#private-console-agent).
 
 ## High-Level Architecture
 

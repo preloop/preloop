@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Preloop agent: publish an issue or a pull request to Preloop under your own
+  GitHub name. When something you need is missing, the agent drafts a public
+  issue in the conversation. You review the exact title and text, enter a short
+  code on GitHub, and the issue is opened as you. A pull request takes two
+  approvals: the first starts a run with a quoted cost ceiling, the second
+  shows every changed file before anything is public. A missing fork or app
+  installation is shown as a step with a link. Publishing is off until the
+  operator sets `PRELOOP_AGENT_PUBLISH=true` and an account administrator
+  turns on **Publish to Preloop as me**; until then an issue opens GitHub's
+  own form as before. A pull request also needs a runner installed by the
+  host. `PRELOOP_CONTRIBUTIONS_REPOSITORY` chooses the destination. The review
+  asks for the GitHub name you publish under, and nothing is published unless
+  GitHub confirms that account. Publishing under another account than last
+  time is confirmed in the review. The code to enter is shown only in the tab
+  that approved. Every changed file has to be opened before the second
+  approval, and a change in line endings or the final line break is said in
+  words. If GitHub opens something that cannot be confirmed as what you
+  approved, the console links it with a warning. An operator can set
+  `PRELOOP_CONTRIBUTIONS_READ_TOKEN`, a read-only token for public data, for
+  the reads that follow a publication.
 - **Spend > Built-in allowance** shows what is used of the allowance for
   built-in models, where it went by source, kind, flow, person, model and day,
   and how to continue with credit or your own model. Home, Spend, Models and the
@@ -278,6 +298,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agent's response.
 
 ### Changed
+
+- Preloop agent: a contribution is always published by the person. The shared
+  publishing account, its credit line and its monthly allowance are gone. The
+  limits are per person: one open pull request, two runs a day and three
+  published issues a week. The state of a published issue or pull request is
+  read from GitHub's public data. Hosts that embed the API supply a runner
+  through the contribution host contract in `TESTING.md`; the earlier publisher
+  interface is removed.
 
 - New console: what you type into a rule, agent, approval route, budget, server
   connection or the account settings is kept in this browser tab. Escape, a

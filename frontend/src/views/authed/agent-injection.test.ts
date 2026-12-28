@@ -290,6 +290,56 @@ describe('Hosted agent owner controls', () => {
     expect(root.textContent).to.include('Agent settings saved');
     expect(fetch.callCount).to.equal(3);
   });
+  it('offers the publishing switch only where the operator allows it, off by default', async () => {
+    const root = await mount();
+    await waitUntil(() => !!root.querySelector('[data-settings]'));
+    root.querySelector<HTMLElement>('[data-settings]')!.click();
+    await nextFrame();
+    expect(root.querySelector('[data-testid=agent-publish]')).to.be.null;
+    root.querySelector('dialog')!.close();
+    Object.assign(state, { publish_offered: true, publish_enabled: false });
+    read = async () =>
+      response({
+        ...state,
+        publish_enabled:
+          (state as { publish?: boolean }).publish ??
+          (state as { publish_enabled?: boolean }).publish_enabled,
+      });
+    const again = await mount();
+    await waitUntil(() => !!again.querySelector('[data-settings]'));
+    again.querySelector<HTMLElement>('[data-settings]')!.click();
+    await nextFrame();
+    const dialog = again.querySelector('dialog')!;
+    const box = dialog.querySelector<HTMLInputElement>(
+      '[data-testid=agent-publish]'
+    )!;
+    expect(box.checked).to.be.false;
+    expect(box.parentElement!.textContent).to.include(
+      'under their own GitHub name'
+    );
+    box.click();
+    const submit = (): void =>
+      dialog.querySelector<HTMLElement>('[data-save]')!.click();
+    submit();
+    await nextFrame();
+    // The review names the change before anything is written.
+    expect(writes).to.have.length(0);
+    expect(dialog.textContent).to.include('Publish to Preloop as me');
+    expect(dialog.textContent).to.include(
+      'Each person approves the exact text or change first'
+    );
+    submit();
+    await waitUntil(() => !dialog.open);
+    expect(writes).to.deep.equal([
+      {
+        revision: 'first',
+        daily_usd: '1',
+        enabled: true,
+        tools: ['preloop_find_operations'],
+        publish: true,
+      },
+    ]);
+  });
   for (const source of ['own', 'built_in'])
     it(`${source === 'own' ? 'turns on without a cap for' : 'still needs a cap for'} the ${source} model`, async () => {
       Object.assign(state, {
