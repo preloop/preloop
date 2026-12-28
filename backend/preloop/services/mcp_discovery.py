@@ -127,6 +127,32 @@ def search_tools(
     Returns:
         One page in both text and structured MCP representations.
     """
+    results = rank_tools(search, tools, servers, builtin_server)
+    end = search.offset + PAGE_SIZE
+    page = {
+        "tools": [
+            {
+                "name": tool.name,
+                "server": server,
+                "description": tool.description or "",
+                "inputSchema": tool.parameters,
+            }
+            for tool, server in results[search.offset : end]
+        ],
+        "next_offset": end if end < len(results) else None,
+    }
+    return ToolResult(content=json.dumps(page), structured_content=page)
+
+
+def rank_tools(
+    search: SearchTools,
+    tools: list[Tool],
+    servers: dict[str, str],
+    builtin_server: str,
+    *,
+    suggest: bool = True,
+) -> list[tuple[Tool, str]]:
+    """Rank the supplied visible tools before applying presentation-specific paging."""
     query = search.query.strip().casefold()
     terms = {_stem(word) for word in _words(search.query)}
     matches = []
@@ -144,7 +170,8 @@ def search_tools(
         words, stems = server_words[server]
         coverage = sum(term in found.stems or term in stems for term in terms)
         if terms and not coverage and name != query:
-            suggestions.append((found.words | words, tool, server))
+            if suggest:
+                suggestions.append((found.words | words, tool, server))
             continue
         # A domain tool outranks a DNS tool with a domain parameter.
         name_hits = len(terms & found.name_stems)
@@ -168,17 +195,4 @@ def search_tools(
             )
         )
         results = [(tool, server) for _, tool, server in suggestions[:PAGE_SIZE]]
-    end = search.offset + PAGE_SIZE
-    page = {
-        "tools": [
-            {
-                "name": tool.name,
-                "server": server,
-                "description": tool.description or "",
-                "inputSchema": tool.parameters,
-            }
-            for tool, server in results[search.offset : end]
-        ],
-        "next_offset": end if end < len(results) else None,
-    }
-    return ToolResult(content=json.dumps(page), structured_content=page)
+    return results
