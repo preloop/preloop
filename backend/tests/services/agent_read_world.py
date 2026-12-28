@@ -116,6 +116,7 @@ NOT_EXERCISED: dict[str, str] = {
     "flows/review-setup/coverage": "needs a repository with working hooks",
     "issues/{issue_id}/comments": _TRACKER,
     "issues/{issue_id}/lifecycle": _TRACKER,
+    "mcp-servers/{server_id}/rest-api": "the seeded server is not a REST API",
     "policies/access-directory": "access rules are a plugin feature, off here",
     "projects/{project_id}/pull-requests": _TRACKER,
     "projects/{project_id}/readiness-policy": (

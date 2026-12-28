@@ -590,6 +590,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Built-in tools and external MCP servers',
       'Policy proposals and replay',
       'Blocking and async approval',
+      'REST APIs as tools',
       'MCP Implementation',
       'Dynamic Tool Filtering',
       'Session search tool',
@@ -605,7 +606,6 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Flow state',
       'CI health collector',
       'Current flow definitions and change proposals',
-      'Inbound OAuth client connections',
     ],
     excerpt:
       'Preloop exposes one MCP endpoint to AI clients and evaluates policy before any tool call reaches the underlying tool. The first half of this page is for users connecting a client; the second half ("MCP Implementation")…',
@@ -1018,6 +1018,23 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     ],
     excerpt:
       'Add external MCP servers to Preloop and wrap their tools with approval routes.',
+  },
+  {
+    title: 'REST APIs',
+    section: 'Governance and approvals',
+    url: 'https://docs.preloop.ai/guide/tools/rest-api/',
+    headings: [
+      'Add an API',
+      'Reads, writes and Read-only',
+      'Authentication',
+      'What Preloop sends and returns',
+      'When the document changes',
+      'Private networks',
+      'Policy as code',
+      'Command line',
+    ],
+    excerpt:
+      'Add an API that has no MCP server. Preloop calls the API itself, and each operation you select becomes a tool. Agents see it in tools/list and call it with tools/call, like a tool of an MCP server. Access rules,…',
   },
   {
     title: 'Upstream connection modes',

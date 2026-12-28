@@ -117,10 +117,13 @@ def describe_mcp_connection_error(exc: BaseException) -> str:
     cause = _unwrap_exception_group(exc)
     from preloop.services.upstream_mcp_oauth import OAuthError
     from preloop.models.crud.upstream_mcp_oauth import OAuthContextError
+    from preloop.services.rest_api.errors import RestApiError, RestApiUnreachableError
 
     if isinstance(
         cause,
         (
+            RestApiError,
+            RestApiUnreachableError,
             OAuthError,
             OAuthContextError,
             MCPAuthenticationError,
@@ -456,6 +459,7 @@ class MCPClient:
         self._session: Optional[ClientSession] = None
         self._exit_stack: Optional[AsyncExitStack] = None
         self._connected = False
+        self.server_id: UUID | None = None
         self.connection_server_id: UUID | None = None
         self.connection_version: int | None = None
         self.grant_revision: UUID | None = None
@@ -1001,6 +1005,17 @@ class MCPClient:
         )
 
 
+def _client_class(transport: str) -> type[MCPClient]:
+    """Choose how a server is reached: an MCP session or plain HTTP requests."""
+    from preloop.models.schemas.rest_api import REST_TRANSPORT
+
+    if transport != REST_TRANSPORT:
+        return MCPClient
+    from preloop.services.rest_api.client import RestApiClient
+
+    return RestApiClient
+
+
 class MCPClientPool:
     """Pool of MCP clients for external servers.
 
@@ -1097,13 +1112,14 @@ class MCPClientPool:
                 del self._clients[key]
 
             # Create and connect new client
-            client = MCPClient(
+            client = _client_class(transport)(
                 url=url,
                 auth_type=auth_type,
                 auth_config=auth_config,
                 transport=transport,
             )
             client.config_fingerprint = fingerprint
+            client.server_id = UUID(server_id) if transport == "rest-api" else None
             client.connection_id = UUID(connection_id) if connection_id else None
             client.connection_server_id = UUID(server_id) if connection_id else None
             client.connection_version = connection_version

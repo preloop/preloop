@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import (
     AfterValidator,
+    BaseModel,
     ConfigDict,
     Field,
     field_serializer,
@@ -32,6 +33,7 @@ NON_SECRET_AUTH_CONFIG_KEYS = frozenset(
         "token_endpoint_auth_method",
         "client_id",
         "expires_at",
+        "key_in",
         "key_name",
         "registration_endpoint",
         "scope",
@@ -216,7 +218,10 @@ class MCPServerBase(RouteFields):
     )
     auth_type: Optional[str] = Field(
         "none",
-        description="Authentication type: 'none', 'bearer', 'api_key', 'oauth'",
+        description=(
+            "Authentication type: 'none', 'bearer', 'api_key', 'oauth', or "
+            "'basic' for a REST API"
+        ),
     )
     auth_config: Optional[Dict[str, Any]] = Field(
         None,
@@ -379,8 +384,21 @@ ConnectionState = Literal[
 ]
 
 
+class RestApiSummary(BaseModel):
+    """State of a REST API service, for server lists."""
+
+    read_only: bool
+    pending_review: int = Field(
+        description="New, changed and removed operations that wait for a review."
+    )
+
+
 class MCPServerResponse(MCPServerBase):
     """Schema for MCP server response."""
+
+    rest_api: RestApiSummary | None = Field(
+        None, description="Only for a REST API service (transport 'rest-api')."
+    )
 
     @field_validator("agent_key_header", mode="before")
     @classmethod

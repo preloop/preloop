@@ -1389,6 +1389,16 @@
   mcp_oauth_client_metadata_api_v1_mcp_servers_oauth_client_json_get closed
 - P POST /api/v1/mcp-servers/probe-auth
   probe_auth_api_v1_mcp_servers_probe_auth_post
+- P POST /api/v1/mcp-servers/rest-api
+  create_rest_api_api_v1_mcp_servers_rest_api_post
+- P POST /api/v1/mcp-servers/rest-api/preview
+  preview_rest_api_api_v1_mcp_servers_rest_api_preview_post
+- R GET /api/v1/mcp-servers/{server_id}/rest-api
+  read_rest_api_api_v1_mcp_servers__server_id__rest_api_get content
+- P PUT /api/v1/mcp-servers/{server_id}/rest-api
+  review_rest_api_api_v1_mcp_servers__server_id__rest_api_put
+- P POST /api/v1/mcp-servers/{server_id}/rest-api/refresh
+  refresh_rest_api_api_v1_mcp_servers__server_id__rest_api_refresh_post
 - H POST /api/v1/mcp-servers/reviewed/create
   create_reviewed_mcp_server_api_v1_mcp_servers_reviewed_create_post
 - R GET /api/v1/me/effective-access

@@ -38,6 +38,7 @@ from preloop.api.permission_dependencies import permission_checked
 from preloop.models.crud import (
     crud_account,
     crud_mcp_server,
+    crud_rest_api,
     tool_inventory,
     tool_sets,
     upstream_connections,
@@ -70,12 +71,14 @@ from preloop.services.upstream_mcp_oauth import (
     request_tokens,
 )
 from preloop.services import tool_outcomes
+from preloop.services.rest_api.errors import RestApiError
 from preloop.utils.secret_scrubbing import scrub_secrets
 
 from preloop.models.schemas.mcp_server import (
     ConnectionState,
     MCPServerCreate,
     MCPServerResponse,
+    RestApiSummary,
     MCPServerUpdate,
     ReviewedMCPServerCreate,
     ReviewedMCPServerUpdate,
@@ -85,6 +88,8 @@ from preloop.models.crud.mcp_server import (
     unreachable_since,
     ConnectionReviewRequiredError,
     MCPServerAuthConfigError,
+    check_rest_settings,
+    is_rest,
 )
 from preloop.models.crud.mcp_tool_references import MCPReferenceConflictError
 from preloop.models.schemas.mcp_tool import MCPToolResponse
@@ -203,6 +208,16 @@ def _create_mcp_server(
 ) -> MCPServerResponse:
     """Check local constraints before sending credentials, then recheck under lock."""
     ensure_permission_in_oss(db, current_user, "create_mcp_servers")
+    if is_rest(server_data.transport):
+        raise HTTPException(
+            422, "Add a REST API with POST /api/v1/mcp-servers/rest-api."
+        )
+    try:
+        check_rest_settings(
+            server_data.transport, server_data.auth_type, server_data.auth_config
+        )
+    except MCPServerAuthConfigError as invalid:
+        raise HTTPException(422, str(invalid)) from None
     logger.info(
         f"Account {current_user.account_id} creating MCP server: {server_data.name} "
         f"(auth_type={server_data.auth_type!r})"
@@ -1288,6 +1303,9 @@ def list_mcp_servers(
         creators = crud_mcp_server.creators(
             db, account_id=current_user.account_id, server_ids=[s.id for s in servers]
         )
+        rest_apis = crud_rest_api.summaries(
+            db, server_ids=[s.id for s in servers if is_rest(s.transport)]
+        )
         rows: List[SharedResourceRead | MCPServerResponse] = [
             *[
                 _server_response(
@@ -1298,6 +1316,7 @@ def list_mcp_servers(
                     states=states,
                     added_by=creators.get(str(server.id)),
                     member_states=member_states,
+                    rest_apis=rest_apis,
                 )
                 for server in servers
             ],
@@ -1389,6 +1408,7 @@ def _server_response(
     states: dict[UUID, ConnectionState | None] | None = None,
     added_by: str | None = None,
     member_states: dict[UUID, upstream_connections.SignIn] | None = None,
+    rest_apis: dict[UUID, tuple[bool, int]] | None = None,
 ) -> MCPServerResponse:
     """Server response with its tool-collision warnings (#1135).
 
@@ -1397,6 +1417,16 @@ def _server_response(
     """
     response = MCPServerResponse.model_validate(server)
     response.added_by = added_by
+    if is_rest(server.transport):
+        summary = (
+            rest_apis
+            if rest_apis is not None
+            else crud_rest_api.summaries(db, server_ids=[server.id])
+        ).get(server.id)
+        if summary:
+            response.rest_api = RestApiSummary(
+                read_only=summary[0], pending_review=summary[1]
+            )
     if member_states is None:
         member_states = _member_states(db, [server], current_user)
     if personal := member_states.get(server.id):
@@ -1856,8 +1886,20 @@ async def scan_mcp_server(
             f"Scan complete for MCP server {server_id}: {len(tools)} tools discovered"
         )
 
+        message = f"Scan completed successfully. Discovered {len(tools)} tools."
+        if is_rest(server.transport):
+            pending = crud_rest_api.summaries(db, server_ids=[server.id])
+            waiting = pending.get(server.id, (True, 0))[1]
+            message = (
+                f"Read the OpenAPI document. {len(tools)} operations are published."
+                + (
+                    f" {waiting} new, changed or removed operations wait for a review."
+                    if waiting
+                    else ""
+                )
+            )
         return {
-            "message": f"Scan completed successfully. Discovered {len(tools)} tools.",
+            "message": message,
             "tool_count": str(len(tools)),
             "server_id": str(server_id),
             "scanned_at": server.last_scan_at,
@@ -1866,6 +1908,11 @@ async def scan_mcp_server(
 
     except HTTPException:
         raise
+    except RestApiError as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"{error} The published operations stay as they are.",
+        ) from None
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
