@@ -88,6 +88,7 @@ import { type Tool } from './tool-card';
 import type { McpDefault } from '../types';
 import { statusBadge, type StatusTone } from '../utils/status-badge';
 import './connect-server';
+import './code-protection-preview';
 import './ask-for-server';
 import './server-asks';
 import { forgetServerRequest } from '../utils/server-requests';
@@ -254,7 +255,24 @@ export class InspectTool extends LitElement {
         ${this.error ? html`<p role="alert">Could not load these checks. <sl-button size="small" @click=${this.read}>Retry</sl-button></p>` : nothing}
         ${
           detail
-            ? html`<tool-list-item
+            ? html`${
+                  detail.inspection_profile && !this.tool.shared && !this.error
+                    ? html` <p>
+                          ${
+                            detail.inspection_profile === 'unsupported'
+                              ? 'Whole script only. Review or block every call unless you enable compatible inspection.'
+                              : 'One decision covers the whole script. The provider runs it and controls each request.'
+                          }
+                        </p>
+                        <code-protection-preview
+                          .session=${this.session}
+                          .toolId=${this.tool.source_id + '/' + this.tool.upstream_name}
+                          .toolName=${this.tool.name}
+                          .profile=${detail.inspection_profile}
+                        ></code-protection-preview>`
+                    : nothing
+                }
+                <tool-list-item
                   expanded
                   .mcpDefault=${this.mcpDefault}
                   .detailView=${true}
@@ -288,7 +306,7 @@ export class InspectTool extends LitElement {
           @click=${() => this.renderRoot.querySelector('sl-dialog')?.hide()}
           >Close</sl-button
         >
-        ${!this.readonly && canReviewToolRule(this.session.permissions) ? html`<sl-button size="small" variant="primary" href=${ruleHref(this.tool.source_id, this.tool.name)}>Write a rule</sl-button>` : nothing}
+        ${!this.readonly && canReviewToolRule(this.session.permissions) ? html`<sl-button size="small" variant="primary" href=${ruleHref(this.tool.source_id, detail?.inspection_profile ? this.tool.source_id + '/' + this.tool.upstream_name : this.tool.name)}>${detail?.inspection_profile ? 'Protect this script tool' : 'Write a rule'}</sl-button>` : nothing}
       </footer>
     </sl-dialog>`;
   }
@@ -399,6 +417,25 @@ interface CaseLink {
   timestamp: string;
   resource_id: string;
   actor?: string;
+}
+
+/** What happened to a recorded call, from its stored status. */
+export function callOutcome(call: { action: string; status: string }): string {
+  if (
+    call.action === 'policy_require_approval' ||
+    call.status === 'pending_approval'
+  )
+    return 'Held';
+  if (
+    call.action === 'policy_deny' ||
+    ['blocked', 'deny', 'denied', 'refused', 'declined'].includes(call.status)
+  )
+    return 'Refused';
+  if (['success', 'succeeded', 'executed', 'allowed'].includes(call.status))
+    return 'Allowed';
+  return (
+    { expired: 'Expired', cancelled: 'Cancelled' }[call.status] ?? 'Failed'
+  );
 }
 
 function recentToolCall(tool: ToolRoute, cases: CaseLink[]): unknown {
@@ -587,6 +624,7 @@ export class ServerInventory extends LitElement {
     this.tools = undefined;
     this.source = undefined;
     this.caseRequest?.abort();
+    this.testing = undefined;
     this.discoveryRead?.abort();
     this.editingRead?.abort();
     this.selfError = this.discovery = this.selfState = undefined;
@@ -1704,8 +1742,8 @@ export class ServerInventory extends LitElement {
     return html`<section>
       <h2>Recent cases</h2>
       ${this.caseError ? html`<p role="alert">Could not load recent calls. <sl-button size="small" @click=${this.loadCases}>Retry</sl-button></p>` : nothing}
-      ${this.cases?.map((c) => html`<div class="line"><a href=${'/console/audit?entry=' + c.id}>${c.resource_id}</a> ${c.actor || 'Unknown actor'} · ${c.action === 'policy_require_approval' ? 'Held' : ['success', 'executed', 'allowed'].includes(c.status) && c.action === 'tool_call' ? 'Allowed' : ['blocked', 'deny', 'refused'].includes(c.status) || c.action === 'policy_deny' ? 'Refused' : 'Failed'} · ${stamp(c.timestamp)}</div>`)}
-      ${this.cases?.length === 0 ? html`<small>No calls recorded for this server.</small>` : nothing}
+      ${this.cases?.map((c) => html`<div class="line"><a href=${'/console/audit?entry=' + c.id}>${c.resource_id}</a> ${c.actor || 'Unknown actor'} · ${callOutcome(c)} · ${stamp(c.timestamp)}</div>`)}
+      ${this.cases?.length === 0 ? html`<small>No calls linked to this server. Older calls may not name their server: <a href="/console/audit">Open the audit log</a>.</small>` : nothing}
     </section>`;
   }
   private warmSets = (): void => {
@@ -1876,6 +1914,11 @@ export class ServerInventory extends LitElement {
   @state() private testing?: ToolRoute;
   private async openTest(tool: ToolRoute): Promise<void> {
     this.testing = tool;
+    if (tool.inspection_profile && !tool.shared) {
+      await this.updateComplete;
+      void focusTitle(this);
+      return;
+    }
     void import('./effective-access-preview');
     await this.updateComplete;
     void focusTitle(this);
@@ -1894,11 +1937,26 @@ export class ServerInventory extends LitElement {
       data-console-form
       label=${'Test a call · ' + tool.name}
       @sl-after-hide=${(event: Event) => {
-        if (event.target === event.currentTarget) this.testing = undefined;
+        if (event.target === event.currentTarget) {
+          this.testing = undefined;
+        }
       }}
     >
-      <p>Nothing runs. Choose who calls it to see the answer they would get.</p>
-      <effective-access-preview></effective-access-preview>
+      ${
+        tool.inspection_profile && !tool.shared
+          ? html`<code-protection-preview
+              .expanded=${true}
+              .session=${this.session}
+              .toolId=${tool.source_id + '/' + tool.upstream_name}
+              .toolName=${tool.name}
+              .profile=${tool.inspection_profile}
+            ></code-protection-preview>`
+          : html`<p>
+                Nothing runs. Choose who calls it to see the answer they would
+                get.
+              </p>
+              <effective-access-preview></effective-access-preview>`
+      }
     </sl-dialog>`;
   }
 

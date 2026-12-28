@@ -16,6 +16,7 @@ import { REST_API_PREFIX } from './api-path';
 import { currentConsoleSession } from './console-session';
 import { resetConsoleSnapshotScopes } from './utils/console-snapshot';
 import type { FlowPrecheck, PrecheckEvaluation } from './utils/flow-precheck';
+import type { ContinuationReceipt, ContinueWith } from './utils/continuation';
 import { LitElement } from 'lit';
 import { ownerConsentRequest } from './utils/owner-consent-request';
 import { withSafeIcon } from './utils/icon-name';
@@ -25,7 +26,16 @@ import { DEFAULT_SIMILARITY_THRESHOLD } from './config';
 import { PermissionError, permissionErrorFromResponse } from './permissions';
 import { ATTENTION_SUMMARY_STORAGE_KEY } from './utils/attention-summary';
 import { historyUnavailableError } from './utils/history-window';
-import { rememberSessionEnd } from './services/session-end-notice';
+import {
+  rememberLostSession,
+  rememberSessionEnd,
+  sessionEndPending,
+} from './services/session-end-notice';
+import {
+  dropAllDrafts,
+  dropForeignDrafts,
+  openFormAddress,
+} from './services/form-drafts';
 import { memberLimitMessage } from './services/plan-limit';
 import type {
   ApprovalBypass,
@@ -325,7 +335,10 @@ export async function cachedCostRead<T>(
 }
 
 export function invalidateApiCaches(reason?: 'refresh'): void {
-  if (reason !== 'refresh') setBuiltinPrefix(false);
+  if (reason !== 'refresh') {
+    setBuiltinPrefix(false);
+    dropForeignDrafts();
+  }
   resetConsoleSnapshotScopes();
   for (const reset of apiCacheResetHooks) reset(reason);
   clearCostReadCache();
@@ -762,12 +775,16 @@ export async function signOut(options: SignOutOptions = {}): Promise<string> {
       ? requestServerSignOut(token)
       : Promise.resolve(null);
 
+  // The pages clear their forms below, so read the open one first.
+  const form = rememberLocation ? openFormAddress() : undefined;
   localStorage.removeItem('accessToken');
   localStorage.removeItem('refreshToken');
   // The synchronous auth-change listener invalidates the caches once.
   window.dispatchEvent(
     new CustomEvent('auth-change', { bubbles: true, composed: true })
   );
+  // Somebody chose to sign out: leave nothing for the next person.
+  if (!rememberLocation) dropAllDrafts();
 
   if (
     rememberLocation &&
@@ -776,8 +793,10 @@ export async function signOut(options: SignOutOptions = {}): Promise<string> {
   ) {
     localStorage.setItem(
       'loginRedirect',
-      window.location.pathname + window.location.search + window.location.hash
+      form?.address ||
+        window.location.pathname + window.location.search + window.location.hash
     );
+    rememberLostSession(form?.kept ?? false);
   }
 
   void Promise.resolve(fetch('/logout', { method: 'GET' })).catch(() => {
@@ -946,7 +965,9 @@ async function sendWithAuth(
     if (
       typeof window !== 'undefined' &&
       !window.location.pathname.startsWith('/login') &&
-      !window.location.pathname.startsWith('/register')
+      !window.location.pathname.startsWith('/register') &&
+      // The session end already named the form to return to.
+      !sessionEndPending()
     ) {
       localStorage.setItem(
         'loginRedirect',
@@ -2069,46 +2090,74 @@ export async function dismissAttentionItem(
 /** Where an answer to a supervised worker was sent. */
 export interface WorkerAnswerReceipt {
   item_id: string;
+  /** Null when the answer was only recorded and went to no session. */
   delivered_to: {
     kind: 'worker' | 'parent';
     session_id: string;
     name: string | null;
     alias?: string | null;
     agent?: string | null;
-  };
+  } | null;
   /** A note only when no managed agent can take a prompt for the session. */
   delivery: 'prompt' | 'note';
   /** The prompt waits for the running turn or for a reconnect. */
   queued: boolean;
   /** Why it is queued, or why it is a note. */
   reason: string | null;
+  /** The state of the stored prompt or note, or "recorded" without one. */
   state: string;
+  /** What the answer did next. Missing on a server without plans. */
+  continuation?: ContinuationReceipt | null;
 }
 
-/** Answer the question a worker declared, naming the exact declaration. */
+/**
+ * Answer the question a worker declared, naming the exact declaration.
+ * `continueWith` is one of the ways the item lists; without it the server
+ * takes its default. A repeat sends nothing and returns the first receipt.
+ */
 export async function answerWorkerQuestion(
   spawnId: string,
   outcomeId: string,
-  answer: string
+  answer: string,
+  continueWith?: ContinueWith | null
 ): Promise<WorkerAnswerReceipt> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/console/inbox/workers/${encodeURIComponent(spawnId)}/answer`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ answer, outcome_id: outcomeId }),
+      body: JSON.stringify({
+        answer,
+        outcome_id: outcomeId,
+        ...(continueWith && {
+          continue_with: {
+            action: continueWith.action,
+            session_id: continueWith.session_id ?? null,
+          },
+        }),
+      }),
     }
   );
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const detail: unknown = body?.detail;
-    const message =
-      typeof detail === 'string'
-        ? detail
-        : (detail as { message?: unknown } | null)?.message;
+    const told =
+      detail && typeof detail === 'object' && !Array.isArray(detail)
+        ? (detail as {
+            code?: unknown;
+            message?: unknown;
+            continuation?: unknown;
+          })
+        : null;
+    const message = typeof detail === 'string' ? detail : told?.message;
     throw Object.assign(
       new Error(typeof message === 'string' ? message : 'Answer not sent.'),
-      { status: response.status }
+      {
+        status: response.status,
+        code: typeof told?.code === 'string' ? told.code : undefined,
+        // What was tried, when the answer reached nobody.
+        continuation: told?.continuation ?? null,
+      }
     );
   }
   return response.json();
@@ -8694,6 +8743,7 @@ export async function getCurrentSubscription() {
 export interface ToolSummary {
   read_only_hint?: boolean;
   free_form_code?: boolean;
+  inspection_profile?: 'cloudflare' | 'fetch' | 'unsupported' | null;
   name: string;
   description: string;
   source: 'builtin' | 'mcp' | 'agent';
@@ -8771,6 +8821,7 @@ export async function getToolsSummaryPage(params: {
 /** One tool's identity and policy state, as the Policies page needs it. */
 export interface ToolRuleIndexRow {
   free_form_code?: boolean;
+  inspection_profile?: 'cloudflare' | 'fetch' | 'unsupported' | null;
   shadowed?: boolean;
   name: string;
   source: 'builtin' | 'mcp' | 'agent';
@@ -10021,6 +10072,13 @@ export function buildApprovalDecisionBody(
   if (options.answer != null) {
     body.answer = options.answer;
   }
+  // Only a way the person picked. The default is the server's to choose.
+  if (options.continue_with) {
+    body.continue_with = {
+      action: options.continue_with.action,
+      session_id: options.continue_with.session_id ?? null,
+    };
+  }
   return body;
 }
 
@@ -10043,7 +10101,12 @@ export async function approveRequest(
     const errorData = await response.json().catch(() => ({}));
     throw Object.assign(
       new Error(extractErrorMessage(errorData, 'Failed to approve request')),
-      { status: response.status, detail: errorData.detail }
+      {
+        status: response.status,
+        detail: errorData.detail,
+        // A repeat reads what the first decision did next.
+        continuation: errorData.continuation ?? null,
+      }
     );
   }
   window.dispatchEvent(new Event(APPROVAL_DECIDED));
@@ -10066,7 +10129,11 @@ export async function declineRequest(
     const errorData = await response.json().catch(() => ({}));
     throw Object.assign(
       new Error(extractErrorMessage(errorData, 'Failed to decline request')),
-      { status: response.status, detail: errorData.detail }
+      {
+        status: response.status,
+        detail: errorData.detail,
+        continuation: errorData.continuation ?? null,
+      }
     );
   }
   window.dispatchEvent(new Event(APPROVAL_DECIDED));
@@ -12644,6 +12711,8 @@ export interface SubscriptionRow {
   provider_label: string;
   plan: string | null;
   credential_status: string;
+  /** Whether a person can sign this login in again here, and must. */
+  sign_in?: 'required' | 'available' | null;
   owners: SubscriptionPerson[];
   models: { id: string; name: string }[];
   agents: {
@@ -12699,6 +12768,52 @@ export interface SubscriptionMergePlan {
   keep: SubscriptionMergeLogin;
   retire: SubscriptionMergeLogin[];
   revision: string;
+}
+
+/** A code for OpenAI's sign-in page, and the state that asks about it. */
+export interface CodexSignInCode {
+  verification_url: string;
+  user_code: string;
+  interval: number;
+  expires_at: string;
+  handle: string;
+}
+
+async function postCodexSignIn<T>(
+  loginId: string,
+  suffix = '',
+  body?: unknown
+): Promise<T> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/account/subscriptions/logins/${encodeURIComponent(loginId)}/sign-in${suffix}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }
+  );
+  const answer = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      typeof answer.detail === 'string'
+        ? answer.detail
+        : 'The sign-in could not continue. Try again.'
+    );
+  }
+  return answer as T;
+}
+
+/** Ask OpenAI for a code that signs a stored Codex login in again. */
+export function startCodexSignIn(loginId: string): Promise<CodexSignInCode> {
+  return postCodexSignIn(loginId);
+}
+
+/** Whether the person entered the code; `done` means the login is stored. */
+export function checkCodexSignIn(
+  loginId: string,
+  handle: string
+): Promise<{ status: 'pending' | 'done' }> {
+  return postCodexSignIn(loginId, '/check', { handle });
 }
 
 export async function mergeSubscriptionLogins(

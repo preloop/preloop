@@ -298,9 +298,11 @@ def test_no_other_route_opens(
     test_user: models.User,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Exactly these reads admit a phone. All others keep the sign-in rule."""
+    """Only these reads and Inbox dismissal admit a paired phone."""
     opened = _depending(app, console_navigation.reader_id)
-    assert opened == {("GET", path) for path in READS}
+    assert opened == {("GET", path) for path in READS} | {
+        ("POST", CONSOLE + "/inbox/dismiss"),
+    }
 
     _save(client, new_console=True)
     monkeypatch.setitem(vars(test_user), "_auth_api_key", api_key(DECIDING))

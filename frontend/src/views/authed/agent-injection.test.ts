@@ -59,7 +59,11 @@ describe('Hosted agent owner controls', () => {
   let state: ReturnType<typeof eligibility>;
   let fetch: sinon.SinonStub;
   let writes: Record<string, unknown>[];
-  let queries: { filters: { source: string }; count_only: boolean }[];
+  let queries: {
+    filters: { source: string };
+    count_only: boolean;
+    include_snippet_text: boolean;
+  }[];
   let read: () => Promise<Response>;
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-only');
@@ -225,6 +229,16 @@ describe('Hosted agent owner controls', () => {
     ).to.equal(true);
     expect(writes).to.have.length(0);
   });
+  it('names the rows by the first words and the reset by the local clock', async () => {
+    Object.assign(state, { available: false, reason: 'daily_cap' });
+    const root = await mount('conversations');
+    await waitUntil(() => queries.length);
+    expect(queries.every((query) => query.include_snippet_text)).to.be.true;
+    expect(root.querySelector('.info')!.textContent).to.match(
+      /It resets at \d{1,2}:\d{2}( [AP]M)? \S+?\./
+    );
+  });
+
   it('ends only the selected conversation after review and verifies its state', async () => {
     const root = await mount('conversations');
     await waitUntil(() => !!root.textContent?.includes('68'));

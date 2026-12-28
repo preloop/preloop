@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any, get_args
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -270,6 +271,32 @@ def test_session_end_sets_ended_at_once_and_never_reopens(
     assert session.ended_at == first_end
     assert len(_rows(db_session, session.id, "session_end")) == 1
     assert [e["type"] for e in emitted] == ["runtime_session_hook_ended"]
+
+
+@pytest.mark.parametrize(
+    ("name", "closes"),
+    [("SessionEnd", True), ("sessionEnd", True), ("Stop", False)],
+)
+def test_the_end_closes_left_approvals_at_once(
+    client: Any,
+    token: str,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    closes: bool,
+) -> None:
+    """Both spellings of the end close them, and the end of a turn does not."""
+    from preloop.services import session_end_approvals
+
+    close = AsyncMock(return_value=0)
+    monkeypatch.setattr(session_end_approvals, "close_left_approvals", close)
+    _start(client, token)
+    response = client.post(
+        EVENT_URL,
+        json={"session_id": "ext-1", "hook_event_name": name},
+        headers=_auth(token),
+    )
+    assert response.status_code == 204
+    assert close.await_count == int(closes)
 
 
 def test_crud_dedupe_is_per_kind_and_window(

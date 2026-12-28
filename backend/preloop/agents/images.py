@@ -20,6 +20,17 @@ _HOSTED_CODEX_IMAGE = (
 _DIGEST_PIN = re.compile(r"@sha256:[0-9a-f]{64}\Z")
 _codex_tag_warning_emitted = False
 
+# Hosted conversations start while a person waits, so their image must already
+# hold a tested OpenCode. The default tag below moves to whatever release is
+# newest. This is the multi-architecture digest of `opencode-0.7.0`.
+OPENCODE_CONVERSATION_VERSION = "1.18.32"
+OPENCODE_CONVERSATION_IMAGE = (
+    "docker/sandbox-templates@sha256:"
+    "b3b69aa5148a20d1c0e3ec4d5db2975b8b9d6830d46d50a93fd766aec7d6668b"
+)
+#: Releases the conversation driver is tested with, newest first.
+OPENCODE_CONVERSATION_VERSIONS = (OPENCODE_CONVERSATION_VERSION, "1.18.29")
+
 # Fallback images used when the matching *_IMAGE env var is unset. Keep
 # these in one place so RemoteRunnerExecutor injects the same image the
 # hosted executor would have started. Codex is pinned by digest.

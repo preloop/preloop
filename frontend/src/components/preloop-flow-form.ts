@@ -34,6 +34,7 @@ import {
   listProjects,
   getFlowPresetSummaries,
   getFlowPreset,
+  previewFlowSchedule,
   getFlowRepositoryProject,
   getUserProfile,
   updateRunnerConsent,
@@ -146,6 +147,8 @@ function ceilingValue(value: number | null | undefined): string {
 export const FLOW_TIMEOUT_MIN_SECONDS = 60;
 export const FLOW_TIMEOUT_MAX_SECONDS = 86400;
 
+const SCHEDULE_NEVER_FIRES =
+  'This schedule never fires. Choose a day and time that exist.';
 const PROJECT_ID_ERROR =
   'Enter positive whole numbers up to 9007199254740991, separated by commas. Fill in every ID or clear the field.';
 const PROJECT_TRACKER_ERROR =
@@ -1324,7 +1327,13 @@ export class PreloopFlowForm extends LitElement {
    * The trigger as it was saved, keyed by flow id, so submit can tell a
    * trigger the user edited from one they never touched.
    */
-  private savedTrigger?: { flowId: string; fingerprint: string };
+  private savedTrigger?: {
+    flowId: string;
+    fingerprint: string;
+    schedule: string;
+  };
+  /** Submit was pressed and the schedule is being checked. */
+  private checkingSchedule = false;
 
   private triggerFingerprint(): string {
     return JSON.stringify([
@@ -1350,6 +1359,29 @@ export class PreloopFlowForm extends LitElement {
     );
   }
 
+  /**
+   * True for a new or changed schedule that has no run time at all. A check
+   * that fails is not proof. The save refuses such a schedule as well.
+   */
+  private async scheduleNeverFires(): Promise<boolean> {
+    const schedule = this.flow.schedule_config || defaultScheduleConfig();
+    if (
+      this.flow.id &&
+      this.savedTrigger?.flowId === this.flow.id &&
+      this.savedTrigger?.schedule === JSON.stringify(schedule)
+    )
+      return false;
+    this.checkingSchedule = true;
+    try {
+      const preview = await previewFlowSchedule(schedule);
+      return preview?.next_run_times?.length === 0;
+    } catch {
+      return false;
+    } finally {
+      this.checkingSchedule = false;
+    }
+  }
+
   private savedWithNoEvents(): boolean {
     return (
       this.triggerType === 'tracker' &&
@@ -1370,7 +1402,11 @@ export class PreloopFlowForm extends LitElement {
       }
       const flowId = this.flow?.id;
       if (flowId && this.savedTrigger?.flowId !== flowId) {
-        this.savedTrigger = { flowId, fingerprint: this.triggerFingerprint() };
+        this.savedTrigger = {
+          flowId,
+          fingerprint: this.triggerFingerprint(),
+          schedule: JSON.stringify(this.flow?.schedule_config ?? null),
+        };
       }
       if (!this._loadingReferenceData) void this.syncTriggerStateFromFlow();
     }
@@ -2933,7 +2969,7 @@ export class PreloopFlowForm extends LitElement {
     e.preventDefault();
     // A second click while the parent is still saving must not create a
     // second flow.
-    if (this.isSaving || this.loadingPreset) {
+    if (this.isSaving || this.loadingPreset || this.checkingSchedule) {
       return;
     }
     this.formError = null;
@@ -3090,6 +3126,11 @@ export class PreloopFlowForm extends LitElement {
         await this.failField('[data-callable-flows]', callableFlowsError);
         return;
       }
+    }
+
+    if (this.triggerType === 'schedule' && (await this.scheduleNeverFires())) {
+      await this.failField('schedule-config-editor', SCHEDULE_NEVER_FIRES);
+      return;
     }
 
     if (this.triggerType === 'flow') {
@@ -7250,7 +7291,10 @@ export class PreloopFlowForm extends LitElement {
                           </p>
                           <schedule-config-editor
                             .value=${this.flow.schedule_config}
+                            .problem=${this.formError === SCHEDULE_NEVER_FIRES ? SCHEDULE_NEVER_FIRES : ''}
                             @schedule-change=${(e: CustomEvent) => {
+                              if (this.formError === SCHEDULE_NEVER_FIRES)
+                                this.formError = null;
                               this.flow.schedule_config = e.detail.value;
                             }}
                           ></schedule-config-editor>
@@ -7338,6 +7382,7 @@ export class PreloopFlowForm extends LitElement {
                                       >
                                       <flow-choice-list
                                         kind="project"
+                                        data-agent-field="repository"
                                         tabindex="-1"
                                         .tracker=${this.flow.trigger_event_source}
                                         .organization=${this.flow.trigger_organization_id}

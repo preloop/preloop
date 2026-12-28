@@ -1,6 +1,6 @@
 """Transactional access to supervised process runs."""
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -98,6 +98,21 @@ def lock_spawn(
     )
 
 
+def lock_spawns(db: Session, account_id: str, spawn_ids: Iterable[UUID]) -> None:
+    """Lock several invocations in id order, so that two callers cannot deadlock."""
+    ids = sorted(set(spawn_ids))
+    if ids:
+        db.execute(
+            select(models.SessionSpawn.id)
+            .where(
+                models.SessionSpawn.account_id == account_id,
+                models.SessionSpawn.id.in_(ids),
+            )
+            .order_by(models.SessionSpawn.id)
+            .with_for_update()
+        )
+
+
 def claimable_spawn(
     db: Session, account_id: str, ticket: str
 ) -> models.SessionSpawn | None:
@@ -149,6 +164,166 @@ def claim_spawn(
     session.root_session_id = root
     db.flush()
     return True
+
+
+def has_spawn(db: Session, account_id: str, session_id: UUID) -> bool:
+    """Whether ``preloop spawn`` started this session as its own process.
+
+    Args:
+        db: Database session.
+        account_id: Account of the session.
+        session_id: Runtime session to look up.
+
+    Returns:
+        True when an invocation of this account claimed the session.
+    """
+    return bool(
+        db.scalar(
+            select(models.SessionSpawn.id)
+            .where(
+                models.SessionSpawn.account_id == account_id,
+                models.SessionSpawn.runtime_session_id == session_id,
+            )
+            .limit(1)
+        )
+    )
+
+
+#: How long a session started for a continued worker may take to register.
+CONTINUED_START_WINDOW = timedelta(minutes=15)
+
+
+def continue_spawn(
+    db: Session,
+    previous: models.SessionSpawn,
+    *,
+    runtime_session_id: UUID | None,
+    commit: bool = False,
+) -> tuple[models.SessionSpawn, str]:
+    """Record a new invocation that continues ``previous`` after a decision.
+
+    A finalized invocation takes no further result, so a worker that is
+    resumed or started again reports on a record of its own. It has the same
+    parent, task and alias, which also ends the wait of the earlier question
+    (see :func:`attention_results`). No supervisor process stands behind it.
+    Its ticket travels with the command that continues the worker, and is
+    how the result of that command finds this record again.
+
+    Args:
+        db: Database session.
+        previous: The invocation whose worker asked and ended.
+        runtime_session_id: The session that continues, when it is the same
+            one (a resume). None for a new session, which is bound later.
+        commit: Commit instead of flushing.
+
+    Returns:
+        The new invocation and its ticket.
+    """
+    moment = now()
+    ticket = token_urlsafe(32)
+    spawn = models.SessionSpawn(
+        account_id=previous.account_id,
+        parent_session_id=previous.parent_session_id,
+        runtime_session_id=runtime_session_id,
+        supervisor_key_id=None,
+        ticket_hash=sha256(ticket.encode()).hexdigest(),
+        # How long a new session may take to register before the record
+        # reads as never started. A resumed session is claimed already.
+        ticket_expires_at=moment
+        + (CONTINUED_START_WINDOW if runtime_session_id is None else timedelta(0)),
+        alias=previous.alias,
+        task=previous.task,
+        harness=previous.harness,
+        model=previous.model,
+        host=previous.host,
+        claimed_at=moment if runtime_session_id is not None else None,
+        continued_from_id=previous.id,
+    )
+    db.add(spawn)
+    if commit:
+        db.commit()
+    else:
+        db.flush()
+    return spawn, ticket
+
+
+def continued_spawn(
+    db: Session, account_id: Any, ticket: str
+) -> models.SessionSpawn | None:
+    """Lock the open continued invocation that a command's ticket names.
+
+    Args:
+        db: Database session.
+        account_id: Account of the command.
+        ticket: The ticket the command carried.
+
+    Returns:
+        The invocation, or None for any other ticket and once it has ended.
+    """
+    spawn = spawn_by_ticket(db, str(account_id), ticket)
+    if spawn is None or spawn.continued_from_id is None or spawn.finalized_at:
+        return None
+    return spawn
+
+
+def bind_continued(
+    db: Session, account_id: Any, ticket: str, runtime_session_id: UUID
+) -> models.SessionSpawn | None:
+    """Give a continued invocation the new session that was started for it.
+
+    Args:
+        db: Database session.
+        account_id: Account of the command.
+        ticket: The ticket the command carried.
+        runtime_session_id: The session the harness started.
+
+    Returns:
+        The invocation when this call bound it, else None.
+    """
+    spawn = continued_spawn(db, account_id, ticket)
+    if spawn is None or spawn.runtime_session_id is not None:
+        return None
+    spawn.runtime_session_id = runtime_session_id
+    spawn.claimed_at = now()
+    db.flush()
+    return spawn
+
+
+def finish_continued(
+    db: Session,
+    account_id: Any,
+    ticket: str,
+    *,
+    failed: bool,
+    started: bool = True,
+) -> models.SessionSpawn | None:
+    """End a continued invocation when its turn ended; nothing supervises it.
+
+    Args:
+        db: Database session.
+        account_id: Account of the command.
+        ticket: The ticket the command carried.
+        failed: The turn ended in an error.
+        started: The harness started or resumed the session. When it did not,
+            the worker never ran again: the record is removed, so that the
+            earlier question is the newest word of this task once more.
+
+    Returns:
+        The invocation when this call ended it, else None.
+    """
+    spawn = continued_spawn(db, account_id, ticket)
+    if spawn is None:
+        return None
+    if failed and not started:
+        db.delete(spawn)
+        db.flush()
+        return None
+    moment = now()
+    spawn.exited_at = moment
+    spawn.exit_code = 1 if failed else 0
+    spawn.finalized_at = moment
+    db.flush()
+    return spawn
 
 
 def append_outcome(
@@ -752,6 +927,36 @@ def attention_results(
     return [(run, declaration) for run, declaration in rows]
 
 
+def closed_pull_requests(
+    db: Session, account_id: str, keys: Collection[str]
+) -> set[str]:
+    """Which of these pull requests Preloop has recorded as merged or closed.
+
+    Args:
+        db: Database session.
+        account_id: Account the pull requests are recorded in.
+        keys: Normalized pull request URLs.
+
+    Returns:
+        The keys that need no more work. An unknown one is not among them.
+    """
+    if not keys:
+        return set()
+    pull = models.IssueCostPullRequest
+    return set(
+        db.scalars(
+            select(pull.pr_key).where(
+                pull.account_id == account_id,
+                pull.pr_key.in_(keys),
+                or_(
+                    pull.state.in_(("merged", "closed")),
+                    pull.merged_at.is_not(None),
+                ),
+            )
+        )
+    )
+
+
 def owned_sessions(
     db: Session, account_id: str, owner_id: UUID, session_ids: Sequence[UUID]
 ) -> set[UUID]:
@@ -853,6 +1058,8 @@ class WorkerAnswer:
     answered_by_id: UUID | None
     note: models.AgentControlCommand | None
     sending: bool = False
+    #: The receipt row as stored; it carries what the answer did next.
+    fingerprint: str = ""
 
 
 def worker_answers(
@@ -917,5 +1124,6 @@ def worker_answers(
             row.dismissed_by_user_id,
             record,
             sending=row.fingerprint.endswith(f":{ANSWER_SENDING}"),
+            fingerprint=row.fingerprint,
         )
     return answers

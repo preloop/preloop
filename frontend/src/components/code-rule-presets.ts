@@ -24,7 +24,8 @@ export class CodeRulePresets extends LitElement {
   @property() toolName = '';
   @property({ attribute: false }) presets: CodePreset[] = [];
   @property({ attribute: false }) editorSession?: EditorSession;
-  /** The guided editor only offers checked SQL pairs for its selected route. */
+  /** Only offer JS presets for a verified executor route. */
+  @property() scriptProfile?: 'cloudflare' | 'fetch' | 'unsupported' | null;
   @property({ attribute: false }) session?: ConsoleSession;
   @property({ attribute: false }) verify?: (
     preset: CodePreset
@@ -158,6 +159,37 @@ export class CodeRulePresets extends LitElement {
         if (data.server_id !== this.serverId) return;
         this.workflow = data.workflow;
         this.presets = choices.filter((p) => {
+          if (this.scriptProfile) {
+            if (
+              p.tool !== this.toolName ||
+              p.rules.some((r) => r.tool !== p.tool)
+            )
+              return false;
+            const steps = p.rules.map((r) => [r.action, r.expression]);
+            const reads = [
+              ['require_approval', 'code.writes'],
+              ['allow', 'code.read_only'],
+            ];
+            const deletes = [
+              'deny',
+              'code.requests.exists(r, r.method == "DELETE")',
+            ];
+            const approved = [
+              [['require_approval', 'true']],
+              reads,
+              [deletes, ...reads],
+            ];
+            return (
+              approved.some(
+                (pattern) => JSON.stringify(steps) === JSON.stringify(pattern)
+              ) &&
+              p.rules.every(
+                (r) =>
+                  !!r.enable_fetch_inspection ===
+                  (this.scriptProfile === 'unsupported')
+              )
+            );
+          }
           const [hold, allow] = p.rules;
           return (
             p.tool === this.toolName &&
@@ -282,9 +314,11 @@ export class CodeRulePresets extends LitElement {
     }
     if (!this.session) return this.choices();
     return html`<details class="inspection">
-      <summary>SQL inspection presets</summary>
+      <summary>
+        ${this.scriptProfile ? 'Code inspection presets' : 'SQL inspection presets'}
+      </summary>
       <p>
-        <strong>Add</strong> saves two rules immediately for
+        <strong>Add</strong> saves the listed rules immediately for
         <strong>${this.toolName}</strong>. Your draft stays separate. Earlier
         rules can decide the call before this preset runs.
       </p>
@@ -298,13 +332,14 @@ export class CodeRulePresets extends LitElement {
         }
       </p>
       ${this.choices()}
-      ${this.confirmed ? html`<p role="status">Approval and allow rules verified in order. Review your draft again before saving.</p>` : nothing}
+      ${this.confirmed ? html`<p role="status">${this.scriptProfile ? 'Saved rules verified in order.' : 'Approval and allow rules verified in order.'} Review your draft again before saving.</p>` : nothing}
       ${this.saved && this.error ? html`<sl-button size="small" @click=${this.retryCheck}>Check again</sl-button>` : nothing}
     </details>`;
   }
 
   private choices(): unknown {
     return html`
+      ${this.presets.some((p) => p.rules.some((r) => r.expression?.startsWith('code.'))) ? html`<p>One decision covers the entire script. The provider runs it. Preloop cannot stop individual requests inside the provider.</p>` : nothing}
       <p>Anything Preloop cannot read for certain is treated as a write.</p>
       ${
         this.presets.some((p) => p.rules.some((r) => r.enable_fetch_inspection))
@@ -351,7 +386,7 @@ export class CodeRulePresets extends LitElement {
                   (check) =>
                     html`<li>
                       ${check.label}<span
-                        >${this.session && !check.matches.length ? 'Cannot tell yet' : outcomes[check.matches[0]?.action ?? 'allow']}</span
+                        >${!check.matches.length ? 'Cannot tell yet' : outcomes[check.matches[0].action]}</span
                       >
                     </li>`
                 )}

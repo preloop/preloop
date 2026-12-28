@@ -7,7 +7,18 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Union
 
-from sqlalchemy import ColumnElement, String, and_, func, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    String,
+    Text,
+    and_,
+    cast,
+    func,
+    or_,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -325,6 +336,67 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
             **({"_client_request": binding} if binding else {}),
         }
         db.commit()
+
+    def claim_follow_up(self, db: Session, *, record_id: Any, key: str) -> bool:
+        """Claim the one follow-up of a failed command, before it is sent.
+
+        One conditional UPDATE, committed at once: a failure that an agent
+        reports twice, or that two connections report, is followed up once.
+
+        Args:
+            db: Database session.
+            record_id: Primary key of the failed command.
+            key: Metadata key of the envelope's payload that holds the claim.
+
+        Returns:
+            True when this call holds the claim.
+        """
+        model = self.model
+        path = ["payload", "metadata", key]
+        claimed = db.execute(
+            update(model)
+            .where(
+                model.id == record_id,
+                model.status == "failed",
+                func.coalesce(model.envelope[path].astext, "") == "",
+            )
+            .values(
+                envelope=func.jsonb_set(
+                    model.envelope,
+                    cast(path, ARRAY(Text)),
+                    func.to_jsonb(cast(datetime.now(timezone.utc).isoformat(), Text)),
+                    True,
+                )
+            )
+            .execution_options(synchronize_session=False)
+        )
+        db.commit()
+        return bool(claimed.rowcount)
+
+    def readable_by(
+        self, db: Session, *, account_id: Union[uuid.UUID, str], command_id: str
+    ) -> Optional[AgentControlCommand]:
+        """Read a prompt or note that an account sent, also to a shared agent.
+
+        Args:
+            db: Database session.
+            account_id: The account that sent it.
+            command_id: Its envelope id.
+
+        Returns:
+            The record, or None when this account did not send it.
+        """
+        return db.scalars(
+            select(self.model)
+            .where(
+                or_(
+                    self.model.account_id == account_id,
+                    self.model.consuming_account_id == account_id,
+                ),
+                self.model.command_id == command_id,
+            )
+            .limit(1)
+        ).first()
 
     def get_by_command_id(
         self,

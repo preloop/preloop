@@ -544,6 +544,31 @@ def test_slack_display_names_oauth_caller_and_catalog_amount() -> None:
     assert "omit me" not in body
 
 
+@pytest.mark.parametrize(
+    "status,reason,names,expected",
+    [
+        ("cancelled", "dismissed", ["Jane Doe"], "Dismissed by Jane Doe"),
+        ("expired", "session_ended", [], "The session that asked has ended"),
+    ],
+)
+def test_slack_says_why_a_request_closed_without_a_decision(
+    status: str, reason: str, names: list[str], expected: str
+) -> None:
+    """A dismissed request is not shown as denied, and takes no decision."""
+    from preloop.services.slack_approvals import approval_message
+
+    approval = models.ApprovalRequest(
+        tool_name="review_sample",
+        status=status,
+        rule_context={"closure": {"reason": reason}},
+        approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
+    )
+    message, pending = approval_message(approval, uuid4(), names)
+    assert not pending
+    assert expected in str(message["blocks"])
+    assert "Denied" not in str(message) and "'actions'" not in str(message)
+
+
 @pytest.mark.parametrize("visible", [True, False])
 def test_slack_decline_reason_and_api_key_attribution(visible: bool) -> None:
     """A closed Slack message shows permitted free text as literal text."""

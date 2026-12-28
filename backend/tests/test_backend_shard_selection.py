@@ -385,6 +385,46 @@ def test_planner_exposes_every_shard_to_routing(
     ]
 
 
+@pytest.mark.parametrize(
+    ("receipt", "expected"),
+    [
+        ({}, "FULL_JOB_BUDGET"),
+        ({"shard_cap": 6}, "JOB_BUDGET"),
+        (None, "JOB_BUDGET"),
+    ],
+)
+def test_only_the_uncapped_suite_plans_longer_shards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    receipt: dict | None,
+    expected: str,
+) -> None:
+    """A pull request push keeps its short feedback time."""
+    files = _files(tmp_path, 8)
+    monkeypatch.setattr(sharding, "discover_files", lambda root: files)
+    durations = tmp_path / "durations.json"
+    durations.write_text(json.dumps(dict.fromkeys(files, 300)))
+    selection = None
+    if receipt is not None:
+        selection = tmp_path / "ci-selection.json"
+        selection.write_text(json.dumps({"candidate_tests": files, **receipt}))
+    budgets = []
+    plan = sharding.budget_plan
+    monkeypatch.setattr(
+        sharding,
+        "budget_plan",
+        lambda *args: budgets.append(args[4]) or plan(*args),
+    )
+    args = argparse.Namespace(
+        budget=True,
+        durations=durations,
+        out=tmp_path / "plan.json",
+        selection=selection,
+    )
+    assert sharding.command_plan(args, tmp_path) == 0
+    assert budgets == [getattr(sharding, expected)]
+
+
 def test_oversize_file_with_no_node_history_fails_the_budget(tmp_path: Path) -> None:
     """The budget guard rejects a file that cannot yet be partitioned."""
     (file,) = _files(tmp_path, 1)

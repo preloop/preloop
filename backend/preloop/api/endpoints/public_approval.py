@@ -31,6 +31,7 @@ from preloop.models.schemas.approval_request import (
     ApprovalEventPublic,
     is_question_tool,
 )
+from preloop.services.approval_outcome import approval_user_label
 from preloop.services.approval_service import ApprovalService
 from preloop.services.approval_window import (
     ASKED_LOCALLY_BY,
@@ -44,6 +45,7 @@ from preloop.services.question_schema import (
     question_form,
 )
 from preloop.services import approval_rule_context as rule
+from preloop.utils.approval_closure import closed_by, closed_reason, is_dismissed
 from preloop.utils.approval_origin import shown_tool_name
 from preloop.utils.redaction import REDACTED_STRING
 
@@ -105,6 +107,9 @@ class ApprovalRequestPublic(BaseModel):
     requested_at: str
     expires_at: Optional[str]
     resolved_at: Optional[str] = None
+    # Why a request ended without a decision: "dismissed" or "session_ended".
+    closed_reason: Optional[str] = None
+    dismissed_by: Optional[str] = None
     history: List[ApprovalEventPublic] = Field(default_factory=list)
     # The question surface, mirrored from tool_args so the token page renders
     # the same form as the console. Nothing here is account data: it is what
@@ -204,8 +209,30 @@ def _iso_or_none(value: object) -> Optional[str]:
     return rendered if isinstance(rendered, str) else None
 
 
+def _dismissed_by(db: Session, request: models.ApprovalRequest) -> Optional[str]:
+    """Name the person who closed a request without deciding it.
+
+    The link was sent to somebody who could decide the request. They are told
+    who put it away; no other person is named on this page.
+    """
+    person = closed_by(request)
+    if person is None:
+        return None
+    return approval_user_label(db, str(request.account_id), person)
+
+
+def _ended_as(db: Session, request: models.ApprovalRequest) -> str:
+    """Say how a request ended, for a decision that came too late."""
+    if not is_dismissed(request):
+        return request.status
+    name = _dismissed_by(db, request)
+    return f"dismissed by {name}" if name else "dismissed"
+
+
 def _to_public_request(
-    approval_request: models.ApprovalRequest, events: Sequence[models.ApprovalEvent]
+    approval_request: models.ApprovalRequest,
+    events: Sequence[models.ApprovalEvent],
+    dismissed_by: Optional[str] = None,
 ) -> ApprovalRequestPublic:
     """Build the token-page payload, redacting secrets and identities."""
     from preloop.services.approval_review import policy_review
@@ -265,6 +292,8 @@ def _to_public_request(
         requested_at=_iso_or_none(approval_request.requested_at) or "",
         expires_at=_iso_or_none(approval_request.expires_at),
         resolved_at=_iso_or_none(approval_request.resolved_at),
+        closed_reason=closed_reason(approval_request),
+        dismissed_by=dismissed_by,
         external_url=getattr(approval_request, "external_url", None)
         if isinstance(getattr(approval_request, "external_url", None), str)
         else None,
@@ -343,7 +372,9 @@ def get_approval_request_public(
     history = crud_approval_event.get_by_request(
         db, approval_request_id=approval_request.id
     )
-    return _to_public_request(approval_request, history)
+    return _to_public_request(
+        approval_request, history, _dismissed_by(db, approval_request)
+    )
 
 
 class TokenDecisionBody(BaseModel):
@@ -462,10 +493,8 @@ async def _decide_with_token(
         logger.warning(
             f"Approval request {request_id} already resolved: {approval_request.status}"
         )
-        raise HTTPException(
-            status_code=400,
-            detail=f"Approval request already {approval_request.status}",
-        )
+        ended = await run_db_off_loop(lambda: _ended_as(db_sync, approval_request))
+        raise HTTPException(status_code=400, detail=f"Approval request already {ended}")
 
     if decision.action not in ("approve", "decline"):
         # The submitted action is not echoed back. This endpoint is

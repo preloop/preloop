@@ -87,6 +87,16 @@ STAGING_MESSAGES = [
         "model_auth",
     ),
     ("Upstream model provider rejected our credentials (HTTP 401).", "model_auth"),
+    (
+        "unexpected status 403 Forbidden: Model credentials could not be refreshed. "
+        "The subscription authorization is no longer valid. Run `codex login`.",
+        "model_auth",
+    ),
+    (
+        "unexpected status 502 Bad Gateway: Model credentials could not be "
+        "refreshed. The provider refresh failed; retry later.",
+        "model_transient",
+    ),
     ("insufficient_quota: You exceeded your current quota", "provider_billing"),
     # The staging run that read "model transient: usually works on a retry".
     (

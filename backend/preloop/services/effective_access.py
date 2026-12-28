@@ -23,7 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -40,6 +40,9 @@ from preloop.models.crud import (
 from preloop.models.crud import upstream_connections as connections
 from preloop.models.crud.tool_configuration import get_tool_config_for_route
 from preloop.services.policy_reads import PolicyReads, read_once
+
+if TYPE_CHECKING:
+    from preloop.services.code_preview import CodePreview
 
 Outcome = Literal["allowed", "approval_required", "blocked", "indeterminate"]
 StageOutcome = Literal["pass", "approval", "block", "unknown"]
@@ -714,6 +717,7 @@ def preview_access(
     show_conditions: bool = False,
     include_scoped_match: bool = False,
     condition_words: Mapping[str, str] = _OUTCOME_WORDS,
+    inspection: "CodePreview | None" = None,
     reads: PolicyReads | None = None,
 ) -> Preview:
     """Explain the decision a live call would get, without side effects.
@@ -724,6 +728,7 @@ def preview_access(
         show_conditions: Whether the reader may see that condition's text.
         include_scoped_match: Bind proposal evidence to a caller rule internally.
         condition_words: Outcome words of the page that shows that text.
+        inspection: Collect safe evidence from this saved executor simulation.
         reads: Rows shared by one request that previews many tools for the
             same saved caller. Not used together with a proposal.
         agent_overlay: Server-validated agent, owner, service and endpoint choices.
@@ -1077,6 +1082,7 @@ def preview_access(
         credential["preloop"] = (
             "Issued tool-call key" if issued_key else "Proposed tool-call key"
         )
+    if draft_scope == "key" or issued_key or inspection is not None:
         from preloop.services.kill_switch import tools_halted
 
         if tools_halted(db, account_id):
@@ -1114,7 +1120,9 @@ def preview_access(
             )
         if (draft or issued_key) and upstream.get("missing") == "own_sign_in":
             stage = Stage("credential", "Sign-in", "unknown", "Provider sign-in needed")
-        elif (draft or issued_key) and upstream["mode"] == "shared":
+        elif (draft or issued_key or inspection is not None) and upstream[
+            "mode"
+        ] == "shared":
             if not configured:
                 stage = Stage(
                     "credential",
@@ -1165,6 +1173,26 @@ def preview_access(
     bindings: dict[str, Any] = {}
     if sensitive.scan:
         bindings["pii"] = sensitive.scan.bindings()
+    capture = None
+    if inspection is not None:
+        from preloop.services.sensitive_data.storage import StorageScope
+
+        capture = partial(
+            inspection.capture,
+            arguments=arguments,
+            scope=StorageScope(
+                target="tool.args",
+                tool_name=exposed,
+                server_name=server.name if server else BUILTIN_SERVER_NAME,
+                managed_agent_id=caller.managed_agent_id,
+            ),
+            config=sensitive_config,
+            sensitive=bool(
+                sensitive.redactions
+                or sensitive.action != "allow"
+                or (sensitive.summary and sensitive.summary.classifier_unavailable)
+            ),
+        )
     trace: list[dict[str, Any]] = []
     decision = evaluate_policy(
         db,
@@ -1181,6 +1209,7 @@ def preview_access(
         record=False,
         trace=trace,
         preview_scoped=preview_scoped,
+        preview_inspection=capture,
         preview_rules=preview_rules,
         reads=reads,
     )

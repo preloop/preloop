@@ -120,6 +120,7 @@ from preloop.schemas.gateway_usage import (
     ManagedAgentCredentialFirstUse,
     ManagedAgentCredentialSummary,
     ManagedAgentDetailResponse,
+    ManagedAgentToolSetup,
     ManagedAgentEnrollmentCancelRequest,
     ManagedAgentEnrollmentCancelResponse,
     ManagedAgentEnrollmentCreateRequest,
@@ -206,6 +207,7 @@ from preloop.models.crud.managed_agent_enrollment import (
 from preloop.services.agent_connection_state import (
     _enrollment_section,
     _managed_agent_onboarding_flags,
+    onboarding_with_calls,
     _managed_agent_live_validation_state,
 )
 from preloop.services import managed_agent_onboarding_cleanup as onboarding_cleanup
@@ -272,6 +274,7 @@ from preloop.utils.permissions import ensure_permission_in_oss, require_permissi
 from preloop.utils.redaction import redact_dict
 from preloop.schemas.gateway_usage import GatewayUsageBreakdown
 from preloop.api.heavy_routes import heavy_route
+from preloop.api.permission_dependencies import permission_checked
 
 from preloop.schemas.approval_readiness import ApprovalReadiness
 from preloop.services.approval_readiness import describe_readiness, native_workflow
@@ -840,6 +843,26 @@ def _enrich_managed_agent_summaries(
         ],
     )
     unresolved_model_summaries: list[tuple[dict, str, str]] = []
+    onboarding = {
+        str(summary["id"]): _managed_agent_onboarding_flags(
+            enrollment_summaries[str(summary["id"])][0],
+            session_source_type=summary.get("session_source_type"),
+            gateway_traffic_verified=bool(
+                (latest := enrollment_summaries[str(summary["id"])][0])
+                and str(latest["id"]) in verified_enrollments
+            ),
+        )
+        for summary in summaries
+    }
+    recorded_routes = crud_managed_agent_enrollment.recorded_routes(
+        db,
+        account_id=account_id,
+        agent_ids=[
+            agent_id
+            for agent_id, flags in onboarding.items()
+            if flags[2] == "incomplete"
+        ],
+    )
     for summary in summaries:
         agent_id = str(summary["id"])
         latest_enrollment_summary, control_enrollment_summary = enrollment_summaries[
@@ -849,14 +872,7 @@ def _enrich_managed_agent_summaries(
             summary["mcp_proxy_configured"],
             summary["model_gateway_configured"],
             summary["onboarding_state"],
-        ) = _managed_agent_onboarding_flags(
-            latest_enrollment_summary,
-            session_source_type=summary.get("session_source_type"),
-            gateway_traffic_verified=bool(
-                latest_enrollment_summary
-                and str(latest_enrollment_summary["id"]) in verified_enrollments
-            ),
-        )
+        ) = onboarding_with_calls(onboarding[agent_id], recorded_routes.get(agent_id))
         summary["model_routing_disabled"] = _managed_agent_model_routing_disabled(
             latest_enrollment_summary, summary["model_gateway_configured"]
         )
@@ -1014,6 +1030,34 @@ def _agent_event_payload(summary: dict) -> dict:
         for key, value in summary.items()
         if not _AGENT_EVENT_COST_KEY.search(key)
     }
+
+
+def _agent_tool_setup(
+    db: Session, user: UserModel, agent: models.ManagedAgent
+) -> ManagedAgentToolSetup | None:
+    """The address and state of a tools-only agent, for whoever may manage it.
+
+    Args:
+        db: Request session.
+        user: The reader.
+        agent: The agent on the page.
+
+    Returns:
+        The setup details, or None for another kind of agent or a reader who
+        may only look at it.
+    """
+    from preloop.models.crud import agent_access as store
+
+    own = agent.owner_user_id is not None and agent.owner_user_id == user.id
+    if not own and not can_manage_any_agent(db, user):
+        return None
+    found = store.tool_setup(db, user, agent)
+    if found is None:
+        return None
+    slug = found.pop("slug")
+    return ManagedAgentToolSetup(
+        endpoint=f"/mcp/v1/sets/{slug}" if slug else None, **found
+    )
 
 
 def _build_managed_agent_detail_response(
@@ -1195,6 +1239,9 @@ def _build_managed_agent_detail_response(
         ],
         session_total=sessions.get("total"),
         sessions_withheld=not can_see_sessions,
+        tool_setup=(
+            _agent_tool_setup(db, current_user, agent_row) if include_identity else None
+        ),
         credentials=[
             ManagedAgentCredentialSummary(**item)
             for item in (
@@ -1863,6 +1910,8 @@ def list_account_gateway_requests(
     model_alias: Optional[str] = Query(None),
     provider_name: Optional[str] = Query(None),
     api_key_id: Optional[str] = Query(None),
+    agent_id: Optional[str] = Query(None, max_length=200),
+    flow_id: Optional[str] = Query(None, max_length=64),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> TrafficPageResponse:
@@ -1889,6 +1938,8 @@ def list_account_gateway_requests(
         model_alias=model_alias,
         provider_name=provider_name,
         api_key_id=api_key_id,
+        agent_id=agent_id,
+        flow_id=flow_id,
         limit=limit,
         offset=offset,
     )
@@ -1919,6 +1970,8 @@ def count_account_gateway_requests(
     model_alias: Optional[str] = Query(None),
     provider_name: Optional[str] = Query(None),
     api_key_id: Optional[str] = Query(None),
+    agent_id: Optional[str] = Query(None, max_length=200),
+    flow_id: Optional[str] = Query(None, max_length=64),
 ) -> TrafficCountResponse:
     """Count the requests of a Gateway traffic selection, as its own read."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -1939,6 +1992,8 @@ def count_account_gateway_requests(
             model_alias=model_alias,
             provider_name=provider_name,
             api_key_id=api_key_id,
+            agent_id=agent_id,
+            flow_id=flow_id,
         )
     )
 
@@ -5914,11 +5969,17 @@ async def update_account_runtime_session(
     db: Session = Depends(get_db_session),
 ) -> RuntimeSessionSummary:
     """Update runtime-session lifecycle controls for the current account."""
-    return await run_db_off_loop(
+    from preloop.services.session_end_approvals import close_left_approvals
+
+    ended = await run_db_off_loop(
         lambda: _end_runtime_session(
             db, current_user, account, runtime_session_id, update
         )
     )
+    await close_left_approvals(
+        account_id=account.id, runtime_session_id=runtime_session_id
+    )
+    return ended
 
 
 def _end_runtime_session(
@@ -6718,12 +6779,44 @@ def _require_worker_view(db: Session, current_user: UserModel, key: str) -> None
         raise HTTPException(404, "Worker not found")
 
 
+def _may_answer(db: Session, current_user: UserModel, item_id: str) -> bool:
+    """Whether this item is a worker's question that this person may answer."""
+    from preloop.api.endpoints.console_inbox import inbox_access
+    from preloop.models.crud import session_supervision
+    from preloop.services import worker_inbox
+
+    if not item_id.startswith(worker_inbox.ITEM_PREFIX):
+        return False
+    try:
+        spawn_id = UUID(item_id.removeprefix(worker_inbox.ITEM_PREFIX))
+    except ValueError:
+        return False
+    if not inbox_access(db, current_user).answer_workers:
+        return False
+    outcome = session_supervision.latest_outcome(db, spawn_id)
+    return outcome is not None and outcome.state == "needs_owner"
+
+
 def _require_dismissal_access(
     db: Session, current_user: UserModel, item_id: str
 ) -> None:
-    """Recheck visibility for a specific managed agent on dismiss and restore."""
-    ensure_permission_in_oss(db, current_user, "manage_agents")
+    """Check who may hide or restore this item, and that they may see it.
+
+    Whoever may answer a worker's question may also dismiss and restore it.
+    Every other item takes ``manage_agents``.
+    """
+    from preloop.api.endpoints.approval_requests import (
+        check_global_approval_permission,
+    )
+
     kind, _, key = item_id.partition(":")
+    try:
+        check_global_approval_permission(
+            "manage_agents", current_user=current_user, db=db
+        )
+    except HTTPException as denied:
+        if denied.status_code != 403 or not _may_answer(db, current_user, item_id):
+            raise
     if kind == "worker":
         _require_worker_view(db, current_user, key)
         return
@@ -6757,7 +6850,7 @@ def _require_dismissal_access(
     "/attention/dismissals/{item_id:path}",
     response_model=AttentionDismissalResponse,
 )
-@require_permission("manage_agents")
+@permission_checked
 async def upsert_attention_dismissal(
     # Bounded by the column (``String(255)``): an oversized id is a 422 rather
     # than a Postgres DataError behind a 500.
@@ -6775,8 +6868,15 @@ async def upsert_attention_dismissal(
     item that came back with a new fingerprint gets silenced again.
 
     Writing takes ``manage_agents``: an operator who may reconfigure the fleet
-    may also declare that one of its states is expected.
+    may also declare that one of its states is expected. Whoever may answer a
+    worker's question may dismiss that question too.
     """
+    if item_id.startswith("approval:"):
+        # A row here would hide nothing: a request waits until it is closed.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Dismiss a request with POST /api/v1/console/inbox/dismiss",
+        )
     await run_db_off_loop(lambda: _require_dismissal_access(db, current_user, item_id))
     if payload.reason == "snoozed" and not payload.snooze_days:
         raise HTTPException(
@@ -6814,7 +6914,7 @@ async def upsert_attention_dismissal(
     "/attention/dismissals/{item_id:path}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-@require_permission("manage_agents")
+@permission_checked
 async def delete_attention_dismissal(
     item_id: Annotated[str, Path(min_length=1, max_length=255)],
     account: Annotated[Account, Depends(get_account_for_user)],

@@ -16,6 +16,14 @@ TOOL_ORIGIN_MARKER = "_preloop_tool_origin"
 EXTERNAL_GRANT_MARKER = "_preloop_external_grant"
 
 
+#: Server-set marker on an approval a native permission hook recorded for a
+#: session that is not a flow run. Value: ``{"fingerprint": str}``, the
+#: fingerprint of the exact call. A person who approves after the caller has
+#: gone turns it into one single-use grant (see ``services/session_grant.py``).
+#: A caller that sends it is refused, as for every reserved name.
+SESSION_GRANT_MARKER = "_preloop_session_grant"
+
+
 def recorded_tool_source(context: dict[str, Any] | None) -> str | None:
     """Read the gateway route captured even for requests without a tool config."""
     source = context.get("tool_source") if isinstance(context, dict) else None

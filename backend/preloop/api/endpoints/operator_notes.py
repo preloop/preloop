@@ -902,7 +902,11 @@ async def agent_session_end(
             headers={"WWW-Authenticate": "Bearer"},
         )
     token = authorization.split(" ", 1)[1].strip()
-    return await run_db_off_loop(lambda: _end_session(token, payload))
+    from preloop.services.session_end_approvals import close_left_approvals
+
+    ended = await run_db_off_loop(lambda: _end_session(token, payload))
+    await close_left_approvals(runtime_session_id=ended.runtime_session_id)
+    return ended
 
 
 @router.post(

@@ -2,6 +2,8 @@ import { expect, fixture, html } from '@open-wc/testing';
 import {
   DRAFT_WAIT_MS,
   SUGGESTION_OPEN_EVENT,
+  DESTINATIONS,
+  blockingDialog,
   checkSuggestion,
   clearDraft,
   formInProgress,
@@ -9,8 +11,14 @@ import {
   requestOpen,
   takeDraft,
   type AgentSuggestion,
+  hrefFor,
+  leaveForm,
+  pageAsked,
+  shownValue,
 } from './agent-suggestion';
 import './agent-suggestion';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import { operatorWords } from '../utils/rule-page-draft';
 import sinon from 'sinon';
 
 const ID = 'a'.repeat(32);
@@ -43,6 +51,47 @@ describe('Agent suggestions', () => {
     ).to.not.equal(null);
   });
 
+  it('opens an invitation without an address, for the person to type', () => {
+    const invite = checkSuggestion(
+      raw({ destination: 'draft.person.invite', draft: {} })
+    )!;
+    expect(invite.draft).to.deep.equal({});
+    expect(hrefFor(invite)).to.equal(DESTINATIONS['draft.person.invite'].href);
+  });
+
+  it('puts chosen ids, and nothing else, into its own route', () => {
+    const flow = checkSuggestion(
+      raw({
+        destination: 'draft.flow.create',
+        draft: {
+          preset: 'Security audit',
+          tracker: 'Example GitHub',
+          repository: 'example-org/web',
+          name: 'Audit',
+        },
+        chosen: {
+          preset: '40000000-0000-4000-8000-000000000001',
+          tracker: '40000000-0000-4000-8000-000000000002',
+          repository: '40000000-0000-4000-8000-000000000003',
+        },
+        opens: true,
+      })
+    )!;
+    expect(flow.opens).to.equal(true);
+    expect(hrefFor(flow)).to.equal(
+      '/console/flows/new?preset_id=40000000-0000-4000-8000-000000000001&trackerId=40000000-0000-4000-8000-000000000002&project=40000000-0000-4000-8000-000000000003'
+    );
+    const budget = {
+      destination: 'draft.budget.edit' as const,
+      chosen: { budget: '40000000-0000-4000-8000-000000000004' },
+    };
+    expect(hrefFor(budget)).to.equal(
+      '/console/spend/budgets?dialog=set&policy=40000000-0000-4000-8000-000000000004'
+    );
+    // Without the budget there is nothing to edit.
+    expect(hrefFor({ destination: 'draft.budget.edit' })).to.equal(null);
+  });
+
   for (const [name, value] of [
     ['an arbitrary URL', raw({ destination: 'https://example.net' })],
     ['a route string', raw({ destination: '/console/settings/account' })],
@@ -62,9 +111,14 @@ describe('Agent suggestions', () => {
       }),
     ],
     [
-      'an invitation without an address',
-      raw({ destination: 'draft.person.invite', draft: {} }),
+      'an id for a field that names nothing',
+      raw({ chosen: { trigger: '40000000-0000-4000-8000-000000000001' } }),
     ],
+    [
+      'an id with no value to show for it',
+      raw({ chosen: { tracker: '40000000-0000-4000-8000-000000000001' } }),
+    ],
+    ['an id that is not one', raw({ chosen: { repository: '../people' } })],
     [
       'a script address',
       raw({
@@ -139,7 +193,7 @@ describe('Agent suggestions', () => {
       ></agent-suggestion>`
     );
     const text = card.shadowRoot!.textContent!.replace(/\s+/g, ' ');
-    expect(text).to.contain('Repository search example-org/web');
+    expect(text).to.contain('Repository example-org/web');
     expect(text).to.contain('Review Every update');
     expect(text).to.contain('Nothing is saved or sent');
     const button = card.shadowRoot!.querySelector('button')!;
@@ -150,5 +204,74 @@ describe('Agent suggestions', () => {
     expect(card.shadowRoot!.activeElement).to.equal(button);
     button.click();
     expect(opened.calledOnce).to.equal(true);
+  });
+
+  it('takes a rule with its tool and one condition the editor knows', () => {
+    const tool = '30000000-0000-4000-8000-000000000001/update_ticket';
+    const rule = (draft: object, chosen: object = { tool }) =>
+      checkSuggestion(raw({ destination: 'draft.rule.create', draft, chosen }));
+    const good = rule({ tool: 'update_ticket', condition: 'state == closed' })!;
+    expect(hrefFor(good)).to.equal(
+      '/console/rules/edit?tool=' + encodeURIComponent(tool)
+    );
+    const { fields } = DESTINATIONS['draft.rule.create'];
+    expect(shownValue(fields.condition, 'state == closed')).to.equal(
+      'state is closed'
+    );
+    expect(shownValue(fields.condition, 'note empty')).to.equal(
+      'note is empty'
+    );
+    for (const condition of ['every call', 'state like closed', 'true', 'a =='])
+      expect(rule({ tool: 'update_ticket', condition }), condition).to.equal(
+        null
+      );
+    for (const id of ['update_ticket', '../x', tool + '\n', 'a b/c'])
+      expect(rule({ tool: 'update_ticket' }, { tool: id }), id).to.equal(null);
+    // The server's list and the editor's words are the same.
+    expect(fields.condition.choices).to.deep.equal(operatorWords);
+  });
+
+  it('reads the name of a page or a form in words that only ask to open it', () => {
+    for (const [text, destination] of [
+      ['Open Budgets', 'page.budgets'],
+      ['please go to the audit log.', 'page.audit'],
+      ['Show me my Inbox', 'page.inbox'],
+      ['Can you open the Rules page please?', 'page.rules'],
+      ['open New flow', 'draft.flow.create'],
+    ])
+      expect(pageAsked(text)?.destination, text).to.equal(destination);
+    for (const text of [
+      'Budgets',
+      'Open Budgets and set 50 dollars',
+      'Open the pod bay doors',
+      'Open Edit a budget',
+      'Open Documentation page',
+    ])
+      expect(pageAsked(text), text).to.equal(null);
+  });
+
+  it('closes only the dialog the person chose to replace', async () => {
+    const root = await fixture<HTMLElement>(
+      html`<div>
+        <sl-dialog open label="First"></sl-dialog>
+        <sl-dialog open label="Second"></sl-dialog>
+      </div>`
+    );
+    const [first, second] = [...root.querySelectorAll('sl-dialog')];
+    expect(blockingDialog()).to.equal(second);
+    // One press closes one dialog. The other is a choice of its own.
+    expect(await leaveForm(second)).to.equal(false);
+    expect(second.open).to.equal(false);
+    expect(first.open).to.equal(true);
+    // A dialog that opened over the chosen one is not touched either.
+    second.open = true;
+    expect(await leaveForm(first)).to.equal(false);
+    expect(first.open && second.open).to.equal(true);
+    second.open = false;
+    // It was a form page that was in the way, and now a dialog is.
+    expect(await leaveForm(null)).to.equal(false);
+    expect(first.open).to.equal(true);
+    expect(await leaveForm(first)).to.equal(true);
+    expect(await leaveForm(null)).to.equal(true);
   });
 });

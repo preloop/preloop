@@ -669,7 +669,7 @@ func TestAnnotateCodexOAuth401Summary(t *testing.T) {
 	claude := AgentConfig{Name: "Claude Code"}
 	summary := "openai refresh failed (status=401, code=invalid_refresh_token)"
 	got := annotateCodexOAuth401Summary(codex, openaiCodexOAuthCredentialType, summary)
-	if !strings.Contains(got, "sync-credentials") || !strings.Contains(got, summary) {
+	if !strings.Contains(got, "Run codex login") || strings.Contains(got, "preloop agents") || !strings.Contains(got, summary) {
 		t.Fatalf("annotated = %q", got)
 	}
 	if again := annotateCodexOAuth401Summary(codex, openaiCodexOAuthCredentialType, got); again != got {
@@ -685,7 +685,7 @@ func TestAnnotateCodexOAuth401Summary(t *testing.T) {
 	oauthShown := displayedValidationValue(codex, map[string]interface{}{
 		"model_credential_type": openaiCodexOAuthCredentialType,
 	}, "model_summary", summary401)
-	if text, _ := oauthShown.(string); !strings.Contains(text, "sync-credentials") {
+	if text, _ := oauthShown.(string); !strings.Contains(text, "Run codex login") {
 		t.Fatalf("oauth validate line = %q", oauthShown)
 	}
 	apiKeyShown := displayedValidationValue(codex, map[string]interface{}{

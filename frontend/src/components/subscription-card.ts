@@ -13,8 +13,16 @@ import {
   formatRelativeTime,
 } from '../utils/date';
 import { agentRestoreCommand } from './agent-remove-dialog';
+import './codex-sign-in';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+
+/** Whether a login stopped working and waits for a person. */
+export function needsSignIn(
+  row: Pick<SubscriptionRow, 'credential_status' | 'sign_in'>
+): boolean {
+  return row.sign_in === 'required' || row.credential_status !== 'active';
+}
 
 /** Statuses the providers send when a window is close to or at its limit. */
 const WARNING_STATUSES = new Set(['allowed_warning', 'warning']);
@@ -65,6 +73,8 @@ export class SubscriptionCard extends LitElement {
   @property({ attribute: false }) logins!: Map<string, SubscriptionRow>;
   @property({ type: Boolean }) manage = false;
   @property({ type: Boolean }) merge = false;
+  /** This person may sign a Codex login in again. */
+  @property({ type: Boolean }) signIn = false;
   @state() private handBack?: SubscriptionRow;
 
   static styles = [
@@ -190,6 +200,9 @@ export class SubscriptionCard extends LitElement {
       }
       .stale {
         color: var(--sl-color-warning-700);
+      }
+      .stale + codex-sign-in {
+        margin-top: 6px;
       }
       details {
         padding: 0 20px 14px;
@@ -329,8 +342,7 @@ export class SubscriptionCard extends LitElement {
         <strong
           >${row.models.map((m) => m.name).join(', ') || 'Stored login'}</strong
         >
-        ·
-        ${row.credential_status === 'active' ? 'Active' : 'Needs sign-in again'}
+        · ${needsSignIn(row) ? 'Needs sign-in again' : 'Active'}
         ${row.stale ? html`<sl-badge variant="warning" title="No traffic or successful refresh for 30 days">Stale</sl-badge>` : nothing}
         <div class="meta">
           Created ${formatAbsoluteTime(row.created_at) || 'unknown'} · Last used
@@ -391,7 +403,8 @@ export class SubscriptionCard extends LitElement {
         <div data-label="Used by">
           ${agents.slice(0, 3).map((a) => html`<div>${a.name}${a.hostname ? html` <span class="meta">· ${a.hostname}</span>` : nothing}</div>`)}
           ${agents.length > 3 ? html`<span class="meta">+${agents.length - 3} more</span>` : !agents.length ? html`<span class="meta">No enrolled agent</span>` : nothing}
-          ${logins.some((row) => row.credential_status !== 'active') ? html`<div class="stale">Needs sign-in again</div>` : nothing}
+          ${logins.some(needsSignIn) ? html`<div class="stale">Needs sign-in again</div>` : nothing}
+          ${this.signIn ? logins.filter((row) => row.sign_in).map((row) => html`<codex-sign-in login-id=${row.id}></codex-sign-in>`) : nothing}
         </div>
         <div data-label="Remaining">
           ${!routed ? html`<sl-badge variant="neutral">No usage routed</sl-badge>` : windows.length ? windows.map((w) => this.renderWindow(w)) : html`<span class="meta">${missing}</span>`}

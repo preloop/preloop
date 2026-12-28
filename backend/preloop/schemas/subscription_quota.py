@@ -160,6 +160,14 @@ class SubscriptionRead(BaseModel):
     seat_id: str
     identity: SubscriptionIdentity
     credential_status: str
+    sign_in: Literal["required", "available"] | None = Field(
+        None,
+        description=(
+            "Whether a person can sign this login in again from the console. "
+            "`required`: it ended. `available`: it still works, but its last "
+            "renewal was refused. Null when there is nothing to do here."
+        ),
+    )
     owners: List[SubscriptionPerson]
     models: List[SubscriptionModel]
     agents: List[SubscriptionAgent]
@@ -181,6 +189,28 @@ class SubscriptionRead(BaseModel):
     def is_idle(self) -> bool:
         """Whether the login sorts after active logins and shows the idle badge."""
         return self.idle_days is not None and self.idle_days >= IDLE_AFTER_DAYS
+
+
+class SubscriptionSignIn(BaseModel):
+    """A code to enter on the provider's own sign-in page."""
+
+    verification_url: str
+    user_code: str
+    interval: int = Field(..., description="Seconds between two checks.")
+    expires_at: datetime
+    handle: str = Field(..., description="Opaque state for the check request.")
+
+
+class SubscriptionSignInCheck(BaseModel):
+    """Ask whether the person has entered the code."""
+
+    handle: str = Field(..., max_length=4000)
+
+
+class SubscriptionSignInState(BaseModel):
+    """Progress of one sign-in."""
+
+    status: Literal["pending", "done"]
 
 
 class SubscriptionProviderNote(BaseModel):

@@ -400,6 +400,14 @@ and may not be combined with `description`, `status`, `priority`, `assignee`,
 `labels`, `add_reaction` or `remove_reaction`; `title` is allowed. The triage write
 requires the `edit_issues` permission and is GitHub and GitLab only.
 
+A person who calls `get_issue`, `update_issue`, `add_comment` on an issue or
+`create_pull_request`, including through a personal API key or a flow run, needs the
+matching role permission (`view_issues`, `edit_issues`, `edit_issues` and
+`create_issues`). An agent that signs in with its own managed credential is not a
+member and holds no role. For these calls its tool selection and approval rules
+decide, and it never inherits its creator's roles. `create_issue` and the triage write
+still ask every caller for the role when roles are enforced.
+
 Triage writes record a server-written receipt on the issue. Flow trigger suppression
 keys on that receipt, not on which tools a flow selected, so any flow that produces a
 matching write is suppressed and a lookalike event without a receipt is not.

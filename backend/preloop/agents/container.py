@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable, Any, Dict, List, Optional
 
 import aiodocker
+import aiohttp
 from aiodocker.exceptions import DockerError
 
 from preloop.agents.docker_lifecycle import (
@@ -1338,6 +1339,15 @@ try:
     from kubernetes_asyncio import client, config
     from kubernetes_asyncio.client.rest import ApiException
 
+    from .execution_clusters import (
+        CLUSTER_LOOKUP_TIMEOUT_SECONDS,
+        NEXT_CLUSTER,
+        PRIMARY_CLUSTER,
+        ExecutionClusterLookupError,
+        next_kubeconfig,
+        starts_on_next_cluster,
+    )
+
     KUBERNETES_AVAILABLE = True
 except ImportError:
     KUBERNETES_AVAILABLE = False
@@ -1378,6 +1388,16 @@ def runtime_deadline_seconds(execution_context: Dict[str, Any]) -> Optional[int]
     except (TypeError, ValueError):
         return None
     return seconds if seconds > 0 else None
+
+
+@dataclasses.dataclass(frozen=True)
+class _KubernetesClients:
+    """API clients that share one cluster's connection."""
+
+    api: Any
+    batch: Any
+    core: Any
+    authorization: Any
 
 
 class ContainerAgentExecutor(AgentExecutor):
@@ -1441,6 +1461,17 @@ class ContainerAgentExecutor(AgentExecutor):
         self._k8s_batch_api: Optional[Any] = None
         self._k8s_core_api: Optional[Any] = None
         self._k8s_authorization_api: Optional[Any] = None
+        # With a second execution cluster, the clients above belong to
+        # ``_k8s_cluster`` and ``_k8s_bound_job`` is the Job known to be there.
+        self._k8s_lock = asyncio.Lock()
+        self._k8s_clusters: Dict[str, _KubernetesClients] = {}
+        self._k8s_cluster = "primary"
+        self._k8s_bound_job: Optional[str] = None
+        # Its server, which outlives the client connections and a swap.
+        self._k8s_host: Optional[str] = None
+        #: Set by the orchestrator when it has no record of an earlier attempt
+        #: at this launch. Such a launch may proceed while a cluster is down.
+        self.launch_is_first = False
         # Get agent namespace from environment or use default
         self.agent_namespace = os.getenv(
             "AGENT_EXECUTION_NAMESPACE", "agent-executions"
@@ -1475,6 +1506,7 @@ class ContainerAgentExecutor(AgentExecutor):
         """
         backend, _, reference = name.partition(":")
         if backend == "job":
+            await self._find_job_before_launch(reference)
             await self._init_kubernetes_clients()
             try:
                 job = await self._k8s_batch_api.read_namespaced_job(
@@ -1590,36 +1622,251 @@ class ContainerAgentExecutor(AgentExecutor):
             self._docker_client = open_docker_client()
         return self._docker_client
 
-    async def _init_kubernetes_clients(self):
-        """Initialize Kubernetes API clients."""
+    async def _init_kubernetes_clients(self, job_name: Optional[str] = None) -> None:
+        """Initialize Kubernetes API clients.
+
+        Args:
+            job_name: Existing Job the caller is about to act on. With a second
+                execution cluster the clients are switched to the cluster that
+                has it. Without one this changes nothing.
+
+        Raises:
+            ExecutionClusterLookupError: The Job was not found, and not every
+                cluster could answer.
+        """
         if not KUBERNETES_AVAILABLE:
             raise RuntimeError("kubernetes_asyncio is not installed")
 
-        if not self._k8s_initialized:
-            # Keep execution credentials private to this executor. Other application
-            # clients must continue to use the control-plane cluster.
-            configuration = client.Configuration()
-            execution_kubeconfig = os.getenv("PRELOOP_EXECUTION_KUBECONFIG")
-            if execution_kubeconfig:
+        if not next_kubeconfig():
+            if not self._k8s_initialized:
+                self._use_kubernetes_clients(
+                    await self._load_kubernetes_clients(
+                        os.getenv("PRELOOP_EXECUTION_KUBECONFIG")
+                    )
+                )
+            return
+
+        async with self._k8s_lock:
+            if job_name is not None and job_name != self._k8s_bound_job:
+                await self._bind_existing_job(job_name)
+            if not self._k8s_initialized:
+                await self._reopen_current_cluster()
+
+    async def _load_kubernetes_clients(
+        self, kubeconfig: Optional[str]
+    ) -> _KubernetesClients:
+        """Build clients from a kubeconfig, or from the local cluster's identity."""
+        # Keep execution credentials private to this executor. Other application
+        # clients must continue to use the control-plane cluster.
+        configuration = client.Configuration()
+        if kubeconfig:
+            await config.load_kube_config(
+                config_file=kubeconfig,
+                client_configuration=configuration,
+            )
+        else:
+            try:
+                config.load_incluster_config(client_configuration=configuration)
+            except config.ConfigException:
                 await config.load_kube_config(
-                    config_file=execution_kubeconfig,
+                    config_file=os.environ.get("KUBECONFIG"),
                     client_configuration=configuration,
                 )
-            else:
-                try:
-                    config.load_incluster_config(client_configuration=configuration)
-                except config.ConfigException:
-                    await config.load_kube_config(
-                        config_file=os.environ.get("KUBECONFIG"),
-                        client_configuration=configuration,
-                    )
-            self._k8s_api_client = client.ApiClient(configuration=configuration)
-            self._k8s_batch_api = client.BatchV1Api(self._k8s_api_client)
-            self._k8s_core_api = client.CoreV1Api(self._k8s_api_client)
-            self._k8s_authorization_api = client.AuthorizationV1Api(
-                self._k8s_api_client
+        api = client.ApiClient(configuration=configuration)
+        return _KubernetesClients(
+            api=api,
+            batch=client.BatchV1Api(api),
+            core=client.CoreV1Api(api),
+            authorization=client.AuthorizationV1Api(api),
+        )
+
+    def _use_kubernetes_clients(self, clients: _KubernetesClients) -> None:
+        """Point every later Kubernetes call at these clients."""
+        self._k8s_api_client = clients.api
+        self._k8s_batch_api = clients.batch
+        self._k8s_core_api = clients.core
+        self._k8s_authorization_api = clients.authorization
+        self._k8s_initialized = True
+
+    async def _cluster_clients(self, cluster: str) -> _KubernetesClients:
+        """Return one execution cluster's clients, loading them on first use."""
+        clients = self._k8s_clusters.get(cluster)
+        if clients is None:
+            clients = await self._load_kubernetes_clients(
+                next_kubeconfig()
+                if cluster == NEXT_CLUSTER
+                else os.getenv("PRELOOP_EXECUTION_KUBECONFIG")
             )
-            self._k8s_initialized = True
+            self._k8s_clusters[cluster] = clients
+        return clients
+
+    async def _bind_job_to_cluster(self, job_name: str, cluster: str) -> None:
+        """Act on one cluster from now on; it is the only one with this Job."""
+        clients = await self._cluster_clients(cluster)
+        self._use_kubernetes_clients(clients)
+        self._k8s_cluster = cluster
+        self._k8s_host = clients.api.configuration.host
+        self._k8s_bound_job = job_name
+
+    async def _reopen_current_cluster(self) -> None:
+        """Connect to the cluster this executor last worked on, or the primary.
+
+        The two kubeconfigs may have been swapped since, so the server decides
+        which of them is that cluster, not its earlier name.
+        """
+        clients = await self._cluster_clients(self._k8s_cluster)
+        if self._k8s_host not in (None, clients.api.configuration.host):
+            other = (
+                PRIMARY_CLUSTER if self._k8s_cluster == NEXT_CLUSTER else NEXT_CLUSTER
+            )
+            candidate = await self._cluster_clients(other)
+            if candidate.api.configuration.host == self._k8s_host:
+                clients = candidate
+                self._k8s_cluster = other
+        self._use_kubernetes_clients(clients)
+
+    async def _bind_existing_job(self, job_name: str) -> bool:
+        """Find the cluster that has a Job and bind this executor to it.
+
+        The current cluster is asked first. A Job name is only ever submitted
+        to one cluster, so the first cluster that has it settles the question,
+        and a later 404 from that cluster means the Job is gone.
+
+        Args:
+            job_name: Job to look for.
+
+        Returns:
+            True when found, False when every cluster answered that it has
+            neither the Job nor a Pod of it.
+
+        Raises:
+            ExecutionClusterLookupError: Not found, but not ruled out either.
+        """
+        other = PRIMARY_CLUSTER if self._k8s_cluster == NEXT_CLUSTER else NEXT_CLUSTER
+        unanswered = False
+        for cluster in (self._k8s_cluster, other):
+            try:
+                if await self._cluster_has_job(cluster, job_name):
+                    await self._bind_job_to_cluster(job_name, cluster)
+                    return True
+            except Exception as exc:  # noqa: BLE001 - any failure is "no answer"
+                unanswered = True
+                self.logger.warning(
+                    "Could not look up Job %s on the %s execution cluster: %s",
+                    job_name,
+                    cluster,
+                    type(exc).__name__,
+                )
+        if not unanswered:
+            # While an operator swaps the two kubeconfigs both can briefly name
+            # one server. The other cluster was then never asked.
+            hosts = {
+                clients.api.configuration.host
+                for clients in self._k8s_clusters.values()
+            }
+            unanswered = len(hosts) < 2
+            if unanswered:
+                self.logger.warning(
+                    "Both execution kubeconfigs name the same server; cannot "
+                    "rule out that Job %s runs elsewhere",
+                    job_name,
+                )
+        if unanswered:
+            # Read the kubeconfigs again next time: they may have been replaced.
+            await self._close_kubernetes_clients()
+            raise ExecutionClusterLookupError(job_name)
+        self._k8s_bound_job = None
+        return False
+
+    async def _cluster_has_job(self, cluster: str, job_name: str) -> bool:
+        """Whether a cluster has the Job, or Pods that have outlived it."""
+        clients = await self._cluster_clients(cluster)
+        try:
+            await clients.batch.read_namespaced_job(
+                name=job_name,
+                namespace=self.agent_namespace,
+                _request_timeout=CLUSTER_LOOKUP_TIMEOUT_SECONDS,
+            )
+            return True
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
+        pods = await clients.core.list_namespaced_pod(
+            namespace=self.agent_namespace,
+            label_selector=f"job-name={job_name}",
+            _request_timeout=CLUSTER_LOOKUP_TIMEOUT_SECONDS,
+        )
+        return bool(pods.items)
+
+    async def _find_job_before_launch(self, job_name: str) -> bool:
+        """Look for a Job a launch may already have created, riding out blips.
+
+        A repeated launch must not proceed on an unanswered lookup, so that
+        lookup gets as many attempts as creating the Job does. Does nothing
+        without a second execution cluster.
+        """
+        if not KUBERNETES_AVAILABLE or not next_kubeconfig():
+            return False
+        attempts = (
+            1
+            if self.launch_is_first
+            else max(1, int(settings.agent_job_create_max_attempts))
+        )
+        for attempt in range(attempts):
+            try:
+                async with self._k8s_lock:
+                    return await self._bind_existing_job(job_name)
+            except ExecutionClusterLookupError:
+                if attempt == attempts - 1:
+                    raise
+            await _sleep_before_job_create_retry(
+                _job_create_retry_delay_seconds(attempt)
+            )
+        return False
+
+    async def _choose_launch_cluster(self, job_name: str, account_id: Any) -> None:
+        """Bind a launch to the cluster it must use, before anything is created.
+
+        A repeated launch goes back to the cluster that already has its Job,
+        whatever the account list says now. Otherwise the list decides.
+        """
+        if not KUBERNETES_AVAILABLE or not next_kubeconfig():
+            return
+        try:
+            if await self._find_job_before_launch(job_name):
+                return
+        except ExecutionClusterLookupError as exc:
+            if not self.launch_is_first:
+                raise AgentStartError(
+                    f"Did not start agent Job {job_name}: an earlier attempt of "
+                    "this launch may be running on an execution cluster that "
+                    "did not answer",
+                    category=FAILURE_CATEGORY_RUNNER_ERROR,
+                ) from exc
+        cluster = (
+            NEXT_CLUSTER if starts_on_next_cluster(account_id) else PRIMARY_CLUSTER
+        )
+        async with self._k8s_lock:
+            await self._bind_job_to_cluster(job_name, cluster)
+
+    async def _close_kubernetes_clients(self) -> None:
+        """Close every cluster connection and forget which Job is where.
+
+        The current cluster is kept: a publication check that reuses this
+        executor after cleanup runs next to the agent it verifies.
+        """
+        clients = [item.api for item in self._k8s_clusters.values()]
+        if self._k8s_api_client is not None and self._k8s_api_client not in clients:
+            clients.append(self._k8s_api_client)
+        self._k8s_clusters.clear()
+        self._k8s_api_client = None
+        self._k8s_batch_api = None
+        self._k8s_core_api = None
+        self._k8s_authorization_api = None
+        self._k8s_initialized = False
+        self._k8s_bound_job = None
+        for api in clients:
+            await api.close()
 
     async def aclose(self) -> None:
         """Release Docker and Kubernetes client connections."""
@@ -1639,13 +1886,7 @@ class ContainerAgentExecutor(AgentExecutor):
             await self._docker_client.close()
             self._docker_client = None
 
-        if self._k8s_api_client is not None:
-            await self._k8s_api_client.close()
-            self._k8s_api_client = None
-            self._k8s_batch_api = None
-            self._k8s_core_api = None
-            self._k8s_authorization_api = None
-            self._k8s_initialized = False
+        await self._close_kubernetes_clients()
 
     async def start(self, execution_context: Dict[str, Any]) -> str:
         """
@@ -2012,8 +2253,6 @@ class ContainerAgentExecutor(AgentExecutor):
         Returns:
             Job name (used as session reference)
         """
-        await self._init_kubernetes_clients()
-
         execution_id = execution_context["execution_id"]
         flow_id = execution_context["flow_id"]
 
@@ -2025,6 +2264,9 @@ class ContainerAgentExecutor(AgentExecutor):
             execution_id,
             session_suffix=execution_context.get(AGENT_SESSION_SUFFIX_KEY),
         )
+        account_id = execution_context.get("account_id")
+        await self._choose_launch_cluster(job_name, account_id)
+        await self._init_kubernetes_clients()
 
         # Prepare environment variables
         # Start with agent-specific env if provided by any subclass.
@@ -2368,6 +2610,13 @@ class ContainerAgentExecutor(AgentExecutor):
         name = await self._create_kubernetes_job(
             job, job_name=job_name, execution_id=execution_id
         )
+        if next_kubeconfig():
+            self.logger.info(
+                "Execution %s of account %s runs on the %s execution cluster",
+                execution_id,
+                account_id,
+                self._k8s_cluster,
+            )
         if encoded_setup:
             try:
                 await self._deliver_repository_setup(
@@ -2765,6 +3014,9 @@ class ContainerAgentExecutor(AgentExecutor):
             return True
         if status != AgentStatus.RUNNING:
             return None
+        if next_kubeconfig() and self._k8s_bound_job != session_reference:
+            # The status could not be read either; see _get_kubernetes_status.
+            return None
         try:
             pods = await self._k8s_core_api.list_namespaced_pod(
                 namespace=self.agent_namespace,
@@ -2893,7 +3145,13 @@ class ContainerAgentExecutor(AgentExecutor):
         Returns:
             Agent status based on Job/Pod state
         """
-        await self._init_kubernetes_clients()
+        try:
+            await self._init_kubernetes_clients(job_name)
+        except ExecutionClusterLookupError:
+            # Every caller fails the run on FAILED or an exception. A cluster
+            # that did not answer says nothing about the run, so keep watching;
+            # the run's own deadline still applies.
+            return AgentStatus.RUNNING
 
         try:
             # Get Job status
@@ -2925,10 +3183,30 @@ class ContainerAgentExecutor(AgentExecutor):
             if e.status == 404:
                 self.logger.warning(f"Job {job_name} not found")
                 return AgentStatus.FAILED
+            if next_kubeconfig():
+                return self._status_unknown(job_name, e)
             self.logger.error(
                 f"Failed to get status for Job {job_name}: {type(e).__name__}"
             )
             return AgentStatus.FAILED
+        except (aiohttp.ClientError, OSError) as e:  # OSError covers timeouts
+            if not next_kubeconfig():
+                raise
+            return self._status_unknown(job_name, e)
+
+    def _status_unknown(self, job_name: str, error: Exception) -> AgentStatus:
+        """Keep a run going when its cluster stopped answering status reads.
+
+        The Job is looked up again next time, in case the kubeconfig changed.
+        """
+        self._k8s_bound_job = None
+        self.logger.warning(
+            "Could not read the status of Job %s on the %s execution cluster: %s",
+            job_name,
+            self._k8s_cluster,
+            type(error).__name__,
+        )
+        return AgentStatus.RUNNING
 
     @staticmethod
     def _format_kubernetes_pod_wait_message(pod: Any) -> str:
@@ -3086,7 +3364,7 @@ class ContainerAgentExecutor(AgentExecutor):
         status = await self.get_status(job_name)
 
         try:
-            await self._init_kubernetes_clients()
+            await self._init_kubernetes_clients(job_name)
 
             # Get logs from the shared bounded terminal read. A small tail
             # (the pre-wrapper tail=1000) is no longer safe: the server
@@ -4292,7 +4570,7 @@ class ContainerAgentExecutor(AgentExecutor):
         once both the Job and its Pods are authoritatively absent.
         """
         if self.use_kubernetes:
-            await self._init_kubernetes_clients()
+            await self._init_kubernetes_clients(session_reference)
             try:
                 await self._k8s_batch_api.read_namespaced_job_status(
                     name=session_reference,
@@ -4370,7 +4648,7 @@ class ContainerAgentExecutor(AgentExecutor):
         Args:
             job_name: Name of the Job to delete
         """
-        await self._init_kubernetes_clients()
+        await self._init_kubernetes_clients(job_name)
 
         try:
             self.logger.info(f"Deleting Kubernetes Job {job_name}")
@@ -4553,9 +4831,9 @@ class ContainerAgentExecutor(AgentExecutor):
         Returns:
             List of log lines
         """
-        await self._init_kubernetes_clients()
-
         try:
+            await self._init_kubernetes_clients(job_name)
+
             # List pods for this Job
             label_selector = f"job-name={job_name}"
             pods = await self._k8s_core_api.list_namespaced_pod(
@@ -4626,7 +4904,11 @@ class ContainerAgentExecutor(AgentExecutor):
         Yields:
             Log lines as they are produced
         """
-        await self._init_kubernetes_clients()
+        try:
+            await self._init_kubernetes_clients(job_name)
+        except ExecutionClusterLookupError as e:
+            yield f"[ERROR] Failed to stream logs: {e.reason}"
+            return
 
         try:
             # Wait for pod to be created (may take time after Job creation + init container)

@@ -509,8 +509,7 @@ class ManagementBridge:
                 )
             return agent_guide.propose(
                 db,
-                account_id=grant.account_id,
-                user_id=grant.user_id,
+                user=user,
                 conversation_id=grant.conversation_id,
                 turn=turn,
                 steps=args["steps"],
@@ -684,8 +683,36 @@ class ManagementBridge:
         kind = await run_db_async(resolve)
         if kind == ReadKind.CLOSED:
             return agent_reads.closed(op, arguments)
+        refused = agent_reads.refused_arguments(op, arguments)
+        if refused:
+            # Before the handler runs: a count of matching rows is an answer.
+            return agent_reads.closed(op, arguments, refused)
         data = await self.http.dispatch(grant, op, arguments)
-        result = agent_reads.present(op, kind, arguments, data, grant.user_id)
+
+        # Whose each session named in the reply is, from the stored owner. A
+        # read of one approval request is about the session it came from.
+        named = agent_reads.named_sessions(op, data)
+        request = agent_reads.request_named(op, arguments)
+        own: frozenset[str] = frozenset()
+        about: str | None = None
+        if named or request:
+
+            def owned(db: Session) -> tuple[frozenset[str], str | None]:
+                session = (
+                    agent_reads.request_session(db, grant.account_id, request)
+                    if request
+                    else None
+                )
+                asked = named | {session} if session else named
+                return (
+                    agent_reads.owned(db, grant.account_id, grant.user_id, asked),
+                    session,
+                )
+
+            own, about = await run_db_async(owned)
+        result = agent_reads.present(
+            op, kind, arguments, data, grant.user_id, own, about
+        )
         size = len(json.dumps(result).encode())
         if size > agent_reads.MAX_RESULT_BYTES:
             raise ToolError("Narrow the request or use the console.")
@@ -1036,15 +1063,29 @@ def _guide_description() -> str:
     lines = []
     for key, spec in registry().items():
         accepted = ", ".join(
-            name + ("=" + "|".join(field.choices) if field.choices else "")
+            name
+            + (
+                ": argument comparison value, with "
+                if field.type == "condition"
+                else "="
+                if field.choices
+                else ""
+            )
+            + "|".join(field.choices)
+            + (" by its name" if field.pick else "")
+            + (", required" if field.required else "")
             for name, field in spec.fields.items()
         )
         lines.append(f"{key}: {spec.label}" + (f" ({accepted})" if accepted else ""))
     return (
         "Send the person to one to five console pages or forms, in order. They "
-        "see one step at a time and open it themselves. Forms open partly "
-        "filled and are never submitted. Destinations, with the fields each "
-        "accepts:\n" + "\n".join(lines)
+        "see one step at a time. A form opens with its choices made and its "
+        "fields filled, and only the person submits it. Give every choice you "
+        "know: a preset, repository, tracker or budget is named as the console "
+        "shows it, never by an id. When the person limits a rule to some calls, "
+        "send the tool and the condition, like state == closed. Whatever they "
+        "asked for that a form has no field for goes into not_covered, in a few "
+        "words. Destinations, with the fields each accepts:\n" + "\n".join(lines)
     )
 
 

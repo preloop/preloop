@@ -14,7 +14,7 @@ import './what-this-allows';
 import './cost-days';
 import { replaceListFilters } from '../utils/list-filter-url';
 import { currentConsoleSession } from '../console-session';
-import { takeDraft } from './agent-suggestion';
+import { offerDraft, takeDraft } from './agent-suggestion';
 import { REVIEW_PERMISSIONS } from '../views/authed/flows-route';
 /**
  * Set up review: hosted pull request reviews in four steps (#3260).
@@ -262,6 +262,9 @@ function duplicateLabels(labels: string[]): Set<string> {
   }
   return duplicates;
 }
+
+const KEPT_NOTE =
+  'Your review setup in progress was kept. The suggested values were not applied.';
 
 @customElement('review-setup')
 export class ReviewSetup extends LitElement {
@@ -583,6 +586,9 @@ export class ReviewSetup extends LitElement {
   @state() private query = '';
   /** Why a draft from the Preloop agent was not applied. */
   @state() private draftNote = '';
+  private offered: Record<string, string> | null = null;
+  /** Ids behind the offered names, when the page was already open. */
+  private offeredIds: Record<string, string> = {};
   @state() private confirmed = false;
   @state() private coverage:
     (ReviewCoverage & { privacy: PresetPrivacy }) | null = null;
@@ -786,22 +792,21 @@ export class ReviewSetup extends LitElement {
         )?.executor_eligibility?.hosted?.message ||
         `Add a model available for ${this.runLocation.installation ? 'review' : 'hosted review'}.`;
       const saved = this.restore();
-      // A draft opened from the Preloop agent fills only the repository
-      // search and the trigger, never a selection, and never replaces
-      // entries already in progress.
+      // A draft opened from the Preloop agent chooses the repository it
+      // names, or searches for it, and never replaces entries in progress.
       const offered = takeDraft('review.setup', currentConsoleSession()?.cache);
       const inProgress = !!(
         saved.step ||
         saved.projects?.length ||
         saved.flows?.length
       );
-      this.draftNote =
-        offered && inProgress
-          ? 'Your review setup in progress was kept. The suggested values were not applied.'
-          : '';
+      this.offered = inProgress ? offered : null;
+      this.draftNote = offered && inProgress ? KEPT_NOTE : '';
       const url = new URL(location.href);
       const returned =
-        url.searchParams.get('setup') === 'reviews' && saved.step !== 3;
+        url.searchParams.get('setup') === 'reviews' &&
+        saved.step !== 3 &&
+        !(offered && inProgress);
       const modelId = returned ? url.searchParams.get('ai_model_id') : null;
       const trackerId = returned ? url.searchParams.get('trackerId') : null;
       const projectId = trackerId ? url.searchParams.get('project') : null;
@@ -836,7 +841,7 @@ export class ReviewSetup extends LitElement {
             : {},
       };
       this.preferred = tracker === trackerId ? projectId || '' : '';
-      if (offered && !inProgress && offered.repository)
+      if (offered && !inProgress && offered.repository && !projectId)
         this.query = offered.repository;
       if (tracker && saved.step !== 3) {
         void this.readChoices(preferredModel);
@@ -957,6 +962,75 @@ export class ReviewSetup extends LitElement {
       if (generation === this.pageGeneration) this.paging = false;
     }
   }
+
+  /**
+   * Take a suggestion while this page is open. True when another repository
+   * is already chosen here: that choice stays until the person replaces it.
+   */
+  suggest(
+    values: Record<string, string>,
+    ids: Record<string, string> = {}
+  ): boolean {
+    const { projects, tracker } = this.draft;
+    const other =
+      (!!ids.repository && !projects.includes(ids.repository)) ||
+      (!!ids.tracker && tracker !== ids.tracker);
+    if (this.loading || !projects.length || !other) return false;
+    this.offered = values;
+    this.offeredIds = ids;
+    this.draftNote = KEPT_NOTE;
+    return true;
+  }
+
+  /**
+   * Replace the setup in progress with the values the agent suggested. The
+   * address still names the tracker and the repository.
+   */
+  private useDraft = (): void => {
+    const { offered } = this;
+    const scope = currentConsoleSession()?.cache;
+    if (!offered || !scope || this.busy || this.loading) return;
+    const url = new URL(location.href);
+    const { tracker, repository } = this.offeredIds;
+    if (tracker) {
+      url.searchParams.set('setup', 'reviews');
+      url.searchParams.set('trackerId', tracker);
+      url.searchParams.delete('project');
+      if (repository) url.searchParams.set('project', repository);
+      history.replaceState(history.state, '', url);
+    }
+    this.offeredIds = {};
+    sessionStorage.removeItem(this.key);
+    offerDraft('review.setup', scope, offered);
+    void this.load();
+  };
+
+  /** Switch to the tracker with this id, unless that drops a choice made here. */
+  private fillTracker = (_name: string, id?: string): boolean => {
+    if (!id || this.draft.tracker === id) return !!id;
+    if (
+      this.draft.projects.length ||
+      !this.trackers.some((tracker) => tracker.id === id)
+    )
+      return false;
+    this.update_({ tracker: id, projects: [] });
+    return true;
+  };
+
+  /** Tick the repository the agent named, or search for it by its name. */
+  private fillRepository = (name: string, id?: string): boolean => {
+    if (id && this.draft.projects.includes(id)) return true;
+    if (this.paging || this.pageError) return false;
+    if (id && this.projects.some((row) => row.id === id)) {
+      this.toggle(id, true);
+      return true;
+    }
+    if (this.query !== name) {
+      this.query = name;
+      void this.readPage();
+    }
+    return !id;
+  };
 
   private async selectAll(): Promise<void> {
     const generation = ++this.pageGeneration;
@@ -1463,10 +1537,11 @@ export class ReviewSetup extends LitElement {
         </div>
         <span class="meta">No agent install. No unrelated setup prompts.</span>
       </div>
-      ${this.draftNote ? html`<p class="meta" role="status" data-testid="review-draft-note">${this.draftNote}</p>` : nothing}
       <label class="field"
         >Tracker
         <select
+          data-agent-field="tracker"
+          .fillFromAgent=${this.fillTracker}
           @change=${(event: Event) =>
             this.update_({
               tracker: (event.target as HTMLSelectElement).value,
@@ -1492,6 +1567,7 @@ export class ReviewSetup extends LitElement {
                 <input
                   type="search"
                   data-agent-field="repository"
+                  .fillFromAgent=${this.fillRepository}
                   placeholder="Find a repository"
                   .value=${this.query}
                   @input=${(event: Event) => {
@@ -1506,6 +1582,7 @@ export class ReviewSetup extends LitElement {
                     );
                   }}
               /></label>
+              <div data-agent-mark="repository"></div>
               <div class="row-end">
                 <span class="meta grow"
                   >${selected.size} selected ·
@@ -2186,6 +2263,24 @@ export class ReviewSetup extends LitElement {
         ${this.step < 2 ? html`<span class="meta">${this.runLocation.installation ? 'The reviewer runs on this installation.' : 'Preloop runs the reviewer for you.'}</span>` : nothing}
       </header>
       <div class="inside stack">
+        ${
+          this.draftNote
+            ? html`<div
+                class="meta"
+                role="status"
+                data-testid="review-draft-note"
+              >
+                <p>${this.draftNote}</p>
+                <sl-button
+                  size="small"
+                  data-testid="review-use-draft"
+                  @click=${this.useDraft}
+                >
+                  Use the suggested values
+                </sl-button>
+              </div>`
+            : nothing
+        }
         ${body}
         ${
           this.error
@@ -2455,7 +2550,9 @@ export class ReviewCostCard extends LitElement {
     return html`<div>
       ${
         !a.of
-          ? `No ${review ? 'confirmed reviews' : 'runs'} in the last ${this.days} days.`
+          ? review && a.unknown?.attempts
+            ? `Cannot count the reviews of the last ${this.days} days.`
+            : `No ${review ? 'confirmed reviews' : 'runs'} in the last ${this.days} days.`
           : a.mean == null
             ? subtotal(a, unit)
             : html`<strong style="font-size:var(--console-stat-value)"
@@ -2484,6 +2581,7 @@ export class ReviewCostCard extends LitElement {
                 ${fact('Reviewed pull requests', a.of)}${fact('Attempts', cost.attempts)}${fact('All attempts', estimated(cost.cost))}
               </div>
               ${a.no_review?.attempts ? html`<p class="meta">Attempts that posted no review: ${a.no_review.attempts}, ${estimated(a.no_review.amount)}. They are not in the figure. <a href=${consoleHref('/console/runs?flow_id=' + encodeURIComponent(this.flowId))}>Open runs</a></p>` : nothing}
+              ${a.unknown?.attempts ? html`<p class="meta">Cannot count ${a.unknown.attempts} ${a.unknown.attempts === 1 ? 'attempt' : 'attempts'}, ${estimated(a.unknown.amount)}: no matching record of the posted review. They are not in the figure.</p>` : nothing}
               <p class="meta">
                 One review per pull request, with its retries. Skipped runs cost
                 nothing and are not counted. The setup estimate is separate.

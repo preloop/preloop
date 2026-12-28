@@ -170,6 +170,65 @@ def test_case_links(
     assert [r.user_id for r in records] == [test_viewer_user.id]
 
 
+def test_recent_calls_find_every_recorded_connection(
+    db_session: Session, test_viewer_user: models.User, test_user: models.User
+) -> None:
+    """Shared and personal connections name their server differently."""
+    from preloop.models.crud import tool_inventory
+
+    account = test_viewer_user.account_id
+    server, other = (
+        models.MCPServer(
+            account_id=account, name=name, url=f"https://{name}.example.com/mcp"
+        )
+        for name in ("shop", "other")
+    )
+    db_session.add_all([server, other])
+    db_session.flush()
+    link = models.UpstreamConnection(server_id=server.id, user_id=test_viewer_user.id)
+    db_session.add(link)
+    db_session.flush()
+    shared = {
+        "mode": "shared",
+        "source": "shared",
+        "owner_kind": "server",
+    }
+    personal = {
+        "mode": "member",
+        "source": "member",
+        "owner_kind": "member",
+        "owner_id": str(test_viewer_user.id),
+        "connection_id": str(link.id),
+    }
+    now = datetime.now(UTC).replace(tzinfo=None)
+    calls = [
+        ("shared", {"upstream_identity": {**shared, "owner_id": str(server.id)}}),
+        ("personal", {"upstream_identity": personal}),
+        ("named", {"mcp_server_id": str(server.id)}),
+        ("other", {"upstream_identity": {**shared, "owner_id": str(other.id)}}),
+        ("member", {"upstream_identity": {"owner_kind": "member", "owner_id": "x"}}),
+        ("unlinked", {"tool_name": "shared"}),
+    ]
+    for index, (name, details) in enumerate(calls):
+        db_session.add(
+            models.AuditLog(
+                account_id=account,
+                user_id=test_viewer_user.id,
+                action="tool_call",
+                resource_type="tool",
+                resource_id=name,
+                status="success",
+                timestamp=now - timedelta(minutes=index),
+                details=details,
+            )
+        )
+    db_session.flush()
+    found = tool_inventory.recent_calls(db_session, test_viewer_user, server.id)
+    assert [row["resource_id"] for row in found] == ["shared", "personal", "named"]
+    assert found[0]["actor"] == test_viewer_user.username
+    assert not tool_inventory.recent_calls(db_session, test_user, server.id)
+
+
 def test_server_cases_and_activity(
     db_session: Session, test_viewer_user: models.User, test_user: models.User
 ) -> None:

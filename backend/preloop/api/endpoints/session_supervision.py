@@ -247,6 +247,43 @@ def _require_parent(
         raise HTTPException(404, "Child spawn not found")
 
 
+def _continues_itself(
+    db: Session,
+    caller: PermissionIdentity | None,
+    own_id: UUID | None,
+    spawn: models.SessionSpawn,
+) -> bool:
+    """Whether a runtime reports on the record of its own continued run.
+
+    A worker that a person's decision resumed or started again has no
+    supervisor and no ticket in its environment. It reports by the id of the
+    invocation recorded for it, and only for that one, only while it runs,
+    and only from the session that invocation names.
+
+    Args:
+        db: Database session.
+        caller: The runtime identity, or None for an account operator.
+        own_id: The session the caller says it is.
+        spawn: The invocation it names.
+
+    Returns:
+        True when the caller is the session of that open continued run.
+
+    Raises:
+        HTTPException: 404 when ``own_id`` is not the caller's own session.
+    """
+    if (
+        caller is None
+        or own_id is None
+        or spawn.continued_from_id is None
+        or spawn.finalized_at is not None
+        or spawn.runtime_session_id != own_id
+    ):
+        return False
+    _own_session(db, caller, own_id)
+    return True
+
+
 def _own_session(
     db: Session, caller: PermissionIdentity, session_id: UUID
 ) -> models.RuntimeSession:
@@ -532,6 +569,10 @@ async def report_exit(
     if delay:
         await asyncio.sleep(delay)
     state = await run_db_off_loop(lambda: _finalize_exit(spawn_id, caller))
+    if state is not None:
+        from preloop.services.session_end_approvals import close_left_approvals
+
+        await close_left_approvals(account_id=caller.account_id)
     if state in {"needs_owner", "failed", "ended_without_outcome"}:
         _queue_owner_notification(tasks, caller.account_id, spawn_id)
 
@@ -570,8 +611,11 @@ def declare_outcome(
             )
             assert payload.session_id is not None
             spawn = _named_spawn(db, account_id, payload.session_id)
-            _require_parent(db, caller, payload.parent_session_id, spawn)
-            declared_by = "parent" if caller else "operator"
+            if _continues_itself(db, caller, payload.parent_session_id, spawn):
+                declared_by = "session"
+            else:
+                _require_parent(db, caller, payload.parent_session_id, spawn)
+                declared_by = "parent" if caller else "operator"
         outcome = supervision.append_outcome(
             db,
             spawn.id,

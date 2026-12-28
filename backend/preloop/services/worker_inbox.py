@@ -28,10 +28,10 @@ if TYPE_CHECKING:
     from preloop.models.crud.console_inbox import InboxAccess, InboxEntry
     from preloop.models.crud.console_inbox_notices import InboxCoverage
 
-#: A failure is news for a week, as a failed flow run is.
-FAILURE_WINDOW = timedelta(days=7)
-#: A question waits longer than a failure, but not for ever.
-QUESTION_WINDOW = timedelta(days=30)
+#: After a week a question or a failure is no longer news. It is settled.
+OLD_AFTER = timedelta(days=7)
+#: How long settled rows stay in the Earlier group of the Inbox.
+HISTORY_WINDOW = timedelta(days=30)
 #: Bounds a runaway account; the count is then reported as partial.
 ROW_LIMIT = 2000
 #: Reads of ``ROW_LIMIT`` rows made to get past those the person may not see.
@@ -129,6 +129,8 @@ class AnswerDelivery:
     agent_id: UUID | None = None
     #: Set when nothing can reach the session: why, and how to resume it.
     blocked: dict[str, str | None] | None = None
+    #: The control mode's reason code, for a caller that plans by it.
+    reason_code: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """The part a reader needs before and after sending."""
@@ -178,6 +180,7 @@ def answer_delivery(
                 queued=not command or decision.queued or busy,
                 reason=decision.reason,
                 agent_id=agent.id,
+                reason_code=decision.reason_code,
             )
     ended = session.ended_at is not None and not command
     # The codes for which a note still finds a hook of an open native session.
@@ -234,8 +237,11 @@ def _given_answer(
     """What the person typed, taken back out of the stored text."""
     if note is None:
         return None
+    from preloop.services.continuation import answer_in
+
     text = note.body or ((note.envelope or {}).get("payload") or {}).get("text") or ""
-    return text.removeprefix(_parent_preface(spawn, outcome)) or None
+    # A resumed or restarted worker reads more than the answer.
+    return answer_in(text) or text.removeprefix(_parent_preface(spawn, outcome)) or None
 
 
 def _lost(note: models.AgentControlCommand | None, now: datetime) -> str | None:
@@ -309,11 +315,82 @@ def _evidence(
     }
 
 
-def _where(spawn: models.SessionSpawn, parent: SessionLabel | None) -> str:
-    """Task and parent, the part of a row that says which work this is."""
-    name = session_name(parent)
-    parts = [_line(spawn.task, 80), f"under {name}" if name else ""]
+def _where(
+    spawn: models.SessionSpawn, parent: SessionLabel | None, *, worker: bool = False
+) -> str:
+    """Task and parent, the part of a row that says which work this is.
+
+    A parent is named by its alias or its agent. Its title is often the first
+    prompt of a person, which says nothing about this worker.
+    """
+    name = ((parent.alias or "").strip() or parent.agent or "") if parent else ""
+    parts = [
+        _line(spawn.alias, 80) if worker else "",
+        _line(spawn.task, 80),
+        f"under {name}" if name else "",
+    ]
     return " · ".join(part for part in parts if part)
+
+
+def _settled(
+    db: Session,
+    account_id: str,
+    rows: Sequence[tuple[models.SessionSpawn, models.SessionOutcome | None]],
+    moment: datetime,
+) -> dict[UUID, dict[str, str]]:
+    """Why each of these results needs nobody any more, by invocation.
+
+    Args:
+        db: Active session.
+        account_id: Account of the invocations.
+        rows: Invocations with their newest declaration.
+        moment: Current time, naive UTC.
+
+    Returns:
+        The reason and its text. A result that still needs a person is absent.
+    """
+    from preloop.services.flow_pr_binding import normalize_pr_url
+
+    pulls = {
+        spawn.id: {normalize_pr_url(str(url)) for url in outcome.pull_requests or []}
+        for spawn, outcome in rows
+        if outcome is not None
+    }
+    closed = session_supervision.closed_pull_requests(
+        db, account_id, {key for keys in pulls.values() for key in keys if key}
+    )
+    settled: dict[UUID, tuple[str, str]] = {}
+    for spawn, outcome in rows:
+        keys = pulls.get(spawn.id)
+        asked = outcome is not None and outcome.state == "needs_owner"
+        at = outcome.created_at if asked and outcome else spawn.finalized_at
+        if keys and keys <= closed:
+            one = len(keys) == 1
+            settled[spawn.id] = (
+                "work_closed",
+                "Its pull request is merged or closed"
+                if one
+                else "Its pull requests are merged or closed",
+            )
+        elif outcome is None and spawn.exit_code == 0 and not spawn.exit_signal:
+            settled[spawn.id] = ("exited_normally", "Exited normally without a report")
+        elif at is not None and moment - at > OLD_AFTER:
+            settled[spawn.id] = ("old", "Older than 7 days")
+    return {
+        key: {"reason": reason, "text": text} for key, (reason, text) in settled.items()
+    }
+
+
+def _asker(spawn: models.SessionSpawn, worker: SessionLabel | None) -> dict[str, Any]:
+    """Whether the worker of a row still runs."""
+    ended = spawn.finalized_at or (worker.ended_at if worker else None)
+    return {
+        "state": "ended" if ended else "running",
+        "session_id": str(spawn.runtime_session_id)
+        if spawn.runtime_session_id
+        else None,
+        "since": _iso(ended or spawn.claimed_at),
+    }
 
 
 def visible_rows(
@@ -401,8 +478,9 @@ def waiting_entries(
         coverage: Marked partial when the read was cut off.
 
     Returns:
-        One entry per worker. An answered question is left out for as long as
-        its answer can still arrive.
+        One entry per worker, with ``settled`` on those that need nobody any
+        more. An answered question is left out for as long as its answer can
+        still arrive.
     """
     if not access.view_sessions or not user.is_active:
         return []
@@ -418,8 +496,8 @@ def waiting_entries(
         found = session_supervision.attention_results(
             db,
             account_id,
-            questions_since=moment - QUESTION_WINDOW,
-            failures_since=moment - FAILURE_WINDOW,
+            questions_since=moment - HISTORY_WINDOW,
+            failures_since=moment - HISTORY_WINDOW,
             spawn_ids=spawn_ids,
             before=before,
             limit=ROW_LIMIT + 1,
@@ -443,6 +521,7 @@ def waiting_entries(
     ]
     if asked:
         answers = session_supervision.worker_answers(db, account_id, item_ids=asked)
+    settled = _settled(db, account_id, rows, moment)
     entries = []
     for spawn, outcome in rows:
         state = session_supervision.state(spawn, outcome)
@@ -477,16 +556,16 @@ def waiting_entries(
             evidence["answer_to"] = target.to_dict() if target else None
             evidence["can_answer"] = access.answer_workers and target is not None
         words = (
-            _line(outcome.question)
+            _line(outcome.question, 300)
             if question and outcome
             else failure_words(spawn, outcome, state)
         )
         ending = {
-            "needs_owner": "has a question",
+            "needs_owner": "",
             "failed": "failed",
             "ended_without_outcome": "ended without a report",
         }[state]
-        where = _where(spawn, parent)
+        where = _where(spawn, parent, worker=question)
         stamp = (at or spawn.created_at).replace(tzinfo=UTC)
         entries.append(
             InboxEntry(
@@ -499,11 +578,16 @@ def waiting_entries(
                 count=1,
                 revision=revision,
                 eligible=True,
-                title=f"Worker {spawn.alias} {ending}",
-                detail=f"{words} · {where}" if where else words,
+                title=words if question else f"Worker {spawn.alias} {ending}",
+                detail=where if question else f"{words} · {where}" if where else words,
                 evidence=evidence,
                 # A newer declaration is a new item, also after a dismissal.
                 fingerprint=revision,
+                asker=_asker(spawn, sessions.get(spawn.runtime_session_id)),
+                settled=settled.get(spawn.id),
+                # Whoever may answer a question may close it.
+                can_dismiss=access.manage_agents
+                or (question and access.answer_workers),
             )
         )
     return entries
@@ -610,9 +694,14 @@ def answered_entries(
         parent = sessions.get(spawn.parent_session_id)
         evidence = _evidence(spawn, outcome, "needs_owner", parent)
         reader = sessions.get(answer.note.runtime_session_id) if answer.note else None
+        from preloop.services.continuation_workers import receipt_in
+
+        receipt = receipt_in(answer.fingerprint, outcome.id) or {}
         evidence.update(
             status="approved",
-            comment=_given_answer(spawn, outcome, answer.note),
+            comment=_given_answer(spawn, outcome, answer.note) or receipt.get("answer"),
+            # What the answer did next, as the answer route returned it.
+            continuation={k: v for k, v in receipt.items() if k != "answer"} or None,
             answered_by=people.get(answer.answered_by_id),
             answer_to=_reader(
                 "worker" if reader.id == spawn.runtime_session_id else "parent",
@@ -632,12 +721,8 @@ def answered_entries(
                 requested=outcome.created_at.replace(tzinfo=UTC),
                 revision=f"answered:{outcome.id}",
                 eligible=False,
-                title=f"Worker {spawn.alias} had a question",
-                detail=" · ".join(
-                    part
-                    for part in (_line(outcome.question), _where(spawn, parent))
-                    if part
-                ),
+                title=_line(outcome.question, 300),
+                detail=_where(spawn, parent, worker=True),
                 evidence=evidence,
                 decided_at=stamp,
                 state=DECIDED,

@@ -1,6 +1,8 @@
 """Tests for approval helper."""
 
+import json
 import os
+from datetime import datetime
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1455,6 +1457,16 @@ class TestHumanItemWaitLoopStamp:
                 "preloop.models.crud.human_items.stamp_polled",
                 side_effect=stamp_polled,
             ),
+            # The question outlives the wait: it is kept open, and at the
+            # end of the window only the wait is marked as over.
+            patch(
+                "preloop.models.crud.approval_request.keep_question_open",
+                AsyncMock(return_value=datetime(2027, 1, 2)),
+            ),
+            patch(
+                "preloop.models.crud.approval_request.mark_wait_ended",
+                AsyncMock(return_value=approval_request),
+            ) as wait_ended,
         ):
             approved, _error = await require_approval(
                 tool_name="ask_user",
@@ -1466,5 +1478,8 @@ class TestHumanItemWaitLoopStamp:
             )
 
         assert approved is False, _error
-        service.expire_request.assert_awaited_once()
+        # The wait is over at 40 s; the question is not, so nothing expires.
+        service.expire_request.assert_not_awaited()
+        assert json.loads(_error)["status"] == "question_open"
+        wait_ended.assert_awaited_once()
         assert stamped_at == [0.0, 16.0, 32.0]

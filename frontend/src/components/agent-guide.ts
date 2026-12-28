@@ -11,10 +11,15 @@ import { customElement, property, state } from 'lit/decorators.js';
 import {
   destinationFor,
   type Destination,
+  type DestinationSpec,
 } from '../services/console-destinations';
 import {
+  UUID,
   WITHHELD_KINDS,
+  checkChosen,
   checkFields,
+  shownValue,
+  withChosen,
   type AgentSuggestion,
 } from './agent-suggestion';
 import { DOCS_SITE } from '../console-docs-search';
@@ -27,6 +32,8 @@ export interface AgentStep {
   destination: Destination;
   state: 'open' | 'done';
   fields: Record<string, string>;
+  /** Ids of the objects the fields name. */
+  chosen: Record<string, string>;
   withheld: string[];
   /** The agent's words. Plain text, beside the card, never inside it. */
   sentence: string;
@@ -34,7 +41,10 @@ export interface AgentStep {
   line: string;
   position: number;
   total: number;
+  /** The person's own words asked to go there. */
   move: boolean;
+  /** The answer's own form: it opens where the page and the panel fit. */
+  opens: boolean;
 }
 
 export interface AgentGuide {
@@ -45,7 +55,6 @@ export interface AgentGuide {
   canContinue: boolean;
 }
 
-const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const MAX_STEPS = 5;
 
 function line(value: unknown, max: number): string {
@@ -80,18 +89,21 @@ function checkStep(raw: unknown): AgentStep | null {
     )
   );
   const done = line(item.line, 200);
-  if (!fields || (item.state === 'done' && !done)) return null;
+  const chosen = fields && checkChosen(spec, fields, item.chosen);
+  if (!fields || !chosen || (item.state === 'done' && !done)) return null;
   return {
     id: item.id,
     destination: item.destination as Destination,
     state: item.state,
     fields,
+    chosen,
     withheld: withheld as string[],
     sentence: line(item.sentence, 1000),
     line: done,
     position: position as number,
     total: total as number,
     move: item.move === true,
+    opens: item.opens === true,
   };
 }
 
@@ -127,6 +139,7 @@ export function stepSuggestion(
     id: step.id,
     destination: step.destination,
     draft: step.fields,
+    ...withChosen(step.chosen),
     revision,
   };
 }
@@ -145,11 +158,23 @@ export function leftToThePerson(step: AgentStep): string {
   return `Left for you: ${words}.`;
 }
 
+/** What saves, by the name of the form's own button, and how far that is. */
+export function savesWith(spec: DestinationSpec): string {
+  if (!spec.last) return 'Nothing is saved until you choose to in the form.';
+  return `Nothing is saved until you press “${spec.last}”${
+    spec.steps ? ` in the last of ${spec.steps} steps` : ''
+  }.`;
+}
+
 @customElement('agent-step')
 export class AgentStepCard extends LitElement {
   @property({ attribute: false }) step!: AgentStep;
   /** Checking access, or opened once: the button then opens it again. */
   @property() state: 'ready' | 'checking' | 'opened' = 'ready';
+  /** The answer above already says what to do: the card stands alone. */
+  @property({ type: Boolean }) answered = false;
+  /** The form was opened from here and is gone without a saved change. */
+  @property({ type: Boolean }) closed = false;
   /** A documentation page opens on its own site, from the console's index. */
   @state() private address = DOCS_SITE;
 
@@ -244,7 +269,7 @@ export class AgentStepCard extends LitElement {
     const left = leftToThePerson(step);
     const form = !!spec.form;
     return html`${
-        step.sentence
+        step.sentence && !this.answered
           ? html`<p
               class="sentence"
               data-testid="agent-step-sentence"
@@ -263,7 +288,7 @@ export class AgentStepCard extends LitElement {
                 ${entries.map(
                   ([name, value]) =>
                     html`<dt>${spec.fields[name].label}</dt>
-                      <dd>${spec.fields[name].choices?.[value] ?? value}</dd>`
+                      <dd>${shownValue(spec.fields[name], value)}</dd>`
                 )}
               </dl>`
             : nothing
@@ -275,12 +300,15 @@ export class AgentStepCard extends LitElement {
               ? 'You will leave for GitHub and come back here.'
               : ''
           }
-          ${
-            form
-              ? 'Nothing is saved until you choose to in the form.'
-              : 'Opens the page. Nothing changes.'
-          }
+          ${form ? savesWith(spec) : 'Opens the page. Nothing changes.'}
         </p>
+        ${
+          this.closed && this.state === 'ready'
+            ? html`<p data-testid="agent-step-closed" role="status">
+                You closed this form. No change was recorded for this step.
+              </p>`
+            : nothing
+        }
         ${step.destination === 'page.documentation' ? this.reading() : this.opening(spec.label)}
       </div>`;
   }

@@ -13,6 +13,9 @@ def test_ci_jobs_keep_their_time_budgets() -> None:
     exceptions = {
         # The hosted gate waits for quiet main and busy manual CI without tests.
         ("ci.yml", "main-settle"): 360,
+        # Whole-suite shards are planned past ten minutes; a pull request push
+        # keeps its nine-minute plan (run_backend_shard.FULL_JOB_BUDGET).
+        ("ci.yml", "test-backend"): 40,
         # Existing budgets of the product checks now called from settled CI.
         **{
             ("claude-org-plugin.yml", name): 20

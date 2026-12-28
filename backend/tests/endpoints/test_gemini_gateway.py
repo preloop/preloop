@@ -709,6 +709,7 @@ def test_gemini_session_header_reaches_gateway_service(
             getattr(service_cls.return_value, method_name).return_value = {
                 "candidates": []
             }
+            service_cls.return_value.agent_seconds_left.return_value = None
             response = client.post(
                 path,
                 headers={"x-goog-api-key": "ignored", **headers},

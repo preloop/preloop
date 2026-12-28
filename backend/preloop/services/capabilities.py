@@ -43,11 +43,15 @@ class Capability(BaseModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9-]*$")
     title: str = Field(max_length=80)
     summary: str = Field(max_length=200)
+    # What it does and does not do, where the summary leaves two readings.
+    exactly: str | None = Field(default=None, max_length=300)
     since: str = Field(pattern=r"^\d+\.\d+\.\d+$")
     words: tuple[str, ...] = ()
     needs: Needs | None = None
     setup: str | None = None
     start: str | None = None
+    # The shipped preset the start form opens with, by its id.
+    preset: str | None = None
     open: str | None = None
     actions: tuple[str, ...] = ()
     destinations: tuple[str, ...] = ()
@@ -63,6 +67,8 @@ class Boundary(BaseModel):
     title: str = Field(max_length=80)
     summary: str = Field(max_length=200)
     words: tuple[str, ...]
+    # Also returned when a search finds no capability at all.
+    otherwise: bool = False
     nearest: tuple[str, ...] = Field(min_length=1)
 
 
@@ -109,6 +115,16 @@ def catalogue() -> Catalogue:
 def capabilities() -> Mapping[str, Capability]:
     """Index the capabilities by id."""
     return {item.id: item for item in catalogue().capabilities}
+
+
+@cache
+def settled() -> tuple[str, ...]:
+    """List what the product does exactly, once for each capability."""
+    return tuple(
+        f"{item.title}: {item.exactly}"
+        for item in catalogue().capabilities
+        if item.exactly
+    )
 
 
 @cache
@@ -221,10 +237,16 @@ def find_operations(query: str, titles: Mapping[str, str]) -> list[str]:
     return _top((_score(words, [(2, title)]), key) for key, title in titles.items())
 
 
-def find_boundaries(query: str) -> list[str]:
-    """Name the deliberate limits a request runs into, by whole phrases."""
+def find_boundaries(query: str, *, nothing: bool = False) -> list[str]:
+    """Name the deliberate limits a request runs into, by whole phrases.
+
+    Args:
+        query: The words of the request.
+        nothing: Whether no capability matched them. When no phrase matches
+            either, the limits that describe any such request are named.
+    """
     text = " " + " ".join(_WORD.findall(query.lower())) + " "
-    return [
+    found = [
         item.id
         for item in catalogue().not_for
         if any(
@@ -232,6 +254,9 @@ def find_boundaries(query: str) -> list[str]:
             for phrase in item.words
         )
     ]
+    if found or not nothing:
+        return found
+    return [item.id for item in catalogue().not_for if item.otherwise]
 
 
 @cache

@@ -249,8 +249,10 @@ def _value(column: Any, n: int) -> Any:
     return None
 
 
+# PostgreSQL prints a migrated list as ``ARRAY['a'::...]`` and the same list
+# loaded from a dump as ``ARRAY[('a'::...)::text]``.
 _CHECK_CHOICES = (
-    re.compile(r"\(?(\w+)\)?(?:::[\w ]+)? = ANY \(\(?ARRAY\['([^']*)'"),
+    re.compile(r"\(?(\w+)\)?(?:::[\w ]+)? = ANY \(\(?ARRAY\[\(?'([^']*)'"),
     re.compile(r"\(?(\w+)\)?(?:::[\w ]+)? = '([^']*)'"),
 )
 

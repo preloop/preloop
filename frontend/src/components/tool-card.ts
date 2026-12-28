@@ -43,6 +43,7 @@ const preloopBadgeSvg = `<svg width="20px" height="18px" viewBox="0 0 1024 914" 
 
 export interface Tool {
   free_form_code?: boolean;
+  inspection_profile?: 'cloudflare' | 'fetch' | 'unsupported' | null;
   read_only_hint?: boolean;
   destructive_hint?: boolean;
   name: string;

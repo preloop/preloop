@@ -10,7 +10,10 @@
  */
 
 export type FieldType =
-  'text' | 'multiline' | 'choice' | 'email' | 'amount' | 'page';
+  'text' | 'multiline' | 'choice' | 'email' | 'amount' | 'page' | 'condition';
+
+/** What a field may choose from, by the list the server looks in. */
+export type PickKind = 'preset' | 'tracker' | 'repository' | 'budget' | 'tool';
 
 export interface DestinationField {
   /** What the person reads beside the value. */
@@ -18,16 +21,28 @@ export interface DestinationField {
   type: FieldType;
   /** The longest value, in characters. */
   max?: number;
-  /** Allowed values of a choice, with the words shown for each. */
+  /**
+   * Allowed values of a choice, with the words shown for each. For a
+   * condition: the comparisons, as the rule editor words them.
+   */
   choices?: Readonly<Record<string, string>>;
   /** Filled only when the person typed this exact value themselves. */
   typed?: true;
+  /**
+   * The value names one object that exists. The server finds it among those
+   * this person may see and sends its id. The console puts that id, and
+   * nothing else, into its own route under this query parameter, so the page
+   * opens with the object chosen.
+   */
+  pick?: { kind: PickKind; param: string };
+  /** The form has nothing to open without this value. */
+  required?: true;
 }
 
 export interface DestinationSpec {
   /** Words on the button. */
   label: string;
-  /** The console route. Nothing from the server is ever appended. */
+  /** The console route. Only checked ids of `pick` fields are added to it. */
   href: string;
   /** Every permission this person needs. */
   permissions: readonly string[];
@@ -41,11 +56,64 @@ export interface DestinationSpec {
   fields: Readonly<Record<string, DestinationField>>;
   /** What stays empty for the person, in plain words. */
   never?: string;
+  /**
+   * The button that leads on when the form opens, and the one that saves, as
+   * the form itself names them. Absent where they depend on what is chosen.
+   */
+  next?: string;
+  last?: string;
+  /** How many steps the form counts, when it counts them. */
+  steps?: number;
   /** The server record that means "done". Absent for a page. */
   done?: string;
 }
 
 const NAME: DestinationField = { label: 'Name', type: 'text', max: 100 };
+
+const TRACKER: DestinationField = {
+  label: 'Tracker',
+  type: 'text',
+  max: 100,
+  pick: { kind: 'tracker', param: 'trackerId' },
+};
+
+const REPOSITORY: DestinationField = {
+  label: 'Repository',
+  type: 'text',
+  max: 255,
+  pick: { kind: 'repository', param: 'project' },
+};
+
+const LIMIT: DestinationField = {
+  label: 'Limit in USD',
+  type: 'amount',
+  max: 14,
+  typed: true,
+};
+
+const WARN: DestinationField = {
+  label: 'Warn at, in USD',
+  type: 'amount',
+  max: 14,
+  typed: true,
+};
+
+/** The comparisons of the rule editor (`operatorWords`). */
+const COMPARISONS = {
+  empty: 'is empty',
+  '==': 'is',
+  '!=': 'is not',
+  '>': 'is over',
+  '>=': 'is at least',
+  '<': 'is under',
+  '<=': 'is at most',
+  startsWith: 'starts with',
+  contains: 'contains',
+  endsWith: 'ends with',
+  in: 'is one of',
+  matches: 'matches regex',
+  glob: 'matches path pattern',
+} as const;
 
 const TRACKER_PROVIDERS = {
   github: 'GitHub',
@@ -232,6 +300,9 @@ const DEFINED = {
       name: NAME,
     },
     never: 'the token and the server address',
+    next: 'Continue',
+    last: 'Connect tracker',
+    steps: 4,
     done: 'tracker.created',
   },
   'draft.github.connect': {
@@ -253,6 +324,9 @@ const DEFINED = {
     action: 'person.invite',
     fields: { email: { label: 'Email', type: 'email', max: 254, typed: true } },
     never: 'the role',
+    next: 'Continue',
+    last: 'Send invite',
+    steps: 4,
     done: 'invitation.created',
   },
   'draft.review.setup': {
@@ -269,14 +343,18 @@ const DEFINED = {
     form: 'review.setup',
     action: 'flow.create',
     fields: {
-      repository: { label: 'Repository search', type: 'text', max: 80 },
+      tracker: TRACKER,
+      repository: REPOSITORY,
       trigger: {
         label: 'Review',
         type: 'choice',
         choices: { opened: 'New pull requests', updates: 'Every update' },
       },
     },
-    never: 'the credential that posts the review',
+    never: 'the reviewer’s model and your OK for posting reviews',
+    next: 'Continue',
+    last: 'Enable reviews',
+    steps: 4,
     done: 'flow.created',
   },
   'draft.flow.create': {
@@ -286,7 +364,12 @@ const DEFINED = {
     form: 'flow.create',
     action: 'flow.create',
     fields: {
-      preset: { label: 'Preset', type: 'text', max: 100 },
+      preset: {
+        label: 'Preset',
+        type: 'text',
+        max: 100,
+        pick: { kind: 'preset', param: 'preset_id' },
+      },
       name: NAME,
       trigger: {
         label: 'Trigger',
@@ -300,10 +383,14 @@ const DEFINED = {
           chat: 'Chat',
         },
       },
-      tracker: { label: 'Tracker', type: 'text', max: 100 },
+      tracker: TRACKER,
+      repository: REPOSITORY,
       prompt: { label: 'Prompt', type: 'multiline', max: 4000 },
     },
     never: 'credentials and limits',
+    next: 'Continue',
+    last: 'Create flow',
+    steps: 4,
     done: 'flow.created',
   },
   'draft.model.add': {
@@ -318,6 +405,9 @@ const DEFINED = {
       name: NAME,
     },
     never: 'the key and the endpoint address',
+    next: 'Next',
+    last: 'Add model',
+    steps: 4,
     done: 'model.created',
   },
   'draft.server.connect': {
@@ -338,6 +428,9 @@ const DEFINED = {
     action: 'agent.create',
     fields: { name: NAME },
     never: 'the enrolment secret',
+    next: 'Continue',
+    last: 'Create agent and key',
+    steps: 4,
     done: 'agent.created',
   },
   'draft.key.issue': {
@@ -358,6 +451,8 @@ const DEFINED = {
       },
     },
     never: 'the key itself and its scopes',
+    next: 'Review access',
+    last: 'Create API key',
     done: 'key.created',
   },
   'draft.budget.set': {
@@ -377,14 +472,33 @@ const DEFINED = {
           ai_model: 'One model',
         },
       },
-      limit_usd: {
-        label: 'Limit in USD',
-        type: 'amount',
-        max: 14,
-        typed: true,
-      },
+      limit_usd: LIMIT,
+      warn_usd: WARN,
     },
-    never: 'the period, the effect and the warning',
+    never: 'the period and the effect',
+    next: 'Review',
+    last: 'Set a budget',
+    done: 'budget.saved',
+  },
+  'draft.budget.edit': {
+    label: 'Edit a budget',
+    href: '/console/spend/budgets?dialog=set',
+    permissions: ['view_cost', 'manage_budgets'],
+    form: 'budget.edit',
+    fields: {
+      budget: {
+        label: 'Budget',
+        type: 'text',
+        max: 200,
+        pick: { kind: 'budget', param: 'policy' },
+        required: true,
+      },
+      limit_usd: LIMIT,
+      warn_usd: WARN,
+    },
+    never: 'the review and the save',
+    next: 'Review',
+    last: 'Edit budget',
     done: 'budget.saved',
   },
   'draft.rule.create': {
@@ -400,10 +514,24 @@ const DEFINED = {
     form: 'rule.create',
     action: 'rule.create',
     fields: {
-      tool: { label: 'Tool', type: 'text', max: 120 },
+      tool: {
+        label: 'Tool',
+        type: 'text',
+        max: 300,
+        pick: { kind: 'tool', param: 'tool' },
+      },
+      condition: {
+        label: 'When',
+        type: 'condition',
+        max: 300,
+        choices: COMPARISONS,
+      },
+      not_covered: { label: 'Not in this draft', type: 'text', max: 200 },
       description: { label: 'Rule name', type: 'text', max: 300 },
     },
-    never: 'the approvers and the condition',
+    never: 'the approvers',
+    next: 'Review rule',
+    last: 'Save rule',
     done: 'rule.created',
   },
   'draft.chat.connect': {

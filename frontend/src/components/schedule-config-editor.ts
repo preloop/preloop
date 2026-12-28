@@ -117,6 +117,9 @@ export class ScheduleConfigEditor extends LitElement {
       .preview-error {
         color: var(--sl-color-danger-600);
       }
+      .problem {
+        font-weight: var(--sl-font-weight-semibold);
+      }
       .preview-hint {
         color: var(--console-meta-color);
         margin-top: var(--sl-spacing-x-small);
@@ -435,7 +438,9 @@ export class ScheduleConfigEditor extends LitElement {
                     .map((t) => html`<li>${formatLocalDateTime(t)}</li>`)}
                 </ol>
               `
-            : html`<div>This schedule never fires.</div>`
+            : this.problem
+              ? html`<div class="problem" role="alert">${this.problem}</div>`
+              : html`<div>This schedule never fires.</div>`
         }
         <div class="preview-hint">
           Evaluated in ${this.previewResult.timezone}. Runs are skipped while a
@@ -443,6 +448,16 @@ export class ScheduleConfigEditor extends LitElement {
         </div>
       </div>
     `;
+  }
+
+  /** Why the form did not accept this schedule, said beside its preview. */
+  @property() problem = '';
+
+  /** Land on the first field when the form names a problem here. */
+  focus(options?: FocusOptions): void {
+    this.renderRoot
+      .querySelector<HTMLElement>('sl-input, sl-radio-group')
+      ?.focus(options);
   }
 
   render() {

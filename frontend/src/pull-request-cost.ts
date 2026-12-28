@@ -14,6 +14,8 @@ export interface Average {
   attempts?: number;
   attempts_amount?: number | null;
   no_review?: { attempts: number; amount: number | null };
+  /** Attempts that may have posted, but whose review cannot be matched. */
+  unknown?: { attempts: number; amount: number | null };
 }
 type Part = { amount: number | null; count: number; status?: string };
 type Cover = { requests: number; api_equivalent: number | null };

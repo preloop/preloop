@@ -45,6 +45,10 @@
   continue_agent_conversation_api_v1_agent_conversations__conversation_id__continue_post
 - H POST /api/v1/agent/conversations/{conversation_id}/end
   end_agent_conversation_api_v1_agent_conversations__conversation_id__end_post
+- H POST /api/v1/agent/conversations/{conversation_id}/stop
+  stop_agent_turn_api_v1_agent_conversations__conversation_id__stop_post
+- H POST /api/v1/agent/workspace
+  prepare_agent_workspace_api_v1_agent_workspace_post
 - H GET /api/v1/agent/conversations/{conversation_id}/events
   conversation_events_api_v1_agent_conversations__conversation_id__events_get
 - H POST /api/v1/agent/changes/{change_id}/undo/preview
@@ -211,6 +215,10 @@
   list_assignable_members_api_v1_account_subscriptions_members_get closed
 - R GET /api/v1/account/subscriptions/logins/{secret_id}/identity
   get_login_identity_api_v1_account_subscriptions_logins__secret_id__identity_get closed
+- P POST /api/v1/account/subscriptions/logins/{secret_id}/sign-in
+  start_login_sign_in_api_v1_account_subscriptions_logins__secret_id__sign_in_post
+- P POST /api/v1/account/subscriptions/logins/{secret_id}/sign-in/check
+  check_login_sign_in_api_v1_account_subscriptions_logins__secret_id__sign_in_check_post
 - P POST /api/v1/account/subscriptions/seats/{seat_id}/merge-logins
   merge_seat_logins_api_v1_account_subscriptions_seats__seat_id__merge_logins_post
 - R GET /api/v1/account/telemetry/dashboard
@@ -937,6 +945,8 @@
   read_inbox_dismissed_api_v1_console_inbox_dismissed_get content
 - R GET /api/v1/console/inbox/home
   read_home_inbox_api_v1_console_inbox_home_get content
+- H POST /api/v1/console/inbox/dismiss
+  dismiss_inbox_items_api_v1_console_inbox_dismiss_post
 - H POST /api/v1/console/inbox/workers/{spawn_id}/answer
   answer_worker_api_v1_console_inbox_workers__spawn_id__answer_post
 - R GET /api/v1/console/me
@@ -1043,6 +1053,8 @@
   release_desktop_control_api_v1_desktop_views__view_id__control_release_post
 - R GET /api/v1/effective-access/choices
   choices_api_v1_effective_access_choices_get plain
+- R POST /api/v1/effective-access/inspect
+  inspect_executor_api_v1_effective_access_inspect_post closed
 - R POST /api/v1/effective-access/preview
   preview_api_v1_effective_access_preview_post closed
 - R POST /api/v1/effective-access/samples
@@ -1430,7 +1442,7 @@
 - W PATCH /api/v1/outcomes/definitions/{definition_id}
   update_outcome_definition_api_v1_outcomes_definitions__definition_id__patch
 - R GET /api/v1/outcomes/definitions/draft
-  draft_outcome_definition_api_v1_outcomes_definitions_draft_get plain
+  draft_outcome_definition_api_v1_outcomes_definitions_draft_get content
 - R GET /api/v1/overview/bootstrap
   overview_bootstrap_api_v1_overview_bootstrap_get plain
 - R GET /api/v1/overview/pulse

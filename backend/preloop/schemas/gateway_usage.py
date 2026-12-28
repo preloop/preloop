@@ -1165,6 +1165,24 @@ class ManagedAgentDeviceSummary(BaseModel):
     last_seen_at: Optional[datetime] = None
 
 
+class ManagedAgentToolSetup(BaseModel):
+    """How a tools-only agent connects. Never the key, which is shown once."""
+
+    endpoint: Optional[str] = Field(
+        None,
+        description=(
+            "Relative address of the agent's tools. Null when the agent no "
+            "longer uses the tool set it was created with."
+        ),
+    )
+    last_used_at: Optional[datetime] = Field(
+        None, description="When any key of this agent was last used."
+    )
+    operation_id: Optional[UUID] = Field(
+        None, description="Only for the person who created the agent."
+    )
+
+
 class ManagedAgentDetailResponse(BaseModel):
     """Restricted sections have empty arrays and null totals."""
 
@@ -1183,6 +1201,13 @@ class ManagedAgentDetailResponse(BaseModel):
         False,
         description="Session and activity access denied. Clear previously loaded pages.",
         exclude_if=lambda value: not value,
+    )
+    tool_setup: Optional[ManagedAgentToolSetup] = Field(
+        None,
+        description=(
+            "Only on identity reads of a tools-only agent the reader may manage."
+        ),
+        exclude_if=lambda value: value is None,
     )
     #: Sessions across all pages (``session_limit``/``session_offset``);
     #: null when the sessions section was not requested.

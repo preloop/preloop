@@ -13,10 +13,17 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+from urllib.parse import urljoin
+
+from sqlalchemy.orm import Session
 
 from preloop.models.db import get_session_factory
 from preloop.services.flow_failure_alerts import _send_emails
-from preloop.services.policy_notice_delivery import policy_owners
+from preloop.services.policy_notice_delivery import (
+    _base_url,
+    policy_owners,
+    send_push_to_owners,
+)
 from preloop.utils.secret_scrubbing import scrub_secrets
 
 logger = logging.getLogger(__name__)
@@ -34,14 +41,14 @@ def subscription_sign_in_remedy(provider: str) -> str:
     Returns:
         An instruction that reads after "Remedy:".
     """
-    agent, sign_in = (
-        ("Claude Code", "claude auth login")
-        if provider.strip().lower() == "anthropic"
-        else ("Codex CLI", "codex login")
-    )
+    if provider.strip().lower() != "anthropic":
+        return (
+            "run `codex login` on the enrolled machine; the next Codex prompt "
+            "sends the new login to Preloop"
+        )
     return (
-        f"on the enrolled machine, sign in with `{sign_in}`, then run "
-        f'`preloop agents reconnect "{agent}" --from-local`'
+        "on the enrolled machine, sign in with `claude auth login`, then run "
+        '`preloop agents reconnect "Claude Code" --from-local`'
     )
 
 
@@ -76,8 +83,66 @@ def rejection_notice_data(model: Any, rejection: dict[str, Any]) -> dict[str, An
     }
 
 
-def build_credential_rejection_message(data: dict[str, Any]) -> dict[str, str]:
-    """Render the provider verdict and remedy for an account owner."""
+def is_codex_sign_in(data: dict[str, Any]) -> bool:
+    """Whether the notice is about a Codex login, which the console can renew."""
+    return (
+        data.get("credential_kind") == "subscription"
+        and str(data.get("provider") or "").strip().lower() != "anthropic"
+    )
+
+
+def codex_sign_in_title(waiting: int) -> str:
+    """Say that the sign-in expired and how many flows it holds up."""
+    title = "Codex sign-in expired."
+    if waiting:
+        title += f" {waiting} flow{'s are' if waiting != 1 else ' is'} waiting"
+    return title
+
+
+def codex_sign_in_url() -> str:
+    """Console page with the "Sign in again" button."""
+    return urljoin(_base_url(), "console/settings/subscriptions")
+
+
+def _codex_sign_in_message(data: dict[str, Any], waiting: int) -> dict[str, str]:
+    """Render the one notice of a lapsed Codex login."""
+    subject = codex_sign_in_title(waiting)
+    url = codex_sign_in_url()
+    lines = [
+        subject,
+        f"Codex model '{data['model_name']}' cannot run until somebody signs in "
+        "to ChatGPT again.",
+        f"Sign in again: {url}",
+        f"Or {data['remedy']}.",
+        "Waiting runs start by themselves after the sign-in. This notice is sent "
+        "once per lapse.",
+    ]
+    return {
+        "subject": subject,
+        "text": "\n\n".join(lines),
+        "html": "".join(
+            f'<p><a href="{html.escape(url)}">Sign in again</a></p>'
+            if line.startswith("Sign in again: ")
+            else f"<p>{html.escape(line)}</p>"
+            for line in lines
+        ),
+    }
+
+
+def build_credential_rejection_message(
+    data: dict[str, Any], *, waiting: int = 0
+) -> dict[str, str]:
+    """Render the provider verdict and remedy for an account owner.
+
+    Args:
+        data: The payload from :func:`rejection_notice_data`.
+        waiting: Flows held up by a lapsed Codex login.
+
+    Returns:
+        ``subject``, ``text`` and ``html``.
+    """
+    if is_codex_sign_in(data):
+        return _codex_sign_in_message(data, waiting)
     subscription = data.get("credential_kind") == "subscription"
     subject = (
         f"Subscription login expired for model '{data['model_name']}'"
@@ -103,6 +168,40 @@ def build_credential_rejection_message(data: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def deliver_rejection_notice(
+    db: Session, *, account_id: Any, data: dict[str, Any]
+) -> None:
+    """Email the owners, and push a lapsed Codex login to their phones.
+
+    Args:
+        db: Session owned by the delivery worker.
+        account_id: Account of the credential.
+        data: The payload from :func:`rejection_notice_data`.
+    """
+    owners = policy_owners(db, account_id)
+    if not is_codex_sign_in(data):
+        _send_emails(db, owners, build_credential_rejection_message(data))
+        return
+    from preloop.models.crud import crud_flow_execution
+
+    waiting = crud_flow_execution.flows_waiting_for_sign_in(
+        db, account_id=account_id, agent_type="codex"
+    )
+    _send_emails(db, owners, build_credential_rejection_message(data, waiting=waiting))
+    send_push_to_owners(
+        db,
+        owners,
+        title=codex_sign_in_title(waiting),
+        body="Sign in again to continue.",
+        data={
+            "type": "codex_sign_in",
+            "url": "/console/settings/subscriptions",
+            "account_id": str(account_id),
+        },
+        thread_id="codex-sign-in",
+    )
+
+
 def enqueue_credential_rejection_notice(
     *, account_id: Any, data: dict[str, Any]
 ) -> None:
@@ -115,11 +214,7 @@ def enqueue_credential_rejection_notice(
         """Use a worker-owned session; the gateway session may already be closed."""
         try:
             with get_session_factory()() as db:
-                _send_emails(
-                    db,
-                    policy_owners(db, account_id),
-                    build_credential_rejection_message(data),
-                )
+                deliver_rejection_notice(db, account_id=account_id, data=data)
         except Exception:
             logger.warning("Credential rejection notice failed")
         finally:

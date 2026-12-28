@@ -192,6 +192,42 @@ def test_expiry_is_decided_not_denied(
     assert item["evidence"]["status"] == "expired"
 
 
+def test_who_waits_comes_first_then_the_newest(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A deadline nobody waits for says nothing about the order."""
+    flow = workflow(db_session, test_user)
+    gone = {"rule_context": {"caller_stopped_at": "2026-01-01T00:00:00+00:00"}}
+    old = request(
+        db_session, test_user, flow, requested_ago=timedelta(minutes=9), **gone
+    )
+    new = request(
+        db_session,
+        test_user,
+        flow,
+        requested_ago=timedelta(minutes=5),
+        expires_in=timedelta(minutes=50),
+        **gone,
+    )
+    waits = request(db_session, test_user, flow, expires_in=timedelta(minutes=60))
+    open_end = request(db_session, test_user, flow, expires_in=None)
+    expected = [str(row.id) for row in (waits, open_end, new, old)]
+    items = page(db_session, test_user)
+    assert ids(items) == expected
+    states = [item["asker"]["state"] for item in items]
+    assert states == ["waiting", "waiting", "ended", "ended"]
+    # The database pages in the same order as the list is merged in.
+    paged, cursor = [], None
+    while True:
+        found, cursor = crud.read_page(
+            db_session, test_user, EVERYTHING, limit=1, cursor=cursor
+        )
+        paged += ids(found)
+        if not cursor:
+            break
+    assert paged == expected
+
+
 def test_order_deadline_then_oldest_then_id(
     db_session: Session, test_user: models.User
 ) -> None:

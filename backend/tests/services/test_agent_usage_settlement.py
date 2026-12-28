@@ -26,7 +26,10 @@ from preloop.services.gateway_execution import (
     GatewayUserSnapshot,
 )
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
-from preloop.services.model_gateway_budget_enforcer import maximum_agent_cost
+from preloop.services.model_gateway_budget_enforcer import (
+    agent_request_rates,
+    maximum_agent_cost,
+)
 from preloop.services.openai_gateway import OpenAIGatewayService
 
 CALLER = UUID(int=1)
@@ -75,6 +78,7 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     )
     gateway._begin_request_accounting()
     gateway._agent_reservation = HOLD
+    gateway._agent_dispatched = True
     override = Mock(
         return_value=models.ModelPriceOverride(
             id=UUID(int=8),
@@ -100,6 +104,22 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return SimpleNamespace(gateway=gateway, log=log, settle=settle, override=override)
 
 
+def _hold(gateway: OpenAIGatewayService, model: Any) -> None:
+    """Put a sent request's hold in place, with the rates that bounded it."""
+    gateway._agent_reservation = HOLD
+    gateway._agent_dispatched = True
+    gateway._agent_rates = agent_request_rates(
+        gateway.db, gateway.auth_context, model, {}
+    )
+
+
+def _assert_charged_bound(recorder: SimpleNamespace) -> None:
+    """A sent request without confirmed usage ends once, at its own bound."""
+    recorder.settle.assert_called_once_with(
+        recorder.gateway.db, HOLD, Decimal(0), unknown=True
+    )
+
+
 @pytest.mark.parametrize(
     ("outputs", "personal"),
     [(20, Decimal("0.03")), (0, Decimal("0.022")), (None, None)],
@@ -114,6 +134,7 @@ def test_generic_system_override(
     gateway = recorder.gateway
     snapshot = GatewayModelSnapshot.from_model(model)
     assert maximum_agent_cost(snapshot, {}) == Decimal("1.2388")
+    _hold(gateway, snapshot)
     model.meta_data["pricing"] = {"price_per_1k": 1}
     raw = {
         "prompt_tokens": 100,
@@ -148,7 +169,7 @@ def test_generic_system_override(
     assert fact["estimated_cost"] == (0.0012 if outputs else 0.001)
     assert fact["cost_source"] == "override"
     if personal is None:
-        recorder.settle.assert_not_called()
+        _assert_charged_bound(recorder)
     else:
         recorder.settle.assert_called_once_with(gateway.db, HOLD, personal)
 
@@ -165,6 +186,7 @@ def test_adapter_usage_before_defaults(
 ) -> None:
     """Only an observed zero can confirm a zero in a converted response."""
     gateway = recorder.gateway
+    _hold(gateway, GatewayModelSnapshot.from_model(model))
     gateway._observe_litellm_call({"log_event_type": "pre_api_call"})
     raw = {"prompt_tokens": 100}
     if outputs is not None:
@@ -190,13 +212,13 @@ def test_adapter_usage_before_defaults(
     )
     assert recorder.log.call_args.kwargs["cost_source"] == "override"
     if personal is None:
-        recorder.settle.assert_not_called()
+        _assert_charged_bound(recorder)
     else:
         recorder.settle.assert_called_once_with(gateway.db, HOLD, personal)
 
 
 @pytest.mark.parametrize("outputs", [0, 20])
-def test_chat_stream_keeps_unconfirmed_maximum(
+def test_chat_stream_charges_unconfirmed_maximum(
     recorder: SimpleNamespace,
     model: models.AIModel,
     monkeypatch: pytest.MonkeyPatch,
@@ -217,7 +239,7 @@ def test_chat_stream_keeps_unconfirmed_maximum(
 
     def admit(*args: object, **kwargs: object) -> None:
         """Supply a synthetic hold after request accounting resets."""
-        gateway._agent_reservation = HOLD
+        _hold(gateway, snapshot)
 
     monkeypatch.setattr(gateway, "_check_budget", admit)
     chunks = iter(
@@ -239,7 +261,7 @@ def test_chat_stream_keeps_unconfirmed_maximum(
     fact = recorder.log.call_args.kwargs
     assert fact["estimated_cost"] == (0.0012 if outputs else 0.001)
     assert fact["cost_source"] == "override"
-    recorder.settle.assert_not_called()
+    _assert_charged_bound(recorder)
 
 
 @pytest.mark.parametrize("status", ["completed", "incomplete", "failed"])
@@ -249,9 +271,10 @@ def test_native_generic_usage(
     monkeypatch: pytest.MonkeyPatch,
     status: str,
 ) -> None:
-    """Only native completion confirms the frame's explicit zero output."""
+    """An answer that ended with a report costs it, cut short or not."""
     gateway = recorder.gateway
     model.meta_data["gateway"]["responses_api"] = "native"
+    _hold(gateway, GatewayModelSnapshot.from_model(model))
     monkeypatch.setattr(
         model_content_policy, "_load_gateway_policy_rules", Mock(return_value=[])
     )
@@ -275,10 +298,10 @@ def test_native_generic_usage(
     gateway.flush_deferred_stream_record()
     recorder.log.assert_called_once()
     assert recorder.log.call_args.kwargs["estimated_cost"] == 0.001
-    if status == "completed":
+    if status != "failed":
         recorder.settle.assert_called_once_with(gateway.db, HOLD, Decimal("0.03"))
     else:
-        recorder.settle.assert_not_called()
+        _assert_charged_bound(recorder)
 
 
 @pytest.mark.parametrize("close_at_terminal", [True, False])
@@ -474,7 +497,9 @@ def _prepare_direct_chat(
     def admit(
         ai_model: Any, payload: dict[str, Any], **kwargs: Any
     ) -> budget.BudgetCheckResult:
-        gateway._agent_reservation = HOLD
+        _hold(gateway, snapshot)
+        gateway._agent_dispatched = False
+        gateway._agent_bound = (4096, 1024)
         preflight = budget.ModelGatewayBudgetService(gateway.db, gateway.auth_context)
         return preflight.preflight_check(ai_model, payload)
 
@@ -524,21 +549,22 @@ def test_direct_chat_settlement(
         assert any("é" in event for event in delivered)
         assert raw.sent_stream_usage and not raw.chunks
         recorder.log.assert_not_called()
-    recorder.settle.assert_not_called()
+        recorder.settle.assert_not_called()
     gateway.flush_deferred_stream_record()
     gateway.flush_deferred_stream_record()
     recorder.log.assert_called_once()
     fact = recorder.log.call_args.kwargs
     if case == "partial":
+        # The reader left after the provider's final count had been read.
         assert (fact["status_code"], fact["usage_source"]) == (499, "partial")
-        recorder.settle.assert_not_called()
+        recorder.settle.assert_called_once_with(gateway.db, HOLD, Decimal("0.034"))
         return
     assert recorder.override.call_count == 2
     assert fact["status_code"] == 200 and fact["usage_source"] == "provider"
     assert fact["cost_source"] == "override"
     assert fact["estimated_cost"] == (0.001 if case in ("missing", "zero") else 0.0012)
-    if case in ("missing", "coerced", "incomplete"):
-        recorder.settle.assert_not_called()
+    if case == "missing":
+        _assert_charged_bound(recorder)
     else:
         amount = Decimal("0.026" if case == "zero" else "0.034")
         assert recorder.settle.call_count == 1, "missing measured settlement"

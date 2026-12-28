@@ -196,6 +196,68 @@ describe('Inbox, the routed queue', () => {
       );
     });
 
+    it('says on the closed row what an answer does next, and what it did (#3597)', async () => {
+      const planned = workerRow(
+        {},
+        {
+          if_decided: {
+            action: 'resume',
+            session_id: 'worker-session',
+            name: 'docs-1',
+            host: 'example-host',
+            reason: 'The session that asked has ended and is resumed.',
+            until: null,
+            alternatives: [
+              { action: 'hold', session_id: null, name: 'Record only' },
+            ],
+          },
+        }
+      );
+      pages = () => json({ items: [planned, broken], next_cursor: null });
+      const view = await mount();
+      await ready(view);
+      expect(
+        article(view, 'worker:spawn-1')!.querySelector('.detail')!.textContent
+      ).to.contain(
+        'Your answer resumes docs-1 on example-host · Which branch? · Refresh docs'
+      );
+      // A failure asked nothing, and a row without a plan reads as before.
+      expect(
+        article(view, 'worker:spawn-2')!.querySelector('.detail')!.textContent
+      ).to.contain('No disk space. · Refresh docs');
+
+      const answered = workerRow(
+        {
+          comment: 'Use main',
+          continuation: {
+            action: 'start',
+            session_id: null,
+            name: 'Example agent',
+            host: 'example-host',
+            state: 'started',
+            reason: null,
+            fallback_from: ['resume'],
+            until: null,
+            command_id: 'command-1',
+          },
+        },
+        {
+          state: 'decided',
+          decided_at: new Date().toISOString(),
+          detail: 'Use main · docs-1',
+        }
+      );
+      pages = () => json({ items: [answered], next_cursor: null });
+      const earlier = await mount('/console/inbox', '?state=decided');
+      await ready(earlier);
+      expect(
+        article(earlier, 'worker:spawn-1')!.querySelector('.detail')!
+          .textContent
+      ).to.contain(
+        'Use main · docs-1 · Could not resume, started a new session on example-host instead'
+      );
+    });
+
     it('opens the linked worker and marks its failure as handled with Undo', async () => {
       let items = [question, broken];
       pages = () => json({ items, next_cursor: null });
@@ -729,6 +791,56 @@ describe('Inbox, the routed queue', () => {
       await dialogButton('confirm');
       await waitUntil(() => votes().length === 1);
       expect(votes()[0].pathname).to.include('req-1/decline');
+    });
+
+    it('E dismisses the focused row, and only shows an unfocused one', async () => {
+      const closed: string[][] = [];
+      fetchStub
+        .withArgs(sinon.match(/console\/inbox\/dismiss$/))
+        .callsFake(async (_url, init) => {
+          const { items } = JSON.parse(init.body);
+          closed.push(items.map(({ id }: { id: string }) => id));
+          pages = () =>
+            json({
+              items: [approval(2, { can_dismiss: false })],
+              next_cursor: null,
+            });
+          return json({
+            results: items.map(({ id }: { id: string }) => ({
+              id,
+              result: 'dismissed',
+              by: null,
+              can_restore: false,
+            })),
+          });
+        });
+      pages = () =>
+        json({
+          items: [
+            approval(1, { can_dismiss: true }),
+            approval(2, { can_dismiss: false }),
+          ],
+          next_cursor: null,
+        });
+      const view = await mount();
+      await ready(view);
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'e', bubbles: true })
+      );
+      await waitUntil(() => said(view).includes('Press E again'));
+      expect(closed).to.deep.equal([]);
+      await press(view, 'approval:req-2', 'e');
+      expect(closed).to.deep.equal([]);
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      await press(view, 'approval:req-1', 'e');
+      await waitUntil(() => closed.length === 1);
+      expect(closed[0]).to.deep.equal(['approval:req-1']);
+      expect(votes().length).to.equal(0);
+      await waitUntil(() =>
+        root(view)
+          .querySelector('[data-decided="approval:req-1"]')
+          ?.textContent!.includes('Dismissed. Nothing was started.')
+      );
     });
 
     it('Shift+D opens the request with the cursor in the reason', async () => {
@@ -3628,7 +3740,80 @@ describe('Inbox, the routed queue', () => {
         }
       );
     }
-    it('requires separate reviews for extensions and held calls', async () => {
+    it('dismisses different kinds together after saying what it affects', async () => {
+      let sent: { id: string }[] = [];
+      fetchStub
+        .withArgs(sinon.match(/console\/inbox\/dismiss$/))
+        .callsFake(async (_url, init) => {
+          sent = JSON.parse(init.body).items;
+          return json({
+            results: sent.map(({ id }, n) => ({
+              id,
+              result: n ? 'dismissed' : 'already_decided',
+              by: null,
+              can_restore: false,
+            })),
+          });
+        });
+      pages = () =>
+        json({
+          items: [
+            approval(1, {
+              can_dismiss: true,
+              asker: { state: 'waiting', session_id: null, since: null },
+            }),
+            workerRow({}, { can_dismiss: true }),
+          ],
+          next_cursor: null,
+        });
+      const view = await mount();
+      await ready(view);
+      await several(view);
+      root(view).querySelector<HTMLInputElement>('.pick-all input')!.click();
+      await view.updateComplete;
+      const buttons = [
+        ...root(view).querySelectorAll<HTMLElement>('.bulk sl-button'),
+      ];
+      const dismiss = buttons.find((b) =>
+        b.textContent!.trim().startsWith('Dismiss')
+      )!;
+      expect(buttons.some((b) => /Approve|Deny/.test(b.textContent!))).to.equal(
+        false
+      );
+      dismiss.click();
+      await waitUntil(() =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.textContent!.includes('Dismiss 2 items?')
+      );
+      const text =
+        document.querySelector('confirm-dialog')!.shadowRoot!.textContent!;
+      expect(text).to.contain('1 caller still waits');
+      expect(text).to.contain('1 worker item leaves');
+      expect(sent).to.deep.equal([]);
+      await confirmYes();
+      await waitUntil(() => sent.length === 2);
+      await waitUntil(() =>
+        root(view).textContent!.includes('1 had already been closed.')
+      );
+    });
+
+    it('keeps settled rows in a closed group of their own', async () => {
+      counts = { ...counts, earlier: 4 };
+      const view = await mount();
+      await ready(view);
+      await waitUntil(() =>
+        root(view)
+          .querySelector('inbox-earlier')
+          ?.shadowRoot?.textContent!.includes('Earlier (4)')
+      );
+      expect(
+        requests.some((url) => url.searchParams.get('group') === 'earlier'),
+        'nothing is read before it is opened'
+      ).to.equal(false);
+    });
+
+    it('does not decide extensions and held calls together', async () => {
       pages = () =>
         json({ items: [approval(1), discovery(2)], next_cursor: null });
       // A search lists every kind; the plain queue folds the discoveries.
@@ -3638,7 +3823,7 @@ describe('Inbox, the routed queue', () => {
       root(view).querySelector<HTMLInputElement>('.pick-all input')!.click();
       await view.updateComplete;
       expect(root(view).querySelector('.bulk')!.textContent).to.contain(
-        'separately'
+        'cannot be decided together'
       );
       expect(root(view).querySelectorAll('.bulk sl-button')).to.have.length(1);
     });

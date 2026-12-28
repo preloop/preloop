@@ -140,6 +140,24 @@ describe('Filling an open form for the person', () => {
     expect(mark(root, 'name')!.parentElement).to.equal(control(root, 'name'));
   });
 
+  it('chooses by id, never another object of the same name', async () => {
+    const root = await fixture<HTMLElement>(
+      html`<form data-agent-form="flow.create">
+        <select data-agent-field="tracker">
+          <option value="">Choose</option>
+          <option value="one">Example</option>
+          <option value="two">Example</option>
+        </select>
+      </form>`
+    );
+    startFill('draft.flow.create', { tracker: 'Example' }, { tracker: 'gone' });
+    await settle();
+    expect(control(root, 'tracker').value).to.equal('');
+    startFill('draft.flow.create', { tracker: 'Example' }, { tracker: 'two' });
+    expect(control(root, 'tracker').value).to.equal('two');
+    expect(mark(root, 'tracker')!.textContent).to.equal(FILLED_MARK);
+  });
+
   it('fills nothing for a choice the form does not have', async () => {
     const root = await trackerForm();
     startFill('draft.tracker.connect', { provider: 'jira' });

@@ -72,6 +72,43 @@ _PARAM_MAPPING_FRAMES = frozenset(
 )
 
 
+#: An intermediary gave up waiting; the model behind it may still have run.
+_AMBIGUOUS_REFUSAL_STATUS_CODES = frozenset({408, 499, 504, 522, 524})
+
+
+def provider_refused(exc: BaseException | None) -> bool:
+    """Whether a failed attempt certainly generated nothing at the provider.
+
+    True only when no connection was made, or when the provider itself
+    answered with an error status. Exception classes of the model library do
+    not count: it also uses them, with invented responses, for connections
+    that broke after the request was sent.
+
+    Args:
+        exc: The exception that ended the attempt, as it was raised.
+
+    Returns:
+        False for a timeout, a broken connection and anything unknown.
+    """
+    # The CRUD layer imports this module, and it must not load an HTTP client.
+    import httpx
+
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(
+            exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+        ):
+            return True
+        if isinstance(exc, httpx.HTTPStatusError) or getattr(
+            exc, "provider_answered", False
+        ):
+            status = getattr(getattr(exc, "response", None), "status_code", 0)
+            return status >= 400 and status not in _AMBIGUOUS_REFUSAL_STATUS_CODES
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 def is_gateway_translation_error(exc: BaseException) -> bool:
     """Whether ``exc`` is a local request-translation bug, not an upstream fault.
 

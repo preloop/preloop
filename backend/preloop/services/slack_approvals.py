@@ -45,6 +45,12 @@ from preloop.services.chat_providers import (
 from preloop.services.chat_questions import question_lines
 from preloop.services.chat_setup import provider_request
 from preloop.services.external_approval import agent_visible_comment, uses_external_link
+from preloop.utils.approval_closure import (
+    SESSION_ENDED,
+    closed_by,
+    closed_reason,
+    is_dismissed,
+)
 from preloop.utils.redaction import omit_preloop_markers, redact_dict
 from sqlalchemy.orm import Session
 
@@ -303,12 +309,16 @@ def approval_message(
     progress = sum(v.get("decision") == "approved" for v in votes)
     timed_out = getattr(request, "auto_approved_reason", None) == "timeout"
     final = ["Automatically approved at timeout" if timed_out else status.capitalize()]
+    if is_dismissed(request):
+        final = ["Dismissed"]
+    elif closed_reason(request) == SESSION_ENDED:
+        final.append("The session that asked has ended")
     if status == "pending" and recipient_voted:
         final.append("Your response was recorded")
     if status == "pending" and required > 1:
         final.append(f"{progress} of {required} approved")
     if deciders and not timed_out:
-        if status in {"approved", "declined"}:
+        if status in {"approved", "declined"} or is_dismissed(request):
             final[0] += " by " + ", ".join(deciders)[:500]
         else:
             final.append(", ".join(deciders)[:500])
@@ -353,7 +363,7 @@ def approval_message(
     if active:
         if question["is_question"]:
             actions = ([("answer", "Answer")] if can_answer else []) + [
-                ("decline", "Dismiss")
+                ("decline", "Decline to answer")
             ]
         elif question["question_schema"]:
             actions = [("decline", "Decline")]
@@ -600,6 +610,8 @@ async def deliver_approval(
                 f"{name} ({decision})" if request.status == "pending" else name
             )
     names = list(dict.fromkeys(names))
+    if person := closed_by(request):
+        names = [approval_user_label(db, str(connection.account_id), person)]
     if request.status in ("approved", "declined") and not names:
         if request.decided_by_ai:
             names.append("AI review")

@@ -1,15 +1,25 @@
 """The last check on what the Preloop agent says to a person.
 
+The agent never sees the screen, so it cannot say what is open on it. Such a
+claim is left out and the instruction after it stays. The card beside the
+answer shows the real state of the form.
+
 A person never reads the name of an internal operation or tool, or that
-something is not "authorized". A sentence that says so is left out. When
+something is not "authorized". A sentence that says so is left out. Notes about
+looking things up go once there is an answer. A button is named the way the
+form names it, and a rule draft that covers every call says so here too. When
 nothing useful remains, the server answers instead: with the things the
 person can choose from when they named none, or with the page where they can
 do it themselves. No model is called.
+
+A tool call that the model wrote out as text is no answer either. What stood
+before it is kept when it answers. Otherwise the turn fails, and the person can
+ask again.
 """
 
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy.orm import Session
 
@@ -21,9 +31,16 @@ from preloop.models.crud import (
     flow_conversation,
 )
 from preloop.plugins.account_hooks import VISIBLE_FLOW, filter_viewable
-from preloop.services import agent_openers, agent_setup, capabilities
+from preloop.services import (
+    agent_choices,
+    agent_guide as guiding,
+    agent_openers,
+    agent_setup,
+    agent_tool_text,
+    capabilities,
+)
 from preloop.services.agent_reads import scan_text
-from preloop.services.console_destinations import registry
+from preloop.services.console_destinations import DestinationSpec, registry
 from preloop.services.operation_classifier import CORE_ROUTES
 from preloop.tools.builtin_defs import BRIDGE_SCHEMAS
 
@@ -40,6 +57,35 @@ _INTERNAL = re.compile(
     r"|\boperations? (?:\w+ ){0,3}(?:exposed|available|authori[sz]ed|supported)\b",
     re.I,
 )
+_FORM = r"(?:form|dialog|editor|wizard)"
+_SCREEN = r"(?:form|dialog|editor|wizard|page|invite|invitation)"
+_PUT = r"(?:is|has\sbeen|should\sbe|should\snow\sbe)\s(?:now\s|already\s)?"
+# "The invite form is open." or "I've opened the budget editor for you" at the
+# start of a sentence, up to where the instruction to the person begins.
+_CLAIM = re.compile(
+    r"(?:(?:okay|ok|done|great|sure|perfect|all set|now)\s?[,.!:]?\s+)?"
+    r"(?:(?:the|an?|your|this)\s(?:[\w'’$.-]+\s){0,5}?"
+    rf"(?:{_SCREEN}\s{_PUT}(?:open(?:ed)?(?!\sto\b)|on\s(?:the|your)\sscreen)"
+    rf"|{_FORM}\s{_PUT}(?:up|ready|filled|prefilled|pre-filled|set\sto\b))"
+    r"|(?:the|your|this)\s(?:[\w'’$.-]+\s){1,8}?(?:is|are)\s"
+    r"(?:(?:still|now|already|only|just)\s){0,3}(?:in|on)\s(?:the|your)\s"
+    rf"(?:open\s)?{_FORM}\b"
+    r"|i(?:\shave|['’]ve)?\s(?:just\s|now\s|already\s)?"
+    r"(?:opened|filled|prefilled|pre-filled|pulled\sup|brought\sup|selected|"
+    r"preselected|pre-selected|loaded)\b"
+    rf"(?=[^.!?;—\n]*(?:\b{_SCREEN}\b|\b(?:preset|repository|tracker|budget|"
+    r"fields?|limit|warning)\b|\$\d)))"
+    r"(?P<rest>(?:[^.!?:;—\n]|\.(?=\d))*)(?:[.!?:;—]+\s*|$)",
+    re.I,
+)
+# Where the instruction starts inside the claim's own sentence.
+_THEN = re.compile(r"(?:,\s*(?:so|and|then|just)|\s(?:so|and)(?:\sthen)?)\s+", re.I)
+_ORDER = re.compile(
+    r"(?:please\s+|you\s+(?:can|need\s+to|only\s+need\s+to|just\s+need\s+to)\s+)?"
+    r"(?:enter|type|choose|pick|select|press|click|check|review|add|set|confirm|"
+    r"save|send|fill|paste|name|give|decide)\b",
+    re.I,
+)
 # An aside that only names internals. The sentence around it can stay.
 _ASIDE = re.compile(r"\s{0,3}[(\[]\s?[`'\"]?([\w-]{1,200})[`'\"]?\s?[)\]]")
 _SENTENCE = re.compile(r"(?<=[.!?;])\s+")
@@ -48,13 +94,54 @@ _MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])?\s*")
 _ENOUGH = 20
 _LISTED = 10
 
+_LOOKS = (
+    r"(?:look|check|read|pull|search|find|see|list|fetch|get|gather|judge|page|"
+    r"inspect|verify|query|try|scan|review|go through|dig)"
+)
+# "I'll look up the flows first." A promise to the person has a condition or
+# is about them, and stays.
+_NOTE = re.compile(
+    r"(?:(?:i['’]ll|i will|let me|i['’]m going to|i am going to)\s"
+    r"(?:(?:now|first|also|quickly|just|then)\s){0,2}"
+    rf"{_LOOKS}\b"
+    r"|(?:i['’]m|i am)\s(?:now\s)?(?:checking|looking|reading|searching|pulling)\b)",
+    re.I,
+)
+_PROMISE = re.compile(r"\?|\b(?:if|once|when|after|until|whenever) you\b", re.I)
+_BUTTONS = (
+    r"(?:save|submit|send|invite|create|confirm|apply|enable|done|next|review|"
+    r"continue|finish|set|edit)"
+)
+_AFTER = (
+    r"(?:and|to|when|once|or|button|in|on|at|there|yourself|if|for|after|then|"
+    r"below|again)\b"
+)
+# "press Save", "click **Create rule**", "pressing the Invite button".
+_PRESS = re.compile(
+    r"\b(?P<press>(?:press|click|hit|tap)(?:ing)?(?:\son)?(?:\sthe)?)\s"
+    rf"(?:(?P<mark>\*\*|[\"“'‘`])(?P<named>{_BUTTONS}\b[^\"”'’`*\n]{{0,40}})"
+    r"(?P<close>\*\*|[\"”'’`])"
+    rf"|(?P<bare>{_BUTTONS}\b(?:\s(?!{_AFTER})[a-z]+){{0,3}})"
+    rf"(?=\s*(?:$|[.,;:!)—–-]|\n|{_AFTER})))",
+    re.I,
+)
+# A button of another place keeps its name.
+_ELSEWHERE = re.compile(
+    r"\b(?:in|on|from) (?:the |your |a )?(?:slack|mattermost|teams|github|gitlab|"
+    r"jira|bitbucket|azure devops|card|inbox|phone|app|email|toolbar|header|page)\b",
+    re.I,
+)
+_SAVES = re.compile(r"\b(?:until|unless|nothing|saved?|not)\b", re.I)
+_EVERY = re.compile(r"\b(?:every|all|any)\s(?:\w+\s){0,2}calls?\b", re.I)
+PREPARED = "Here is what I have for you. You can go on from the card here."
+
 _LEAD = (
     r"(?:(?:please|hi|hey|hello)[\s,]+)*"
     r"(?:(?:can|could|would) you (?:please )?|i (?:want|need|would like) to |"
     r"help me (?:to )?|let's |how (?:do|can) i )?"
 )
 _UNNAMED = re.compile(
-    _LEAD + r"(?P<verb>pause|disable|resume|enable|unpause) "
+    _LEAD + r"(?P<verb>pause|disable|stop|turn off|resume|enable|unpause|turn on) "
     r"(?:(?:a|one|one of (?:my|our|the)|some|any|my|our|the) )?flows?"
     r"(?: (?:please|for me|now))?",
     re.I,
@@ -67,6 +154,41 @@ def _internal(text: str, typed: str) -> bool:
     found = [match[0] for match in _INTERNAL.finditer(text)]
     found += [word for word in _WORD.findall(text) if word in _IDS]
     return any(term.casefold() not in said for term in found)
+
+
+def _unclaimed(sentence: str) -> str:
+    """Leave out a claim about the screen and keep the instruction after it."""
+    claim = _CLAIM.match(sentence)
+    if claim is None:
+        return sentence
+    rest = sentence[claim.end() :]
+    for joint in _THEN.finditer(claim["rest"]):
+        order = claim["rest"][joint.end() :]
+        if _ORDER.match(order):
+            end = sentence[claim.end("rest") : claim.end()]
+            rest = order + end + rest
+            break
+    return rest[:1].upper() + rest[1:]
+
+
+def grounded(answer: str) -> str:
+    """Leave out what an answer says about forms being open or filled."""
+    if not re.search(rf"\b{_SCREEN}\b|\bI\b", answer, re.I):
+        return answer
+    kept = []
+    for line in answer.split("\n"):
+        if not line.strip():
+            kept.append(line)
+            continue
+        marker = _MARKER.match(line)
+        lead = marker[0] if marker else ""
+        parts = _SENTENCE.split(line[len(lead) :])
+        clean = [text for part in parts if (text := _unclaimed(part))]
+        if clean == parts:
+            kept.append(line)
+        elif clean:
+            kept.append(lead + " ".join(clean))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
 
 
 def plain(answer: str, typed: str) -> tuple[str, int]:
@@ -97,11 +219,102 @@ def plain(answer: str, typed: str) -> tuple[str, int]:
     return re.sub(r";$", ".", text), dropped
 
 
+def unnarrated(answer: str, finished: bool) -> str:
+    """Leave out the notes about looking things up.
+
+    While nothing else is written yet, the latest note stays as one line, so
+    the person sees that work goes on. An answer never carries a log of them.
+    """
+    notes: list[str] = []
+    kept = []
+    for line in answer.split("\n"):
+        marker = _MARKER.match(line)
+        lead = marker[0] if marker else ""
+        clean = []
+        for part in _SENTENCE.split(line[len(lead) :]):
+            if _NOTE.search(part) and not _PROMISE.search(part):
+                notes.append(part.strip())
+            else:
+                clean.append(part)
+        if any(clean) or not line.strip():
+            kept.append(lead + " ".join(clean))
+    if not notes:
+        return answer
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    if finished or sum(char.isalpha() for char in text) >= _ENOUGH:
+        return text
+    return notes[-1][:160]
+
+
+def named(answer: str, spec: DestinationSpec) -> str:
+    """Name the buttons of a form as the form itself does.
+
+    A sentence about what saves names the last button, any other the one that
+    leads on from the first step.
+    """
+    if not spec.next or not spec.last:
+        return answer
+    known = {spec.next.casefold(), spec.last.casefold()}
+
+    def fix(sentence: str) -> str:
+        if _ELSEWHERE.search(sentence):
+            return sentence
+
+        def button(match: re.Match[str]) -> str:
+            said = (match["named"] or match["bare"]).strip()
+            if said.casefold() in known and not (
+                said.casefold() == str(spec.next).casefold()
+                and _SAVES.search(sentence[: match.start()])
+            ):
+                return match[0]
+            right = spec.last if _SAVES.search(sentence[: match.start()]) else spec.next
+            mark, close = match["mark"] or "", match["close"] or ""
+            return f"{match['press']} {mark}{right}{close}"
+
+        return _PRESS.sub(button, sentence)
+
+    return "\n".join(
+        " ".join(fix(part) for part in _SENTENCE.split(line))
+        for line in answer.split("\n")
+    )
+
+
+def _breadth(answer: str, row: models.AgentGuideStep) -> str:
+    """Say that a rule draft covers every call, when the answer does not."""
+    left = row.fields.get("not_covered")
+    if row.destination != agent_choices.RULE or not isinstance(left, str):
+        return answer
+    said = []
+    if "condition" not in row.fields and not _EVERY.search(answer):
+        said.append("As drafted, this rule covers every call to the tool.")
+    if left != guiding.NO_CONDITION and left.casefold() not in answer.casefold():
+        said.append(f"Not in the draft: {left.rstrip('.')}.")
+    return "\n\n".join([answer, " ".join(said)]) if said else answer
+
+
+def _open_form(
+    steps: list[models.AgentGuideStep], turn: int
+) -> models.AgentGuideStep | None:
+    """Return the form an answer is about: the first unfinished one."""
+    return next(
+        (
+            row
+            for row in steps
+            if row.turn <= turn
+            and row.batch == steps[-1].batch
+            and row.state in agent_guide.UNFINISHED
+            and row.destination in registry()
+            and registry()[row.destination].form
+        ),
+        None,
+    )
+
+
 def _flows(
     db: Session, user: models.User, verb: str, allowed: Callable[[str], bool]
 ) -> str:
     """Ask which flow, with the ones this person can choose from."""
-    pause = verb.lower() in {"pause", "disable"}
+    pause = verb.lower() in {"pause", "disable", "stop", "turn off"}
     word = "pause" if pause else "resume"
     if not allowed("view_flows") or not allowed("edit_flows"):
         return (
@@ -121,7 +334,9 @@ def _flows(
     more = "\n\nThere are more on the Flows page." if len(names) > _LISTED else ""
     listed = "\n".join(f"- {name}" for name in names[:_LISTED])
     return (
-        f"Which flow do you want to {word}?\n\n{listed}{more}\n\nTell me its name. "
+        f"Which flow do you want to {word}? "
+        f"{'This one is' if len(names) == 1 else 'These are'} {state} now:"
+        f"\n\n{listed}{more}\n\nTell me its name. "
         "I then prepare the change, and nothing changes until you confirm it."
     )
 
@@ -134,12 +349,8 @@ def instead(
     It never says that something was or was not changed: only the server's
     own cards and receipts, drawn beside it, do.
     """
-    if (
-        guided
-        or agent_openers.shown(usage)
-        or any(usage.get(key) for key in ("cards", "direct", "forms", "verdicts"))
-    ):
-        return "Here is what I have for you. You can go on from the card here."
+    if agent_openers.shown(usage) or _prepared(usage, guided):
+        return PREPARED
     words = " ".join(text.split()).strip(" .!?")
     allowed = agent_setup.permission_check(db, user)
     if unnamed := _UNNAMED.fullmatch(words):
@@ -161,9 +372,26 @@ def instead(
     )
 
 
+class Checked(NamedTuple):
+    """What the person reads of one answer snapshot."""
+
+    text: str
+    #: The server wrote it in place of the model.
+    replaced: bool = False
+    #: The model only wrote out a tool call, so the turn has no answer.
+    unanswered: bool = False
+
+
+def _prepared(usage: dict[str, Any], guided: bool) -> bool:
+    """Whether the turn left a card or a change that stands beside the answer."""
+    return guided or any(
+        usage.get(key) for key in ("cards", "direct", "forms", "verdicts")
+    )
+
+
 def checked(
     db: Session, row: models.FlowConversation, *, turn: int, answer: str, finished: bool
-) -> tuple[str, bool]:
+) -> Checked:
     """Check one answer snapshot of the agent before it is stored.
 
     Args:
@@ -174,21 +402,53 @@ def checked(
         finished: Whether this is the whole answer.
 
     Returns:
-        What the person reads, and whether the server wrote it instead.
+        What the person reads, whether the server wrote it instead, and
+        whether the turn ended without any answer.
     """
     found = flow_conversation.messages(db, row.id, after=turn - 1, limit=1)
     if not answer.strip() or not found or found[0].turn != turn:
-        return answer, False
+        return Checked(answer)
     message = found[0]
-    text, dropped = plain(answer, message.text)
+    usage = message.agent_usage or {}
+    steps = agent_guide.conversation_steps(db, row.id)
+    guided = any(step.turn == turn for step in steps)
+    prepared = _prepared(usage, guided)
+    words = " ".join(message.text.split()).strip(" .!?")
+    if _UNNAMED.fullmatch(words) and not prepared and not agent_openers.shown(usage):
+        # The choices come from the account, the same way every time.
+        if not finished:
+            return Checked("")
+        user = crud_user.get(db, id=row.owner_user_id)
+        if user is not None:
+            return Checked(
+                instead(db, user, message.text, usage, guided), replaced=True
+            )
+    # Before the filters below: they would take the call apart line by line.
+    answer, called = agent_tool_text.without_calls(
+        answer, message.text, finished=finished
+    )
+    if called and finished:
+        answer = agent_tool_text.usable(answer)
+        if not answer:
+            if not prepared:
+                return Checked("", unanswered=True)
+            return Checked(PREPARED, replaced=True)
+    brief = unnarrated(answer, finished)
+    shown = grounded(brief)
+    text, dropped = plain(shown, message.text)
+    if form := _open_form(steps, turn):
+        text = named(text, registry()[form.destination])
+        if finished and form.turn == turn and text.strip():
+            text = _breadth(text, form)
+    # What only claimed that a form is open leaves the card to say it.
+    dropped += shown != brief
+    # A short answer stands without its notes. Notes alone are no answer.
+    dropped += brief != answer and not brief.strip()
     if not dropped:
-        return text, False
+        return Checked(text)
     if not finished or sum(char.isalpha() for char in text) >= _ENOUGH:
-        return text, False
+        return Checked(text)
     user = crud_user.get(db, id=row.owner_user_id)
     if user is None:
-        return text, False
-    guided = any(
-        step.turn == turn for step in agent_guide.conversation_steps(db, row.id)
-    )
-    return instead(db, user, message.text, message.agent_usage or {}, guided), True
+        return Checked(text)
+    return Checked(instead(db, user, message.text, usage, guided), replaced=True)

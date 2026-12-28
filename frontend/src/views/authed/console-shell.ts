@@ -154,6 +154,7 @@ import {
 } from '../../utils/console-nav-choice';
 import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import { pageTitle } from '../../utils/page-title';
+import { agentDayNotice } from '../../components/agent-day';
 import {
   askPreloopAgent,
   clearPendingAsk,
@@ -163,6 +164,7 @@ import {
   SUGGESTION_OPEN_EVENT,
   clearDraft,
   destinationOf,
+  hrefFor,
   offerDraft,
   type OpenOutcome,
   type OpenRequest,
@@ -172,7 +174,9 @@ import {
   openForm,
   page,
   startFill,
+  stopFill,
 } from '../../components/agent-fill';
+import type { ReviewSetup } from '../../components/review-setup';
 
 /** Longest wait for `confirmAccess` before another page is built. */
 const ACCESS_PATIENCE_MS = 1000;
@@ -304,6 +308,7 @@ const FORM_HOSTS: Readonly<Record<string, string>> = {
   'key.issue': 'api-keys-view',
   'chat.connect': 'chat-connections-view',
   'budget.set': 'budget-policy-editor',
+  'budget.edit': 'budget-policy-editor',
 };
 
 /**
@@ -368,6 +373,8 @@ export class ConsoleShell extends LitElement {
   /** Opaque membership and permission revision for the open launchers. */
   @state() private _scope = '';
   @state() private _agentStatus: AgentStatus = 'idle';
+  /** Why the agent takes no words today, as read when Find opened. */
+  @state() private _agentDay = { scope: '', notice: '' };
   @state() private _catalogue?: ActionCatalogue;
   private readonly _actions = new ActionCatalogueStore();
   @state() private _actionCache?: ConsoleReadCache;
@@ -1657,6 +1664,19 @@ export class ConsoleShell extends LitElement {
   private _refreshFindActions(): void {
     void this._refreshActions();
     void this._checkActivityHome();
+    void this._checkAgentDay();
+  }
+
+  /** Find must not take words the agent would only refuse. */
+  private async _checkAgentDay(): Promise<void> {
+    if (!this._agentOffered()) return;
+    const scope = this._scope;
+    const notice = await agentDayNotice();
+    if (scope === this._scope) this._agentDay = { scope, notice };
+  }
+
+  private _agentDayNotice(): string {
+    return this._agentDay.scope === this._scope ? this._agentDay.notice : '';
   }
 
   private _forms(catalogue?: ActionCatalogue): {
@@ -1758,7 +1778,8 @@ export class ConsoleShell extends LitElement {
     if (!this._newFrame || this._windowMode || !scope || scope !== this._scope)
       return 'denied';
     const spec = destinationOf(suggestion);
-    if (!spec.href) return 'failed';
+    const href = spec.href && hrefFor(suggestion);
+    if (!href) return 'failed';
     const origin = location.href;
     const [nav, catalogue] = await Promise.all([
       this._readNavigation(),
@@ -1774,13 +1795,30 @@ export class ConsoleShell extends LitElement {
     )
       return 'denied';
     const { form } = spec;
+    const fill = (): void =>
+      startFill(suggestion.destination, suggestion.draft, suggestion.chosen);
     const action = actions.find(
       (item) => item.id === spec.action || item.id === form
     );
     if (spec.action && !action) return 'denied';
+    // Set up review is open with another repository chosen: the page keeps it
+    // and offers the suggested one beside it.
+    const setup = page('review-setup') as ReviewSetup | null;
+    if (
+      form === 'review.setup' &&
+      setup?.suggest?.(suggestion.draft, suggestion.chosen)
+    ) {
+      stopFill();
+      return 'opened';
+    }
     // The form of this step is already open: its values go into it as it is.
-    if (openForm(form)) {
-      startFill(suggestion.destination, suggestion.draft);
+    const open = openForm(form);
+    if (open) {
+      // Open for another object: what is in it belongs to that one.
+      const object = open.dataset.agentObject;
+      if (object && !Object.values(suggestion.chosen ?? {}).includes(object))
+        return 'busy';
+      fill();
       return 'opened';
     }
     if (action && form && LAUNCHED_FORMS.has(form)) {
@@ -1792,7 +1830,7 @@ export class ConsoleShell extends LitElement {
         )
           return 'failed';
       } else if (!(await mounted(() => openForm(form)))) return 'failed';
-      startFill(suggestion.destination, suggestion.draft);
+      fill();
       return 'opened';
     }
     if (form === 'review.setup') {
@@ -1802,7 +1840,7 @@ export class ConsoleShell extends LitElement {
     } else if (!form && !withinNavigation(spec.href, [...tree, ...foot]))
       return 'denied';
     const previous = router.location;
-    await router.render(spec.href, { history: 'push' });
+    await router.render(href, { history: 'push' });
     if (previous === router.location || location.pathname !== target.pathname) {
       clearDraft();
       return 'failed';
@@ -1814,10 +1852,15 @@ export class ConsoleShell extends LitElement {
       const { signal } = this._form;
       const view = await mounted(() => page(host) as FormHost | null);
       if (!view || signal.aborted || scope !== this._scope) return 'failed';
-      await view.openConsoleForm({ id: form, signal });
+      await view.openConsoleForm({
+        id: form,
+        chosen: suggestion.chosen,
+        fields: Object.keys(suggestion.draft),
+        signal,
+      });
       if (!(await mounted(() => openForm(form)))) return 'failed';
     }
-    if (form) startFill(suggestion.destination, suggestion.draft);
+    if (form) fill();
     return 'opened';
   }
 
@@ -3928,11 +3971,12 @@ export class ConsoleShell extends LitElement {
 
   /**
    * Why Find cannot offer Ask, in the new frame only. Said plainly, so a
-   * person is not left with a control that does nothing. No agent request.
+   * person is not left with a control that does nothing. Asks the agent
+   * nothing: today's amount was read when Find opened.
    */
   private _agentUnavailableReason(): string {
     if (!this._newFrame || this._windowMode || !this._featuresLoaded) return '';
-    if (this._agentOffered()) return '';
+    if (this._agentOffered()) return this._agentDayNotice();
     if (this._featuresUnavailable)
       return 'Could not check whether the Preloop agent is available.';
     return 'The Preloop agent is not turned on for this Preloop instance.';
@@ -4123,7 +4167,7 @@ export class ConsoleShell extends LitElement {
         }
         .canStartSession=${canStartRunnerSession(this._permissions)}
         .launch=${this._launch}
-        ?ask=${this._agentOffered()}
+        ?ask=${this._agentOffered() && !this._agentDayNotice()}
         askUnavailable=${this._agentUnavailableReason()}
         @refresh-actions=${this._refreshFindActions}
         scope=${this._scope}

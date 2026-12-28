@@ -409,6 +409,9 @@ export function localPromptOutcome(
 
 export interface LocalPromptFacts {
   status: string;
+  /** Why it ended without a decision, and who put it away. */
+  closed_reason?: string | null;
+  dismissed_by?: string | null;
   rule_context?: Partial<
     Pick<
       ApprovalRuleContext,
@@ -427,6 +430,11 @@ export function localPromptAsker(askedBy: string | null | undefined): string {
 /** The status label, except for a prompt Claude Code also asked in its terminal. */
 export function approvalOutcomeLabel(request: LocalPromptFacts): string {
   const local = localPromptOutcome(request);
+  if (request.closed_reason === 'dismissed')
+    return request.dismissed_by
+      ? `Dismissed by ${request.dismissed_by}`
+      : 'Dismissed';
+  if (request.closed_reason === 'session_ended') return 'The session ended';
   if (local) return LOCAL_PROMPT_LABELS[local];
   return approvalStatusLabel(request.status);
 }

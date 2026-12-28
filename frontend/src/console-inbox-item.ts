@@ -18,6 +18,7 @@ import {
   readPolicyPreview,
 } from './console-inbox-policy';
 import type { CursorSource } from './console-paging';
+import type { IfDecided } from './utils/continuation';
 
 export type InboxKind =
   | 'access'
@@ -108,6 +109,24 @@ export interface InboxRow {
   case_id: string | null;
   fingerprint: string | null;
   state: InboxState;
+  /** What became of whoever asked; null when nobody waits for the row. */
+  asker?: InboxAsker | null;
+  /** Why the row needs nobody any more. Such a row is listed under Earlier. */
+  settled?: { reason: string; text: string } | null;
+  /** Whether this person may close it without deciding. */
+  can_dismiss?: boolean;
+  /**
+   * What a decision does next and the other ways it offers. Missing on a
+   * server without continuation plans: the row then reads as it did before.
+   */
+  if_decided?: IfDecided | null;
+}
+
+/** The process or session behind a row, and since when. */
+export interface InboxAsker {
+  state: 'waiting' | 'running' | 'ended' | 'unknown';
+  session_id: string | null;
+  since: string | null;
 }
 
 /** A decision must have a caller, a tool and its complete permitted input. */
@@ -161,6 +180,8 @@ export interface InboxCounts {
   routed_to_me?: number;
   /** What other people decide, in the state asked for. In no other number. */
   for_others?: number;
+  /** Worker rows that need nobody any more. In no other number. */
+  earlier?: number;
   decided: number;
   mine: number;
   mine_by_kind?: Partial<Record<InboxKind, number>>;
@@ -181,7 +202,7 @@ export const INBOX_STATUSES = [
   ['approved', 'Approved'],
   ['declined', 'Denied'],
   ['expired', 'Not answered'],
-  ['cancelled', 'Cancelled'],
+  ['cancelled', 'Dismissed or cancelled'],
 ] as const;
 
 export interface InboxFilters {
@@ -464,6 +485,20 @@ export function readInboxPage(
   return readJson(`${INBOX}?${query(filters, extra)}`, signal);
 }
 
+/** One page of the rows that need nobody any more. */
+export function readEarlier(
+  cursor: string | null,
+  signal?: AbortSignal
+): Promise<{ items: InboxRow[]; next_cursor: string | null }> {
+  const params = new URLSearchParams({
+    state: 'waiting',
+    group: 'earlier',
+    limit: '50',
+  });
+  if (cursor) params.set('cursor', cursor);
+  return readJson(`${INBOX}?${params}`, signal);
+}
+
 /** The waiting queue as Home shows it. A part that failed is null. */
 export interface HomeInbox {
   page: { items: InboxRow[]; next_cursor: string | null } | null;
@@ -733,6 +768,11 @@ function resetInboxCount(): void {
   pendingDelta = 0;
   if (clear)
     window.dispatchEvent(new InboxCountEvent(0, false, undefined, false));
+}
+
+/** The cache the Inbox, Home and the badge read through, if any. */
+export function currentInboxCache(): typeof boundCache {
+  return currentConsoleSession()?.cache;
 }
 
 function bindCount(): number {

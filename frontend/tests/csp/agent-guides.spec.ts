@@ -10,7 +10,10 @@
  */
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { fileURLToPath } from 'url';
-import { DESTINATIONS } from '../../src/services/console-destinations';
+import {
+  DESTINATIONS,
+  type DestinationSpec,
+} from '../../src/services/console-destinations';
 import { enforcedPolicy, startConsoleServer } from './csp-server';
 import { sweepApi } from './sweep-api';
 
@@ -57,6 +60,22 @@ const REVIEWER = {
   ],
   git_clone_config: { review_publication: { required: true } },
   webhook_config: { supersede_on_update: true },
+};
+
+/** An account budget with a warning at 80 and a limit of 100. */
+const BUDGET = {
+  id: '60000000-0000-4000-8000-000000000001',
+  name: 'Account',
+  scope: 'account',
+  state: 'Active',
+  period: 'monthly',
+  current_spend_usd: 2,
+  soft_limit_usd: 80,
+  hard_limit_usd: 100,
+  subject_type: 'account',
+  version: '1',
+  receipts: [],
+  gaps: [],
 };
 
 /** Small lists in the shapes the pages under these forms read. */
@@ -351,6 +370,11 @@ const FORMS: {
   shown?: Values;
   /** What the person presses first, where a later step holds the field. */
   press?: string;
+  /** Ids of existing objects, and what the server says about them. */
+  chosen?: Values;
+  replies?: Record<string, unknown>;
+  /** The draft is there again after a reload, not what is stored. */
+  reload?: boolean;
 }[] = [
   {
     destination: 'draft.tracker.connect',
@@ -391,6 +415,17 @@ const FORMS: {
     destination: 'draft.budget.set',
     fields: { applies_to: 'account', limit_usd: '25' },
   },
+  {
+    destination: 'draft.budget.edit',
+    fields: { budget: 'Account, monthly', limit_usd: '50', warn_usd: '40' },
+    shown: { limit_usd: '50', warn_usd: '40' },
+    chosen: { budget: BUDGET.id },
+    replies: {
+      '/api/v1/budget/page': { items: [BUDGET], next_cursor: null },
+      '/api/v1/budget/count': { matched: 1, total: 1 },
+    },
+    reload: true,
+  },
   { destination: 'draft.rule.create', fields: { description: 'Ask first' } },
   { destination: 'draft.chat.connect', fields: { provider: 'slack' } },
 ];
@@ -405,13 +440,23 @@ test('covers every form of the registry', () => {
   );
 });
 
-for (const { destination, fields, shown, press } of FORMS) {
+for (const {
+  destination,
+  fields,
+  shown,
+  press,
+  chosen,
+  replies,
+  reload,
+} of FORMS) {
   test(`opens ${destination} from a step, marks what it filled and writes nothing`, async ({
     browser,
   }) => {
     const { page, world, close } = await open(
       browser,
-      conversation([step(1, destination, fields)])
+      conversation([step(1, destination, fields, chosen ? { chosen } : {})]),
+      WIDE,
+      replies
     );
     const id = DESTINATIONS[destination as keyof typeof DESTINATIONS].form!;
     const name = id === 'github.connect' ? 'tracker.connect' : id;
@@ -422,12 +467,33 @@ for (const { destination, fields, shown, press } of FORMS) {
         .getByRole('button', { name: press })
         .first()
         .click();
-    for (const [field, wanted] of Object.entries(shown ?? fields)) {
-      await expect(
-        form(page, name).locator(`[data-agent-filled="${field}"]`)
-      ).toHaveText(MARK);
-      expect.soft(await value(page, name, field), field).toContain(wanted);
+    const filled = async () => {
+      for (const [field, wanted] of Object.entries(shown ?? fields)) {
+        await expect(
+          form(page, name).locator(`[data-agent-filled="${field}"]`)
+        ).toHaveText(MARK);
+        expect.soft(await value(page, name, field), field).toContain(wanted);
+      }
+    };
+    await filled();
+    if (reload) {
+      await page.reload();
+      await filled();
     }
+    // The answer and the card name the buttons this form really has.
+    const spec = DESTINATIONS[
+      destination as keyof typeof DESTINATIONS
+    ] as DestinationSpec;
+    if (spec.next)
+      await expect
+        .soft(
+          page.getByRole('button', { name: spec.next, exact: true }).first()
+        )
+        .toBeVisible();
+    if (spec.steps)
+      await expect
+        .soft(page.getByText(new RegExp(`of ${spec.steps}\\b`)).first())
+        .toBeVisible();
     // Long enough for a form that would save or check by itself.
     await page.waitForTimeout(400);
     expect(world.writes).toEqual([]);
@@ -536,7 +602,9 @@ for (const [size, name] of [
     await expect(
       form(page, 'tracker.connect').getByLabel('Name', { exact: true })
     ).toHaveValue('Support');
-    await expect(form(page, 'tracker.connect')).toContainText('example-org / web');
+    await expect(form(page, 'tracker.connect')).toContainText(
+      'example-org / web'
+    );
     // The form claims the installation the person just made on GitHub, as it
     // does without the agent. No tracker was added for them.
     expect(world.writes).toEqual([
@@ -548,3 +616,132 @@ for (const [size, name] of [
       });
     await close();
   });
+
+const TOOL = {
+  id: '70000000-0000-4000-8000-000000000001/update_ticket',
+  source: 'mcp',
+  source_name: 'Tickets',
+  name: 'update_ticket',
+  revision: 'one',
+  fields: { state: 'string', priority: 'integer' },
+  adapters: [],
+  unavailable: false,
+};
+const TOOLS = {
+  '/api/v1/console/rules/detail': { tool: TOOL, rules: [] },
+  '/api/v1/console/rules/directory': {
+    items: [TOOL],
+    nextCursor: null,
+    total: 1,
+    matched: 1,
+  },
+};
+const shot = async (page: Page, name: string): Promise<void> => {
+  if (process.env.AGENT_SHOTS)
+    await page.screenshot({ path: `${process.env.AGENT_SHOTS}/${name}.png` });
+};
+
+/**
+ * What was written. The rule editor asks for the ready-made rules of a tool's
+ * server with a POST that stores nothing, with or without the agent.
+ */
+const saved = (world: World): string[] =>
+  world.writes.filter((write) => !write.endsWith('/rule-suggestions'));
+
+test('a rule opens with its tool and its condition', async ({ browser }) => {
+  const { page, world, close } = await open(
+    browser,
+    conversation([
+      step(
+        1,
+        'draft.rule.create',
+        { tool: TOOL.name, condition: 'state == closed' },
+        { chosen: { tool: TOOL.id } }
+      ),
+    ]),
+    WIDE,
+    TOOLS
+  );
+  await expect(page.getByTestId('agent-step-card')).toContainText(
+    'state is closed'
+  );
+  await page.getByTestId('agent-step-open').click();
+  const rule = form(page, 'rule.create');
+  // When, Field, Comparison and Value.
+  const when = rule.locator('[data-agent-field="condition"]');
+  const condition = () =>
+    when
+      .locator('select, input')
+      .evaluateAll((all) =>
+        all.map((item) => (item as HTMLInputElement).value)
+      );
+  await expect.poll(condition).toEqual(['field', 'state', '==', 'closed']);
+  await expect(
+    rule.locator('[data-agent-field="tool"] select').first()
+  ).toHaveValue(TOOL.id);
+  await expect(page.getByTestId('rule-draft-gap')).toBeHidden();
+  await shot(page, 'rule-condition');
+  // The proposed draft is there again after a reload.
+  await page.reload();
+  await expect.poll(condition).toEqual(['field', 'state', '==', 'closed']);
+  expect(saved(world)).toEqual([]);
+  await close();
+});
+
+test('a rule says what it leaves out, and is kept or replaced by the next form', async ({
+  browser,
+}) => {
+  const { page, world, close } = await open(
+    browser,
+    conversation([
+      step(
+        1,
+        'draft.rule.create',
+        { tool: TOOL.name, not_covered: 'only landline numbers' },
+        { chosen: { tool: TOOL.id } }
+      ),
+    ]),
+    WIDE,
+    TOOLS
+  );
+  await page.getByTestId('agent-step-open').click();
+  await expect(page.getByTestId('rule-draft-gap')).toHaveText(
+    'This draft covers every call to this tool. Not in it: only landline numbers.'
+  );
+  await shot(page, 'rule-gap');
+  // The next answer is about another form.
+  world.events = conversation(
+    [step(2, 'draft.tracker.connect', { name: 'Support' }, { position: 1 })],
+    { revision: 'events-2' }
+  );
+  // The panel reads at once when the connection is back, not in 8 seconds.
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.getByTestId('agent-step-card')).toContainText(
+    'Add tracker'
+  );
+  await page.getByTestId('agent-step-open').click();
+  const blocked = page.getByTestId('agent-blocked-offer');
+  await expect(blocked).toContainText('Another form is still open');
+  await shot(page, 'blocked');
+  await page.getByTestId('agent-keep-form').click();
+  await expect(blocked).toHaveCount(0);
+  await expect(form(page, 'rule.create')).toBeAttached();
+  await page.getByTestId('agent-step-open').click();
+  await page.getByTestId('agent-replace-form').click();
+  await expect(form(page, 'tracker.connect')).toBeAttached();
+  await expect(form(page, 'rule.create')).toHaveCount(0);
+  await expect
+    .poll(() => value(page, 'tracker.connect', 'name'))
+    .toBe('Support');
+  await page
+    .locator('sl-dialog[open]')
+    .getByRole('button', { name: 'Close', exact: true })
+    .first()
+    .click();
+  await expect(page.getByTestId('agent-step-closed')).toContainText(
+    'You closed this form.'
+  );
+  await shot(page, 'closed');
+  expect(saved(world)).toEqual([]);
+  await close();
+});

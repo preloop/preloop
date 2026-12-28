@@ -1263,6 +1263,15 @@ export interface AccountManagedAgentListResponse {
   items: ManagedAgentSummary[];
 }
 
+/** How a tools-only agent connects. Never its key, which is shown once. */
+export interface ManagedAgentToolSetup {
+  /** Relative address; null once the agent left the tool set it came with. */
+  endpoint: string | null;
+  last_used_at: string | null;
+  /** Only for the person who created the agent: reopens the setup check. */
+  operation_id: string | null;
+}
+
 export interface ManagedAgentDetailResponse {
   agent: ManagedAgentSummary;
   /** A runtime access refusal applies to previously loaded pages too. */
@@ -1280,6 +1289,8 @@ export interface ManagedAgentDetailResponse {
    * fleet read access.
    */
   devices?: ManagedAgentDevice[];
+  /** Only for a tools-only agent the reader may manage. */
+  tool_setup?: ManagedAgentToolSetup | null;
 }
 
 export interface ManagedAgentDevice {
@@ -3152,6 +3163,10 @@ export interface ApprovalRequest {
   resolved_at: string | null;
   expires_at: string | null;
   approver_comment: string | null;
+  /** Why it ended without a decision: `dismissed` or `session_ended`. */
+  closed_reason?: string | null;
+  /** Who dismissed it, when this person may know. */
+  dismissed_by?: string | null;
   /** Set when an onboarded agent asked; links the request to its agent page. */
   managed_agent_id?: string | null;
   /** The runtime session the call came from, when the agent had one. */
@@ -3413,6 +3428,11 @@ export interface ApprovalDecisionOptions {
   answer?: Record<string, unknown> | null;
   /** How far an approval reaches (remote-control-api §5); default `once`. */
   scope?: 'once' | 'session' | 'always' | null;
+  /**
+   * One of the ways the item lists in `if_decided`. Omitted for the default,
+   * which is also what a server without continuation plans expects.
+   */
+  continue_with?: { action: string; session_id?: string | null } | null;
 }
 
 /**

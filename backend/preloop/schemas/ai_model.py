@@ -844,6 +844,16 @@ class AIModelCredentialMarkerResponse(BaseModel):
             "for Codex), so the CLI never pulls another account's login"
         ),
     )
+    login_id: Optional[uuid.UUID] = Field(
+        None, description="Credential secret id, as the sign-in endpoints take it"
+    )
+    sign_in_required_since: Optional[datetime] = Field(
+        None,
+        description=(
+            "When the login ended and only a new sign-in can restore it. Null "
+            "while it works. A new value is a new lapse."
+        ),
+    )
 
 
 class ClaudeSubscriptionSyncBundle(BaseModel):

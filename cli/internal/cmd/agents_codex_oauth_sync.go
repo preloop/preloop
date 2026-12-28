@@ -34,6 +34,9 @@ const (
 	// codexOAuthSyncAttemptTimeout bounds each sync request so a stalled API
 	// cannot hold a Codex permission decision for the client's 30s default.
 	codexOAuthSyncAttemptTimeout = 3 * time.Second
+	// codexOAuthKeeperTimeout bounds each request of a background service,
+	// where nobody waits for the answer.
+	codexOAuthKeeperTimeout = 15 * time.Second
 	// codexOAuthSyncRetryAfter is how long the hook waits after a failed
 	// push or pull before trying again.
 	codexOAuthSyncRetryAfter = time.Minute
@@ -83,7 +86,23 @@ var readCodexKeychainBlobForSync = defaultReadCodexKeychainBlobForSync
 // Tests replace it.
 var writeCodexKeychainBlobForSync = defaultWriteCodexKeychainBlobForSync
 
-const codexOAuthSyncRemedy = `Run preloop agents sync-credentials "Codex CLI" to reconcile the local ChatGPT login with Preloop.`
+const codexOAuthSyncRemedy = "Run codex login, then send your prompt again. Preloop picks up the new login."
+
+// codexOAuthNotSentText is shown when Preloop did not answer in time. The
+// login on this machine works, so nobody is asked to sign in again.
+const codexOAuthNotSentText = "Preloop has not received your new Codex login yet. If this prompt fails, send it again."
+
+// codexOAuthSyncOptions says who waits for a sync.
+type codexOAuthSyncOptions struct {
+	// force is the manual command: it always reads and, unless Preloop's copy
+	// wins, pushes.
+	force bool
+	// beforePrompt is a prompt that fails unless this sync succeeds. It never
+	// waits out an earlier failure.
+	beforePrompt bool
+	// timeout bounds each request; 0 keeps the client's own.
+	timeout time.Duration
+}
 
 type codexOAuthSyncOutcome struct {
 	// Direction is codexOAuthDirectionPush, codexOAuthDirectionPull, or
@@ -118,6 +137,10 @@ type codexOAuthServerMarker struct {
 	LastRefresh       string `json:"last_refresh"`
 	CredentialsStatus string `json:"credentials_status"`
 	AccountID         string `json:"account_id"`
+	LoginID           string `json:"login_id"`
+	// SignInRequiredSince is set when this copy ended and only a new login
+	// restores it. Servers before this field leave it empty.
+	SignInRequiredSince string `json:"sign_in_required_since"`
 }
 
 var agentsSyncCredentialsCmd = &cobra.Command{
@@ -212,6 +235,47 @@ func maybeSyncCodexOAuthFromPermissionHook() {
 	}
 }
 
+// codexLoginPending reports whether the next prompt depends on a sync: this
+// machine has a login Preloop did not get (unsent), or the shared login is
+// over. It reads local state only.
+func codexLoginPending() (pending, unsent bool) {
+	if os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") == "1" {
+		return false, false
+	}
+	_, state, ok := codexEnrollmentForPermissionHook()
+	if !ok || (state.SubscriptionSeat != nil && state.SubscriptionSeat.Choice == "stored") {
+		return false, false
+	}
+	unsent = evaluateCodexOAuthLocalBundle(state, false).Newer
+	return unsent || codexOAuthLoginOver(state), unsent
+}
+
+// syncCodexOAuthBeforePrompt syncs a login the prompt depends on, with all the
+// time the hook has. It returns what to tell the person when Preloop could not
+// be reached.
+func syncCodexOAuthBeforePrompt(budget time.Duration, unsent bool) (notice string) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			logCodexOAuthSyncFailure(fmt.Errorf("internal error: %v", recovered))
+		}
+	}()
+	agent, state, ok := codexEnrollmentForPermissionHook()
+	if !ok {
+		return ""
+	}
+	_, err := syncCodexOAuthCredentialsWith(agent, state, codexOAuthSyncOptions{beforePrompt: true, timeout: budget})
+	if err == nil {
+		return ""
+	}
+	logCodexOAuthSyncFailure(err)
+	var refused *api.APIError
+	var network *url.Error
+	if unsent && (errors.As(err, &network) || (errors.As(err, &refused) && refused.StatusCode >= 500)) {
+		return codexOAuthNotSentText
+	}
+	return ""
+}
+
 func codexEnrollmentForPermissionHook() (AgentConfig, *localEnrollmentState, bool) {
 	configPath := defaultCodexConfigPath()
 	if cred, err := resolvePermissionHookCredential(permissionSourceCodexCLI); err == nil {
@@ -252,6 +316,19 @@ func syncCodexOAuthCredentials(
 	state *localEnrollmentState,
 	force bool,
 ) (codexOAuthSyncOutcome, error) {
+	options := codexOAuthSyncOptions{force: force}
+	if !force {
+		options.timeout = codexOAuthSyncAttemptTimeout
+	}
+	return syncCodexOAuthCredentialsWith(agent, state, options)
+}
+
+func syncCodexOAuthCredentialsWith(
+	agent AgentConfig,
+	state *localEnrollmentState,
+	options codexOAuthSyncOptions,
+) (codexOAuthSyncOutcome, error) {
+	force := options.force
 	if state == nil {
 		loaded, err := loadLocalEnrollmentState(agent)
 		if err != nil {
@@ -265,7 +342,7 @@ func syncCodexOAuthCredentials(
 	if state.SubscriptionSeat != nil && state.SubscriptionSeat.Choice == "stored" {
 		return codexOAuthSyncOutcome{Unchanged: true}, nil
 	}
-	checkDue := force || codexOAuthServerCheckDue(state)
+	checkDue := force || codexOAuthServerCheckDue(state) || codexOAuthLoginOver(state)
 	bundle := evaluateCodexOAuthLocalBundle(state, checkDue)
 	if bundle.Credential == nil {
 		if force {
@@ -273,12 +350,18 @@ func syncCodexOAuthCredentials(
 				"codex oauth sync: no local ChatGPT login found",
 			)
 		}
+		// Preloop is the only holder here. Nothing is synced, but the runs of
+		// this host still depend on that login.
+		if checkDue && (options.beforePrompt || !codexOAuthSyncBackoffActive(state)) {
+			return checkCodexSoleHolder(agent, state, options)
+		}
 		return codexOAuthSyncOutcome{Unchanged: true}, nil
 	}
 	if !force && !bundle.Newer && !checkDue {
 		return codexOAuthSyncOutcome{Unchanged: true}, nil
 	}
-	if !force && codexOAuthSyncBackoffActive(state) {
+	if !force && !options.beforePrompt && codexOAuthSyncBackoffActive(state) &&
+		!codexOAuthChangedSinceAttempt(state, bundle) {
 		return codexOAuthSyncOutcome{Unchanged: true}, nil
 	}
 	client, err := newCodexOAuthSyncClient()
@@ -290,8 +373,40 @@ func syncCodexOAuthCredentials(
 			"codex oauth sync: CLI session is missing or stale; run preloop login",
 		))
 	}
-	client.SetTimeout(codexOAuthSyncAttemptTimeout)
+	if options.timeout > 0 {
+		client.SetTimeout(options.timeout)
+	}
 	return reconcileCodexOAuthBundle(client, agent, state, bundle, force)
+}
+
+// checkCodexSoleHolder reads whether Preloop's copy ended on a host that keeps
+// no login of its own. It never writes a login.
+func checkCodexSoleHolder(
+	agent AgentConfig, state *localEnrollmentState, options codexOAuthSyncOptions,
+) (codexOAuthSyncOutcome, error) {
+	client, err := newCodexOAuthSyncClient()
+	if err != nil || client == nil || !client.IsAuthenticated() {
+		return codexOAuthSyncOutcome{Unchanged: true}, nil
+	}
+	if options.timeout > 0 {
+		client.SetTimeout(options.timeout)
+	}
+	view, err := loadCodexOAuthServerView(client, agent, state, false)
+	if err == nil {
+		err = view.markerErr
+	}
+	if err != nil {
+		return recordCodexOAuthSyncFailure(state, err)
+	}
+	noteCodexSignInNeeded(state, nil)
+	for i := range view.markers {
+		if view.markers[i].SignInRequiredSince != "" && view.markers[i].CredentialType == openaiCodexOAuthCredentialType {
+			noteCodexSignInNeeded(state, &view.markers[i])
+			break
+		}
+	}
+	recordCodexOAuthServerChecked(state, view, nil)
+	return codexOAuthSyncOutcome{Unchanged: true}, nil
 }
 
 // codexOAuthServerView is what the CLI learned about Preloop's copies.
@@ -317,6 +432,16 @@ func reconcileCodexOAuthBundle(
 	if err != nil {
 		return recordCodexOAuthSyncFailure(state, err)
 	}
+	ended := endedCodexOAuthMarker(view.markers, bundle.Credential.AccountID)
+	noteCodexSignInNeeded(state, ended)
+	if ended != nil && !pushWanted && codexOAuthLocalOutlives(bundle, *ended) {
+		// The stamp says this login was sent before, yet Preloop holds an
+		// older one that ended. The working login repairs it.
+		pushWanted = true
+		if view, err = loadCodexOAuthServerView(client, agent, state, true); err != nil {
+			return recordCodexOAuthSyncFailure(state, err)
+		}
+	}
 	for _, marker := range view.markers {
 		if marker.CredentialType != openaiCodexOAuthCredentialType {
 			continue
@@ -330,6 +455,7 @@ func reconcileCodexOAuthBundle(
 			}
 			outcome, err := pullCodexOAuthBundle(client, state, bundle, marker, view)
 			if err != nil {
+				noteCodexSignInAfterExport(client, state, bundle, view)
 				return recordCodexOAuthSyncFailure(state, err)
 			}
 			return outcome, nil
@@ -338,12 +464,19 @@ func reconcileCodexOAuthBundle(
 	best := newestCodexOAuthMarker(view.markers, bundle.Credential.AccountID)
 	serverNewer := best != nil && codexOAuthServerMarkerNewer(*best, state, bundle)
 	conflict := serverNewer && bundle.Newer
+	if now := time.Now().UnixMilli(); best != nil && !bundle.Newer &&
+		best.Expires <= now && bundle.Credential.ExpiresAtMS <= now {
+		// Both copies expired. The export makes Preloop renew its copy, or
+		// find out that only a person can.
+		serverNewer = true
+	}
 	pull := serverNewer && (!bundle.Newer || codexOAuthServerWinsConflict(*best, bundle))
 
 	switch {
 	case pull:
 		outcome, err := pullCodexOAuthBundle(client, state, bundle, *best, view)
 		if err != nil {
+			noteCodexSignInAfterExport(client, state, bundle, view)
 			return recordCodexOAuthSyncFailure(state, err)
 		}
 		outcome.Conflict = conflict
@@ -426,6 +559,66 @@ func readCodexOAuthMarkers(
 	return markers, missing, nil
 }
 
+// endedCodexOAuthMarker returns a copy of this machine's ChatGPT account that
+// only a new login restores, or nil.
+func endedCodexOAuthMarker(markers []codexOAuthServerMarker, localAccountID string) *codexOAuthServerMarker {
+	for i := range markers {
+		marker := &markers[i]
+		if marker.SignInRequiredSince == "" || marker.CredentialType != openaiCodexOAuthCredentialType {
+			continue
+		}
+		if marker.AccountID == "" || marker.AccountID == strings.TrimSpace(localAccountID) {
+			return marker
+		}
+	}
+	return nil
+}
+
+// codexOAuthLocalOutlives reports whether the local login still works and is
+// a later one than Preloop's ended copy.
+func codexOAuthLocalOutlives(bundle codexOAuthLocalBundle, ended codexOAuthServerMarker) bool {
+	return bundle.Credential != nil && bundle.Credential.ExpiresAtMS > ended.Expires &&
+		bundle.Credential.ExpiresAtMS > time.Now().UnixMilli()
+}
+
+func noteCodexSignInNeeded(state *localEnrollmentState, ended *codexOAuthServerMarker) {
+	state.CodexOAuthSignInSince, state.CodexOAuthSignInLoginID = "", ""
+	if ended != nil {
+		state.CodexOAuthSignInSince, state.CodexOAuthSignInLoginID = ended.SignInRequiredSince, ended.LoginID
+	}
+}
+
+// noteCodexSignInAfterExport looks again after a failed export: Preloop may
+// have learned only then that its copy cannot be renewed.
+func noteCodexSignInAfterExport(
+	client *api.Client, state *localEnrollmentState, bundle codexOAuthLocalBundle, view codexOAuthServerView,
+) {
+	markers, _, err := readCodexOAuthMarkers(client, view.modelIDs)
+	if err == nil {
+		noteCodexSignInNeeded(state, endedCodexOAuthMarker(markers, bundle.Credential.AccountID))
+	}
+}
+
+// codexOAuthLoginOver reports whether the login known to this machine expired
+// or waits for a person. A repair can then arrive at any moment, so the next
+// prompt looks at once.
+func codexOAuthLoginOver(state *localEnrollmentState) bool {
+	expires := state.CodexOAuthSyncedServerExpiresMS
+	return state.CodexOAuthSignInSince != "" || (expires > 0 && expires <= time.Now().UnixMilli())
+}
+
+// codexOAuthChangedSinceAttempt reports whether the local login was written
+// after the last failed attempt. Waiting out that failure would make a person
+// who just ran codex login send the prompt twice.
+func codexOAuthChangedSinceAttempt(state *localEnrollmentState, bundle codexOAuthLocalBundle) bool {
+	attempted, ok := parseCodexOAuthRefreshTime(state.CodexOAuthSyncLastAttempt)
+	if !ok || !bundle.Newer {
+		return false
+	}
+	refreshed, known := parseCodexOAuthRefreshTime(bundle.Marker)
+	return time.Unix(0, bundle.MtimeNS).After(attempted) || (known && refreshed.After(attempted))
+}
+
 // newestCodexOAuthMarker returns the usable marker with the latest expiry.
 // Rows whose last server-side refresh failed are skipped (a dead copy must
 // never overwrite a working login), and so are rows that name a ChatGPT
@@ -439,7 +632,7 @@ func newestCodexOAuthMarker(markers []codexOAuthServerMarker, localAccountID str
 		if strings.TrimSpace(marker.CredentialType) != openaiCodexOAuthCredentialType {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(marker.CredentialsStatus), "error") {
+		if strings.EqualFold(strings.TrimSpace(marker.CredentialsStatus), "error") || marker.SignInRequiredSince != "" {
 			continue
 		}
 		if marker.Expires <= 0 {
@@ -465,6 +658,11 @@ func codexOAuthServerMarkerNewer(
 	state *localEnrollmentState,
 	bundle codexOAuthLocalBundle,
 ) bool {
+	if bundle.Credential != nil && bundle.Credential.ExpiresAtMS <= time.Now().UnixMilli() &&
+		marker.Expires > bundle.Credential.ExpiresAtMS {
+		// The local login ended, whatever the stamp says about it.
+		return true
+	}
 	if state != nil && state.CodexOAuthSyncedServerExpiresMS > 0 {
 		return marker.Expires > state.CodexOAuthSyncedServerExpiresMS
 	}
@@ -573,6 +771,7 @@ func pullCodexOAuthBundle(
 	state.CodexOAuthServerCheckedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	state.CodexOAuthSyncModelIDs = view.modelIDs
 	state.CodexOAuthSyncLastAttempt = ""
+	noteCodexSignInNeeded(state, nil)
 	outcome := codexOAuthSyncOutcome{
 		Direction:   codexOAuthDirectionPull,
 		PulledFrom:  codexOAuthModelLabel(view.groups, modelID),
@@ -606,6 +805,7 @@ func pushCodexOAuthGroups(
 	state.CodexOAuthServerCheckedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	state.CodexOAuthSyncModelIDs = codexOAuthGroupTargetIDs(view.groups)
 	state.CodexOAuthSyncLastAttempt = ""
+	noteCodexSignInNeeded(state, nil)
 	outcome := codexOAuthSyncOutcome{Direction: codexOAuthDirectionPush, Updated: updated}
 	if saveErr := saveLocalEnrollmentState(state); saveErr != nil {
 		return outcome, fmt.Errorf(
@@ -1086,7 +1286,7 @@ func codexOAuthRowLabel(model aiModelResponse) string {
 	return fmt.Sprintf("%s (%s)", name, strings.TrimSpace(model.ID))
 }
 
-// annotateCodexOAuth401Summary appends the manual sync command to the 401
+// annotateCodexOAuth401Summary appends the one step that helps to the 401
 // text the CLI prints for a Codex OAuth credential. Other agents and healthy
 // summaries are left unchanged.
 func annotateCodexOAuth401Summary(agent AgentConfig, credentialType, summary string) string {
@@ -1097,7 +1297,7 @@ func annotateCodexOAuth401Summary(agent AgentConfig, credentialType, summary str
 	if credentialType != "" && credentialType != openaiCodexOAuthCredentialType {
 		return summary
 	}
-	if strings.Contains(summary, "sync-credentials") || !codexOAuthSummaryLooksLike401(summary) {
+	if strings.Contains(summary, "codex login") || !codexOAuthSummaryLooksLike401(summary) {
 		return summary
 	}
 	return summary + " " + codexOAuthSyncRemedy

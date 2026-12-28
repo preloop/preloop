@@ -318,7 +318,7 @@ export class InboxSummary extends LitElement {
         [approved, 'approved'],
         [declined, 'denied'],
         [expired, 'not answered'],
-        [cancelled, 'cancelled'],
+        [cancelled, 'dismissed or cancelled'],
         [pending, 'waiting on others'],
         [answers, answers === 1 ? 'worker answer' : 'worker answers'],
         [other, 'access and extension decisions'],

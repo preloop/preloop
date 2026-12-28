@@ -248,6 +248,45 @@ return HTTP 422 with `error_code` set to `approval_route_conflict`. Use
 `reason_code` for hook outcomes and `issue_codes` for readiness diagnostics.
 For example, `approval_route_missing` means no route is configured.
 
+**What a decision does next.** `services/continuation.py` holds one plan for
+native tool approvals of a session, `ask_user` questions and worker questions:
+`reply`, `prompt_parent`, `resume`, `start`, then `hold`. `decide(facts)` is
+pure, and the facts are read once per item. The Inbox and the single-request
+read return the plan as `if_decided`. `approve_request` and `decline_request`
+run it after the decision is committed, only inside a person's decision
+(`PersonDecides`), never for an automatic decision, an expiry or a
+cancellation, which is what Dismiss records. Only a decision that arrived on an
+authenticated route carries a person who may resume or start a session; chat
+buttons, one-time links and the batch route leave the plan at `reply` or
+`hold`. The continuation is claimed with one conditional update on
+`rule_context.continuation` before anything is sent, and the receipt replaces
+the claim, so a repeat reads the first receipt. Flow runs are left out: a
+request with an `execution_id` has no plan.
+
+A hook-recorded approval of a session's native call stores the fingerprint of
+the call under a reserved argument. When such a request is approved and no
+caller waits on it, `services/session_grant.py` records a grant in
+`rule_context.late_grant`. The permission check spends it with the conditional
+update that unattended runs already use (`consume_native_grant`), for the same
+agent, session, tool and fingerprint, within one hour. Deny rules and the
+credential are checked before that point and the emergency stop right before
+the spend; an unreadable halt state spends nothing. A waiting call that takes
+the approval marks it used, so one approval never allows two runs.
+
+For `ask_user` outside a flow run, the wait and the question are separate
+(`services/approval_helper.py`). The request's expiry is moved to seven days
+after creation, the end of the wait is recorded as `rule_context.wait_ended_at`
+(also when the caller disconnects), and the tool returns `question_open`. The
+same question from the same agent, found by a digest of its arguments, updates
+the open request and raises `rule_context.asked_count`. Human items treat an
+ended wait like a stopped caller, so `answer_is_owed` becomes true.
+
+When a session ends, `left_by_ended_session`
+(`models/crud/session_end_approvals.py`) selects the pending native calls it
+left behind for expiry. `continuation.usable_after_end` keeps a call out of
+that selection while a late approval could still allow it and the session can
+be resumed or replaced.
+
 **Approval outcomes for agents.** A completed MCP call that required approval
 appends a separately labelled text block and includes the same decision in
 `_meta["preloop.dev/approval-outcomes"]`. For an upstream result with

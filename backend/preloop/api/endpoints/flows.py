@@ -90,6 +90,7 @@ from preloop.models.schemas.flow import (
     WebhookConfigResponse,
     apply_flow_limit_fields,
     flow_schedule_state,
+    parse_schedule_config,
 )
 from preloop.plugins.account_hooks import VISIBLE_FLOW, filter_viewable, get_authorizer
 from preloop.schemas.execution_outcome import ExecutionDefinitionPage, ExecutionOutcome
@@ -631,6 +632,35 @@ def _create_flow(
     return _with_config_warnings(db, flow, account_id=current_user.account_id)
 
 
+def _reject_schedule_without_runs(schedule: Any, *, stored: Any = None) -> None:
+    """Refuse a new or changed schedule that has no next run time.
+
+    A flow that already has such a schedule stays editable, so its other
+    settings can be changed and the schedule repaired later.
+
+    Args:
+        schedule: The schedule the flow will have.
+        stored: The schedule the flow has now, if it runs on one.
+
+    Raises:
+        HTTPException: 422 if the schedule can never fire.
+    """
+    config = parse_schedule_config(schedule)
+    if config.next_fire_time() is not None:
+        return
+    if stored:
+        try:
+            if parse_schedule_config(stored).model_dump() == config.model_dump():
+                return
+        except ValueError:
+            # The stored schedule is unreadable, so this one replaces it.
+            pass
+    raise HTTPException(
+        status_code=422,
+        detail="This schedule never fires. Choose a day and time that exist.",
+    )
+
+
 def _prepare_flow_create(
     db: Session,
     flow_in: schemas.FlowCreate,
@@ -683,6 +713,7 @@ def _prepare_flow_create(
                 status_code=400,
                 detail="schedule_config is required for schedule triggers",
             )
+        _reject_schedule_without_runs(flow_in.schedule_config)
         flow_in.trigger_event_types = ["schedule"]
 
     # Flow chaining (#1417): a flow_execution source needs a valid block and
@@ -7277,6 +7308,12 @@ def prepare_flow_update(
                 status_code=400,
                 detail="schedule_config is required for schedule triggers",
             )
+        _reject_schedule_without_runs(
+            effective_schedule,
+            stored=flow.schedule_config
+            if flow.trigger_event_source == "schedule"
+            else None,
+        )
         if flow_in.trigger_event_source == "schedule":
             flow_in.trigger_event_types = ["schedule"]
 

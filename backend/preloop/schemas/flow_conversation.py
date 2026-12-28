@@ -75,3 +75,17 @@ class RuntimeTurnUpdate(BaseModel):
     finished: bool = False
     error: bool = False
     interrupted: bool = False
+    reason: (
+        Literal[
+            "daily_cap",
+            "daily_held",
+            "allowance",
+            "budget",
+            "request_limit",
+            "model_unavailable",
+        ]
+        | None
+    ) = None
+    #: The step the runtime is at. Absent from runtimes of earlier releases.
+    activity: Literal["connecting", "thinking", "tool", "writing"] | None = None
+    tool: str | None = Field(default=None, max_length=256)

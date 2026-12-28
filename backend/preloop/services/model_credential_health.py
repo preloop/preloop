@@ -169,7 +169,8 @@ def record_gateway_credential_outcome(
     waiting = subscription and error_class == SUBSCRIPTION_RENEWING_ERROR
     if subscription:
         rejected = waiting or (
-            status_code == 401 and error_class in _SUBSCRIPTION_REJECTED_CLASSES
+            # A dead Codex login is answered with a 403, a Claude one with a 401.
+            status_code in (401, 403) and error_class in _SUBSCRIPTION_REJECTED_CLASSES
         )
     else:
         rejected = (

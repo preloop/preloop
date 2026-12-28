@@ -25,7 +25,13 @@ import { REST_API_PREFIX } from '../../api-path';
 import { consoleHref } from '../../console-route-aliases';
 import '../../components/price-gap-fix';
 import { currentConsoleSession } from '../../console-session';
+import { type DigestPeriod, parseDigestLink } from '../../utils/digest-period';
 import { replaceListFilters } from '../../utils/list-filter-url';
+import {
+  normalizeTimeRangeKey,
+  resolveTimeRange,
+} from '../../utils/time-range';
+import { investigationClock } from './cost-investigation';
 import {
   type TrafficCoverage,
   type TrafficPage,
@@ -48,6 +54,14 @@ const RANGES = [
   { value: '1y', label: '1 year', hours: 24 * 365 },
 ] as const;
 type TrafficRange = (typeof RANGES)[number]['value'];
+/** Spend and Breakdowns write the same windows with their own keys. */
+const RANGE_KEYS: Record<string, TrafficRange> = {
+  'last-24h': '24h',
+  'last-7': '7d',
+  'last-30': '30d',
+  'last-90': '90d',
+  'last-365': '1y',
+};
 
 const RESULTS: readonly { value: TrafficResult | ''; label: string }[] = [
   { value: '', label: 'Any state' },
@@ -108,19 +122,33 @@ export interface TrafficFilters {
   model: string;
   provider: string;
   key: string;
+  agent: string;
+  flow: string;
+  /** Exact dates from a link; they replace the range until one is chosen. */
+  period: DigestPeriod | null;
+  /** When the linked page read its window, so both cover the same time. */
+  asOf: string;
   offset: number;
+}
+
+/** A calendar range of a linked page ("This month") as exact dates. */
+function calendarPeriod(range: string | null): DigestPeriod | null {
+  const key = normalizeTimeRangeKey(range);
+  if (!key || RANGE_KEYS[key]) return null;
+  const { startDate, endDate } = resolveTimeRange(key, investigationClock());
+  return startDate && endDate ? { startDate, endDate } : null;
 }
 
 /** Read filters from the URL; the range starts at 24 hours. */
 export function readTrafficFilters(search: string): TrafficFilters {
   const params = new URLSearchParams(search);
-  const range = params.get('range');
+  const key = normalizeTimeRangeKey(params.get('range'));
+  // All time has no start here; the longest range is the closest to it.
+  const range = key === 'all' ? '1y' : RANGE_KEYS[key ?? ''];
   const result = params.get('result');
   const page = Number(params.get('page') ?? '1');
   return {
-    range: RANGES.some((r) => r.value === range)
-      ? (range as TrafficRange)
-      : '24h',
+    range: range ?? '24h',
     query: params.get('q') ?? '',
     result: RESULTS.some((r) => r.value === result && result)
       ? (result as TrafficResult)
@@ -128,6 +156,11 @@ export function readTrafficFilters(search: string): TrafficFilters {
     model: params.get('model') ?? '',
     provider: params.get('provider') ?? '',
     key: params.get('key') ?? '',
+    agent: params.get('agent') ?? '',
+    flow: params.get('flow') ?? params.get('flow_id') ?? '',
+    period:
+      parseDigestLink(search).period ?? calendarPeriod(params.get('range')),
+    asOf: params.get('as_of') ?? '',
     offset: Number.isSafeInteger(page) && page > 1 ? (page - 1) * PAGE_SIZE : 0,
   };
 }
@@ -551,9 +584,11 @@ export class GatewayConsole extends LitElement {
   }
 
   private computeWindow(): { start: string; end: string } {
+    const period = this.filters?.period;
+    if (period) return { start: period.startDate, end: period.endDate };
     const hours =
       RANGES.find((r) => r.value === this.filters?.range)?.hours ?? 24;
-    const end = new Date();
+    const end = this.filters?.asOf ? investigationClock() : new Date();
     // Round to the minute so cached reads of the same selection share a key.
     end.setUTCSeconds(0, 0);
     const start = new Date(end.getTime() - hours * 3_600_000);
@@ -582,9 +617,18 @@ export class GatewayConsole extends LitElement {
       modelAlias: this.filters.model || undefined,
       providerName: this.filters.provider || undefined,
       apiKeyId: this.filters.key || undefined,
+      agentId: this.filters.agent || undefined,
+      flowId: this.filters.flow || undefined,
       offset: this.filters.offset,
       limit: PAGE_SIZE,
     };
+  }
+
+  /** Name the window in cache keys: a linked one is not the rolling range. */
+  private windowKey(): string {
+    return this.filters.period || this.filters.asOf
+      ? this.window.start + '/' + this.window.end
+      : this.filters.range;
   }
 
   private loadCoverage(): void {
@@ -593,7 +637,7 @@ export class GatewayConsole extends LitElement {
     const { hit, refresh } = readSpend(
       signal,
       'traffic.coverage',
-      { range: this.filters.range },
+      { range: this.windowKey() },
       (s) => getTrafficCoverage(this.window, s)
     );
     if (hit || this.coverage) this.setCoverage(hit ?? null);
@@ -624,12 +668,14 @@ export class GatewayConsole extends LitElement {
     const current = () => !signal.aborted && this.pageGeneration === generation;
     const query = this.query();
     const filters = {
-      range: this.filters.range,
+      range: this.windowKey(),
       q: this.filters.query,
       result: this.filters.result,
       model: this.filters.model,
       provider: this.filters.provider,
       key: this.filters.key,
+      agent: this.filters.agent,
+      flow: this.filters.flow,
     };
     this.loadingPage = true;
     this.pageError = null;
@@ -670,12 +716,18 @@ export class GatewayConsole extends LitElement {
     if (!('offset' in patch)) next.offset = 0;
     this.filters = next;
     replaceListFilters({
-      range: next.range === '24h' ? null : next.range,
+      range: next.period || next.range === '24h' ? null : next.range,
+      start_date: next.period?.startDate ?? null,
+      end_date: next.period?.endDate ?? null,
+      as_of: next.period ? null : next.asOf || null,
       q: next.query || null,
       result: next.result || null,
       model: next.model || null,
       provider: next.provider || null,
       key: next.key || null,
+      agent: next.agent || null,
+      flow: next.flow || null,
+      flow_id: null,
       page: next.offset ? String(next.offset / PAGE_SIZE + 1) : null,
     });
   }
@@ -750,7 +802,9 @@ export class GatewayConsole extends LitElement {
 
   private filtersNarrow(): boolean {
     const f = this.filters;
-    return Boolean(f.query || f.result || f.model || f.provider || f.key);
+    return Boolean(
+      f.query || f.result || f.model || f.provider || f.key || f.agent || f.flow
+    );
   }
 
   private renderTools() {
@@ -794,25 +848,35 @@ export class GatewayConsole extends LitElement {
         </select>
         <select
           aria-label="Range"
-          .value=${this.filters.range}
+          .value=${this.filters.period ? 'linked' : this.filters.range}
           @change=${(event: Event) => {
             this.setFilters({
               range: (event.target as HTMLSelectElement).value as TrafficRange,
+              period: null,
+              asOf: '',
             });
             this.loadAll();
           }}
         >
+          ${
+            this.filters.period
+              ? html`<option value="linked" selected>
+                  ${this.filters.period.startDate.slice(0, 10)} to
+                  ${this.filters.period.endDate.slice(0, 10)}
+                </option>`
+              : nothing
+          }
           ${RANGES.map(
             (r) =>
               html`<option
                 value=${r.value}
-                ?selected=${r.value === this.filters.range}
+                ?selected=${!this.filters.period && r.value === this.filters.range}
               >
                 ${r.label}
               </option>`
           )}
         </select>
-        ${pinControl('gateway', { range: this.filters.range, result: this.filters.result, restricted: !!(this.filters.key || this.filters.model || this.filters.provider) })}
+        ${pinControl('gateway', { range: this.filters.range, result: this.filters.result, restricted: !!(this.filters.key || this.filters.model || this.filters.provider || this.filters.agent || this.filters.flow || this.filters.period) })}
       </page-filters>
       <div class="pager" aria-live="polite">
         <span
@@ -844,6 +908,23 @@ export class GatewayConsole extends LitElement {
     if (f.model) parts.push(['Model ' + f.model, 'model']);
     if (f.provider) parts.push(['Provider ' + f.provider, 'provider']);
     if (f.key) parts.push(['Key ' + f.key.slice(0, 8), 'key']);
+    // The rows name the agent or flow; the link carries only its id.
+    if (f.agent)
+      parts.push([
+        f.agent === 'flow_runs'
+          ? 'Flow runs'
+          : 'Agent ' +
+            (this.page?.items.find((row) => row.runtime_principal_name)
+              ?.runtime_principal_name ?? f.agent.slice(0, 8)),
+        'agent',
+      ]);
+    if (f.flow)
+      parts.push([
+        'Flow ' +
+          (this.page?.items.find((row) => row.flow_id === f.flow)?.flow_name ??
+            f.flow.slice(0, 8)),
+        'flow',
+      ]);
     if (!parts.length) return nothing;
     return html`<div class="scope">
       ${parts.map(
@@ -1091,7 +1172,8 @@ export class GatewayConsole extends LitElement {
         this.filtersNarrow()
           ? html`<p class="meta">
               The file includes all available requests in this date range.
-              Search, state, model, provider and key filters do not apply.
+              Search, state, model, provider, key, agent and flow filters do not
+              apply.
             </p>`
           : nothing
       }

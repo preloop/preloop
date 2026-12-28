@@ -83,6 +83,7 @@ import {
   type RunLimit,
 } from '../utils/run-limit';
 import { failedRunsHref } from '../utils/failure-category';
+import './codex-sign-in';
 import './plan-handback';
 import { STATE_LABEL, TEAM_STEPS } from '../utils/plan-catalogue';
 
@@ -1674,6 +1675,50 @@ export class InboxNotice extends LitElement {
     });
   }
 
+  /** A Codex login ended; its failures and waiting flows are counted here. */
+  private renderSignIn(): unknown {
+    const e = this.evidence;
+    const waiting = Number(e.waiting_flows ?? 0);
+    const failed = Number(e.failed_runs ?? 0);
+    const requests = Number(e.failed_requests ?? 0);
+    const models = (e.models ?? []) as string[];
+    return this.notice({
+      text: html`${this.summaryInHeader ? nothing : html`${this.row.detail} `}${waiting ? 'Waiting runs start by themselves after the sign-in.' : 'New runs work again after the sign-in.'}`,
+      details: this.facts([
+        ['Expired', dated(this.row.requested_at)],
+        ['Models', models.join(', ') || 'None'],
+        ['Flows waiting', waiting.toLocaleString()],
+        [
+          'Failed because of it',
+          `${failed.toLocaleString()} run${failed === 1 ? '' : 's'}, ${requests.toLocaleString()} request${requests === 1 ? '' : 's'}`,
+        ],
+      ]),
+      primary: this.may('edit_ai_models')
+        ? html`<codex-sign-in
+            login-id=${String(e.login_id)}
+            @signed-in=${() => {
+              this.saved = 'Signed in. Waiting runs start in a few minutes.';
+              this.inboxChanged();
+            }}
+          ></codex-sign-in>`
+        : nothing,
+      evidence: {
+        href: '/console/settings/subscriptions',
+        label: 'Open subscriptions',
+      },
+    });
+  }
+
+  private inboxChanged(): void {
+    currentConsoleSession()?.cache?.invalidate(
+      'console.inbox',
+      'console.inbox.count',
+      'console.home.inbox'
+    );
+    window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+    void refreshInboxCount();
+  }
+
   /** Repeated failures turned the account's session summaries off. */
   private renderSummariesOff(): unknown {
     const e = this.evidence;
@@ -1703,13 +1748,7 @@ export class InboxNotice extends LitElement {
     try {
       await updateSessionSummarySetting({ enabled: true });
       this.saved = 'Session summaries are on.';
-      currentConsoleSession()?.cache?.invalidate(
-        'console.inbox',
-        'console.inbox.count',
-        'console.home.inbox'
-      );
-      window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
-      void refreshInboxCount();
+      this.inboxChanged();
     } catch (error) {
       this.error =
         error instanceof Error ? error.message : 'Could not save the setting.';
@@ -1995,6 +2034,8 @@ export class InboxNotice extends LitElement {
         return this.renderPolicy();
       case 'model':
         return this.renderModel();
+      case 'sign_in':
+        return this.renderSignIn();
       case 'session_summaries':
         return this.renderSummariesOff();
       case 'delivery_report':

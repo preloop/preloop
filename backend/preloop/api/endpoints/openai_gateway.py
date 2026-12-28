@@ -123,6 +123,7 @@ def _streaming_with_gateway_warnings(
         media_type="text/event-stream",
         headers=headers or None,
         on_complete=service.flush_deferred_stream_record,
+        max_seconds=service.agent_seconds_left(),
     )
 
 

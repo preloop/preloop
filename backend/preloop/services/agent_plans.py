@@ -85,7 +85,11 @@ class Limits:
     """Bounds of one turn and one day. The broker stops at each number."""
 
     tools: int = 30
-    model_requests: int = 12
+    # A setup question with a gap needs eleven: reading the message, two
+    # searches, a verdict, a search and a verdict for the gap, finding an
+    # operation, two reads, the steps and the answer. The rest is for a call
+    # the server sends back. The last one always answers.
+    model_requests: int = 16
     read_bytes: int = agent_reads.MAX_TURN_BYTES
     direct_writes: int = 3
     cards: int = 3

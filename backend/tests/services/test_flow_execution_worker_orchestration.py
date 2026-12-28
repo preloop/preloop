@@ -266,6 +266,9 @@ async def test_kubernetes_job_retry_requires_current_claim(
             }
         )
     batch.create_namespaced_job.assert_awaited_once()
+    # Nothing was launched before, so an unreachable second execution cluster
+    # must not hold this launch back.
+    assert executor.launch_is_first is True
 
 
 def test_touch_heartbeat_and_release(db_session: Session, flow_for_claim) -> None:

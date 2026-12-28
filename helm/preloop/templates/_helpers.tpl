@@ -236,6 +236,17 @@ Shared OTLP env for API and gateway (one values schema).
 - name: PRELOOP_EXECUTION_KUBECONFIG
   value: /var/run/preloop/execution/kubeconfig
 {{- end }}
+{{- with .Values.agentExecution.next }}
+{{- if .kubeconfigKey }}
+{{- if not $.Values.agentExecution.kubeconfigSecret }}
+{{- fail "agentExecution.next.kubeconfigKey names a key of agentExecution.kubeconfigSecret, which is not set" }}
+{{- end }}
+- name: PRELOOP_EXECUTION_NEXT_KUBECONFIG
+  value: {{ printf "/var/run/preloop/execution/%s" .kubeconfigKey | quote }}
+- name: PRELOOP_EXECUTION_NEXT_ACCOUNTS_FILE
+  value: {{ printf "/var/run/preloop/execution/%s" (required "agentExecution.next.accountsKey is required" .accountsKey) | quote }}
+{{- end }}
+{{- end }}
 {{- if .Values.agentExecution.priorityClassName }}
 - name: PRELOOP_EXECUTION_PRIORITY_CLASS
   value: {{ .Values.agentExecution.priorityClassName | quote }}

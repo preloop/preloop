@@ -44,7 +44,12 @@ from .stream_recovery import (
     build_stream_recovery_block,
 )
 from .container import ContainerAgentExecutor
-from .images import default_agent_image
+from .images import (
+    DEFAULT_AGENT_IMAGES,
+    OPENCODE_CONVERSATION_IMAGE,
+    OPENCODE_CONVERSATION_VERSIONS,
+    default_agent_image,
+)
 from .kubernetes import detect_kubernetes_environment
 
 logger = logging.getLogger(__name__)
@@ -111,6 +116,38 @@ def _opencode_provider_local_model_id(model: str, provider: str) -> str:
         rest = m[len(prefix) :].strip()
         return rest if rest else m
     return m
+
+
+def _is_conversation(execution_context: Dict[str, Any]) -> bool:
+    """Whether this container serves an interactive conversation."""
+    event = execution_context.get("trigger_event_data") or {}
+    return bool(event.get("_conversation_id"))
+
+
+def _accepted_versions(execution_context: Dict[str, Any], pinned: str) -> list[str]:
+    """List the OpenCode releases this run may use without an install.
+
+    A saved session is only restored by the release that wrote it. A flow that
+    pins a release keeps it. Any other conversation, including the built-in
+    agent whose stored pin nobody chose, accepts every tested release.
+
+    Args:
+        execution_context: The run's context.
+        pinned: The configured or default release.
+
+    Returns:
+        Acceptable releases. The first one is installed when none is present.
+    """
+    if not _is_conversation(execution_context):
+        return [pinned]
+    event = execution_context["trigger_event_data"]
+    if resume := event.get("_resume"):
+        saved = str((resume.get("cli_session") or {}).get("harness_version") or "")
+        return [saved if saved in OPENCODE_CONVERSATION_VERSIONS else pinned]
+    config = execution_context.get("agent_config") or {}
+    if "opencode_cli_version" in config and not config.get("management_only"):
+        return [pinned]
+    return list(OPENCODE_CONVERSATION_VERSIONS)
 
 
 class OpenCodeAgent(ContainerAgentExecutor):
@@ -197,6 +234,14 @@ class OpenCodeAgent(ContainerAgentExecutor):
                 "Set model_identifier or agent_config.model."
             )
         opencode_context["opencode_model"] = model
+
+        # An operator's own image or environment profile is never replaced.
+        if (
+            _is_conversation(execution_context)
+            and self.environment_profile is None
+            and self.image == DEFAULT_AGENT_IMAGES["opencode"]
+        ):
+            self.image = OPENCODE_CONVERSATION_IMAGE
 
         self.logger.info(f"Starting OpenCode CLI with model={model}")
 
@@ -421,6 +466,7 @@ fi
         )
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", cli_version):
             raise ValueError("opencode_cli_version must be an exact release version")
+        accepted = _accepted_versions(execution_context, cli_version)
         prompt = execution_context["prompt"]
         native_resume_guard = (
             '"0"'
@@ -443,7 +489,10 @@ fi
                 "{ echo PRELOOP_SETUP_FAILED environment_harness_version_mismatch; exit 78; }"
             )
             if self.environment_profile
-            else f"npm install -g opencode-ai@{cli_version}"
+            else (
+                f'case "$(opencode --version 2>/dev/null)" in {"|".join(accepted)}) ;; '
+                f"*) npm install -g opencode-ai@{accepted[0]} ;; esac"
+            )
         )
         init_commands = self._prepare_init_commands(execution_context)
         git_config = execution_context.get("git_clone_config") or {}

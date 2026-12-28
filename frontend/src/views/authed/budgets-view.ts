@@ -1,3 +1,7 @@
+import { FormDraft } from '../../controllers/form-draft';
+import { failureText, gotNoAnswer } from '../../utils/save-failure';
+import { focusTitle } from '../../components/tool-directory';
+import { focusedElement } from '../../utils/focused-element';
 import { sortChoices } from '../../components/page-filters';
 import '../../components/page-filters';
 import { pageFrameStyles } from '../../styles/page-frame';
@@ -109,6 +113,27 @@ interface Review {
   recipients: number;
   email_enabled: boolean;
   saved?: BudgetPolicy;
+}
+
+/** What a person entered into the budget form. */
+interface TypedBudget {
+  scope: string;
+  basis: BudgetBasis;
+  target: string;
+  period: string;
+  alias: string;
+  limit: string;
+  warn: string;
+  warnOnly: boolean;
+  advance: boolean;
+  percentage: boolean;
+  manualWarning: boolean;
+  notifySoft: boolean;
+  notifyHard: boolean;
+  sample: string;
+  recipients: NotifyRecipientsValue;
+  /** The saved budget that this draft started from. */
+  version?: string;
 }
 
 const scopes: Record<string, string> = {
@@ -235,6 +260,37 @@ export class BudgetsView extends LitElement {
   @state() private subjectQuery = '';
   @state() private optionError = '';
   private manualWarning = false;
+  /** Somebody else saved this budget, so theirs can replace the draft. */
+  @state() private outdated = false;
+  private version?: string;
+  private readonly typed = new FormDraft<TypedBudget>(this, {
+    kind: 'budget',
+    read: () => ({
+      scope: this.scope,
+      basis: this.basis,
+      target: this.target,
+      period: this.period,
+      alias: this.alias,
+      limit: this.limit,
+      warn: this.warn,
+      warnOnly: this.warnOnly,
+      advance: this.advance,
+      percentage: this.percentage,
+      manualWarning: this.manualWarning,
+      notifySoft: this.notifySoft,
+      notifyHard: this.notifyHard,
+      sample: this.sample,
+      recipients: this.recipients,
+      version: this.version,
+    }),
+    address: () =>
+      this.embedded
+        ? ''
+        : '/console/spend/budgets?dialog=set' +
+          (this.selected
+            ? '&policy=' + encodeURIComponent(this.selected.id)
+            : ''),
+  });
   private self = '';
   private testId = '';
   private pager?: ConsolePager<Row>;
@@ -254,12 +310,30 @@ export class BudgetsView extends LitElement {
   private dialogRequest = 0;
   private timer?: number;
   private opened = false;
+  /** Fields the launcher will fill once the editor is open. */
+  private wanted: readonly string[] = [];
   private launch = false;
   private pendingEdit?: Row;
   private dialogMounted = false;
   @state() private verifyId?: string;
-  protected willUpdate(): void {
+  protected willUpdate(changed: Map<string, unknown>): void {
     if (this.dialog) this.dialogMounted = true;
+    // The dialog itself only remembers the outermost element of the page.
+    if (changed.has('dialog') && this.dialog && !changed.get('dialog'))
+      this.opener = focusedElement();
+  }
+
+  /** What had the focus when the dialog opened. */
+  private opener: HTMLElement | null = null;
+
+  private returnFocus(): void {
+    const opener = this.opener?.isConnected
+      ? this.opener
+      : this.renderRoot.querySelector<HTMLElement>(
+          'sl-button[variant=primary]:not([slot])'
+        );
+    this.opener = null;
+    opener?.focus({ preventScroll: true });
   }
 
   connectedCallback(): void {
@@ -318,6 +392,7 @@ export class BudgetsView extends LitElement {
     this.denied = true;
     this.pendingEdit = undefined;
     this.verifyId = undefined;
+    this.typed.stop();
     this.controller.abort();
     this.pager?.disconnect();
     this.dialog = '';
@@ -357,6 +432,9 @@ export class BudgetsView extends LitElement {
   }
 
   protected updated(changed: Map<string, unknown>): void {
+    // A dialog that is mounted open does not take the focus by itself.
+    if (changed.has('dialog') && this.dialog && !changed.get('dialog'))
+      void focusTitle(this);
     // The message sits under a long form: on a phone the footer can hide it.
     if (changed.has('error') && this.error)
       this.renderRoot
@@ -584,8 +662,19 @@ export class BudgetsView extends LitElement {
     }
   }
 
-  /** Keep cancellation tied to the launcher that opened this editor. */
-  launchEditor(signal: AbortSignal): void {
+  /**
+   * Keep cancellation tied to the launcher that opened this editor.
+   *
+   * With a policy, that budget opens for editing as it is stored now. Named
+   * fields get their controls shown, so values can go into them.
+   */
+  async launchEditor(
+    signal: AbortSignal,
+    {
+      policy,
+      fields = [],
+    }: { policy?: string; fields?: readonly string[] } = {}
+  ): Promise<void> {
     if (signal.aborted || this.readOnly || this.denied) return;
     this.activeLaunch = signal;
     signal.addEventListener(
@@ -598,22 +687,41 @@ export class BudgetsView extends LitElement {
       },
       { once: true }
     );
-    this.openEditor();
+    this.wanted = fields;
+    if (!policy) {
+      this.openEditor();
+      return;
+    }
+    // The address names this budget too. It opens once, from here.
+    this.opened = true;
+    await this.inspect({ id: policy } as Row, true, signal);
   }
 
   /** Fetch destinations on demand. They never enter the page cache. */
-  private async inspect(row: Row, edit = false): Promise<void> {
+  private async inspect(
+    row: Row,
+    edit = false,
+    launch?: AbortSignal
+  ): Promise<void> {
     const generation = ++this.dialogRequest;
     this.notice = '';
-    this.showDetails(row);
-    this.readingDetail = true;
+    // A launch knows only the id. It shows nothing until the budget is read.
+    if (!launch) {
+      this.showDetails(row);
+      this.readingDetail = true;
+    }
     const signal = this.controller.signal;
     try {
       const page = await request<CursorPage<Row>>(
         'page?policy=' + encodeURIComponent(row.id),
         signal
       );
-      if (generation !== this.dialogRequest || signal.aborted) return;
+      if (
+        generation !== this.dialogRequest ||
+        signal.aborted ||
+        launch?.aborted
+      )
+        return;
       const latest = page.items[0];
       if (!latest || latest.id !== row.id)
         throw Error('This budget is no longer available.');
@@ -626,8 +734,10 @@ export class BudgetsView extends LitElement {
         this.revoke();
         return;
       }
-      this.error =
+      const failure =
         e instanceof Error ? e.message : 'Could not load this budget.';
+      if (launch) this.notice = failure;
+      else this.error = failure;
     }
   }
 
@@ -638,7 +748,10 @@ export class BudgetsView extends LitElement {
       this.launch = true;
       return;
     }
+    this.typed.stop();
     this.readingDetail = false;
+    this.outdated = false;
+    this.version = row?.version;
     this.dialogRequest++;
     this.selectionRequest++;
     this.selected = row;
@@ -660,6 +773,11 @@ export class BudgetsView extends LitElement {
     this.percentage = false;
     this.manualWarning = !!row;
     this.confirmed = false;
+    // A limit or a warning that is about to be filled needs its control.
+    if (this.wanted.includes('limit_usd') && this.basis !== ESTIMATE_BASIS)
+      this.warnOnly = false;
+    if (this.wanted.includes('warn_usd')) this.advance = true;
+    this.wanted = [];
     if (!row && this.scope === 'team') this.count(ESTIMATE_BASIS);
     this.sample = '1';
     this.notifySoft = row?.notify_on_soft ?? true;
@@ -675,7 +793,33 @@ export class BudgetsView extends LitElement {
     this.moreTeams = false;
     this.moreUsers = false;
     this.dialog = row ? 'edit' : 'create';
+    this.putBack(
+      this.typed.begin(
+        row
+          ? 'edit:' + row.id
+          : ['new', this.subjectType, this.subjectId].filter(Boolean).join(':')
+      ),
+      row
+    );
     void this.loadOptions();
+  }
+
+  private putBack(typed?: TypedBudget, row?: Row): void {
+    if (!typed) return;
+    const { version, ...fields } = typed;
+    Object.assign(this, fields);
+    if (row && version !== row.version) {
+      this.outdated = true;
+      this.error = this.theirs(row);
+    }
+  }
+
+  /** Forget the draft and open the same form as it is saved. */
+  private startOver(): void {
+    const row = this.selected;
+    this.typed.finish();
+    this.openEditor(row);
+    void focusTitle(this);
   }
 
   private showDetails(row: Row): void {
@@ -686,8 +830,16 @@ export class BudgetsView extends LitElement {
     this.review = undefined;
   }
 
+  private cancel(): void {
+    if (this.busy) return;
+    this.typed.finish();
+    this.close();
+  }
+
   private close(): void {
     if (this.busy) return;
+    this.typed.setAside();
+    this.outdated = false;
     this.activeLaunch = undefined;
     this.dialogRequest++;
     this.selectionRequest++;
@@ -829,9 +981,12 @@ export class BudgetsView extends LitElement {
         if (signal.aborted) return;
         if (!this.review) {
           this.review = result;
+          this.typed.stepped();
+          void focusTitle(this);
           return;
         }
         if (!result.saved) throw Error('Could not verify yet. Check again.');
+        this.typed.finish();
         id = result.saved.id;
       }
       this.verifyId = id;
@@ -853,9 +1008,16 @@ export class BudgetsView extends LitElement {
         this.revoke();
         return;
       }
-      this.error =
-        e instanceof Error ? e.message : 'Could not verify yet. Check again.';
-      if (!this.verifyId) this.review = undefined;
+      this.error = failureText(
+        e,
+        !!this.review && !this.verifyId,
+        'Could not verify yet. Check again.'
+      );
+      // A saved budget is only read again here, so nothing can be lost.
+      if (this.verifyId && gotNoAnswer(e))
+        this.error = 'Could not reach Preloop to verify it. Check again.';
+      // Without an answer the review still holds. A refusal needs a new one.
+      if (!this.verifyId && !gotNoAnswer(e)) this.review = undefined;
       if (this.dialog === 'edit' && (e as { status: number }).status === 409)
         await this.takeCurrent(signal);
     } finally {
@@ -883,21 +1045,27 @@ export class BudgetsView extends LitElement {
     if (signal.aborted || (latest && latest.version === opened.version)) return;
     this.selected = latest;
     if (latest) {
-      const limit =
-        latest.hard_limit_usd == null
-          ? 'no limit, only a warning'
-          : `a limit of ${usd(latest.hard_limit_usd)}`;
-      this.error = `Somebody else changed this budget. It now has ${limit}${
-        latest.soft_limit_usd != null
-          ? ` and warns at ${usd(latest.soft_limit_usd)}`
-          : ''
-      }. Your values are still here. Review them to replace theirs.`;
+      this.outdated = true;
+      this.version = latest.version;
+      this.error = this.theirs(latest);
     } else {
       this.dialog = 'create';
       this.error =
         'Somebody else removed this budget. Your values are still here. Review them to add it again.';
     }
     void this.invalidate();
+  }
+
+  private theirs(latest: Row): string {
+    const limit =
+      latest.hard_limit_usd == null
+        ? 'no limit, only a warning'
+        : `a limit of ${usd(latest.hard_limit_usd)}`;
+    return `Somebody else changed this budget. It now has ${limit}${
+      latest.soft_limit_usd != null
+        ? ` and warns at ${usd(latest.soft_limit_usd)}`
+        : ''
+    }. Your values are still here. Review them to replace theirs.`;
   }
 
   /** Retry a readback without repeating any already acknowledged write. */
@@ -1177,11 +1345,14 @@ export class BudgetsView extends LitElement {
     label: string,
     value: string,
     change: (v: string) => void,
-    field?: string
+    field?: string,
+    /** The form's own value, not one the person entered: it may be replaced. */
+    own = false
   ): TemplateResult {
     return html`<label
       >${label}<input
         data-agent-field=${field ?? nothing}
+        ?data-agent-default=${own}
         type="number"
         step="any"
         min="0"
@@ -1222,7 +1393,8 @@ export class BudgetsView extends LitElement {
       </p>
       <fieldset
         ?disabled=${this.busy}
-        data-agent-form=${this.selected ? nothing : 'budget.set'}
+        data-agent-form=${this.typed.restored ? nothing : this.selected ? 'budget.edit' : 'budget.set'}
+        data-agent-object=${this.selected?.id ?? nothing}
       >
         <div class="grid">
           ${this.pick(
@@ -1294,7 +1466,9 @@ export class BudgetsView extends LitElement {
                     if (!this.manualWarning) this.warn = warningSuggestion(v);
                     this.confirmed = false;
                   },
-                  'limit_usd'
+                  'limit_usd',
+                  !!this.selected &&
+                    this.limit === String(this.selected.hard_limit_usd ?? '')
                 )
           }
           ${
@@ -1305,7 +1479,11 @@ export class BudgetsView extends LitElement {
                   (v) => {
                     this.warn = v;
                     this.manualWarning = true;
-                  }
+                  },
+                  this.percentage ? undefined : 'warn_usd',
+                  this.selected
+                    ? this.warn === String(this.selected.soft_limit_usd ?? '')
+                    : !this.manualWarning
                 )
               : nothing
           }
@@ -1482,7 +1660,11 @@ export class BudgetsView extends LitElement {
       @sl-hide=${(e: Event) => {
         if (e.target === e.currentTarget) this.close();
       }}
+      @sl-after-hide=${(e: Event) => {
+        if (e.target === e.currentTarget && !this.dialog) this.returnFocus();
+      }}
     >
+      ${form ? this.typed.notice(() => this.startOver()) : nothing}
       ${
         form
           ? this.review
@@ -1503,8 +1685,24 @@ export class BudgetsView extends LitElement {
                 : nothing
       }
       ${this.error ? html`<p class="failure" role="alert">${this.error}</p>` : nothing}
-      ${form && this.review && !this.verifyId ? html`<sl-button slot="footer" ?disabled=${this.busy} @click=${() => (this.review = undefined)}>Back</sl-button>` : nothing}
-      <sl-button slot="footer" ?disabled=${this.busy} @click=${this.close}
+      ${form && this.outdated && this.selected ? html`<sl-button size="small" data-use-saved ?disabled=${this.busy} @click=${() => this.startOver()}>Use the saved version</sl-button>` : nothing}
+      ${
+        form && this.review && !this.verifyId
+          ? html`<sl-button
+              slot="footer"
+              ?disabled=${this.busy}
+              @click=${() => {
+                this.review = undefined;
+                void focusTitle(this);
+              }}
+              >Back</sl-button
+            >`
+          : nothing
+      }
+      <sl-button
+        slot="footer"
+        ?disabled=${this.busy}
+        @click=${() => this.cancel()}
         >${this.dialog === 'detail' ? 'Close' : 'Cancel'}</sl-button
       >
       ${this.dialog !== 'detail' && !this.review?.conflict ? html`<sl-button slot="footer" variant=${this.dialog === 'remove' ? 'danger' : 'primary'} ?loading=${this.busy} ?disabled=${this.readOnly || this.busy || !this.capabilitiesReady} @click=${() => void this.submit()}>${this.verifyId ? 'Check again' : form && !this.review ? 'Review' : label}</sl-button>` : nothing}

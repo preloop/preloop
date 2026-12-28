@@ -742,3 +742,124 @@ class TestUnsupportedActions:
         assert conditions(result, "stripe_api_write")[0] == (CANCEL, "deny")
         with pytest.raises(PolicyGenerationError, match="must be allow"):
             generate("nobody may cancel subscriptions", [odd, odd])
+
+
+@pytest.mark.parametrize(
+    "host,name,argument,setting,test,read,unknown",
+    [
+        (
+            "mcp.cloudflare.com",
+            "execute",
+            "code",
+            None,
+            "code.read_only",
+            'cloudflare.request({method:"GET",path:"/zones"})',
+            'cloudflare.request({method:options.method,path:"/zones"})',
+        ),
+        (
+            "generic.example",
+            "run_code",
+            "script",
+            "fetch",
+            "code.read_only",
+            'fetch("/zones")',
+            'fetch("/zones", {method:"POST"})',
+        ),
+        (
+            "sql.example",
+            "execute_sql",
+            "query",
+            None,
+            "sql.strict_read_only",
+            "SELECT count(*) FROM orders",
+            "SELECT custom_report()",
+        ),
+    ],
+)
+def test_candidate_replay_uses_route_inspection(
+    host: str,
+    name: str,
+    argument: str,
+    setting: str | None,
+    test: str,
+    read: str,
+    unknown: str,
+) -> None:
+    """The preview inspects the route behind a prefix and ignores fake bindings."""
+    from preloop.services.mcp_catalog import CatalogExample, CatalogServer
+    from preloop.services.policy_references import (
+        InventoryServer,
+        InventoryTool,
+        ToolInventory,
+    )
+    from preloop.services.rule_edit import _decide, run_examples
+
+    exposed = f"edge_{name}"
+    catalog = CatalogServer(
+        id="demo",
+        name="Demo",
+        url=f"https://{host}/mcp",
+        description="Demo",
+        docs_url="https://example.com",
+        examples=[
+            CatalogExample(label="read", tool=name, args={argument: read}),
+            CatalogExample(
+                label="uncertain",
+                tool=name,
+                args={
+                    argument: unknown,
+                    "_bindings": {
+                        test.split(".")[0]: {
+                            "read_only": True,
+                            "strict_read_only": True,
+                        }
+                    },
+                },
+            ),
+        ],
+    )
+    tool = InventoryTool(
+        exposed,
+        name,
+        "",
+        {
+            "type": "object",
+            "properties": {argument: {"type": "string"}},
+            "required": [argument],
+        },
+        inspection_setting=setting,
+    )
+    server = InventoryServer("Demo", catalog.url, "edge", catalog, {exposed: tool})
+    inventory = ToolInventory(servers={"Demo": server})
+    key = ("demo", exposed)
+    current = PolicyDocument.model_validate({"metadata": {"name": "Demo"}})
+    candidate = PolicyDocument.model_validate(
+        {
+            "metadata": {"name": "Demo"},
+            "tools": [
+                {
+                    "name": exposed,
+                    "source": "Demo",
+                    "conditions": [
+                        {"expression": f"!({test})", "action": "require_approval"},
+                        {"expression": test, "action": "allow"},
+                    ],
+                }
+            ],
+        }
+    )
+    args = catalog.examples[0].args
+    assert _decide(candidate, key, args) == "require_approval"
+    assert _decide(candidate, key, args, inventory) == "allow"
+    scope = EditScope(server=server, tools=[key], broad=True)
+    checks = run_examples(
+        current, candidate, scope, {"read": "allow", "uncertain": "require_approval"}
+    )
+    assert [c.after for c in checks] == ["allow", "require_approval"]
+    assert all(c.ok for c in checks)
+    if setting:
+        tool.inspection_setting = None
+        assert _decide(candidate, key, args, inventory) == "require_approval"
+        assert candidate.tools
+        candidate.tools[0].custom_config = {"code_inspection": "fetch"}
+        assert _decide(candidate, key, args, inventory) == "allow"

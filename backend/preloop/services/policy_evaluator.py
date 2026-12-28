@@ -1396,6 +1396,10 @@ def evaluate_policy(
     preview_scoped: list[dict[str, Any]] | None = None,
     preview_rules: tuple[models.ToolConfiguration, list[models.ToolAccessRule]]
     | None = None,
+    preview_inspection: Callable[
+        [InspectionProfile | None, dict[str, Any] | None], None
+    ]
+    | None = None,
     reads: PolicyReads | None = None,
 ) -> PolicyDecision:
     """Evaluate tool access policy and determine the action to take.
@@ -1423,6 +1427,7 @@ def evaluate_policy(
         record: Emit audit records when True; disable for read-only simulation.
         preview_scoped: Replace only the selected caller's rules in a simulation.
         preview_rules: Simulation-only configuration and ordered rules for a draft.
+        preview_inspection: Receive the static reading from this simulation only.
         reads: Simulation-only rows shared with the other tools of one request.
         trace: Optional list populated with condition results in evaluation order.
 
@@ -1439,6 +1444,8 @@ def evaluate_policy(
     """
     if record and (preview_rules is not None or preview_scoped is not None):
         raise ValueError("Draft rules require read-only evaluation.")
+    if record and preview_inspection is not None:
+        raise ValueError("Inspection previews require read-only evaluation.")
     if record and reads is not None:
         raise ValueError("Shared rows require read-only evaluation.")
     writes: list[Callable[[Session], None]] = []
@@ -1581,9 +1588,10 @@ def evaluate_policy(
             if route
             else None
         )
-        _install_code_bindings(
-            context, extra_bindings, profile, inspect_arguments(profile, tool_args)
-        )
+        binding = inspect_arguments(profile, tool_args)
+        _install_code_bindings(context, extra_bindings, profile, binding)
+        if preview_inspection is not None:
+            preview_inspection(profile, binding)
         scoped_decision = _evaluate_rule_candidates(
             defer_scoped_audit=tool_config is not None,
             record=record,

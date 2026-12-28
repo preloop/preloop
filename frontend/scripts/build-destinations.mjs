@@ -43,8 +43,17 @@ export function renderDestinations(destinations) {
   for (const [id, spec] of Object.entries(destinations)) {
     lines.push(`  ${id}:`, `    label: ${quote(spec.label)}`);
     lines.push(`    permissions: ${JSON.stringify(spec.permissions)}`);
-    for (const key of ['feature', 'form', 'action', 'never', 'done'])
+    for (const key of [
+      'feature',
+      'form',
+      'action',
+      'never',
+      'next',
+      'last',
+      'done',
+    ])
       if (spec[key]) lines.push(`    ${key}: ${quote(spec[key])}`);
+    if (spec.steps) lines.push(`    steps: ${spec.steps}`);
     const fields = Object.entries(spec.fields);
     if (!fields.length) {
       lines.push('    fields: {}');
@@ -56,6 +65,9 @@ export function renderDestinations(destinations) {
       lines.push(`        type: ${field.type}`);
       if (field.max) lines.push(`        max: ${field.max}`);
       if (field.typed) lines.push('        typed: true');
+      // What it chooses from. The query parameter stays with the console.
+      if (field.pick) lines.push(`        pick: ${field.pick.kind}`);
+      if (field.required) lines.push('        required: true');
       if (field.choices) {
         lines.push('        choices:');
         for (const [value, words] of Object.entries(field.choices))

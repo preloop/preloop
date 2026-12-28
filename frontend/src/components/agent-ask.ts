@@ -2,14 +2,15 @@
  * The handoff from Find, Start and other launchers to the Preloop agent
  * panel. It is a small module on purpose: launchers import it without
  * loading the panel bundle, and an Ask made before the lazily loaded panel
- * has mounted waits here until the panel takes it. Nothing here sends.
+ * has mounted waits here until the panel takes it. Only an Ask that says
+ * `send`, made by a person pressing Send, is sent by the panel.
  */
 
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 
 export type AgentStatus = 'idle' | 'working' | 'unread' | 'decision';
 
-/** Open the panel from anywhere, with an editable draft. Never sends. */
+/** Open the panel from anywhere, with an editable draft unless it says send. */
 export const ASK_EVENT = 'preloop-agent-ask';
 
 /** How long an Ask waits for the panel to mount before it is dropped. */
@@ -27,6 +28,23 @@ export interface AskDetail {
   fresh?: boolean;
   /** Account and identity the words were typed in. */
   scope?: string;
+  /** The person already pressed Send on these words. Needs `fresh`. */
+  send?: boolean;
+  /** Whether the session these words were typed in is still the current one. */
+  current?: () => boolean;
+  /** Told once whether the server accepted the words of a `send`. */
+  settled?: (sent: boolean) => void;
+}
+
+/** Window event: the person is about to write to the agent somewhere else. */
+export const PREPARE_EVENT = 'preloop-agent-prepare';
+
+/**
+ * Tell a mounted panel that the person started writing a first message, so
+ * its workspace can start meanwhile. Sends no words and opens nothing.
+ */
+export function prepareAgent(): void {
+  window.dispatchEvent(new CustomEvent(PREPARE_EVENT));
 }
 
 /**

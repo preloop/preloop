@@ -11,6 +11,7 @@ export const RESERVED_ARGUMENTS: readonly string[] = [
   '_preloop_upload_evidence',
   '_preloop_native_delivery_warning',
   '_preloop_native_park',
+  '_preloop_session_grant',
   '_preloop_native_result_candidates_v1',
   '_preloop_sealed_args',
   '_preloop_policy_held_args',

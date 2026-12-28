@@ -454,6 +454,7 @@ _MODEL_AUTH_RE = re.compile(
     r"invalid authentication credentials"
     r"|provider rejected (?:the|this) model(?:\'s)? (?:API )?key"
     r"|\b401\b[^\n]{0,40}unauthorized"
+    r"|subscription authorization is no longer valid"
     r"|authenticationerror"
     r"|rejected our credentials"
     r"|invalid api key|incorrect api key",

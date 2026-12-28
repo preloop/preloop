@@ -22,6 +22,7 @@ from preloop.models.crud import (
     action_plan,
     action_receipt,
     agent_hold,
+    agent_slots,
     contribution,
     crud_flow_execution,
     flow_conversation,
@@ -30,9 +31,15 @@ from preloop.models.crud import (
 from preloop.api.endpoints.access_requests import Reason, _status
 from preloop.api.endpoints.tool_sets import _translate_errors
 from preloop.models.db.session import get_db_session
-from preloop.plugins.account_hooks import AuthorizationContext, authorize
+from preloop.plugins.account_hooks import (
+    VISIBLE_FLOW,
+    AuthorizationContext,
+    authorize,
+    filter_viewable,
+)
 from preloop.services import (
     action_inverse,
+    agent_choices,
     agent_guide,
     agent_openers,
     agent_setup,
@@ -41,7 +48,9 @@ from preloop.services import (
     console_destinations,
 )
 from preloop.services import builtin_conversation as agent
+from preloop.services import conversation_progress, flow_conversations
 from preloop.services.contribution_status import current_status
+from preloop.services.execution_concurrency import QUEUED_REASON_ACCOUNT_CAP
 from preloop.utils.permissions import user_holds_permission
 
 router = APIRouter(prefix="/agent", tags=["Preloop agent"])
@@ -61,9 +70,13 @@ class PanelSuggestion(BaseModel):
     id: str = Field(min_length=32, max_length=32)
     destination: agent_suggestions.Destination
     draft: dict[str, str] = Field(default_factory=dict)
+    # The object behind a value, by field, so the form opens with it chosen.
+    chosen: dict[str, UUID] = Field(default_factory=dict)
     revision: str
     # The person's own words only asked to go there, so no click is needed.
     move: bool = False
+    # A form their words asked for. A view that stays beside it opens it.
+    opens: bool = False
 
 
 class PanelMessage(BaseModel):
@@ -132,7 +145,13 @@ class PanelStep(BaseModel):
     line: str | None = None
     position: int
     total: int
+    # The object behind a value, by field, so the form opens with it chosen.
+    chosen: dict[str, str] = Field(default_factory=dict)
+    # The person asked to go here, so every view moves without a click.
     move: bool = False
+    # The form this turn's answer is about. A view that stays beside the page
+    # opens it, so the answer and the screen say the same.
+    opens: bool = False
 
 
 class PanelGuide(BaseModel):
@@ -162,6 +181,8 @@ class PanelOpener(BaseModel):
     destination: console_destinations.Destination
     label: str
     fields: dict[str, str] = Field(default_factory=dict)
+    # The object behind a value, by field, so the form opens with it chosen.
+    chosen: dict[str, UUID] = Field(default_factory=dict)
 
 
 class PanelOpening(BaseModel):
@@ -187,6 +208,37 @@ class PanelChange(BaseModel):
     expires_at: datetime | None = None
 
 
+class PanelEndable(BaseModel):
+    """The person's own conversation that they can end to free a workspace."""
+
+    conversation_id: UUID
+    #: Their own first words in it.
+    title: str
+    #: What ending it interrupts, if anything.
+    state: Literal["answered", "answering", "review"]
+
+
+class PanelProgress(BaseModel):
+    """What the open turn is doing, in fixed words the server owns."""
+
+    phase: Literal[
+        "queued",
+        "starting",
+        "connecting",
+        "thinking",
+        "tool",
+        "writing",
+        "stopping",
+    ]
+    label: str
+    #: The turn also starts or connects a workspace, which later turns skip.
+    cold: bool
+    #: Not part of ``revision``: a view counts on from the first one it reads.
+    elapsed_seconds: int
+    #: Offered while the turn waits for a workspace.
+    oldest: PanelEndable | None = None
+
+
 class PanelEvents(BaseModel):
     """Bounded snapshot; ``revision`` changes whenever any part changes."""
 
@@ -198,6 +250,7 @@ class PanelEvents(BaseModel):
     max_turns: int
     idle_deadline: datetime | None
     pending_turn: bool
+    progress: PanelProgress | None = None
     messages: list[PanelMessage]
     holds: list[PanelHold]
     forms: list[PanelForm] = Field(default_factory=list)
@@ -272,7 +325,12 @@ def _suggestion(
     db: Session, user: models.User, state: dict[str, Any], message: PanelMessage
 ) -> PanelSuggestion | None:
     """Offer a destination for the latest answered turn, from its words only."""
-    if not state["available"] or message.status in {"pending", "failed"}:
+    if not agent.reachable(state) or message.status in {
+        "pending",
+        "failed",
+        "stopping",
+        "interrupted",
+    }:
         return None
     authority = AuthorizationContext(account_id=user.account_id, db=db, user=user)
 
@@ -285,12 +343,15 @@ def _suggestion(
     found = agent_suggestions.suggest(message.text, allowed)
     if not found:
         return None
+    found = agent_suggestions.choose(db, user, allowed, found)
     return PanelSuggestion(
         id=found.key(str(message.id), state["revision"]),
         destination=found.destination,
         draft=found.draft,
+        chosen=found.chosen,
         revision=state["revision"],
         move=agent_suggestions.asks_to_go(message.text),
+        opens=bool(console_destinations.registry()[found.destination].form),
     )
 
 
@@ -303,7 +364,7 @@ def _forms(
     a destination from the console's fixed list and server-worded kinds of
     value. Nothing the agent wrote and no value from its request is shown.
     """
-    if not state["available"]:
+    if not agent.reachable(state):
         return []
     offers = (getattr(message, "agent_usage", None) or {}).get("forms", [])
     result = []
@@ -351,17 +412,18 @@ def _guide(
         if row.state == "done"
         or (row.state == "open" and row.position > max(done, default=-1))
     ]
-    # Only the turn that asked to go somewhere moves the console by itself.
+    # The console moves by itself only for the turn that was just answered: to
+    # a page when the person asked to go there, and to the first form always.
+    fresh = bool(batch and batch[0].turn == latest.turn and not done)
     asked = bool(
-        batch
-        and batch[0].turn == latest.turn
-        and not done
+        fresh
         and latest.input_source != "server"
         and (
             agent_suggestions.asks_to_go(latest.text)
             or (latest.agent_intent or {}).get("kind") == "navigate"
         )
     )
+    form = next((row for row in visible if registry[row.destination].form), None)
     steps = []
     for row in visible:
         spec = registry[row.destination]
@@ -386,7 +448,9 @@ def _guide(
                 line=agent_guide.line(row) if row.state == "done" else None,
                 position=row.position + 1,
                 total=len(batch),
+                chosen=agent_choices.chosen(row.fields),
                 move=asked and row is visible[0],
+                opens=fresh and row is form,
             )
         )
     # An unread page before a finished form is not a step that ran out.
@@ -427,7 +491,7 @@ def _openings(
         for message in turns
         if (steps := agent_openers.shown(message.agent_usage))
     ]
-    if not stored or not state["available"]:
+    if not stored or not agent.reachable(state):
         return []
     ways = agent_setup.access(db, user)
     registry = console_destinations.registry()
@@ -491,6 +555,62 @@ def _changes(
     return result
 
 
+def _progress(
+    db: Session,
+    user: models.User,
+    thread: models.FlowConversation,
+    turns: list[models.FlowConversationMessage],
+) -> PanelProgress | None:
+    """Read the open turn's step, and what its run waits for without a slot."""
+    queued, label, oldest = False, conversation_progress.QUEUED, None
+    if thread.state == "starting":
+        run = flow_conversation.current_execution(db, thread)
+        queued = bool(run and run.queued_reason == QUEUED_REASON_ACCOUNT_CAP)
+    if queued:
+        label, oldest = _waiting_for(db, user, thread)
+    step = conversation_progress.progress(
+        thread, turns[-1] if turns else None, queued=queued, waiting_for=label
+    )
+    if step is None:
+        return None
+    return PanelProgress(**step, oldest=oldest if step["phase"] == "queued" else None)
+
+
+def _waiting_for(
+    db: Session, user: models.User, thread: models.FlowConversation
+) -> tuple[str, PanelEndable | None]:
+    """Say what holds the workspaces, from what this person may see.
+
+    Flows they may not see and other people's conversations are only "other
+    work": no name, no number and no text of theirs.
+    """
+    wait = agent_slots.waiting_behind(db, thread)
+    seen = (
+        filter_viewable(db, user, VISIBLE_FLOW, wait.flows)
+        if agent_setup.permission_check(db, user)("view_flows")
+        else []
+    )
+    label = conversation_progress.queued_label(
+        flow_runs=len(seen),
+        conversations=len(wait.own),
+        others=wait.others or len(seen) < len(wait.flows),
+        closing=wait.closing,
+    )
+    if wait.closing or not wait.own:
+        return label, None
+    row = wait.own[0]
+    first = flow_conversation.messages(db, row.id, limit=1)
+    return label, PanelEndable(
+        conversation_id=row.id,
+        title=" ".join(first[0].text.split())[:80] if first else "",
+        state="review"
+        if row.id in wait.reviews
+        else "answered"
+        if row.state == "waiting"
+        else "answering",
+    )
+
+
 @router.get("/conversations/{conversation_id}/events")
 def conversation_events(
     conversation_id: UUID,
@@ -534,7 +654,7 @@ def conversation_events(
     # Project only the response, never reconcile or close holds on this GET.
     failed_start = (
         bool(turns)
-        and thread.state in {"starting", "failed"}
+        and thread.state in {"starting", "stopped", "failed"}
         and not thread.end_requested
         and not thread.stop_reason
         and thread.execution_id is not None
@@ -544,7 +664,17 @@ def conversation_events(
         and not turns[-1].answer
         and crud_flow_execution.conversation_start_failed(db, thread)
     )
-    if failed_start:
+    # The same holds for a run that failed later and could not report it.
+    failure = (
+        "The agent could not start this turn. Ask again."
+        if failed_start
+        else flow_conversations.failed_run(db, thread)
+    )
+    if (
+        failure
+        and messages
+        and messages[-1].status in {"pending", "working", flow_conversation.STOPPING}
+    ):
         messages[-1].status = "failed"
     if messages:
         messages[-1].suggestion = _suggestion(db, current_user, state, messages[-1])
@@ -571,14 +701,18 @@ def conversation_events(
     ]
     forms = _forms(state, turns[-1]) if turns else []
     guide = None
-    live = state["available"] and thread.state not in {"ended", "failed"}
+    # A turn failed, not the conversation: the next message goes on from here.
+    restarts = bool(failure) or flow_conversation.restartable(thread)
+    live = agent.reachable(state) and (
+        restarts or thread.state not in {"ended", "failed"}
+    )
     if turns and live and not thread.end_requested:
         # The one place this read writes: a step is done when the server's own
         # records show it, and the next one opens without a model call.
         guide = _guide(state, turns[-1], agent_guide.advance(db, thread.id))
     verdicts = (
         _verdicts(agent_setup.read(db, current_user), turns)
-        if state["available"]
+        if agent.reachable(state)
         and any((m.agent_usage or {}).get(agent_verdict.VERDICTS) for m in turns)
         else []
     )
@@ -629,14 +763,13 @@ def conversation_events(
         else None,
         conversation_id=thread.id,
         session_id=f"thread-{thread.id}",
-        state="failed" if failed_start else thread.state,
-        notice="The agent could not start this turn."
-        if failed_start
-        else thread.notice,
+        state="stopped" if restarts else thread.state,
+        notice=failure or thread.notice,
         turns=thread.turns,
         max_turns=thread.max_turns,
-        idle_deadline=None if failed_start else thread.idle_deadline,
-        pending_turn=any(m.status == "pending" for m in messages),
+        idle_deadline=None if failure else thread.idle_deadline,
+        pending_turn=any(m.status in {"pending", "stopping"} for m in messages),
+        progress=None if failure else _progress(db, current_user, thread, turns),
         messages=messages,
         holds=holds,
         forms=forms,
@@ -649,7 +782,9 @@ def conversation_events(
         revision="",
     )
     digest = hashlib.sha256(
-        snapshot.model_dump_json(exclude={"revision"}).encode()
+        snapshot.model_dump_json(
+            exclude={"revision": True, "progress": {"elapsed_seconds"}}
+        ).encode()
     ).hexdigest()
     return snapshot.model_copy(update={"revision": digest})
 

@@ -754,9 +754,15 @@ describe('Reviewed console rules', () => {
     await waitUntil(
       () => !!root.querySelector('write-rule')?.shadowRoot?.activeElement
     );
+    // An open dialog takes the focus back, so it has to be gone first.
+    let open: boolean | undefined;
+    trigger.addEventListener('focus', () => {
+      open = !!root.querySelector('write-rule');
+    });
     await sendKeys({ press: 'Escape' });
     await waitUntil(() => !root.querySelector('write-rule'));
-    expect(root.activeElement === trigger).to.be.true;
+    await waitUntil(() => root.activeElement === trigger);
+    expect(open).to.equal(false);
     expect(writes).to.be.empty;
   });
 

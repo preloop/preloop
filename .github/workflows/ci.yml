@@ -713,7 +713,7 @@ jobs:
   recover-capacity:
     name: Start recovery only for assigned private capacity
     # Start the bounded watch when the matrix is ready to queue.
-    needs: [changes, pick-runner, backend-plan]
+    needs: [changes, pick-runner, backend-plan, backend-schema]
     if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && (needs.pick-runner.outputs.private_backend == 'true' && (github.run_attempt == 1 || (needs.pick-runner.outputs.tests_only == 'true' && needs.pick-runner.outputs.attempt == github.run_attempt))) }}
     permissions:
       contents: read
@@ -900,6 +900,86 @@ jobs:
       - name: Record backend scope ${{ (steps.rerun.outputs.tests_only == 'true' || needs.changes.outputs.backend_full == 'true') && 'full' || 'selective' }}
         run: 'true'
 
+  # Run the migrations once per run. Every shard starts an empty PostgreSQL and
+  # loads this dump, instead of spending about 140 s migrating it. The dump is
+  # cached by everything init_db.py reads. A failure here only costs time:
+  # shards that find no dump migrate as before.
+  backend-schema:
+    name: Prepare test database
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.backend == 'true' }}
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: postgres
+        # Below the kernel's ephemeral range. Rootless Docker 29 fails, without
+        # trying the next port, when an outgoing connection holds port 32768.
+        ports: ['20000-29999:5432']
+        options: >-
+          --health-cmd "pg_isready -U test_user"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      OPENAI_API_KEY: mock_key
+      ANTHROPIC_API_KEY: mock_key
+      PRELOOP_DISABLE_TELEMETRY: "true"
+      PRELOOP_CI_SHARD: '0'
+      PGPASSWORD: test_password
+      PRELOOP_CI_POSTGRES_HOST: 127.0.0.1
+      PRELOOP_CI_POSTGRES_USER: test_user
+      PRELOOP_CI_POSTGRES_PASSWORD: test_password
+      PRELOOP_CI_MAINTENANCE_DB: postgres
+      PRELOOP_CI_SCHEMA_DUMP: preloop-schema.dump
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Name the schema by its inputs
+        id: schema
+        run: python3 scripts/ci_postgres.py schema-key
+      - name: Reuse a dump of the same schema
+        id: dump
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: preloop-schema.dump
+          key: ${{ steps.schema.outputs.key }}-pg16-v1
+      - name: Set up Python
+        if: steps.dump.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-ci-python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install dependencies
+        if: steps.dump.outputs.cache-hit != 'true'
+        uses: ./.github/actions/install-ci-python-deps
+      - name: Prepare Postgres
+        if: steps.dump.outputs.cache-hit != 'true'
+        env:
+          PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
+          PRELOOP_CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: python scripts/ci_postgres.py prepare
+      - name: Migrate an empty database
+        if: steps.dump.outputs.cache-hit != 'true'
+        run: python scripts/init_db.py --force
+      - name: Dump it for the shards
+        if: steps.dump.outputs.cache-hit != 'true'
+        run: python scripts/ci_postgres.py dump-schema
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: backend-schema
+          path: preloop-schema.dump
+          retention-days: 7
+          if-no-files-found: error
+
   # Subprocess-heavy files run in serial groups. Each regular
   # group runs its planned files with pytest-xdist (--dist worksteal),
   # one cloned database per worker. Coverage is still collected in every
@@ -914,10 +994,11 @@ jobs:
     # The tests-only approval rerun is planned work, not a recovery: it uses the
     # routes picked in its own attempt. Every other retry stays hosted.
     runs-on: ${{ (fromJSON((github.run_attempt == 1 || (needs.pick-runner.outputs.tests_only == 'true' && needs.pick-runner.outputs.attempt == github.run_attempt)) && needs.pick-runner.outputs.routes || '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}
-    needs: [changes, backend-plan, pick-runner]
+    needs: [changes, backend-plan, backend-schema, pick-runner]
     if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' && (needs.changes.outputs.evidence_backend == '' || needs.backend-plan.outputs.tests_only == 'true') }}
-    # Shards are planned to nine minutes (run_backend_shard.JOB_BUDGET).
-    timeout-minutes: 10
+    # Pull request shards are planned to nine minutes (JOB_BUDGET in
+    # run_backend_shard.py), whole-suite shards to FULL_JOB_BUDGET.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -956,6 +1037,7 @@ jobs:
       PRELOOP_CI_POSTGRES_USER: test_user
       PRELOOP_CI_POSTGRES_PASSWORD: test_password
       PRELOOP_CI_MAINTENANCE_DB: postgres
+      PRELOOP_CI_SCHEMA_DUMP: preloop-schema.dump
 
     steps:
       # Self-hosted shards once ran in a root job container (fa51a329d)
@@ -1084,10 +1166,17 @@ jobs:
       - name: Prepare Postgres
         env:
           PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
+          PRELOOP_CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: python scripts/ci_postgres.py prepare
 
-      # A persistent runner keeps the initialised schema of this commit's
-      # inputs as a template; later shards copy it instead of migrating.
+      - name: Download the prepared schema
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: backend-schema
+
+      # Load the run's dump into this job's own server. Without a dump the
+      # next step migrates.
       - name: Restore initialised schema template
         id: schema
         run: python scripts/ci_postgres.py restore-template

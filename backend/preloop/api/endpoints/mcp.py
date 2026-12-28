@@ -1184,26 +1184,32 @@ async def _tool_user(db: Session) -> Any:
     return user
 
 
-@require_permission("view_issues")
+@require_permission("view_issues", agents_use_selection=True)
 async def _require_issue_view(*, db: Session, current_user: models.User) -> None:
     """Apply the REST issue read permission to a tracker tool call."""
 
 
-@require_permission("edit_issues")
+@require_permission("edit_issues", agents_use_selection=True)
 async def _require_issue_edit(*, db: Session, current_user: models.User) -> None:
     """Apply the REST issue write permission to a tracker tool call."""
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "edit_issues"), session=db
+        lambda: ensure_permission_in_oss(
+            db, current_user, "edit_issues", agents_use_selection=True
+        ),
+        session=db,
     )
 
 
-@require_permission("create_issues")
+@require_permission("create_issues", agents_use_selection=True)
 async def _require_pull_request_create(
     *, db: Session, current_user: models.User
 ) -> None:
     """Use the issue creation grant to open pull requests."""
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "create_issues"), session=db
+        lambda: ensure_permission_in_oss(
+            db, current_user, "create_issues", agents_use_selection=True
+        ),
+        session=db,
     )
 
 
@@ -1565,7 +1571,10 @@ async def _apply_authorized_issue_triage(
     from preloop.services.issue_triage_controller import apply_controlled_triage
 
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "edit_issues"), session=db
+        lambda: ensure_permission_in_oss(
+            db, current_user, "edit_issues", agents_use_selection=True
+        ),
+        session=db,
     )
     execution_id = _triage_execution_id(db, current_user)
     issue_obj, provider = await _triage_provider(db, current_user, issue)

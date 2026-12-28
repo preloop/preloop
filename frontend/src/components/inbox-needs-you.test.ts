@@ -549,6 +549,118 @@ describe('Needs you and the Inbox badge', () => {
     expect(settled.querySelector('a')!.textContent).to.equal('Open session');
   });
 
+  it('names what a decision does next on the card and in the line it leaves (#3597)', async () => {
+    let live: (message: unknown) => void = () => undefined;
+    sinon
+      .stub(unifiedWebSocketManager, 'subscribe')
+      .callsFake((topic, callback) => {
+        if (topic === 'approvals') live = callback;
+        return () => undefined;
+      });
+    const held = {
+      ...row(1),
+      kind: 'approvals',
+      id: 'approval:req-1',
+      title: 'Example agent asks to run example_tool',
+      asker: { state: 'ended', session_id: 'session-1', since: null },
+      if_decided: {
+        action: 'resume',
+        session_id: 'session-1',
+        name: 'docs',
+        host: 'example-host',
+        reason: 'The session that asked has ended and is resumed.',
+        until: null,
+        alternatives: [
+          { action: 'hold', session_id: null, name: 'Record only' },
+        ],
+      },
+      evidence: {
+        request_id: 'req-1',
+        agent: 'Example agent',
+        tool: 'example_tool',
+        arguments: {},
+        arguments_complete: true,
+        status: 'pending',
+        can_approve: true,
+        high_risk: false,
+      },
+    } as unknown as InboxRow;
+    const posts: Array<Record<string, unknown>> = [];
+    (window.fetch as sinon.SinonStub).callsFake(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/inbox/count'))
+        return json({
+          waiting: 1,
+          decided: 0,
+          mine: 0,
+          by_kind: { approvals: 1 },
+        });
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        return json({
+          status: 'approved',
+          rule_context: { caller_stopped_at: '2026-12-01T10:00:00Z' },
+          continuation: {
+            action: 'resume',
+            session_id: 'session-1',
+            name: 'docs',
+            host: 'example-host',
+            state: 'started',
+            reason: null,
+            fallback_from: [],
+            until: null,
+            command_id: 'command-1',
+          },
+        });
+      }
+      return json({ items: [held], next_cursor: null });
+    });
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('inbox-decision'));
+    const card = el.shadowRoot!.querySelector('inbox-decision')!.shadowRoot!;
+    const labels = [...card.querySelectorAll('sl-button')]
+      .map((b) => b.textContent!.trim())
+      .filter(Boolean);
+    expect(labels).to.deep.equal(['Deny and resume', 'Approve and resume']);
+    expect(card.querySelector('.said')!.textContent).to.contain(
+      'Your decision resumes docs on example-host'
+    );
+    expect(card.querySelector('.said')!.textContent).not.to.contain(
+      'will not run'
+    );
+    expect(
+      card
+        .querySelector('[data-next]')!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim()
+    ).to.equal(
+      'docs on example-host · The session that asked has ended and is resumed.'
+    );
+    expect(card.querySelector('[data-ways]')).to.exist;
+    [...card.querySelectorAll<HTMLElement>('sl-button')]
+      .find((b) => b.textContent!.trim() === 'Approve and resume')!
+      .click();
+    const line = () =>
+      el.shadowRoot!.querySelector('.settled')?.textContent ?? '';
+    await waitUntil(() => line().includes('Resumed docs on example-host.'));
+    expect(posts).to.deep.equal([{ approved: true, comment: null }]);
+    expect(line()).to.contain(
+      'Approved example_tool. Resumed docs on example-host.'
+    );
+    // Later news that the first call never ran does not rewrite what happened.
+    live({
+      type: 'approval_updated',
+      approval_request_id: 'req-1',
+      status: 'approved',
+      tool_name: 'example_tool',
+      rule_context: { caller_stopped_at: '2026-12-01T10:00:00Z' },
+    });
+    await el.updateComplete;
+    expect(line()).not.to.contain('did not run');
+  });
+
   it('names the flow that fails most, wherever the page ended', async () => {
     const failing = (i: number, count: number) => ({
       ...row(i),

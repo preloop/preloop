@@ -6032,6 +6032,7 @@ class FlowExecutionOrchestrator:
                         require_finished=True,
                     )
                 self._record_runtime_attempt(launch_name=launch)
+                agent_executor.launch_is_first = prior != launch
                 agent_executor.pull_progress = self._record_pull_progress
                 agent_executor.check_launch_claim = self._check_launch_claim
 

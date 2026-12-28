@@ -110,6 +110,7 @@ def gateway_service(db_session: Session, test_user: models.User) -> SimpleNamesp
         db=db_session,
         release_db_for_wait=MagicMock(),
         _close_owned_db=MagicMock(),
+        _end_agent_hold=MagicMock(),
     )
 
 
