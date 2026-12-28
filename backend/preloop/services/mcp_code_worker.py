@@ -6,6 +6,7 @@ import secrets
 import subprocess
 import threading
 import time
+from contextvars import ContextVar
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -22,6 +23,17 @@ _ACTIVE: Counter[str] = Counter()
 _LOCK = threading.Lock()
 _PROBE_LOCK = threading.Lock()
 _health = (0.0, False)
+
+
+_worker: ContextVar[asyncio.subprocess.Process | None] = ContextVar(
+    "active_code_worker", default=None
+)
+
+
+def continuation_alive() -> bool:
+    """Interactive approvals require the original live worker."""
+    process = _worker.get()
+    return process is not None and process.returncode is None
 
 
 class CodeWorkerError(Exception):
@@ -187,10 +199,11 @@ async def _exchange(
     process: asyncio.subprocess.Process,
     source: str,
     call: Callable[[str, dict], Awaitable[object]],
+    budget: int = _MAX_CALLS,
 ) -> object:
     assert process.stdin and process.stdout
     payload: dict[str, object] = {"source": source}
-    for index in range(_MAX_CALLS + 1):
+    for index in range(budget + 1):
         handle = secrets.token_hex(16)
         packet = _encode({"v": 1, "handle": handle, **payload}, _MAX_REPLY)
         try:
@@ -214,13 +227,17 @@ async def _exchange(
             if await process.wait() != 0:
                 raise CodeWorkerError("worker_failed")
             return frame["value"]
-        if index == _MAX_CALLS:
+        if index == budget:
             break
         payload = {"value": await call(frame["id"], frame["args"])}
     raise CodeWorkerError("call_limit")
 
 
-async def _run(source: str, call: Callable[[str, dict], Awaitable[object]]) -> object:
+async def _run(
+    source: str,
+    call: Callable[[str, dict], Awaitable[object]],
+    budget: int = _MAX_CALLS,
+) -> object:
     name = "preloop-code-" + secrets.token_hex(16)
     try:
         process = await asyncio.create_subprocess_exec(
@@ -232,9 +249,11 @@ async def _run(source: str, call: Callable[[str, dict], Awaitable[object]]) -> o
         )
     except OSError:
         raise CodeWorkerError("worker_unavailable") from None
+    token = _worker.set(process)
     try:
-        return await _exchange(process, source, call)
+        return await _exchange(process, source, call, budget)
     finally:
+        _worker.reset(token)
         if process.returncode is None:
             await asyncio.to_thread(_remove, name)
             if process.returncode is None:
@@ -246,9 +265,13 @@ async def _run(source: str, call: Callable[[str, dict], Awaitable[object]]) -> o
 
 
 async def run_code(
-    source: str, call: Callable[[str, dict], Awaitable[object]], *, tenant: str
+    source: str,
+    call: Callable[[str, dict], Awaitable[object]],
+    *,
+    tenant: str,
+    apply: Callable[[], Awaitable[None]] | None = None,
 ) -> object:
-    """Run one read-only script. Broker errors and caller cancellation propagate."""
+    """Run one bounded script. Broker errors and caller cancellation propagate."""
     try:
         if not source.strip() or len(source.encode()) > 16384:
             raise CodeWorkerError("invalid_source")
@@ -261,9 +284,13 @@ async def run_code(
     try:
         if not await asyncio.to_thread(worker_available):
             raise CodeWorkerError("worker_unavailable")
-        deadline = asyncio.timeout(_WALL_SECONDS)
+        deadline = asyncio.timeout(100 if apply else _WALL_SECONDS)
         try:
             async with deadline:
+                if apply:
+                    output = await _run(source, call, 32)
+                    await apply()
+                    return output
                 return await _run(source, call)
         except TimeoutError:
             if deadline.expired():

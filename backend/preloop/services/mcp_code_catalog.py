@@ -88,6 +88,8 @@ class CodeEntry:
     tool: Tool
     effect: str
     upstream: str
+    version_field: str | None = None
+    identity_revision: str | None = None
 
     def describe(self) -> dict[str, Any]:
         """Generate declarations only for the requested page."""
@@ -104,6 +106,7 @@ class CodeEntry:
             "outputSchema": self.tool.output_schema,
             "declaration": f'call(id: "{self.id}", args: {args}): Promise<{result}>',
             "effect": self.effect,
+            **({"version_field": self.version_field} if self.version_field else {}),
             "eligible": True,
         }
 
@@ -153,7 +156,18 @@ class CodeCatalog:
                 server_id = str(route.server.id)
                 upstream = route.name
             effect = effects.get((server_id, upstream))
-            if effect != "read":
+            field = None
+            if server_id and effect and effect.startswith("versioned:"):
+                field = effect.split(":", 1)[1]
+                properties = tool.parameters.get("properties")
+                if (
+                    not field
+                    or not isinstance(properties, dict)
+                    or field not in properties
+                ):
+                    continue
+                effect = "write"
+            elif effect != "read":
                 continue
             public = "preloop_" + name if "preloop_" + name in aliases else name
             server = proxies.get(name, builtin_server)
@@ -170,6 +184,7 @@ class CodeCatalog:
                         public,
                         server,
                         effect,
+                        field,
                         tool.parameters,
                         tool.output_schema,
                     )
@@ -181,7 +196,7 @@ class CodeCatalog:
             digest.update(record)
             digest.update(_encode(tool.description))
             entries[tool_id] = CodeEntry(
-                tool_id, name, public, server, server_id, tool, effect, upstream
+                tool_id, name, public, server, server_id, tool, effect, upstream, field
             )
 
         version = _token(
