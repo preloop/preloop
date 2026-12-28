@@ -226,7 +226,7 @@ func TestExtensionTreeHashEnvelopePrivacy(t *testing.T) {
 }
 
 // protects=hashing stays cheap at the bound; fails_when=all five passes over
-// 500 files totalling 16 MiB take at least 500 ms, or 2s on Windows;
+// 500 files totalling 16 MiB take at least 2s;
 // no_claim=timing is from this runner only.
 func TestExtensionTreeHashBenchmark(t *testing.T) {
 	home := t.TempDir()
@@ -234,10 +234,9 @@ func TestExtensionTreeHashBenchmark(t *testing.T) {
 	for i := 0; i < extensionHashFileLimit; i++ {
 		writeInventoryFixture(t, home, fmt.Sprintf(".claude/skills/s/d%d/f%03d", i%8, i), chunk)
 	}
-	budget := 500 * time.Millisecond
-	if runtime.GOOS == "windows" {
-		budget = 2 * time.Second
-	}
+	// Measured passes took 188 ms on a laptop and 563 to 725 ms on a busy CI
+	// runner. The budget only has to catch hashing that gets several times slower.
+	const budget = 2 * time.Second
 	// A shared runner can pause a single pass. Retry only slow timings,
 	// keeping the full workload and failing immediately on a hash error.
 	const attempts = 5
