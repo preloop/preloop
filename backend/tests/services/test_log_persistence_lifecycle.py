@@ -56,8 +56,7 @@ class Subscriptions:
 @pytest.fixture
 def subscriptions(monkeypatch: pytest.MonkeyPatch) -> Subscriptions:
     # Each test owns its queue, including the case that leaves a pending log.
-    monkeypatch.setattr(logs, "_log_queues", {})
-    monkeypatch.setattr(logs, "_log_batches", {})
+    monkeypatch.setattr(logs, "_log_writers", {})
     bus = Subscriptions()
     monkeypatch.setattr(
         logs, "get_task_publisher", AsyncMock(return_value=SimpleNamespace(nc=bus))
