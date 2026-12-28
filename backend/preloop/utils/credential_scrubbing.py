@@ -79,7 +79,7 @@ _IDENTIFIER = re.compile(
 )
 _ISSUED_PREFIX = re.compile(
     r"(?<![A-Za-z0-9])(?:agt|ci|cod|deploy|enro|flow|otel|preloop|whsec)_"
-    r"(?=[a-z0-9_-]*[A-Z])[A-Za-z0-9_-]{16,}"
+    r"[A-Za-z0-9_-]{16,}"
 )
 # Identifiers that model providers give an answer. They open nothing.
 _PUBLIC_ID = re.compile(
@@ -209,7 +209,7 @@ class _Pass:
                 value = value.replace(known, FILTERED)
         if "eyJ" in value:
             value = _JWT.sub(FILTERED, value)
-        value = _ISSUED_PREFIX.sub(FILTERED, value)
+        value = _ISSUED_PREFIX.sub(_issued_sub, value)
         value = _RUN.sub(_random_sub, value)
         value = _without_cut_rest(value)
         if source:
@@ -310,6 +310,12 @@ def _is_secret_text(value: str) -> bool:
 
 def _random_sub(match: re.Match[str]) -> str:
     return FILTERED if _is_random(match.group(0)) else match.group(0)
+
+
+def _issued_sub(match: re.Match[str]) -> str:
+    # Checked here: a lookahead would read the rest of the text at each prefix.
+    run = match.group(0)
+    return FILTERED if any(c.isupper() for c in run) else run
 
 
 def _opaque_sub(match: re.Match[str]) -> str:

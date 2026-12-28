@@ -227,6 +227,7 @@ def test_the_cost_of_a_large_event_is_bounded() -> None:
     "text",
     ["a" * 500_000, "x-" * 250_000, "Aa1" * 170_000, "token=" * 80_000]
     + ["'token':'" * 50_000, "eyJ" * 170_000, "Bearer " * 70_000, "\\'" * 250_000]
+    + ["preloop_" * 60_000, "-flow_" * 80_000, "x-api-key='" * 45_000]
     + ["authorization:" * 35_000, "cookie: " * 60_000, "api-key" * 70_000],
 )
 def test_no_text_makes_the_pass_slow(text: str) -> None:
