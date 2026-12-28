@@ -171,6 +171,8 @@ function project(summary: FlowSummary, usage: boolean): FlowListItem {
     icon: summary.icon ?? undefined,
     model_health: summary.model_health,
     ci_only: summary.ci_only,
+    agent_type: summary.agent_type,
+    revision: summary.revision ?? undefined,
     source_preset_id: summary.source_preset_id,
     trigger_event_source: summary.trigger_event_source ?? undefined,
     trigger_event_types: summary.trigger_event_types ?? undefined,

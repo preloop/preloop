@@ -382,6 +382,40 @@ def _scheduled_flows(db: Session, account_id: Any, count: int) -> list[Any]:
     ]
 
 
+def test_grouped_code_flow_controls(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Expose the reviewed flow controls and exclude them from bulk toggles."""
+    code, ordinary = _scheduled_flows(db_session, test_user.account_id, 2)
+    code.agent_type = "mcp_code"
+    db_session.commit()
+    code_id, revision = str(code.id), code.config_revision
+    ordinary_id = str(ordinary.id)
+    # Force grouping_rows to load its own projection without cached columns.
+    db_session.expunge(code)
+    db_session.expunge(ordinary)
+    members = client.get("/api/v1/flows/groups/state/enabled/flows").json()["items"]
+    by_id = {row["id"]: row for row in members}
+    assert by_id[code_id]["agent_type"] == "mcp_code"
+    assert by_id[code_id]["trigger_event_source"] == "schedule"
+    assert by_id[code_id]["config_revision"] == revision
+    assert by_id[ordinary_id]["agent_type"] == "codex"
+
+    group = {"type": "query", "filters": {}, "group": {"by": "state", "key": "enabled"}}
+    preview = _preview(client, {"kind": "flow", "action": "pause", "scope": group})
+    assert preview["blocked_count"] == preview["eligible_count"] == 1
+    assert _apply(client, preview["id"]).json()["counts"]["applied"] == 1
+    saved = crud_flow.get(db_session, id=uuid.UUID(code_id))
+    assert saved.is_enabled
+    saved.is_enabled = False
+    db_session.commit()
+    scope = {"type": "ids", "ids": [code_id]}
+    resume = _preview(client, {"kind": "flow", "action": "resume", "scope": scope})
+    assert resume["blocked_count"] == 1 and resume["eligible_count"] == 0
+    items = client.get(f"/api/v1/work-selections/{resume['id']}/items").json()
+    assert items["items"][0]["reason"] == "code_flow_review_required"
+
+
 def test_select_flows_across_pages_pause_retire_restore(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

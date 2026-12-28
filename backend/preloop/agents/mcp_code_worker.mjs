@@ -16,14 +16,14 @@ const bootstrap = `
       pending.push({id: 'propose:' + id, args, resolve: () => resolve(undefined)})),
     call: (id, args) => new Promise(resolve => pending.push({id, args, resolve})),
   });
-  async function start(fn) {
+  async function start(fn, inputs) {
     try {
       if (typeof fn !== 'function' ||
           Object.prototype.toString.call(fn) !== '[object AsyncFunction]') {
         failed = true;
         return;
       }
-      const value = await fn(tools);
+      const value = await fn(tools, inputs);
       result = {type: 'done', value};
     } catch { failed = true; }
   }
@@ -46,7 +46,8 @@ for await (const line of input) {
   try {
     if (first) {
       evaluate(bootstrap);
-      evaluate(`"use strict"; start((\n${request.source}\n)); void 0;`);
+      const encoded = JSON.stringify(JSON.stringify(request.inputs ?? {}));
+      evaluate(`"use strict"; start((\n${request.source}\n), JSON.parse(${encoded})); void 0;`);
       first = false;
     } else {
       // Parse in the guest so even "__proto__" is just JSON data.

@@ -85,9 +85,12 @@ class TestGetFeatures:
         assert result["features"]["registration_altcha"] is altcha
         assert result["features"]["preloop_agent"] is agent
 
+    @pytest.mark.parametrize("runtime_available", [True, False])
     @patch("preloop.api.auth.bootstrap.crud_user")
     @patch("preloop.api.endpoints.features.get_plugin_manager")
-    def test_get_features_success(self, mock_get_plugin_manager, mock_crud_user):
+    def test_get_features_success(
+        self, mock_get_plugin_manager, mock_crud_user, runtime_available
+    ):
         """Test getting features successfully."""
         from preloop.api.endpoints.features import get_features
 
@@ -100,7 +103,11 @@ class TestGetFeatures:
         mock_get_plugin_manager.return_value = mock_plugin_manager
         mock_crud_user.has_any_users.return_value = True
 
-        result = get_features(db=MagicMock())
+        with patch(
+            "preloop.services.mcp_code_worker.worker_available",
+            return_value=runtime_available,
+        ):
+            result = get_features(db=MagicMock())
 
         assert result == {
             "edition": "oss",
@@ -113,7 +120,7 @@ class TestGetFeatures:
                 "registration": True,
                 "first_account_pending": False,
                 "registration_bootstrap_pending": False,
-                "mcp_code_mode": False,
+                "mcp_code_mode": runtime_available,
                 "registration_altcha": False,
                 "session_optimization": True,
                 "policy_simulation": True,
@@ -137,9 +144,12 @@ class TestGetFeatures:
         mock_get_plugin_manager.assert_called_once()
         mock_plugin_manager.get_enabled_features.assert_called_once()
 
+    @pytest.mark.parametrize("runtime_available", [True, False])
     @patch("preloop.api.auth.bootstrap.crud_user")
     @patch("preloop.api.endpoints.features.get_plugin_manager")
-    def test_get_features_empty_plugins(self, mock_get_plugin_manager, mock_crud_user):
+    def test_get_features_empty_plugins(
+        self, mock_get_plugin_manager, mock_crud_user, runtime_available
+    ):
         """Test getting features when no plugins are enabled."""
         from preloop.api.endpoints.features import get_features
 
@@ -151,7 +161,11 @@ class TestGetFeatures:
         mock_get_plugin_manager.return_value = mock_plugin_manager
         mock_crud_user.has_any_users.return_value = True
 
-        result = get_features(db=MagicMock())
+        with patch(
+            "preloop.services.mcp_code_worker.worker_available",
+            return_value=runtime_available,
+        ):
+            result = get_features(db=MagicMock())
 
         assert result == {
             "edition": "oss",
@@ -162,7 +176,7 @@ class TestGetFeatures:
                 "registration": True,
                 "first_account_pending": False,
                 "registration_bootstrap_pending": False,
-                "mcp_code_mode": False,
+                "mcp_code_mode": runtime_available,
                 "registration_altcha": False,
                 "session_optimization": True,
                 "policy_simulation": True,

@@ -1,11 +1,58 @@
 # MCP Code Mode worker
 
-Each invocation uses a fresh Linux container on a trusted local Docker daemon.
-The gateway owns the broker, authorisation, credentials, tenant and deadlines.
-The worker receives JavaScript and JSON data. Treat its output as untrusted.
+The standard Linux API and flow-worker images include the runtime. Each
+`execute` starts a fresh QuickJS process inside the existing container and
+reaps it when the invocation ends. No extra service, Docker socket, Kubernetes
+Job, privileged pod or public port is needed. Native MCP remains the default
+presentation. Clients select `/mcp/v1/code` for `search` and `execute`.
+
+## Deployment
+
+| Install | Default | Disable |
+| --- | --- | --- |
+| Helm | `mcpCode.runtime: local` | `--set-string mcpCode.runtime=off` |
+| Compose | `PRELOOP_CODE_RUNTIME=local` | Set `PRELOOP_CODE_RUNTIME=off` in `.env` and recreate services |
+| Other | `local` when unset | Export `PRELOOP_CODE_RUNTIME=off` on API, scheduler and workers |
+
+Install migrations and roll all replicas with matching settings. The switch
+stops new execution on updated processes. Drain active invocations before
+upgrading. A failed runtime probe disables Code Mode without affecting native
+MCP. There is no fallback to another engine. To verify the runtime inside each
+API and flow-worker image as its service user, run
+
+```sh
+python -c 'from preloop.services.mcp_code_worker import worker_available; raise SystemExit(int(not worker_available()))'
+```
+
+With neither `PRELOOP_CODE_READS` nor `PRELOOP_CODE_WRITES` set, only the
+built-in `get_issue` and `get_pull_request` reads are eligible. The caller
+must already have access. Setting either variable replaces these defaults
+for **all accounts**. An empty JSON object grants nothing. Configure external
+reads and reviewed writes explicitly. Saved flows require separate activation.
+
+## Local isolation
+
+Linux x86-64 and arm64 require the pinned quickjs-ng package, libseccomp2
+and permission to install a stricter syscall filter. Root processes must be
+able to drop to UID and GID 65534. A non-root container needs no added
+capabilities. The child starts with isolated Python, an empty environment
+and private pipes. It receives no credentials from the parent. The gateway
+owns tenant identity, authorization, deadlines and upstream dispatch.
 Client-side per-tool prompts cannot inspect the individual calls.
 
-## Prepare a host
+Before reading guest data the child limits CPU, address space and core
+dumps, sets no-new-privileges and installs a default-kill syscall filter.
+Only input from stdin, output to stdout, restricted memory operations, time
+and exit are permitted. QuickJS exposes no host callbacks. The process shares
+its container's kernel and resource budget. Size each replica for concurrent
+children plus normal application load. Do not rely on a separate container
+memory limit for each local script. Test custom images and pod security
+profiles with the probe before rollout.
+
+## Alternative Docker engine
+
+For an existing isolated Docker installation set `PRELOOP_CODE_RUNTIME=docker`.
+This requires a custom image with the CLI or a prepared host.
 
 Use a dedicated host or VM with a current Linux Docker Engine, a local Docker
 CLI context, seccomp and enforced cgroup CPU, memory, swap and PID controls.
@@ -33,14 +80,6 @@ unsupported daemon settings or startup failures deny execution. There is no
 in-process fallback. Native MCP needs no Docker access. Monitor worker errors
 and check for abandoned containers with `docker ps --filter name=preloop-code-`
 after daemon outages. Container removal is best effort when Docker is down.
-
-## Runtime and trust boundary
-
-We considered a separate QuickJS executable first. Its small runtime and
-interrupt hooks are useful, but a self-hosted build would require a pinned
-binary, a maintained async bridge and a separate OS sandbox. Neither QuickJS
-nor a Python binding was installed on the evaluation host. We chose the
-available official Node image and disabled JIT. We did not benchmark QuickJS.
 
 The Node permission model denies filesystem access, child processes, worker
 threads and native add-ons by default. A fresh VM context has no host
@@ -82,10 +121,10 @@ Defaults are hard ceilings. Admission rejects excess work immediately.
 | Worker frame including arguments or final result | 64 KiB |
 | Gateway frame including broker result | 256 KiB |
 | Calls | 16, one outstanding broker request, queued promises execute serially |
-| Wall clock | 15 seconds including Docker startup and broker waits, after health check |
-| CPU | 1 core, 3 seconds soft and 4 seconds hard per process |
-| Memory | 32 MiB V8 old space, 128 MiB container total, no extra swap |
-| Tasks and open files | 20 tasks, 64 descriptors per process |
+| Wall clock | 15 seconds including worker startup and broker waits, after health check |
+| CPU | 3 seconds soft and 4 seconds hard per process |
+| Memory | Local worker has 32 MiB QuickJS heap and 128 MiB address space. Docker has 32 MiB V8 old space and 128 MiB container memory |
+| Docker tasks and open files | 20 tasks, 64 descriptors per process |
 
 Hard CPU kills can produce the same generic worker failure as an OOM kill.
 A broker must honour asyncio cancellation. Cleanup and the health check may
@@ -115,9 +154,13 @@ execution, payment, nested orchestration or sensitive reads. Upstream hints
 do not establish eligibility. Reassess the list on integration changes.
 Choose Code Mode in connection setup or append `/code` to the native set
 URL. See the [v1 protocol](architecture/mcp.md#mcp-presentation-contract-v1).
+
 Use the account kill switch to stop new dispatch immediately. To retire the
-runtime remove the variable on all replicas, restart and reconnect clients
-to their native or discovery URLs.
+runtime across all accounts, set `PRELOOP_CODE_RUNTIME=off` on every API,
+scheduler and worker replica using the [deployment settings](#deployment).
+Roll or recreate the services, verify each replica has the value `off`, then
+reconnect clients to their native or discovery URLs. Unsetting the variable
+restores the local runtime.
 
 To follow a running request, send a fresh UUIDv4 as `request_id`. Open
 `/console/code-executions/{execution_id}` as the originating user. The
@@ -178,14 +221,9 @@ changes and per-execution byte or call limits. Use an agent API key or OAuth cli
 The receipt store seals concrete review arguments using the deployment's
 existing encryption configuration. It retains a reservation for retired
 mutation IDs after stripping review content. Keep the encryption key stable
-across replicas. Disable both operator variables to retire the feature.
+across replicas. Set the runtime to `off` to retire the feature. Removing both route variables restores the default reads.
 
 ## Deployment and audit limitations
-
-The stock API image used by Compose and Helm lacks the Docker CLI.
-Run a dedicated gateway on the prepared host or build a dedicated gateway
-image with the CLI and configure a context for an isolated worker daemon.
-The ordinary API deployment can continue serving native connections.
 
 If caller reauthentication fails before a child claim, the execution ends
 with a denial. The timeline retains earlier claims and adds no child for
@@ -193,3 +231,50 @@ that attempt because the gateway could not establish a trusted tool identity.
 Mandatory sensitive data checks, identity metadata and policy denial
 notifications still apply. Receipt filtering cannot hide timing or effects
 observable outside the gateway.
+
+## Save a reviewed flow
+
+This optional feature needs the Code Mode worker on every flow runner.
+Migrate through `20270313_mcp_code_flows`, configure stable encryption keys,
+and set `PRELOOP_CODE_FLOWS=1` on API, scheduler and workers along with the
+same allowlists and transfer policy. Enable it first on a test account.
+Removing the flag prevents further admissions and dispatch on updated
+processes. Disable active versions before taking the feature offline.
+
+1. Write a script with defaults for the second argument. For example,
+   replace the placeholder with the ID from search and run this as a read.
+
+   ```js
+   async (tools, inputs) => {
+     const issue = inputs.issue ?? 1
+     return await tools.call("REPLACE_WITH_TOOL_ID", {issue})
+   }
+   ```
+
+2. On the completed execution page choose **Save as flow**. Supply the
+   exact original script. The execution retained only a digest. The owner
+   can set scalar JSON inputs such as `{"issue":17}` up to 8 KiB. Use strings
+   for large identifiers. Keep credentials out of names, code and inputs.
+   Pattern checks cannot identify every secret. The ordinary flow name,
+   operation names and schedule are visible to other authorized viewers.
+3. Review the saved source, inputs, trigger, tools and limits on
+   `/console/code-flows/{flow_id}`. Preview never runs the script. Activation
+   applies to that version and revision. Manual starts require the owner.
+   A queued schedule tick for an earlier revision is discarded. Changing
+   inputs or restoring a version creates a new disabled draft. Disable stops
+   future calls. Already dispatched changes may still complete.
+4. Follow the execution link to the owner timeline. Every write needs a
+   fresh decision **in the console**. There is no separate notification
+   for these holds. Budget 60 seconds per decision and 100 seconds total.
+   An unanswered hold expires. Schedule writes only with an operator present.
+5. The flow delivers a receipt only. Returned data is discarded, including
+   for read-only reports. For protected receipts, runner success means delivery
+   completed. The underlying operation outcome is withheld. Check the owner
+   timeline and reconcile the destination before any retry.
+
+The encrypted version binds the source, owner, mode, observed tool IDs,
+names, schemas, effects, servers and limits. It contains no grants or prior
+decisions. A fresh, short-lived execution key is revoked after each run.
+The gateway checks the active revision, owner access and current tool bindings
+again at dispatch. A different script or changed tool binding needs another
+successful execution and explicit promotion. The runner uses no model.

@@ -1054,7 +1054,10 @@ class TestListTools:
         names = {t.name for t in result}
         assert "get_issue" not in names
 
-    async def test_list_tools_flow_execution_bypasses_enable_filter(self, dynamic_mcp):
+    @pytest.mark.parametrize("code_flow", [False, True])
+    async def test_list_tools_flow_execution_bypasses_enable_filter(
+        self, dynamic_mcp, code_flow
+    ):
         """Flow executions with an explicit allow-list see their tools even if
         the account disabled them (presets opt in explicitly)."""
         user_context = UserContext(
@@ -1068,6 +1071,7 @@ class TestListTools:
             flow_execution_id="flow-exec-1",
             allowed_flow_tools=["get_issue", "estimate_compliance"],
         )
+        user_context.code_mode = code_flow
         dynamic_mcp._user_context_provider = lambda: user_context
 
         default_tools = [
@@ -1107,9 +1111,8 @@ class TestListTools:
                 result = await dynamic_mcp.list_tools(run_middleware=False)
 
         names = {t.name for t in result}
-        # Account-disabled get_issue and default-disabled estimate_compliance
-        # are still visible because the flow explicitly allows them.
-        assert names == {"get_issue", "estimate_compliance"}
+        # Only the ordinary preset opts into otherwise disabled builtins.
+        assert names == (set() if code_flow else {"get_issue", "estimate_compliance"})
 
     async def test_list_tools_error_loading_proxied(self, dynamic_mcp, user_context):
         """Test handling error when loading proxied tools."""
@@ -1505,12 +1508,38 @@ class TestMCPCallTool:
         kwargs = audit_service.log_tool_call_async.call_args.kwargs
         assert kwargs["tool_name"] == "users.read-keys"
 
-    async def test_call_disabled_builtin_tool_rejected(self, dynamic_mcp, user_context):
+    @pytest.mark.parametrize("code_flow", [False, True])
+    async def test_call_disabled_builtin_tool_rejected(
+        self, dynamic_mcp, user_context, code_flow
+    ):
         """A builtin tool disabled by ToolConfiguration cannot be invoked by name."""
         from fastmcp.tools import ToolResult
 
         dynamic_mcp._user_context_provider = lambda: user_context
 
+        child = None
+        visible = []
+        if code_flow:
+            from preloop.services.mcp_code_catalog import CodeEntry
+
+            user_context.code_mode = True
+            user_context.allowed_flow_tools = ["get_issue"]
+            # The account disabled this operation after the listing.
+            tool = Tool(name="get_issue", description="Issue", parameters={})
+            visible.append(tool)
+            child = (
+                CodeEntry(
+                    "id",
+                    "get_issue",
+                    "get_issue",
+                    "builtin",
+                    None,
+                    tool,
+                    "read",
+                    "get_issue",
+                ),
+                str(uuid4()),
+            )
         disabled_config = MagicMock()
         disabled_config.tool_name = "get_issue"
         disabled_config.tool_source = "builtin"
@@ -1524,7 +1553,7 @@ class TestMCPCallTool:
                 "preloop.services.dynamic_fastmcp.crud_tool_configuration.get_multi_by_account",
                 return_value=[disabled_config],
             ),
-            patch.object(dynamic_mcp, "list_tools", return_value=[]),
+            patch.object(dynamic_mcp, "list_tools", return_value=visible),
             patch("preloop.services.dynamic_fastmcp.crud_account.get") as get_account,
             patch.object(dynamic_mcp, "_audit_refused_tool_call") as audit_refused,
             patch.object(
@@ -1537,7 +1566,9 @@ class TestMCPCallTool:
             mock_db = MagicMock()
             mock_get_db.side_effect = lambda: iter([mock_db])
 
-            result = await dynamic_mcp.call_tool("get_issue", {"issue": "ABC-1"})
+            result = await dynamic_mcp.call_tool(
+                "get_issue", {"issue": "ABC-1"}, _code_child=child
+            )
 
         mock_super.assert_not_called()
         get_account.assert_not_called()

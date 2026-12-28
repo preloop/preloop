@@ -108,6 +108,7 @@ import { RUNNING_STATUSES, executionDurationText } from '../../utils/execution';
 import { actionsFor } from '../../actions';
 import {
   canRetryExecution,
+  executionFlowUrl,
   isManualRepair,
 } from '../../actions/flow-execution-actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
@@ -6268,6 +6269,17 @@ ${execution.resolved_input_prompt}</pre>
     ></a>`;
   }
 
+  private codeTimeline(execution: FlowExecution) {
+    const revision = execution.trigger_event_details?._code_flow_revision;
+    if (!Number.isSafeInteger(revision) || revision <= 0) return nothing;
+    return html`<sl-button
+      size="small"
+      slot="main-column"
+      href=${'/console/code-executions/' + encodeURIComponent(execution.id)}
+      >Review Code Mode calls</sl-button
+    >`;
+  }
+
   render() {
     if (
       isNewConsole() &&
@@ -6400,6 +6412,7 @@ ${execution.resolved_input_prompt}</pre>
               </div>`
             : this.renderResumeLine(execution, { asDescriptionSlot: true })
         }
+        ${this.codeTimeline(execution)}
         ${execution.trigger_event_details?._conversation_id ? html`<sl-button slot="main-column" href=${`/console/flow-conversations/${execution.trigger_event_details._conversation_id}/talk`}>Open conversation</sl-button>` : nothing}
         ${this.renderHeaderActions(execution)}
       </view-header>
@@ -6894,8 +6907,7 @@ ${execution.resolved_input_prompt}</pre>
           </div>`
         : nothing
     }`;
-    const flowStep = html`<a
-        href=${consoleHref(`/console/flows/${execution.flow_id}`)}
+    const flowStep = html`<a href=${consoleHref(executionFlowUrl(execution))}
         >${flowName}</a
       >${
         execution.runner && execution.runner.kind !== 'unknown'
@@ -7034,7 +7046,7 @@ ${execution.resolved_input_prompt}</pre>
       .signinHref=${this.trackerRepairHref(execution)}
       .trackerReturn=${this.trackerReturn}
       .ruleHref=${consoleHref('/console/rules')}
-      .flowEditHref=${consoleHref(`/console/flows/${execution.flow_id}?edit=true`)}
+      .flowEditHref=${consoleHref(`${executionFlowUrl(execution)}?edit=true`)}
       ?open=${this.repairOpen && this.canGuideRepair(execution)}
       @repair-close=${() => {
         this.repairOpen = false;
@@ -7407,6 +7419,7 @@ ${text}</pre>`;
                 : nothing
             }
             ${recoverable && failed && canRetry ? this.renderRecoveryButton(execution, false) : nothing}
+            ${this.codeTimeline(execution)}
             <sl-button size="small" @click=${copyLink}>Copy link</sl-button>
             ${
               execution.trigger_event_details?._conversation_id

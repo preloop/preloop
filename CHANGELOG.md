@@ -124,6 +124,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on Start, not on Send. An unused one stops after two minutes, makes no model
   request and is not a conversation. Operators can limit how many may wait with
   `AGENT_WARM_WORKSPACES_MAX` (default 2, 0 turns this off).
+- MCP Code Mode runs scripts in a fresh sandbox in the standard Linux image.
+  Operators can turn the runtime off or configure access to external tools
+  and reviewed writes. Native MCP remains the default presentation.
+  Owners can [save reviewed scripts](docs/mcp-code-worker.md) as versioned
+  manual or scheduled flows when flow promotion is enabled.
 - New console, Preloop agent: the agent can now read what your role lets you
   read, and ask for any change you are allowed to make. Text written by other
   people or outside systems is labelled as outside content, secrets are masked

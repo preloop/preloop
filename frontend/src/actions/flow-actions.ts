@@ -13,6 +13,8 @@ import { defineActions, type ActionContext } from './registry';
 export interface FlowActionResource {
   id: string;
   name?: string;
+  agent_type?: string;
+  trigger_event_source?: string | null;
   /** False means paused: the flow exists but no trigger starts it. */
   is_enabled: boolean;
   /**
@@ -53,8 +55,19 @@ export interface FlowActionContext extends ActionContext {
   onEdit?: (flow: FlowActionResource) => void;
 }
 
-export function flowDetailUrl(flow: FlowActionResource): string {
-  return `/console/flows/${encodeURIComponent(flow.id)}`;
+export function manualStartAllowed(
+  flow: Pick<FlowActionResource, 'agent_type' | 'trigger_event_source'>
+): boolean {
+  return (
+    flow.agent_type !== 'mcp_code' || flow.trigger_event_source === 'manual'
+  );
+}
+
+export function flowDetailUrl(
+  flow: Pick<FlowActionResource, 'id' | 'agent_type'>
+): string {
+  const page = flow.agent_type === 'mcp_code' ? 'code-flows' : 'flows';
+  return `/console/${page}/${encodeURIComponent(flow.id)}`;
 }
 
 /**
@@ -98,13 +111,20 @@ export function flowActions(
         loading: busy,
         disabled: busy,
         available: (item) =>
-          item.is_enabled && !item.ci_only && !isRetiredFlow(item),
+          item.is_enabled &&
+          manualStartAllowed(item) &&
+          !item.ci_only &&
+          !isRetiredFlow(item),
         visibleWhenUnavailable: true,
         unavailableTooltip: isRetiredFlow(flow)
           ? 'Restore the flow before running it'
           : flow.ci_only
             ? ciOnlyRunTooltip(flow.id)
-            : 'Resume the flow before running it',
+            : !manualStartAllowed(flow)
+              ? 'Scheduled Code Mode flows run on their schedule'
+              : flow.agent_type === 'mcp_code'
+                ? 'Review and activate the version before running it'
+                : 'Resume the flow before running it',
         onClick: ctx.onRun ? () => ctx.onRun!(flow) : undefined,
       },
       {
@@ -123,7 +143,10 @@ export function flowActions(
         icon: 'pause-circle',
         variant: 'default',
         loading: busy,
-        available: (item) => item.is_enabled && !isRetiredFlow(item),
+        available: (item) =>
+          item.agent_type !== 'mcp_code' &&
+          item.is_enabled &&
+          !isRetiredFlow(item),
         onClick: ctx.onToggleEnabled
           ? () => ctx.onToggleEnabled!(flow)
           : undefined,
@@ -134,7 +157,10 @@ export function flowActions(
         icon: 'play-circle',
         variant: 'success',
         loading: busy,
-        available: (item) => !item.is_enabled && !isRetiredFlow(item),
+        available: (item) =>
+          item.agent_type !== 'mcp_code' &&
+          !item.is_enabled &&
+          !isRetiredFlow(item),
         onClick: ctx.onToggleEnabled
           ? () => ctx.onToggleEnabled!(flow)
           : undefined,

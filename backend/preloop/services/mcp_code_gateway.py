@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from fastmcp.tools import Tool, ToolResult
 from pydantic import ValidationError
 
+from preloop.services import mcp_code_pins as pins
 from preloop.services import mcp_code_worker as worker
 from preloop.services.mcp_code_catalog import (
     CodeEntry,
@@ -54,15 +55,19 @@ _LIMITS = {"calls": 16, "wall_seconds": 15, "result_bytes": 65536}
 
 
 def available() -> bool:
-    """Probe only on deployments with an explicit read allowlist."""
-    return (
-        bool(os.getenv("PRELOOP_CODE_READS") or os.getenv("PRELOOP_CODE_WRITES"))
-        and worker.worker_available()
-    )
+    """Probe the configured runtime independently of tenant authorization."""
+    return worker.worker_available()
 
 
 def routes(account: str) -> dict[tuple[str | None, str], str]:
-    """Resolve the operator-reviewed set of mutually shareable reads per tenant."""
+    """Explicit deployment policies replace the built-in read defaults entirely."""
+    if worker.runtime() not in {"local", "docker"}:
+        return {}
+    if (
+        "PRELOOP_CODE_READS" not in os.environ
+        and "PRELOOP_CODE_WRITES" not in os.environ
+    ):
+        return {(None, name): "read" for name in _BUILTINS}
     try:
         scopes = json.loads(os.getenv("PRELOOP_CODE_READS", "{}"))
         servers = scopes.get(str(account), {}) if isinstance(scopes, dict) else None
@@ -227,6 +232,7 @@ async def execute(
             if not entry or entry.effect != "read" or usage["calls"] > _LIMITS["calls"]:
                 failure = "denied"
                 raise PermissionError
+            pins.verify(entry)
             value = await send(entry, args, child)
             failure = None
             return value
@@ -264,6 +270,7 @@ async def execute(
         )
         if not entry or not entry.server_id:
             raise PermissionError
+        pins.verify(entry)
         policy.check(entry, args)
         validator = Draft202012Validator(entry.tool.parameters, registry=Registry())
         if not await asyncio.to_thread(validator.is_valid, args):
@@ -333,6 +340,12 @@ async def execute(
             usage["calls"] = changes.calls
 
     try:
+        required = pins.bindings(caller, request, limits)
+        if required:
+            async with fresh_code_caller(caller):
+                catalog = await gateway._code_catalog(routes(caller.account_id))
+                for tool_id in required:
+                    pins.verify(catalog.resolve(tool_id))
         if reviewed:
             result = await run_reviewed()
         else:

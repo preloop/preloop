@@ -606,6 +606,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
                     self.model.trigger_event_source,
                     self.model.trigger_event_types,
                     self.model.ai_model_id,
+                    self.model.config_revision,
                     self.model.agent_type,
                     self.model.is_enabled,
                     self.model.is_preset,
@@ -734,6 +735,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
                     self.model.name,
                     # Retirement matches dependents on this name too.
                     self.model.chat_alias,
+                    self.model.agent_type,
                     self.model.is_enabled,
                     self.model.is_preset,
                     self.model.retired_at,
@@ -858,6 +860,10 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Returns:
             The flow.
         """
+        if is_enabled and flow.agent_type == "mcp_code":
+            from fastapi import HTTPException
+
+            raise HTTPException(409, "Review this Code Mode version before activation.")
         if retired is True:
             flow.retired_at = datetime.now(timezone.utc)
             flow.retired_by = user_id
@@ -1322,6 +1328,13 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Returns:
             The created flow object.
         """
+        if (flow_in.agent_type or "").strip().lower() == "mcp_code":
+            from fastapi import HTTPException
+
+            from preloop.services.mcp_code_flows import CodeFlowCreate
+
+            if not isinstance(flow_in, CodeFlowCreate) or flow_in.is_enabled:
+                raise HTTPException(409, "Create a draft from a completed execution.")
         self.check_chat_alias(db, account_id, flow_in.chat_alias)
         db_flow = self.model(**flow_in.model_dump())
         if created_by_user_id is not None:
@@ -1373,6 +1386,13 @@ class CRUDFlow(CRUDBase[models.Flow]):
             raise ValueError(
                 "Remove pinned review configuration through owner administration first"
             )
+        if (
+            db_obj.agent_type == "mcp_code"
+            or (flow_in.agent_type or "").strip().lower() == "mcp_code"
+        ) and update_data != {"is_enabled": False}:
+            from fastapi import HTTPException
+
+            raise HTTPException(409, "Use the Code Mode draft and review controls.")
         previous_hook = db_obj.webhook_config or {}
         replacement_hook = update_data.get("webhook_config")
         if isinstance(previous_hook, dict) and isinstance(replacement_hook, dict):
