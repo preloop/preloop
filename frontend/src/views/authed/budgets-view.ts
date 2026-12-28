@@ -1395,6 +1395,7 @@ export class BudgetsView extends LitElement {
       <fieldset
         ?disabled=${this.busy}
         data-agent-form=${this.typed.restored ? nothing : this.selected ? 'budget.edit' : 'budget.set'}
+        data-agent-restored=${this.typed.restored ? (this.selected ? 'budget.edit' : 'budget.set') : nothing}
         data-agent-object=${this.selected?.id ?? nothing}
       >
         <div class="grid">

@@ -33,12 +33,14 @@ from preloop.models.crud import (
 )
 from preloop.plugins.account_hooks import VISIBLE_FLOW, filter_viewable
 from preloop.services import (
-    agent_choices,
-    agent_guide as guiding,
+    agent_draft,
     agent_openers,
     agent_setup,
+    agent_suggestions,
     agent_tool_text,
+    agent_verdict,
     capabilities,
+    public_issues,
     server_switches,
 )
 from preloop.services.agent_reads import scan_text
@@ -135,7 +137,6 @@ _ELSEWHERE = re.compile(
     re.I,
 )
 _SAVES = re.compile(r"\b(?:until|unless|nothing|saved?|not)\b", re.I)
-_EVERY = re.compile(r"\b(?:every|all|any)\s(?:\w+\s){0,2}calls?\b", re.I)
 PREPARED = "Here is what I have for you. You can go on from the card here."
 # GitHub's page for entering a sign-in code, and a code of the shape it uses.
 # A code a person enters there is only ever shown by Preloop's own publishing
@@ -298,19 +299,6 @@ def named(answer: str, spec: DestinationSpec) -> str:
     )
 
 
-def _breadth(answer: str, row: models.AgentGuideStep) -> str:
-    """Say that a rule draft covers every call, when the answer does not."""
-    left = row.fields.get("not_covered")
-    if row.destination != agent_choices.RULE or not isinstance(left, str):
-        return answer
-    said = []
-    if "condition" not in row.fields and not _EVERY.search(answer):
-        said.append("As drafted, this rule covers every call to the tool.")
-    if left != guiding.NO_CONDITION and left.casefold() not in answer.casefold():
-        said.append(f"Not in the draft: {left.rstrip('.')}.")
-    return "\n\n".join([answer, " ".join(said)]) if said else answer
-
-
 def _open_form(
     steps: list[models.AgentGuideStep], turn: int
 ) -> models.AgentGuideStep | None:
@@ -418,6 +406,42 @@ def _prepared(usage: dict[str, Any], guided: bool) -> bool:
     )
 
 
+def _offers_form(
+    db: Session,
+    row: models.FlowConversation,
+    message: models.FlowConversationMessage,
+) -> bool:
+    """Whether something beside this answer opens a form for the person."""
+    usage = message.agent_usage or {}
+    if _prepared(usage, False) or agent_openers.shown(usage):
+        return True
+    user = crud_user.get(db, id=row.owner_user_id)
+    return user is not None and bool(
+        agent_suggestions.suggest(message.text, agent_setup.permission_check(db, user))
+    )
+
+
+def _proposing(
+    text: str,
+    message: models.FlowConversationMessage,
+    usage: dict[str, Any],
+    form: models.AgentGuideStep | None,
+) -> str:
+    """Offer to propose the part of a request that Preloop does not cover."""
+    if not public_issues.enabled() or usage.get("proposals"):
+        return text
+    verdict = agent_verdict.settled(usage.get(agent_verdict.VERDICTS, []))
+    if verdict:
+        gone = verdict["served"] != "fully" and verdict["scope"] != "out"
+        if gone and verdict["issues_searched"]:
+            return agent_draft.offering(text, verdict.get("missing"))
+        return text
+    if form and form.turn == message.turn:
+        if part := agent_draft.asked_beyond(form, message.text):
+            return agent_draft.offering(text, part)
+    return text
+
+
 def checked(
     db: Session, row: models.FlowConversation, *, turn: int, answer: str, finished: bool
 ) -> Checked:
@@ -470,7 +494,11 @@ def checked(
     if form := _open_form(steps, turn):
         text = named(text, registry()[form.destination])
         if finished and form.turn == turn and text.strip():
-            text = _breadth(text, form)
+            text = agent_draft.true_to(text, form)
+    elif finished and not guided and not _offers_form(db, row, message):
+        text = agent_draft.unpromised(text)
+    if finished and text.strip():
+        text = _proposing(text, message, usage, form)
     # What only claimed that a form is open leaves the card to say it.
     dropped += shown != brief
     # A short answer stands without its notes. Notes alone are no answer.

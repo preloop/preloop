@@ -126,6 +126,22 @@ describe('Steps the console draws', () => {
     expect(root.querySelector('a')).to.equal(null);
   });
 
+  it('names every part the server found empty, and only short text', () => {
+    const [invite] = checkGuide(
+      guide([
+        step({
+          destination: 'draft.person.invite',
+          fields: [],
+          withheld: ['an email address'],
+          left: ['the email address', 'the role', 7, 'x'.repeat(81)],
+        }),
+      ])
+    )!.steps;
+    expect(leftToThePerson(invite)).to.equal(
+      'Left for you: the email address and the role.'
+    );
+  });
+
   it('says that GitHub is left and returned to, and nothing of tokens', async () => {
     const github = checkGuide(
       guide([step({ destination: 'draft.github.connect', fields: [] })])

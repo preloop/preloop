@@ -40,6 +40,7 @@ from preloop.plugins.account_hooks import (
 from preloop.services import (
     action_inverse,
     agent_choices,
+    agent_draft,
     agent_guide,
     agent_openers,
     agent_setup,
@@ -139,6 +140,8 @@ class PanelStep(BaseModel):
     withheld: list[str]
     # What the agent never fills on this form.
     never: str | None
+    # Everything the person still enters or decides there, from the draft.
+    left: list[str] = Field(default_factory=list)
     # The agent's words, shown as plain text beside the card.
     sentence: str
     # The done line, for example "Tracker added: Support".
@@ -444,6 +447,7 @@ def _guide(
                 ],
                 withheld=row.withheld,
                 never=spec.never,
+                left=agent_draft.left(row),
                 sentence=row.sentence,
                 line=agent_guide.line(row) if row.state == "done" else None,
                 position=row.position + 1,
@@ -670,7 +674,7 @@ def conversation_events(
     )
     # The same holds for a run that failed later and could not report it.
     failure = (
-        "The agent could not start this turn. Ask again."
+        flow_conversations.start_failure(db, thread)
         if failed_start
         else flow_conversations.failed_run(db, thread)
     )

@@ -158,7 +158,7 @@ class Chat:
     def __init__(self, fx: Fixture, model: models.AIModel, provider: Provider) -> None:
         """Start the conversation and mint its runtime credential."""
         self.fx, self.model, self.provider = fx, model, provider
-        self.bind(fx.start("Help me"))
+        self.bind(fx.start("Which agents run here?"))
         fx.db.commit()
 
     def bind(self, row: models.FlowConversation) -> None:
@@ -176,7 +176,9 @@ class Chat:
             owner_user_id=str(self.row.owner_user_id),
         )
 
-    def body(self, text: str = "Help me", **fields: Any) -> dict[str, Any]:
+    def body(
+        self, text: str = "Which agents run here?", **fields: Any
+    ) -> dict[str, Any]:
         """Build a streaming request as the pinned client sends it."""
         return {
             "model": agent.effective_gateway_alias(self.model),
@@ -187,7 +189,7 @@ class Chat:
             **fields,
         }
 
-    def ask(self, text: str = "Help me", **fields: Any) -> Any:
+    def ask(self, text: str = "Which agents run here?", **fields: Any) -> Any:
         """Send one model request through the real route."""
         return self.fx.client.post(
             PATH,
@@ -578,7 +580,7 @@ def test_workspace_without_a_message_holds_nothing(chat: Chat) -> None:
     assert not chat.provider.bodies and not chat.holds()
     first = {
         **body,
-        "message": "Help me",
+        "message": "Which agents run here?",
         "request_id": str(uuid4()),
         "workspace_id": str(row.id),
     }
@@ -671,7 +673,7 @@ def test_unfinished_hold_expires_and_can_still_settle(
     assert (Decimal(state["spent_usd"]), Decimal(state["reserved_usd"])) == (0, amount)
     # Send says so too.
     send = {
-        "message": "Help me",
+        "message": "Which agents run here?",
         "request_id": str(uuid4()),
         "model_id": str(chat.model.id),
     }
@@ -702,7 +704,7 @@ def test_other_request_shapes_end_their_hold(
     assert chat.ask(stream=False, stream_options=None).is_server_error
     assert len(chat.holds()) == 3 and chat.totals() == (0, 0)
     assert all(body["max_tokens"] == 8192 for body in chat.provider.bodies)
-    embedding = {"model": chat.body()["model"], "input": "Help me"}
+    embedding = {"model": chat.body()["model"], "input": "Which agents run here?"}
     headers = {"Authorization": f"Bearer {chat.token}"}
     chat.provider.script = [400, "hang"]
     path = "/openai/v1/embeddings"
@@ -755,7 +757,9 @@ def test_failed_turn_leaves_room_for_the_next(chat: Chat) -> None:
     """Two requests open together, one fails, and the person can go on."""
     chat.provider.script = [503, 503, 503]
     with ThreadPoolExecutor(2) as pool:
-        opening = pool.map(chat.ask, ["Name this conversation", "Help me"])
+        opening = pool.map(
+            chat.ask, ["Name this conversation", "Which agents run here?"]
+        )
         statuses = [answer.status_code for answer in opening]
     # Neither is refused because of the other.
     assert 429 not in statuses and len(statuses) == 2
@@ -798,7 +802,7 @@ def test_full_day_is_refused_before_and_after_send(chat: Chat) -> None:
     body = {
         "request_id": str(uuid4()),
         "model_id": str(chat.model.id),
-        "message": "Help me",
+        "message": "Which agents run here?",
     }
     refused = chat.fx.client.post("/api/v1/agent/conversations", json=body)
     assert refused.status_code == 403
@@ -886,7 +890,7 @@ def test_long_first_message_the_day_cannot_fund_starts_nothing(chat: Chat) -> No
     # Neither a conversation nor a reading of the message was paid for.
     assert db.scalar(select(func.count(models.FlowConversation.id))) == rows
     assert len(chat.holds()) == 1
-    assert start("Help me").status_code == 200
+    assert start("Which agents run here?").status_code == 200
 
 
 def test_long_answer_counts_toward_the_next_request(chat: Chat) -> None:
@@ -976,7 +980,10 @@ def test_last_request_of_a_turn_is_its_answer(chat: Chat) -> None:
     assert chat.ask(tools=[tool]).status_code == 200
     for sent in chat.provider.bodies[-2:]:
         assert sent["tool_choice"] == "none" and sent["tools"] == [tool]
-        assert [m["content"] for m in sent["messages"]] == ["Help me", budget.LAST_STEP]
+        assert [m["content"] for m in sent["messages"]] == [
+            "Which agents run here?",
+            budget.LAST_STEP,
+        ]
     refused = chat.ask(tools=[tool])
     assert refused.is_client_error
     assert "limit of model requests" in refused.json()["error"]["message"]
@@ -1012,7 +1019,7 @@ def test_run_that_dies_silently_is_shown_as_failed(chat: Chat) -> None:
     assert [m["status"] for m in sent.json()["messages"]] == ["failed", "pending"]
     db.expire_all()
     told = agent_guide.history(db, db.get(models.FlowConversation, chat.row.id))
-    assert "Person: Help me\n\nYou: (no answer)" in told
+    assert "Person: Which agents run here?\n\nYou: (no answer)" in told
     assert "And now?" not in told
 
 

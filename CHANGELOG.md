@@ -713,6 +713,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preloop agent: a greeting is answered at once with the best next step for
+  the account, while a workspace starts for the question after it. An opening
+  request comes with what Preloop already has for it, so the agent needs fewer
+  lookups before it answers.
+- Preloop agent: a question sent while a workspace is closing or changing is
+  answered by the next workspace. A question that cannot be answered says why
+  and what to do.
+- Preloop agent: a rule draft carries the tool and the condition the request
+  names. The card and the answer list every required field that is still empty,
+  taken from the draft itself, and an answer no longer promises a form that is
+  not there. A form that comes back with its own draft after a reload is no
+  longer called closed.
+- Preloop agent: when Preloop covers only part of a request, the agent always
+  offers to propose the missing part, and buttons for unrelated features are
+  left out.
 - `owner_username` and the other `*_username` fields of the API, exports and
   webhooks carry the username again. For a short time they carried the name a
   person can edit, so an owner filter on Agents found nothing and an access rule

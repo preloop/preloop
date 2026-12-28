@@ -1893,6 +1893,7 @@ export class WriteRule extends LitElement {
         : nothing;
     const content = html`<div
       data-agent-form=${this.edit || this.caseId || this.draft.restored ? nothing : 'rule.create'}
+      data-agent-restored=${!this.edit && !this.caseId && this.draft.restored ? 'rule.create' : nothing}
       class="sheet"
       ?inert=${this.saving || this.settingPending}
       @setting-pending=${(e: CustomEvent<boolean>) => (this.settingPending = e.detail)}

@@ -3543,15 +3543,14 @@ def test_a_rule_that_needs_a_classifier_stops_the_reading(
     )
 
 
-@pytest.mark.parametrize("refusal", ["model", "limit", "saving"])
+@pytest.mark.parametrize("refusal", ["model", "limit"])
 def test_a_send_that_is_refused_costs_no_reading(
     desk: Desk, monkeypatch: pytest.MonkeyPatch, refusal: str
 ) -> None:
     """Request reading: a send that will be refused is not read first.
 
-    Refused for a model other than the one the panel showed, refused because
-    the conversation's previous run used up its wall-clock limit, and
-    refused while the conversation is saving its checkpoint.
+    Refused for a model other than the one the panel showed, and refused
+    because the conversation's previous run used up its wall-clock limit.
     """
     _deployment_pays(desk)
     _flow(desk.rig)
@@ -3581,11 +3580,6 @@ def test_a_send_that_is_refused_costs_no_reading(
         )
         host.timeout_seconds = 60
         desk.rig.db.flush()
-    if refusal == "saving":
-        row.idle_deadline = (datetime.now(UTC) - timedelta(minutes=1)).replace(
-            tzinfo=None
-        )
-        desk.rig.db.flush()
     seen = _reader(
         monkeypatch, {"kind": "change", "changes": [_change("flow.pause", "Review")]}
     )
@@ -3600,8 +3594,6 @@ def test_a_send_that_is_refused_costs_no_reading(
     assert refused.status_code in {403, 404, 409}, refused.text
     if refusal == "limit":
         assert refused.status_code == 409 and "wall-clock" in refused.text
-    if refusal == "saving":
-        assert refused.status_code == 409 and "checkpoint" in refused.text
     assert seen == []
     after = ledger.day_totals(desk.rig.db, desk.rig.user.account_id, desk.rig.user.id)
     assert after == before

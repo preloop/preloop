@@ -68,6 +68,7 @@ export function renderDestinations(destinations) {
       // What it chooses from. The query parameter stays with the console.
       if (field.pick) lines.push(`        pick: ${field.pick.kind}`);
       if (field.required) lines.push('        required: true');
+      if (field.left) lines.push(`        left: ${quote(field.left)}`);
       if (field.choices) {
         lines.push('        choices:');
         for (const [value, words] of Object.entries(field.choices))

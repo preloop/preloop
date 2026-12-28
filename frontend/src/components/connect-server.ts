@@ -1286,6 +1286,7 @@ export class ConnectServer extends MCPServerForm {
     ][this.step];
     return html`<sl-dialog
       data-agent-form=${this.server || this.draft.restored ? nothing : 'server.connect'}
+      data-agent-restored=${!this.server && this.draft.restored ? 'server.connect' : nothing}
       open
       data-console-form
       label="Connect a server"

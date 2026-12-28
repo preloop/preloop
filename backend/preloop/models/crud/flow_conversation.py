@@ -26,6 +26,15 @@ from preloop.services.conversation_progress import Activity, working_notice
 
 # Set on a turn whose answer the server wrote in place of the model's.
 REPLACED = "replaced"
+# Set on a turn the server answered itself, so no workspace has seen it.
+SERVED = "served"
+# Set on a turn whose workspace has to be told about the turns before it.
+EARLIER = "earlier"
+WAITING = "Waiting for you. The container will stop after the idle timeout."
+#: The conversation is answered and its workspace is still on the way.
+COMING = "Waiting for you. A workspace is starting for your next message."
+#: The conversation is answered and no workspace was started for it.
+NO_WORKSPACE = "Waiting for you. A workspace starts with your next message."
 
 
 def _matching_execution() -> ColumnElement[bool]:
@@ -598,10 +607,13 @@ def claim_warm(
     broker_session: str | None,
     intent: dict[str, object] | None,
     usage: dict[str, Any] | None = None,
+    answer: str = "",
 ) -> None:
     """Turn a waiting workspace into a conversation with its first turn.
 
     The caller holds the row lock, so an idle stop and a Send cannot both win.
+    With an ``answer`` the server already answered, and the workspace waits for
+    the message after it.
     """
     from .session_binding import bind_run
 
@@ -624,7 +636,51 @@ def claim_warm(
         row.notice = "Starting your conversation."
     db.flush()
     bind_run(db, row.account_id, str(row.execution_id))
+    if answer:
+        serve(db, row, answer)
+        await_next(db, row, ready=ready)
     db.commit()
+
+
+def serve(db: Session, row: models.FlowConversation, answer: str) -> None:
+    """Answer the turn just admitted with the server's own words, uncommitted.
+
+    No model is asked and no workspace has to run for it. The caller holds the
+    row lock and decides whether a workspace starts for the next message.
+
+    Args:
+        db: Database session.
+        row: The conversation, whose latest turn is still pending.
+        answer: What the person reads.
+    """
+    message = _turn(db, row.id, row.turns, lock=False)
+    assert message is not None
+    message.answer, message.status = answer, "completed"
+    message.agent_usage = {**(message.agent_usage or {}), SERVED: True}
+    row.broker_session = None
+    row.state, row.notice, row.idle_deadline = "stopped", NO_WORKSPACE, None
+    db.flush()
+
+
+def await_next(
+    db: Session, row: models.FlowConversation, *, ready: bool = False
+) -> None:
+    """Let a workspace wait for the message after a served turn. Commits."""
+    save(
+        db,
+        row,
+        state="waiting",
+        notice=WAITING if ready else COMING,
+        idle_deadline=datetime.now(UTC) + timedelta(seconds=row.idle_timeout_seconds),
+    )
+
+
+def served_only(db: Session, row: models.FlowConversation) -> bool:
+    """Whether the server answered every turn so far, so no model saw one.
+
+    Only the first turn is ever served, so more turns settle it unread.
+    """
+    return row.turns == 1 and turn_usage(db, row.id, 1).get(SERVED) is True
 
 
 def bind_execution(
@@ -712,14 +768,29 @@ TURN_FAILURES = {
 def restartable(row: models.FlowConversation) -> bool:
     """Whether a private conversation without a workspace takes a new message.
 
-    Only the turn failed. A conversation that ended or used up its own limits
-    stays closed.
+    Only the turn failed, or the workspace is closing. A conversation that
+    ended or used up its own limits stays closed.
     """
     return (
-        row.state in {"stopped", "failed"}
+        (row.state in {"stopped", "failed"} or closing(row))
         and not row.end_requested
         and row.stop_reason != "limit"
         and row.turns < row.max_turns
+    )
+
+
+def closing(row: models.FlowConversation, now: datetime | None = None) -> bool:
+    """Whether the workspace of an answered conversation is shutting down.
+
+    Its idle time is over, or it made room for another conversation. It takes
+    no more messages and may not have saved its work yet.
+    """
+    due = row.idle_deadline
+    return (
+        row.state == "waiting"
+        and not row.end_requested
+        and due is not None
+        and due.replace(tzinfo=UTC) <= (now or datetime.now(UTC))
     )
 
 
@@ -775,7 +846,7 @@ def refuse_unstarted(db: Session, row: models.FlowConversation, reason: str) -> 
     Returns:
         False when a worker already has its run, which then reports itself.
     """
-    if not _withdraw_run(db, row):
+    if not withdraw_run(db, row):
         return False
     fail_open_turn(db, row)
     earlier = _turn(db, row.id, row.turns - 1, lock=False)
@@ -845,13 +916,13 @@ def stop_turn(db: Session, row: models.FlowConversation) -> bool:
     message.status = STOPPING
     close_holds(db, row)
     row.broker_session = None
-    if _withdraw_run(db, row):
+    if withdraw_run(db, row):
         _settle_unstarted(db, row, message)
     db.commit()
     return True
 
 
-def _withdraw_run(db: Session, row: models.FlowConversation) -> bool:
+def withdraw_run(db: Session, row: models.FlowConversation) -> bool:
     """Stop this turn's run if no worker has taken it, for example in a queue.
 
     The row lock decides against a worker that takes the run at this moment:
@@ -987,9 +1058,7 @@ def runtime_turn(
         else:
             row.state = "waiting"
             if not error:
-                row.notice = (
-                    "Waiting for you. The container will stop after the idle timeout."
-                )
+                row.notice = WAITING
             row.idle_deadline = datetime.now(UTC) + timedelta(
                 seconds=row.idle_timeout_seconds
             )
@@ -1009,6 +1078,39 @@ def executions(db: Session, conversation_id: UUID) -> list[UUID]:
         .order_by(func.min(models.FlowConversationMessage.turn))
         .all()
     ]
+
+
+def earlier_execution(
+    db: Session, row: models.FlowConversation, execution_id: UUID
+) -> models.FlowExecution | None:
+    """Load the run of an earlier turn of an already authorized conversation.
+
+    A conversation points to its newest run only, so the run that saved a
+    checkpoint is found by the turn it answered.
+
+    Args:
+        db: Session to read with.
+        row: The conversation.
+        execution_id: The run that answered one of its turns.
+
+    Returns:
+        The run, or None when it answered no turn here or its flow is another.
+    """
+    message, run = models.FlowConversationMessage, models.FlowExecution
+    return db.scalar(
+        select(run)
+        .where(
+            run.id == execution_id,
+            run.flow_id == row.flow_id,
+            select(message.id)
+            .where(
+                message.conversation_id == row.id,
+                message.execution_id == run.id,
+            )
+            .exists(),
+        )
+        .execution_options(populate_existing=True)
+    )
 
 
 def turn_window(

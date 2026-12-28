@@ -43,6 +43,9 @@ class DestinationField(BaseModel):
     pick: PickKind | None = None
     # The form has nothing to open without this value.
     required: bool = False
+    # What the card calls it while the draft leaves it empty and the form
+    # needs it.
+    left: str | None = None
 
 
 class DestinationSpec(BaseModel):

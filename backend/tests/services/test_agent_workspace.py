@@ -213,12 +213,12 @@ def test_the_first_message_is_read_for_its_workspace(
 
 
 def test_a_greeting_gets_its_card_in_a_claimed_workspace(ready: Fixture) -> None:
-    """The next steps and the account's facts are those of any first message."""
+    """The next steps are those of any first message, and it stays for the next."""
     workspace = prepare(ready)
     assert send(ready, workspace, message="hi").status_code == 200
     row = row_of(ready, workspace)
-    sent = conversations.runtime_poll(row=row, db=ready.db)["message"]
-    assert sent.endswith("The person's message:\n\nhi")
+    assert row.state == "waiting"
+    assert conversations.runtime_poll(row=row, db=ready.db)["message"] is None
     fresh = send(ready, None, message="hi").json()["id"]
     claimed, other = (
         agent_openers.shown(threads.messages(ready.db, identity)[0].agent_usage)

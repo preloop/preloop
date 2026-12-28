@@ -769,6 +769,76 @@ test('a rule says what it leaves out, and is kept or replaced by the next form',
   await close();
 });
 
+test('a card names every field the form still needs', async ({ browser }) => {
+  const { page, close } = await open(
+    browser,
+    conversation([
+      step(
+        1,
+        'draft.budget.set',
+        { applies_to: 'account' },
+        { left: ['the limit', 'the period', 'the effect'] }
+      ),
+    ])
+  );
+  const card = page.getByTestId('agent-step-card');
+  await expect(card).toBeInViewport({ ratio: 1 });
+  await shot(page, 'left');
+  await expect(card).toContainText('the limit, the period and the effect');
+  await close();
+});
+
+test('a form that brought back its own draft is not called closed', async ({
+  browser,
+}) => {
+  const { page, world, close } = await open(
+    browser,
+    conversation([
+      step(
+        1,
+        'draft.budget.edit',
+        { budget: 'Account, monthly', limit_usd: '50', warn_usd: '40' },
+        { chosen: { budget: BUDGET.id } }
+      ),
+    ]),
+    WIDE,
+    {
+      '/api/v1/budget/page': { items: [BUDGET], next_cursor: null },
+      '/api/v1/budget/count': { matched: 1, total: 1 },
+    }
+  );
+  // The console keeps a draft only for a token that says whose it is.
+  await page.addInitScript(() => {
+    const claims = btoa(JSON.stringify({ sub: 'example-person' }));
+    localStorage.setItem('accessToken', `synthetic.${claims}.token`);
+  });
+  await page.reload();
+  await expect(page.getByTestId('agent-step-open')).toBeVisible();
+  world.writes.length = 0;
+  await page.getByTestId('agent-step-open').click();
+  await expect
+    .poll(() => value(page, 'budget.edit', 'limit_usd'))
+    .toContain('50');
+  // The person goes on typing, so the page keeps the draft as theirs.
+  await form(page, 'budget.edit')
+    .locator('input[data-agent-field="limit_usd"]')
+    .fill('60');
+  await page.reload();
+  const limit = page.locator(
+    'budgets-view input[data-agent-field="limit_usd"]'
+  );
+  await expect(limit).toHaveValue('60');
+  // The panel waits 10 seconds for a form before it calls it closed.
+  await page.waitForTimeout(10_500);
+  await shot(page, 'restored');
+  await expect(
+    page.getByText('The form closed when the page reloaded')
+  ).toHaveCount(0);
+  await expect(limit).toHaveValue('60');
+  expect(world.writes).toEqual([]);
+  await close();
+});
+
 /** A verdict as the server writes it. */
 const verdict = (card: Record<string, unknown>) => ({
   verdicts: [

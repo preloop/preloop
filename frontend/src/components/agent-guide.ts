@@ -35,6 +35,8 @@ export interface AgentStep {
   /** Ids of the objects the fields name. */
   chosen: Record<string, string>;
   withheld: string[];
+  /** What the server found still empty or never filled, in its own words. */
+  left: string[];
   /** The agent's words. Plain text, beside the card, never inside it. */
   sentence: string;
   /** The server's line once the step is done. */
@@ -56,6 +58,7 @@ export interface AgentGuide {
 }
 
 const MAX_STEPS = 5;
+const MAX_LEFT = 12;
 
 function line(value: unknown, max: number): string {
   return typeof value === 'string' && value.length <= max ? value.trim() : '';
@@ -98,6 +101,9 @@ function checkStep(raw: unknown): AgentStep | null {
     fields,
     chosen,
     withheld: withheld as string[],
+    left: (Array.isArray(item.left) ? item.left.slice(0, MAX_LEFT) : [])
+      .map((part) => line(part, 80))
+      .filter(Boolean),
     sentence: line(item.sentence, 1000),
     line: done,
     position: position as number,
@@ -144,12 +150,12 @@ export function stepSuggestion(
   };
 }
 
-/** "the token and the server address" and typed values, as one sentence. */
+/** Every empty field the form needs and what it never fills, as one sentence. */
 export function leftToThePerson(step: AgentStep): string {
   const never = destinationFor(step.destination)?.never;
-  const parts = [never, ...step.withheld].filter(
-    (part): part is string => !!part
-  );
+  const parts = step.left.length
+    ? step.left
+    : [never, ...step.withheld].filter((part): part is string => !!part);
   if (!parts.length) return '';
   const words =
     parts.length === 1

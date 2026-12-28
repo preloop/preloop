@@ -2212,6 +2212,49 @@ describe('Preloop agent panel', () => {
         expect(after.textContent).to.contain('Filled by Preloop agent');
       });
 
+      it('knows a form that came back with its own draft', async () => {
+        snapshot = guided([step()]);
+        const el = await withCard();
+        const before = trackerForm();
+        inStep(el, 'agent-step-open')!.click();
+        await waitUntil(() => opens.length === 1);
+        await waitUntil(() =>
+          sessionStorage.getItem('preloop-agent-thread')?.includes(FIRST)
+        );
+        before.remove();
+        const after = trackerForm('Edited name');
+        delete after.dataset.agentForm;
+        after.dataset.agentRestored = 'tracker.connect';
+        const again = await reload(el);
+        await waitUntil(() => again.events !== null);
+        await again.show();
+        await waitUntil(() =>
+          inStep(again, 'agent-step-open')?.textContent?.includes('Open again')
+        );
+        expect(again.shadowRoot!.textContent).not.to.contain('The form closed');
+        // What the person had in it is theirs.
+        expect(after.querySelector('input')!.value).to.equal('Edited name');
+        expect(after.textContent).not.to.contain('Filled by Preloop agent');
+        // Its own step leads to it. It is not another form in the way.
+        const dialog = Object.assign(document.createElement('sl-dialog'), {
+          open: true,
+        });
+        dialog.setAttribute('data-test-dialog', '');
+        after.replaceWith(dialog);
+        dialog.append(after);
+        const asked = opens.length;
+        inStep(again, 'agent-step-open')!.click();
+        await waitUntil(() =>
+          after.querySelector('[data-agent-field]')!.matches(':focus-within')
+        );
+        expect(q(again, '[data-testid=agent-blocked-offer]')).to.equal(null);
+        expect(opens.length).to.equal(asked);
+        expect(after.querySelector('input')!.value).to.equal('Edited name');
+        dialog.remove();
+        await again.show();
+        await waitUntil(() => inStep(again, 'agent-step-closed'));
+      });
+
       it('says so when a reload lost the form', async () => {
         snapshot = guided([step()]);
         const el = await withCard();

@@ -1112,7 +1112,9 @@ sentence that the draft covers every call. A rule draft without a condition
 always carries the note, and the answer says the same.
 
 `next`, `last` and `steps` in the console's list are the form's own buttons and
-its number of steps. The agent gets them with each step it proposes, the card
+its number of steps. A field with `left` is one the form cannot be saved without,
+or whose default is wide; while the draft has no value for it, the card names it
+with those words. The agent gets all of this with each step it proposes, the card
 shows what saves, and the answer check replaces an invented button name.
 
 When the panel stays beside the page (1440 pixels and wider), the form an answer
@@ -1121,7 +1123,10 @@ is open, the panel says so at once and offers to keep it or replace it. If it is
 the same form, the values go into it. Elsewhere the card's button opens it, unless the person asked
 to go there. The person always presses the final button. The tab keeps the id of
 the step whose form is open, never a value: after a reload the proposed values go
-into the form again, or the panel says that the form closed. When the person
+into the form again, or the panel says that the form closed. A form that brings
+back the person's own draft names itself in `data-agent-restored`, and nothing is
+filled into it. Its own step leads back to it; another draft for the same form
+asks first whether to replace it. When the person
 closes the form, the card says that no change was recorded.
 
 A step is
@@ -1144,9 +1149,16 @@ flows by shipped preset. Counts use the same scopes as Home
 (`models/crud/account_inventory.py`), and the facts say what is counted when a
 list also holds decommissioned agents or presets. Names and text that members
 type are left out, and so is a repository path that is not made of ordinary path
-characters. A greeting, or a
-question about what Preloop can do, also shows the steps as a card before the
-model answers. If the account cannot be read, the turn goes on without them.
+characters. A question about what Preloop can do also shows the steps as a card
+before the model answers. If the account cannot be read, the turn goes on without
+them.
+
+A first message that is only a greeting, "help" or "what can you do" is answered
+by the server from those steps, with the card, in the same request. No model is asked.
+A workspace starts behind the answer under the rules for a waiting workspace
+below, and the first real question goes to it together with the account's facts
+and the earlier turn. Any other first message is searched against the
+capabilities beforehand, so the agent can settle and guide in one step.
 
 Each final answer is checked before it is shown (`services/agent_answer.py`).
 Sentences that name an operation, a tool or the agent's own permissions are
@@ -1155,7 +1167,12 @@ console knows that. Notes about looking something up are left out, except for on
 line while nothing else is written yet. A request to pause or resume a flow that
 names none is always answered by the server with the flows it can apply to. When
 nothing useful is left, the server writes the answer: the flows
-the person can pause or resume, or where in the console to go on. The next turn
+the person can pause or resume, or where in the console to go on. What an answer
+says about a draft is held against the stored step (`services/agent_draft.py`):
+the fields that are still empty come from it, a sentence it contradicts is
+dropped, and a form is promised only when something beside the answer opens it.
+When part of a request is not covered and proposals are enabled, the answer
+always ends with the offer to propose that part. The next turn
 tells the agent what the person read.
 
 Every console action, destination, documentation page and API area needs a home
@@ -1258,6 +1275,13 @@ A turn whose run no worker has taken, for example one held back at the account's
 limit, has no runtime to ask. Its run is stopped in the same transaction and
 never starts. A conversation with an earlier run goes back to that run's
 checkpoint; one that never started ends.
+
+A workspace that is closing takes no more messages. A message sent then starts
+the next workspace, which reads the earlier turns from the conversation. The same
+happens when a saved checkpoint expired between Send and the start. Only the
+private agent starts anew; a shared conversation still fails, because its
+workspace holds work nobody else has. When a run cannot start, the panel says
+what the person can do about it, chosen by the run's failure category.
 
 A runtime takes one prompt at a time. A message sent during a turn is therefore
 queued in the panel, shown as waiting, and sent when the turn ends. The queue is

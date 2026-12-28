@@ -2250,6 +2250,7 @@ export class ReviewSetup extends LitElement {
           ][this.step]!();
     return html`<section
       data-agent-form=${this.draftNote ? nothing : 'review.setup'}
+      data-agent-restored=${this.draftNote ? 'review.setup' : nothing}
       class=${this.loading ? 'sheet loading' : this.step === 2 ? 'sheet confirm' : 'sheet'}
       aria-labelledby="review-title"
     >

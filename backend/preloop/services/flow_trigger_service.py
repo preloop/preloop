@@ -4148,10 +4148,17 @@ class FlowTriggerService:
                     await run_db_off_loop(
                         lambda: agent.require_admission(self.db, owner, flow.id)
                     )
-            if conversation.turns:
-                turn = conversations.messages(
-                    self.db, conversation.id, after=conversation.turns - 1, limit=1
-                )[0]
+            turn = next(
+                iter(
+                    conversations.messages(
+                        self.db, conversation.id, after=conversation.turns - 1, limit=1
+                    )
+                    if conversation.turns
+                    else ()
+                ),
+                None,
+            )
+            if turn is not None and turn.status != "completed":
                 first_message = agent_guide.message(turn.text, turn.agent_usage)
                 if builtin and "_resume" not in trigger_details:
                     first_message = (
