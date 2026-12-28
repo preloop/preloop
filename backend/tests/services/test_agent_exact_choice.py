@@ -337,9 +337,13 @@ def test_the_first_message_counts_what_home_lists(
 ) -> None:
     """Home's agents and flows are the agent's, and the rest is explained."""
     db, user = desk.rig.db, desk.rig.user
+    other = models.Account(organization_name="Another example", is_active=True)
+    db.add(other)
+    db.flush()
+    foreign_agent = _agent(desk, account_id=other.id)
+    retired = _agent(desk)
     _agent(desk)
-    _agent(desk)
-    db.scalars(select(models.ManagedAgent)).first().lifecycle_state = "decommissioned"
+    retired.lifecycle_state = "decommissioned"
     _flow(desk.rig, "Nightly triage")
     own = _flow(desk.rig, "Our own preset")
     own.is_preset = True
@@ -355,6 +359,7 @@ def test_the_first_message_counts_what_home_lists(
     assert home["agents"] == len(account_inventory.agents(db, user, None)) == 2
     assert home["flows"] == len(account_inventory.flows(db, user))
     assert account_inventory.in_use(db, user, None) == (1, 1)
+    assert foreign_agent.lifecycle_state == "active"
     _open(desk, "How many agents and flows do we have?")
     sent = _sent(desk)
     assert "Agents connected: 1 (Claude Code 1). Home lists 2, with 1 " in sent

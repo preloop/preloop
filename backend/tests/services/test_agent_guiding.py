@@ -9,7 +9,7 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -494,13 +494,18 @@ async def test_a_form_finished_in_time_counts_when_the_panel_is_read_late(
             _step("draft.tracker.connect"),
         ],
     )
+    since = datetime.now(UTC).replace(tzinfo=None)
     _record(desk, "tracker", "Support")
     # Both were offered 31 minutes ago, and the form was saved a minute later.
     now = datetime.now(UTC)
     for row in _rows(desk):
         row.offered_at = now - timedelta(minutes=31)
     record = desk.rig.db.scalars(
-        select(models.AuditLog).where(models.AuditLog.resource_id == "tracker")
+        select(models.AuditLog).where(
+            models.AuditLog.account_id == desk.rig.user.account_id,
+            models.AuditLog.timestamp >= since,
+            models.AuditLog.resource_id == "tracker",
+        )
     ).one()
     record.timestamp = (now - timedelta(minutes=30)).replace(tzinfo=None)
     desk.rig.db.commit()
@@ -1095,9 +1100,14 @@ async def test_verdict_leaves_a_record_with_its_capabilities(
 ) -> None:
     """A wrong not found can be measured later from the audit log."""
     _open(desk, "Can Preloop record my phone calls?")
+    since = datetime.now(UTC).replace(tzinfo=None)
     await _not_found(desk)
     record = desk.rig.db.scalars(
-        select(models.AuditLog).where(models.AuditLog.action == "agent_verdict")
+        select(models.AuditLog).where(
+            models.AuditLog.account_id == desk.rig.user.account_id,
+            models.AuditLog.timestamp >= since,
+            models.AuditLog.action == "agent_verdict",
+        )
     ).one()
     assert record.details["served"] == "not_found"
     assert record.user_id == desk.rig.user.id
@@ -1203,20 +1213,25 @@ DEAD_END = (
 )
 
 
-def _agent(desk: Desk, name: str = "private-agent-name") -> None:  # noqa: F811
-    """Connect one agent whose name a member chose."""
-    desk.rig.db.add(
-        models.ManagedAgent(
-            account_id=desk.rig.user.account_id,
-            agent_kind="claude_code",
-            session_source_type="claude_code",
-            session_source_id=str(uuid4()),
-            display_name=name,
-            lifecycle_updated_at=datetime.now(UTC),
-            last_seen_at=datetime.now(UTC),
-        )
+def _agent(
+    desk: Desk,  # noqa: F811
+    name: str = "private-agent-name",
+    *,
+    account_id: UUID | None = None,
+) -> models.ManagedAgent:
+    """Connect and return an agent for the given account or the test user's."""
+    agent = models.ManagedAgent(
+        account_id=account_id or desk.rig.user.account_id,
+        agent_kind="claude_code",
+        session_source_type="claude_code",
+        session_source_id=str(uuid4()),
+        display_name=name,
+        lifecycle_updated_at=datetime.now(UTC),
+        last_seen_at=datetime.now(UTC),
     )
+    desk.rig.db.add(agent)
     desk.rig.db.commit()
+    return agent
 
 
 def _spend(desk: Desk, usd: float) -> None:  # noqa: F811
