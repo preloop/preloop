@@ -1664,6 +1664,8 @@ describe('CostView', () => {
     const allowance = element.shadowRoot!.querySelector('hosted-allowance')!;
     expect(allowance.hasAttribute('compact')).to.equal(true);
     expect(allowance.closest('.side-column')).to.exist;
+    // A crossed line is told above everything, in the classic layout too.
+    expect(element.shadowRoot!.querySelector('allowance-notice')).to.exist;
     // The old strip and its extra summary request are gone.
     expect(
       fetchStub

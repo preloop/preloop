@@ -1495,6 +1495,25 @@ export class InboxNotice extends LitElement {
     });
   }
 
+  private renderAllowance(): unknown {
+    const e = this.evidence;
+    const ways = (e.ways ?? []) as { label: string; path: string }[];
+    return this.notice({
+      text: this.row.detail,
+      details: html`<p>${e.at_limit} ${e.renewal}</p>`,
+      primary: html`${ways.map(
+        (way) =>
+          html`<sl-button size="small" href=${consoleHref(way.path)}
+            >${way.label}</sl-button
+          >`
+      )}`,
+      evidence: {
+        href: consoleHref('/console/spend/allowance'),
+        label: 'See where it went',
+      },
+    });
+  }
+
   private renderPolicy(): unknown {
     const e = this.evidence;
     const count = Number(e.count ?? 0);
@@ -2030,6 +2049,8 @@ export class InboxNotice extends LitElement {
         return this.renderZeroPrice();
       case 'spend_outlier':
         return this.renderSpendOutlier();
+      case 'allowance':
+        return this.renderAllowance();
       case 'policy':
         return this.renderPolicy();
       case 'model':

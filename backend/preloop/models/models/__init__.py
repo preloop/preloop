@@ -253,6 +253,7 @@ from .oauth_mcp_token import (
 from .budget_notice import BudgetNotice
 from .budget import BudgetPolicy, BudgetSpendActivity, BudgetPeriod
 from .billing_operation import BillingOperation
+from .hosted_allowance_notice import HostedAllowanceNotice
 from .hosted_spend import HostedSpendAccount, HostedSpendMonth, HostedSpendReservation
 from .hosted_credit import (
     HostedCreditAccount,
@@ -337,6 +338,7 @@ __all__ = [
     "OAuthConnectionTransaction",
     "BillingOperation",
     "HostedSpendAccount",
+    "HostedAllowanceNotice",
     "HostedSpendMonth",
     "HostedSpendReservation",
     "HostedCreditAccount",

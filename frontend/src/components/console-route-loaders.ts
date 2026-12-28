@@ -21,6 +21,7 @@ export const consoleRouteLoaders = {
   'issues-dependencies-view': () =>
     import('../views/authed/issues-dependencies-view'),
   'api-usage-view': () => import('../views/authed/api-usage-view'),
+  'allowance-view': () => import('../views/authed/allowance-view'),
   'cost-view': () => import('../views/authed/cost-view'),
   'issue-cost-view': () => import('../views/authed/issue-cost-view'),
   'work-item-cost-view': () => import('../views/authed/work-item-cost-view'),

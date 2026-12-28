@@ -17,6 +17,7 @@ import re
 from typing import Any, Mapping, Optional
 
 from preloop.services.flow_failure_category import (
+    ALLOWANCE_USED_PATTERN,
     FAILURE_CATEGORY_BUDGET_EXCEEDED,
     FAILURE_CATEGORY_DEFAULT_LIMIT_REACHED,
     FAILURE_CATEGORY_MODEL_TRANSIENT,
@@ -47,7 +48,8 @@ LIMIT_PATTERNS: tuple[tuple[str, str], ...] = (
     (LIMIT_SPEND, r"execution usd ceiling reached"),
     (
         LIMIT_HOSTED,
-        r"limit for hosted models? reached|hosted model limit reached",
+        r"limit for hosted models? reached|hosted model limit reached"
+        rf"|{ALLOWANCE_USED_PATTERN}",
     ),
     (
         LIMIT_UNPRICED,
@@ -66,7 +68,7 @@ LIMIT_LABELS = {
     LIMIT_TURNS: "Turn limit reached",
     LIMIT_TOKENS: "Token limit reached",
     LIMIT_SPEND: "Spending limit per run reached",
-    LIMIT_HOSTED: "Hosted model limit reached",
+    LIMIT_HOSTED: "Built-in model allowance used",
     LIMIT_UNPRICED: "Budget needs a model price",
     LIMIT_BUDGET: "Budget reached",
     LIMIT_UNKNOWN: "A limit was reached, not recorded which",

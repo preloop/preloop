@@ -4,7 +4,15 @@ from datetime import date, datetime
 from decimal import Decimal
 import uuid
 
-from sqlalchemy import Date, DateTime, ForeignKey, Numeric, String, UniqueConstraint
+from sqlalchemy import (
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -37,6 +45,8 @@ class HostedSpendMonth(Base):
     __tablename__ = "hosted_spend_month"
     __table_args__ = (
         UniqueConstraint("account_id", "period", name="uq_hosted_spend_month"),
+        # The allowance warning job reads the month rows that changed.
+        Index("ix_hosted_spend_month_changed", "period", "updated_at"),
     )
 
     account_id: Mapped[uuid.UUID] = mapped_column(

@@ -788,3 +788,73 @@ class TestGenericPushHelper:
 
         assert count == 1
         assert sent[0]["body"] == "y" * delivery.PUSH_BODY_LIMIT
+
+
+# --- Allowance for built-in models used ------------------------------------
+
+ALLOWANCE_ERROR = (
+    "The monthly allowance for built-in models cannot cover this request: "
+    "$10.00 of $10.00 is used. It renews on 1 January 2027 (UTC)."
+)
+
+
+class TestAllowanceUsed:
+    """One notice per flow and month, at the first run that was refused."""
+
+    def _run(
+        self, rows: List[Any], *, told: Optional[str] = None, skip_email: bool = False
+    ) -> tuple[Any, Any]:
+        marker = [SimpleNamespace(details={"period": told})] if told else []
+        owner = SimpleNamespace(id=uuid4(), email="owner@example.com")
+        with (
+            patch.object(alerts, "crud_flow_execution") as runs,
+            patch.object(alerts, "crud_audit_log") as audit,
+            patch.object(alerts, "notification_preferences") as prefs,
+            patch(
+                "preloop.services.policy_notice_delivery.policy_owners",
+                return_value=[owner],
+            ),
+            patch(
+                "preloop.services.policy_notice_delivery.send_push_to_owners",
+                return_value=0,
+            ),
+            patch("preloop.utils.email.send_email") as mail,
+        ):
+            runs.get_by_flow.return_value = rows
+            audit.get_by_account.side_effect = lambda *_, action, **__: (
+                marker if action == alerts.FLOW_ALLOWANCE_ALERT_ACTION else []
+            )
+            prefs.get_by_user.return_value = None
+            outcome = alerts.evaluate_failure_streak(
+                MagicMock(), flow=_flow(), skip_email=skip_email
+            )
+        return outcome, mail
+
+    @staticmethod
+    def _refused() -> SimpleNamespace:
+        row = _exec("FAILED", error=ALLOWANCE_ERROR)
+        row.failure_category = "budget_exceeded"
+        return row
+
+    def test_first_refused_run_is_reported_at_once_with_the_reason(self) -> None:
+        outcome, mail = self._run([self._refused()])
+        assert outcome.alerted and outcome.emails_sent == 1
+        _, subject, body, _ = mail.call_args.args
+        assert "allowance for built-in models used" in subject
+        assert ALLOWANCE_ERROR in body and "once per flow and month" in body
+
+    def test_later_runs_of_the_month_stay_quiet_even_in_a_streak(self) -> None:
+        this_month = f"{datetime.now(timezone.utc):%Y-%m}"
+        outcome, mail = self._run([self._refused() for _ in range(9)], told=this_month)
+        assert outcome.skipped_reason == "allowance_already_told"
+        mail.assert_not_called()
+
+    def test_next_month_reports_again(self) -> None:
+        outcome, _ = self._run([self._refused()], told="2020-01")
+        assert outcome.alerted
+
+    def test_other_failures_keep_the_streak_rule(self) -> None:
+        row = _exec("FAILED", error="boom")
+        outcome, mail = self._run([row, self._refused()])
+        assert outcome.skipped_reason == "below_threshold"
+        mail.assert_not_called()

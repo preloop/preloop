@@ -527,6 +527,31 @@ describe('inbox-notice', () => {
     expect(opened.calledOnce).to.equal(true);
   });
 
+  it('shows the allowance line with both ways to continue', async () => {
+    const element = await mount(
+      row('limits', {
+        source: 'allowance',
+        line: 90,
+        at_limit: 'Nothing stops yet.',
+        renewal: 'The allowance renews on 1 January 2027 (UTC).',
+        ways: [
+          { label: 'Buy credit', path: '/console/settings/plan#credit' },
+          {
+            label: 'Use your own model',
+            path: '/console/spend/allowance#own-model',
+          },
+        ],
+      })
+    );
+    expect(text(element)).to.contain('Nothing stops yet.');
+    const links = Array.from(element.shadowRoot!.querySelectorAll('[href]'));
+    expect(links.map((link) => link.textContent!.trim())).to.deep.equal([
+      'Buy credit',
+      'Use your own model',
+      'See where it went',
+    ]);
+  });
+
   it('lists report proposals with stale and tracker chips', async () => {
     const element = await mount(
       row('failures', {

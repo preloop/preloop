@@ -272,6 +272,11 @@ export const CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [
     path: 'audit/records',
     component: 'records-view',
   },
+  {
+    legacy: 'cost/allowance',
+    path: 'spend/allowance',
+    component: 'allowance-view',
+  },
   { legacy: 'cost/spend', path: 'spend', component: 'cost-view' },
   {
     legacy: 'cost/gateway',
