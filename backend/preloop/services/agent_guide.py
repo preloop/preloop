@@ -7,19 +7,22 @@ by this person, after the step was offered. Neither the browser nor the agent
 can report one.
 """
 
+import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from fastmcp.exceptions import ToolError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import agent_guide, flow_conversation
-from preloop.services import agent_choices, agent_openers, agent_plans
-from preloop.services.agent_guard import EMAIL_KIND, MONEY_KIND
+from preloop.services import agent_choices, agent_draft, agent_openers, agent_plans
+from preloop.services.agent_guard import MONEY_KIND
 from preloop.services.agent_reads import scan_text
 from preloop.services.agent_setup import Setup
 from preloop.services.console_destinations import (
@@ -29,14 +32,18 @@ from preloop.services.console_destinations import (
     registry,
 )
 
+logger = logging.getLogger(__name__)
+
 MAX_STEPS = 5
 MAX_SENTENCE = 300
 # Without progress for this long, a step no longer finishes by itself.
 TTL = timedelta(minutes=30)
 # Fixed text of a turn the person starts after the last step.
 CONTINUE = "The steps are finished. Continue."
-# What a rule draft without a condition says about itself, on the form.
-NO_CONDITION = "a condition"
+# Counts that one turn was asked once to name the tool or the condition.
+ASKED_RULE = "rule_asked"
+# The tools that fit a message about holding calls, as the agent names them.
+RULE_TOOLS = "rule_tools"
 
 
 @dataclass(frozen=True)
@@ -67,11 +74,6 @@ EVENTS: dict[str, Event] = {
 }
 
 
-def _typed_kind(field: DestinationField) -> str:
-    """Name the kind of value a typed-only field takes, as the card says it."""
-    return MONEY_KIND if field.type == "amount" else EMAIL_KIND
-
-
 def _typed_numbers(
     field: DestinationField, value: str, typed: agent_plans.Typed
 ) -> bool:
@@ -90,7 +92,7 @@ def _described(row: models.AgentGuideStep) -> dict[str, Any]:
         "opens": spec.label,
         "filled": sorted(name for name in row.fields if name != agent_choices.CHOSEN),
         "left_empty": list(row.withheld),
-        "left_for_the_person": spec.never,
+        "left_for_the_person": agent_draft.joined(agent_draft.left(row)),
     }
     if spec.next:
         told["next_button"] = spec.next
@@ -102,6 +104,8 @@ def _described(row: models.AgentGuideStep) -> dict[str, Any]:
             "only calls that match the condition"
             if "condition" in row.fields
             else "every call to the tool. Say so in your answer"
+            if "tool" in row.fields
+            else "nothing yet: it names no tool. Say so in your answer"
         )
     return told
 
@@ -172,7 +176,7 @@ def _checked(
         if field.typed:
             said = typed.number(value) if field.type == "amount" else typed.has(value)
             # One field, one kind, also where an address names a person.
-            kinds = [_typed_kind(field)] if kinds or not said else []
+            kinds = [agent_draft.typed_kind(field)] if kinds or not said else []
         elif field.type == "condition" and not _typed_numbers(field, value, typed):
             # The person sets where a limit is, not the agent.
             kinds.append(MONEY_KIND)
@@ -182,7 +186,12 @@ def _checked(
             fields[name] = value
     if destination == agent_choices.RULE and "condition" not in fields:
         # A rule for every call always says so, whatever the agent sent.
-        fields.setdefault("not_covered", NO_CONDITION)
+        fields.setdefault("not_covered", agent_draft.NO_CONDITION)
+    elif destination == agent_choices.RULE and "not_covered" in fields:
+        # What the condition covers is in the draft, whatever the agent sent.
+        outside = agent_draft.uncovered(fields.pop("not_covered"), fields)
+        if outside:
+            fields["not_covered"] = outside
     if made.chosen:
         fields[agent_choices.CHOSEN] = made.chosen
     return {
@@ -191,6 +200,63 @@ def _checked(
         "withheld": withheld,
         "sentence": sentence,
     }
+
+
+def _wider(
+    db: Session,
+    user: models.User,
+    conversation_id: UUID,
+    turn: int,
+    steps: list[dict[str, Any]],
+    setup: Setup,
+    typed: tuple[str, ...],
+) -> None:
+    """Send back, once a turn, a rule that is wider than what was asked for.
+
+    The agent does not know the tools of the account by heart. It gets those
+    that fit the person's words. A second try is taken as it is: the card then
+    says what is still missing.
+
+    Raises:
+        ToolError: The rule names no tool although some fit, or no condition
+            although the request limits the calls. It names both.
+    """
+    step = next((s for s in steps if s["destination"] == agent_choices.RULE), None)
+    if step is None or not typed or not setup.allowed("manage_tools"):
+        return
+    fields = step.get("fields") or {}
+    if "condition" in fields:
+        return
+    words = " ".join(typed[-3:])
+    wanted = str(fields.get("tool") or "").strip()
+    tools = agent_draft.rule_tools(db, user, f"{words} {wanted}")
+    if wanted:
+        tools = [tool for tool in tools if wanted in (tool.id, tool.name)]
+        limits = {
+            name
+            for tool in tools
+            for name in agent_draft.narrows(words, tool.arguments or {})
+        }
+        if not limits:
+            return
+        problem = (
+            f"The request is narrower than every call to {wanted}. Send a "
+            f"condition on {' or '.join(sorted(limits))}, like status == closed"
+        )
+    elif tools:
+        problem = (
+            "The rule names no tool. These fit the request, with the arguments "
+            f"a condition can compare: {agent_draft.listed(tools)}. Send the one "
+            "that does what the person named, and a condition when only some of "
+            "its calls do that"
+        )
+    else:
+        return
+    if flow_conversation.count_turn(db, conversation_id, turn, ASKED_RULE, limit=1):
+        raise ToolError(
+            f"{problem}. When you cannot tell, send the step again without it "
+            "and say in your answer exactly what is missing."
+        )
 
 
 def propose(
@@ -218,6 +284,7 @@ def propose(
         What the person now sees, without any value the agent sent.
     """
     words = agent_plans.Typed(typed)
+    _wider(db, user, conversation_id, turn, steps, setup, typed)
     checked = [
         _checked(db, user, number, step, setup, words)
         for number, step in enumerate(steps, 1)
@@ -237,8 +304,9 @@ def propose(
         "note": (
             "The first form opens beside your answer, or from the card's button, "
             "with these values in it. Do not say that it is open or that you "
-            "opened or filled it: the card says so. Name the one thing the "
-            "person still decides or types there. Name a button only as "
+            "opened or filled it: the card says so. Name everything in "
+            "left_for_the_person, and never call one of several the only thing "
+            "left. Say nothing is missing that covers includes. Name a button only as "
             "next_button or saves_with has it. The person may have closed the "
             "form since. Nothing was submitted. The "
             "server says when a step is done, so do not say it yourself."
@@ -434,6 +502,45 @@ def history(db: Session, row: models.FlowConversation) -> str:
     )
 
 
+def rule_brief(usage: dict[str, Any] | None) -> str:
+    """Name the tools a request to hold calls may mean."""
+    tools = (usage or {}).get(RULE_TOOLS)
+    if not tools:
+        return ""
+    return (
+        "Tools a rule can name that fit these words, each with the arguments a "
+        f"condition can compare: {tools}. A rule draft names the one that does "
+        "what the person named, and a condition when only some of its calls do "
+        "that."
+    )
+
+
+def rule_tools(
+    db: Session, user: models.User, text: str, allowed: Callable[[str], bool]
+) -> dict[str, str]:
+    """Collect the tools that go with a message about holding calls.
+
+    Args:
+        db: The session of the admission. Nothing is written.
+        user: The person who sent the message.
+        text: Their message.
+        allowed: Whether the person holds a permission now.
+
+    Returns:
+        An entry for the turn's server-kept record, empty when not needed.
+    """
+    if not agent_draft.about_calls(text) or not allowed("manage_tools"):
+        return {}
+    try:
+        with db.begin_nested():
+            tools = agent_draft.rule_tools(db, user, text)
+    except SQLAlchemyError:
+        # The turn runs without them, and the draft check names them later.
+        logger.warning("Rule tools could not be read for an agent turn")
+        return {}
+    return {RULE_TOOLS: agent_draft.listed(tools)} if tools else {}
+
+
 def message(text: str, usage: dict[str, Any] | None) -> str:
     """Put the server's facts before a turn's text, as the agent receives it.
 
@@ -442,6 +549,8 @@ def message(text: str, usage: dict[str, Any] | None) -> str:
     parts = []
     if account := agent_openers.brief(usage):
         parts.append(account)
+    if tools := rule_brief(usage):
+        parts.append(tools)
     if lines := (usage or {}).get("facts") or []:
         listed = "\n".join(f"- {item}" for item in lines)
         parts.append(
@@ -450,7 +559,7 @@ def message(text: str, usage: dict[str, Any] | None) -> str:
         )
     if not parts:
         return text
-    if account:
+    if account or tools:
         # Without facts about the account the text follows as it always did.
         parts.append("The person's message:")
     return "\n\n".join([*parts, text])

@@ -11,6 +11,7 @@ gave this person's own agent. Never the name of a flow, a rule, a tracker, a
 colleague's agent or a custom role.
 """
 
+import json
 import logging
 import re
 from collections import Counter
@@ -25,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import account_inventory, account_opening, crud_account
-from preloop.services import agent_choices, agent_setup, capabilities
+from preloop.services import agent_choices, agent_setup, agent_verdict, capabilities
 from preloop.services.agent_reads import scan_text
 from preloop.services.console_destinations import Destination
 from preloop.services.member_scope import own_work_user_id
@@ -149,6 +150,45 @@ def opens_only(text: str) -> bool:
     """Whether a message greets or asks what to do, and asks for nothing else."""
     words = " ".join(text.replace("’", "'").split()).strip(" .!?")
     return len(words) <= 120 and _OPEN.fullmatch(words) is not None
+
+
+# "What is Preloop?" asks for an explanation. The next steps do not answer it.
+_EXPLAIN = re.compile(
+    r"\b(?:who are you|what (?:are|is) (?:you|this|preloop)|"
+    r"what (?:do|does) (?:you|this|preloop) do)\b",
+    re.I,
+)
+
+
+def greets(text: str) -> bool:
+    """Whether the account's next steps are the whole answer to a message."""
+    return opens_only(text) and not _EXPLAIN.search(text.replace("’", "'"))
+
+
+def greeting(text: str, usage: Mapping[str, Any] | None) -> str:
+    """Answer a greeting from the steps the person sees beside it.
+
+    Args:
+        text: The person's message.
+        usage: The turn's record with the prepared steps.
+
+    Returns:
+        Two or three sentences about this account, or nothing when the
+        account's facts could not be read. The model answers then.
+    """
+    steps = shown(usage)
+    if not steps:
+        return ""
+    hello = re.match(rf"\s*{_GREETING}\b", text, re.I)
+    first = f"{steps[0]['fact']} {steps[0]['action']}"
+    more = (
+        "The other suggestions fit this account too, or tell me in your own "
+        "words what you want to get done."
+        if len(steps) > 1
+        else "Or tell me in your own words what you want to get done."
+    )
+    lead = "Hello. " if hello else ""
+    return f"{lead}I would start here: {first[:1].lower() + first[1:] if first[:3] == 'No ' else first}\n\n{more}"
 
 
 def asks_what_waits(text: str) -> bool:
@@ -749,6 +789,10 @@ def prepare(db: Session, user: models.User, text: str, *, first: bool) -> dict:
         with db.begin_nested():
             found = read(db, user)
             chosen = steps(found)
+            fits = [
+                agent_verdict.state_of(found.setup, key)
+                for key in ([] if opening else capabilities.suggested(text))
+            ]
     except SQLAlchemyError:
         logger.warning("Account facts could not be read for an agent turn")
         return {}
@@ -757,6 +801,7 @@ def prepare(db: Session, user: models.User, text: str, *, first: bool) -> dict:
             "account": lines(found),
             "next": [step.entry() for step in chosen],
             "card": opening and bool(chosen),
+            **({"fits": fits} if fits else {}),
         }
     }
 
@@ -787,10 +832,19 @@ def brief(usage: Mapping[str, Any] | None) -> str:
         else "Offer them when the message is vague or asks what to do. Otherwise "
         "do what the message asks."
     )
+    fits = kept.get("fits")
+    found = (
+        "\n\nWhat Preloop has that matches the message, searched already, with "
+        "what stands in the way in this account. When it settles the goal, call "
+        "preloop_assess and preloop_guide together now, without a lookup. Look "
+        f"up only what it does not settle:\n{json.dumps(fits, ensure_ascii=False)}"
+        if fits
+        else ""
+    )
     return (
         "What the Preloop server knows about this account, as this person may "
         "see it. Answer from it, with its names and numbers, and do not look the "
         f"same things up again:\n{facts}\n\n"
         "What Preloop does exactly. This is settled, so give the same answer "
-        f"every time:\n{exact}\n\nBest next steps for this account:\n{offered}\n{how}"
+        f"every time:\n{exact}\n\nBest next steps for this account:\n{offered}\n{how}{found}"
     )

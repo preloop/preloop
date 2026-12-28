@@ -104,6 +104,7 @@ import {
   formName,
   mounted,
   openForm,
+  restoredForm,
   page,
   startFill,
   stopFill,
@@ -2379,8 +2380,9 @@ export class PreloopAgentPanel extends LitElement {
 
   /**
    * After a reload the page may open the form again, with what is stored in
-   * it. The values of the step it was opened for go back in. When the form
-   * did not come back, the person reads where the values still are.
+   * it. The values of the step it was opened for go back in, unless the form
+   * brought back the person's own draft: that one stays as it is. When the
+   * form did not come back, the person reads where the values still are.
    */
   private async fillAgain(): Promise<void> {
     const id = this.refill;
@@ -2400,7 +2402,10 @@ export class PreloopAgentPanel extends LitElement {
       this.formOf = '';
       return;
     }
-    const root = await mounted(() => openForm(form), REFILL_WAIT_MS);
+    const root = await mounted(
+      () => openForm(form) ?? restoredForm(form),
+      REFILL_WAIT_MS
+    );
     if (generation !== this.generation || this.formOf !== id) return;
     const object = root?.dataset.agentObject;
     if (
@@ -2412,7 +2417,8 @@ export class PreloopAgentPanel extends LitElement {
         'The form closed when the page reloaded. Its values are still on the card. Open it from there to fill them in again.';
       return;
     }
-    startFill(found.destination, found.draft, found.chosen);
+    if (!root.dataset.agentRestored)
+      startFill(found.destination, found.draft, found.chosen);
     this.suggestions = { ...this.suggestions, [id]: 'opened' };
     this.follows(found, form);
   }

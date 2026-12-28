@@ -238,6 +238,24 @@ def find_capabilities(query: str) -> list[str]:
     )
 
 
+def suggested(text: str) -> list[str]:
+    """Name up to three features a whole message is most likely about.
+
+    A sentence has many words no feature has, so it needs three in common, or
+    to be found by the ordinary search as well. Best first.
+    """
+    words = _tokens(text)
+    known = find_capabilities(text)
+    scored = []
+    for item in capabilities().values():
+        named = set(_tokens(" ".join([item.title, *item.words])))
+        told = set(_tokens(item.summary)) - named
+        shared = [2 if word in named else 1 for word in words if word in named | told]
+        if len(shared) >= 3 or item.id in known[:2]:
+            scored.append((-sum(shared), item.id))
+    return [key for _, key in sorted(scored)][:3]
+
+
 # What a sentence that sets a limit is written with.
 _LIMIT = re.compile(r"\b(?:no|not|never|cannot|only|without)\b", re.I)
 
@@ -268,6 +286,13 @@ def certain(text: str) -> list[str]:
         if shared >= 2 and shared * 4 >= len(words) * 3 and not _excluded(item, words):
             found.append((-shared, item.id))
     return [key for _, key in sorted(found)]
+
+
+def shares(key: str, text: str) -> bool:
+    """Whether a feature's name, search words or summary has a word of a text."""
+    item = capabilities()[key]
+    known = _tokens(" ".join([item.title, *item.words, item.summary]))
+    return bool(set(known) & set(_tokens(text)))
 
 
 def documented_parts(keys: Iterable[str]) -> list[str]:

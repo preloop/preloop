@@ -2223,6 +2223,7 @@ export class AddAgent extends LitElement {
     return html`<sl-dialog
       open
       data-agent-form=${this.draft.restored ? nothing : 'agent.add'}
+      data-agent-restored=${this.draft.restored ? 'agent.add' : nothing}
       label="Add an agent"
       @sl-request-close=${(event: CustomEvent<{ source: string }>) => {
         if (event.target !== event.currentTarget) return;

@@ -1014,6 +1014,7 @@ export class FlowCreation extends LitElement {
     return html`<div
       class="flow-page"
       data-agent-form=${this.resumed || this.step === 4 ? nothing : 'flow.create'}
+      data-agent-restored=${this.resumed && this.step !== 4 ? 'flow.create' : nothing}
       @choices-denied=${() => this.revoke()}
     >
       <div class="page-top">

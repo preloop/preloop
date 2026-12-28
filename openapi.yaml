@@ -100510,6 +100510,11 @@ components:
           - type: string
           - type: 'null'
           title: Never
+        left:
+          items:
+            type: string
+          type: array
+          title: Left
         sentence:
           type: string
           title: Sentence

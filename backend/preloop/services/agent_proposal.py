@@ -50,7 +50,9 @@ def propose(
     if not agent_verdict.may_propose(db, conversation_id):
         raise ToolError(
             "A public issue needs a not found verdict from preloop_assess in "
-            "this conversation, after the public issues were searched."
+            "this conversation, or a partly served one, after the public issues "
+            "were searched. Look the missing part up and assess it now, then "
+            "call this again."
         )
     try:
         state = contribution_run.access(db, user, conversation_id)

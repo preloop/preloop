@@ -2212,6 +2212,33 @@ describe('Preloop agent panel', () => {
         expect(after.textContent).to.contain('Filled by Preloop agent');
       });
 
+      it('knows a form that came back with its own draft', async () => {
+        snapshot = guided([step()]);
+        const el = await withCard();
+        const before = trackerForm();
+        inStep(el, 'agent-step-open')!.click();
+        await waitUntil(() => opens.length === 1);
+        await waitUntil(() =>
+          sessionStorage.getItem('preloop-agent-thread')?.includes(FIRST)
+        );
+        before.remove();
+        const after = trackerForm('Edited name');
+        delete after.dataset.agentForm;
+        after.dataset.agentRestored = 'tracker.connect';
+        const again = await reload(el);
+        await waitUntil(() => again.events !== null);
+        await again.show();
+        await waitUntil(() =>
+          inStep(again, 'agent-step-open')?.textContent?.includes('Open again')
+        );
+        expect(again.shadowRoot!.textContent).not.to.contain('The form closed');
+        // What the person had in it is theirs.
+        expect(after.querySelector('input')!.value).to.equal('Edited name');
+        expect(after.textContent).not.to.contain('Filled by Preloop agent');
+        after.remove();
+        await waitUntil(() => inStep(again, 'agent-step-closed'));
+      });
+
       it('says so when a reload lost the form', async () => {
         snapshot = guided([step()]);
         const el = await withCard();

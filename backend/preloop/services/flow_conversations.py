@@ -60,11 +60,28 @@ def interactive_settings(agent_type: str, config: Any) -> InteractiveSettings:
     return policy
 
 
-def resume_checkpoint(db: Session, row: models.FlowConversation) -> dict[str, Any]:
-    """Require both artifacts and an explicit native identity; never start cold."""
+def resume_checkpoint(
+    db: Session,
+    row: models.FlowConversation,
+    prior: models.FlowExecution | None = None,
+) -> dict[str, Any]:
+    """Require both artifacts and an explicit native identity; never start cold.
+
+    Args:
+        db: Session to read with.
+        row: An already authorized conversation.
+        prior: The run that saved the checkpoint, when the conversation already
+            points to the run that restores it. The current run without it.
+
+    Returns:
+        The native session identity with its artifact reference.
+
+    Raises:
+        ValueError: The checkpoint is missing, expired or of another session.
+    """
     from preloop.services.flow_artifacts import artifact_reference
 
-    prior = crud.current_execution(db, row)
+    prior = prior or crud.current_execution(db, row)
     if not prior:
         raise ValueError(EXPIRED_NOTICE)
     session = _native_session(row, prior)
@@ -432,11 +449,11 @@ def bound_resume(db: Session, context: dict[str, Any]) -> dict[str, Any] | None:
     prior_id = UUID(resume["execution_id"])
     if prior_id not in crud.executions(db, row.id):
         raise ValueError("Conversation checkpoint does not belong to this thread.")
-    # Validate the previous execution without changing the current binding.
-    previous = models.FlowConversation(
-        id=row.id, account_id=row.account_id, flow_id=row.flow_id, execution_id=prior_id
-    )
-    native = resume_checkpoint(db, previous)
+    # The conversation already points to the run that starts now.
+    prior = crud.earlier_execution(db, row, prior_id)
+    if prior is None:
+        raise ValueError(EXPIRED_NOTICE)
+    native = resume_checkpoint(db, row, prior)
     workspace = flow_artifact.latest(
         db,
         account_id=row.account_id,
@@ -452,6 +469,90 @@ def bound_resume(db: Session, context: dict[str, Any]) -> dict[str, Any] | None:
     ).get("repositories", [])
     context["checkpoint_resume_authorized"] = True
     return native
+
+
+def restart_details(
+    db: Session,
+    flow: models.Flow,
+    execution_id: object,
+    details: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Start the private agent anew when its saved work cannot be restored.
+
+    The checkpoint was there when the person sent the message and is gone or
+    expired now. The conversation is stored, so a new workspace can answer. A
+    shared conversation still fails: its workspace holds work nobody else has.
+
+    Args:
+        db: Session to read with.
+        flow: The flow about to start.
+        execution_id: The run that starts.
+        details: The run's trigger details.
+
+    Returns:
+        The details without the checkpoint and with the earlier turns in the
+        message, or None when the run starts as it was dispatched.
+    """
+    from preloop.services import agent_guide
+
+    if getattr(flow, "builtin_agent", False) is not True or not details:
+        return None
+    if not details.get("_conversation_id") or not details.get("_resume"):
+        return None
+    row = crud.get(db, UUID(str(details["_conversation_id"])), flow.account_id)
+    if row is None or str(row.execution_id) != str(execution_id):
+        return None
+    try:
+        prior = crud.earlier_execution(
+            db, row, UUID(str(details["_resume"]["execution_id"]))
+        )
+        if prior is None:
+            raise ValueError(EXPIRED_NOTICE)
+        resume_checkpoint(db, row, prior)
+    except ValueError:
+        anew = {key: value for key, value in details.items() if key != "_resume"}
+        anew["_conversation_message"] = agent_guide.history(db, row) + str(
+            details.get("_conversation_message") or ""
+        )
+        return anew
+    return None
+
+
+#: What a person can do about a run that failed before its container started.
+START_FAILED = "The agent could not start this turn. Ask again."
+_START_MODEL = (
+    "Your default model could not be used. Check its key or choose another "
+    "model in Models, then ask again."
+)
+_START_FAILURES = {
+    "model_auth": _START_MODEL,
+    "model_config": _START_MODEL,
+    "model_policy": _START_MODEL,
+    "model_quota": _START_MODEL,
+    "provider_billing": _START_MODEL,
+    "budget_exceeded": crud.TURN_FAILURES["budget"],
+}
+
+
+def start_failure(db: Session, row: models.FlowConversation) -> str:
+    """Say why a turn never started, in words the person can act on.
+
+    Args:
+        db: Session to read with.
+        row: A conversation its owner is reading, whose run failed to start.
+
+    Returns:
+        A fixed sentence. The run's own error is never repeated.
+    """
+    from preloop.services.flow_failure_category import derive_failure_category
+
+    run = crud.current_execution(db, row)
+    if run is None:
+        return START_FAILED
+    category = run.failure_category or derive_failure_category(
+        status=run.status, error_message=run.error_message
+    )
+    return _START_FAILURES.get(category or "", START_FAILED)
 
 
 def consumed_seconds(

@@ -467,7 +467,15 @@ async def test_a_mixed_need_gets_the_part_that_works_and_an_offer_for_the_rest(
         ruled_out=sorted(found - {"approvals"}),
     )
     await desk.tool(
-        GUIDE, steps=[_step("draft.rule.create", "Choose the tool that closes issues.")]
+        GUIDE,
+        steps=[
+            _step(
+                "draft.rule.create",
+                "Check when it applies.",
+                tool="update_issue",
+                condition="status == closed",
+            )
+        ],
     )
     assert result["may_propose_issue"] is True
     snapshot = desk.events().json()

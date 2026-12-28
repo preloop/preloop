@@ -6,7 +6,7 @@
  * nor any dialog or form page is there any more: a review step inside the same
  * dialog hides the fields and is not the end of it.
  */
-import { openForm } from './agent-fill';
+import { openForm, restoredForm } from './agent-fill';
 import { formInProgress } from './agent-suggestion';
 
 const LOOK_EVERY_MS = 400;
@@ -23,7 +23,7 @@ export function watchForm(form: string, closed: () => void): void {
   stopFormWatch();
   let seen = false;
   const look = (): void => {
-    if (openForm(form)) seen = true;
+    if (openForm(form) || restoredForm(form)) seen = true;
     else if (seen && !formInProgress()) {
       timer = undefined;
       closed();

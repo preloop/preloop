@@ -37,6 +37,7 @@ from preloop.services import (
     agent_guide,
     agent_openers,
     agent_request,
+    agent_setup,
     agent_workspace,
     session_reader,
 )
@@ -51,6 +52,7 @@ from preloop.services.flow_conversations import (
     interactive_settings,
     reconcile,
     reconcile_page,
+    START_FAILED,
     resume_checkpoint,
 )
 from preloop.services.flow_trigger_service import FlowDispatchError, FlowTriggerService
@@ -201,7 +203,7 @@ async def dispatch(
         raise HTTPException(403, notice) from exc
     except FlowDispatchError as exc:
         notice = (
-            "The agent could not start this turn. Ask again."
+            START_FAILED
             if keep
             else f"Execution {exc.execution_id} was created but dispatch failed. "
             "This conversation cannot continue. Inspect the execution "
@@ -351,7 +353,19 @@ def _first_usage(
     """
     return {
         **(_usage(reading) or {}),
-        **agent_openers.prepare(db, user, text, first=True),
+        **_context(db, user, text, first=True),
+    }
+
+
+def _context(
+    db: Session, user: models.User, text: str, *, first: bool
+) -> dict[str, Any]:
+    """Collect what the server already knows that this message needs."""
+    return {
+        **agent_openers.prepare(db, user, text, first=first),
+        **agent_guide.rule_tools(
+            db, user, text, agent_setup.permission_check(db, user)
+        ),
     }
 
 
@@ -452,6 +466,49 @@ def _first_conversation(db: Session, user: models.User, body: AgentStart) -> UUI
     return body.request_id
 
 
+def _served(text: str, usage: dict[str, Any]) -> str:
+    """Answer a greeting from the account's own next steps, without a model.
+
+    They are what the answer is about, and the server has them before a
+    workspace could even start.
+    """
+    return agent_openers.greeting(text, usage) if agent_openers.greets(text) else ""
+
+
+def _await_next(
+    db: Session, user: models.User, row: models.FlowConversation, answer: str
+) -> None:
+    """Store a served answer and start a workspace for the message after it.
+
+    One starts only where a real run keeps its place, as before a first
+    message. Without it the next message starts its own.
+
+    Args:
+        db: The session of the admission.
+        user: The person who sent the message.
+        row: The new conversation with its first turn admitted.
+        answer: What the person reads.
+    """
+    crud.serve(db, row, answer)
+    # A refused launch rolls back, and the answer must not go with it.
+    db.commit()
+    # The commit let go of the lock that makes the count below exact.
+    agent_settings.get(db, user.account_id, lock=True)
+    if not agent_workspace.has_room(db, user.account_id):
+        db.commit()
+        return
+    row.state = "starting"
+    # The launch reads the row again, and this session flushes nothing itself.
+    db.flush()
+    try:
+        from_thread.run(dispatch, db, row, user)
+    except HTTPException:
+        # The answer stands. The next message says what stops a workspace.
+        crud.save(db, row, state="stopped", notice=crud.NO_WORKSPACE, stop_reason=None)
+        return
+    crud.await_next(db, row)
+
+
 def _claim(
     db: Session,
     user: models.User,
@@ -490,6 +547,7 @@ def _claim(
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
     agent.require_room(db, user, None, body.message)
+    usage = _first_usage(db, user, body.message, reading)
     crud.claim_warm(
         db,
         row,
@@ -498,7 +556,8 @@ def _claim(
         input_source=body.input_source,
         broker_session=session,
         intent=agent.turn_intent(db, user, body.message, reading),
-        usage=_first_usage(db, user, body.message, reading),
+        usage=usage,
+        answer=_served(body.message, usage),
     )
     audit(db, user, row, "started", body.input_source)
     return response(db, row, user=user)
@@ -622,6 +681,7 @@ def _start(
                 409, "This request ID was already used for a different first message."
             )
         return response(db, row, user=current_user)
+    usage = _first_usage(db, current_user, body.message, reading) if session else None
     crud.admit(
         db,
         row,
@@ -632,13 +692,15 @@ def _start(
         intent=agent.turn_intent(db, current_user, body.message, reading)
         if session
         else None,
-        usage=_first_usage(db, current_user, body.message, reading)
-        if session
-        else None,
+        usage=usage,
         broker_session=session,
     )
-    # Keep orchestration on the application loop so local execution tasks survive.
-    from_thread.run(dispatch, db, row, current_user)
+    if answer := _served(body.message, usage) if usage else "":
+        _await_next(db, current_user, row, answer)
+    else:
+        # Keep orchestration on the application loop so local execution tasks
+        # survive.
+        from_thread.run(dispatch, db, row, current_user)
     audit(db, current_user, row, "started", body.input_source)
     return response(db, row, user=current_user)
 
@@ -818,6 +880,11 @@ def _send(
             )
         return response(db, row, user=current_user)
     private = bool(session and flow.builtin_agent)
+    # Its work may still be on the way to storage, so nothing is restored.
+    closing = private and crud.closing(row)
+    if closing:
+        # A run that no worker has taken yet would only start to stop again.
+        crud.withdraw_run(db, row)
     if private and crud.restartable(row):
         row.state = "stopped"
     notice = admission_notice(row)
@@ -852,13 +919,15 @@ def _send(
     fresh = False
     if row.state == "stopped":
         try:
-            native = resume_checkpoint(db, row)
+            native = None if closing else resume_checkpoint(db, row)
+            fresh = closing
         except ValueError as exc:
             if not private:
                 crud.save(db, row, state="failed", notice=str(exc))
                 raise HTTPException(410, str(exc)) from exc
             # A new workspace reads the earlier turns from this conversation.
             fresh = True
+    coming = row.state == "waiting" and row.notice == crud.COMING
     if private:
         crud.fail_open_turn(db, row)
     usage = _usage(reading) if session else None
@@ -871,8 +940,12 @@ def _send(
         if told:
             usage = {**(usage or {}), "facts": told}
         if not server:
-            opening = agent_openers.prepare(db, current_user, body.message, first=fresh)
-            usage = {**(usage or {}), **opening} or None
+            unseen = crud.served_only(db, row)
+            context = _context(db, current_user, body.message, first=fresh or unseen)
+            if unseen and not fresh:
+                # A new workspace is told by its first message instead.
+                context[crud.EARLIER] = True
+            usage = {**(usage or {}), **context} or None
     crud.admit(
         db,
         row,
@@ -889,6 +962,9 @@ def _send(
     if native or fresh:
         from_thread.run(dispatch, db, row, current_user, native)
     else:
+        if coming:
+            # Its container has not reported yet: nothing is working on this.
+            row.state, row.notice = "starting", "Starting your conversation."
         db.commit()
     audit(db, current_user, row, "message_sent", source)
     return response(db, row, user=current_user)
@@ -1063,6 +1139,8 @@ def runtime_poll(
         )
     elif row.state == crud.WARM and not stop and row.notice != crud.WARM_READY:
         crud.save(db, row, notice=crud.WARM_READY)
+    elif row.state == "waiting" and not stop and row.notice == crud.COMING:
+        crud.save(db, row, notice=crud.WAITING)
     elif expired and not row.end_requested and row.stop_reason != YIELDED:
         crud.save(
             db,
@@ -1076,7 +1154,12 @@ def runtime_poll(
         # The runtime takes a stopped turn too, to give it up in order.
         "interrupt": bool(turn) and turn[0].status == crud.STOPPING,
         "turn": row.turns,
-        "message": agent_guide.message(turn[0].text, turn[0].agent_usage)
+        "message": (
+            agent_guide.history(db, row)
+            if (turn[0].agent_usage or {}).get(crud.EARLIER)
+            else ""
+        )
+        + agent_guide.message(turn[0].text, turn[0].agent_usage)
         if turn and turn[0].status in {"pending", crud.STOPPING} and not stop
         else None,
     }

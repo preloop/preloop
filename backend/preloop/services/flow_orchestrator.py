@@ -4868,6 +4868,18 @@ class FlowExecutionOrchestrator:
             f"Preparing execution context for agent type: {effective_agent_type}"
         )
 
+        if (self.trigger_event_data or {}).get("_resume"):
+            from preloop.services.flow_conversations import restart_details
+
+            anew = restart_details(
+                self.db,
+                self.flow,
+                getattr(self.execution_log, "id", None),
+                self.trigger_event_data,
+            )
+            if anew is not None:
+                self.trigger_event_data = anew
+
         if resolved_prompt is None:
             resolved_prompt = await self._resolve_prompt()
 

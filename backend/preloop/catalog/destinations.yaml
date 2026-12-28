@@ -164,6 +164,7 @@ destinations:
         type: email
         max: 254
         typed: true
+        left: "the email address"
   draft.review.setup:
     label: "Set up review"
     permissions: ["create_flows","view_flows","view_trackers","view_organizations","view_projects","view_ai_models"]
@@ -185,6 +186,7 @@ destinations:
         type: text
         max: 255
         pick: repository
+        left: "the repositories"
       trigger:
         label: "Review"
         type: choice
@@ -254,6 +256,7 @@ destinations:
         label: "Model identifier"
         type: text
         max: 200
+        left: "the model"
       name:
         label: "Name"
         type: text
@@ -328,6 +331,7 @@ destinations:
         type: amount
         max: 14
         typed: true
+        left: "the limit"
       warn_usd:
         label: "Warn at, in USD"
         type: amount
@@ -374,10 +378,12 @@ destinations:
         type: text
         max: 300
         pick: tool
+        left: "the tool"
       condition:
         label: "When"
         type: condition
         max: 300
+        left: "when it applies"
         choices:
           "empty": "is empty"
           "==": "is"

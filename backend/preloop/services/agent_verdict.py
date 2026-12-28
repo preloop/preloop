@@ -94,7 +94,7 @@ def _query(text: str) -> str:
     return " ".join(_CLEAN.sub(" ", text).split())[:60]
 
 
-def _state(setup: Setup, key: str) -> dict[str, Any]:
+def state_of(setup: Setup, key: str) -> dict[str, Any]:
     """Describe a feature and what stands in its way for this person.
 
     A switch is mentioned only while it keeps the feature off.
@@ -141,7 +141,7 @@ def lookup(
     found = 0
     if "capabilities" in sources:
         hits = catalogue.find_capabilities(query)
-        result["capabilities"] = [_state(setup, key) for key in hits]
+        result["capabilities"] = [state_of(setup, key) for key in hits]
         if not hits:
             # Other words would only guess at these names one search at a time.
             result["all_capabilities"] = [
@@ -159,7 +159,7 @@ def lookup(
         answer_for += [key for key in described if key not in answer_for]
         shown = [key for key in described if key not in hits]
         if shown:
-            result["described_in_documentation"] = [_state(setup, k) for k in shown]
+            result["described_in_documentation"] = [state_of(setup, k) for k in shown]
         result["documentation"] = [
             {
                 "id": page.id,
@@ -345,6 +345,33 @@ def _found_after_all(
     return []
 
 
+def _serving(chosen: list[str], missing: str, typed: tuple[str, ...]) -> list[str]:
+    """Leave out what only matches the missing part of a request.
+
+    Chat has the word "Teams" in common with "Send the weekly report to
+    Microsoft Teams", and does nothing for it. Its button would not serve the
+    request.
+
+    Args:
+        chosen: The capabilities the agent named.
+        missing: The person's words for the part that nothing covers.
+        typed: The person's own messages.
+
+    Returns:
+        Those that match the rest of the request. All, when none does.
+    """
+    said = next(
+        (text for text in reversed(typed) if missing in " ".join(text.split())), ""
+    )
+    rest = " ".join(said.split()).replace(missing, " ")
+    kept = [
+        key
+        for key in chosen
+        if catalogue.shares(key, rest) or not catalogue.shares(key, missing)
+    ]
+    return kept or chosen
+
+
 def assess(
     db: Session,
     *,
@@ -449,6 +476,9 @@ def assess(
             chosen = [*extra, *chosen]
             served, missing = "fully", None
             args = {**args, "served": served, "capabilities": chosen, "reasons": []}
+    if missing:
+        chosen = _serving(chosen, missing, typed)
+        args = {**args, "capabilities": chosen}
     update = instance_service.get_local_update_status()
     latest = str(update["latest_version"]) if update["update_available"] else None
     reasons = _reasons(args, setup, latest)
@@ -511,7 +541,7 @@ def assess(
         "status": "shown",
         "served": served,
         **(
-            {"serves_the_missing_part": [_state(setup, k) for k in extra]}
+            {"serves_the_missing_part": [state_of(setup, k) for k in extra]}
             if served == "fully" and args.get("missing")
             else {}
         ),
@@ -519,6 +549,14 @@ def assess(
         "offered": [action.destination for action in shown.actions],
         "may_propose_issue": shown.can_propose,
         "similar_public_issues": len(matches),
+        **(
+            {
+                "offer": "In this answer, ask whether the person wants to propose "
+                "the missing part."
+            }
+            if shown.can_propose
+            else {}
+        ),
         "note": (
             "The person sees the verdict card, written by the server. Add what "
             "to do next in one or two sentences. Do not repeat the card."

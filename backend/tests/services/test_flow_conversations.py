@@ -248,7 +248,8 @@ def test_resume_uses_prior_native_identity(
     ):
         result = service.bound_resume(db_session, context)
     assert result["session_id"] == "ses_example"
-    assert checkpoint.call_args.args[1].execution_id == prior_id
+    assert checkpoint.call_args.args[1].id == thread.id
+    assert checkpoint.call_args.args[2].id == prior_id
     assert context["checkpoint_resume_authorized"] is True
     assert context["conversation_workspace_repositories"] == records
     assert workspace.call_args.kwargs == {

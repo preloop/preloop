@@ -4,7 +4,8 @@
  * The form stays the one the console always opens, with its own checks and
  * its own Save. It only names its controls: `data-agent-form` on the form,
  * with the form id of the destination registry, and `data-agent-field` on
- * each control that may be filled. This module sets those controls and
+ * each control that may be filled. A form that brought back its own draft has
+ * `data-agent-restored` instead. This module sets those controls and
  * nothing else. It never submits, never moves to the next step of a form,
  * never fills a password and never replaces what a person entered.
  *
@@ -73,6 +74,15 @@ function first(root: ParentNode, selector: string): HTMLElement | null {
 export function openForm(form: string | undefined): HTMLElement | null {
   const name = formName(form);
   return name ? first(document.body, `[data-agent-form="${name}"]`) : null;
+}
+
+/**
+ * The mounted form of this destination that came back with its own saved
+ * draft. What is in it is the person's, so nothing is filled into it.
+ */
+export function restoredForm(form: string | undefined): HTMLElement | null {
+  const name = formName(form);
+  return name ? first(document.body, `[data-agent-restored="${name}"]`) : null;
 }
 
 /** Controls a person changed in this tab, whatever opened the form. */

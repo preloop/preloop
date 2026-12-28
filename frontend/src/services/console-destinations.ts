@@ -37,6 +37,11 @@ export interface DestinationField {
   pick?: { kind: PickKind; param: string };
   /** The form has nothing to open without this value. */
   required?: true;
+  /**
+   * The form cannot be saved without this value, or its default is wide.
+   * While the draft has none, the card names it with these words.
+   */
+  left?: string;
 }
 
 export interface DestinationSpec {
@@ -322,7 +327,15 @@ const DEFINED = {
     permissions: ['invite_users'],
     form: 'person.invite',
     action: 'person.invite',
-    fields: { email: { label: 'Email', type: 'email', max: 254, typed: true } },
+    fields: {
+      email: {
+        label: 'Email',
+        type: 'email',
+        max: 254,
+        typed: true,
+        left: 'the email address',
+      },
+    },
     never: 'the role',
     next: 'Continue',
     last: 'Send invite',
@@ -344,7 +357,7 @@ const DEFINED = {
     action: 'flow.create',
     fields: {
       tracker: TRACKER,
-      repository: REPOSITORY,
+      repository: { ...REPOSITORY, left: 'the repositories' },
       trigger: {
         label: 'Review',
         type: 'choice',
@@ -401,7 +414,12 @@ const DEFINED = {
     action: 'model.create',
     fields: {
       provider: { label: 'Provider', type: 'text', max: 60 },
-      model: { label: 'Model identifier', type: 'text', max: 200 },
+      model: {
+        label: 'Model identifier',
+        type: 'text',
+        max: 200,
+        left: 'the model',
+      },
       name: NAME,
     },
     never: 'the key and the endpoint address',
@@ -472,7 +490,7 @@ const DEFINED = {
           ai_model: 'One model',
         },
       },
-      limit_usd: LIMIT,
+      limit_usd: { ...LIMIT, left: 'the limit' },
       warn_usd: WARN,
     },
     never: 'the period and the effect',
@@ -519,12 +537,14 @@ const DEFINED = {
         type: 'text',
         max: 300,
         pick: { kind: 'tool', param: 'tool' },
+        left: 'the tool',
       },
       condition: {
         label: 'When',
         type: 'condition',
         max: 300,
         choices: COMPARISONS,
+        left: 'when it applies',
       },
       not_covered: { label: 'Not in this draft', type: 'text', max: 200 },
       description: { label: 'Rule name', type: 'text', max: 300 },

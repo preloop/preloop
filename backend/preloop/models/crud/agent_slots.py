@@ -40,10 +40,14 @@ class Slot(NamedTuple):
     queued: bool
     stop_requested_at: datetime | None
     thread: models.FlowConversation
+    #: When the conversation moved to a newer run. This one is closing.
+    left_at: datetime | None = None
 
     @property
     def deadline(self) -> datetime | None:
         """When its workspace stops by itself."""
+        if self.left_at is not None:
+            return self.left_at
         due = self.thread.idle_deadline
         return due.replace(tzinfo=UTC) if due else None
 
@@ -70,6 +74,7 @@ class Slot(NamedTuple):
         return (
             self.status == "RUNNING"
             and self.stop_requested_at is None
+            and self.left_at is None
             and self.thread.state in {"waiting", WARM}
             and not self.thread.end_requested
             and due is not None
@@ -89,6 +94,10 @@ def live(db: Session, flow_id: UUID) -> list[Slot]:
     """
     thread, run = models.FlowConversation, models.FlowExecution
     named: dict[UUID, tuple[UUID, str, bool, bool, datetime | None]] = {}
+    started: dict[UUID, datetime | None] = {}
+    # A conversation has two runs while its old workspace closes and the next
+    # message already waits for a new one.
+    owners: dict[UUID, UUID] = {}
     found: Any = db.execute(
         select(
             run.id,
@@ -97,13 +106,16 @@ def live(db: Session, flow_id: UUID) -> list[Slot]:
             run.agent_session_reference,
             run.queued_reason,
             run.stop_requested_at,
+            run.start_time,
             run.trigger_event_details["_conversation_id"].astext,
         ).where(run.flow_id == flow_id, run.status.in_(_LIVE_RUN))
     )
     for item in found.all():
-        run_id, status, worker, reference, reason, stop, identity = tuple(item)
+        run_id, status, worker, reference, reason, stop, began, identity = tuple(item)
         try:
-            named[UUID(identity or "")] = (
+            owners[run_id] = UUID(identity or "")
+            started[run_id] = began.replace(tzinfo=UTC) if began else None
+            named[run_id] = (
                 run_id,
                 status,
                 bool(worker or reference),
@@ -114,16 +126,25 @@ def live(db: Session, flow_id: UUID) -> list[Slot]:
             continue
     if not named:
         return []
-    rows = db.scalars(
-        select(thread)
-        .where(thread.id.in_(named), thread.flow_id == flow_id)
-        .execution_options(populate_existing=True)
-    )
-    return [
-        Slot(*named[row.id], row)
-        for row in rows
-        if row.execution_id == named[row.id][0]
-    ]
+    rows = {
+        row.id: row
+        for row in db.scalars(
+            select(thread)
+            .where(thread.id.in_(set(owners.values())), thread.flow_id == flow_id)
+            .execution_options(populate_existing=True)
+        )
+    }
+    slots = []
+    for run_id, identity in owners.items():
+        row = rows.get(identity)
+        if row is None:
+            continue
+        if row.execution_id == run_id:
+            slots.append(Slot(*named[run_id], row))
+        elif row.execution_id in named and named[run_id][2]:
+            # Told to stop when the conversation moved on to its new run.
+            slots.append(Slot(*named[run_id], row, left_at=started[row.execution_id]))
+    return slots
 
 
 def open_reviews(
@@ -172,6 +193,8 @@ def _asked(db: Session, execution: models.FlowExecution) -> UUID | None:
             thread.id == identity,
             thread.execution_id == execution.id,
             thread.turns > 0,
+            # An answered conversation whose workspace is still on the way.
+            thread.state != "waiting",
             flow.id == execution.flow_id,
             flow.builtin_agent.is_(True),
         )
@@ -287,7 +310,7 @@ def waiting_behind(db: Session, row: models.FlowConversation) -> Wait:
     slots = [
         slot
         for slot in live(db, row.flow_id)
-        if slot.claimed and slot.thread.id != row.id
+        if slot.claimed and slot.run_id != row.execution_id
     ]
     closing = [slot for slot in slots if slot.closing(now)]
     staying = [slot for slot in slots if slot not in closing]
@@ -295,6 +318,7 @@ def waiting_behind(db: Session, row: models.FlowConversation) -> Wait:
         slot.thread
         for slot in staying
         if slot.thread.owner_user_id == row.owner_user_id
+        and slot.left_at is None
         and slot.thread.origin != UNUSED
         and not slot.thread.end_requested
     ]
