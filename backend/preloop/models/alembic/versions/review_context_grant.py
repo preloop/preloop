@@ -5,7 +5,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "review_context_grant"
-down_revision = "20270312_mcp_code_policy"
+down_revision = "20270315_rest_api_base_urls"
 branch_labels = None
 depends_on = None
 
