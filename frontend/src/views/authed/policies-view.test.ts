@@ -560,6 +560,14 @@ describe('PoliciesView', () => {
       root.querySelector<HTMLElementTagNameMap['sl-button']>(
         '#generate-policy'
       )!;
+    const search = root.querySelector<HTMLElement>(
+      '[data-testid=rule-search]'
+    )!;
+    // Shoelace activates the panel asynchronously after the view renders.
+    await waitUntil(
+      () => search.getClientRects().length > 0,
+      'Rules search is still hidden'
+    );
     trigger.focus();
     view['applyPermissions'](read);
     view['applyPermissions'](manage);
@@ -567,9 +575,6 @@ describe('PoliciesView', () => {
     expect(root.activeElement).to.equal(trigger);
 
     view['applyPermissions'](read);
-    const search = root.querySelector<HTMLElement>(
-      '[data-testid=rule-search]'
-    )!;
     search.focus();
     await view.updateComplete;
     await trigger.updateComplete;
