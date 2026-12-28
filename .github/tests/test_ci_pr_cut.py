@@ -448,7 +448,10 @@ class MainAPI:
                 ),
                 _job("Plan backend shards", "Record backend scope selective"),
                 _job("Backend Tests (1/1)", "Run tests"),
-                _job("Frontend Tests", *reuse.SUITES["frontend"]["Frontend Tests"]),
+                *(
+                    _job(name, *steps)
+                    for name, steps in reuse.SUITES["frontend"].items()
+                ),
                 _job("Frontend Tests (Browser 1/1)", "Run browser tests"),
             ],
         }

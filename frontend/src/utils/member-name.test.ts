@@ -1,5 +1,5 @@
 import { expect } from '@open-wc/testing';
-import { memberName } from './member-name';
+import { memberName, ownerName } from './member-name';
 
 describe('member labels', () => {
   it('keeps the account-wide distinction on a single row', () => {
@@ -22,5 +22,15 @@ describe('member labels', () => {
     expect(memberName({ full_name: 'Jane Doe', username: 'jane' })).to.equal(
       'Jane Doe'
     );
+  });
+  it('names an owner without the generated username', () => {
+    const owner_username = 'member-' + 'a'.repeat(32);
+    expect(
+      ownerName({ owner_username, owner_display_name: 'Jane Doe' })
+    ).to.equal('Jane Doe');
+    expect(
+      ownerName({ owner_username, owner_email: 'jane@example.com' })
+    ).to.equal('jane@example.com');
+    expect(ownerName({ owner_username })).to.equal('');
   });
 });

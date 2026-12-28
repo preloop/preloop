@@ -376,6 +376,9 @@ def authorize(ctx: AuthorizationContext, action: str, resource: Any = None) -> D
     authorizer = _authorizer
     if authorizer is None:
         return ALLOW
+    if isinstance(resource, dict) and "owner_display_name" in resource:
+        # People can edit this label, so a rule must not be able to match it.
+        resource = {k: v for k, v in resource.items() if k != "owner_display_name"}
     decision = authorizer(ctx, action, resource)
     return decision if decision is not None else ALLOW
 

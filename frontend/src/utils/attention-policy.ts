@@ -1,3 +1,4 @@
+import { memberName } from './member-name';
 import {
   getClassifierStatus,
   getPolicyNoticeSummary,
@@ -30,6 +31,7 @@ export type AttentionPolicyNotice = Pick<
   | 'last_hit_at'
   | 'last_excerpt'
   | 'last_username'
+  | 'last_display_name'
   | 'last_latency_ms'
   | 'last_cache_hit'
 >;
@@ -41,7 +43,8 @@ export interface AttentionPolicyNoticeEvidence {
   count: number;
   lastAt: string | null;
   lastExcerpt: string | null;
-  lastUsername: string | null;
+  /** The name to show for whoever caused the last match. */
+  lastBy: string | null;
 }
 
 function targetLabel(target: string): string {
@@ -97,7 +100,11 @@ export function policyNoticeItems(
             count: notice.count,
             lastAt: notice.last_hit_at || null,
             lastExcerpt: notice.last_excerpt ?? null,
-            lastUsername: notice.last_username ?? null,
+            lastBy:
+              memberName({
+                display_name: notice.last_display_name,
+                username: notice.last_username,
+              }) || null,
           },
         },
       } satisfies AttentionItem;

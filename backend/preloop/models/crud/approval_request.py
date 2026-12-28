@@ -1,7 +1,7 @@
 """CRUD operations for ApprovalRequest model."""
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Literal, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Union
 from uuid import UUID
 from sqlalchemy import (
     ColumnElement,
@@ -2197,6 +2197,7 @@ async def ask_again(
     digest: str,
     until: datetime,
     runtime_session_id: Any = None,
+    on_wait_resumed: Optional[Callable[[UUID], None]] = None,
 ) -> Optional[models.ApprovalRequest]:
     """Find the open question an agent is asking again, and count the repeat.
 
@@ -2214,6 +2215,9 @@ async def ask_again(
         digest: Digest of the question as asked.
         until: New expiry of the open question, naive UTC.
         runtime_session_id: The session that asks now, if it has one.
+        on_wait_resumed: Called with the id of the question before the mark of
+            its ended wait is cleared for good. A caller that disconnects
+            before this function returns needs it to put the mark back.
 
     Returns:
         The open question with its count raised, or None when there is none.
@@ -2246,7 +2250,8 @@ async def ask_again(
     context = dict(request.rule_context or {})
     count = context.get(ASKED_COUNT)
     context[ASKED_COUNT] = (count if isinstance(count, int) and count > 0 else 1) + 1
-    context.pop(WAIT_ENDED_AT, None)
+    if context.pop(WAIT_ENDED_AT, None) and on_wait_resumed is not None:
+        on_wait_resumed(request.id)
     request.rule_context = context
     if runtime_session_id is not None:
         request.runtime_session_id = runtime_session_id

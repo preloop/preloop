@@ -687,6 +687,13 @@ class ManagedAgentSummary(BaseModel):
     owner_user_id: Optional[str] = None
     others_may_start_sessions: Literal["ask_me", "allow", "deny"] = "ask_me"
     owner_username: Optional[str] = None
+    owner_display_name: str | None = Field(
+        None,
+        description=(
+            "Name to show for the owner. People can edit it: match on "
+            "owner_user_id or owner_username instead."
+        ),
+    )
     owner_email: Optional[str] = None
     owner_claimed: bool = Field(
         False,
@@ -1610,6 +1617,7 @@ class RuntimeSessionOptimizationAppliedAction(BaseModel):
     params: Dict[str, Any] = Field(default_factory=dict)
     status: str = "applied"
     applied_by: Optional[str] = None
+    applied_by_display_name: str | None = None
     applied_at: datetime
     result: Dict[str, Any] = Field(default_factory=dict)
     baseline: Optional[Dict[str, Any]] = None

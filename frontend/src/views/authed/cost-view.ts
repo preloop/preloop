@@ -1,4 +1,4 @@
-import { memberName } from '../../utils/member-name';
+import { memberName, ownerName } from '../../utils/member-name';
 import '../../components/allowance-notice';
 import { feeDetails, feeComparison, feeStyles } from './subscription-fees';
 import '../../components/page-filters';
@@ -231,12 +231,19 @@ type AgentGroupRow = {
 // Aggregated row for the Users tab (grouped sessions by resolved owner).
 type UserGroupRow = {
   fees?: number;
-  username: string;
+  /** The member's id. Two people can have the same name. */
+  key: string;
+  name: string;
   requests: number;
   /** The in/out/cache split behind the row, or null when unmeasured. */
   tokenUsage: GatewayTokenUsage | null;
   cost: number;
 };
+
+/** Who a session's spend belongs to: `key` groups, `name` is shown. */
+type SpendOwner = Pick<UserGroupRow, 'key' | 'name'>;
+
+const UNATTRIBUTED: SpendOwner = { key: 'unattributed', name: 'Unattributed' };
 
 // One imported-usage thread: a conversation plus the subagent conversations
 // spawned from it (rows whose parent_conversation_id points at it).
@@ -422,17 +429,17 @@ export class CostView extends AuthedElement {
   @state() private connectionProvider = 'openai';
   @state() private connectionAdminKey = '';
   @state() private connectionSaving = false;
-  // Owner attribution for the Users tab: agent_id -> owner username. Populated
+  // Owner attribution for the Users tab: agent_id -> owner. Populated
   // from the account's managed agents; empty when the lookup fails.
-  @state() private agentOwnerMap = new Map<string, string>();
+  @state() private agentOwnerMap = new Map<string, SpendOwner>();
   @state() private agentOwnerBySource: Array<{
     sourceId: string;
-    owner: string;
+    owner: SpendOwner;
   }> = [];
   // For single-user accounts, unowned sessions (e.g. traffic from an agent kind
   // with no registered managed agent) are attributed to the sole user rather
   // than "Unattributed", since all account spend is that user's.
-  @state() private fallbackOwner: string | null = null;
+  @state() private fallbackOwner: SpendOwner | null = null;
   @state() private ownerAttributionAvailable = true;
   // Tool cost flags fetched here so the Tools tab can choose between the full
   // <tool-cost-flags-panel> (when flags exist) and a small inline notice.
@@ -517,7 +524,7 @@ export class CostView extends AuthedElement {
   );
   readonly userTable = this.spendTable<UserGroupRow>(
     'cost-users',
-    (row) => row.username,
+    (row) => row.key,
     this.userColumns(),
     'cost'
   );
@@ -1524,20 +1531,24 @@ export class CostView extends AuthedElement {
     this.budgetPolicies = event.detail.policies;
   }
 
-  // Build the agent_id -> owner_username map used by the Users tab. Owner is
+  // Build the agent_id -> owner map used by the Users tab. Owner is
   // resolved from the account's managed agents; a failed lookup leaves the map
   // empty and flips `ownerAttributionAvailable` so the tab degrades gracefully.
   private async loadAgentOwners(generation: number) {
     const response = await getAccountAgents({ limit: 100 });
-    const map = new Map<string, string>();
-    const bySource: Array<{ sourceId: string; owner: string }> = [];
+    const map = new Map<string, SpendOwner>();
+    const bySource: Array<{ sourceId: string; owner: SpendOwner }> = [];
     for (const agent of response.items) {
-      if (agent.owner_username) {
-        map.set(agent.id, agent.owner_username);
+      if (agent.owner_user_id) {
+        const owner = {
+          key: agent.owner_user_id,
+          name: ownerName(agent) || 'Member',
+        };
+        map.set(agent.id, owner);
         if (agent.session_source_id)
           bySource.push({
             sourceId: agent.session_source_id,
-            owner: agent.owner_username,
+            owner,
           });
       }
     }
@@ -1548,13 +1559,16 @@ export class CostView extends AuthedElement {
     this.agentOwnerBySource = bySource;
     this.ownerAttributionAvailable = true;
     const list = users?.users || [];
-    this.fallbackOwner = list.length === 1 ? memberName(list[0]) || null : null;
+    this.fallbackOwner =
+      list.length === 1
+        ? { key: list[0].id, name: memberName(list[0]) || 'Member' }
+        : null;
   }
 
   // Resolve a session's owner: prefer the backend-resolved agent_id, else
   // prefix-match the session source id against agent base source ids (per-run
   // ids append ':<id>' or '-<timestamp|uuid>'). Robust to a missing agent_id.
-  private resolveSessionOwner(session: GatewayUsageBySession): string {
+  private resolveSessionOwner(session: GatewayUsageBySession): SpendOwner {
     if (session.agent_id) {
       const owner = this.agentOwnerMap.get(session.agent_id);
       if (owner) {
@@ -1573,7 +1587,7 @@ export class CostView extends AuthedElement {
         }
       }
     }
-    return this.fallbackOwner || 'Unattributed';
+    return this.fallbackOwner || UNATTRIBUTED;
   }
 
   // Fetch the tool cost flag count so the Tools tab can decide between the full
@@ -3374,8 +3388,8 @@ export class CostView extends AuthedElement {
     const groups = new Map<string, UserGroupRow>();
     for (const session of sessions) {
       const owner = this.resolveSessionOwner(session);
-      const existing = groups.get(owner) || {
-        username: owner,
+      const existing = groups.get(owner.key) || {
+        ...owner,
         requests: 0,
         tokenUsage: null,
         cost: 0,
@@ -3388,22 +3402,23 @@ export class CostView extends AuthedElement {
         session.token_usage,
       ]);
       existing.cost += session.estimated_cost || 0;
-      groups.set(owner, existing);
+      groups.set(owner.key, existing);
     }
     const fees = this.summary?.subscription_fees;
     for (const user of fees?.by_user ?? []) {
-      const username = user.name || user.user_id;
-      const row = groups.get(username) ?? {
-        username,
+      const row = groups.get(user.user_id) ?? {
+        key: user.user_id,
+        name: user.name || 'Member',
         requests: 0,
         tokenUsage: null,
         cost: 0,
       };
-      groups.set(username, { ...row, fees: user.amount });
+      groups.set(user.user_id, { ...row, fees: user.amount });
     }
     if (fees?.unassigned)
       groups.set('unassigned-seats', {
-        username: 'Unassigned seats',
+        key: 'unassigned-seats',
+        name: 'Unassigned seats',
         requests: 0,
         tokenUsage: null,
         cost: 0,
@@ -4754,7 +4769,7 @@ export class CostView extends AuthedElement {
         key: 'username',
         label: 'User',
         numeric: false,
-        value: (r) => r.username,
+        value: (r) => r.name,
       },
       {
         key: 'requests',

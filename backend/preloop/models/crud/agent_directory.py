@@ -1,5 +1,6 @@
 """Read-only, membership-scoped directories for Agents and Connections."""
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -22,7 +23,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, defer, load_only
 
-from preloop.models.crud.member_display import member_label
+from preloop.models.crud.member_display import member_label, members_called
 from preloop.models import crud, models
 from preloop.models.crud import oauth_mcp_connection, tool_sets
 from preloop.models.crud.access_request import digest
@@ -773,9 +774,11 @@ def agents(
     rows = _agent_rows(actor, agent_scope)
     c = rows.c
     filters = []
-    for term in query.split():
+    # A shown name can hold spaces: owner:"Jane Doe".
+    for term in re.findall(r'owner:"[^"]*"|\S+', query):
         if term.startswith("owner:"):
-            filters.append(c.owner == term[6:])
+            called = term[6:].strip('"')
+            filters.append(c.owner_id.in_(members_called(actor.account_id, called)))
         elif term.startswith(("tags:", "tag:")):
             tag, _, value = term.split(":", 1)[1].partition("=")
             from sqlalchemy.dialects.postgresql import JSONB
@@ -800,11 +803,12 @@ def agents(
     for field, value in (
         (c.source, source),
         (c.state, state),
-        (c.owner, owner),
         (c.id, identify),
     ):
         if value:
             filters.append(field == value)
+    if owner:
+        filters.append(c.owner_id.in_(members_called(actor.account_id, owner)))
     if kind:
         filters.append(c.agent_kind.in_(kind.split(",")))
     _seen(filters, c.seen, seen)

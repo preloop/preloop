@@ -1,3 +1,4 @@
+import { ownerName } from './member-name';
 import { html, type TemplateResult } from 'lit';
 import type { ManagedAgentSummary, RuntimeSessionSummary } from '../types';
 import { getAgentKindPresentation } from './agent-kinds';
@@ -210,14 +211,14 @@ export function renderAgentIdentityBadges(
         ${getAgentLifecycleLabel(agent)}
       </sl-badge>
       ${
-        agent.owner_username
+        ownerName(agent)
           ? html`<sl-badge
               class="tag-chip"
               variant="neutral"
               pill
               title="Owner"
             >
-              <sl-icon name="person"></sl-icon>${agent.owner_username}</sl-badge
+              <sl-icon name="person"></sl-icon>${ownerName(agent)}</sl-badge
             >`
           : null
       }

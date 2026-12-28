@@ -376,7 +376,8 @@ class TestAuditLogCRUD:
         )
 
         assert len(activity) == 1
-        assert activity[0]["username"] == test_user_for_audit.full_name
+        assert activity[0]["username"] == test_user_for_audit.username
+        assert activity[0]["display_name"] == test_user_for_audit.full_name
         assert activity[0]["email"] == test_user_for_audit.email
         assert activity[0]["action_count"] == 5
 

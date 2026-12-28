@@ -638,7 +638,7 @@ class PolicyNoticeDigestSection:
             noun = "hit" if row.count == 1 else "hits"
             lines.append(f"- {row.rule_id}: {row.count} {noun}")
             lines.append(f"  Target: {policy_notice_target_label(row.target)}")
-            lines.append(f"  Last user: {row.last_username or 'unknown'}")
+            lines.append(f"  Last user: {row.last_display_name or 'unknown'}")
             lines.append(f"  Last excerpt: {row.last_excerpt or '(not available)'}")
         return "\n".join(lines)
 
@@ -656,7 +656,7 @@ class PolicyNoticeDigestSection:
             f"<td>{html.escape(row.rule_id)}</td>"
             f"<td>{html.escape(policy_notice_target_label(row.target))}</td>"
             f"<td>{row.count}</td>"
-            f"<td>{html.escape(row.last_username or 'unknown')}</td>"
+            f"<td>{html.escape(row.last_display_name or 'unknown')}</td>"
             f"<td>{html.escape(row.last_excerpt or '(not available)')}</td>"
             "</tr>"
             for row in self.rows

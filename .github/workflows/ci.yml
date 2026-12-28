@@ -1337,10 +1337,10 @@ jobs:
     permissions:
       contents: read
     name: ${{ matrix.name }}
-    # The checks entry ends with the CSP sweep, which takes too long on the private
-    # AWS runners: 20 of 39 attempts on 23-24 December hit the 10-minute limit there,
-    # and none on hosted runners. AWS and the shared hosts carry the same label.
-    runs-on: ${{ matrix.kind == 'checks' && 'ubuntu-24.04' || (fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.routes || '{}').frontend[strategy.job-index] || 'ubuntu-24.04') }}
+    # The checks and CSP entries take too long on the private AWS runners: 20 of 39
+    # attempts on 23-24 December hit the 10-minute limit there, and none on hosted
+    # runners. AWS and the shared hosts carry the same label.
+    runs-on: ${{ matrix.kind != 'browser' && 'ubuntu-24.04' || (fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.routes || '{}').frontend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, pick-runner]
     # A tests-only approval rerun re-runs this job only because it follows
     # pick-runner; the frontend already passed on this commit.
@@ -1476,12 +1476,17 @@ jobs:
           PRELOOP_CI_TEST_RETRY: '1'
         run: npm run test:checks && npm run test:fleet-map
 
+      # Two jobs share the CSP specs. In one job after the checks, the same 60
+      # tests took 5.7 to 7.8 minutes and a slow runner reached the job limit.
       # Both analytics variants use independent loopback servers.
       - name: CSP violation sweep
-        if: matrix.kind == 'checks'
+        if: matrix.kind == 'csp'
         env:
           PRELOOP_CI_TEST_RETRY: '1'
-        run: npm run test:csp -- --fully-parallel --workers=2
+          TEST_FILES: ${{ toJSON(matrix.files) }}
+        run: |
+          mapfile -t files < <(jq -r '.[]' <<< "$TEST_FILES")
+          npm run test:csp -- --fully-parallel --workers=2 "${files[@]}"
 
   # ==========================================================================
   # Runtime Plugin Tests (Hermes + OpenClaw)

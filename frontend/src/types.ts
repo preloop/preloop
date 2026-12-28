@@ -938,6 +938,8 @@ export interface ManagedAgentSummary {
   /** Whether other account members need the owner's approval to start a session. */
   others_may_start_sessions?: 'ask_me' | 'allow' | 'deny';
   owner_username: string | null;
+  /** The name to show. People edit it: match on `owner_user_id` instead. */
+  owner_display_name?: string | null;
   owner_email: string | null;
   /** The owner comes from a Claude seat's unverified email claim. */
   owner_claimed?: boolean;
@@ -1952,6 +1954,7 @@ export interface RuntimeSessionOptimizationAppliedAction {
   params: Record<string, unknown>;
   status: string;
   applied_by: string | null;
+  applied_by_display_name?: string | null;
   applied_at: string;
   result: Record<string, unknown>;
   baseline?: Record<string, unknown> | null;
@@ -3396,6 +3399,7 @@ export interface KillSwitchScopeState {
   scope: KillSwitchScope;
   activated_by_user_id: string | null;
   activated_by_username: string | null;
+  activated_by_display_name?: string | null;
   activated_at: string | null;
   reason: string | null;
 }

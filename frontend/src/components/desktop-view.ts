@@ -1,3 +1,4 @@
+import { memberName } from '../utils/member-name';
 /**
  * Brokered live desktop viewer (#870).
  *
@@ -63,7 +64,7 @@ export const DESKTOP_VIEW_STRINGS = {
   forbidden: 'You do not have permission to view this desktop.',
   busy: (holder: DesktopViewHolder | null) =>
     holder
-      ? `${holder.username || 'Another user'} is viewing this desktop (since ${formatSince(holder.since)}). One viewer at a time.`
+      ? `${memberName(holder) || 'Another user'} is viewing this desktop (since ${formatSince(holder.since)}). One viewer at a time.`
       : 'Someone else is viewing this desktop. One viewer at a time.',
   ended: (reason: string | null) =>
     `View ended${reason ? `: ${CLOSED_REASON_TEXT[reason] ?? reason}` : ''}.`,

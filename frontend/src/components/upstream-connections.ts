@@ -1,3 +1,4 @@
+import { memberName } from '../utils/member-name';
 import { disclose } from '../console-motion';
 import {
   getConsoleAuthIdentity,
@@ -101,6 +102,7 @@ type SignInTarget = Pick<
 interface Member {
   user_id: string;
   username: string;
+  display_name?: string | null;
   state: ConnectionState;
   last_used_at?: string;
   expired_attempts?: number;
@@ -1056,8 +1058,8 @@ export class UpstreamConnections extends LitElement {
       const old = member(this.members[row.server_id], id);
       return (
         !!current &&
-        current.username === old?.username &&
-        current.state === old.state
+        memberName(current) === memberName(old) &&
+        current.state === old?.state
       );
     };
     return (
@@ -1427,7 +1429,7 @@ export class UpstreamConnections extends LitElement {
                 <option value="" ?selected=${!this.selectedMember}>
                   Choose a member
                 </option>
-                ${this.members[row.server_id]?.map((m) => html`<option value=${m.user_id} ?selected=${this.selectedMember === m.user_id}>${m.username}</option>`)}
+                ${this.members[row.server_id]?.map((m) => html`<option value=${m.user_id} ?selected=${this.selectedMember === m.user_id}>${memberName(m) || 'Member'}</option>`)}
               </select></label
             >`
           : nothing
@@ -1558,8 +1560,9 @@ export class UpstreamConnections extends LitElement {
     roster = false
   ): TemplateResult {
     const member =
-      this.members[row.server_id]?.find((m) => m.user_id === a.user_id)
-        ?.username || 'Member';
+      memberName(
+        this.members[row.server_id]?.find((m) => m.user_id === a.user_id)
+      ) || 'Member';
     const own = a.mode === 'service';
     const assignee = this.members[row.server_id]?.find(
       (m) => m.user_id === a.user_id
@@ -1783,10 +1786,10 @@ export class UpstreamConnections extends LitElement {
     return html`${stuck?.map(
         (m) =>
           html`<p role="status" class="stuck">
-            ${m.username} started sign-in to ${row.name} ${m.expired_attempts}
-            times in a row and was never sent back. Check that they have an
-            account there with access to your organization. If ${row.name} shows
-            an error page, register again.
+            ${memberName(m) || 'Member'} started sign-in to ${row.name}
+            ${m.expired_attempts} times in a row and was never sent back. Check
+            that they have an account there with access to your organization. If
+            ${row.name} shows an error page, register again.
           </p>`
       )}<sl-button
         size="small"
@@ -1935,7 +1938,7 @@ export class UpstreamConnections extends LitElement {
                   ${this.members[row.server_id].map(
                     (m) =>
                       html`<tr>
-                        <td>${m.username}</td>
+                        <td>${memberName(m) || 'Member'}</td>
                         <td>${this.badge(m.state)}</td>
                         <td>
                           ${m.last_used_at ? new Date(m.last_used_at).toLocaleString() : '—'}

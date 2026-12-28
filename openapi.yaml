@@ -9306,6 +9306,17 @@ paths:
           - type: string
           - type: 'null'
           title: Owner Username
+      - name: owner
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 512
+          - type: 'null'
+          description: The owner's exact username, email or shown name
+          title: Owner
+        description: The owner's exact username, email or shown name
       - name: tags
         in: query
         required: false
@@ -68170,6 +68181,7 @@ components:
           description: Top active users
           example:
           - action_count: 150
+            display_name: Jane Doe
             email: admin@example.com
             username: admin
         total_count:
@@ -94378,6 +94390,11 @@ components:
           - type: string
           - type: 'null'
           title: Activated By Username
+        activated_by_display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Activated By Display Name
         activated_at:
           anyOf:
           - type: string
@@ -96201,6 +96218,13 @@ components:
           - type: string
           - type: 'null'
           title: Owner Username
+        owner_display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Owner Display Name
+          description: 'Name to show for the owner. People can edit it: match on owner_user_id
+            or owner_username instead.'
         owner_email:
           anyOf:
           - type: string
@@ -102204,6 +102228,12 @@ components:
           - type: 'null'
           title: Last Username
           description: Newest hit's username
+        last_display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Display Name
+          description: Name to show for the newest hit's user
         last_latency_ms:
           anyOf:
           - type: integer
@@ -102298,6 +102328,12 @@ components:
           - type: 'null'
           title: Username
           description: Username in this account
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
+          description: Name to show for the user
         count:
           type: integer
           title: Count
@@ -112370,6 +112406,11 @@ components:
           - type: string
           - type: 'null'
           title: Applied By
+        applied_by_display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Applied By Display Name
         applied_at:
           type: string
           format: date-time

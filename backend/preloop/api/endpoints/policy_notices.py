@@ -52,6 +52,9 @@ class PolicyNoticeRuleSummaryResponse(BaseModel):
     )
     last_user_id: Optional[UUID] = Field(None, description="Newest hit's user")
     last_username: Optional[str] = Field(None, description="Newest hit's username")
+    last_display_name: str | None = Field(
+        None, description="Name to show for the newest hit's user"
+    )
     last_latency_ms: Optional[int] = Field(
         None, description="Classifier scan time of the newest hit, when one ran"
     )
@@ -101,6 +104,7 @@ class PolicyNoticeUserSummaryResponse(BaseModel):
 
     user_id: Optional[UUID] = Field(None, description="User id, when the hit has one")
     username: Optional[str] = Field(None, description="Username in this account")
+    display_name: str | None = Field(None, description="Name to show for the user")
     count: int = Field(..., description="Hits in the window")
 
 
@@ -205,6 +209,7 @@ def get_policy_notice_summary(
                 last_excerpt=row.last_excerpt,
                 last_user_id=row.last_user_id,
                 last_username=row.last_username,
+                last_display_name=row.last_display_name,
                 last_latency_ms=row.last_latency_ms,
                 last_cache_hit=row.last_cache_hit,
             )
@@ -214,6 +219,7 @@ def get_policy_notice_summary(
             PolicyNoticeUserSummaryResponse(
                 user_id=row.user_id,
                 username=row.username,
+                display_name=row.display_name,
                 count=row.count,
             )
             for row in summary.users

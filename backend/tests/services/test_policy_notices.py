@@ -284,7 +284,8 @@ def test_summary_counts_by_rule_with_latest_excerpt(
     assert [row.rule_id for row in rows] == ["notify-codename", "notify-other"]
     assert rows[0].count == 3
     assert rows[0].last_excerpt == "third"
-    assert rows[0].last_username == "Test User"
+    assert rows[0].last_username == "testuser"
+    assert rows[0].last_display_name == "Test User"
     assert rows[0].last_hit_at.tzinfo is not None
 
 
@@ -592,12 +593,12 @@ def test_two_accounts_sharing_a_rule_id_and_display_name_stay_isolated(
 
     assert (mine.rows[0].count, mine.rows[0].last_excerpt) == (1, "mine")
     assert (mine.rows[0].last_username, mine.rows[0].last_user_id) == (
-        test_user.full_name,
+        test_user.username,
         test_user.id,
     )
     assert (theirs.rows[0].count, theirs.rows[0].last_excerpt) == (1, "theirs")
     assert (theirs.rows[0].last_username, theirs.rows[0].last_user_id) == (
-        other_user.full_name,
+        other_user.username,
         other_user.id,
     )
 
@@ -759,6 +760,27 @@ def _hit(db_session: Session, user: User) -> PolicyNoticeHit:
         now=NOW,
     )
     return hit
+
+
+def test_generated_username_is_for_receivers_not_readers(
+    db_session: Session, test_user: User
+) -> None:
+    """A webhook can match on the username; people read the name."""
+    member = _named_user(
+        db_session, f"member-{uuid4().hex}", "Jane Doe", test_user.account_id
+    )
+    hit = _hit(db_session, member)
+    payload = delivery.build_webhook_payload(db_session, hit, "webhook")
+    assert payload["user"] == member.username
+    assert payload["user_display_name"] == "Jane Doe"
+    for channel in ("slack", "teams", "mattermost"):
+        body = str(delivery.build_webhook_payload(db_session, hit, channel))
+        assert "Jane Doe" in body and member.username not in body
+    section = build_policy_notice_digest_section(
+        db_session, test_user.account_id, now=NOW + timedelta(hours=1)
+    )
+    for body in (section.render_text(), section.render_html()):
+        assert "Jane Doe" in body and member.username not in body
 
 
 def test_shared_notices_omit_disambiguating_email(

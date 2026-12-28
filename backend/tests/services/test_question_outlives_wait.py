@@ -21,6 +21,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud import approval_request as approval_request_crud
 from preloop.services import approval_helper, human_items
 from preloop.services.approval_attribution import CallerAttribution
 from preloop.services.approval_helper import _question_digest, require_approval
@@ -188,6 +189,35 @@ async def test_a_question_asked_again_has_a_waiting_caller_once_more(
     # The caller hung up: the question stays open and the mark is back.
     [row] = requests(approval_db_engine, asked)
     assert row.status == "pending"
+    assert (row.rule_context or {}).get("wait_ended_at")
+
+
+async def test_a_caller_that_leaves_while_the_repeat_is_counted_ends_the_wait(
+    approval_db_engine: Engine,
+    asked: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mark comes back when the caller leaves before the wait starts."""
+    await ask(asked)
+    counted = asyncio.Event()
+    count_repeat = approval_request_crud.ask_again
+
+    async def pause_after_the_count(*args: Any, **kwargs: Any) -> None:
+        assert await count_repeat(*args, **kwargs) is not None
+        counted.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(approval_request_crud, "ask_again", pause_after_the_count)
+    second = asyncio.create_task(ask(asked, requested_timeout_seconds=600))
+    await asyncio.wait_for(counted.wait(), timeout=20)
+    [row] = requests(approval_db_engine, asked)
+    assert "wait_ended_at" not in (row.rule_context or {})
+    second.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await second
+    [row] = requests(approval_db_engine, asked)
+    assert row.status == "pending"
+    assert (row.rule_context or {}).get("asked_count") == 2
     assert (row.rule_context or {}).get("wait_ended_at")
 
 

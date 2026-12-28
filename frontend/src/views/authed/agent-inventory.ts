@@ -797,8 +797,8 @@ export class AgentInventory extends AgentCollection<AgentRow> {
               <sl-input
                 clearable
                 size="small"
-                placeholder="Owner username"
-                aria-label="Owner username"
+                placeholder="Owner name or email"
+                aria-label="Owner name or email"
                 .value=${f.owner}
                 @sl-change=${(e: Event) => this.change('owner', (e.target as HTMLInputElement).value)}
               ></sl-input>
@@ -809,7 +809,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
               ])}
               ${this.phoneSort(this.offered)}
               <small class="help"
-                >Search by name, tags:team=build or owner:username.</small
+                >Search by name, tags:team=build or owner:"Jane Doe".</small
               >
             </div>`
         )}

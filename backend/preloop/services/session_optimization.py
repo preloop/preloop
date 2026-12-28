@@ -16,7 +16,7 @@ import json
 import logging
 from dataclasses import replace
 from datetime import datetime, time, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from preloop.models.crud.member_display import member_name
 from preloop.config import settings
 from preloop.models.crud import (
+    crud_user,
     crud_account,
     crud_ai_model,
     crud_api_usage,
@@ -1852,12 +1853,14 @@ class SessionOptimizationService:
             suggestion_title=request.suggestion_title,
             action_type=action.type,
             params=action.params,
-            applied_by=member_name(current_user),
+            applied_by=current_user.username,
             runtime_principal_id=summary.runtime_principal_id,
             baseline=baseline,
             result=result,
         )
-        return self._applied_action_to_schema(row, account=account)
+        return self._applied_action_to_schema(
+            row, account=account, names=self._applier_names([row], account=account)
+        )
 
     def list_account_session_optimization_actions(
         self,
@@ -1883,8 +1886,12 @@ class SessionOptimizationService:
             runtime_session_id=runtime_session_id,
             offset=offset,
         )
+        names = self._applier_names(rows, account=account)
         return RuntimeSessionOptimizationActionListResponse(
-            items=[self._applied_action_to_schema(row, account=account) for row in rows]
+            items=[
+                self._applied_action_to_schema(row, account=account, names=names)
+                for row in rows
+            ]
         )
 
     def _apply_scope_tools(
@@ -2218,14 +2225,34 @@ class SessionOptimizationService:
         baseline["captured_at"] = now.isoformat()
         return baseline
 
+    def _applier_names(
+        self, rows: Sequence[Any], *, account: Account
+    ) -> dict[str, str]:
+        """Resolve who applied a page of actions, in one query.
+
+        Args:
+            rows: Stored action rows, which name the member by username.
+            account: Owning account.
+
+        Returns:
+            Username to the name to show, for current members only.
+        """
+        people = crud_user.get_by_usernames(
+            self.db,
+            account_id=account.id,
+            usernames={row.applied_by for row in rows if row.applied_by},
+        )
+        return {person.username: member_name(person) for person in people}
+
     def _applied_action_to_schema(
-        self, row: Any, *, account: Account
+        self, row: Any, *, account: Account, names: dict[str, str]
     ) -> RuntimeSessionOptimizationAppliedAction:
         """Convert one stored action row, computing its measured outcome.
 
         Args:
             row: Stored ``RuntimeSessionOptimizationAction`` row.
             account: Owning account.
+            names: Names to show, by username.
 
         Returns:
             API schema with ``outcome`` populated when post-apply requests
@@ -2271,6 +2298,7 @@ class SessionOptimizationService:
             params=row.params or {},
             status=row.status,
             applied_by=row.applied_by,
+            applied_by_display_name=names.get(row.applied_by or ""),
             applied_at=row.created_at,
             result=row.result or {},
             baseline=baseline,

@@ -14,6 +14,9 @@ WORKERS = 2
 SETUP_SECONDS = 45
 UNMEASURED_SECONDS = 2.0
 MAX_SESSIONS_PER_SHARD = 128
+#: The route sweep takes as long as every other CSP spec together, so it has a
+#: job of its own.
+CSP_SWEEP = "tests/csp/csp-sweep.spec.ts"
 
 
 def plan(files: list[str], durations: dict[str, float]) -> list[dict]:
@@ -62,8 +65,34 @@ def plan(files: list[str], durations: dict[str, float]) -> list[dict]:
     raise ValueError("Frontend matrix exceeds GitHub's 256 job limit")
 
 
+def csp_groups(files: list[str]) -> list[dict]:
+    """Split the CSP specs in two jobs, with every spec in exactly one.
+
+    Args:
+        files: All CSP spec files, relative to ``frontend``.
+
+    Returns:
+        The route sweep alone, then all other specs.
+
+    Raises:
+        ValueError: The route sweep or every other spec is missing.
+    """
+    others = sorted(set(files) - {CSP_SWEEP})
+    if CSP_SWEEP not in files or not others:
+        raise ValueError("The CSP plan needs the route sweep and the other specs")
+    return [
+        {
+            "kind": "csp",
+            "group": index,
+            "name": f"Frontend Tests (CSP {index}/2)",
+            "files": group,
+        }
+        for index, group in enumerate(([CSP_SWEEP], others), 1)
+    ]
+
+
 def main() -> None:
-    """Write the browser and checks groups for the workflow matrix."""
+    """Write the checks, browser and CSP groups for the workflow matrix."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["plan"])
     parser.add_argument(
@@ -83,6 +112,12 @@ def main() -> None:
     for group in groups:
         print(f"{group['name']}: {len(group['files'])} files, {group['seconds']}s")
     groups.insert(0, {"kind": "checks", "name": "Frontend Tests"})
+    groups += csp_groups(
+        [
+            path.relative_to(root).as_posix()
+            for path in (root / "tests/csp").rglob("*.spec.ts")
+        ]
+    )
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a") as handle:
             handle.write(f"groups={json.dumps(groups)}\n")

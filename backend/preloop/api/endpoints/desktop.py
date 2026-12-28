@@ -151,7 +151,8 @@ def _holder(db: Session, view: models.DesktopView) -> dict:
     return {
         "view_id": str(view.id),
         "user_id": str(view.user_id),
-        "username": member_name(user) if user else None,
+        "username": user.username if user else None,
+        "display_name": member_name(user) if user else None,
         "since": _iso(view.created_at),
     }
 
@@ -182,9 +183,10 @@ def _active_holders(db: Session, endpoints: list[models.DesktopEndpoint]) -> dic
             "view_id": str(view.id),
             "user_id": str(view.user_id),
             "username": username,
+            "display_name": name,
             "since": _iso(view.created_at),
         }
-        for view, username in rows
+        for view, username, name in rows
     }
 
 
@@ -436,7 +438,7 @@ async def _create_view(
             raise _error(
                 409,
                 "desktop_view_busy",
-                f"{holder['username'] or 'Another user'} is viewing this desktop",
+                f"{holder['display_name'] or 'Another user'} is viewing this desktop",
                 holder=holder,
             )
         token, token_hash = broker.issue_view_token()
@@ -737,7 +739,8 @@ async def _request_control_approval(
                 "managed_agent_id": _str(view.managed_agent_id),
                 "runtime_session_id": _str(view.runtime_session_id),
                 "requested_by": str(user.id),
-                "requested_by_username": member_name(user),
+                "requested_by_username": user.username,
+                "requested_by_display_name": member_name(user),
                 "reason": reason,
             },
         }

@@ -262,12 +262,12 @@ class CRUDDesktop:
 
     def active_views_with_usernames(
         self, db: Session, *, endpoint_pks: list[Any]
-    ) -> List[tuple[DesktopView, Optional[str]]]:
-        """Newest open view per endpoint, joined with the holder's username."""
+    ) -> List[tuple[DesktopView, Optional[str], Optional[str]]]:
+        """Newest open view per endpoint, with the holder's username and name."""
         if not endpoint_pks:
             return []
         rows = (
-            db.query(DesktopView, member_label(models.User))
+            db.query(DesktopView, models.User.username, member_label(models.User))
             .outerjoin(models.User, models.User.id == DesktopView.user_id)
             .filter(
                 DesktopView.endpoint_pk.in_(endpoint_pks),
@@ -277,11 +277,11 @@ class CRUDDesktop:
             .all()
         )
         seen: set[Any] = set()
-        out: List[tuple[DesktopView, Optional[str]]] = []
-        for view, username in rows:
+        out: List[tuple[DesktopView, Optional[str], Optional[str]]] = []
+        for view, username, name in rows:
             if view.endpoint_pk not in seen:
                 seen.add(view.endpoint_pk)
-                out.append((view, username))
+                out.append((view, username, name))
         return out
 
     def lock_endpoint(self, db: Session, *, pk: Any) -> Optional[DesktopEndpoint]:

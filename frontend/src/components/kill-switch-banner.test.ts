@@ -143,6 +143,26 @@ describe('kill-switch-banner', () => {
     expect(el.shadowRoot?.textContent?.trim()).to.equal('');
   });
 
+  it('names who halted, never a generated username', async () => {
+    const generated = 'member-' + 'a'.repeat(32);
+    const halt = (name: string | null): KillSwitchStatus => ({
+      active: true,
+      scopes: [
+        {
+          ...PARTIAL_HALT.scopes[0],
+          activated_by_username: generated,
+          activated_by_display_name: name,
+        },
+      ],
+    });
+    await mount([halt('Jane Doe')]);
+    expect(el.shadowRoot!.textContent).to.contain('Jane Doe');
+    expect(el.shadowRoot!.textContent).to.not.contain(generated);
+    restoreFetch();
+    await mount([halt(null)]);
+    expect(el.shadowRoot!.textContent).to.not.contain(generated);
+  });
+
   it('announces a full halt with every blocked traffic class', async () => {
     await mount([FULL_HALT]);
     const text = el.shadowRoot!.textContent ?? '';

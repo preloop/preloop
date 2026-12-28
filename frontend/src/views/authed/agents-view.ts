@@ -1,3 +1,4 @@
+import { ownerName } from '../../utils/member-name';
 import { ActivityRefresh, isAgentActivity } from '../../utils/activity-refresh';
 import { onLiveReturn } from '../../utils/live-return';
 import {
@@ -391,6 +392,7 @@ function agentListSnapshot(
       runtime_session_id: null,
       owner_user_id: agent.owner_user_id,
       owner_username: agent.owner_username,
+      owner_display_name: agent.owner_display_name,
       owner_email: null,
       enrolled_via: '',
       managed_mcp_servers: [],
@@ -2220,10 +2222,11 @@ export class AgentsView extends LitElement {
     let queryPart = this.searchQuery.trim();
     if (queryPart) {
       const tags: Record<string, string> = {};
-      let ownerUsername: string | undefined;
+      let owner: string | undefined;
 
       const tagRegex = /tags?:([\w-]+(?:=[\w-]+)?)/g;
-      const ownerRegex = /owner:([\w.-]+)/g;
+      // The list shows full names, so a value can be quoted.
+      const ownerRegex = /owner:(?:"([^"]+)"|([^\s"]+))/g;
 
       let match;
       while ((match = tagRegex.exec(queryPart)) !== null) {
@@ -2233,13 +2236,13 @@ export class AgentsView extends LitElement {
       queryPart = queryPart.replace(tagRegex, '').trim();
 
       while ((match = ownerRegex.exec(queryPart)) !== null) {
-        ownerUsername = match[1];
+        owner = match[1] ?? match[2];
       }
       queryPart = queryPart.replace(ownerRegex, '').trim();
 
       if (queryPart) params.query = queryPart;
       if (Object.keys(tags).length > 0) params.tags = JSON.stringify(tags);
-      if (ownerUsername) params.ownerUsername = ownerUsername;
+      if (owner) params.owner = owner;
     }
 
     // A live refresh of the same query keeps the pages "Load more" already
@@ -4176,7 +4179,7 @@ export class AgentsView extends LitElement {
             : null
         }
         ${
-          agent.owner_username
+          ownerName(agent)
             ? html`<sl-badge
                 class="tag-chip"
                 variant="neutral"
@@ -4184,7 +4187,7 @@ export class AgentsView extends LitElement {
                 title="Owner"
               >
                 <sl-icon name="person"></sl-icon
-                >${claimedName(agent.owner_username, agent.owner_claimed)}</sl-badge
+                >${claimedName(ownerName(agent), agent.owner_claimed)}</sl-badge
               >`
             : null
         }
@@ -4680,7 +4683,7 @@ export class AgentsView extends LitElement {
         statusVariant: chip.variant,
         statusOutline: Boolean(chip.outline),
         statusTooltip: chip.tooltip || '',
-        owner: agent.owner_username || agent.owner_email || '',
+        owner: ownerName(agent),
         ownerId: agent.owner_user_id || null,
         ownerClaimed: agent.owner_claimed === true,
         modelLabel: model.label,
@@ -6337,7 +6340,7 @@ export class AgentsView extends LitElement {
                   </sl-dialog>
                   <list-toolbar
                     .search=${this.searchQuery}
-                    searchPlaceholder="Search name, tags:env=prod, owner:username"
+                    searchPlaceholder='Search name, tags:env=prod, owner:"Jane Doe"'
                     toggleLabel="Agents view"
                     .view=${this.currentView}
                     .views=${this.modeBody ? [] : AGENTS_VIEW_MODES}

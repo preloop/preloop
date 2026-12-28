@@ -55,7 +55,7 @@ describe('policy notice attention items', () => {
     expect(first.evidence?.policyNotice?.lastExcerpt).to.equal(
       'the project-x plan'
     );
-    expect(first.evidence?.policyNotice?.lastUsername).to.equal('alex');
+    expect(first.evidence?.policyNotice?.lastBy).to.equal('alex');
   });
 
   for (const [target, label] of [

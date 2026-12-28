@@ -2441,7 +2441,7 @@ export class AttentionView extends AuthedElement {
                 title=${notice.lastAt ? formatLocalDateTime(notice.lastAt) : nothing}
               >
                 ${notice.lastAt ? formatRelativeTime(notice.lastAt) : 'unknown'}
-                ${notice.lastUsername ? html`by ${notice.lastUsername}` : nothing}
+                ${notice.lastBy ? html`by ${notice.lastBy}` : nothing}
               </td>
             </tr>
             <tr>

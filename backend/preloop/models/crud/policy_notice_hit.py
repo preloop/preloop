@@ -40,6 +40,7 @@ class PolicyNoticeRuleSummary:
     last_username: Optional[str]
     last_latency_ms: Optional[int] = None
     last_cache_hit: Optional[bool] = None
+    last_display_name: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,7 @@ class PolicyNoticeUserSummary:
     user_id: Optional[UUID]
     username: Optional[str]
     count: int
+    display_name: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -396,9 +398,10 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
                 latest.c.created_at,
                 latest.c.excerpt,
                 latest.c.user_id,
-                member_label(User),
+                User.username,
                 latest.c.classifier_latency_ms,
                 latest.c.classifier_cache_hit,
+                member_label(User),
             )
             .join(counts, counts.c.rule_id == latest.c.rule_id)
             .outerjoin(
@@ -422,6 +425,7 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
                 last_username=row[9],
                 last_latency_ms=row[10],
                 last_cache_hit=row[11],
+                last_display_name=row[12],
             )
             for row in rows
         ]
@@ -460,7 +464,9 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
         bounds = _window_filters(account_id, since, until, actions)
         hit_count = func.count(PolicyNoticeHit.id)
         rows = db.execute(
-            select(PolicyNoticeHit.user_id, member_label(User), hit_count)
+            select(
+                PolicyNoticeHit.user_id, User.username, hit_count, member_label(User)
+            )
             .outerjoin(
                 User,
                 and_(User.id == PolicyNoticeHit.user_id, User.account_id == account_id),
@@ -475,6 +481,7 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
                 user_id=row[0],
                 username=row[1],
                 count=int(row[2]),
+                display_name=row[3],
             )
             for row in rows
         ]

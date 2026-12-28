@@ -1081,6 +1081,8 @@ async def require_approval(
                 tool_name, tool_source, arguments, caller, filed=file_only
             )
             question_outlives = False
+            # Questions whose ended wait this call resumed: it must end again.
+            resumed_waits: list[uuid.UUID] = []
             try:
                 # Create approval request and send notification
                 registry_request_id = (rule_context or {}).get(
@@ -1152,6 +1154,7 @@ async def require_approval(
                             digest=question_digest,
                             until=datetime.utcnow() + QUESTION_OPEN_WINDOW,
                             runtime_session_id=caller.runtime_session_id,
+                            on_wait_resumed=resumed_waits.append,
                         )
                     approval_request = (
                         reasked
@@ -1920,7 +1923,7 @@ async def require_approval(
                                 await service._broadcast_approval_update(
                                     stopped, "updated", webhook=False
                                 )
-                elif question_outlives:
+                elif question_outlives or resumed_waits:
                     import anyio
                     from preloop.models.crud.approval_request import mark_wait_ended
 
@@ -1930,7 +1933,14 @@ async def require_approval(
                         # from this call any more.
                         await db.rollback()
                         async with get_async_db_session() as ended_db:
-                            ended = await mark_wait_ended(ended_db, waiting_request_id)
+                            # This id is not known yet when the caller left
+                            # while the repeat was being counted.
+                            ended = await mark_wait_ended(
+                                ended_db,
+                                resumed_waits[0]
+                                if resumed_waits
+                                else waiting_request_id,
+                            )
                             if ended:
                                 await ApprovalService(
                                     ended_db, base_url

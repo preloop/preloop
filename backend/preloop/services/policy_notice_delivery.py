@@ -133,6 +133,14 @@ def _who(hit: models.PolicyNoticeHit, db: Session, *, shared: bool = False) -> s
     return "a member" if shared and "@" in name else name
 
 
+def _username(hit: models.PolicyNoticeHit, db: Session) -> str | None:
+    """The login name for receivers that match on it, not for people to read."""
+    if hit.user_id is None:
+        return None
+    user = crud_user.get(db, id=hit.user_id, account_id=str(hit.account_id))
+    return user.username if user is not None else "a removed user"
+
+
 def _target_label(target: str) -> str:
     from preloop.services.policy_notices import policy_notice_target_label
 
@@ -448,7 +456,8 @@ def build_webhook_payload(
         "rule_id": hit.rule_id,
         "rule_description": hit.rule_description,
         "target": hit.target,
-        "user": _who(hit, db, shared=True) if hit.user_id else None,
+        "user": _username(hit, db),
+        "user_display_name": _who(hit, db, shared=True) if hit.user_id else None,
         "excerpt": hit.excerpt,
         "text_sha256": hit.text_sha256,
         "occurred_at": created.isoformat(),

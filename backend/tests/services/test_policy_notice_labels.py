@@ -42,7 +42,8 @@ def test_notice_and_digest_name_the_matched_target(target: str, label: str) -> N
                 target=target,
                 rule_id=hit.rule_id,
                 count=1,
-                last_username="Jane Doe",
+                last_username="jane",
+                last_display_name="Jane Doe",
                 last_excerpt=hit.excerpt,
             )
         ],

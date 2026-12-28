@@ -312,13 +312,11 @@ def assignment_sources(
     if user_id:
         member = db.execute(
             select(
-                member_label(models.User).label("username"), models.User.tool_set_id
+                member_label(models.User).label("name"), models.User.tool_set_id
             ).where(models.User.account_id == account_id, models.User.id == user_id)
         ).first()
         if member and member.tool_set_id:
-            sources.append(
-                AssignmentSource("member", member.username, member.tool_set_id)
-            )
+            sources.append(AssignmentSource("member", member.name, member.tool_set_id))
         team = models.Team
         for name, set_id in db.execute(
             select(team.name, team.tool_set_id)

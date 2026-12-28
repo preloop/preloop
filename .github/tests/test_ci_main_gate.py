@@ -81,6 +81,23 @@ def test_keep_at_70_percent_and_cancel_below_it_or_after_failure() -> None:
     assert not gate.keep_running(jobs)
 
 
+def test_frontend_matrix_counts_browser_and_csp_groups() -> None:
+    """Progress waits for every frontend group, however the plan names them."""
+    jobs = workload()
+    jobs[3]["steps"] = [job("Record main matrix sizes (2/4)")]
+    completed = {row["name"]: row for row in jobs if row["conclusion"] == "success"}
+    groups = [
+        job("Frontend Tests"),
+        job("Frontend Tests (Browser 1/1)"),
+        job("Frontend Tests (CSP 1/2)"),
+        job("Frontend Tests (CSP 2/2)"),
+    ]
+    assert gate.matrices_visible(completed, [*jobs, *groups])
+    for missing in range(len(groups)):
+        partial = [*jobs, *groups[:missing], *groups[missing + 1 :]]
+        assert not gate.matrices_visible(completed, partial)
+
+
 def test_absent_future_shards_and_tail_jobs_cannot_inflate_progress() -> None:
     jobs = workload()
     assert not gate.keep_running(jobs[:-4])

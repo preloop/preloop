@@ -78,7 +78,6 @@ def matrices_visible(
     if not tests or not codeql:
         return False
     backend, frontend = tests
-    browser = max(0, frontend - 1)  # The frontend matrix includes its base build.
     names = {job["name"] for job in jobs}
     return (
         sum(name.startswith("full-codeql / Analyze (") for name in names) == codeql[0]
@@ -86,11 +85,15 @@ def matrices_visible(
             f"Backend Tests ({index}/{backend})" in names
             for index in range(1, backend + 1)
         )
-        and all(
-            f"Frontend Tests (Browser {index}/{browser})" in names
-            for index in range(1, browser + 1)
+        # The matrix is the base build plus its browser and CSP groups.
+        and (
+            frontend == 0
+            or (
+                "Frontend Tests" in names
+                and sum(name.startswith("Frontend Tests (") for name in names)
+                == frontend - 1
+            )
         )
-        and (frontend == 0 or "Frontend Tests" in names)
     )
 
 

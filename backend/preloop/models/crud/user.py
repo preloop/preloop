@@ -300,6 +300,27 @@ class CRUDUser(CRUDBase[models.User]):
             db.scalars(named_users([account_id]).where(models.User.id.in_(user_ids)))
         )
 
+    def get_by_usernames(
+        self, db: Session, *, account_id: uuid.UUID, usernames: Collection[str]
+    ) -> list[models.User]:
+        """Fetch members of one account by exact username, with their names.
+
+        Args:
+            db: Database session.
+            account_id: Account the members belong to.
+            usernames: Exact usernames.
+
+        Returns:
+            The matching members, in no particular order.
+        """
+        if not usernames:
+            return []
+        return list(
+            db.scalars(
+                named_users([account_id]).where(models.User.username.in_(usernames))
+            )
+        )
+
     def get_by_account(
         self, db: Session, *, account_id: str, skip: int = 0, limit: int = 100
     ) -> List[models.User]:

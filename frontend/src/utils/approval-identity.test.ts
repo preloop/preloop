@@ -156,4 +156,21 @@ describe('approval identity', () => {
       command: 'git status',
     });
   });
+
+  it('hides a generated requester handle only beside a name', () => {
+    const requested_by_username = 'member-' + 'a'.repeat(32);
+    const requested_by_display_name = 'Jane Doe';
+    expect(
+      visibleApprovalArguments({
+        requested_by_username,
+        requested_by_display_name,
+      })
+    ).to.deep.equal({ requested_by_display_name });
+    for (const args of [
+      { requested_by_username },
+      { requested_by_username: 'jane', requested_by_display_name },
+      { requested_by_username: '', requested_by_display_name },
+    ])
+      expect(visibleApprovalArguments(args)).to.deep.equal(args);
+  });
 });
