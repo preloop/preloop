@@ -1726,7 +1726,12 @@ describe('AgentDetailView in the new console', () => {
         json({
           users: [
             { id: 'user-2', username: 'jane', email: 'jane@example.com' },
-            { id: 'user-1', username: 'Example owner', email: 'o@example.com' },
+            {
+              id: 'user-1',
+              username: 'member-' + 'a'.repeat(32),
+              display_name: 'Example owner',
+              email: 'o@example.com',
+            },
           ],
         })
       );
@@ -1734,6 +1739,8 @@ describe('AgentDetailView in the new console', () => {
       await el.updateComplete;
       expect(select().disabled).to.equal(false);
       expect(select().value).to.equal('user-1');
+      expect(select().textContent).to.include('Example owner');
+      expect(select().textContent).not.to.include('member-');
     });
   });
 });
