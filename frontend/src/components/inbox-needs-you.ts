@@ -1322,7 +1322,8 @@ export class InboxNeedsYou extends LitElement {
     this.deciding = true;
   }
 
-  private onRefused(): void {
+  /** Refused, or taken back before it was sent: nothing is being decided. */
+  private onNotDecided(): void {
     this.deciding = false;
     if (this.missed) this.catchUp();
   }
@@ -2606,7 +2607,8 @@ export class InboxNeedsYou extends LitElement {
         class="rows"
         @inbox-deciding=${this.onDeciding}
         @inbox-decided=${this.onDecided}
-        @inbox-refused=${this.onRefused}
+        @inbox-refused=${this.onNotDecided}
+        @inbox-undone=${this.onNotDecided}
         @inbox-notice-dismiss=${(event: CustomEvent<NoticeDismissDetail>) => {
           event.stopPropagation();
           void this.dismiss(event.detail);
