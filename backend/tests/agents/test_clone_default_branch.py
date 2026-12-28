@@ -4,6 +4,9 @@ Each case runs the real clone script against a local repository whose only
 branch is ``master``, so a literal ``main`` fallback fails the run.
 """
 
+import base64
+import gzip
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -74,6 +77,11 @@ def _run_clone(
     git_env: dict[str, str],
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     command = executor._prepare_git_clone_command(context)
+    if "_repository_setup" in context:
+        setup = json.loads(
+            gzip.decompress(base64.b64decode(context["_repository_setup"]))
+        )
+        command = setup["script"]
     workspace = tmp_path / "workspace"
     script = command.replace("/workspace", str(workspace)).replace(
         "/tmp/preloop-checkpoint-client.py", str(tmp_path / "no-checkpoint-client.py")
@@ -511,3 +519,50 @@ def test_recovery_artifacts_use_each_repositorys_own_base(
         second
     )
     assert "main..HEAD > /workspace/evidence/branch.patch" not in second
+
+
+def test_report_empty_repository_does_not_block_later_checkout(
+    master_repo: Path,
+    tmp_path: Path,
+    git_env: dict[str, str],
+    git: Callable[..., str],
+) -> None:
+    """An empty remote can advertise a default name before its first commit."""
+    empty = tmp_path / "empty.git"
+    git("init", "--bare", "-b", "main", str(empty))
+    context = _two_repo_context(empty, master_repo)
+    context["agent_config"] = {"report_kind": "delivery_report"}
+    config = context["git_clone_config"]
+    config["create_pull_request"] = False
+    for repo in config["repositories"]:
+        repo["use_remote_default"] = True
+        repo["default_branch"] = "main"
+    result, command = _run_clone(
+        _executor(ContainerAgentExecutor), context, tmp_path, git_env
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "git clone -b" not in command
+    assert "fatal:" not in result.stderr.lower()
+    assert "empty repository" in result.stdout.lower()
+    second = tmp_path / "workspace" / "second"
+    assert git("-C", str(second), "rev-parse", "HEAD") == git(
+        "-C", str(master_repo), "rev-parse", "master"
+    )
+
+
+def test_remote_head_missing_with_existing_branches_fails(
+    master_repo: Path,
+    tmp_path: Path,
+    git_env: dict[str, str],
+    git: Callable[..., str],
+) -> None:
+    """An invalid default on a populated repository must not look empty."""
+    git("-C", str(master_repo), "symbolic-ref", "HEAD", "refs/heads/missing")
+    context = _context(
+        {"repository_url": master_repo.as_uri(), "use_remote_default": True}
+    )
+    result, _ = _run_clone(
+        _executor(ContainerAgentExecutor), context, tmp_path, git_env
+    )
+    assert result.returncode != 0
+    assert "no valid default checkout" in result.stdout
