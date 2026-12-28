@@ -145,7 +145,7 @@ func TestOperationsShowsWhatChanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"changed; New required query parameter team", "removed", "read-only", "3 operations changed"} {
+	for _, want := range []string{"changed; New required query parameter team", "removed", "read-only", "changed in the document: 3"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q:\n%s", want, out)
 		}

@@ -368,7 +368,7 @@ func printWriteNotice(out io.Writer, operations []restOperation, chosen []string
 		}
 	}
 	if writes > 0 {
-		fmt.Fprintf(out, "warning: %d published operations can change data and are refused while the API is read-only\n", writes)
+		fmt.Fprintf(out, "warning: %d of the published operations can change data; calls are refused while the API is read-only\n", writes)
 	}
 }
 
@@ -391,7 +391,7 @@ func printRestSummary(out io.Writer, details restDetails) {
 	}
 	fmt.Fprintf(out, "Requests go to %s, %s\n", details.BaseURL, mode)
 	if details.PendingReview > 0 {
-		fmt.Fprintf(out, "%d operations changed in the document. Agents keep the published ones until you run select-operations.\n", details.PendingReview)
+		fmt.Fprintf(out, "Operations that changed in the document: %d. Agents keep the published ones until you run select-operations.\n", details.PendingReview)
 	}
 }
 
