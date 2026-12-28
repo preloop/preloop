@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import crud, models
 from preloop.services.publication_credentials import mint_repository_lease
+from preloop.services.review_context import require_primary_only
 from preloop.services.trusted_publisher import PublicationLease
 
 logger = logging.getLogger(__name__)
@@ -225,6 +226,7 @@ def reject_human_read_only_trigger(flow: Any) -> None:
 
 def validate_read_only_configuration(config: dict[str, Any]) -> None:
     """Reject publication and alternate repository selection in this mode."""
+    require_primary_only(config)
     shared = config.get("ci_project_selection") is True
     if shared and not read_only_review(config):
         raise ValueError("CI project selection requires read_only publication mode")
@@ -494,6 +496,14 @@ async def prepare_read_only_review(
     if len(candidates) != 1:
         raise ValueError("Read-only review requires one principal-bound repository")
     repository = dict(candidates[0])
+    pinned = (
+        isinstance(binding, EventReviewBinding) and binding.context_grant_id is not None
+    )
+    if pinned:
+        # Only the controller handles the additional sources. The agent
+        # continues to get one repository and exactly one scoped lease.
+        repository.pop("context_repositories", None)
+    require_primary_only(repository)
     if (
         repository.get("project_id") != str(binding.project_id)
         or repository.get("tracker_id") != str(binding.tracker_id)
@@ -548,9 +558,8 @@ async def prepare_read_only_review(
         context["read_only_review"] = True
         context["git_credentials_map"] = {}
         return None
-    if (
-        isinstance(binding, EventReviewBinding)
-        and binding.source == "operator_recovery"
+    if isinstance(binding, EventReviewBinding) and (
+        binding.source == "operator_recovery" or pinned
     ):
         from preloop.services.event_review import ensure_event_review_admission
 

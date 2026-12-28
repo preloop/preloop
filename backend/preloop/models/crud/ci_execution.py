@@ -301,7 +301,25 @@ class CRUDCiExecution:
         accepts ``execution:review:publish``. The binding and provenance
         checks are the same for every action.
         """
+        from preloop.services.review_context import requires_context_evidence
+
         db.refresh(execution)
+        if requires_context_evidence(execution):
+            from preloop.services.review_context_grants import (
+                authorize_context_execution,
+            )
+
+            if action != CiAction.TRIGGER:
+                raise PermissionError("Pinned review context unavailable")
+            try:
+                event = EventReviewBinding.model_validate(execution.ci_review_binding)
+                authorize_context_execution(
+                    db, execution_id=execution.id, account_id=event.account_id
+                )
+            except (ValueError, PermissionError):
+                raise PermissionError("Pinned review context unavailable") from None
+            # This is still an event dispatch. CI credentials cannot acquire it.
+            return None
         if (
             execution.ci_principal_id is None
             and execution.ci_review_binding is None

@@ -76,6 +76,7 @@ async def mint_repository_lease(
     client: httpx.AsyncClient,
     allow_legacy_oauth_app: bool = False,
     profile: str | None = None,
+    repository_id: int | None = None,
 ) -> PublicationLease:
     """Ask GitHub to enforce exact repository and permissions.
 
@@ -84,7 +85,9 @@ async def mint_repository_lease(
         repository_url: Canonical ``https://github.com/owner/repo.git`` URL.
         write: Clone/publication lease: ``contents: read`` when False,
             ``contents: write`` plus ``pull_requests: write`` when True.
-        client: HTTP client used for the one request to GitHub.
+        client: HTTP client used for issuance and rejected-token cleanup.
+        repository_id: Require this immutable provider ID for an App read lease.
+            The provider response must also match the canonical repository slug.
         allow_legacy_oauth_app: Accept a legacy OAuth App installation.
         profile: A key of :data:`REVIEW_PUBLISH_PROFILES`, instead of
             ``write``, for the control plane's own review publication.
@@ -97,6 +100,13 @@ async def mint_repository_lease(
         PublicationError: The request is invalid, GitHub refused it, or
             GitHub returned any other repository or permission set.
     """
+    if repository_id is not None and (
+        write is not False
+        or allow_legacy_oauth_app
+        or type(repository_id) is not int
+        or repository_id <= 0
+    ):
+        raise PublicationError("Repository ID pinning requires an App read lease")
     if (write is None) == (profile is None) or (
         profile is not None
         and (profile not in REVIEW_PUBLISH_PROFILES or allow_legacy_oauth_app)
@@ -139,9 +149,18 @@ async def mint_repository_lease(
         permissions = {"contents": "write" if write else "read"}
         if write:
             permissions["pull_requests"] = "write"
-    installation_id = str(tracker.oauth_installation.external_id)
+    installation = tracker.oauth_installation
+    if installation is None:
+        raise PublicationError("GitHub App installation unavailable")
+    installation_id = str(installation.external_id)
     if not installation_id.isdecimal():
         raise PublicationError("Invalid GitHub App installation identifier")
+    requested: dict[str, list[str] | list[int]] = (
+        {"repositories": [project.split("/")[1]]}
+        if repository_id is None
+        else {"repository_ids": [repository_id]}
+    )
+    issued_token: str | None = None
     try:
         response = await client.post(
             f"https://api.github.com/app/installations/{installation_id}/access_tokens",
@@ -149,12 +168,19 @@ async def mint_repository_lease(
                 "Authorization": f"Bearer {app_jwt}",
                 "Accept": "application/vnd.github+json",
             },
-            json={"repositories": [project.split("/")[1]], "permissions": permissions},
+            json={**requested, "permissions": permissions},
             timeout=30,
             follow_redirects=False,
         )
         response.raise_for_status()
         data = response.json()
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("token"), str)
+            or not data["token"]
+        ):
+            raise PublicationError("GitHub did not return a valid lease")
+        issued_token = data["token"]
         repositories = data.get("repositories", [])
         returned = data.get("permissions")
         # GitHub implicitly grants metadata:read. No other additional scope,
@@ -165,13 +191,24 @@ async def mint_repository_lease(
             and all(allowed.get(key) == value for key, value in returned.items())
         )
         if (
-            len(repositories) != 1
+            not isinstance(repositories, list)
+            or len(repositories) != 1
+            or not isinstance(repositories[0], dict)
+            or (
+                repository_id is not None
+                and (
+                    type(repositories[0].get("id")) is not int
+                    or repositories[0]["id"] != repository_id
+                )
+            )
             or repositories[0].get("full_name") != project
             or not valid_permissions
         ):
             raise PublicationError(
                 "GitHub did not return the requested repository/permission scope"
             )
+        if not isinstance(data.get("expires_at"), str):
+            raise PublicationError("GitHub did not return a lease expiry")
         lease = PublicationLease(
             token=data["token"],
             repository_url=repository_url,
@@ -180,6 +217,8 @@ async def mint_repository_lease(
             ),
         )
     except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+        if repository_id is not None and issued_token:
+            await _revoke_token(issued_token, client)
         if isinstance(exc, PublicationError):
             raise
         if isinstance(exc, httpx.HTTPStatusError):
@@ -197,10 +236,15 @@ async def revoke_repository_lease(
     lease: PublicationLease, client: httpx.AsyncClient
 ) -> None:
     """Revoke the publisher credential on success or failure; expiry is fallback."""
+    await _revoke_token(lease.token, client)
+
+
+async def _revoke_token(token: str, client: httpx.AsyncClient) -> None:
+    """Also revoke an issued token when the response failed scope validation."""
     try:
         response = await client.delete(
             "https://api.github.com/installation/token",
-            headers={"Authorization": f"Bearer {lease.token}"},
+            headers={"Authorization": f"Bearer {token}"},
             timeout=15,
             follow_redirects=False,
         )

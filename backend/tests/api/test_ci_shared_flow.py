@@ -1663,3 +1663,23 @@ def test_shared_checkout_does_not_imply_trigger_admission(
         assert (
             api.post(ADMIN, json={"name": "Blocked", "grant": grant}).status_code == 400
         )
+
+
+def test_new_context_denies_only_the_changed_ci_identity(
+    db_session: Session, shared: Shared, pair: SimpleNamespace
+) -> None:
+    config = copy.deepcopy(shared.flow.git_clone_config)
+    config["repositories"][0]["context_repositories"] = [
+        {
+            "project_id": str(shared.project_c.id),
+            "commit": SHA_B,
+            "kind": "gitlink",
+            "path": "lib",
+        }
+    ]
+    shared.flow.git_clone_config = config
+    db_session.flush()
+    assert crud.crud_ci_principal.authenticate(db_session, token=pair.token_a) is None
+    with pytest.raises(PermissionError):
+        crud.crud_ci_execution.authorize_dispatch(db_session, execution=pair.run_a)
+    crud.crud_ci_execution.authorize_dispatch(db_session, execution=pair.run_b)

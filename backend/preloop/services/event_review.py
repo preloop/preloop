@@ -18,6 +18,7 @@ token is retried (the same as an HTTP 5xx). A 403 or 404 is a refusal.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -36,8 +37,16 @@ from preloop.services.publication_credentials import (
     PublicationError,
     validate_publication_tracker,
 )
+from preloop.services.review_context import (
+    context_requested,
+    requires_context_evidence,
+    project_context_requested,
+)
 
 logger = logging.getLogger(__name__)
+
+# Administrator grants are additionally required per candidate.
+CONTEXT_RUNTIME_AVAILABLE = os.getenv("PRELOOP_PINNED_REVIEW_CONTEXT") == "1"
 
 #: Normalized types that may start a posting run.
 EVENT_REVIEW_TYPES: frozenset[str] = frozenset(
@@ -388,6 +397,9 @@ async def build_event_review_binding(
         # exists only as a posting run, so nothing is inserted, not even the
         # failed execution of the older path.
         return _skip(OUT_OF_SCOPE_REASON)
+    requires_context = project_context_requested(flow.git_clone_config, project_id)
+    if requires_context and not CONTEXT_RUNTIME_AVAILABLE:
+        return _skip("review_context_unavailable")
     delivery_id = event_data.get("delivery_id")
     if not isinstance(delivery_id, str) or not delivery_id.strip():
         return _skip("delivery_missing")
@@ -525,6 +537,13 @@ async def build_event_review_binding(
         )
     except (ValidationError, ValueError):
         return _skip("binding_invalid")
+    if requires_context:
+        from preloop.services.review_context_grants import bind_context_event
+
+        try:
+            binding = bind_context_event(db, binding)
+        except (ValueError, PermissionError):
+            return _skip("review_context_denied")
     return EventReviewDecision(binding=binding)
 
 
@@ -548,6 +567,7 @@ def native_review_recovery_source(
         or execution.ci_principal_id is not None
         or execution.initiating_ci_key_id is not None
         or execution.flow_revision is None
+        or requires_context_evidence(execution)
     ):
         return None
     try:
@@ -614,6 +634,7 @@ def authorize_event_review(
     *,
     paused_project_revision: int | None = None,
     operator_id: UUID | None = None,
+    context_publication: bool = False,
 ) -> EventReviewBinding:
     """Re-check that an event review may still be posted.
 
@@ -622,6 +643,7 @@ def authorize_event_review(
         execution: Execution whose binding is version 2.
         paused_project_revision: Owner-confirmed revision when reserving a recovery.
         operator_id: Authenticated requester for that reservation.
+        context_publication: Revalidate a completed pinned event for publication only.
 
     Returns:
         The parsed binding.
@@ -648,6 +670,12 @@ def authorize_event_review(
         or execution.root_execution_id is not None
         or execution.batch_id is not None
         or (execution.delegation_depth or 0) != 0
+        or requires_context_evidence(execution)
+        != (binding.context_grant_id is not None)
+        or (
+            context_publication
+            and (binding.context_grant_id is None or execution.status != "SUCCEEDED")
+        )
     ):
         raise PlatformReviewError("admission_revoked")
     if binding.source == "operator_recovery":
@@ -736,8 +764,24 @@ def authorize_event_review(
         len(repositories) != 1
         or repositories[0].get("tracker_id") != str(binding.tracker_id)
         or repositories[0].get("repository_url")
+        or context_requested(flow.git_clone_config or {})
+        or context_requested(repositories[0]) != (binding.context_grant_id is not None)
     ):
         raise PlatformReviewError("binding_changed")
+    if binding.context_grant_id is not None and not context_publication:
+        from preloop.services.review_context_grants import authorize_context_execution
+
+        try:
+            authorize_context_execution(
+                db, execution_id=execution.id, account_id=binding.account_id
+            )
+        except (ValueError, PermissionError):
+            raise PlatformReviewError("admission_revoked") from None
+    if context_publication:
+        from preloop.services.review_context_evidence import verified_context
+
+        if not verified_context(db, flow, execution, execution.ci_review_binding):
+            raise PlatformReviewError("admission_revoked")
     project = crud.crud_project.get(db, id=binding.project_id)
     if (
         project is None
@@ -852,7 +896,7 @@ async def ensure_event_review_admission(
     )
     matches = (
         native_review_recovery_matches(binding, pull)
-        if binding.source == "operator_recovery"
+        if binding.source == "operator_recovery" or binding.context_grant_id is not None
         else _live_matches(binding, pull)
     )
     if not matches:

@@ -21820,6 +21820,203 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/ci-identities/review-context/flows/{flow_id}:
+    get:
+      tags:
+      - Restricted CI administration
+      summary: Pinned Review Status
+      description: Read the recorded approval. Authorization is checked again for
+        each use.
+      operationId: pinned_review_status_api_v1_ci_identities_review_context_flows__flow_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Pinned Review Status Api V1 Ci Identities Review Context
+                  Flows  Flow Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    delete:
+      tags:
+      - Restricted CI administration
+      summary: Clear Pinned Review
+      description: Remove pins after disabling the flow and revoking the grant.
+      operationId: clear_pinned_review_api_v1_ci_identities_review_context_flows__flow_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      - name: revision
+        in: query
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+          title: Revision
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Clear Pinned Review Api V1 Ci Identities Review Context
+                  Flows  Flow Id  Delete
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/ci-identities/review-context/preview:
+    post:
+      tags:
+      - Restricted CI administration
+      summary: Preview Pinned Review
+      description: Preview a dedicated hosted review without starting it or approving
+        access.
+      operationId: preview_pinned_review_api_v1_ci_identities_review_context_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewContextProposal'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Preview Pinned Review Api V1 Ci Identities Review
+                  Context Preview Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/ci-identities/review-context/approve:
+    post:
+      tags:
+      - Restricted CI administration
+      summary: Approve Pinned Review
+      description: Approve an unchanged owner preview for the next matching PR event.
+      operationId: approve_pinned_review_api_v1_ci_identities_review_context_approve_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewContextApproval'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Approve Pinned Review Api V1 Ci Identities Review
+                  Context Approve Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/ci-identities/review-context/{grant_id}:
+    delete:
+      tags:
+      - Restricted CI administration
+      summary: Revoke Pinned Review
+      description: Stop pinned reviews without falling back to primary-only publication.
+      operationId: revoke_pinned_review_api_v1_ci_identities_review_context__grant_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: grant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Grant Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/ci-identities/capabilities:
     get:
       tags:
@@ -75920,6 +76117,81 @@ components:
       - rejected
       title: ContentUploadResponse
       description: Counts of what happened to a batch. No text is echoed.
+    ContextAudience:
+      properties:
+        model_id:
+          type: string
+          format: uuid
+          title: Model Id
+        model_identifier:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Model Identifier
+        provider:
+          type: string
+          const: openai
+          title: Provider
+        result:
+          type: string
+          const: primary_pull_request_and_account
+          title: Result
+        artifacts:
+          type: string
+          const: none
+          title: Artifacts
+        logs:
+          type: string
+          const: metadata_only
+          title: Logs
+      additionalProperties: false
+      type: object
+      required:
+      - model_id
+      - model_identifier
+      - provider
+      - result
+      - artifacts
+      - logs
+      title: ContextAudience
+      description: The only exposure contract supported by the isolated controller.
+    ContextPin:
+      properties:
+        project_id:
+          type: string
+          format: uuid
+          title: Project Id
+        commit:
+          type: string
+          title: Commit
+        kind:
+          type: string
+          enum:
+          - gitlink
+          - sha1_file
+          title: Kind
+        path:
+          type: string
+          maxLength: 240
+          minLength: 1
+          title: Path
+        files:
+          items:
+            type: string
+          type: array
+          maxItems: 8
+          title: Files
+          default: []
+      additionalProperties: false
+      type: object
+      required:
+      - project_id
+      - commit
+      - kind
+      - path
+      title: ContextPin
+      description: An administrator selects a source and its required primary-tree
+        pin.
     ContinuationAdoptRequest:
       properties:
         recovery_mode:
@@ -106481,6 +106753,95 @@ components:
       - post_result_failures
       title: ReviewCompletion
       description: Independent completion facts, with later failures named separately.
+    ReviewContextApproval:
+      properties:
+        flow_id:
+          type: string
+          format: uuid
+          title: Flow Id
+        pr_number:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Pr Number
+        head_sha:
+          type: string
+          pattern: ^[0-9a-f]{40}$
+          title: Head Sha
+        action:
+          type: string
+          enum:
+          - ready_for_review
+          - reopened
+          title: Action
+        sources:
+          items:
+            $ref: '#/components/schemas/ContextPin'
+          type: array
+          maxItems: 8
+          minItems: 1
+          title: Sources
+        audience:
+          $ref: '#/components/schemas/ContextAudience'
+        preview_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Preview Sha256
+        authorize_one_paid_comparison_per_execution:
+          type: boolean
+          const: true
+          title: Authorize One Paid Comparison Per Execution
+      additionalProperties: false
+      type: object
+      required:
+      - flow_id
+      - pr_number
+      - head_sha
+      - action
+      - sources
+      - audience
+      - preview_sha256
+      - authorize_one_paid_comparison_per_execution
+      title: ReviewContextApproval
+    ReviewContextProposal:
+      properties:
+        flow_id:
+          type: string
+          format: uuid
+          title: Flow Id
+        pr_number:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Pr Number
+        head_sha:
+          type: string
+          pattern: ^[0-9a-f]{40}$
+          title: Head Sha
+        action:
+          type: string
+          enum:
+          - ready_for_review
+          - reopened
+          title: Action
+        sources:
+          items:
+            $ref: '#/components/schemas/ContextPin'
+          type: array
+          maxItems: 8
+          minItems: 1
+          title: Sources
+        audience:
+          $ref: '#/components/schemas/ContextAudience'
+      additionalProperties: false
+      type: object
+      required:
+      - flow_id
+      - pr_number
+      - head_sha
+      - action
+      - sources
+      - audience
+      title: ReviewContextProposal
+      description: The owner chooses files and recipients, never a URL or installation.
     ReviewDestination:
       properties:
         kind:

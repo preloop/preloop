@@ -857,3 +857,68 @@ def test_checkout_fetches_admitted_base_outside_current_remote_refs(
     subprocess.run(["bash", "-c", shell], env=env, check=True, capture_output=True)
     assert "reviewed change" in git(checkout, "diff", f"{base}...{head}")
     assert git(checkout, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize("requested", [None, {}, False, [{"project_id": str(uuid4())}]])
+@pytest.mark.parametrize("flow_wide", [False, True])
+def test_context_cannot_be_silently_discarded(
+    review: tuple[Any, Any], requested: Any, flow_wide: bool
+) -> None:
+    """Flow edits and raw executor launches must both reject unsupported context."""
+    _, flow = review
+    config = flow.git_clone_config
+    repo = config["repositories"][0]
+    repo["commit"] = "a" * 40
+    target = config if flow_wide else repo
+    target["context_repositories"] = requested
+    with pytest.raises(ValidationError, match="Pinned review context unavailable"):
+        GitCloneConfig.model_validate(config)
+    with pytest.raises(ValueError, match="Pinned review context unavailable"):
+        ContainerAgentExecutor._read_only_admitted_commit({"git_clone_config": config})
+
+
+@pytest.mark.asyncio
+async def test_context_refused_before_mint_only_for_selected_primary(
+    review: tuple[Any, Any],
+) -> None:
+    binding, flow = review
+    config = flow.git_clone_config
+    config["ci_project_selection"] = True
+    repo = config["repositories"][0]
+    repo["context_repositories"] = []
+    sibling = {
+        **repo,
+        "project_id": str(uuid4()),
+        "context_repositories": [
+            {
+                "project_id": str(uuid4()),
+                "commit": "b" * 40,
+                "kind": "gitlink",
+                "path": "lib",
+            }
+        ],
+    }
+    config["repositories"].append(sibling)
+    context: dict[str, Any] = {}
+    with (
+        patch(
+            "preloop.models.crud.crud_ci_execution.authorize_dispatch",
+            return_value=binding,
+        ),
+        patch(
+            "preloop.models.crud.crud_tracker.get_by_id_and_account",
+            return_value=MagicMock(),
+        ),
+        patch("preloop.services.read_only_review.mint_repository_lease") as mint,
+    ):
+        await prepare_read_only_review(
+            MagicMock(), flow, MagicMock(), context, mint=False
+        )
+        assert len(context["git_clone_config"]["repositories"]) == 1
+        assert context["git_clone_config"]["repositories"][0]["project_id"] == str(
+            binding.project_id
+        )
+        binding.project_id = sibling["project_id"]
+        with pytest.raises(ValueError, match="Pinned review context unavailable"):
+            await prepare_read_only_review(MagicMock(), flow, MagicMock(), {})
+        mint.assert_not_awaited()

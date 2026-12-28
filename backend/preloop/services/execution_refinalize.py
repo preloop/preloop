@@ -82,6 +82,8 @@ def preview_stored(
             binding=execution.ci_review_binding,
             diff=diff,
             inspection=inspection,
+            execution=execution,
+            db=db,
         )
 
     def valid(document: Any) -> bool:

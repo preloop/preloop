@@ -141,6 +141,7 @@ from .discovered_agent_candidate import (
     candidate_is_onboarded,
 )
 from .owner_consent import OwnerConsent
+from .review_context_grant import ReviewContextGrant, ReviewContextReceipt
 from .runner_flow_grant import RunnerFlowGrant
 from .managed_agent import ManagedAgent
 from .managed_agent_ai_model_binding import ManagedAgentAIModelBinding
@@ -308,6 +309,8 @@ __all__ = [
     "SupportQuota",
     "ServiceCursor",
     "OwnerConsent",
+    "ReviewContextGrant",
+    "ReviewContextReceipt",
     "RunnerFlowGrant",
     "MCPInventoryFinding",
     "MCPInventoryReview",

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Pinned dependency file checks** let account owners approve a separate
+  paid comparison of a GitHub pull request patch with selected files at exact
+  dependency commits. Dedicated hosted reviews retain their primary checkout
+  and block publication when the comparison fails. Apply the
+  `review_context_grant` migration before opting in with
+  `PRELOOP_PINNED_REVIEW_CONTEXT=1`. The feature defaults off.
+  See [configuration and limits](docs/architecture/shared-ci-review-flows.md#pinned-dependency-files-on-a-dedicated-hosted-review).
+
 - **Tools > Add MCP server > REST API** adds an API that has no MCP server.
   Preloop reads an OpenAPI 3.x document from an address or a file, or takes
   operations entered by hand, and shows the method, host and path of each one.

@@ -503,3 +503,59 @@ def test_short_non_enum_controls_are_not_review_narrative(
     assert not review_integrity.degenerate_review(
         review, {control: value, "review": "No issues found"}
     )
+
+
+def test_primary_evidence_cannot_cover_dependencies_or_affect_siblings() -> None:
+    configured = flow(require_inspection=False)
+    configured.git_clone_config["repositories"] = [
+        {"project_id": "first", "context_repositories": [{"path": "lib"}]},
+        {"project_id": "second", "context_repositories": []},
+    ]
+
+    def check(project: str) -> dict[str, Any]:
+        return evaluate(
+            configured,
+            result={
+                **PLACEHOLDER,
+                "head_sha": HEAD,
+                "base_sha": BASE,
+                "context_verified": True,
+            },
+            binding={"project_id": project, "head_sha": HEAD, "base_sha": BASE},
+            inspection={**INSPECTED, "context_reads": 100},
+            diff=None,
+        )
+
+    outcome = check("first")
+    assert outcome["status"] == "rejected"
+    assert outcome["reasons"] == ["review_context_unavailable"]
+    assert "dependency sources" in review_integrity.failure_message(outcome)
+    assert check("second")["status"] == "verified"
+
+
+def test_stored_dependency_receipt_cannot_be_replaced_by_a_primary_only_result() -> (
+    None
+):
+    from unittest.mock import MagicMock, patch
+    from preloop.services.flow_orchestrator import FlowExecutionOrchestrator
+
+    orchestrator = FlowExecutionOrchestrator(MagicMock(), "flow", {}, MagicMock())
+    orchestrator.flow = flow()
+    orchestrator._native_result_effective = True
+    orchestrator.execution_log = SimpleNamespace(
+        id="execution",
+        ci_review_binding={"head_sha": HEAD, "base_sha": BASE},
+        startup_receipt={"_review_context": {}},
+    )
+    orchestrator._record_completion = MagicMock()
+    document = {**PLACEHOLDER, "head_sha": HEAD, "base_sha": BASE}
+    with patch(
+        "preloop.models.crud.execution_tool_evidence.inspection_summary",
+        return_value=INSPECTED,
+    ):
+        assert not orchestrator._native_candidate_valid(document)
+        status, result, _ = orchestrator._apply_review_integrity_gate(
+            "SUCCEEDED", {}, document
+        )
+    assert status == "FAILED"
+    assert result["failure_category"] == "review_not_inspected"

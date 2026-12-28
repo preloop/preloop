@@ -5463,6 +5463,10 @@ class ContainerAgentExecutor(AgentExecutor):
         )
         if not isinstance(commit, str) or not commit:
             raise ValueError("Read-only review requires its admitted commit")
+        from preloop.services.review_context import require_primary_only
+
+        require_primary_only(config)
+        require_primary_only(repositories[0])
         return commit
 
     @staticmethod

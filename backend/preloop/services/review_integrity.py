@@ -20,6 +20,11 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from preloop.services.review_context import (
+    requires_context_evidence,
+    project_context_requested,
+)
+
 #: Controller facts a result field can be bound to.
 FACT_HEAD = "head_sha"
 FACT_BASE = "base_sha"
@@ -341,12 +346,16 @@ def evaluate(
     diff: Mapping[str, Any] | None,
     inspection: Mapping[str, Any] | None,
     require_head: bool = False,
+    execution: Any = None,
+    db: Any = None,
 ) -> dict[str, Any]:
     """Decide whether a review result may stand as a review of this change.
 
     Args:
         flow: The review flow.
         result: The captured result document.
+        execution: Stored run, including any private dependency evidence.
+        db: Required to revalidate pinned source evidence.
         binding: The execution's ``ci_review_binding``.
         diff: The controller-computed diff identity, or None.
         inspection: ``inspection_summary`` of the captured tool evidence.
@@ -393,6 +402,21 @@ def evaluate(
         # admitted revision follow from it, so this category wins.
         reasons.append("no_repository_inspection")
         category = CATEGORY_NOT_INSPECTED
+    if (
+        "context_grant_id" in (binding or {})
+        or requires_context_evidence(execution)
+        or project_context_requested(
+            getattr(flow, "git_clone_config", None), (binding or {}).get("project_id")
+        )
+    ):
+        # A primary diff read cannot stand in for source-specific evidence.
+        # This also runs when evaluating a previously captured candidate.
+        from preloop.services.review_context_evidence import context_outcome
+
+        comparison = context_outcome(db, flow, execution, binding)
+        if comparison != "compatible":
+            reasons.append(f"review_context_{comparison}")
+            category = CATEGORY_NOT_INSPECTED
     if degenerate:
         reasons.insert(0, "narrative_not_substantive")
         category = CATEGORY_DEGENERATE
@@ -428,6 +452,15 @@ def failure_message(outcome: Mapping[str, Any]) -> str:
         )
     if outcome.get("category") == CATEGORY_DEGENERATE:
         return "review_degenerate: a required narrative is too short or the review contains only a word without findings"
+    if "review_context_incompatible" in (outcome.get("reasons") or []):
+        return "review_not_inspected: the pinned file comparison found an incompatibility. Check the selected dependency interfaces before requesting another review."
+    if "review_context_incomplete" in (outcome.get("reasons") or []):
+        return "review_not_inspected: the selected dependency files were insufficient to verify compatibility. Check the file selection."
+    if "review_context_unavailable" in (outcome.get("reasons") or []):
+        return (
+            "review_not_inspected: required dependency sources and successful "
+            "reads could not be verified, so the verdict is not recorded"
+        )
     if outcome.get("category") == CATEGORY_NOT_INSPECTED:
         return (
             "review_not_inspected: no successful command read the bound diff or "
@@ -575,4 +608,6 @@ def evaluate_execution(
             root=inspection_root(flow, execution.ci_review_binding),
         ),
         require_head=require_head,
+        execution=execution,
+        db=db,
     )
