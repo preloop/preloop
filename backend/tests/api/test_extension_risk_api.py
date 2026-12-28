@@ -404,6 +404,30 @@ def test_what_was_not_read_is_never_clear(
     )
 
 
+@pytest.mark.parametrize("redacted", [True, False])
+def test_text_that_was_not_matched_with_its_hash_is_never_clear(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    model: models.AIModel,
+    upstream: Upstream,
+    redacted: bool,
+) -> None:
+    """Complete files do not help when the version could not be verified."""
+    digest = text(db_session, test_user, ("SKILL.md", CALM))
+    stored = db_session.query(models.ExtensionContent).one()
+    stored.verification = "unverified"
+    stored.redacted = redacted
+    db_session.flush()
+    report(db_session, test_user, "one", content=digest)
+    start(client, model)
+    drain(db_session, test_user)
+    (row,) = rows(db_session, test_user)
+    assert row["evidence"]["check"]["risk"] == "none"
+    assert row["evidence"]["check"]["coverage"] == "partial"
+    assert rows(db_session, test_user, clear=True) == []
+
+
 @pytest.mark.parametrize(
     "body",
     [

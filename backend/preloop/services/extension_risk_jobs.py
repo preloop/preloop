@@ -534,36 +534,43 @@ def _asker(
 def _load(db: Session, row: models.ExtensionRiskCheck) -> risk.Material:
     """Decrypt the version and the approved one. Raises a fixed reason."""
 
-    def document(content_hash: str) -> Optional[dict[str, Any]]:
-        content = crud_extension_content.get(
+    def stored(content_hash: str) -> Optional[models.ExtensionContent]:
+        return crud_extension_content.get(
             db,
             account_id=row.account_id,
             extension_kind=row.extension_kind,
             content_hash=content_hash,
         )
-        return crud_extension_content.document(content) if content else None
 
+    content = stored(row.content_hash)
+    if content is None:
+        raise CheckFailedError("text_gone")
     try:
-        current = document(row.content_hash)
+        current = crud_extension_content.document(content)
     except ValueError:
         raise CheckFailedError("undecryptable") from None
-    if current is None:
-        raise CheckFailedError("text_gone")
     baseline = None
     if row.baseline_hash:
         try:
-            baseline = document(row.baseline_hash)
+            before = stored(row.baseline_hash)
+            baseline = crud_extension_content.document(before) if before else None
         except ValueError:
             baseline = None
         if baseline is not None and baseline.get("withheld"):
             baseline = None
-    return risk.material(
+    item = risk.material(
         kind=row.extension_kind,
         name=_name_of(db, row),
         document=current,
         baseline=baseline,
         changed=bool(row.baseline_hash),
     )
+    # The text of each file can look complete while the server could not match
+    # the whole with its hash. Then it is not known to be this version.
+    item.redacted = item.redacted or content.redacted
+    if content.verification != "verified" and not item.redacted and not item.unread:
+        item.unread.append({"name": "", "reason": "unverified"})
+    return item
 
 
 def request_checks(

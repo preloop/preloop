@@ -380,6 +380,51 @@ extension. A device that still runs the approved version keeps its approval
 through `keep_existing_pins`. The decision is held in the browser for five
 seconds, so Undo means that nothing was sent.
 
+### Risk check of extension text
+
+A model can read the stored text of what waits and say what it found. It
+advises; no code path from a check to a decision exists. `extension_risk_check`
+holds one row per account, kind, hash, approved hash and check version, so the
+same comparison is never paid for twice. The rows are also the queue: a worker
+claims one with `SKIP LOCKED`, at most two of one account run at a time, and a
+claim that nobody renews for five minutes returns to the queue. A restart
+continues on the next read of the overview or the next device report. Better
+text for a hash drops its result, and deleting the text deletes it.
+
+- **Input.** Only text that the device already redacted, with line numbers and
+  marks for what changed since the approved version. Characters nobody sees are
+  written out. An item is read in parts of 14 kB, twelve at most.
+- **Trust.** The text is data between random markers. The answer must have a
+  fixed shape, and a finding counts only when its quote is in the text. A
+  second set of plain rules in code runs over every line. It can raise the
+  risk and never lowers it. Text that addresses the checking model is itself a
+  finding.
+- **Result.** `none`, `look` or `high`, a sentence, and quoted lines by
+  category. `coverage` is `full` only when every file was read and the stored
+  text was verified against the hash. Anything else is shown as partly checked
+  or not checked, with the reason. The console says "No risk found by
+  <model>", never "safe".
+- **Order.** In the Inbox a risk comes first, then everything open, then items
+  without a risk (`rank_of` and `rank_sql` in `crud/extension_risk_check.py`).
+  **Approve all** takes the rows of `GET /console/inbox?clear=true`: fully read,
+  no risk, one open version. It asks once, can be undone, and the server
+  compares every version again, as for any other bulk decision.
+- **Consent and cost.** Nothing is sent until a person starts it. The first
+  press names the model, the number of items and the estimate, and can turn on
+  checks of new changes (`Account.meta_data["extension_risk"]`, permission
+  `manage_policies`). A request that names another model than the one that
+  would answer is refused with 409. Calls run as the person who started them,
+  under the account's budgets, with usage purpose `extension_risk_check`, and
+  Spend lists them as Extension risk checks. No model, a used-up allowance or a
+  timeout ends as a reason in the row. Manual review does not depend on it.
+- **Reading a result.** The list carries fixed words only. The sentence and the
+  quotes are encrypted at rest and served by an audited read that needs
+  `manage_agents`, like the text. Logs name neither.
+
+`scripts/measure_extension_risk.py` runs the check over a labelled synthetic
+set against any OpenAI-compatible server and prints missed harmful items and
+false alarms. Run it before changing the prompt, the rules or the version.
+
 Each distinct settings report appends an account-scoped receipt. A reporter
 can supply an event ID and observation time to deduplicate retries. A runner can report
 only for its own device. An administrator's manual report retains its source.

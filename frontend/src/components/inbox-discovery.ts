@@ -20,6 +20,7 @@ import {
 } from '../utils/extension-step';
 import { visibleText } from '../utils/visible-text';
 import './extension-change';
+import './extension-risk-result';
 
 function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -309,6 +310,7 @@ export class InboxDiscovery extends LitElement {
           ? html`<div class="what">
               ${e.description ? html`<p class="meta">${visibleText(e.description)}</p>` : nothing}
               ${reviewReason(row)}
+              <extension-risk-result .row=${row}></extension-risk-result>
               ${
                 e.content_hash
                   ? html`<extension-change .row=${row}></extension-change>`

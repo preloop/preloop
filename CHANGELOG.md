@@ -31,6 +31,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `preloop mcp-servers add-rest`, `operations` and `select-operations`.
   Private addresses are refused unless the operator lists their ranges in
   `REST_API_ALLOWED_CIDRS`.
+- Inbox: a model can read new and changed skills, plugins, hooks, commands and
+  subagents before you decide. It says which of them send data out, read
+  secrets, run downloaded code, change agent settings, hide instructions or
+  delete things, and quotes the line. These come first. What it read in full
+  without finding a risk can be approved together with **Approve all**. The
+  check only advises and says what it could not read. Nothing is sent until
+  you start it: the first press names the model, the number of items and the
+  estimated cost. **Settings > Account > Risk check of extensions** chooses the
+  model and turns on checks of new changes. Apply the `ext_risk_check`
+  migration.
 - Preloop agent: publish an issue or a pull request to Preloop under your own
   GitHub name. When something you need is missing, the agent drafts a public
   issue in the conversation. You review the exact title and text, enter a short
