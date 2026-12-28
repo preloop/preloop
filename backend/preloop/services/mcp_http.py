@@ -67,11 +67,26 @@ class MCPPathRewriteMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
         # Never silently downgrade a Code Mode connection to native tools.
-        if scope["type"] == "http" and re.fullmatch(
+        code_path = re.fullmatch(
             r"/mcp(?:/v1)?(?:/sets/[a-z0-9]+(?:-[a-z0-9]+)*)?"
-            r"(?:/discovery)?/code(?:/discovery)?/?",
+            r"(/discovery)?/code(/discovery)?/?",
             path,
-        ):
+        )
+        if scope["type"] == "http" and code_path:
+            from preloop.services.mcp_code_gateway import available
+
+            if not any(code_path.groups()) and await asyncio.to_thread(available):
+                rewritten = dict(scope)
+                rewritten["preloop.code_mode"] = True
+                rewritten[MCP_ORIGINAL_PATH_KEY] = path
+                rewritten["path"] = "/mcp/v1"
+                rewritten["raw_path"] = b"/mcp/v1"
+                if "/sets/" in path:
+                    rewritten["preloop.tool_set_slug"] = path.split("/sets/")[1].split(
+                        "/"
+                    )[0]
+                await self.app(rewritten, receive, send)
+                return
             await JSONResponse(
                 {"error": "code_mode_unavailable"},
                 status_code=404,

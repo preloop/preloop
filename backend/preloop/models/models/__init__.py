@@ -151,6 +151,7 @@ from .provider_billing import ProviderBillingConnection, ProviderBillingSnapshot
 from .copilot_import import CopilotImportConnection, CopilotUserMapping
 from .anthropic_import import AnthropicImportConnection, AnthropicUserMapping
 from .tool_configuration import ToolConfiguration, ApprovalWorkflow
+from .mcp_code_execution import MCPCodeExecution
 from .mcp_server import MCPServer
 from .mcp_tool import MCPTool
 from .rest_api import RestApiOperation, RestApiService
@@ -498,6 +499,7 @@ __all__ = [
     "CopilotUserMapping",
     "ToolConfiguration",
     "ApprovalWorkflow",
+    "MCPCodeExecution",
     "MCPServer",
     "MCPTool",
     "RestApiOperation",
