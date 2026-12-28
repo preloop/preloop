@@ -116,6 +116,7 @@ from preloop.utils.tokens import (
     verify_user_token,
 )
 from preloop.models.crud.person import IdentityConflictError, IdentityUnavailableError
+from preloop.models.crud.instance_admin import is_instance_admin
 from preloop.models.crud import (
     AmbiguousEmailError,
     crud_account,
@@ -358,6 +359,7 @@ def _build_auth_user_response(user: UserModel, db: Session) -> AuthUserResponse:
         full_name=profile.full_name,
         email_verified=profile.email_verified,
         is_superuser=bool(user.is_superuser),
+        is_instance_admin=is_instance_admin(db, user),
         permissions=_resolve_user_permissions(user, db),
         is_account_owner=bool(account and account.primary_user_id == user.id),
         avatar_url=profile.avatar_url,
@@ -899,6 +901,7 @@ async def register(
             "email_verified": new_user.email_verified,
             "email_verification_required": verification_required(new_user),
             "is_superuser": new_user.is_superuser,
+            "is_instance_admin": is_instance_admin(session, new_user),
             # Echoed rather than left to the schema default, which is "yes"
             # on purpose so that an older server never provokes the question.
             # Here the answer is known, so it is told.
