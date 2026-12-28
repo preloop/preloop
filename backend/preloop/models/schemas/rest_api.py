@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import unquote_plus, urlsplit
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -103,9 +103,13 @@ def check_document_address(url: str) -> str:
         ValueError: If it has a user name or a parameter that authenticates.
     """
     parts = urlsplit(url)
+    # Some servers separate parameters with a semicolon. A fragment is not sent,
+    # but it is shown.
+    pairs = re.split("[&;]", f"{parts.query}&{parts.fragment}")
     if "@" in parts.netloc or any(
-        is_credential_parameter(name)
-        for name, _ in parse_qsl(parts.query, keep_blank_values=True)
+        is_credential_parameter(unquote_plus(pair.partition("=")[0]))
+        for pair in pairs
+        if "=" in pair
     ):
         raise ValueError(
             "The OpenAPI address holds a credential, and others can see it. "

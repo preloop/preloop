@@ -254,36 +254,42 @@ def _load_yaml(text: str) -> Any:
     return yaml.load(text, Loader=_Loader)  # noqa: S506 - SafeLoader subclass
 
 
-def _written_out(value: Any, sizes: dict[int, int], depth: int) -> int:
-    """Size of a value when each alias is written out in full.
+def _written_out(
+    value: Any, known: dict[int, tuple[int, int]], depth: int
+) -> tuple[int, int]:
+    """Size and height of a value when each alias is written out in full.
 
     Args:
         value: Part of the document, which stays alive while this runs.
-        sizes: Known sizes by object identity, so shared parts are read once.
+        known: Results by object identity, so shared parts are read once.
         depth: How deep the part is. A cycle never ends, so it is refused too.
 
     Returns:
-        Number of characters and nodes.
+        Number of characters and nodes, and levels of nesting.
 
     Raises:
         ValueError: If the document is nested too deeply or written out too large.
     """
     if isinstance(value, str):
-        return len(value) + 1
+        return len(value) + 1, 0
     if not isinstance(value, (dict, list, tuple, set)):
-        return 1
-    if depth > MAX_NESTING:
+        return 1, 0
+    # A shared part can be used again at a deeper place.
+    size, height = known.get(id(value), (0, 1))
+    if depth + height > MAX_NESTING:
         raise ValueError("Nested too deeply.")
-    known = sizes.get(id(value))
-    if known is None:
-        known = 1
-        items = [*value, *value.values()] if isinstance(value, dict) else value
-        for item in items:
-            known += _written_out(item, sizes, depth + 1)
-        if known > MAX_WRITTEN_OUT:
-            raise ValueError("Too large.")
-        sizes[id(value)] = known
-    return known
+    if size:
+        return size, height
+    size = 1
+    items = [*value, *value.values()] if isinstance(value, dict) else value
+    for item in items:
+        inner, levels = _written_out(item, known, depth + 1)
+        size += inner
+        height = max(height, levels + 1)
+    if size > MAX_WRITTEN_OUT:
+        raise ValueError("Too large.")
+    known[id(value)] = size, height
+    return size, height
 
 
 def _mapping(value: Any) -> dict[str, Any]:

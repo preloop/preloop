@@ -105,7 +105,9 @@ def _check_exploded(
     schema = parameter.value_schema
     properties = schema.get("properties")
     declared = properties if isinstance(properties, dict) else {}
-    closed = bool(declared) and not schema.get("additionalProperties")
+    # Without a statement, declared properties are taken as the complete list.
+    extra = schema.get("additionalProperties", not declared)
+    closed = extra is False
     for key in map(str, value):
         if key in declared and key.lower() not in names | {METHOD_PARAMETER}:
             continue
@@ -202,11 +204,9 @@ def prepare(operation: RestOperation, arguments: dict[str, Any]) -> PreparedRequ
         if body is None and operation.body.required:
             raise RestApiRefusedError("The argument body is required.")
         if body is not None:
-            declared = operation.body.value_schema.get("properties")
+            # Refused even when the document declares it: the method is fixed.
             if isinstance(body, dict) and any(
-                str(key).lower() == METHOD_PARAMETER
-                and not (isinstance(declared, dict) and key in declared)
-                for key in body
+                str(key).lower() == METHOD_PARAMETER for key in body
             ):
                 raise RestApiRefusedError("The argument body cannot set _method.")
             request.content = _encode_body(operation.body.content_type, body)

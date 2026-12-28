@@ -58,6 +58,16 @@ def test_deep_nesting_does_not_end_the_process() -> None:
     assert done.stdout.split() == ["refused"] * 3
 
 
+def test_a_shared_part_counts_at_its_deepest_place() -> None:
+    """A part that is fine near the top can be too deep further down."""
+    deep = 60
+    shared = "[" * deep + "]" * deep
+    content = f"openapi: '3.0.3'\nx: &x {shared}\n{PATHS}"
+    assert openapi.parse_document(content).operations
+    with pytest.raises(RestApiError, match="too deeply"):
+        openapi.parse_document(content + f"y: {'[' * deep}*x{']' * deep}\n")
+
+
 def merge_keys(levels: int) -> str:
     """Mappings that each merge the previous one twice."""
     lines = ["openapi: '3.0.3'", "x0: &x0 {k: v}"]
@@ -200,9 +210,10 @@ def test_an_argument_cannot_choose_the_method() -> None:
     with pytest.raises(ValueError, match="_method"):
         read(parameters=[{"name": "_method", "in": "query"}])
     for kind in ("application/json", "application/x-www-form-urlencoded"):
-        write = read(method="POST", body={"content_type": kind})
-        with pytest.raises(RestApiRefusedError):
-            prepare(write, {"body": {"_method": "DELETE"}})
+        for schema in ({}, {"properties": {"_method": {"type": "string"}}}):
+            write = read(method="POST", body={"content_type": kind, "schema": schema})
+            with pytest.raises(RestApiRefusedError):
+                prepare(write, {"body": {"_method": "DELETE"}})
 
 
 def exploded(schema: dict[str, Any], value: dict[str, Any]) -> list[tuple[str, str]]:
@@ -221,8 +232,11 @@ def test_an_object_argument_adds_only_reviewed_parameters() -> None:
     declared = {"type": "object", "properties": {"q": {"type": "string"}}}
     assert exploded(declared, {"q": "1"}) == [("q", "1")]
     assert exploded({"type": "object"}, {"anything": "1"}) == [("anything", "1")]
-    with pytest.raises(RestApiRefusedError):
-        exploded(declared, {"other": "1"})
+    more = {**declared, "additionalProperties": {}}
+    assert exploded(more, {"other": "1"}) == [("other", "1")]
+    for closed in (declared, {"type": "object", "additionalProperties": False}):
+        with pytest.raises(RestApiRefusedError):
+            exploded(closed, {"other": "1"})
     for name in ("_method", "access_token", "api_key", "Limit", "token[]"):
         with pytest.raises(RestApiRefusedError):
             exploded({"type": "object"}, {name: "1"})
@@ -233,6 +247,12 @@ def test_an_object_argument_adds_only_reviewed_parameters() -> None:
     [
         ("fec0::1", ""),
         ("fd00:ec2::254", "fd00::/8"),
+        ("fd00:c1::a9fe:a9fe", "fd00::/8"),
+        ("fd00:ec2::23", "fc00::/7"),
+        ("fd00:42::42", "fd00::/8"),
+        ("fd00:a9fe:a9fe::1", "fd00::/8"),
+        ("fd00:100::100:200", "fd00::/8"),
+        ("fd12:3456::a9fe:a9fe", "fd00::/8"),
         ("fd20:ce::254", "fc00::/7"),
         ("100.100.100.200", "100.64.0.0/10"),
         ("::ffff:100.100.100.200", "100.64.0.0/10"),
@@ -256,6 +276,9 @@ def test_operator_can_open_ipv6_loopback(monkeypatch: pytest.MonkeyPatch) -> Non
     """The setting takes any private range, so localhost can be opened."""
     monkeypatch.setattr(settings, "rest_api_allowed_cidrs", "127.0.0.0/8,::1/128")
     assert network.normalize_base_url("http://[::1]:8080") == "http://[::1]:8080"
+    monkeypatch.setattr(settings, "rest_api_allowed_cidrs", "fd00::/8,100.64.0.0/10")
+    for address in ("http://[fd00:10:244::5]", "http://100.64.0.1"):
+        assert network.normalize_base_url(address) == address
 
 
 @pytest.mark.asyncio
@@ -382,6 +405,9 @@ def test_only_text_encodings_are_decoded() -> None:
         "https://api.example.com/openapi.json?access_token=x",
         "https://api.example.com/openapi.json?v=1&X-Amz-Signature=x",
         "https://api.example.com/openapi.json?api_key=x",
+        "https://api.example.com/openapi.json?v=1;access_token=x",
+        "https://api.example.com/openapi.json#access_token=x",
+        "https://api.example.com/openapi.json?access%5Ftoken=x",
     ],
 )
 async def test_a_document_address_holds_no_credential(address: str) -> None:
@@ -433,7 +459,8 @@ async def test_document_addresses_keep_their_query_and_every_hop_is_checked(
     with running_upstream() as upstream:
         address = f"{upstream.url}/openapi.json?version=2"
         assert (await network.fetch_document(address))[1] == address
-        assert upstream.requests[0]["path"] == "/openapi.json?version=2"
+        await network.fetch_document(f"{address}#part")
+        assert [r["path"] for r in upstream.requests] == ["/openapi.json?version=2"] * 2
         for target in ("http://10.0.0.1/a", "http://169.254.169.254/", "file:///a"):
             upstream.answers["/moved"] = Answer(302, headers={"Location": target})
             with pytest.raises(RestApiError):
