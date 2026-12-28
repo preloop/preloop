@@ -405,8 +405,11 @@ def build_allowance_message(*, flow_name: str, reason: str) -> Dict[str, str]:
     }
 
 
-def _allowance_reason(rows: Sequence[Any]) -> Optional[str]:
-    """Return why the newest failed run stopped, if the allowance was used."""
+def _allowance_refused(rows: Sequence[Any]) -> Optional[Any]:
+    """Return the newest finished run if the allowance stopped it.
+
+    Stopped and cancelled runs say nothing about the flow and are passed over.
+    """
     from preloop.services.run_limits import LIMIT_HOSTED, cause_key
 
     for row in rows:
@@ -416,13 +419,13 @@ def _allowance_reason(rows: Sequence[Any]) -> Optional[str]:
         message = getattr(row, "error_message", None)
         category = getattr(row, "failure_category", None)
         if kind == CLASSIFY_FAILURE and cause_key(category, message) == LIMIT_HOSTED:
-            return str(message)
+            return row
         return None
     return None
 
 
 def _alert_allowance_used(
-    db: Session, *, flow: Any, rows: Sequence[Any], reason: str, skip_email: bool
+    db: Session, *, flow: Any, run: Any, skip_email: bool
 ) -> FailureAlertOutcome:
     """Tell the flow's owners once per calendar month, under the flow's lock.
 
@@ -432,8 +435,7 @@ def _alert_allowance_used(
     Args:
         db: Database session holding the flow's alert lock.
         flow: The flow whose run was refused.
-        rows: Its terminal executions, newest first.
-        reason: The refusal the run recorded.
+        run: The refused run, which recorded the refusal.
         skip_email: Leave out the email channel.
 
     Returns:
@@ -455,7 +457,15 @@ def _alert_allowance_used(
     )
     if told and (told[0].details or {}).get("period") == period:
         return FailureAlertOutcome(skipped_reason="allowance_already_told")
-    newest = str(getattr(rows[0], "id", ""))
+    run_id = str(run.id)
+    detail = str(run.error_message)
+    message = build_allowance_message(flow_name=str(flow.name), reason=detail)
+    # Before the claim: a month is not spent on a notice nobody could get.
+    try:
+        owners = policy_owners(db, flow.account_id)
+    except Exception:  # noqa: BLE001 - never let recipient lookup raise
+        logger.warning("Flow allowance recipient lookup failed")
+        return FailureAlertOutcome(skipped_reason="recipient_lookup_failed")
     # Claimed before delivery, which releases the lock.
     crud_audit_log.log_action(
         db,
@@ -464,23 +474,25 @@ def _alert_allowance_used(
         resource_type=FLOW_FAILURE_ALERT_RESOURCE_TYPE,
         resource_id=str(flow.id),
         status="success",
-        details={"period": period, "execution_id": newest},
+        details={"period": period, "execution_id": run_id},
     )
-    message = build_allowance_message(flow_name=str(flow.name), reason=reason)
-    owners = policy_owners(db, flow.account_id)
-    emails = 0 if skip_email else _send_emails(db, owners, message)
-    pushes = 0
+    emails = pushes = 0
+    try:
+        if not skip_email:
+            emails = _send_emails(db, owners, message)
+    except Exception:  # noqa: BLE001 - one channel must not stop the others
+        logger.warning("Flow allowance email channel failed")
     try:
         pushes = send_push_to_owners(
             db,
             owners,
             title=message["subject"],
-            body=reason,
+            body=scrub_secrets(detail) or detail,
             data={
                 "type": "flow_failure_alert",
                 "flow_id": str(flow.id),
-                "execution_ids": [newest],
-                "url": f"/console/runs/{newest}",
+                "execution_ids": [run_id],
+                "url": f"/console/runs/{run_id}",
                 "account_id": str(flow.account_id),
             },
             thread_id="flow-failures",
@@ -663,10 +675,10 @@ def evaluate_failure_streak(
             order_by_completion=True,
         )
         rows = ordered_by_completion(rows)
-        reason = _allowance_reason(rows)
-        if reason is not None:
+        refused = _allowance_refused(rows)
+        if refused is not None:
             return _alert_allowance_used(
-                db, flow=flow, rows=rows, reason=reason, skip_email=skip_email
+                db, flow=flow, run=refused, skip_email=skip_email
             )
         anchor = _latest_alert_anchor(db, account_id=account_id, flow_id=flow_id)
         streak = compute_failure_streak(

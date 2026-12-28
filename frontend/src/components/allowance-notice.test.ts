@@ -27,8 +27,8 @@ describe('allowance-notice', () => {
     const element = await fixture<AllowanceNotice>(
       html`<allowance-notice ?always=${always}></allowance-notice>`
     );
-    await waitUntil(() => fetchStub.called);
-    await new Promise((done) => setTimeout(done, 20));
+    await waitUntil(() => !!element.loaded);
+    await element.loaded;
     await element.updateComplete;
     return element;
   }

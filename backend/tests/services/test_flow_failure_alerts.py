@@ -802,7 +802,13 @@ class TestAllowanceUsed:
     """One notice per flow and month, at the first run that was refused."""
 
     def _run(
-        self, rows: List[Any], *, told: Optional[str] = None, skip_email: bool = False
+        self,
+        rows: List[Any],
+        *,
+        told: Optional[str] = None,
+        skip_email: bool = False,
+        owners_error: Optional[Exception] = None,
+        mail_error: Optional[Exception] = None,
     ) -> tuple[Any, Any]:
         marker = [SimpleNamespace(details={"period": told})] if told else []
         owner = SimpleNamespace(id=uuid4(), email="owner@example.com")
@@ -813,14 +819,18 @@ class TestAllowanceUsed:
             patch(
                 "preloop.services.policy_notice_delivery.policy_owners",
                 return_value=[owner],
+                side_effect=owners_error,
             ),
             patch(
                 "preloop.services.policy_notice_delivery.send_push_to_owners",
                 return_value=0,
-            ),
+            ) as self.push,
             patch("preloop.utils.email.send_email") as mail,
         ):
+            self.audit = audit
             runs.get_by_flow.return_value = rows
+            if mail_error is not None:
+                prefs.get_by_user.side_effect = mail_error
             audit.get_by_account.side_effect = lambda *_, action, **__: (
                 marker if action == alerts.FLOW_ALLOWANCE_ALERT_ACTION else []
             )
@@ -848,6 +858,33 @@ class TestAllowanceUsed:
         outcome, mail = self._run([self._refused() for _ in range(9)], told=this_month)
         assert outcome.skipped_reason == "allowance_already_told"
         mail.assert_not_called()
+
+    def test_a_newer_stopped_run_is_not_named_as_the_refused_one(self) -> None:
+        refused = self._refused()
+        self._run([_exec("STOPPED"), refused])
+        data = self.push.call_args.kwargs["data"]
+        assert data["execution_ids"] == [str(refused.id)]
+        assert data["url"] == f"/console/runs/{refused.id}"
+        details = self.audit.log_action.call_args.kwargs["details"]
+        assert details["execution_id"] == str(refused.id)
+
+    def test_a_failed_recipient_lookup_does_not_use_up_the_month(self) -> None:
+        outcome, mail = self._run([self._refused()], owners_error=RuntimeError("db"))
+        assert outcome.skipped_reason == "recipient_lookup_failed"
+        self.audit.log_action.assert_not_called()
+        mail.assert_not_called()
+
+    def test_a_failed_email_channel_still_sends_the_push(self) -> None:
+        outcome, _ = self._run([self._refused()], mail_error=RuntimeError("db"))
+        assert outcome.alerted and outcome.emails_sent == 0
+        self.push.assert_called_once()
+
+    def test_the_push_is_scrubbed_like_the_email(self) -> None:
+        secret = "sk-" + "a1B2" * 12
+        row = self._refused()
+        row.error_message = f"{ALLOWANCE_ERROR} key {secret}"
+        self._run([row])
+        assert secret not in self.push.call_args.kwargs["body"]
 
     def test_next_month_reports_again(self) -> None:
         outcome, _ = self._run([self._refused()], told="2020-01")

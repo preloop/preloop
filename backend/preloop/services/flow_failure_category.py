@@ -464,16 +464,18 @@ _MODEL_AUTH_RE = re.compile(
 # "The monthly allowance for built-in models cannot cover this request: ..."
 # The gateway's own refusal once an account's allowance is used. It carries
 # HTTP 402 like a provider's, but no provider asked for money, so it is matched
-# before the repeated-failure and provider billing rules.
-ALLOWANCE_USED_PATTERN = (
-    r"for built-in models cannot cover this request|hosted_credit_exhausted"
+# before the repeated-failure and provider billing rules. The amount or date
+# after it is part of the match, so that source code and prose which only
+# mention the sentence are not taken for a refusal.
+_ALLOWANCE_CORE = (
+    r"for built-in models cannot cover this request"
+    r"(?:: \$[\d.,]+ of \$|\. The allowance renews on \d)"
 )
+ALLOWANCE_USED_PATTERN = rf"{_ALLOWANCE_CORE}|hosted_credit_exhausted"
 _ALLOWANCE_USED_RE = re.compile(ALLOWANCE_USED_PATTERN, re.IGNORECASE)
-# The whole refusal as the gateway writes it, with an amount or a date, so
-# that source code and prose which only mention it are not taken for one.
+# The whole refusal as the gateway writes it.
 _ALLOWANCE_REFUSAL_RE = re.compile(
-    r"The [\w -]{3,60} for built-in models cannot cover this request"
-    r"(?:: \$[\d.,]+ of \$|\. The allowance renews on \d)[^\"\\\n]{0,800}"
+    rf"The [\w -]{{3,60}} {_ALLOWANCE_CORE}" r"[^\"\\\n]{0,800}"
 )
 
 

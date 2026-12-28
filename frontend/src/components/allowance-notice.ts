@@ -27,6 +27,8 @@ export class AllowanceNotice extends LitElement {
   @state() private status: AllowanceStatus | null = null;
   @state() private dismissed = '';
 
+  /** Settles when the answer is in; unset until it is asked for. */
+  loaded?: Promise<void>;
   private cancel?: () => void;
   private request?: AbortController;
 
@@ -115,8 +117,11 @@ export class AllowanceNotice extends LitElement {
       // Without storage the notice stays until the page is left.
     }
     // The page that was opened asks for its own rows first.
-    if (this.always) void this.load();
-    else this.cancel = whenQuiet(() => void this.load());
+    const load = () => {
+      this.loaded = this.load();
+    };
+    if (this.always) load();
+    else this.cancel = whenQuiet(load);
   }
 
   disconnectedCallback(): void {

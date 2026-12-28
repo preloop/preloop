@@ -82,6 +82,7 @@ import {
   limitSettingHref,
   type RunLimit,
 } from '../utils/run-limit';
+import type { AllowanceWay } from '../allowance-api';
 import { failedRunsHref } from '../utils/failure-category';
 import './codex-sign-in';
 import './plan-handback';
@@ -1497,7 +1498,10 @@ export class InboxNotice extends LitElement {
 
   private renderAllowance(): unknown {
     const e = this.evidence;
-    const ways = (e.ways ?? []) as { label: string; path: string }[];
+    const ways = ((e.ways ?? []) as AllowanceWay[]).filter(
+      // A way this reader may not take has no address.
+      (way): way is AllowanceWay & { path: string } => !!way.path
+    );
     return this.notice({
       text: this.row.detail,
       details: html`<p>${e.at_limit} ${e.renewal}</p>`,

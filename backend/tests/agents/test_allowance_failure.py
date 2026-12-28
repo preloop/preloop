@@ -1,7 +1,6 @@
 """A run refused by the allowance says so, not that a provider refused it."""
 
 import pytest
-
 from preloop.agents.failure_analysis import analyze_agent_failure
 from preloop.models.crud.flow_conversation import TURN_FAILURES
 from preloop.services.flow_execution_limits import (
@@ -14,7 +13,7 @@ from preloop.services.flow_failure_category import (
     allowance_refusal,
     derive_failure_category,
 )
-from preloop.services.run_limits import LIMIT_HOSTED
+from preloop.services.run_limits import LIMIT_HOSTED, cause_key
 
 REFUSAL = (
     "The monthly allowance for built-in models cannot cover this request: "
@@ -72,6 +71,7 @@ def test_a_repeated_refusal_is_not_called_an_upstream_failure() -> None:
 )
 def test_other_text_is_not_a_refusal(text: str | None) -> None:
     assert allowance_refusal(text) is None
+    assert cause_key(None, text) != LIMIT_HOSTED
 
 
 def test_the_conversation_names_both_ways() -> None:

@@ -540,6 +540,8 @@ describe('inbox-notice', () => {
             label: 'Use your own model',
             path: '/console/spend/allowance#own-model',
           },
+          // Not for this reader: no address, so no button.
+          { label: 'Choose a larger plan', path: null },
         ],
       })
     );
