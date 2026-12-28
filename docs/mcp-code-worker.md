@@ -154,9 +154,13 @@ execution, payment, nested orchestration or sensitive reads. Upstream hints
 do not establish eligibility. Reassess the list on integration changes.
 Choose Code Mode in connection setup or append `/code` to the native set
 URL. See the [v1 protocol](architecture/mcp.md#mcp-presentation-contract-v1).
+
 Use the account kill switch to stop new dispatch immediately. To retire the
-runtime remove the variable on all replicas, restart and reconnect clients
-to their native or discovery URLs.
+runtime across all accounts, set `PRELOOP_CODE_RUNTIME=off` on every API,
+scheduler and worker replica using the [deployment settings](#deployment).
+Roll or recreate the services, verify each replica has the value `off`, then
+reconnect clients to their native or discovery URLs. Unsetting the variable
+restores the local runtime.
 
 To follow a running request, send a fresh UUIDv4 as `request_id`. Open
 `/console/code-executions/{execution_id}` as the originating user. The
