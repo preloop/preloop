@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import subprocess
+import sys
+from pathlib import Path
 
 import fastapi
 import pytest
@@ -77,6 +80,25 @@ def test_frames_name_the_preloop_caller_with_a_relative_path() -> None:
     assert caller.startswith("preloop/models/db/session.py:")
     assert caller.endswith("in release_transaction")
     assert exception_frames(caught.value, limit=1) == raised
+
+
+def test_a_symlinked_install_still_names_its_frames(tmp_path: Path) -> None:
+    import preloop
+
+    (tmp_path / "preloop").symlink_to(Path(preloop.__file__).resolve().parent)
+    script = f"""
+import sys
+sys.path.insert(0, {str(tmp_path)!r})
+from preloop.utils.exception_frames import exception_frames
+try:
+    exception_frames(None)
+except AttributeError as exc:
+    print(exception_frames(exc))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.startswith("preloop/utils/exception_frames.py:")
 
 
 def test_an_exception_never_raised_has_no_location() -> None:
