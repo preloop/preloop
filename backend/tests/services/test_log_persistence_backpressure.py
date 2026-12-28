@@ -132,7 +132,7 @@ async def test_saturated_pool_retains_logs_and_backpressures_producers(
         await asyncio.gather(*producers, return_exceptions=True)
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
-        logs._log_queues.pop(asyncio.get_running_loop(), None)
+        logs._log_writers.pop(asyncio.get_running_loop(), None)
 
 
 def test_retry_after_ambiguous_commit_does_not_duplicate_logs(
@@ -191,7 +191,7 @@ async def test_coalesces_lines_from_separate_event_loop_ticks(monkeypatch) -> No
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
-        logs._log_queues.pop(asyncio.get_running_loop(), None)
+        logs._log_writers.pop(asyncio.get_running_loop(), None)
 
 
 @pytest.mark.asyncio
@@ -226,7 +226,7 @@ async def test_worker_cancellation_waits_for_in_flight_transaction(monkeypatch) 
     finally:
         release.set()
         await asyncio.gather(worker, return_exceptions=True)
-        logs._log_queues.pop(asyncio.get_running_loop(), None)
+        logs._log_writers.pop(asyncio.get_running_loop(), None)
 
 
 @pytest.mark.asyncio
@@ -250,7 +250,7 @@ async def test_worker_restart_recovers_dequeued_batch(phase, monkeypatch) -> Non
     worker = asyncio.create_task(logs._log_writer_worker())
     try:
         async with asyncio.timeout(2):
-            while not logs._log_batches.get(loop) or (
+            while not logs._log_writers[loop].in_flight or (
                 phase == "retry_backoff" and not failed.is_set()
             ):
                 await asyncio.sleep(0.001)
@@ -259,7 +259,7 @@ async def test_worker_restart_recovers_dequeued_batch(phase, monkeypatch) -> Non
         worker.cancel()
         cancelled = await asyncio.gather(worker, return_exceptions=True)
         assert isinstance(cancelled[0], asyncio.CancelledError)
-        assert len(logs._log_batches[loop]) == 1
+        assert logs._log_writers[loop].in_flight == 1
         monkeypatch.setattr(logs, "LOG_BATCH_WAIT_SECONDS", 0)
         monkeypatch.setattr(
             logs, "_sync_batch_insert_logs", lambda batch: written.extend(batch)
@@ -268,12 +268,11 @@ async def test_worker_restart_recovers_dequeued_batch(phase, monkeypatch) -> Non
         await asyncio.wait_for(queue.join(), 2)
         assert len(written) == 1
         assert written[0][1]["message"] == "retained"
-        assert loop not in logs._log_batches
+        assert logs._log_writers[loop].in_flight == 0
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
-        logs._log_queues.pop(loop, None)
-        logs._log_batches.pop(loop, None)
+        logs._log_writers.pop(loop, None)
 
 
 @pytest.mark.asyncio
@@ -408,5 +407,4 @@ async def test_blocked_persister_does_not_stall_other_nats_subscriptions(
             *(sub._wait_for_msgs_task for sub in subscriptions.values()),
             return_exceptions=True,
         )
-        logs._log_queues.pop(asyncio.get_running_loop(), None)
-        logs._log_batches.pop(asyncio.get_running_loop(), None)
+        logs._log_writers.pop(asyncio.get_running_loop(), None)

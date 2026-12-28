@@ -23,6 +23,7 @@ from preloop.sync.services.event_bus import get_task_publisher
 from preloop.sync.services.realtime_publisher import PERSISTED_FLAG
 from preloop.models.db.session import get_db_session as get_db
 from preloop.services._bounded_writer import BoundedWriter
+from preloop.services._log_writer import LogEntry, LogWriter
 from preloop.services.execution_event_cost import (
     Delivery,
     EventScope,
@@ -45,9 +46,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Dictionary to hold loop-specific queues to prevent test runner cross-loop panics
-_log_queues: dict[asyncio.AbstractEventLoop, asyncio.Queue] = {}
-_log_batches: dict[asyncio.AbstractEventLoop, list[tuple[str, dict]]] = {}
+# Retain a stopped writer's queue and unfinished batch on its owning loop.
+_log_writers: dict[asyncio.AbstractEventLoop, LogWriter] = {}
 
 # Limit the connections used by background log persistence.
 # Only this many threads may hold a pooled DB connection for log writes at a
@@ -112,12 +112,16 @@ def _strip_orphaned_logs(
     return surviving, orphaned
 
 
-def get_log_queue() -> asyncio.Queue:
-    """Returns the logging queue associated with the current running event loop."""
+def _log_writer() -> LogWriter:
     loop = asyncio.get_running_loop()
-    if loop not in _log_queues:
-        _log_queues[loop] = asyncio.Queue(maxsize=LOG_QUEUE_MAX_SIZE)
-    return _log_queues[loop]
+    if loop not in _log_writers:
+        _log_writers[loop] = LogWriter(maxsize=LOG_QUEUE_MAX_SIZE, logger=logger)
+    return _log_writers[loop]
+
+
+def get_log_queue() -> asyncio.Queue[LogEntry]:
+    """Return the execution log queue belonging to the current event loop."""
+    return _log_writer().queue
 
 
 def _write_log_batch(batch: List[Tuple[str, dict]]) -> None:
@@ -275,86 +279,13 @@ def _sync_batch_insert_logs(batch: list) -> bool:
 
 async def _log_writer_worker() -> None:
     """Persist coalesced batches, retaining them throughout transient outages."""
-    queue = get_log_queue()
-    try:
-        while True:
-            loop = asyncio.get_running_loop()
-            batch = _log_batches.get(loop)
-            if batch is None:
-                batch = [await queue.get()]
-                _log_batches[loop] = batch
-            # Coalesce logs arriving on separate loop ticks without checking out a
-            # connection. Busy streams fill the batch immediately.
-            deadline = asyncio.get_running_loop().time() + LOG_BATCH_WAIT_SECONDS
-            while len(batch) < LOG_BATCH_MAX_SIZE:
-                try:
-                    batch.append(queue.get_nowait())
-                except asyncio.QueueEmpty:
-                    remaining = deadline - asyncio.get_running_loop().time()
-                    if remaining <= 0:
-                        break
-                    try:
-                        batch.append(await asyncio.wait_for(queue.get(), remaining))
-                    except asyncio.TimeoutError:
-                        break
-
-            while True:
-                try:
-                    write_task = asyncio.create_task(
-                        asyncio.to_thread(_sync_batch_insert_logs, batch)
-                    )
-                    # wait leaves the transaction running on cancellation.
-                    # A cancelled shield can report the same database error
-                    # to asyncio even after we handle it below (Python 3.14).
-                    try:
-                        await asyncio.wait((write_task,))
-                        write_task.result()
-                    except asyncio.CancelledError:
-                        # Cancelling to_thread does not stop its transaction. Join
-                        # it before letting shutdown finish or another writer start.
-                        try:
-                            while not write_task.done():
-                                try:
-                                    await asyncio.wait((write_task,))
-                                except asyncio.CancelledError:
-                                    # A second shutdown cancellation still must
-                                    # not abandon the database worker thread.
-                                    continue
-                            write_task.result()
-                        except _RETRYABLE_DB_ERRORS:
-                            logger.error(
-                                "Shutdown interrupted persistence; %d logs remain unpersisted",
-                                len(batch),
-                            )
-                        else:
-                            for _ in batch:
-                                queue.task_done()
-                            _log_batches.pop(loop, None)
-                        raise
-                    break
-                except _RETRYABLE_DB_ERRORS as exc:
-                    logger.warning(
-                        "Log persistence delayed; retaining %d logs (%d queued), retrying in %.1fs: %s",
-                        len(batch),
-                        queue.qsize(),
-                        LOG_PERSIST_RETRY_SECONDS,
-                        type(exc).__name__,
-                    )
-                    # No worker thread or database connection is held while waiting.
-                    await asyncio.sleep(LOG_PERSIST_RETRY_SECONDS)
-            for _ in batch:
-                queue.task_done()
-            _log_batches.pop(loop, None)
-    except asyncio.CancelledError:
-        pending = _log_batches.get(asyncio.get_running_loop(), [])
-        if pending:
-            logger.warning(
-                "Log writer stopped with %d in-flight and %d queued logs; "
-                "retained for restart on this event loop, lost if the process exits",
-                len(pending),
-                queue.qsize(),
-            )
-        raise
+    await _log_writer().run(
+        _sync_batch_insert_logs,
+        batch_size=LOG_BATCH_MAX_SIZE,
+        batch_wait=LOG_BATCH_WAIT_SECONDS,
+        retryable=_RETRYABLE_DB_ERRORS,
+        retry_delay=LOG_PERSIST_RETRY_SECONDS,
+    )
 
 
 async def persist_flow_update(data: dict) -> bool:
@@ -1154,23 +1085,7 @@ async def nats_consumer(manager: "WebSocketManager"):
                     await subscription.unsubscribe()
                 except Exception:
                     logger.warning("Failed to unsubscribe NATS consumer")
-        queue = get_log_queue()
-        try:
-            await asyncio.wait_for(queue.join(), LOG_SHUTDOWN_DRAIN_SECONDS)
-        except asyncio.TimeoutError:
-            logger.error(
-                "Log shutdown drain timed out; %d queued and %d in-flight logs "
-                "may be lost on process exit because Core NATS cannot redeliver them",
-                queue.qsize(),
-                len(_log_batches.get(asyncio.get_running_loop(), [])),
-            )
-        finally:
-            log_worker_task.cancel()
-            try:
-                await log_worker_task
-            except asyncio.CancelledError:
-                # Expected after log_worker_task.cancel() during shutdown.
-                pass
+        await _log_writer().shutdown(log_worker_task, LOG_SHUTDOWN_DRAIN_SECONDS)
 
 
 # Create a single instance of the manager to be used across the application

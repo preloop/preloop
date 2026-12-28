@@ -84,10 +84,16 @@ publication or its JetStream acknowledgement.
 
 Each API process receives realtime flow updates through Core NATS. A separate
 `log-persisters` queue subscription assigns each log to one process for database
-persistence. Each process has one writer with a bounded queue of 10,000 entries
-and one active batch of at most 500 entries. Producers await queue capacity;
-these bounds count entries, not payload bytes. A short coalescing window gathers
-logs arriving on separate event-loop ticks into one database transaction.
+persistence. The `nats_consumer` in `websocket_manager.py` starts the log worker
+before subscribing. Its persistence callback skips messages marked
+`persisted: true` and accepts logs even when no sockets are connected.
+
+`LogWriter` in `backend/preloop/services/_log_writer.py` owns the event loop's
+queue of 10,000 entries and one active batch of at most 500 entries. These
+limits leave payload bytes unbounded. Producers await queue capacity.
+A 50 ms window gathers entries across event-loop ticks.
+The worker runs the manager's synchronous write callback in a thread and
+retains a failed batch across asynchronous retry delays.
 
 The pinned nats-py client dispatches messages into each subscription's bounded
 pending queue without awaiting that subscription's callback. One worker per
@@ -107,22 +113,29 @@ asynchronous delay. The writer retains the batch until the database recovers;
 exhausting one retry cycle does not drop it. Known logs for deleted executions
 are discarded, while non-retryable data errors still produce a loss alert.
 
-The NATS consumer starts the log writer before subscribing. Persistence
-does not depend on connected sockets. The log subscription skips updates
-already marked `persisted: true`.
-
-On shutdown the consumer unsubscribes and gives accepted logs up to 10 seconds
-to drain. A timeout reports queued and active counts. Cancellation still waits
-for an active database transaction, which can extend shutdown beyond that
-deadline. The writer accounts for a completed write once. If the write fails
-with a transient error, it reports the interruption and retains the batch for
-a restart on the same event loop. The queue and retained batch are in memory.
-A process exit, an
-extended outage that exceeds Core NATS client buffering, or a failed publish can
-still lose logs. Core NATS provides no durable acknowledgement or redelivery.
+On shutdown the consumer unsubscribes, gives accepted logs up to 10 seconds
+to drain, then cancels and joins the worker. An active database write can
+extend shutdown beyond that deadline. The writer retains unfinished batches
+for a restart on the same event loop. A drain timeout reports both queued
+and active counts. The queue and retained batch live in process memory.
+A process exit, an outage that exceeds Core NATS client buffering or a failed
+publish can still lose logs. Core NATS provides no durable acknowledgement or redelivery.
 Restart-safe delivery requires a separate durable transport change. Limiting
 writer concurrency reduces pool pressure but does not reserve capacity away
 from API requests.
+
+### Testing log persistence
+
+Run the batching, retry and cancellation tests from the repository root
+with Python 3.11 or later. These tests use no application fixtures or services.
+
+```sh
+PRELOOP_DISABLE_TELEMETRY=true PYTHONPATH=backend python -S -m unittest backend/tests/services/test_log_writer.py
+```
+
+Pytest also discovers these tests. The integration cases in
+`test_log_persistence_lifecycle.py` and `test_log_persistence_backpressure.py`
+exercise subscription callbacks, stalled sockets, saturation and shutdown.
 
 ## Execution snapshots and sequence domains
 
