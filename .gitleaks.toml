@@ -95,6 +95,16 @@ paths = ['''^scripts/generate_example_session\.py$''']
 description = "gitleaks fingerprint baseline"
 paths = ['''(^|/)\.gitleaksignore$''']
 
+# This public Bedrock priority output rate trips the API-key entropy rule.
+# Match the exact numeric JSON line in the generated snapshot.
+[[allowlists]]
+description = "Published Bedrock priority token rate"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^backend/preloop/services/data/model_prices\.json$''']
+regexTarget = "line"
+regexes = ['''^\s*"output_cost_per_token_priority": 3\.459187e-06,?\s*$''']
+
 # ---------------------------------------------------------------------------
 # Pinned ReDoc bundle
 # ---------------------------------------------------------------------------
