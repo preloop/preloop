@@ -46,6 +46,7 @@ MAX_WRITTEN_OUT = 4 * MAX_DOCUMENT_BYTES
 #: Pairs that YAML merge keys may copy.
 MAX_MERGED = 200_000
 MAX_REFERENCE_CHARS = 1024
+MAX_NUMBER_BITS = 1024
 #: Entries read from one list or mapping that every operation can share.
 MAX_SHARED = 500
 MAX_ADDRESS_CHARS = 1024
@@ -232,6 +233,8 @@ def _load(content: str) -> dict[str, Any]:
         raise RestApiError("The document is not valid JSON or YAML.") from None
     try:
         _written_out(document, {}, 0)
+    except RestApiError:
+        raise
     except ValueError:
         raise RestApiError(
             "The document is nested too deeply or repeats too much of itself."
@@ -268,12 +271,17 @@ def _written_out(
         Number of characters and nodes, and levels of nesting.
 
     Raises:
+        RestApiError: If a value has no JSON form, such as binary data.
         ValueError: If the document is nested too deeply or written out too large.
     """
     if isinstance(value, str):
         return len(value) + 1, 0
-    if not isinstance(value, (dict, list, tuple, set)):
+    if value is None or isinstance(value, (bool, float)):
         return 1, 0
+    if isinstance(value, int) and value.bit_length() <= MAX_NUMBER_BITS:
+        return 1, 0
+    if not isinstance(value, (dict, list)):
+        raise RestApiError("The document has values that JSON cannot hold.")
     # A shared part can be used again at a deeper place.
     size, height = known.get(id(value), (0, 1))
     if depth + height > MAX_NESTING:

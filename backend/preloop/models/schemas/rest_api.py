@@ -71,11 +71,15 @@ _BLOCKED_HEADER_PREFIXES = (
 
 #: A parameter that some frameworks take the HTTP method from.
 METHOD_PARAMETER = "_method"
+#: The first group ends any name (sessiontoken), the second only a whole word, because
+#: other words end the same way (monkey).
 _CREDENTIAL_PARAMETER = re.compile(
-    r"(?:.*[^a-z])?(?:access|auth|id|refresh)?(?:token|secret|password|passwd|"
-    r"api_?key|key|signature|sig|credentials?|auth|authorization)(?:\[.*)?",
+    r"(?:.*(?:token|secret|password|passwd|passphrase|pwd|jwt|signature|api_?key|"
+    r"accesskey|secretkey|privatekey|credentials?)"
+    r"|(?:.*[^a-z])?(?:key|sig|auth|authorization|bearer))(?:\[.*)?",
     re.IGNORECASE | re.DOTALL,
 )
+_CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
 
 def header_identity(name: str) -> str:
@@ -85,7 +89,8 @@ def header_identity(name: str) -> str:
 
 def is_credential_parameter(name: str) -> bool:
     """Whether a query parameter of this name usually authenticates a request."""
-    return _CREDENTIAL_PARAMETER.fullmatch(name[:512]) is not None
+    words = _CAMEL_CASE.sub("-", name[-512:])
+    return _CREDENTIAL_PARAMETER.fullmatch(words) is not None
 
 
 def check_document_address(url: str) -> str:

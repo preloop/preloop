@@ -157,6 +157,23 @@ def test_long_text_counts_towards_the_schema_budget() -> None:
     assert stored < 1_000_000
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "!!binary QUFBQUFB",
+        "!!set {a, b}",
+        "!!timestamp 2026-01-01",
+        "{1: !!binary QQ==}",
+    ],
+)
+def test_only_json_values_are_read(value: str) -> None:
+    """Every value is counted, so one of an unknown size is refused."""
+    with pytest.raises(RestApiError, match="JSON"):
+        openapi.parse_document(f"openapi: '3.0.3'\nx: {value}\n{PATHS}")
+    with pytest.raises(RestApiError, match="JSON"):
+        openapi.parse_document(document(x=int("9" * 4000)))
+
+
 def test_long_references_are_not_followed() -> None:
     """Following one costs time for every character, every time."""
     reference = {"$ref": "#/components/schemas/" + "%41" * 1_000}
@@ -237,7 +254,8 @@ def test_an_object_argument_adds_only_reviewed_parameters() -> None:
     for closed in (declared, {"type": "object", "additionalProperties": False}):
         with pytest.raises(RestApiRefusedError):
             exploded(closed, {"other": "1"})
-    for name in ("_method", "access_token", "api_key", "Limit", "token[]"):
+    assert exploded({"type": "object"}, {"monkey": "1"}) == [("monkey", "1")]
+    for name in ("_method", "sessionToken", "api_key", "Limit", "token[]"):
         with pytest.raises(RestApiRefusedError):
             exploded({"type": "object"}, {name: "1"})
 
@@ -408,6 +426,11 @@ def test_only_text_encodings_are_decoded() -> None:
         "https://api.example.com/openapi.json?v=1;access_token=x",
         "https://api.example.com/openapi.json#access_token=x",
         "https://api.example.com/openapi.json?access%5Ftoken=x",
+        "https://api.example.com/openapi.json?sessionToken=x",
+        "https://api.example.com/openapi.json?clientSecret=x",
+        "https://api.example.com/openapi.json?xAmzSignature=x",
+        "https://api.example.com/openapi.json?sessiontoken=x",
+        "https://api.example.com/openapi.json?privateKey=x",
     ],
 )
 async def test_a_document_address_holds_no_credential(address: str) -> None:
