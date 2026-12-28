@@ -162,7 +162,11 @@ test('reduced motion and unsaved changes on exit', async ({ page }) => {
     .click();
   await expect(editor.getByRole('textbox')).toHaveValue('args.size > 100');
   await expect(page.locator('html')).not.toHaveClass(/changing-rule/);
-  await editor.getByText('Cancel', { exact: true }).click();
+  await expect(editor.locator('policy-generate-dialog')).toBeAttached();
+  await editor
+    .locator('section.editor > footer')
+    .getByRole('button', { name: 'Cancel', exact: true })
+    .click();
   await page.locator('[data-testid="confirm-dialog-confirm"]').click();
   await expect(page).toHaveURL(/console\/tools/);
 });
