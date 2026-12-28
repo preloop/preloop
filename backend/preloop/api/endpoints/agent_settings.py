@@ -48,6 +48,9 @@ class AgentSettingsUpdate(Review):
         default=None, gt=0, max_digits=18, decimal_places=8
     )
     tools: set[Literal["preloop_find_operations", "preloop_call", "preloop_code_mode"]]
+    # People may publish to the public Preloop repository under their own
+    # GitHub name, each time with their approval. Absent leaves it unchanged.
+    publish: StrictBool | None = None
 
 
 class AgentRuleUpdate(Review):
@@ -116,6 +119,8 @@ def save_agent_settings(
     policy.enabled = body.enabled
     policy.daily_usd = body.daily_usd
     policy.tools = sorted(body.tools)
+    if body.publish is not None:
+        policy.publish = body.publish
     if body.enabled:
         crud.provision(db, policy, state["model_id"])
     crud.store(db, policy, current_user.id, "agent.configure")

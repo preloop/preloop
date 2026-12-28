@@ -66,7 +66,8 @@ PYTHONPATH="$PWD/backend" .venv/bin/pytest -q \
   backend/tests/services/test_agent_guiding.py \
   backend/tests/services/test_capabilities.py \
   backend/tests/services/test_contribution_text.py \
-  backend/tests/services/test_agent_read_sweep.py
+  backend/tests/services/test_agent_read_sweep.py \
+  backend/tests/services/test_contribution_publishing.py
 (cd frontend && ./node_modules/.bin/web-test-runner \
   src/views/authed/agent-injection.test.ts \
   src/components/preloop-agent-panel.test.ts \
@@ -78,31 +79,87 @@ PYTHONPATH="$PWD/backend" .venv/bin/pytest -q \
 (cd frontend && npm run test:csp -- tests/csp/agent-guides.spec.ts)
 ```
 
-Keep publication adapters disconnected during verification. The worker and
-bot tests check the approved bytes, funding, retries, release inclusion and
-effective availability without sending a proposal to a remote repository.
+The publishing tests script GitHub's answers and use a fake runner. No test
+calls GitHub, opens an issue or a pull request, or starts a model.
+
+### Publishing contributions as the person
+
+A person can send an issue or a pull request to the public repository from a
+conversation with the Preloop agent. The agent only prepares a private
+proposal. A person reviews the exact text, and for a pull request the exact
+change, and presses the last button.
+
+Publishing is off until both switches are on:
+
+| Setting | Who sets it | Default |
+| --- | --- | --- |
+| `PRELOOP_AGENT_PUBLISH=true` | The operator of the installation | Off |
+| **Publish to Preloop as me** in the agent's settings | An administrator of the account | Off |
+
+With either switch off, an issue opens GitHub's own new-issue form with the
+approved text, and a pull request cannot be started.
+
+The server publishes through the Preloop Contributions GitHub App with the
+person's own authorisation. These settings rarely need to change:
+
+| Setting | Meaning | Default |
+| --- | --- | --- |
+| `PRELOOP_CONTRIBUTIONS_REPOSITORY` | The repository issues and pull requests go to | `preloop/preloop` |
+| `PRELOOP_CONTRIBUTIONS_CLIENT_ID` | The app's public client id | Preloop Contributions |
+| `PRELOOP_CONTRIBUTIONS_APP_ID` | The app's numeric id | Preloop Contributions |
+| `PRELOOP_CONTRIBUTIONS_APP_SLUG` | The app's name in its install link | `preloop-contributions` |
+| `PRELOOP_CONTRIBUTIONS_RUN_USD` | The most one run may cost | `2.00` |
+
+The server holds no secret of the app. At the last confirmation the person
+enters a short code on GitHub. The server receives a token for that person,
+uses it for that one publication and drops it when the request ends. Only the
+pending code is stored, encrypted, for at most 15 minutes. No refresh token is
+kept and the sign-in token is never used.
+
+To try the whole path without touching the public repository, point a test
+installation at a scratch repository:
+
+1. Create a public scratch repository and install the app on it. With another
+   app, also set the client id, app id and slug.
+2. Set `PRELOOP_AGENT_PUBLISH=true` and
+   `PRELOOP_CONTRIBUTIONS_REPOSITORY=<owner>/<scratch>` and restart.
+3. Turn on **Publish to Preloop as me** in the agent's settings.
+4. Sign in to GitHub as an account without rights on the scratch repository.
+   For a pull request, fork the scratch repository and install the app on the
+   fork. The console names both steps when they are missing.
+
+Limits per person: one open pull request, two runs a day and three published
+issues a week. Each is quoted on the review and refuses the confirmation.
 
 ### Contribution host contract
 
-The stock API has no contribution adapters. The agent remains off by default.
-An embedding host can pass a server-side `Adapters` instance from
+The stock API publishes an issue without any host code. A pull request needs
+a runner, which the stock API does not have: without one the review says so
+and nothing starts. An embedding host passes a server-side `Adapters` instance
+from
 [contribution_adapters.py](backend/preloop/services/contribution_adapters.py)
-to `create_app(contributions=...)` before startup. The old funding and receipt
-key attributes alone confer no authority. The console choice, human session,
-account eligibility, ownership, budget, stop and confirmation checks still
-apply. Missing publication capability leaves an eligible person a private draft.
+to `create_app(contributions=...)`, or a plugin offers it as the service
+`contribution_adapters`. The old funding and receipt key attributes alone
+confer no authority. The console choice, human session, account eligibility,
+ownership, both switches, the limits and both approvals still apply.
 
 | Host interface | Required evidence or behavior |
 | --- | --- |
-| `funding(user, model_id)` | Local policy only. Return `Resources` with an explicit Cloud cap or authorized local runner, budget and estimate. Never contact a worker or publisher to price a draft. |
-| Runner | An isolated public checkout, no account context or publishing credentials, local spend and stop enforcement, authenticated results and lookup by opaque key. Only a proven refusal before start releases a reserved slot. A private implementation needs a separate issue review. |
-| Publisher | A separate restricted identity for the fixed repository, bot and fork. Verify secret-free fork checks before admitting pulls, then check the exact head before opening. Publish the exact approved words and scanned replacements once by key. Report definitive rejection with `PermissionError`, uncertainty with `TimeoutError`. |
-| `forge(key)` | Read the authenticated operation journal and actual upstream text, number, repository, bot, fork, branch, head, passing check head and digest of the independently read file replacements. Use `files_digest` in [contribution_publisher.py](backend/preloop/services/contribution_publisher.py). Return a monotonic snapshot with an explicit relationship for an issue's resulting change, merge commit and merge time. |
+| `funding(user, model_id)` | Local policy only. Return `Resources` with the runner, where it runs, who pays, the ceiling and whether it fits what the payer has left. Never contact a runner to price a draft. |
+| `Resources.reserve` and `settle` | Hold the ceiling before a run starts and return `False` to refuse it. End the hold with the measured cost. Only a proven refusal before the start releases it uncharged. |
+| Runner | `start(request, ceiling=, egress=)` and `lookup(key)`. It receives the approved title and text, the repository and the commit to start from, and nothing else. It runs in a public checkout of that commit with no account data, no Preloop tool, no credential and no host beyond `egress`. It returns whole files and an `Isolation` statement of what the run could reach. A runner with a way to publish is refused. A private implementation needs a separate issue review. |
+| `forge(request, facts)` | Optional. Without it the state of a publication is read from GitHub's public data, with no token. A host reader returns a monotonic snapshot of the actual text, number, fork, branch and head, `mismatch` when what is public is not what was approved, or `None`. |
 | `release(change, merge_sha)` | Read a verified inclusion index for that exact repository, change and commit. Supply the applicable release version, timestamp, immutable artifact SHA-256 and capability. A tag, title match, CLI manifest or image signature alone cannot establish inclusion. |
 | `running(account_id)` | Read the actual serving build, hosting mode, version, artifact digest and rollback state. Advance the deployment generation on replacement or rollback. Self-hosted verification also checks the running server version. |
 | `access(account_id, user_id, capability)` | Read effective access for that membership on the same artifact and deployment generation. Global feature declarations alone cannot establish access. |
 
-The four observation readers must be bounded, local and read-only. They run
+The server checks every result of a run before the person sees it: the
+statement of isolation, the paths, the size, and the added lines for secrets,
+private paths and account data. Workflow files, dependency manifests,
+migrations and repository settings are refused. A change that fails any check
+is never offered for the second approval.
+
+The observation readers must be bounded, local and read-only. They run
 under the journal lock. Keep the operation mapping private. Return `None` for
 missing evidence and use timezone-aware observation times. Running and access
 proof expire after five minutes. A release must follow the verified merge.
@@ -110,13 +167,12 @@ A rollback changes the running build observation and preserves release history.
 
 The existing API execution monitor walks 32 confirmed requests per tick with
 a primary-key cursor. Each replica can revisit a row. Row locks, source
-ordering and stable notice timestamps make repeats safe. Size the local
-observation feed and monitor coverage for the freshness window. The monitor
-cannot start jobs or publish. **Check submission** can recover an admitted
-job by key and resume the reviewed operation. An uncertain publication waits
-for readback. Legacy signal-only records stay unconfirmed until verified.
-A legacy pull missing its original scanned file digest cannot be verified
-automatically. Never recreate the public request to fill that gap.
+ordering and stable notice timestamps make repeats safe. The monitor cannot
+start a run, ask for a token or publish. It reads the state of what is public
+and discards a prepared change nobody approved within 24 hours.
+**Check submission** can look up an admitted run by key. An uncertain
+publication waits for its read-back and is never sent again. Legacy
+signal-only records stay unconfirmed until verified.
 
 The existing receipt route accepts a refresh signal only with
 a separate installation key of at least 32 bytes. Its signature is the hex
@@ -124,12 +180,11 @@ HMAC-SHA256 of `b"contribution.v1\0" + delivery.model_dump_json().encode()`.
 The payload cannot attest merge, deployment, installation or access.
 
 Run the fixture with network access denied except to the isolated database.
-It exercises synthetic authority, byte and credit drift, fork readback,
-timeouts, replay, membership loss, release inclusion and rollback. It cannot
-certify sandbox isolation, bot permissions, live fork checks, release provenance,
-tenant rollout or external notification delivery. The host must independently
-verify these capabilities. This repository supplies no such credentials,
-signer, release index or rollout feed.
+It exercises synthetic authority, byte drift in text and files, both
+approvals, the token's life, read-back, timeouts, replay, membership loss,
+release inclusion and rollback. It cannot certify a runner's isolation, what
+GitHub does with a real token, release provenance, tenant rollout or external
+notification delivery. The host must independently verify these.
 
 ### CLI Hook Latency
 

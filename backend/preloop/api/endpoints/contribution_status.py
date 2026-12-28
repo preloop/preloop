@@ -22,6 +22,7 @@ def read_contribution(request_id: UUID, db: DB, user: Owner) -> dict[str, Any]:
     row, _ = owned(db, user, request_id)
     if row.status == "cancelled":
         raise HTTPException(404, runs.MISSING)
+    runs.expire(db, row)
     return dict(status.project(row, user), previous=contribution.previous(db, row))
 
 
@@ -29,11 +30,22 @@ def read_contribution(request_id: UUID, db: DB, user: Owner) -> dict[str, Any]:
 def check_contribution(
     request_id: UUID, request: Request, db: DB, user: Owner
 ) -> dict[str, Any]:
-    """Reconcile an accepted operation, never create another one."""
+    """Continue or reconcile an accepted operation, never create another one.
+
+    While GitHub waits for the person's code, each check asks GitHub once.
+    When the code was entered, the same check publishes and reads back.
+    """
     row, _ = owned(db, user, request_id)
     if not row.confirmed_at:
+        if row.result.get("refusal"):
+            # The last try was refused and nothing was opened. Show why.
+            return read_contribution(request_id, db, user)
         raise HTTPException(409, runs.REVIEW)
-    if runs.advance(db, request_id, policy(request)):
+    provider = policy(request)
+    runs.advance(db, request_id, provider)
+    runs.authorize(db, request_id, provider)
+    row, _ = owned(db, user, request_id)
+    if row.status in contribution.OBSERVABLE:
         status.reconcile(db, request_id, configured(request.app))
     return read_contribution(request_id, db, user)
 

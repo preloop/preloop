@@ -159,4 +159,4 @@ def test_gate_fails_a_session_without_required_tests(tmp_path: Path) -> None:
     assert result.returncode == pytest.ExitCode.TESTS_FAILED, result.stdout
     assert "1 passed" in result.stdout
     assert "agent release fixture incomplete" in result.stdout
-    assert "test_last_slot_race" in result.stdout
+    assert "test_no_token_survives_the_publication" in result.stdout

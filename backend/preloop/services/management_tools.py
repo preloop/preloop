@@ -490,6 +490,7 @@ class ManagementBridge:
                     turn,
                     args["title"],
                     args["description"],
+                    args.get("implement") is True,
                 )
             setup = agent_setup.read(db, user)
             if name == LOOKUP:
@@ -1160,8 +1161,10 @@ def _register_bridge(mcp: DynamicFastMCP) -> None:
             PROPOSE_CONTRIBUTION,
             "Store a private draft of a public issue for the Preloop "
             "repository, after a not found verdict and only if the person "
-            "wants one. Markdown headings, lists and code are fine. It never "
-            "publishes: the person reviews and submits it themselves.",
+            "wants one. Markdown headings, lists and code are fine. Set "
+            "implement when the missing part is small and clear enough that a "
+            "pull request could add it: the person is then offered one beside "
+            "the issue. It never publishes: the person reviews and decides.",
         ),
         (FIND_OPERATIONS, "Find available Preloop operations or inspect one schema."),
         (

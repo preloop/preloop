@@ -183,6 +183,8 @@ BRIDGE_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "title": {**_NONEMPTY, "maxLength": 180},
             "description": {**_NONEMPTY, "maxLength": 12000},
+            # The gap is small and clear enough for a pull request.
+            "implement": {"type": "boolean"},
         },
     },
 }

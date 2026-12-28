@@ -27,6 +27,7 @@ GUIDING = f"{SERVICES}/test_agent_guiding.py"
 CAPABILITIES = f"{SERVICES}/test_capabilities.py"
 PUBLIC_TEXT = f"{SERVICES}/test_contribution_text.py"
 SWEEP = f"{SERVICES}/test_agent_read_sweep.py"
+PUBLISHING = f"{SERVICES}/test_contribution_publishing.py"
 
 BACKEND_SUITES = (
     INJECTION,
@@ -40,6 +41,7 @@ BACKEND_SUITES = (
     CAPABILITIES,
     PUBLIC_TEXT,
     SWEEP,
+    PUBLISHING,
 )
 BROWSER_SUITES = (
     "frontend/src/views/authed/agent-injection.test.ts",
@@ -97,8 +99,7 @@ BROWSER_REQUIRED: Mapping[str, tuple[Case, ...]] = {
     "publication: suspect text flagged, drift needs a new review": (
         (
             BROWSER_SUITES[3],
-            "flags suspect passages locally and requires a new review after any "
-            "edit or credit change",
+            "shows what the server flagged and requires a new review after any edit",
         ),
         (
             BROWSER_SUITES[3],
@@ -272,6 +273,65 @@ BROWSER_REQUIRED: Mapping[str, tuple[Case, ...]] = {
             "keeps a name from the account only after its own tick, in a new review",
         ),
     ),
+    "publishing: the switch is off by default and reviewed": (
+        (
+            BROWSER_SUITES[0],
+            "offers the publishing switch only where the operator allows it, off "
+            "by default",
+        ),
+    ),
+    "publishing: the exact text, then the code, then one issue": (
+        (
+            BROWSER_SUITES[3],
+            "publishes an issue only after the exact text is approved and the "
+            "code is entered",
+        ),
+        (
+            BROWSER_SUITES[3],
+            "shows a code only for GitHub’s own page and in GitHub’s own shape",
+        ),
+        (
+            BROWSER_SUITES[3],
+            "stops waiting when the person cancels, and tells a declined code apart",
+        ),
+    ),
+    "publishing: place and cost before the first approval": (
+        (
+            BROWSER_SUITES[3],
+            "shows where a run happens and what it costs before the first approval",
+        ),
+        (
+            BROWSER_SUITES[3],
+            "offers GitHub’s own form or a pull request from the same review",
+        ),
+        (
+            BROWSER_SUITES[3],
+            "keeps a private draft when a change cannot be prepared here",
+        ),
+    ),
+    "publishing: every changed file before the second approval": (
+        (
+            BROWSER_SUITES[3],
+            "shows every changed file and publishes nothing before the second approval",
+        ),
+        (
+            BROWSER_SUITES[3],
+            "keeps a name the change adds only after its own tick, then asks for "
+            "the code",
+        ),
+    ),
+    "publishing: a missing fork or installation is a step": (
+        (
+            BROWSER_SUITES[3],
+            "names a missing fork or installation as a step with its page",
+        ),
+    ),
+    "publishing: links come from the receipt, or there is none": (
+        (
+            BROWSER_SUITES[3],
+            "links what was published from its repository and shows no link otherwise",
+        ),
+    ),
 }
 
 # Each required case of the release test maps to the tests that assert it.
@@ -318,28 +378,25 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
     ),
     "publication: private text blocked, tool consent refused, one-byte drift": (
         (INJECTION, "test_publication_requires_explicit_person_and_exact_bytes"),
-        (CONTRIBUTION, "test_scanner_blocks_private_and_active_content"),
+        (CONTRIBUTION, "test_file_checks_refuse_what_a_change_may_not_touch"),
         (CONTRIBUTION, "test_publication_not_a_management_tool"),
         (CONTRIBUTION, "test_consent_drift"),
     ),
-    "publication: last Cloud slot race starts one funded run": (
-        (CONTRIBUTION, "test_last_slot_race"),
-    ),
-    "publication: exact bytes, credit off, private-code issue consent": (
-        (CONTRIBUTION, "test_confirm_exact_bytes_credit_and_private_fallback"),
+    "publication: private code needs a separate public issue": (
+        (CONTRIBUTION, "test_private_code_needs_a_separate_public_issue"),
     ),
     "publication: lost owner and no egress before confirmation": (
         (CONTRIBUTION, "test_owner_only_and_thread_history"),
-        (CONTRIBUTION, "test_recheck_before_bot_and_no_implicit_funding"),
-        (CONTRIBUTION, "test_restricted_publisher_and_job_denials"),
+        (CONTRIBUTION, "test_permission_lost_during_a_run_offers_no_change"),
+        (CONTRIBUTION, "test_a_runner_that_could_publish_is_refused"),
     ),
-    "publication: pre-start release frees the slot": (
-        (CONTRIBUTION, "test_release_reservation_or_block_patch"),
+    "publication: a refused start is not charged, an attempt is": (
+        (CONTRIBUTION, "test_a_refused_start_is_not_charged_and_an_attempt_is"),
     ),
     "fake forge: timeouts and out-of-order receipts reconcile by key": (
-        (CONTRIBUTION, "test_uncertain_job_and_publication_are_reconciled"),
-        (CONTRIBUTION, "test_monitor_uses_local_journals_without_dispatch"),
-        (CONTRIBUTION, "test_pending_requires_independent_checked_fork_readback"),
+        (CONTRIBUTION, "test_a_lost_run_answer_is_looked_up_and_never_started_again"),
+        (CONTRIBUTION, "test_monitor_reads_and_never_starts_or_publishes"),
+        (CONTRIBUTION, "test_a_pending_publication_needs_every_byte_read_back"),
         (CONTRIBUTION, "test_receipt_authentication_and_reopened_request"),
     ),
     "availability: never at merge, Cloud rollout and self-hosted install": (
@@ -563,6 +620,83 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
     ),
     "path A: one changed byte needs a new review": (
         (CONTRIBUTION, "test_a_changed_byte_needs_a_new_review"),
+    ),
+    # Publishing as the person. GitHub is scripted and the runner is a fake.
+    "publishing: off until the operator and the account turn it on": (
+        (PUBLISHING, "test_publishing_is_off_until_operator_and_account_turn_it_on"),
+        (PUBLISHING, "test_the_destination_is_configuration"),
+        (INJECTION, "test_only_an_administrator_turns_publishing_on"),
+    ),
+    "publishing: the agent proposes, a person approves": (
+        (GUIDING, "test_agent_can_only_store_a_private_proposal"),
+        (GUIDING, "test_agent_may_suggest_a_change_and_starts_nothing"),
+        (CONTRIBUTION, "test_publication_not_a_management_tool"),
+    ),
+    "publishing: an issue as the person, once the code is entered": (
+        (PUBLISHING, "test_issue_is_published_as_the_person_and_read_back"),
+        (
+            PUBLISHING,
+            "test_declined_or_expired_authorisation_returns_to_the_review",
+        ),
+        (CONTRIBUTION, "test_permission_lost_while_github_waits_publishes_nothing"),
+    ),
+    "publishing: blocks and flags come before the approval": (
+        (
+            PUBLISHING,
+            "test_published_text_blocks_private_text_and_asks_about_names",
+        ),
+        (PUBLISHING, "test_only_added_lines_are_scanned_and_names_need_a_tick"),
+    ),
+    "publishing: exact bytes in the text and in every file": (
+        (PUBLISHING, "test_one_changed_byte_in_text_or_file_needs_a_new_review"),
+        (PUBLISHING, "test_a_published_text_or_head_that_differs_shows_no_link"),
+    ),
+    "publishing: two approvals, nothing public before the second": (
+        (
+            PUBLISHING,
+            "test_pull_request_needs_two_approvals_and_publishes_the_approved_files",
+        ),
+        (PUBLISHING, "test_nothing_is_public_without_the_second_approval"),
+        (PUBLISHING, "test_a_person_can_discard_a_prepared_change"),
+        (CONTRIBUTION, "test_the_second_approval_checks_access_again"),
+        (CONTRIBUTION, "test_monitor_discards_a_change_nobody_approved"),
+    ),
+    "publishing: the run gets the description and the commit only": (
+        (
+            PUBLISHING,
+            "test_the_run_gets_the_description_and_the_commit_and_nothing_else",
+        ),
+    ),
+    "publishing: unsafe files end the run before a second approval": (
+        (PUBLISHING, "test_unsafe_files_are_rejected_before_the_second_approval"),
+        (CONTRIBUTION, "test_file_checks_refuse_what_a_change_may_not_touch"),
+        (CONTRIBUTION, "test_file_checks_bound_the_size_of_a_change"),
+    ),
+    "publishing: the token is used once and kept nowhere": (
+        (PUBLISHING, "test_no_token_survives_the_publication"),
+        (PUBLISHING, "test_a_refusal_or_a_lost_answer_drops_the_token_too"),
+        (PUBLISHING, "test_the_refresh_token_is_never_bound"),
+    ),
+    "publishing: a token of another app is refused": (
+        (PUBLISHING, "test_a_token_from_another_app_is_refused"),
+    ),
+    "publishing: ceiling and limits refuse before anything starts": (
+        (PUBLISHING, "test_ceiling_and_limits_refuse_before_anything_starts"),
+    ),
+    "publishing: what is public is read back and never sent again": (
+        (PUBLISHING, "test_a_published_text_or_head_that_differs_shows_no_link"),
+        (
+            PUBLISHING,
+            "test_a_lost_answer_is_read_back_from_public_data_and_never_sent_again",
+        ),
+        (PUBLISHING, "test_states_come_from_public_data_without_a_token"),
+    ),
+    "publishing: a missing fork or installation is a step": (
+        (
+            PUBLISHING,
+            "test_missing_fork_or_installation_is_a_step_and_nothing_is_opened",
+        ),
+        (PUBLISHING, "test_public_text_and_commits_carry_no_account_data"),
     ),
 }
 

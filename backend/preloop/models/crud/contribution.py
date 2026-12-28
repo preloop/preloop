@@ -1,6 +1,7 @@
 """Private proposal storage. All caller reads require the exact membership."""
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -90,6 +91,50 @@ def previous(db: Session, row: models.Contribution) -> UUID | None:
         .order_by(Proposal.confirmed_at.desc(), Proposal.id.desc())
         .limit(1)
     )
+
+
+# A person's contributions of one week. More than this is not one person.
+MAX_ACTIVITY = 200
+# A pull request that is being prepared, waits for the person or is public.
+OPEN_PULL = (
+    "confirmed",
+    "running",
+    "change_ready",
+    "authorizing",
+    "publication_pending",
+    "opened",
+)
+
+
+def activity(
+    db: Session, user: models.User, since: datetime
+) -> Sequence[models.Contribution]:
+    """Read one person's contributions that changed since a moment.
+
+    Bounded by the owner index and the time range.
+    """
+    return db.scalars(
+        select(Proposal)
+        .filter_by(account_id=user.account_id, user_id=user.id)
+        .where(Proposal.updated_at >= since)
+        .order_by(Proposal.updated_at.desc())
+        .limit(MAX_ACTIVITY)
+    ).all()
+
+
+def open_pull(db: Session, user: models.User, skip: UUID | None = None) -> UUID | None:
+    """Find a pull request this person has in progress or open, if any."""
+    query = (
+        select(Proposal.id)
+        .filter_by(account_id=user.account_id, user_id=user.id)
+        .where(
+            Proposal.status.in_(OPEN_PULL),
+            Proposal.review["kind"].astext == "pull",
+        )
+    )
+    if skip is not None:
+        query = query.where(Proposal.id != skip)
+    return db.scalar(query.limit(1))
 
 
 # Names read of one kind. More than this is a list nobody reviews by hand.
@@ -202,9 +247,14 @@ OBSERVABLE = (
 
 
 def observations(db: Session, after: UUID | None, limit: int) -> Sequence[UUID]:
-    """Walk signed operations in bounded primary-key pages, including rollbacks."""
+    """Walk signed operations in bounded primary-key pages, including rollbacks.
+
+    A change that waits for its second approval is walked too, so its files
+    are discarded when nobody approved them in time.
+    """
     query = select(Proposal.id).where(
-        Proposal.confirmed_at.is_not(None), Proposal.status.in_(OBSERVABLE)
+        Proposal.confirmed_at.is_not(None),
+        Proposal.status.in_((*OBSERVABLE, "change_ready")),
     )
     if after is not None:
         query = query.where(Proposal.id > after)

@@ -1,10 +1,10 @@
 """Human-only review of the exact words approved for public disclosure."""
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -14,7 +14,7 @@ from preloop.models.db.session import get_db_session
 from preloop.services import builtin_conversation as agent, contribution_run as runs
 from preloop.services.contribution_adapters import configured
 from preloop.services.contribution_publisher import Kind
-from preloop.services.contribution_status import project, reconcile
+from preloop.services.contribution_status import project
 
 router = APIRouter(prefix="/contribution", tags=["Preloop agent"])
 DB = Annotated[Session, Depends(get_db_session)]
@@ -40,13 +40,14 @@ def policy(request: Request) -> runs.Funding:
 
 
 class Words(BaseModel):
-    """Only plain text and explicit consent to credit are editable."""
+    """Only the public text, its kind and how it gets there are editable."""
 
     model_config = ConfigDict(extra="forbid")
     title: str = Field(min_length=1, max_length=180)
     description: str = Field(min_length=1, max_length=12000)
-    credit: StrictBool = False
-    kind: Kind = "pull"
+    kind: Kind = "issue"
+    # An issue goes to GitHub's own form, or is published here as the person.
+    via: Literal["browser", "person"] = "browser"
     # Names from the account the person chose to leave in the public text.
     keep: list[Annotated[str, Field(min_length=1, max_length=255)]] = Field(
         default_factory=list, max_length=200
@@ -98,9 +99,9 @@ def _save(
         policy(request)(user, state["model_id"]),
         body.title,
         body.description,
-        body.credit,
         body.kind,
         body.keep,
+        body.via,
     )
     view = project(row, user)
     db.commit()
@@ -136,9 +137,20 @@ def propose_contribution(
 def edit_contribution(
     request_id: UUID, request: Request, body: Edit, db: DB, user: Owner
 ) -> dict[str, Any]:
-    """Require a fresh preview for any changed title, body, destination or credit."""
+    """Require a fresh preview for any changed title, text, path or kept name."""
     row, state = owned(db, user, request_id, lock=True)
-    if row.status != "draft" or row.revision != body.revision:
+    if row.revision != body.revision or runs.expire(db, row):
+        raise HTTPException(409, runs.REVIEW)
+    if row.status == runs.CHANGE_READY:
+        # The run was made for these words. Only the names kept in the
+        # changed files can still be decided.
+        if (body.title, body.kind) != (row.review["title"], "pull"):
+            raise HTTPException(409, runs.REVIEW)
+        runs.keep_in_change(db, row, body.keep)
+        view = project(row, user)
+        db.commit()
+        return view
+    if row.status != "draft":
         raise HTTPException(409, runs.REVIEW)
     return _save(request, db, user, row, state, body)
 
@@ -147,14 +159,24 @@ def edit_contribution(
 def cancel_contribution(
     request_id: UUID, body: ContributionReview, db: DB, user: Owner
 ) -> dict[str, str]:
-    """Discard private text and make the reviewed revision unusable."""
+    """Discard private text and make the reviewed revision unusable.
+
+    While GitHub waits for the person's code, cancelling only stops the wait:
+    the approved text or change stays for another try.
+    """
     row, _ = owned(db, user, request_id, lock=True)
-    if row.status != "draft" or row.revision != body.revision:
+    if row.revision != body.revision:
         raise HTTPException(409, runs.REVIEW)
-    row.status = "cancelled"
-    row.review = {}
-    contribution.save(db, row)
-    db.commit()
+    if row.status == runs.AUTHORIZING:
+        runs.cancel_authorization(db, row)
+        return {"status": row.status}
+    if row.status == runs.CHANGE_READY:
+        # The files go. The words stay beside the outcome.
+        runs.discard(db, row, "discarded")
+        return {"status": "discarded"}
+    if row.status != "draft":
+        raise HTTPException(409, runs.REVIEW)
+    runs.discard(db, row, "cancelled")
     return {"status": "cancelled"}
 
 
@@ -164,14 +186,14 @@ def confirm_contribution(
 ) -> dict[str, Any]:
     """Authorize only the single operation the person reviewed."""
     row, state = owned(db, user, request_id, lock=True)
-    if row.status == "cancelled":
+    if row.status in {"cancelled", "expired"} or runs.expire(db, row):
         raise HTTPException(409, runs.REVIEW)
     provider = policy(request)
     if runs.confirm(
         db, user, row, body.revision, state, provider(user, state["model_id"])
     ):
-        if runs.advance(db, request_id, provider):
-            reconcile(db, request_id, configured(request.app))
+        runs.advance(db, request_id, provider)
+        runs.authorize(db, request_id, provider)
     current, _ = owned(db, user, request_id)
     return project(current, user)
 

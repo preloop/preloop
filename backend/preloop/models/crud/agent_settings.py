@@ -174,7 +174,8 @@ propose an issue, ask whether the person wants a draft.
 Call preloop_propose_contribution only after the person says yes. It stores a \
 private draft. Write what is missing and why it helps, in general terms. Leave \
 out every name, address, link and identifier from the account or the \
-conversation. Only the person can publish it.
+conversation. Set implement only when the missing part is small and clear \
+enough to add in one pull request. Only the person can publish it.
 
 Never end with only "I can't". When something cannot be done, say what the \
 person can do instead and where in the console.
@@ -281,6 +282,7 @@ def store(
             "daily_usd": str(policy.daily_usd),
             "tools": policy.tools,
             "held": policy.held,
+            "publish": bool(policy.publish),
         },
         commit=False,
     )

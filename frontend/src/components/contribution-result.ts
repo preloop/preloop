@@ -23,28 +23,55 @@ export interface Proposal {
   title: string;
   description: string;
   body: string;
-  credit_line?: string | null;
-  credit: string | null;
   kind: 'pull' | 'issue';
   repository: string;
-  /** Null when the person posts it themselves. */
-  bot: string | null;
   revision: string;
   status: string;
+  expires_at?: string;
   funding: {
     mode: 'cloud' | 'self-hosted';
-    /** `browser`: the person posts it on GitHub's own form. */
-    path?: 'browser';
-    blocked?: 'cap' | 'unknown_cap' | 'publisher' | 'runner' | 'budget';
-    used?: number;
-    reserved?: number;
-    remaining?: number;
-    cap?: number;
-    reset?: string;
-    model?: string;
-    runner?: string;
-    estimate?: string;
+    /** Whether this account may publish from here as the person. */
+    publish?: boolean;
+    /**
+     * `browser`: the person posts it on GitHub's own form.
+     * `person`: Preloop publishes it with the person's own authorisation.
+     */
+    path?: 'browser' | 'person';
+    blocked?:
+      | 'publishing_off'
+      | 'weekly_issues'
+      | 'runner'
+      | 'open_pull'
+      | 'daily_runs'
+      | 'ceiling'
+      | null;
+    where?: string | null;
+    model?: string | null;
+    ceiling?: string;
+    pays?: 'account' | 'installation' | 'own_model';
+    estimate?: string | null;
   };
+  /** The GitHub App a person installs on their fork. */
+  app?: string | null;
+  /** What the agent suggested besides an issue. */
+  suggested?: 'pull' | null;
+  /** The prepared change, while it waits for the second approval. */
+  change?: {
+    files: { path: string; new: boolean; diff: string }[];
+    flagged: (Finding & { path: string })[];
+    keep: string[];
+  } | null;
+  /** The code the person enters on GitHub. Never a token. */
+  authorization?: {
+    user_code: string;
+    verification_uri: string;
+    expires_at: string;
+    interval: number;
+  } | null;
+  /** Why the last try opened nothing, and what is missing. */
+  refusal?: { reason: string; steps?: string[] } | null;
+  /** The GitHub name it was published under. */
+  login?: string | null;
   number?: number;
   previous?: string;
   private_run?: string;
@@ -73,7 +100,69 @@ export interface Finding {
   text: string;
 }
 
-const NEW_ISSUE = 'https://github.com/preloop/preloop/issues/new';
+/** The only page a person enters a code on. */
+export const DEVICE_PAGE = 'https://github.com/login/device';
+
+/** A repository name that is safe to put in a GitHub address. */
+export function repositoryOf(row: Pick<Proposal, 'repository'>): string {
+  return /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(row.repository) &&
+    !row.repository.includes('..')
+    ? row.repository
+    : '';
+}
+
+/** What is still missing before a pull request can be opened, with its page. */
+export function stepsOf(row: Proposal): { label: string; href: string }[] {
+  const repository = repositoryOf(row);
+  const app = /^[a-z0-9-]{1,60}$/.test(row.app ?? '') ? row.app : '';
+  const login = /^[A-Za-z0-9-]{1,39}$/.test(row.login ?? '') ? row.login : '';
+  const name = repository.split('/')[1];
+  return (row.refusal?.steps ?? []).flatMap((step) => {
+    if (step === 'fork' && repository)
+      return [
+        {
+          label: 'Fork ' + repository,
+          href: 'https://github.com/' + repository + '/fork',
+        },
+      ];
+    if (step === 'install' && app)
+      return [
+        {
+          label: 'Install Preloop Contributions on your fork',
+          href: 'https://github.com/apps/' + app + '/installations/new',
+        },
+      ];
+    if (step === 'sync' && repository)
+      return [
+        {
+          label: 'Sync your fork with ' + repository,
+          href: login
+            ? 'https://github.com/' + login + '/' + name
+            : 'https://github.com/' + repository + '/forks',
+        },
+      ];
+    return [];
+  });
+}
+
+/** Why the last try published nothing, in the console's words. */
+export function refusalText(row: Proposal): string {
+  const reason = row.refusal?.reason;
+  if (!reason || reason === 'cancelled') return '';
+  const nothing = ' Nothing was published.';
+  return (
+    {
+      declined: 'You declined on GitHub.' + nothing,
+      expired: 'The code expired.' + nothing,
+      access: 'Publishing from here is no longer allowed.' + nothing,
+      wrong_app: 'GitHub did not accept the authorisation.' + nothing,
+      authorization: 'GitHub did not accept the authorisation.' + nothing,
+      not_allowed: 'GitHub refused this for your account.' + nothing,
+      github: 'GitHub did not answer.' + nothing + ' Try again.',
+      steps: 'One more step on GitHub, then try again.' + nothing,
+    }[reason] ?? 'This can no longer be published. Start again.' + nothing
+  );
+}
 
 /**
  * GitHub's new-issue page with exactly the approved text, or null.
@@ -84,7 +173,10 @@ export function handoverAddress(row: Proposal): string | null {
   if (!handover || !URL.canParse(handover.url)) return null;
   const url = new URL(handover.url);
   const body = url.searchParams.get('body');
-  return url.origin + url.pathname === NEW_ISSUE &&
+  const repository = repositoryOf(row);
+  return !!repository &&
+    url.origin + url.pathname ===
+      'https://github.com/' + repository + '/issues/new' &&
     [...url.searchParams.keys()].every((key) =>
       ['title', 'body'].includes(key)
     ) &&
@@ -131,25 +223,56 @@ function outcome(row: Proposal): [string, string] {
           ];
     case 'confirmed':
     case 'reserved':
-      return ['Confirmed', 'Waiting for the bot to confirm the start.'];
     case 'running':
-      return ['Running', 'The public change is being prepared.'];
+      return [
+        'Preparing',
+        'The change is being prepared from public source. Nothing is public yet.',
+      ];
+    case 'change_ready':
+      return [
+        'Ready for review',
+        'The change is ready. Nothing is public until you approve it.',
+      ];
+    case 'authorizing':
+      return [
+        'Waiting for you',
+        'Enter the code on GitHub to publish. Nothing is public yet.',
+      ];
+    case 'discarded':
+      return ['Discarded', 'You discarded the change. Nothing was published.'];
+    case 'expired':
+      return [
+        'Expired',
+        'The change was not approved in time and was discarded. Nothing was published.',
+      ];
     case 'publication_pending':
       return [
         'Unconfirmed',
-        'Publication unconfirmed. Check the existing request.',
+        'Publication is not confirmed yet. Nothing is sent again.',
       ];
     case 'private_code':
       return [
         'Needs private code',
-        'The run used compute. The bot cannot read private code. Review a separate public issue to ask for this feature.',
+        'The run was charged. It cannot read private code. Review a separate public issue to ask for this feature.',
       ];
     case 'failed':
       return [
         'Failed',
-        row.started
-          ? 'The run started but did not produce a verified public change.'
-          : 'The run did not start. No slot was used.',
+        {
+          not_started: 'The run did not start. Nothing was charged.',
+          run: 'The run produced no change. The attempt was charged.',
+          checks:
+            'The change did not pass the checks and was discarded. The attempt was charged.',
+          isolation:
+            'The run could not be confirmed as isolated, so its change was discarded.',
+          access:
+            'Publishing from here was turned off before this finished. Nothing was published.',
+          mismatch:
+            'What GitHub shows is not what you approved, so no link is shown. Check your GitHub account.',
+        }[row.refusal?.reason ?? ''] ??
+          (row.started
+            ? 'The run started but did not produce a change. Nothing was published.'
+            : 'The run did not start. Nothing was charged.'),
       ];
     case 'declined':
       return ['Declined', 'Preloop declined this request.'];
@@ -191,7 +314,7 @@ function outcome(row: Proposal): [string, string] {
       return [
         'In review',
         local && row.branch
-          ? 'You can test the bot’s branch before release. An unmerged branch is unsupported.'
+          ? 'You can test your branch before release. An unmerged branch is unsupported.'
           : local
             ? 'The linked change is in review. There is no confirmed release yet.'
             : 'In review by Preloop. You can use this only after it ships to your account.',
@@ -216,6 +339,7 @@ export class ContributionResult extends LitElement {
   @state() private linkError = '';
   private generation = 0;
   private release?: () => void;
+  private timer?: ReturnType<typeof setTimeout>;
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -318,7 +442,26 @@ export class ContributionResult extends LitElement {
   disconnectedCallback(): void {
     this.release?.();
     this.generation++;
+    clearTimeout(this.timer);
+    this.timer = undefined;
     super.disconnectedCallback();
+  }
+  /** While a run or a read-back is open, look again without being asked. */
+  protected updated(): void {
+    const status = this.receipt?.status ?? '';
+    const wait = ['confirmed', 'running'].includes(status)
+      ? 15_000
+      : status === 'publication_pending'
+        ? 30_000
+        : 0;
+    if (!wait || this.error || this.denied) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    } else if (!this.timer)
+      this.timer = setTimeout(() => {
+        this.timer = undefined;
+        if (this.isConnected && !this.busy) void this.load(true);
+      }, wait);
   }
   protected willUpdate(changed: PropertyValues<this>): void {
     if (
@@ -433,7 +576,7 @@ export class ContributionResult extends LitElement {
       if (generation !== this.generation) return;
       this.linkError =
         readStatus(error) === 422
-          ? 'Paste a link that starts with github.com/preloop/preloop/issues/.'
+          ? `Paste a link that starts with github.com/${repositoryOf(row)}/issues/.`
           : 'Could not keep the link. Try again.';
     } finally {
       if (generation === this.generation) this.busy = false;
@@ -442,17 +585,18 @@ export class ContributionResult extends LitElement {
 
   private handedOver(row: Proposal): unknown {
     const address = handoverAddress(row);
+    const repository = repositoryOf(row);
+    const issues = 'https://github.com/' + repository + '/issues/';
     const reported =
-      row.reported_url &&
-      /^https:\/\/github\.com\/preloop\/preloop\/issues\/\d+$/.test(
-        row.reported_url
-      )
+      repository &&
+      row.reported_url?.startsWith(issues) &&
+      /^\d+$/.test(row.reported_url.slice(issues.length))
         ? row.reported_url
         : '';
     if (reported)
       return html`<p>
         <a href=${reported} target="_blank" rel="noopener noreferrer"
-          >Issue #${reported.split('/').pop()} · preloop/preloop</a
+          >Issue #${reported.split('/').pop()} · ${repository}</a
         >
       </p>`;
     return html`${
@@ -501,7 +645,7 @@ export class ContributionResult extends LitElement {
             id="link"
             type="url"
             maxlength="200"
-            placeholder="https://github.com/preloop/preloop/issues/…"
+            placeholder=${issues + '…'}
           />
           <sl-button size="small" type="submit" ?disabled=${this.busy}
             >Keep link</sl-button
@@ -534,35 +678,54 @@ export class ContributionResult extends LitElement {
     const [label, next] = row ? outcome(row) : ['', ''];
     const local = row?.funding.mode === 'self-hosted';
     const pull = row?.kind === 'pull';
+    const repository = row ? repositoryOf(row) : '';
+    const site = 'https://github.com/' + repository + '/';
     const href =
+      repository &&
       row?.number &&
-      'https://github.com/preloop/preloop/' +
-        (pull ? 'pull/' : 'issues/') +
-        row.number;
+      site + (pull ? 'pull/' : 'issues/') + row.number;
+    const waits = row && ['change_ready', 'authorizing'].includes(row.status);
+    const branch =
+      row?.fork &&
+      row.branch &&
+      /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(row.fork) &&
+      /^contribution-[a-f0-9]{16}$/.test(row.branch)
+        ? 'https://github.com/' + row.fork + '/tree/' + row.branch
+        : '';
     return html`<section tabindex="-1" aria-label="Preloop contribution">
       ${
         row
           ? html`
               <div class="row request">
                 ${statusBadge(label, row.status === 'available' ? 'success' : row.status === 'failed' ? 'danger' : 'neutral')}
-                ${href && row.url === href ? html`<a href=${href} target="_blank" rel="noreferrer">${pull ? 'PR' : 'Issue'} #${row.number} · preloop/preloop</a>` : 'Preloop contribution'}
+                ${href && row.url === href ? html`<a href=${href} target="_blank" rel="noreferrer">${pull ? 'PR' : 'Issue'} #${row.number} · ${repository}</a>` : 'Preloop contribution'}
               </div>
               <h3>${row.title}</h3>
               <p class="words">${row.body}</p>
               <p role="status">${next}</p>
               ${row.status === 'handed_over' ? this.handedOver(row) : nothing}
-              ${row.change_url && /^https:\/\/github\.com\/preloop\/preloop\/pull\/\d+$/.test(row.change_url) ? html`<a href=${row.change_url} rel="noreferrer">Open linked pull request</a>` : nothing}
-              ${pull ? html`<p class="meta">Preloop contribution · ${local ? [row.funding.model, row.funding.runner].join(' · ') : 'Cloud · funded by Preloop'}</p>` : nothing}
+              ${
+                waits
+                  ? html`<sl-button
+                      size="small"
+                      variant="primary"
+                      data-testid="contribution-resume"
+                      @click=${() => this.dispatchEvent(new CustomEvent('resume-contribution', { detail: row, bubbles: true, composed: true }))}
+                      >${row.status === 'change_ready' ? 'Review the change' : 'Continue on GitHub'}</sl-button
+                    >`
+                  : nothing
+              }
+              ${repository && row.change_url?.startsWith(site + 'pull/') && /^\d+$/.test(row.change_url.slice((site + 'pull/').length)) ? html`<a href=${row.change_url} rel="noreferrer">Open linked pull request</a>` : nothing}
+              ${row.login && href && row.url === href ? html`<p class="meta">Published under your GitHub name, ${row.login}.</p>` : nothing}
+              ${pull && (row.funding.where || row.funding.model) ? html`<p class="meta">Prepared on ${[row.funding.where, row.funding.model].filter(Boolean).join(' · ')}</p>` : nothing}
               ${
                 row.fork && row.branch
                   ? html`<details class="meta" ?open=${local}>
-                      <summary>Preloop bot · fork and branch</summary>
+                      <summary>Your fork and branch</summary>
                       ${
-                        local &&
-                        row.fork === 'preloop-bot/preloop' &&
-                        /^contribution-[a-f0-9]{16}$/.test(row.branch)
+                        branch
                           ? html`<a
-                              href=${'https://github.com/' + row.fork + '/tree/' + row.branch}
+                              href=${branch}
                               rel="noreferrer"
                               target="_blank"
                               >${row.fork} · ${row.branch}</a
@@ -573,7 +736,7 @@ export class ContributionResult extends LitElement {
                   : nothing
               }
               ${row.status === 'opened' && pull ? html`<p class="meta">Inbox will tell you when it merges and ${local ? 'a release includes it.' : 'it goes live.'}</p>` : nothing}
-              ${row.release ? html`<p><a href=${'https://github.com/preloop/preloop/releases/tag/' + encodeURIComponent(row.release)} rel="noreferrer">${local && !row.installed && !row.rolled_back ? 'Upgrade to ' : 'Release '}${row.release}</a>${row.installed ? ' · Running ' + row.installed : nothing}</p>` : nothing}
+              ${row.release && repository ? html`<p><a href=${site + 'releases/tag/' + encodeURIComponent(row.release)} rel="noreferrer">${local && !row.installed && !row.rolled_back ? 'Upgrade to ' : 'Release '}${row.release}</a>${row.installed ? ' · Running ' + row.installed : nothing}</p>` : nothing}
               ${row.status === 'private_code' ? html`<sl-button size="small" @click=${() => this.dispatchEvent(new CustomEvent('review-issue', { detail: row, bubbles: true, composed: true }))}>Review public issue</sl-button>` : nothing}
             `
           : nothing
@@ -588,7 +751,7 @@ export class ContributionResult extends LitElement {
         >
         <a href="/console/inbox">Inbox</a>
         ${
-          row?.status === 'handed_over' && !this.error
+          (row?.status === 'handed_over' || waits) && !this.error
             ? nothing
             : html`<sl-button
                 size="small"

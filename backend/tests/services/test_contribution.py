@@ -1,331 +1,94 @@
 """Public contribution release cases. No provider, repository or email transport."""
 
-import hashlib
-import hmac
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
-from threading import Barrier
+from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from preloop import config
-from preloop.api.endpoints import contribution, contribution_status
 from preloop.models.crud import (
-    console_inbox,
     console_preference,
     contribution as journal,
-    contribution_quota as quota,
     crud_account,
     crud_user,
 )
-from preloop.services import contribution_publisher as public
-from preloop.services.contribution_adapters import (
-    Access,
-    Adapters,
-    Inclusion,
-    Running,
-    Upstream,
-)
+from preloop.services import contribution_app, contribution_publisher as public
 from preloop.services.contribution_run import Resources
-from preloop.services.contribution_status import Delivery, monitor_check
+from preloop.services.contribution_status import monitor_check
+from tests.services.contribution_case import BASE, FILE, HEAD, WORDS, Case
 from tests.services.test_agent_injection import Fixture, rig  # noqa: F401
-
-BASE = "/api/v1/contribution"
-WORDS = dict(
-    title="Send weekly reports to Teams",
-    description="Choose Teams.\r\nSend a weekly summary.",
-)
-
-
-class Worker:
-    """Receive only a frozen request in the fake public workspace."""
-
-    def __init__(self) -> None:
-        self.jobs: list[public.PublicRequest] = []
-        self.timeout = False
-        self.result = public.RunReceipt(
-            "", "ready", (("frontend/src/report.ts", "export const total = 1"),), True
-        )
-
-    def start(self, request: public.PublicRequest) -> public.RunReceipt:
-        """Simulate a lost response after first funded start."""
-        self.jobs.append(request)
-        if self.timeout:
-            raise TimeoutError
-        return self.lookup(request.key)
-
-    def lookup(self, key: str) -> public.RunReceipt:
-        """Read an existing job without restarting it."""
-        assert any(job.key == key for job in self.jobs)
-        return replace(self.result, key=key)
-
-
-class Forge:
-    """A separate bot with an idempotent read-back channel."""
-
-    repository = public.REPOSITORY
-    bot = public.BOT
-    fork: str | None = public.FORK
-
-    def __init__(self) -> None:
-        self.posts: list[public.Opened] = []
-        self.timeout = False
-        self.denied = False
-        self.records: dict[str, Upstream] = {}
-        self.reads: list[str] = []
-
-    def open(
-        self, request: public.PublicRequest, files: tuple[tuple[str, str], ...]
-    ) -> None:
-        """An issue has neither generated files nor a branch."""
-        assert bool(files) == (request.kind == "pull")
-        if self.denied:
-            raise PermissionError
-        receipt = public.Opened(
-            request,
-            101 + len(self.posts),
-            public.FORK if files else None,
-            request.branch,
-            "a" * 40 if files else None,
-            "a" * 40 if files else None,
-            public.files_digest(files),
-        )
-        self.posts.append(receipt)
-        self.records[request.key] = Upstream(
-            opened=receipt,
-            sequence=1,
-            state="opened",
-            change=receipt.number if files else None,
-        )
-        if self.timeout:
-            raise TimeoutError
-
-    def lookup(self, key: str) -> Upstream | None:
-        """Read an independent journal by key, never a similar title."""
-        self.reads.append(key)
-        return self.records.get(key)
-
-
-class Case:
-    """Real handlers and PostgreSQL, fake worker and forge."""
-
-    def __init__(self, fx: Fixture) -> None:
-        self.fx = fx
-        self.client = fx.client
-        self.thread = fx.start()
-        self.worker = Worker()
-        self.forge = Forge()
-        self.resources = Resources(
-            self.forge, self.worker, 1, "Local runner", None, True, True
-        )
-        self.release: Inclusion | None = None
-        self.generation = 0
-        self.running: Running | None = None
-        self.access: Access | None = None
-        self.signing_key = uuid4().bytes + uuid4().bytes
-        self.host = Adapters(
-            funding=lambda *_: self.resources,
-            forge=self.forge.lookup,
-            release=lambda *_: self.release,
-            running=lambda _: self.running,
-            access=lambda *_: self.access,
-            receipt_key=self.signing_key,
-        )
-        fx.app.state.contribution_adapters = self.host
-        for router in (contribution.router, contribution_status.router):
-            fx.app.include_router(router, prefix="/api/v1")
-
-    def draft(self, **kwargs: Any) -> dict[str, Any]:
-        """Review with synthetic private conversation context."""
-        result = self.client.post(
-            BASE + "/drafts",
-            json=dict(WORDS, conversation_id=str(self.thread.id), **kwargs),
-        )
-        assert result.status_code == 200, result.text
-        return dict(result.json())
-
-    def confirm(self, draft: dict[str, Any], status: int = 200) -> dict[str, Any]:
-        """Use the returned revision and no caller-provided fields."""
-        result = self.client.post(
-            BASE + "/drafts/" + draft["id"] + "/confirm",
-            json={"revision": draft["revision"]},
-        )
-        assert result.status_code == status, result.text
-        return dict(result.json())
-
-    def upstream(self, state: str = "merged", change: int | None = 101) -> None:
-        """Advance the local forge independently of any signal or its sequence."""
-        post = self.forge.posts[-1]
-        previous = self.forge.records[post.request.key]
-        self.forge.records[post.request.key] = Upstream.model_validate(
-            dict(
-                opened=post,
-                sequence=previous.sequence + 1,
-                state=state,
-                change=change,
-                linked_issue=post.number
-                if post.request.kind == "issue" and change
-                else None,
-                merge_sha="b" * 40 if state == "merged" else None,
-                merged_at=datetime.now(UTC) if state == "merged" else None,
-            )
-        )
-
-    def ship(self, version: str = "v1.0.0") -> None:
-        """Record a private synthetic release index entry for the merged commit."""
-        self.release = Inclusion(
-            repository=public.REPOSITORY,
-            change=101,
-            merge_sha="b" * 40,
-            version=version,
-            artifact="c" * 64,
-            capability="weekly",
-            released_at=datetime.now(UTC),
-        )
-
-    def deploy(
-        self, *, enabled: bool = True, rollback: bool = False, local: bool = False
-    ) -> None:
-        """Record deployment and membership-level access as separate observations."""
-        assert self.release
-        self.generation += 1
-        self.running = Running(
-            account_id=self.fx.user.account_id,
-            mode="self-hosted" if local else "cloud",
-            generation=self.generation,
-            version=self.release.version,
-            artifact=self.release.artifact,
-            observed_at=datetime.now(UTC),
-            rolled_back=rollback,
-        )
-        self.access = Access(
-            account_id=self.fx.user.account_id,
-            user_id=self.fx.user.id,
-            artifact=self.release.artifact,
-            generation=self.running.generation,
-            capability=self.release.capability,
-            enabled=enabled,
-            observed_at=datetime.now(UTC),
-        )
-
-    def check(self, draft: dict[str, Any]) -> dict[str, Any]:
-        """Run the actual owner-initiated reconciliation path."""
-        response = self.client.post(BASE + "/" + draft["id"] + "/check")
-        assert response.status_code == 200
-        return dict(response.json())
-
-    def observe(
-        self, draft: dict[str, Any], sequence: int, code: int = 200, **facts: Any
-    ) -> dict[str, Any]:
-        """Sign a cumulative snapshot with an isolated reconciler key."""
-        event = Delivery.model_validate(
-            dict(
-                dict(
-                    request_id=draft["id"],
-                    revision=draft["revision"],
-                    sequence=sequence,
-                    number=101,
-                    change=101,
-                    state="merged",
-                ),
-                **facts,
-            )
-        )
-        signature = hmac.new(
-            self.signing_key,
-            b"contribution.v1\0" + event.model_dump_json().encode(),
-            hashlib.sha256,
-        ).hexdigest()
-        result = self.client.post(
-            BASE + "/receipts",
-            json=event.model_dump(mode="json"),
-            headers={"signature": signature},
-        )
-        assert result.status_code == code, result.text
-        return dict(self.client.get(BASE + "/" + draft["id"]).json())
-
-    def inbox(self) -> list[str]:
-        """Check the same scoped source the console reads."""
-        access = console_inbox.InboxAccess(view_sessions=True, view_flows=True)
-        rows, _ = console_inbox.read_page(
-            self.fx.db, self.fx.user, access, kind="assignments"
-        )
-        return [
-            r["detail"] for r in rows if r["evidence"].get("source") == "contribution"
-        ]
 
 
 @pytest.fixture
 def case(rig: Fixture, monkeypatch: pytest.MonkeyPatch) -> Case:  # noqa: F811
-    """Use one disposable account and a single free Cloud run."""
+    """Use one disposable account that turned publishing on."""
     monkeypatch.setenv("PRELOOP_HOSTED", "true")
-    return Case(rig)
+    return Case(rig, monkeypatch)
 
 
-def test_confirm_exact_bytes_credit_and_private_fallback(case: Case) -> None:
-    """A started job consumes compute. A private implementation needs fresh consent."""
-    draft = case.draft()
-    assert draft["body"] == WORDS["description"].replace("\r\n", "\n")
-    assert draft["funding"]["remaining"] == 1
-    assert not case.forge.posts and not case.worker.jobs
+def _published(case: Case, kind: str = "pull") -> dict[str, Any]:
+    """Publish with every approval and follow it in an operator's journal."""
+    view = case.published(kind)
+    assert view["status"] == "opened", view
+    case.follow(view)
+    return view
+
+
+def test_private_code_needs_a_separate_public_issue(case: Case) -> None:
+    """A run that ends in private code publishes nothing. An issue may follow."""
+    draft = case.draft(kind="pull", via="person")
+    assert draft["body"].startswith(str(WORDS["description"]).replace("\r\n", "\n"))
+    assert not case.github.calls and not case.worker.jobs
     case.worker.result = public.RunReceipt("", "private_code")
     assert case.confirm(draft)["status"] == "private_code"
-    assert not case.forge.posts
+    assert not case.github.writes()
     assert case.worker.jobs[0].body == draft["body"]
-    capped = case.draft()
-    assert capped["funding"]["used"] == 1
-    case.confirm(capped, 409)
-    issue = case.draft(kind="issue", credit=True, private_run=draft["id"])
+    issue = case.draft(kind="issue", via="person", private_run=draft["id"])
     assert (
         case.client.put(
             BASE + "/drafts/" + issue["id"],
-            json=dict(WORDS, kind="pull", revision=issue["revision"]),
+            json=dict(WORDS, kind="pull", via="person", revision=issue["revision"]),
         ).status_code
         == 409
     )
-    assert issue["body"] == draft["body"] + "\n\nCredit to " + str(
-        case.fx.user.full_name
-    )
-    assert case.confirm(issue)["url"].endswith("/issues/101")
+    opened = case.enter_code(case.confirm(issue))
+    assert opened["url"].endswith("/issues/101")
     assert case.confirm(issue)["number"] == 101
-    assert len(case.worker.jobs) == len(case.forge.posts) == 1
-    assert case.forge.posts[0].request.body == issue["body"]
+    assert len(case.worker.jobs) == len(case.github.issues) == 1
+    assert case.github.issues[101]["body"] == issue["body"]
+    case.follow(opened)
     case.upstream(change=108)
     assert case.observe(issue, 1, change=108)["change_url"].endswith("/pull/108")
 
 
-def test_uncertain_job_and_publication_are_reconciled(case: Case) -> None:
-    """A repeated click or timeout looks up the original job and bot receipt."""
-    draft = case.draft()
-    case.worker.timeout = case.forge.timeout = True
-    assert case.confirm(draft)["status"] == "reserved"
-    assert case.draft()["funding"]["reserved"] == 1
-    path = BASE + "/" + draft["id"] + "/check"
-    assert case.client.post(path).json()["status"] == "publication_pending"
+def test_a_lost_run_answer_is_looked_up_and_never_started_again(case: Case) -> None:
+    """A repeated click or a timeout looks up the original run."""
+    draft = case.draft(kind="pull", via="person")
+    case.worker.timeout = True
+    waiting = case.confirm(draft)
+    assert waiting["status"] == "confirmed" and waiting["change"] is None
+    case.worker.result = replace(case.worker.result, state="running")
+    assert case.check(waiting)["status"] == "running"
     assert case.confirm(draft)["url"] is None
-    opened = case.client.post(path).json()
-    assert opened["number"] == 101
-    assert len(case.worker.jobs) == len(case.forge.posts) == 1
-    request = case.forge.posts[0].request
+    case.worker.result = replace(case.worker.result, state="ready")
+    ready = case.check(waiting)
+    assert ready["status"] == "change_ready"
+    assert len(case.worker.jobs) == 1 and not case.github.writes()
+    request = case.worker.jobs[0]
     assert request == public.PublicRequest(
-        request.key, "pull", draft["title"], draft["body"]
+        request.key, "pull", draft["title"], draft["body"], "preloop/preloop", HEAD
     )
-    assert opened["branch"] == request.branch
-    assert not public.verified(
-        request,
-        replace(case.forge.posts[0], request=replace(request, body=request.body + "!")),
-    )
+    # The hold on the ceiling ended once, with the run counted as started.
+    assert [item[2] for item in case.settled] == [True]
 
 
 def test_release_is_not_rollout_and_can_roll_back(case: Case) -> None:
     """A merge, release, tenant deployment and effective flag are separate facts."""
-    draft = case.draft()
-    assert case.confirm(draft)["status"] == "opened"
+    draft = _published(case)
     assert not case.inbox()
     case.upstream()
     assert case.observe(draft, 1)["status"] == "merged"
@@ -353,14 +116,18 @@ def test_local_cost_installation_and_flag(
 ) -> None:
     """Self-hosted release proof never implies a local install or a Cloud charge."""
     monkeypatch.delenv("PRELOOP_HOSTED")
-    case.resources = replace(case.resources, local_runner=None)
-    blocked = case.draft()
+    case.thread = case.fx.start()
+    case.resources = replace(case.resources, where=None)
+    blocked = case.draft(kind="pull", via="person")
     assert blocked["funding"]["blocked"] == "runner"
     case.confirm(blocked, 409)
-    case.resources = replace(case.resources, local_runner="Local runner")
-    draft = case.draft()
-    assert draft["funding"]["model"] and "cap" not in draft["funding"]
-    case.confirm(draft)
+    case.resources = replace(case.resources, where="Local runner", pays="own_model")
+    draft = case.draft(kind="pull", via="person")
+    assert draft["funding"]["mode"] == "self-hosted"
+    assert draft["funding"]["model"] and draft["funding"]["pays"] == "own_model"
+    draft = case.enter_code(case.confirm(case.confirm(draft)))
+    assert draft["status"] == "opened"
+    case.follow(draft)
     released: dict[str, Any] = dict(release="v1.0.0", included_change=101)
     case.upstream()
     case.ship()
@@ -376,18 +143,18 @@ def test_local_cost_installation_and_flag(
     )
 
 
-def test_release_reservation_or_block_patch(case: Case) -> None:
-    """A positive pre-start refusal frees a slot, an unsafe public patch does not."""
+def test_a_refused_start_is_not_charged_and_an_attempt_is(case: Case) -> None:
+    """A positive refusal before the start releases the hold. A failed run does not."""
     case.worker.result = public.RunReceipt("", "refused")
-    assert case.confirm(case.draft())["status"] == "failed"
-    draft = case.draft()
-    assert draft["funding"]["remaining"] == 1
-    case.worker.result = public.RunReceipt(
-        "", "ready", (("../wrong.ts", "@member"),), True
-    )
-    assert case.confirm(draft)["status"] == "failed"
-    assert case.draft()["funding"]["used"] == 1
-    assert not case.forge.posts
+    refused = case.confirm(case.draft(kind="pull", via="person"))
+    assert refused["status"] == "failed"
+    assert refused["refusal"] == {"reason": "not_started"}
+    assert case.settled == [(UUID(refused["id"]), None, False)]
+    case.worker.result = public.RunReceipt("", "failed", cost=Decimal("0.42"))
+    failed = case.confirm(case.draft(kind="pull", via="person"))
+    assert failed["status"] == "failed" and failed["refusal"] == {"reason": "run"}
+    assert case.settled[-1] == (UUID(failed["id"]), Decimal("0.42"), True)
+    assert not case.github.writes()
 
 
 @pytest.mark.parametrize(
@@ -396,13 +163,14 @@ def test_release_reservation_or_block_patch(case: Case) -> None:
         "flag",
         "frame",
         "owner",
-        "credit",
         "byte",
         "expiry",
-        "cap",
         "stop",
         "target",
-        "fork",
+        "switch",
+        "account",
+        "ceiling",
+        "where",
     ],
 )
 def test_consent_drift(
@@ -410,7 +178,7 @@ def test_consent_drift(
 ) -> None:
     """No stale access or modified input can cross either boundary."""
     fx = case.fx
-    draft = case.draft(credit=True)
+    draft = case.draft(kind="pull", via="person")
     code = 409
     if reason == "flag":
         monkeypatch.delenv("PRELOOP_AGENT")
@@ -432,13 +200,16 @@ def test_consent_drift(
         fx.save(enabled=False)
         code = 403
     elif reason == "target":
-        monkeypatch.setattr(public, "REPOSITORY", "other/project")
-    elif reason == "fork":
-        monkeypatch.setattr(public, "FORK", "other/fork")
-    elif reason == "cap":
-        case.resources = replace(case.resources, cloud_cap=None)
-    elif reason == "credit":
-        crud_user.update(fx.db, db_obj=fx.user, obj_in={"full_name": "Updated member"})
+        monkeypatch.setenv(public.DESTINATION, "other/project")
+        code = 422
+    elif reason == "switch":
+        monkeypatch.delenv(contribution_app.SWITCH)
+    elif reason == "account":
+        fx.save(publish=False)
+    elif reason == "ceiling":
+        case.resources = replace(case.resources, ceiling=Decimal("9"))
+    elif reason == "where":
+        case.resources = replace(case.resources, where="Another runner")
     else:
         row = journal.get(fx.db, UUID(draft["id"]), fx.user)
         assert row
@@ -450,39 +221,46 @@ def test_consent_drift(
     case.confirm(draft, code)
     if code == 403:
         assert case.client.get(BASE + "/" + draft["id"]).status_code == 403
-    assert not case.worker.jobs and not case.forge.posts
+    assert not case.worker.jobs and not case.github.calls and not case.reserved
 
 
-def test_last_slot_race(db_engine: Engine) -> None:
-    """Concurrent first reservations serialize on the same UTC month."""
-    month = datetime.now(UTC).date().replace(day=1)
-    barrier = Barrier(2, timeout=10)
-    with Session(db_engine) as db:
-        account = crud_account.create(db, obj_in={"organization_name": "Example"})
-        account_id = account.id
-        db.commit()
-        try:
+@pytest.mark.parametrize("reason", ["stop", "switch", "account", "target"])
+def test_the_second_approval_checks_access_again(
+    case: Case, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A prepared change is not published once permission is gone."""
+    ready = case.confirm(case.draft(kind="pull", via="person"))
+    assert ready["status"] == "change_ready"
+    code = 409
+    if reason == "stop":
+        case.fx.save(enabled=False)
+        code = 403
+    elif reason == "switch":
+        monkeypatch.delenv(contribution_app.SWITCH)
+    elif reason == "account":
+        case.fx.save(publish=False)
+    else:
+        monkeypatch.setenv(public.DESTINATION, "other/project")
+        code = 422
+    case.confirm(ready, code)
+    assert not case.github.writes() and not case.github.device_codes()
 
-            def reserve(_: int) -> bool:
-                """Reserve on an independent connection."""
-                with Session(db_engine) as worker:
-                    barrier.wait()
-                    ok = quota.reserve(worker, account_id, month, 1)
-                    worker.commit()
-                    return ok
 
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                assert sorted(pool.map(reserve, range(2))) == [False, True]
-            assert quota.balance(db, account_id, month, 1)["reserved"] == 1
-        finally:
-            crud_account.delete_where_in(db, column="id", values=[account_id])
-            db.commit()
+def test_permission_lost_while_github_waits_publishes_nothing(
+    case: Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A code entered after publishing was turned off opens nothing."""
+    waiting = case.confirm(case.draft(kind="issue", via="person"))
+    assert waiting["status"] == "authorizing"
+    monkeypatch.delenv(contribution_app.SWITCH)
+    back = case.enter_code(waiting)
+    assert back["status"] == "draft" and back["refusal"]["reason"] == "access"
+    assert not case.github.writes() and "grant" not in case.row(waiting).result
 
 
 def test_receipt_authentication_and_reopened_request(case: Case) -> None:
     """Unsigned callbacks cannot announce a merge. Closed requests can reopen."""
-    draft = case.draft()
-    case.confirm(draft)
+    draft = _published(case)
     event = dict(
         request_id=draft["id"],
         revision=draft["revision"],
@@ -507,7 +285,7 @@ def test_owner_only_and_thread_history(case: Case) -> None:
     """A later submission leaves the previous receipt readable only by its owner."""
     from preloop.api.auth.jwt import create_access_token
 
-    first = case.draft()
+    first = case.draft(kind="pull", via="person")
     fx = case.fx
     assert journal.saved(fx.db, case.thread) == UUID(first["id"])
     other = crud_user.create(
@@ -523,14 +301,31 @@ def test_owner_only_and_thread_history(case: Case) -> None:
     headers = {"Authorization": "Bearer " + create_access_token({"sub": str(other.id)})}
     path = BASE + "/drafts/" + first["id"]
     assert case.client.get(BASE + "/" + first["id"], headers=headers).status_code == 404
+    for step in ("/confirm", "/cancel"):
+        assert (
+            case.client.post(
+                path + step, headers=headers, json={"revision": first["revision"]}
+            ).status_code
+            == 404
+        )
     assert (
         case.client.post(
-            path + "/confirm", headers=headers, json={"revision": first["revision"]}
+            BASE + "/" + first["id"] + "/check", headers=headers
         ).status_code
         == 404
     )
     assert not case.worker.jobs
-    case.confirm(first)
+    ready = case.confirm(first)
+    # Another member cannot read, approve or discard the prepared change.
+    assert case.client.get(BASE + "/" + first["id"], headers=headers).status_code == 404
+    assert (
+        case.client.post(
+            path + "/confirm", headers=headers, json={"revision": ready["revision"]}
+        ).status_code
+        == 404
+    )
+    assert case.read(ready)["status"] == "change_ready"
+    assert case.enter_code(case.confirm(ready))["status"] == "opened"
     issue = case.draft(kind="issue")
     case.confirm(issue)
     assert journal.saved(fx.db, case.thread) is None
@@ -562,61 +357,86 @@ async def test_publication_not_a_management_tool(case: Case) -> None:
             await bridge.invoke(
                 caller, "preloop_code_mode", {"source": f'api.call("{op}", {{}})'}
             )
-    assert not case.worker.jobs and not case.forge.posts
+    assert not case.worker.jobs and not case.github.calls
 
 
-def test_recheck_before_bot_and_no_implicit_funding(
+def test_permission_lost_during_a_run_offers_no_change(
     case: Case, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A local cap or token never supplies missing Cloud or publication authority."""
-    case.resources = replace(case.resources, cloud_cap=None)
-    refused = case.draft()
-    assert refused["funding"]["blocked"] == "unknown_cap"
+    """A run that finishes after access was lost is charged and never offered."""
+    case.resources = replace(case.resources, budget_allowed=False)
+    refused = case.draft(kind="pull", via="person")
+    assert refused["funding"]["blocked"] == "ceiling"
     case.confirm(refused, 409)
-    case.resources = replace(case.resources, cloud_cap=1)
-    draft = case.draft()
+    case.resources = replace(case.resources, budget_allowed=True)
+    draft = case.draft(kind="pull", via="person")
     original = case.worker.start
 
-    def stop(request: public.PublicRequest) -> public.RunReceipt:
+    def stop(
+        request: public.PublicRequest, *, ceiling: Decimal, egress: tuple[str, ...]
+    ) -> public.RunReceipt:
         """Lose authorization while an isolated job is in progress."""
-        result = original(request)
+        result = original(request, ceiling=ceiling, egress=egress)
         monkeypatch.setenv("PRELOOP_AGENT", "false")
         return result
 
     monkeypatch.setattr(case.worker, "start", stop)
     case.confirm(draft, 403)
-    assert len(case.worker.jobs) == 1 and not case.forge.posts
+    assert len(case.worker.jobs) == 1 and not case.github.writes()
     monkeypatch.setenv("PRELOOP_AGENT", "true")
-    assert case.client.get(BASE + "/" + draft["id"]).json()["status"] == "failed"
-    assert case.draft()["funding"]["used"] == 1
+    view = case.client.get(BASE + "/" + draft["id"]).json()
+    assert view["status"] == "failed" and view["change"] is None
+    assert case.settled == [(UUID(draft["id"]), None, True)]
 
 
 @pytest.mark.parametrize(
-    "value",
+    ("path", "content", "safe"),
     [
-        "https://example.com",
-        "intranet",
-        "trace-id 1234567",
-        "<img>",
-        "@review",
-        "api_key",
-        "[see](file)",
-        "\u202econtrol",
-        "abc-def-42",
-        "\u0000",
-        "  ",
-        "key@example.com",
+        ("frontend/src/a.ts", "export const a = 1\n", True),
+        ("docs/guide/a.md", "# A\n", True),
+        ("frontend/src/a.ts", "const k = 'sk-" + "a1B2" * 6 + "'\n", False),
+        ("frontend/src/a.ts", "-----BEGIN RSA PRIVATE KEY-----\n", False),
+        ("frontend/src/a.ts", "// C:\\Users\\someone\\notes\n", False),
+        ("frontend/src/a.ts", "// /home/someone/notes\n", False),
+        ("frontend/src/a.ts", "\u202econtrol\n", False),
+        ("frontend/src/a.ts", "\u0000", False),
+        (".github/workflows/a.yml", "on: push\n", False),
+        (".github/CODEOWNERS", "* @someone\n", False),
+        ("requirements.txt", "x==1\n", False),
+        ("frontend/package-lock.json", "{}\n", False),
+        ("backend/preloop/models/alembic/versions/a.py", "x = 1\n", False),
+        ("/etc/passwd", "x\n", False),
+        ("a/../b.ts", "x\n", False),
+        ("a//b.ts", "x\n", False),
+        (".git/config", "x\n", False),
+        ("Dockerfile", "FROM scratch\n", False),
     ],
 )
-def test_scanner_blocks_private_and_active_content(value: str) -> None:
-    """A private or active passage cannot be treated as inert public prose."""
-    assert not public.safe_text(value)
+def test_file_checks_refuse_what_a_change_may_not_touch(
+    path: str, content: str, safe: bool
+) -> None:
+    """A secret, a private path, a workflow, a dependency or a migration."""
+    run = public.RunReceipt("k", "ready", ((path, content),), True)
+    assert public.checked(run, ("Member Name",), {path: None}) is safe
+
+
+def test_file_checks_bound_the_size_of_a_change() -> None:
+    """Too many files, too much text, a repeated path or no change at all."""
+    many = tuple((f"docs/{n}.md", "x\n") for n in range(public.MAX_FILES + 1))
+    large = (("docs/a.md", "x" * (public.MAX_CHARACTERS + 1)),)
+    twice = (("docs/a.md", "x\n"), ("docs/a.md", "y\n"))
+    for files in (many, large, twice, ()):
+        run = public.RunReceipt("k", "ready", files, True)
+        assert not public.checked(run, (), {path: None for path, _ in files})
+    same = public.RunReceipt("k", "ready", (("docs/a.md", "x\n"),), True)
+    assert not public.checked(same, (), {"docs/a.md": "x\n"})
+    failed = public.RunReceipt("k", "ready", (("docs/a.md", "x\n"),), False)
+    assert not public.checked(failed, (), {"docs/a.md": None})
 
 
 def test_signed_claim_is_only_a_hint(case: Case) -> None:
     """Even a valid MAC cannot turn a public request into a live deployment."""
-    draft = case.draft()
-    assert case.confirm(draft)["status"] == "opened"
+    draft = _published(case)
     view = case.observe(
         draft,
         1,
@@ -640,10 +460,10 @@ def test_configured_application_and_disabled_fallback(case: Case) -> None:
     app = create_app(contributions=case.host)
     app.dependency_overrides[get_db_session] = lambda: case.fx.db
     case.client = TestClient(app, headers=dict(case.client.headers))
-    draft = case.draft()
-    assert case.forge.reads == case.worker.jobs == case.forge.posts == []
-    result = case.confirm(draft)
-    assert result["status"] == "opened"
+    draft = case.draft(kind="pull", via="person")
+    assert case.worker.jobs == case.github.calls == []
+    ready = case.confirm(draft)
+    assert ready["status"] == "change_ready"
     job = case.worker.jobs[0]
     assert asdict(job) == dict(
         key=job.key,
@@ -651,98 +471,104 @@ def test_configured_application_and_disabled_fallback(case: Case) -> None:
         body=draft["body"],
         kind="pull",
         repository=public.REPOSITORY,
-        bot=public.BOT,
+        commit=HEAD,
     )
-    assert case.forge.posts[0].request == job
-    assert case.forge.reads == [job.key]
     assert monitor_check(app) is not None
+    case.client.post(
+        BASE + "/drafts/" + ready["id"] + "/cancel",
+        json={"revision": ready["revision"]},
+    )
     plain = create_app()
     plain.dependency_overrides[get_db_session] = lambda: case.fx.db
     case.client = TestClient(plain, headers=dict(case.client.headers))
-    assert monitor_check(plain) is None
-    # Neither the old policy alone nor a client can install an observation source.
+    # Neither the old policy alone nor a client can install a runner.
     plain.state.contribution_funding = case.host.funding
     plain.state.contribution_receipt_key = case.signing_key
-    pull = case.draft()
-    assert pull["funding"]["blocked"]
+    pull = case.draft(kind="pull", via="person")
+    assert pull["funding"]["blocked"] == "runner"
     case.confirm(pull, 409)
-    # An issue needs no publisher: the person submits it on GitHub.
+    # An issue needs no host: the person submits it, or publishes it as themselves.
     issue = case.draft(kind="issue")
     assert issue["funding"]["blocked"] is None and issue["path"] == "browser"
     assert case.confirm(issue)["status"] == "handed_over"
+    mine = case.draft(kind="issue", via="person")
+    assert case.enter_code(case.confirm(mine))["status"] == "opened"
     case.observe(draft, 1, 403)
-    assert len(case.forge.reads) == len(case.worker.jobs) == len(case.forge.posts) == 1
+    assert len(case.worker.jobs) == 1
 
 
-def test_restricted_publisher_and_job_denials(
+def test_a_runner_that_could_publish_is_refused(
     case: Case, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An incomplete or combined adapter cannot send the reviewed request."""
-    case.fx.app.state.contribution_adapters = replace(case.host, forge=None)
-    case.confirm(case.draft(), 409)
-    case.fx.app.state.contribution_adapters = case.host
-    case.forge.repository = "other/project"
-    # Without a usable publisher the issue goes to the person, never to it.
-    assert case.confirm(case.draft(kind="issue"))["status"] == "handed_over"
-    assert case.forge.posts == case.forge.reads == []
-    case.forge.repository = public.REPOSITORY
-    case.forge.fork = "other/project"
-    case.confirm(case.draft(), 409)
-    case.forge.fork = public.FORK
-    case.resources = replace(case.resources, fork_checks_verified=False)
-    case.confirm(case.draft(), 409)
-    case.resources = replace(case.resources, fork_checks_verified=True)
-    draft = case.draft()
+    """An incomplete or combined adapter cannot receive the reviewed request."""
+    draft = case.draft(kind="pull", via="person")
+    for name in ("open", "publish"):
+        with monkeypatch.context() as patch:
+            patch.setattr(case.worker, name, lambda *_: None, raising=False)
+            assert case.draft(kind="pull", via="person")["funding"]["blocked"] == (
+                "runner"
+            )
+            case.confirm(draft, 409)
     with monkeypatch.context() as patch:
-        patch.setattr(case.worker, "open", case.forge.open, raising=False)
+        patch.delattr(type(case.worker), "lookup")
         case.confirm(draft, 409)
-    assert case.worker.jobs == case.forge.posts == case.forge.reads == []
-    case.forge.denied = True
-    assert case.confirm(draft)["status"] == "failed"
-    assert case.check(draft)["url"] is None
-    assert case.draft()["funding"]["used"] == 1
-    assert len(case.worker.jobs) == 1 and not case.forge.posts
+    for amount in (Decimal("0"), Decimal("-1"), Decimal("NaN"), 2.0):
+        case.resources = replace(case.resources, ceiling=amount)  # type: ignore[arg-type]
+        case.confirm(draft, 409)
+    assert case.worker.jobs == [] and not case.github.calls and not case.reserved
 
 
-def test_pending_requires_independent_checked_fork_readback(case: Case) -> None:
+@pytest.mark.parametrize(
+    "altered",
+    ["title", "body", "author", "branch", "fork", "base", "parent", "file", "extra"],
+)
+def test_a_pending_publication_needs_every_byte_read_back(
+    case: Case, altered: str
+) -> None:
     """Never infer success from a create or accept a modified head, diff or text."""
-    case.forge.timeout = True
-    draft = case.draft()
-    assert case.confirm(draft)["status"] == "publication_pending"
-    post = case.forge.posts[0]
-    key = post.request.key
-    record = case.forge.records.pop(key)
-    assert case.check(draft)["url"] is None
-    for altered in (
-        replace(post, request=replace(post.request, body=post.request.body + "!")),
-        replace(post, request=replace(post.request, key=uuid4().hex)),
-        replace(post, request=replace(post.request, bot="other")),
-        replace(post, request=replace(post.request, repository="other/project")),
-        replace(post, fork="other/project"),
-        replace(post, branch="other"),
-        replace(post, checked_head=None),
-        replace(post, head="b" * 40),
-        replace(post, files_digest="f" * 64),
-    ):
-        case.forge.records[key] = record.model_copy(update={"opened": altered})
-        assert case.check(draft)["url"] is None
-    case.forge.records[key] = record
-    assert case.check(draft)["number"] == post.number
-    assert len(case.worker.jobs) == len(case.forge.posts) == 1
+    github = case.github
+    github.lose.add("pull")
+    ready = case.confirm(case.draft(kind="pull", via="person"))
+    github.limited = True
+    pending = case.enter_code(case.confirm(ready))
+    assert pending["status"] == "publication_pending" and pending["url"] is None
+    github.limited = False
+    pull = github.pulls[101]
+    commit = github.commits[pull["head"]["sha"]]
+    tree = github.trees[commit["tree"]["sha"]]
+    if altered == "title":
+        pull["title"] += "!"
+    elif altered == "body":
+        pull["body"] += "!"
+    elif altered == "author":
+        pull["user"] = {"id": 7, "login": "octo-person"}
+    elif altered == "branch":
+        pull["head"]["ref"] = "other"
+    elif altered == "fork":
+        pull["head"]["repo"] = {"full_name": "other/preloop", "owner": {"id": 7}}
+    elif altered == "base":
+        pull["base"]["repo"]["full_name"] = "other/project"
+    elif altered == "parent":
+        commit["parents"] = [{"sha": "e" * 40}]
+    elif altered == "file":
+        tree[FILE] = "f" * 40
+    else:
+        tree[".github/workflows/ci.yml"] = "f" * 40
+    failed = case.later(pending)
+    assert failed["status"] == "failed" and failed["url"] is None
+    assert failed["number"] is None and failed["refusal"] == {"reason": "mismatch"}
+    assert len(case.worker.jobs) == len(github.pulls) == 1
 
 
 def test_issue_link_requires_verified_relationship(case: Case) -> None:
     """A signed callback cannot attach a similarly titled pull request."""
-    issue = case.draft(kind="issue")
-    case.confirm(issue)
-    post = case.forge.posts[0]
+    issue = _published(case, "issue")
+    key = case.last
     case.upstream("opened", change=108)
-    record = case.forge.records[post.request.key]
-    case.forge.records[post.request.key] = record.model_copy(
-        update={"linked_issue": 102}
-    )
+    record = case.journal[key]
+    case.journal[key] = record.model_copy(update={"linked_issue": 102})
     assert case.observe(issue, 1, 409, change=108)["change_url"] is None
-    case.forge.records[post.request.key] = record
+    case.journal[key] = record
     assert case.check(issue)["change_url"].endswith("/pull/108")
     case.upstream(change=109)
     assert case.check(issue)["status"] == "opened"
@@ -751,12 +577,11 @@ def test_issue_link_requires_verified_relationship(case: Case) -> None:
 
 def test_independent_release_and_deployment_proof(case: Case) -> None:
     """Every identifier, timestamp, capability and build must agree."""
-    draft = case.draft()
-    case.confirm(draft)
-    post = case.forge.posts[0]
-    key = post.request.key
+    draft = _published(case)
+    key = case.last
+    post = case.journal[key].opened
     case.upstream()
-    merged = case.forge.records[key]
+    merged = case.journal[key]
     assert merged.merged_at
     change: dict[str, Any]
     for change in (
@@ -765,10 +590,13 @@ def test_independent_release_and_deployment_proof(case: Case) -> None:
         dict(merged_at=merged.merged_at - timedelta(days=1)),
         dict(merged_at=merged.merged_at + timedelta(days=1)),
         dict(opened=replace(post, number=102)),
+        dict(opened=replace(post, head="b" * 40, checked_head="b" * 40)),
+        dict(opened=replace(post, files_digest="f" * 64)),
+        dict(opened=replace(post, fork="other/preloop")),
     ):
-        case.forge.records[key] = merged.model_copy(update=change)
+        case.journal[key] = merged.model_copy(update=change)
         assert case.check(draft)["status"] == "opened"
-    case.forge.records[key] = merged
+    case.journal[key] = merged
     assert case.check(draft)["status"] == "merged"
     case.ship()
     release = case.release
@@ -823,8 +651,8 @@ def test_local_runtime_is_independent_of_reported_install(
     """A matching payload and generic feature do not establish local availability."""
     monkeypatch.delenv("PRELOOP_HOSTED")
     monkeypatch.setattr(config, "SERVER_VERSION", "0.9.0")
-    draft = case.draft()
-    case.confirm(draft)
+    case.thread = case.fx.start()
+    draft = _published(case)
     case.upstream()
     case.ship()
     case.deploy(local=True)
@@ -849,10 +677,10 @@ def test_local_runtime_is_independent_of_reported_install(
 
 
 @pytest.mark.asyncio
-async def test_monitor_uses_local_journals_without_dispatch(
+async def test_monitor_reads_and_never_starts_or_publishes(
     case: Case, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Missed callbacks, lost responses and rollback converge without new requests."""
+    """Missed callbacks, lost answers and rollback converge without new requests."""
     from collections.abc import Callable
 
     async def local(operation: Callable[[Session], Any]) -> Any:
@@ -862,13 +690,33 @@ async def test_monitor_uses_local_journals_without_dispatch(
     monkeypatch.setattr("preloop.services.db_executor.run_db_async", local)
     check = monitor_check(case.fx.app)
     assert check
-    case.forge.timeout = True
-    draft = case.draft()
+    github = case.github
+    draft = case.draft(kind="pull", via="person")
     await check()
-    assert not case.forge.reads and not case.worker.jobs
-    assert case.confirm(draft)["status"] == "publication_pending"
+    assert not github.calls and not case.worker.jobs
+    # The monitor neither starts a confirmed run nor asks GitHub for a token.
+    case.worker.timeout = True
+    waiting = case.confirm(draft)
+    assert waiting["status"] == "confirmed"
+    asked = len(github.calls)
     await check()
-    assert case.client.get(BASE + "/" + draft["id"]).json()["status"] == "opened"
+    assert len(github.calls) == asked and len(case.worker.jobs) == 1
+    case.worker.timeout = False
+    ready = case.check(waiting)
+    assert ready["status"] == "change_ready"
+    await check()
+    assert not github.writes() and not github.device_codes()
+    github.lose.add("pull")
+    github.limited = True
+    pending = case.enter_code(case.confirm(ready))
+    assert pending["status"] == "publication_pending"
+    github.limited = False
+    monkeypatch.setattr("preloop.services.contribution_github._quiet_until", 0.0)
+    written, asked = len(github.writes()), len(github.calls)
+    await check()
+    opened = case.read(draft)
+    assert opened["status"] == "opened" and opened["url"].endswith("/pull/101")
+    case.follow(opened)
     case.upstream()
     case.ship()
     case.deploy()
@@ -878,7 +726,7 @@ async def test_monitor_uses_local_journals_without_dispatch(
     row = journal.get(case.fx.db, UUID(draft["id"]), case.fx.user)
     assert row
     milestones = dict(row.result["notices"])
-    case.observe(draft, 100)
+    case.observe(opened, 100)
     await check()
     assert row.result["notices"] == milestones
     case.deploy(rollback=True)
@@ -894,17 +742,48 @@ async def test_monitor_uses_local_journals_without_dispatch(
     case.deploy()
     await check()
     assert case.inbox().count("Live for your account.") == 1
-    assert len(case.forge.posts) == len(case.worker.jobs) == 1
-    reads = len(case.forge.reads)
+    assert len(github.writes()) == written and len(case.worker.jobs) == 1
+    reads = len(case.reads)
     monkeypatch.delenv("PRELOOP_AGENT")
     await check()
     assert not case.inbox()
     monkeypatch.setenv("PRELOOP_AGENT", "true")
     crud_user.update(case.fx.db, db_obj=case.fx.user, obj_in={"is_active": False})
     await check()
-    case.observe(draft, 101, 404)
+    case.observe(opened, 101, 404)
     assert not case.inbox()
-    assert len(case.forge.reads) == reads
+    assert len(case.reads) == reads
+    assert not any(call.authorized for call in github.calls[asked:])
+
+
+@pytest.mark.asyncio
+async def test_monitor_discards_a_change_nobody_approved(
+    case: Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a day the files are gone, whether or not anybody looks."""
+    from collections.abc import Callable
+
+    async def local(operation: Callable[[Session], Any]) -> Any:
+        """Use the fixture's single PostgreSQL transaction."""
+        return operation(case.fx.db)
+
+    monkeypatch.setattr("preloop.services.db_executor.run_db_async", local)
+    check = monitor_check(case.fx.app)
+    assert check
+    ready = case.confirm(case.draft(kind="pull", via="person"))
+    at = datetime.fromisoformat(ready["expires_at"].replace("Z", "+00:00"))
+    assert timedelta(hours=23) < at - datetime.now(UTC) <= timedelta(hours=24)
+    await check()
+    assert case.row(ready).result["prepared"]["files"]
+    row = case.row(ready)
+    row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    journal.save(case.fx.db, row)
+    case.fx.db.commit()
+    await check()
+    row = case.row(ready)
+    assert row.status == "expired" and "files" not in row.result["prepared"]
+    assert "diff" not in row.result["prepared"]
+    assert not case.github.writes()
 
 
 def test_expiry_and_stale_release_do_not_restore_live(
@@ -913,8 +792,7 @@ def test_expiry_and_stale_release_do_not_restore_live(
     """A delayed record cannot undo a rollback or renew expired evidence."""
     from preloop.services import contribution_status as status
 
-    draft = case.draft()
-    case.confirm(draft)
+    draft = _published(case)
     case.upstream()
     case.ship()
     case.deploy()
@@ -949,18 +827,17 @@ def test_expiry_and_stale_release_do_not_restore_live(
 
 def test_partial_evidence_and_signal_authentication(case: Case) -> None:
     """Verify signatures and joining fields before consulting private readers."""
-    draft = case.draft()
-    case.confirm(draft)
+    draft = _published(case)
     case.upstream()
-    reads = len(case.forge.reads)
+    reads = len(case.reads)
     correct = case.signing_key
     case.signing_key = uuid4().bytes + uuid4().bytes
     case.observe(draft, 1, 403)
     case.signing_key = correct
     case.observe(draft, 1, 409, revision="a" * 64)
-    assert len(case.forge.reads) == reads
+    assert len(case.reads) == reads
 
-    def missing_release(change: int, merge_sha: str) -> Inclusion:
+    def missing_release(change: int, merge_sha: str) -> Any:
         """Simulate a temporary local evidence failure after a verified merge."""
         assert change == 101 and merge_sha == "b" * 40
         raise TimeoutError
@@ -984,30 +861,25 @@ def test_partial_evidence_and_signal_authentication(case: Case) -> None:
 def test_stop_after_timeout_prevents_resume(
     case: Case, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A previously admitted run never gives a background publisher permission."""
+    """A previously admitted run never gives a later request permission."""
     case.worker.timeout = True
-    draft = case.draft()
-    assert case.confirm(draft)["status"] == "reserved"
+    draft = case.draft(kind="pull", via="person")
+    assert case.confirm(draft)["status"] == "confirmed"
     monkeypatch.setenv("PRELOOP_AGENT", "false")
     assert case.client.post(BASE + "/" + draft["id"] + "/check").status_code == 403
-    assert not case.forge.reads and not case.forge.posts
+    assert not case.github.writes()
     monkeypatch.setenv("PRELOOP_AGENT", "true")
-    case.resources = replace(case.resources, fork_checks_verified=False)
-    assert case.check(draft)["status"] == "reserved"
-    assert len(case.worker.jobs) == 1 and not case.forge.posts
-    case.resources = replace(case.resources, fork_checks_verified=True)
     case.worker.result = replace(case.worker.result, checks_passed=False)
-    assert case.check(draft)["status"] == "failed"
-    assert not case.forge.posts
-    assert case.draft()["funding"]["used"] == 1
+    failed = case.check(draft)
+    assert failed["status"] == "failed" and failed["refusal"] == {"reason": "checks"}
+    assert len(case.worker.jobs) == 1 and not case.github.writes()
 
 
 def test_legacy_claim_needs_readback_before_display(case: Case) -> None:
     """Old signal-only milestones must not survive as release evidence."""
     from preloop.services.contribution_status import current_status
 
-    draft = case.draft(kind="issue")
-    case.confirm(draft)
+    draft = _published(case, "issue")
     db = case.fx.db
     row = journal.get(db, UUID(draft["id"]), case.fx.user)
     assert row
@@ -1033,7 +905,7 @@ def test_legacy_claim_needs_readback_before_display(case: Case) -> None:
     assert opened["status"] == "opened"
     assert opened["url"].endswith("/issues/101")
     assert opened["release"] is opened["change_url"] is None
-    assert not case.inbox() and len(case.forge.posts) == 1
+    assert not case.inbox() and len(case.github.issues) == 1
 
 
 # -- Path A: the person submits the issue on GitHub's own form ----------------
@@ -1041,7 +913,7 @@ def test_legacy_claim_needs_readback_before_display(case: Case) -> None:
 
 @pytest.fixture
 def own(case: Case) -> Case:
-    """An installation without a publisher, which is every installation today."""
+    """An installation without a runner, which is every installation today."""
     case.resources = Resources()
     return case
 
@@ -1081,8 +953,10 @@ def test_issue_opens_githubs_form_with_the_approved_bytes(
         BASE + "/drafts/" + draft["id"],
         json=dict(words, kind="issue", revision=draft["revision"]),
     ).json()
-    assert edited["handover"] is None and edited["bot"] is None
+    assert edited["handover"] is None and edited["path"] == "browser"
     assert edited["blocked"] == edited["flagged"] == []
+    # What the person posts themselves is theirs alone: nothing is added.
+    assert edited["body"] == words["description"]
     sent = own.confirm(edited)
     assert sent["status"] == "handed_over" and sent["handover"]["paste"] is False
     parts = urlsplit(sent["handover"]["url"])
@@ -1097,9 +971,10 @@ def test_issue_opens_githubs_form_with_the_approved_bytes(
     }
     # Confirming again gives the same page and does nothing else.
     assert own.confirm(edited)["handover"] == sent["handover"]
-    assert calls == [] and own.forge.posts == own.worker.jobs == []
+    assert calls == [] and own.github.calls == own.worker.jobs == []
     checked = own.client.post(BASE + "/" + draft["id"] + "/check").json()
     assert checked["status"] == "handed_over" and calls == []
+    assert own.github.calls == []
 
 
 def test_long_text_is_pasted_instead_of_cut(own: Case) -> None:
@@ -1228,3 +1103,4 @@ def test_only_a_public_issue_link_can_be_pasted_back(own: Case) -> None:
     saved = own.client.post(path, json={"url": good + "#issuecomment-1"}).json()
     assert saved["reported_url"] == good
     assert saved["url"] is None and saved["number"] is None
+    assert own.github.calls == []

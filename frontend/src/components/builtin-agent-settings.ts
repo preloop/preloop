@@ -50,6 +50,10 @@ interface Access {
   account: string;
   instance_enabled: boolean;
   enabled: boolean;
+  /** The operator lets accounts publish to Preloop as the person. */
+  publish_offered?: boolean;
+  /** This account turned it on. */
+  publish_enabled?: boolean;
   available: boolean;
   reason: string;
   rollout: boolean;
@@ -162,6 +166,7 @@ export class BuiltinAgentSettings extends LitElement {
   @state() private review = false;
   @state() private confirmed = false;
   @state() private enabled = false;
+  @state() private publish = false;
   @state() private cap = '';
   @state() private scope = 'all';
   private get management(): boolean {
@@ -632,6 +637,7 @@ export class BuiltinAgentSettings extends LitElement {
 
   private resetDraft(data: Access): void {
     this.enabled = data.enabled;
+    this.publish = !!data.publish_enabled;
     this.scope = tools.every((name) => data.tools.includes(name))
       ? 'all'
       : tools.filter((name) => data.tools.includes(name)).join(',') || 'none';
@@ -763,6 +769,7 @@ export class BuiltinAgentSettings extends LitElement {
               enabled: this.enabled,
               daily_usd: this.cap || null,
               tools: this.allowedTools,
+              ...(data.publish_offered ? { publish: this.publish } : {}),
             }
           : { held: Array.from(this.held), confirm_narrowing: this.confirmed };
       const receipt = await request<Access>('/agent/' + this.mode, signal, {
@@ -781,6 +788,8 @@ export class BuiltinAgentSettings extends LitElement {
       const matches =
         this.mode === 'settings'
           ? saved.enabled === this.enabled &&
+            (!data.publish_offered ||
+              !!saved.publish_enabled === this.publish) &&
             Number(saved.daily_usd) === Number(this.cap) &&
             equal(saved.tools, this.allowedTools)
           : equal(saved.held, Array.from(this.held));
@@ -1182,6 +1191,7 @@ export class BuiltinAgentSettings extends LitElement {
                     </p>
                     ${this.item(this.enabled ? 'On' : 'Off', this.allowedTools.join(', ') || 'No management tools')}
                     ${this.item('Daily cap', this.cap ? formatUsd(Number(this.cap)) : 'No cap')}
+                    ${data.publish_offered ? this.item('Publish to Preloop as me', this.publish ? 'On. Each person approves the exact text or change first.' : 'Off') : nothing}
                     ${data.enabled ? html`<p>Saving ends current conversations and cancels pending changes.</p>` : nothing} `
                 : html`<p>
                       ${data.model_capped === false ? 'The daily cap applies only when this server pays. A default model on the account’s own key does not need one.' : 'The switch requires a model and a daily cap.'}
@@ -1193,6 +1203,21 @@ export class BuiltinAgentSettings extends LitElement {
                         @change=${(e: Event) => (this.enabled = (e.target as HTMLInputElement).checked)}
                       />Enable the Preloop agent for ${data.account}</label
                     >
+                    ${
+                      data.publish_offered
+                        ? html`<label class="check"
+                            ><input
+                              type="checkbox"
+                              data-testid="agent-publish"
+                              .checked=${this.publish}
+                              @change=${(e: Event) => (this.publish = (e.target as HTMLInputElement).checked)}
+                            />Publish to Preloop as me: people may send an issue
+                            or a pull request to the public Preloop repository
+                            under their own GitHub name, after they approve the
+                            exact text or change</label
+                          >`
+                        : nothing
+                    }
                     <div class="fields">
                       <label
                         >Daily USD per person<input
