@@ -105,6 +105,7 @@ class TestBootstrapTokenRule:
         assert response.status_code == 201, response.json()
         assert response.json()["username"] == creds["username"]
         assert response.json()["is_superuser"] is (not hosted)
+        assert response.json()["is_instance_admin"] is (not hosted)
         user = crud_user.get_by_username(db_session, username=creds["username"])
         assert user is not None
         assert user.is_superuser is (not hosted)
@@ -154,6 +155,7 @@ class TestNoTokenRegression:
 
         assert response.status_code == 201, response.json()
         assert response.json()["is_superuser"] is False
+        assert response.json()["is_instance_admin"] is False
 
     def test_zero_users_no_token_env_registration_disabled(
         self, register_client, monkeypatch
@@ -203,6 +205,7 @@ class TestClaimedInstance:
 
         assert response.status_code == 201, response.json()
         assert response.json()["is_superuser"] is False
+        assert response.json()["is_instance_admin"] is False
 
 
 class TestConcurrentFirstSignup:

@@ -44,13 +44,15 @@ def has_instance_grant(db: Session, *, membership_id: UUID) -> bool:
 
 
 def is_instance_admin(db: Session, user: models.User) -> bool:
-    """Check the authenticated session without changing its workspace or actor."""
+    """Check the authenticated session without changing its workspace or actor.
+
+    Authentication marks every session signed with ``impersonated_by`` as
+    ``_auth_impersonated``, whether or not it carries the operator's proof.
+    """
     if (
         getattr(user, "_auth_api_key", None) is not None
         or getattr(user, "_auth_impersonated", False)
         or getattr(user, "_auth_bound_channel_action", False)
-        or (getattr(user, "_auth_context", None) or {}).get("delegated_auth")
-        is not None
         or not getattr(user, "is_active", False)
     ):
         return False

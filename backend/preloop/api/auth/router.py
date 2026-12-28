@@ -900,6 +900,7 @@ async def register(
             "email_verified": new_user.email_verified,
             "email_verification_required": verification_required(new_user),
             "is_superuser": new_user.is_superuser,
+            "is_instance_admin": is_instance_admin(session, new_user),
             # Echoed rather than left to the schema default, which is "yes"
             # on purpose so that an older server never provokes the question.
             # Here the answer is known, so it is told.
