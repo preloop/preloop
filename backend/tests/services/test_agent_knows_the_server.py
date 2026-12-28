@@ -200,6 +200,40 @@ async def test_a_page_named_like_the_missing_part_has_to_be_read(
     assert (await desk.tool(ASSESS, **claim))["served"] == "partly"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("served", ["not_found", "partly"])
+@pytest.mark.parametrize("source", ["documentation", "operations"])
+async def test_a_page_or_operation_that_matched_has_to_be_answered_for(
+    desk: Desk,  # noqa: F811
+    served: str,
+    source: str,
+) -> None:
+    """What a search returned counts, also where it belongs to no part."""
+    _open(desk, "Set budgets and rotate database passwords")
+    if source == "documentation":
+        key, query = "operations/database-credentials", "rotate database passwords"
+        assert not capabilities.documented_parts([key])
+    else:
+        found = await desk.tool(LOOKUP, query="flow", **{"in": ["operations"]})
+        key, query = found["operations"][0]["id"], found["operations"][0]["title"]
+    found = await desk.tool(LOOKUP, query=query)
+    assert key in found["use_or_rule_out"]
+    await desk.tool(LOOKUP, query="telephone audio archive")
+    lookups = desk.usage()["lookups"]
+    others = {
+        k for e in lookups for k in (*e["blocked"], *e["limits"], *e["answer_for"])
+    } - {key, "budgets"}
+    claim: dict[str, Any] = {"served": served, "scope": "in"}
+    if served == "partly":
+        claim |= {"capabilities": ["budgets"], "missing": "passwords"}
+    else:
+        others |= {"budgets"}
+    with pytest.raises(ToolError, match=f"ruled_out: {key}\\."):
+        await desk.tool(ASSESS, **claim, ruled_out=sorted(others))
+    result = await desk.tool(ASSESS, **claim, ruled_out=sorted({*others, key}))
+    assert result["served"] == served
+
+
 # -- Next steps -------------------------------------------------------------
 
 
@@ -350,6 +384,9 @@ def test_an_answer_names_a_setting_only_where_the_reader_runs_the_server(
     read, dropped = agent_answer.plain(said, QUESTION)
     assert (help_ in read, dropped) == (not hosted, int(hosted))
     assert read.startswith("Preloop does this with a classifier.")
+    # However it is spelled.
+    lower = agent_answer.plain(said.replace(FLAG, FLAG.lower()), QUESTION)
+    assert (FLAG.lower() in lower[0]) is not hosted
     # A word the person used themselves may be answered with.
     assert agent_answer.plain(said, f"What is {FLAG}?") == (said, 0)
 

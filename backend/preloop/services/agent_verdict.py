@@ -169,10 +169,14 @@ def lookup(
             }
             for page in pages
         ]
+        answer_for += catalogue.related(
+            query, ((p.id, " ".join([p.title, *p.headings])) for p in pages)
+        )
         found += len(pages)
     if "operations" in sources:
         keys = catalogue.find_operations(query, titles)
         result["operations"] = [{"id": key, "title": titles[key]} for key in keys]
+        answer_for += catalogue.related(query, ((key, titles[key]) for key in keys))
         found += len(keys)
     if answer_for:
         # The verdict is checked against these, so they are named up front.
@@ -531,7 +535,8 @@ def _answered(open_hits: set[str]) -> None:
     """Refuse to call something missing while a finding was passed over.
 
     Raises:
-        ToolError: Lookups found features or limits the verdict leaves out.
+        ToolError: Lookups found features, pages, operations or limits that the
+            verdict leaves out.
     """
     if open_hits:
         raise ToolError(

@@ -133,7 +133,7 @@ BRIDGE_SCHEMAS: dict[str, dict[str, Any]] = {
             },
             "ruled_out": {
                 **_IDS,
-                "maxItems": 30,
+                "maxItems": 200,
                 "description": (
                     "Ids your lookups found that do not serve the goal after all."
                 ),

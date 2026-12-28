@@ -159,7 +159,8 @@ _NAMES = re.compile(
         rf"\b{re.escape(name)}\b"
         for switch in SWITCHES.values()
         for name in (switch.setting, switch.setting.replace("_", ""))
-    )
+    ),
+    re.IGNORECASE,
 )
 
 

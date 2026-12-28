@@ -301,6 +301,27 @@ def named_operations(text: str, titles: Mapping[str, str]) -> list[str]:
     return [key for key, title in titles.items() if words <= set(_tokens(title))][:TOP]
 
 
+def related(text: str, names: Iterable[tuple[str, str]]) -> list[str]:
+    """Keep the findings whose name holds at least half of a request's words.
+
+    Wider than ``named_pages``: a finding like this may be what was asked for,
+    so somebody has to look. A single shared word says nothing.
+
+    Args:
+        text: The words of the request.
+        names: Ids with their title, and headings if there are any, best first.
+
+    Returns:
+        At most three ids, in the given order.
+    """
+    words = set(_tokens(text))
+    return [
+        key
+        for key, name in names
+        if (shared := len(words & set(_tokens(name)))) >= 2 and shared * 2 >= len(words)
+    ][:3]
+
+
 @cache
 def _titled() -> tuple[tuple[str, tuple[tuple[int, str], ...]], ...]:
     """Prepare the weighed fields of every documentation page."""

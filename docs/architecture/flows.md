@@ -1150,8 +1150,9 @@ feature, add it there and name it in the catalogue.
 
 A turn has one verdict and one card. "Partly" and "not found" are refused until
 the capability list, the documentation and the operations have been searched, and
-until a documentation page or capability those searches returned is used or ruled
-out. The card names the missing part in the person's words. If the server finds
+until each feature, documentation page or operation that matched those searches
+closely is used or ruled out. A page or an operation matches closely when its
+title or headings hold at least half of the words searched for. The card names the missing part in the person's words. If the server finds
 that part in the catalogue, the verdict becomes "Preloop does this".
 
 A scheduled task copies the titles of open public issues of `preloop/preloop`
