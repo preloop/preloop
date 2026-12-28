@@ -849,7 +849,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the page, and at once when you put the item away on Home.
 - Inbox: typing no longer decides requests. The single-letter keys for approve,
   deny and dismiss are gone; press Tab to a button and Enter to use it. J, K,
-  the arrow keys and X still work.
+  the arrow keys and X still work. The approvals list of the classic console
+  lost its A and D keys too.
 - Inbox: a held Enter key or a double click no longer decides the next request.
   Review next moves to its title.
 - Inbox: a request that somebody else decides stays on screen with the outcome

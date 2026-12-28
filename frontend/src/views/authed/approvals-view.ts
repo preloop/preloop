@@ -899,6 +899,9 @@ export class ApprovalsView extends AuthedElement {
    * itself all reach the same handler. Typing in a filter, and keys that
    * already belong to a button or link, are left alone.
    *
+   * No key decides a request: a word typed while a row has the focus must not
+   * approve or deny it. Approve and Deny are buttons.
+   *
    * X, shift+X and Escape are not here: selection keys belong to the shared
    * `ListSelectionController`, which every other console collection installs,
    * and which finds the row from the event path (J and K have already put the
@@ -941,7 +944,7 @@ export class ApprovalsView extends AuthedElement {
     }
 
     // Looked up by id: if the request the operator was reading has gone,
-    // nothing happens rather than a neighbour being decided.
+    // nothing happens rather than a neighbour being opened.
     const focused = requests.find((request) => request.id === this.focusedId);
     if (!focused) return;
 
@@ -950,27 +953,6 @@ export class ApprovalsView extends AuthedElement {
       Router.go(consoleHref(`/console/approval/${focused.id}`));
       return;
     }
-    if (key === 'a' || key === 'A') {
-      if (!this.canDecide(focused)) return;
-      event.preventDefault();
-      void this.handleRowApprove(focused);
-      return;
-    }
-    if (key === 'd' || key === 'D') {
-      if (!this.canDecide(focused)) return;
-      event.preventDefault();
-      void this.handleRowDeny(focused);
-    }
-  }
-
-  /** Only waiting, non-question rows can be decided from the keyboard. */
-  private canDecide(request: ApprovalRequest): boolean {
-    if (this.confirming) return false;
-    // The buttons go disabled while a decision is in flight; the keys have to
-    // do the same, or two quick presses POST the same decision twice.
-    if (this.decidingId) return false;
-    if (!isDecidableRequest(request, this.nowMs)) return false;
-    return this.waitingRequests.some((waiting) => waiting.id === request.id);
   }
 
   private moveFocus(delta: number) {
@@ -2341,8 +2323,7 @@ export class ApprovalsView extends AuthedElement {
         ${
           waiting
             ? html`<span class="key-legend"
-                >J and K move · A approve · D deny · X select · Enter
-                opens</span
+                >J and K move · X select · Enter opens</span
               >`
             : ''
         }
