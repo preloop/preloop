@@ -432,13 +432,9 @@ class TestQwenProviderPricing:
             "qwen3.8-max",
             "qwen3.7-max",
             "qwen3.7-plus",
-            # qwen3.6-flash left the list with the 2026-09-21 refresh:
-            # upstream litellm no longer publishes a dashscope row for it.
-            # Qwen traffic prices through alibaba_international_prices.json
-            # (which still carries qwen3.6-flash), not this fallback table.
+            "qwen3.6-plus",
             "qwen3.5-plus",
-            "qwen3-max",
-            "qwen3-coder-plus",
+            "qwen3-coder-flash",
             "qwen-plus",
             "qwen-flash",
         ):
