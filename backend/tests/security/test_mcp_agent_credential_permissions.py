@@ -499,18 +499,20 @@ class _GitHub:
         """Record a new issue and answer as the provider does."""
         self.writes.append(("CREATE", project, {"title": issue.title}))
         now = datetime.now(UTC)
-        return TrackerIssue(
-            id=uuid4().hex,
-            key=f"{project}#8",
-            title=issue.title,
-            description=issue.description,
-            status={"id": "open", "name": "open", "category": "todo"},
-            url=f"https://github.com/{project}/issues/8",
-            api_url=f"https://api.github.com/repos/{project}/issues/8",
-            tracker_type="github",
-            project_key=project,
-            created_at=now,
-            updated_at=now,
+        return TrackerIssue.model_validate(
+            {
+                "id": uuid4().hex,
+                "key": f"{project}#8",
+                "title": issue.title,
+                "description": issue.description,
+                "status": {"id": "open", "name": "open", "category": "todo"},
+                "url": f"https://github.com/{project}/issues/8",
+                "api_url": f"https://api.github.com/repos/{project}/issues/8",
+                "tracker_type": "github",
+                "project_key": project,
+                "created_at": now,
+                "updated_at": now,
+            }
         )
 
     async def _request(
@@ -657,7 +659,7 @@ async def test_rest_create_issue_still_needs_the_role(
 
     async def create() -> Any:
         return await role_issues.create_issue(
-            issue=IssueCreate(**{**CREATE, "project": project}),
+            issue=IssueCreate.model_validate({**CREATE, "project": project}),
             db=db_session,
             current_user=user,
         )
