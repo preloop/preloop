@@ -31,7 +31,6 @@ from preloop.models.crud import (
     crud_api_usage,
     crud_budget_policy,
     crud_managed_agent,
-    crud_runtime_session,
     crud_runtime_session_optimization_action,
     crud_runtime_session_optimization_result,
     crud_tool_configuration,
@@ -59,7 +58,7 @@ from preloop.services.account_governance_cache import (
     invalidate_account_governance_cache,
 )
 from preloop.services.analytics_detail_policy import should_degrade_gateway_analytics
-from preloop.services.analytics_history import history_cutoff, require_session_history
+from preloop.services.analytics_history import history_cutoff
 from preloop.services.builtin_tool_optimizer import (
     BUILTIN_USAGE_WINDOW_DAYS,
     UnusedBuiltinPartition,
@@ -91,6 +90,10 @@ from preloop.services.session_optimization_scope import (
     selected_payload,
     verification_target,
     worker_rows,
+)
+from preloop.services.session_summary_read import (
+    read_control_summary,
+    read_optimization_summary,
 )
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_MANAGED_AGENTS,
@@ -173,16 +176,9 @@ class SessionOptimizationService:
         budget_enforcer: Any = None,
     ) -> RuntimeSessionOptimizationResponse:
         """Return deterministic or model-generated optimization suggestions."""
-        summary_row = crud_runtime_session.get_account_session_summary(
-            self.db,
-            account_id=str(account.id),
-            runtime_session_id=runtime_session_id,
-            start_date=history_cutoff(self.db, account=account),
+        summary = read_optimization_summary(
+            self.db, account=account, runtime_session_id=runtime_session_id
         )
-        if summary_row is None:
-            raise HTTPException(status_code=404, detail="Runtime session not found")
-        require_session_history(self.db, account=account, summary=summary_row)
-        summary = RuntimeSessionExplorerService._summary_row_to_schema(summary_row)
         # Cache-only requests surface previously generated suggestions on panel
         # open without triggering a (potentially slow) generation. A miss is
         # reported explicitly so the UI keeps the "generate" prompt.
@@ -1817,14 +1813,9 @@ class SessionOptimizationService:
             ensure_permission_in_oss(db, current_user, permission)
 
         check_action_permission(db=self.db, current_user=current_user)
-        summary_row = crud_runtime_session.get_account_session_summary(
-            self.db,
-            account_id=str(account.id),
-            runtime_session_id=runtime_session_id,
+        summary = read_control_summary(
+            self.db, account=account, runtime_session_id=runtime_session_id
         )
-        if summary_row is None:
-            raise HTTPException(status_code=404, detail="Runtime session not found")
-        summary = RuntimeSessionExplorerService._summary_row_to_schema(summary_row)
         if crud_runtime_session_optimization_action.exists_for_suggestion(
             self.db,
             account_id=account.id,

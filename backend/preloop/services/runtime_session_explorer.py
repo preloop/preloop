@@ -35,7 +35,6 @@ from preloop.models.models.runtime_session_activity import RuntimeSessionActivit
 from preloop.services.analytics_history import (
     AnalyticsHistoryWindow,
     resolve_history_window,
-    require_session_history,
     restrict_history_window,
 )
 from preloop.services.gateway_call_body import last_user_excerpt
@@ -60,6 +59,7 @@ from preloop.schemas.gateway_usage import (
 )
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
 from preloop.services.runtime_session_visibility import gateway_metadata
+from preloop.services.session_summary_read import read_session_report, summary_from_row
 from preloop.utils.agent_kind import (
     AGENT_KIND_SHAPE_ERROR,
     is_valid_agent_kind,
@@ -223,7 +223,7 @@ class RuntimeSessionExplorerService:
             rows=raw_items,
             background_tasks=background_tasks,
         )
-        items = [self._summary_row_to_schema(item) for item in raw_items]
+        items = [summary_from_row(item) for item in raw_items]
         self._attach_optimization_badges(
             account=account, items=items, history_window=history_window
         )
@@ -320,7 +320,7 @@ class RuntimeSessionExplorerService:
             usage_start_date=start_date,
             usage_end_date=end_date,
         )["items"]
-        related = [self._summary_row_to_schema(row) for row in rows]
+        related = [summary_from_row(row) for row in rows]
         self._attach_supervision(account, related)
         self._attach_managed_agents(account=account, items=related, session_ids=ids)
         return related, truncated
@@ -773,28 +773,19 @@ class RuntimeSessionExplorerService:
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
     ) -> AccountRuntimeSessionDetailResponse:
-        history_window = resolve_history_window(self.db, account=account)
-        start_date, end_date = restrict_history_window(
+        report = read_session_report(
             self.db,
             account=account,
-            start_date=start_date,
-            end_date=end_date,
-            history_window=history_window,
-        )
-        summary_row = crud_runtime_session.get_account_session_summary(
-            self.db,
-            account_id=str(account.id),
             runtime_session_id=runtime_session_id,
+            can_view_cost=can_view_cost,
             start_date=start_date,
             end_date=end_date,
+            include_opening_prompt=True,
         )
-        if summary_row is None:
-            raise HTTPException(status_code=404, detail="Runtime session not found")
-        require_session_history(
-            self.db, account=account, summary=summary_row, history_window=history_window
-        )
+        start_date, end_date = report.start_date, report.end_date
+        history_window = report.history
 
-        flow_execution_id = summary_row.get("flow_execution_id")
+        flow_execution_id = report.session.flow_execution_id
         usage_by_model = crud_api_usage.get_gateway_usage_by_model(
             self.db,
             account_id=str(account.id),
@@ -806,13 +797,7 @@ class RuntimeSessionExplorerService:
             limit=20,
         )
 
-        summary_row["first_prompt"] = session_discovery.opening_prompts(
-            self.db,
-            account_id=str(account.id),
-            session_ids=[runtime_session_id],
-            since=history_window.cutoff,
-        ).get(runtime_session_id)
-        session = self._summary_row_to_schema(summary_row)
+        session = report.session
         self._attach_supervision(account, [session])
         self._attach_managed_agents(
             account=account, items=[session], session_ids=[runtime_session_id]
@@ -837,7 +822,7 @@ class RuntimeSessionExplorerService:
             related_truncated=truncated,
             period_start=start_date,
             period_end=end_date,
-            session=session.with_cost_visibility(can_view_cost=can_view_cost),
+            session=session,
             usage_by_model=[
                 RuntimeSessionUsageByModel.model_validate(
                     {
@@ -869,28 +854,17 @@ class RuntimeSessionExplorerService:
         interaction_limit: int = 50,
         interaction_offset: int = 0,
     ) -> RuntimeSessionInteractions:
-        history_window = resolve_history_window(self.db, account=account)
-        start_date, end_date = restrict_history_window(
+        report = read_session_report(
             self.db,
             account=account,
-            start_date=start_date,
-            end_date=end_date,
-            history_window=history_window,
-        )
-        summary_row = crud_runtime_session.get_account_session_summary(
-            self.db,
-            account_id=str(account.id),
             runtime_session_id=runtime_session_id,
+            can_view_cost=can_view_cost,
             start_date=start_date,
             end_date=end_date,
         )
-        if summary_row is None:
-            raise HTTPException(status_code=404, detail="Runtime session not found")
-        require_session_history(
-            self.db, account=account, summary=summary_row, history_window=history_window
-        )
+        start_date, end_date = report.start_date, report.end_date
 
-        flow_execution_id = summary_row.get("flow_execution_id")
+        flow_execution_id = report.session.flow_execution_id
         interactions = crud_gateway_usage_search_document.search_account_documents(
             self.db,
             account_id=str(account.id),
@@ -955,18 +929,13 @@ class RuntimeSessionExplorerService:
         page_by_turn: bool = False,
         arguments_for: Optional[models.User] = None,
     ) -> RuntimeSessionActivityListResponse:
-        history_window = resolve_history_window(self.db, account=account)
-        summary_row = crud_runtime_session.get_account_session_summary(
+        report = read_session_report(
             self.db,
-            account_id=str(account.id),
+            account=account,
             runtime_session_id=runtime_session_id,
-            start_date=history_window.cutoff,
+            can_view_cost=can_view_cost,
         )
-        if summary_row is None:
-            raise HTTPException(status_code=404, detail="Runtime session not found")
-        require_session_history(
-            self.db, account=account, summary=summary_row, history_window=history_window
-        )
+        history_window = report.history
 
         # The timeline builder also expects interactions in the current structure
         # In a highly optimized world, we might fetch just the metadata rather than
@@ -996,7 +965,7 @@ class RuntimeSessionExplorerService:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             start_date = page["window_start"] or start_date
             end_date = page["window_end"] or end_date
-        flow_execution_id = summary_row.get("flow_execution_id")
+        flow_execution_id = report.session.flow_execution_id
         interactions = crud_gateway_usage_search_document.search_account_documents(
             self.db,
             account_id=str(account.id),
@@ -1016,7 +985,8 @@ class RuntimeSessionExplorerService:
         )
 
         items = self._build_activity_timeline(
-            summary_row=summary_row,
+            account_id=str(account.id),
+            session=report.session,
             interactions=interaction_items,
             operator_note_id=operator_note_id,
             activity_rows=page["rows"] if page is not None else None,
@@ -1063,21 +1033,13 @@ class RuntimeSessionExplorerService:
         deterministic summary from captured usage until persisted model-backed
         summaries are enabled.
         """
-        history_window = resolve_history_window(self.db, account=account)
-        summary_row = crud_runtime_session.get_account_session_summary(
+        report = read_session_report(
             self.db,
-            account_id=str(account.id),
+            account=account,
             runtime_session_id=runtime_session_id,
-            start_date=history_window.cutoff,
+            can_view_cost=can_view_cost,
         )
-        if summary_row is None:
-            raise HTTPException(status_code=404, detail="Runtime session not found")
-        require_session_history(
-            self.db, account=account, summary=summary_row, history_window=history_window
-        )
-        summary = self._summary_row_to_schema(summary_row).with_cost_visibility(
-            can_view_cost=can_view_cost
-        )
+        summary = report.session
         fast_model = crud_ai_model.get_default_active_model(
             self.db, account_id=str(account.id)
         )
@@ -1439,67 +1401,13 @@ class RuntimeSessionExplorerService:
 
         return start_date, end_date
 
-    @staticmethod
-    def _summary_row_to_schema(row: dict) -> RuntimeSessionSummary:
-        from preloop.services.agent_session_lineage import title_from_prompt
-
-        return RuntimeSessionSummary(
-            id=row["id"],
-            session_source_type=row["session_source_type"],
-            session_source_id=row["session_source_id"],
-            session_reference=row["session_reference"],
-            # Absent for callers that build a row without lineage, and None
-            # for the many sessions whose harness never names a parent.
-            alias=row.get("alias"),
-            parent_session_id=row.get("parent_session_id"),
-            subagent_role=row.get("subagent_role"),
-            runtime_principal_type=row["runtime_principal_type"],
-            runtime_principal_id=row["runtime_principal_id"],
-            runtime_principal_name=row["runtime_principal_name"],
-            title=row.get("title")
-            or (
-                title_from_prompt(row.get("first_prompt"))
-                if row.get("parent_session_id")
-                else None
-            ),
-            first_prompt=row.get("first_prompt"),
-            summary=row.get("summary"),
-            summary_updated_at=row.get("summary_updated_at"),
-            summary_failure_reason=row.get("summary_failure_reason"),
-            started_at=row["started_at"],
-            last_activity_at=row["last_activity_at"],
-            ended_at=row["ended_at"],
-            flow_href=f"/console/flows/{row['flow_id']}" if row["flow_id"] else None,
-            flow_id=row["flow_id"],
-            flow_name=row["flow_name"],
-            flow_execution_id=row["flow_execution_id"],
-            latest_model_alias=row["latest_model_alias"],
-            latest_provider_name=row["latest_provider_name"],
-            is_active_now=row.get("is_active_now", False),
-            activity_status=row.get("activity_status", "idle"),
-            turn_state=row.get("turn_state"),
-            turn_started_at=row.get("turn_started_at"),
-            turn_ended_at=row.get("turn_ended_at"),
-            turn_interrupted=row.get("turn_interrupted"),
-            cwd=row.get("cwd"),
-            terminal_location=row.get("terminal_location"),
-            start_directory=row.get("start_directory"),
-            total_requests=row["total_requests"],
-            usage_source=row.get("usage_source", "gateway"),
-            cost_is_known=row.get("cost_is_known", True),
-            cost_withheld=row.get("cost_withheld", False),
-            successful_requests=row["successful_requests"],
-            failed_requests=row["failed_requests"],
-            token_usage=GatewayTokenUsage.from_row(row),
-            estimated_cost=row["estimated_cost"],
-            last_request_at=row["last_request_at"],
-            legal_hold=bool(row.get("legal_hold", False)),
-        )
+    _summary_row_to_schema = staticmethod(summary_from_row)
 
     def _build_activity_timeline(
         self,
         *,
-        summary_row: dict,
+        account_id: str,
+        session: RuntimeSessionSummary,
         interactions,
         operator_note_id: Optional[str] = None,
         activity_rows: Optional[list[Any]] = None,
@@ -1511,16 +1419,16 @@ class RuntimeSessionExplorerService:
             if getattr(interaction, "api_usage_id", None)
         }
 
-        started_at = summary_row.get("started_at")
+        started_at = session.started_at
         if started_at is not None:
             items.append(
                 RuntimeSessionActivityItem(
                     activity_type="session_started",
                     timestamp=self._normalize_timestamp(started_at),
                     title="Session started",
-                    summary=summary_row.get("session_reference")
-                    or summary_row.get("runtime_principal_name")
-                    or summary_row.get("session_source_id"),
+                    summary=session.session_reference
+                    or session.runtime_principal_name
+                    or session.session_source_id,
                     status="info",
                 )
             )
@@ -1558,8 +1466,8 @@ class RuntimeSessionExplorerService:
             else (
                 crud_runtime_session_activity.list_timeline_rows_for_runtime_session(
                     self.db,
-                    account_id=summary_row["account_id"],
-                    runtime_session_id=summary_row["id"],
+                    account_id=account_id,
+                    runtime_session_id=session.id,
                     limit=100,
                     operator_note_id=operator_note_id,
                 )
@@ -1612,7 +1520,7 @@ class RuntimeSessionExplorerService:
                 )
             )
 
-        flow_execution_id = summary_row.get("flow_execution_id")
+        flow_execution_id = session.flow_execution_id
         if flow_execution_id and not activity_rows:
             from preloop.models.crud.flow_execution import CRUDFlowExecution
 
@@ -1620,7 +1528,7 @@ class RuntimeSessionExplorerService:
             execution = crud_flow_execution.get(
                 self.db,
                 id=UUID(flow_execution_id),
-                account_id=str(summary_row["account_id"]),
+                account_id=account_id,
             )
             if execution and isinstance(execution.mcp_usage_logs, list):
                 for log in execution.mcp_usage_logs:
@@ -1641,16 +1549,16 @@ class RuntimeSessionExplorerService:
                         )
                     )
 
-        ended_at = summary_row.get("ended_at")
+        ended_at = session.ended_at
         if ended_at is not None:
             items.append(
                 RuntimeSessionActivityItem(
                     activity_type="session_ended",
                     timestamp=self._normalize_timestamp(ended_at),
                     title="Session ended",
-                    summary=summary_row.get("session_reference")
-                    or summary_row.get("runtime_principal_name")
-                    or summary_row.get("session_source_id"),
+                    summary=session.session_reference
+                    or session.runtime_principal_name
+                    or session.session_source_id,
                     status="completed",
                 )
             )

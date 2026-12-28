@@ -230,6 +230,7 @@ from preloop.services.model_credentials import (
 from preloop.services.gateway_usage_access import gateway_usage_scope
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
+from preloop.services.session_summary_read import read_control_summary, summary_from_row
 from preloop.services.runtime_session_visibility import (
     can_view_session_cost,
     gateway_metadata,
@@ -1231,7 +1232,7 @@ def _build_managed_agent_detail_response(
             ManagedAgentToolActivitySummary(**row) for row in activity_by_tool
         ],
         sessions=[
-            RuntimeSessionExplorerService._summary_row_to_schema(
+            summary_from_row(
                 {**item, "cost_is_known": False}
                 if item.get("unpriced_requests")
                 else item
@@ -6074,14 +6075,9 @@ def _end_runtime_session(
                 db, account_id=str(account.id), agent_id=str(managed_agent.id)
             )
 
-    summary_row = crud_runtime_session.get_account_session_summary(
-        db, account_id=str(account.id), runtime_session_id=runtime_session_id
+    summary = read_control_summary(
+        db, account=account, runtime_session_id=runtime_session_id
     )
-    if summary_row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Runtime session not found"
-        )
-    summary = RuntimeSessionExplorerService._summary_row_to_schema(summary_row)
 
     if ended_now:
         emit_account_event(
