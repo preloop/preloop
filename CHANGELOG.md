@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Preloop agent can read the public source of the version the server runs. It
+  searches it when its catalogue and the documentation do not settle whether
+  something exists, what a setting is called or why something behaves as it does,
+  and names the file its answer rests on. The source comes with the server image,
+  so it also works without a route to GitHub. The agent cannot change it and
+  still takes what is switched on or set up from the server and the account.
 - Move flow execution between Kubernetes clusters without a pause. A second
   kubeconfig (`agentExecution.next.kubeconfigKey`) and a list of account ids
   select which new runs start on the second cluster. The list is read at every
