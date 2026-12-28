@@ -212,6 +212,16 @@ action spans several steps or the agent wants to give context first.
 Related: [Safety Layer](../guide/concepts/safety-layer.md),
 [Policy-as-Code](../guide/concepts/policy-as-code.md).
 
+## REST APIs as tools
+
+A server with transport `rest-api` has no MCP server behind it.
+`rest_api_operation` holds what the API document offers. A review publishes the
+selected operations as ordinary `mcp_tool` rows, and `RestApiClient` replaces the
+MCP session as the last hop. Rules, approvals, tool sets, credentials and audit
+do not know the difference. The published definition, the read-only switch and
+the address are checked again right before the request is sent. See
+[REST APIs as tools](../guide/tools/rest-api.md) for setup and limits.
+
 ## MCP Implementation
 The MCP server is implemented directly within the FastAPI application using a custom
 extension of FastMCP. This provides several advantages:

@@ -590,6 +590,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Built-in tools and external MCP servers',
       'Policy proposals and replay',
       'Blocking and async approval',
+      'REST APIs as tools',
       'MCP Implementation',
       'Dynamic Tool Filtering',
       'Session search tool',
@@ -605,7 +606,6 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Flow state',
       'CI health collector',
       'Current flow definitions and change proposals',
-      'Inbound OAuth client connections',
     ],
     excerpt:
       'Preloop exposes one MCP endpoint to AI clients and evaluates policy before any tool call reaches the underlying tool. The first half of this page is for users connecting a client; the second half ("MCP Implementation")…',
