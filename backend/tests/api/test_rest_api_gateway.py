@@ -473,41 +473,39 @@ def test_members_use_their_own_credential(
     assert len(upstream.calls) == sent
 
 
-@pytest.mark.parametrize(
-    ("answer", "expected", "failed"),
-    [
-        (Answer(status=302, headers={"Location": "/elsewhere"}), "redirect", True),
-        (Answer(status=404, body=b'{"error":"none"}'), 'HTTP 404 Not Found\n{"e', True),
-        (Answer(status=401), "credential", True),
-        (Answer(status=204, body=b""), "HTTP 204", False),
-        (Answer(body=b"x" * (1024 * 1024 + 1)), "larger than 1 MB", True),
-        (
-            Answer(
-                body=gzip.compress(b"x" * 5_000_000),
-                headers={"Content-Type": "text/plain", "Content-Encoding": "gzip"},
-            ),
-            "larger than 1 MB",
-            True,
+ANSWERS: list[tuple[Answer, str, bool]] = [
+    (Answer(status=302, headers={"Location": "/elsewhere"}), "redirect", True),
+    (Answer(status=404, body=b'{"error":"none"}'), 'HTTP 404 Not Found\n{"e', True),
+    (Answer(status=401), "credential", True),
+    (Answer(status=204, body=b""), "HTTP 204", False),
+    (Answer(body=b"x" * (1024 * 1024 + 1)), "larger than 1 MB", True),
+    (
+        Answer(
+            body=gzip.compress(b"x" * 5_000_000),
+            headers={"Content-Type": "text/plain", "Content-Encoding": "gzip"},
         ),
-        (
-            Answer(body=b"\x89PNG\xff", headers={"Content-Type": "image/png"}),
-            "image/png",
-            False,
-        ),
-        (Answer(drop=True), "", True),
-    ],
-)
-def test_answers(
-    agent: Agent, upstream: Upstream, answer: Answer, expected: str, failed: bool
-) -> None:
+        "larger than 1 MB",
+        True,
+    ),
+    (
+        Answer(body=b"\x89PNG\xff", headers={"Content-Type": "image/png"}),
+        "image/png",
+        False,
+    ),
+    (Answer(drop=True), "", True),
+]
+
+
+def test_answers(agent: Agent, upstream: Upstream) -> None:
     """Every unusual answer is described, and no request is repeated."""
     publish(agent, upstream)
-    upstream.answers["/api/v1/profiles/1"] = answer
-    text, is_error = agent.call("crm_get_profile", id="1")
-    assert is_error is failed, text
-    assert expected in text
-    assert SECRET not in text
-    assert len(upstream.calls) == 1
+    for number, (answer, expected, failed) in enumerate(ANSWERS, start=1):
+        upstream.answers["/api/v1/profiles/1"] = answer
+        text, is_error = agent.call("crm_get_profile", id="1")
+        assert is_error is failed, text
+        assert expected in text
+        assert SECRET not in text
+        assert len(upstream.calls) == number, text
 
 
 def test_a_lost_answer_to_a_write_is_not_repeated(

@@ -46,6 +46,13 @@ def is_call_error(last_error: str | None) -> bool:
 #: The secret field of each authentication type with one shared credential.
 _SHARED_SECRETS = {"bearer": "token", "api_key": "api_key", "basic": "password"}
 
+#: Every place a REST API service may keep a secret, by authentication type.
+_REST_SECRETS = {
+    "bearer": ("token",),
+    "api_key": ("api_key",),
+    "basic": ("password", "basic_credentials"),
+}
+
 
 def is_rest(transport: Any) -> bool:
     """Whether the server row is a REST API service."""
@@ -301,11 +308,18 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         )
         if invalid:
             raise MCPServerAuthConfigError(invalid)
-        if rest:
+        if rest or "auth_type" in obj_in or "auth_config" in obj_in:
             check_rest_settings(transport, auth_type, next_config)
+        if rest:
+            next_config = self._without_other_secrets(auth_type, next_config)
             if "url" in changes:
                 changes["url"] = self._check_rest_address(
-                    old_url, changes["url"], mode, auth_type, incoming, config
+                    old_url,
+                    changes["url"],
+                    mode,
+                    auth_type,
+                    obj_in.get("auth_config"),
+                    config,
                 )
         # A new discovery token does not change a member's provider account.
         binding_fields = (
@@ -404,7 +418,7 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
                 if "auth_config" in obj_in
                 else None
             )
-        elif "auth_config" in obj_in:
+        elif rest or "auth_config" in obj_in:
             server.auth_config = next_config
         if commit:
             db.commit()
@@ -412,6 +426,21 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             db.flush()
         db.refresh(server)
         return server
+
+    @staticmethod
+    def _without_other_secrets(auth_type: str | None, config: Any) -> Any:
+        """Forget secrets that the authentication type does not use.
+
+        A secret that stayed behind would skip the address check below and come
+        back into use when the type is changed back.
+        """
+        if not isinstance(config, dict):
+            return config
+        used = _REST_SECRETS.get(auth_type or "none", ())
+        unused = {
+            field for fields in _REST_SECRETS.values() for field in fields
+        }.difference(used)
+        return {key: value for key, value in config.items() if key not in unused}
 
     @staticmethod
     def _check_rest_address(
@@ -426,6 +455,21 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
 
         Someone who may edit the service but not read its credential could
         otherwise have it sent to an address of their choice.
+
+        Args:
+            old_url: Address the service has.
+            url: Address it will have.
+            mode: Connection mode it will have.
+            auth_type: Authentication type it will have.
+            incoming: Authentication settings of the request, if any.
+            stored: Authentication settings it has.
+
+        Returns:
+            The normalized new address.
+
+        Raises:
+            MCPServerAuthConfigError: If the address is refused or a stored
+                secret would be used with it.
         """
         from preloop.services.rest_api.errors import RestApiError
         from preloop.services.rest_api.network import normalize_base_url, origin
@@ -435,15 +479,18 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             moved = origin(url) != origin(old_url)
         except RestApiError as error:
             raise MCPServerAuthConfigError(str(error)) from None
-        field = _SHARED_SECRETS.get(auth_type)
-        if not moved or mode != "shared" or not field:
-            return url
-        if not (stored or {}).get(field):
+        fields = _REST_SECRETS.get(auth_type, ())
+        if (
+            not moved
+            or mode != "shared"
+            or not any((stored or {}).get(field) for field in fields)
+        ):
             return url
         from preloop.utils.redaction import REDACTED_STRING
 
-        fresh = incoming.get(field) if isinstance(incoming, dict) else None
-        if not fresh or fresh == REDACTED_STRING or incoming is stored:
+        sent = incoming if isinstance(incoming, dict) else {}
+        values = [sent[field] for field in fields if sent.get(field)]
+        if not values or REDACTED_STRING in values:
             raise MCPServerAuthConfigError(
                 "Enter the credential again to use it with another address."
             )

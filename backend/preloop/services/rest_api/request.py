@@ -151,10 +151,11 @@ def prepare(operation: RestOperation, arguments: dict[str, Any]) -> PreparedRequ
                     f"The argument {arg} is not a valid header value."
                 )
             request.headers[parameter.name] = text.strip()
-    request.path = PLACEHOLDER.sub(
-        lambda match: path_values[match.group(1)],
-        # Literal parts of the template may hold characters a URL encodes.
-        quote(operation.path, safe="/{}:@!$&'()*+,;=~-._"),
+    # The split alternates literal text, which may hold characters a URL encodes,
+    # with placeholder names.
+    request.path = "".join(
+        path_values[part] if index % 2 else quote(part, safe="/:@!$&'()*+,;=~-._")
+        for index, part in enumerate(PLACEHOLDER.split(operation.path))
     )
     # Values that are harmless alone can still form a dot segment together.
     if any(unquote(part) in {".", ".."} for part in request.path.split("/")):

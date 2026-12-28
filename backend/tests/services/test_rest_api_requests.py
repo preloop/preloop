@@ -78,6 +78,16 @@ def test_a_path_value_cannot_traverse(value: Any) -> None:
         prepare(operation(), {"id": value})
 
 
+@pytest.mark.parametrize("name", ["filter[id]", "größe"])
+def test_a_placeholder_name_may_need_encoding(name: str) -> None:
+    """Only the literal parts of a path and the values are encoded."""
+    found = operation(
+        f"/v1/größen/{{{name}}}/x",
+        parameters=[{"name": name, "in": "path", "arg": "value", "required": True}],
+    )
+    assert url(found, {"value": "a/b"}) == f"{BASE}/v1/gr%C3%B6%C3%9Fen/a%2Fb/x"
+
+
 def test_values_cannot_form_a_dot_segment_together() -> None:
     """Two harmless values next to each other are checked as one segment."""
     found = operation("/v1/{a}.{b}")

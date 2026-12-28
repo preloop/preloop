@@ -19,12 +19,14 @@ from preloop.models.crud import (
     crud_mcp_tool,
     crud_rest_api,
 )
+from preloop.models.crud.mcp_server import MCPServerAuthConfigError
 from preloop.services.policy.loader import (
     PolicyApplier,
     export_current_policy,
     export_policy_to_yaml,
     load_policy_from_string,
 )
+from preloop.utils.redaction import REDACTED_STRING
 from tests.rest_api_upstream import SECRET, SPEC, Upstream, running_upstream
 
 ROOT = "/api/v1/mcp-servers"
@@ -203,46 +205,44 @@ def test_uploads_and_manual_operations(admin: TestClient, upstream: Upstream) ->
     assert row["arguments"] == ["id", "fields"]
 
 
-@pytest.mark.parametrize(
-    ("values", "message"),
-    [
-        ({"operations": ["GET /nope"]}, "Unknown operation"),
-        ({"base_url": "https://10.0.0.1"}, "private network"),
-        ({"base_url": "http://169.254.169.254"}, "not allowed"),
-        (
-            {
-                "auth_type": "api_key",
-                "auth_config": {"api_key": "x", "key_name": "Host"},
-            },
-            "dedicated",
-        ),
-        (
-            {"auth_type": "api_key", "auth_config": {"api_key": "x", "key_in": "body"}},
-            "key_in",
-        ),
-        ({"connection_mode": "per_member", "auth_type": "none"}, "member sign-in"),
-    ],
-)
-def test_refuses_unusable_settings(
-    admin: TestClient, upstream: Upstream, values: dict[str, Any], message: str
-) -> None:
+UNUSABLE: list[tuple[dict[str, Any], str]] = [
+    ({"operations": ["GET /nope"]}, "Unknown operation"),
+    ({"base_url": "https://10.0.0.1"}, "private network"),
+    ({"base_url": "http://169.254.169.254"}, "not allowed"),
+    (
+        {
+            "auth_type": "api_key",
+            "auth_config": {"api_key": "x", "key_name": "Host"},
+        },
+        "dedicated",
+    ),
+    (
+        {"auth_type": "api_key", "auth_config": {"api_key": "x", "key_in": "body"}},
+        "key_in",
+    ),
+    ({"connection_mode": "per_member", "auth_type": "none"}, "member sign-in"),
+]
+
+
+def test_refuses_unusable_settings(admin: TestClient, upstream: Upstream) -> None:
     """Nothing is saved when one setting is refused."""
     source = {"spec_url": f"{upstream.url}/openapi.json"}
     digest = admin.post(f"{ROOT}/rest-api/preview", json=source).json()["digest"]
-    answer = admin.post(
-        f"{ROOT}/rest-api",
-        json={
-            "name": "CRM",
-            "base_url": upstream.url,
-            "operations": READS,
-            "spec_digest": digest,
-            **source,
-            **values,
-        },
-    )
-    assert answer.status_code == 422
-    assert message in answer.json()["detail"]
-    assert admin.get(ROOT).json() == []
+    for values, message in UNUSABLE:
+        answer = admin.post(
+            f"{ROOT}/rest-api",
+            json={
+                "name": "CRM",
+                "base_url": upstream.url,
+                "operations": READS,
+                "spec_digest": digest,
+                **source,
+                **values,
+            },
+        )
+        assert answer.status_code == 422, message
+        assert message in answer.json()["detail"]
+        assert admin.get(ROOT).json() == [], message
 
 
 def test_refresh_marks_changes_and_publishes_nothing(
@@ -346,6 +346,100 @@ def test_moving_to_another_host_needs_the_credential_again(
     assert fresh.status_code == 200, fresh.text
 
 
+def test_another_authentication_type_forgets_the_credential(
+    admin: TestClient, upstream: Upstream, db_session: Session
+) -> None:
+    """Switching the type, moving and switching back cannot carry it along."""
+    for other in ("none", "api_key", "basic"):
+        created = create(admin, upstream, name=f"API {other}", tool_prefix=other)
+        server_id = created["server"]["id"]
+        for change in (
+            {"auth_type": other},
+            {"url": "https://api.example.org"},
+            {"auth_type": "bearer"},
+        ):
+            answer = admin.put(f"{ROOT}/{server_id}", json=change)
+            assert answer.status_code == 200, answer.text
+        db_session.expire_all()
+        server = crud_mcp_server.get(db_session, id=UUID(server_id))
+        assert server is not None and SECRET not in str(server.auth_config), other
+
+
+def test_a_stored_pair_does_not_follow_a_move(
+    admin: TestClient, upstream: Upstream, db_session: Session
+) -> None:
+    """Basic credentials may be stored as one value, which counts as well."""
+    pair = "reader:example-password"
+    server = create(
+        admin, upstream, auth_type="basic", auth_config={"basic_credentials": pair}
+    )["server"]
+    path = f"{ROOT}/{server['id']}"
+    elsewhere = "https://api.example.org"
+    keep = {"basic_credentials": REDACTED_STRING}
+    for body in (
+        {},
+        {"auth_config": keep},
+        {"auth_config": {**keep, "username": "x", "password": "another"}},
+        {"auth_type": "none", "auth_config": keep},
+    ):
+        answer = admin.put(path, json={"url": elsewhere, **body})
+        db_session.expire_all()
+        row = crud_mcp_server.get(db_session, id=UUID(server["id"]))
+        if answer.status_code == 422:
+            assert "credential again" in answer.json()["detail"]
+            assert row.url == upstream.url
+        else:
+            assert pair not in str(row.auth_config)
+            assert row.url == elsewhere
+
+
+def test_a_removed_operation_cannot_be_kept(
+    admin: TestClient, upstream: Upstream
+) -> None:
+    """The document no longer offers it, so the review has to leave it out."""
+    server_id = create(admin, upstream)["server"]["id"]
+    del upstream.spec["paths"]["/v1/profiles/{id}"]
+    assert admin.post(f"{ROOT}/{server_id}/scan").status_code == 200
+    path = f"{ROOT}/{server_id}/rest-api"
+    rest = admin.get(path).json()
+    kept = admin.put(path, json={"revision": rest["revision"], "operations": READS})
+    assert kept.status_code == 422, kept.text
+    assert "no longer in the API document" in kept.json()["detail"]
+    assert admin.get(path).json() == rest
+    saved = admin.put(
+        path, json={"revision": rest["revision"], "operations": READS[:1]}
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["pending_review"] == 0
+
+
+def test_the_first_document_of_a_manual_service_is_reviewed(
+    admin: TestClient, upstream: Upstream
+) -> None:
+    """Operations that arrive after the service was added are new."""
+    created = admin.post(
+        f"{ROOT}/rest-api",
+        json={
+            "name": "Example CRM",
+            "base_url": upstream.url,
+            "manual_operations": [
+                {"method": "GET", "path": "/v1/health", "name": "health"}
+            ],
+            "operations": ["GET /v1/health"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    path = f"{ROOT}/{created.json()['server']['id']}/rest-api"
+    scanned = admin.post(
+        f"{path}/refresh", json={"spec_url": f"{upstream.url}/openapi.json"}
+    )
+    assert scanned.status_code == 200, scanned.text
+    rest = admin.get(path).json()
+    assert rest["pending_review"] == 4
+    assert states(rest)["GET /v1/profiles"] == ("new", False)
+    assert states(rest)["GET /v1/health"] == ("current", True)
+
+
 def test_rest_and_mcp_settings_stay_apart(
     admin: TestClient, upstream: Upstream
 ) -> None:
@@ -363,6 +457,33 @@ def test_rest_and_mcp_settings_stay_apart(
         {"name": "a", "url": "https://example.com/mcp", "auth_type": "basic"},
     ):
         assert admin.post(ROOT, json=body).status_code == 422
+
+
+def test_an_mcp_server_cannot_be_given_rest_authentication(
+    admin: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An update follows the same rules as adding the server."""
+    server = crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "name": "Example MCP",
+            "url": "https://example.com/mcp",
+            "transport": "http-streaming",
+            "auth_type": "api_key",
+            "auth_config": {"api_key": "example-key"},
+            "status": "active",
+        },
+    )
+    for change in (
+        {"auth_type": "basic"},
+        {"auth_config": {"api_key": "example-key", "key_in": "query"}},
+    ):
+        with pytest.raises(MCPServerAuthConfigError, match="only with a REST API"):
+            crud_mcp_server.update(db_session, db_obj=server, obj_in=change)
+        db_session.rollback()
+        answer = admin.put(f"{ROOT}/{server.id}", json=change)
+        assert answer.status_code == 422, answer.text
 
 
 def test_services_of_other_accounts_are_not_found(

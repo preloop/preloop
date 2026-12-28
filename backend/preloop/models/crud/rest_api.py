@@ -181,7 +181,6 @@ class CRUDRestApi:
         if service is None:
             raise RestReviewError("This server is not a REST API service.")
         rows = {_key(row): row for row in self.operations(db, server_id=server.id)}
-        first = service.spec_digest is None
         names = {row.tool_name for row in rows.values()}
         offered: set[str] = set()
         for definition, unsupported in parsed:
@@ -199,7 +198,7 @@ class CRUDRestApi:
                         tool_name=name,
                         origin="spec",
                         definition={**definition, "name": name},
-                        state="current" if first else "new",
+                        state="new",
                         unsupported=unsupported,
                     )
                 )
@@ -294,8 +293,8 @@ class CRUDRestApi:
         """Publish exactly the selected operations.
 
         Changed operations take their pending definition, new ones are no longer
-        marked, and removed ones that are not selected disappear. The caller
-        commits and recomputes name collisions.
+        marked, and removed ones disappear. The caller commits and recomputes
+        name collisions.
 
         Args:
             db: Database session.
@@ -307,8 +306,8 @@ class CRUDRestApi:
 
         Raises:
             RestReviewConflictError: If the operations changed since then.
-            RestReviewError: If a selected operation does not exist or cannot be
-                called.
+            RestReviewError: If a selected operation does not exist, was removed
+                from the document or cannot be called.
         """
         self._lock(db, server.id)
         service = self.service(db, server_id=server.id)
@@ -339,13 +338,16 @@ class CRUDRestApi:
                     f"{_key(row)} cannot be published. {row.unsupported}."
                 )
             if row.state == "removed":
-                if not row.selected:
-                    db.delete(row)
-                    continue
-            else:
-                if row.pending is not None:
-                    row.definition = row.pending
-                row.state = "current"
+                if row.selected:
+                    raise RestReviewError(
+                        f"{_key(row)} is no longer in the API document or can no "
+                        "longer be called. Leave it out to save."
+                    )
+                db.delete(row)
+                continue
+            if row.pending is not None:
+                row.definition = row.pending
+            row.state = "current"
             row.pending = None
             kept.append(row)
         db.flush()
