@@ -115,7 +115,7 @@ class CRUDRestApi:
         payload = json.dumps(
             [
                 service.read_only,
-                service.spec_base_urls,
+                sorted(service.spec_base_urls or []),
                 [
                     [
                         _key(row),

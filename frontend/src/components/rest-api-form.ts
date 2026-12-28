@@ -347,11 +347,13 @@ export class RestApiForm extends LitElement {
     const source: RestSource | Record<string, never> =
       this.details?.spec_source === 'url' ? {} : { content: this.content };
     await this.run('Reading the document', async () => {
-      const before = JSON.stringify(this.details?.base_urls ?? null);
+      const servers = (): string =>
+        JSON.stringify([...(this.details?.base_urls ?? [])].sort());
+      const before = servers();
       const details = await refreshRestApi(server.id, source, this.current);
       this.show(details);
       this.confirmed = '';
-      const moved = before !== JSON.stringify(details.base_urls ?? null);
+      const moved = before !== servers();
       // The key was typed for the servers that were shown then.
       if (moved) this.secret = '';
       this.notice =
@@ -492,7 +494,15 @@ export class RestApiForm extends LitElement {
       : this.preview?.base_urls;
     if (!urls) return this.moved ? { host, named: null } : null;
     const named = [...new Set(urls.map(hostOf).filter(Boolean))];
-    return named.includes(host) ? null : { host, named };
+    if (!named.includes(host)) return { host, named };
+    // Plain http to a host that the document names only with https.
+    const plain = (url: string): boolean => /^\s*http:/i.test(url);
+    if (
+      !plain(this.baseUrl) ||
+      urls.some((url) => hostOf(url) === host && plain(url))
+    )
+      return null;
+    return { host: `http://${host}`, named: [`https://${host}`] };
   }
 
   private get accepted(): boolean {

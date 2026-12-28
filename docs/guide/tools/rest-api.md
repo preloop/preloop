@@ -46,7 +46,7 @@ Credentials are stored encrypted, like those of MCP servers. The console and the
 
 A credential belongs to one host. If you change the base URL to another host, enter the credential again.
 
-Preloop compares the host of the base URL with the servers the document names. If they differ, or the document names none, the form shows both hosts and asks you to confirm before it saves. The API and the command line save the settings and return a warning. If you go back and choose another document, the form starts again with its base URL and authentication, and the credential and the selected operations are cleared.
+Preloop compares the host of the base URL with the servers the document names. If they differ, the document names none, or the base URL uses `http` where the document uses `https`, the form shows both hosts and asks you to confirm before it saves. The API and the command line save the settings and return a warning. If you go back and choose another document, the form starts again with its base URL and authentication, and the credential and the selected operations are cleared.
 
 Prefer a header over a query parameter when the API offers both. Addresses with a key in them can end up in the logs of the API's own servers.
 

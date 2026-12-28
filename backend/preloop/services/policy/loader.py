@@ -1634,11 +1634,10 @@ class PolicyApplier:
         except RestReviewError as error:
             raise ValueError(f"REST API '{definition.name}': {error}") from None
         service = crud_rest_api.service(self.db, server_id=server.id)
-        if service is not None and service.spec_base_urls is not None:
-            self._result.warnings.extend(
-                f"REST API '{definition.name}': {warning}"
-                for warning in rest_api_warnings(server, service)
-            )
+        self._result.warnings.extend(
+            f"REST API '{definition.name}': {warning}"
+            for warning in rest_api_warnings(server, service)
+        )
         self._rest_api_applied = True
 
     def _prepare_approval_workflows(self, policy: PolicyDocument) -> None:

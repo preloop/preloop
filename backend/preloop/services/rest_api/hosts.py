@@ -22,8 +22,14 @@ def host_of(url: str) -> str:
         return ""
 
 
+def _is_plain(url: str) -> bool:
+    return url.strip().lower().startswith("http://")
+
+
 def host_warnings(base_url: str, document_urls: Sequence[str] | None) -> list[str]:
     """Say when requests go to a host that the API document does not name.
+
+    Plain http to a host that the document names only with https counts as well.
 
     Args:
         base_url: Address that receives the requests and the credential.
@@ -40,7 +46,14 @@ def host_warnings(base_url: str, document_urls: Sequence[str] | None) -> list[st
         ]
     named = list(dict.fromkeys(filter(None, map(host_of, document_urls))))
     if host in named:
-        return []
+        if not _is_plain(base_url) or any(
+            _is_plain(url) for url in document_urls if host_of(url) == host
+        ):
+            return []
+        return [
+            f"Requests go to http://{host} unencrypted, but the OpenAPI document "
+            f"points to https://{host}. Check the base URL."
+        ]
     if not named:
         return [
             f"Requests go to {host}. The OpenAPI document names no server, so "

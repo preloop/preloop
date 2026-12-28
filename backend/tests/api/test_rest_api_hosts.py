@@ -125,6 +125,21 @@ def test_refresh_warns_when_the_document_moves(
     assert saved.json()["warnings"] == [warning]
 
 
+def test_the_order_of_the_servers_does_not_matter(
+    admin: TestClient, upstream: Upstream
+) -> None:
+    """A review stays valid when the document only lists them differently."""
+    servers = [{"url": upstream.url}, {"url": ELSEWHERE}]
+    upstream.spec["servers"] = servers
+    source = {"spec_url": f"{upstream.url}/openapi.json"}
+    created = create(admin, source, upstream.url)
+    upstream.spec["servers"] = servers[::-1]
+    path = f"{ROOT}/{created['server']['id']}/rest-api"
+    refreshed = admin.post(f"{path}/refresh", json={}).json()
+    assert refreshed["base_urls"] == [ELSEWHERE, upstream.url]
+    assert refreshed["revision"] == created["rest_api"]["revision"]
+
+
 def test_an_uploaded_document_without_servers(
     admin: TestClient, upstream: Upstream
 ) -> None:
@@ -193,7 +208,9 @@ def test_a_policy_reports_another_host(
     assert definition.rest_api is not None
     definition.rest_api.spec_url = f"{ELSEWHERE}/openapi.json"
     applier = PolicyApplier(db_session, account_id, actor_id=str(test_user.id))
-    assert applier.apply(policy).success
+    result = applier.apply(policy)
+    assert result.success, result.errors
+    assert any("not known yet" in warning for warning in result.warnings)
     db_session.expire_all()
     service = crud_rest_api.service(db_session, server_id=UUID(server_id))
     assert service is not None and service.spec_base_urls is None
@@ -204,6 +221,8 @@ def test_a_policy_reports_another_host(
     [
         ("https://API.example.com:443/v1", ["https://api.example.com"], True),
         ("https://api.example.com", ["http://api.example.com/v2"], True),
+        ("http://api.example.com", ["http://api.example.com/v2"], True),
+        ("http://api.example.com", ["https://api.example.com"], False),
         (
             "https://b.example.com",
             ["https://a.example.com", "https://b.example.com"],

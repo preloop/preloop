@@ -552,6 +552,28 @@ describe('rest-api-form', () => {
     await waitUntil(() => sent.some((item) => item.method === 'PUT'));
   });
 
+  it('keeps a typed key when a refresh only reorders the servers', async () => {
+    const urls = ['https://api.example.com/v1', 'https://eu.example.com'];
+    const form = await edit({}, { pending_review: 0, base_urls: urls });
+    await type(form, 'secret', 'synthetic-key');
+    answers[`POST ${ROOT}/server-1/rest-api/refresh`] = {
+      body: { ...DETAILS, pending_review: 0, base_urls: [...urls].reverse() },
+    };
+    await press(form, 'refresh');
+    await waitUntil(() =>
+      form.shadowRoot!.textContent!.includes('Nothing changed')
+    );
+    expect(field(form, 'secret')).to.equal('synthetic-key');
+  });
+
+  it('asks before requests leave https', async () => {
+    const form = await edit();
+    await type(form, 'base_url', 'http://api.example.com/v1');
+    expect(hosts(form))
+      .to.contain('https://api.example.com')
+      .and.to.contain('http://api.example.com');
+  });
+
   it('asks about a new host while the servers are unknown', async () => {
     const form = await edit({}, { base_urls: null });
     expect(hosts(form)).to.equal('');
