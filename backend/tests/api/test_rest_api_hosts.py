@@ -200,7 +200,7 @@ def test_a_policy_reports_another_host(
 
 
 @pytest.mark.parametrize(
-    ("base_url", "named", "agree"),
+    ("address", "named", "agree"),
     [
         ("https://API.example.com:443/v1", ["https://api.example.com"], True),
         ("https://api.example.com", ["http://api.example.com/v2"], True),
@@ -215,6 +215,6 @@ def test_a_policy_reports_another_host(
         ("https://api.example.com", [], False),
     ],
 )
-def test_hosts_are_compared_whole(base_url: str, named: list[str], agree: bool) -> None:
+def test_hosts_are_compared_whole(address: str, named: list[str], agree: bool) -> None:
     """Default ports and case do not matter. Another port or suffix does."""
-    assert (host_warnings(base_url, named) == []) is agree
+    assert (host_warnings(address, named) == []) is agree
