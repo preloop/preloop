@@ -63,14 +63,16 @@ def _as_gemini_denial(exc: ModelGatewayAPIError) -> ModelGatewayAPIError:
     ``provider="openai"``. Budget denials become ``429 RESOURCE_EXHAUSTED``
     with ``x-should-retry: false``, policy denials ``403
     PERMISSION_DENIED`` and rate limits ``429 RESOURCE_EXHAUSTED`` (#1447).
-    Every other error is returned unchanged. A hosted meter refusal arrives
-    here in the Gemini shape already (``client_protocol``).
+    A ``402``, a provider that wants payment, keeps its status and what is
+    known of its origin inside the Gemini envelope. Every other error is
+    returned unchanged. A hosted meter refusal arrives here in the Gemini
+    shape already (``client_protocol``).
     """
     if exc.provider == "gemini":
         return exc
     if is_budget_denial(exc):
         return reraise_as_budget_denial(exc, "gemini")
-    if exc.status_code not in (403, 429):
+    if exc.status_code not in (402, 403, 429):
         return exc
     rendered = ModelGatewayAPIError(
         provider="gemini",
