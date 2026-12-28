@@ -4921,6 +4921,7 @@ class ContainerAgentExecutor(AgentExecutor):
         last: tuple[datetime, int] | None = None
         cut_line: bytes | None = None
         progressed = False
+        finished_reads = 0  # Of the finished log, since the last new line
         failures = 0
         delay = 1.0
 
@@ -4983,12 +4984,16 @@ class ContainerAgentExecutor(AgentExecutor):
                         closing = release()
                         if inspect.isawaitable(closing):
                             await closing
-                if finished and not progressed and unfinished_line == cut_line:
-                    # Read twice the same: the log really ends without a newline.
-                    if unfinished_line and (line := take(unfinished_line)) is not None:
+                if progressed:
+                    finished_reads, cut_line = 0, None
+                finished_reads += finished
+                settled = finished_reads > 1 and unfinished_line == cut_line
+                cut_line = max(cut_line or b"", unfinished_line or b"", key=len) or None
+                if settled or finished_reads >= LOG_REOPEN_ATTEMPTS:
+                    # What is left is a last line that really has no newline.
+                    if cut_line and (line := take(cut_line)) is not None:
                         yield line
                     return
-                cut_line = unfinished_line
             except (ApiException, aiohttp.ClientError, TimeoutError) as e:
                 if isinstance(e, ApiException) and e.status == 404 and last is None:
                     raise
@@ -5018,7 +5023,7 @@ class ContainerAgentExecutor(AgentExecutor):
             if error is not None and failures >= LOG_REOPEN_ATTEMPTS:
                 raise error
             just_finished = self._agent_container_finished(pod) and not finished
-            if error is None and (just_finished or (finished and progressed)):
+            if error is None and (just_finished or finished_reads == 1):
                 continue  # Read what is left, without waiting.
             delay = 1.0 if progressed else min(delay * 2, LOG_REOPEN_MAX_DELAY_SECONDS)
             await asyncio.sleep(delay)

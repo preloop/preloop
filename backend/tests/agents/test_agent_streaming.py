@@ -458,6 +458,26 @@ class TestKubernetesLogReopening:
         assert lines == ["a", "no newline"]
 
     @pytest.mark.asyncio
+    async def test_empty_read_of_a_finished_log_is_repeated(
+        self, k8s_executor, monkeypatch
+    ):
+        logs = [_Log(), _Log(_stamp(0, "a")), _Log()]
+        lines, _, _ = await _follow(k8s_executor, monkeypatch, logs, [_pod(True)] * 3)
+        assert lines == ["a"]
+
+    @pytest.mark.asyncio
+    async def test_last_line_that_is_cut_differently_each_time_ends(
+        self, k8s_executor, monkeypatch
+    ):
+        end = _stamp(1, "no newline").rstrip()
+        logs = [_Log(_stamp(0, "a"), *([end] if i % 2 else [])) for i in range(30)]
+        lines, core, _ = await _follow(
+            k8s_executor, monkeypatch, logs, [_pod(True)] * 30
+        )
+        assert lines == ["a", "no newline"]
+        assert core.read_namespaced_pod_log.await_count == 4
+
+    @pytest.mark.asyncio
     async def test_cut_copy_of_a_sent_line_is_not_sent_again(
         self, k8s_executor, monkeypatch
     ):
@@ -486,9 +506,9 @@ class TestKubernetesLogReopening:
         self, k8s_executor, monkeypatch
     ):
         logs = [_Log(error=TimeoutError()) for _ in range(30)]
-        logs += [_Log(_stamp(0, "at last")), _Log()]
+        logs += [_Log(_stamp(0, "at last")), _Log(), _Log()]
         lines, _, _ = await _follow(
-            k8s_executor, monkeypatch, logs, [_pod(False)] * 31 + [_pod(True)]
+            k8s_executor, monkeypatch, logs, [_pod(False)] * 31 + [_pod(True)] * 2
         )
         assert lines == ["at last"]
 
