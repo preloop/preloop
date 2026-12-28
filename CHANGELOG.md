@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Move flow execution between Kubernetes clusters without a pause. A second
+  kubeconfig (`agentExecution.next.kubeconfigKey`) and a list of account ids
+  select which new runs start on the second cluster. The list is read at every
+  launch. Runs in flight finish on the cluster where they started.
 - A Codex subscription login that ended is restored in one step. The next Codex
   session or prompt says so and opens the sign-in once, or shows a code on a host
   without a browser. Plain `codex login` is enough: the next prompt sends the new
