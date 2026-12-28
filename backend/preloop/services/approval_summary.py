@@ -21,7 +21,7 @@ from preloop.services.model_credentials import (
     call_with_default_model_fallback,
     check_reasoning_model_empty_content,
 )
-from preloop.utils.redaction import redact_dict
+from preloop.utils.redaction import omit_generated_username, redact_dict
 from preloop.utils.reserved_arguments import RESERVED_ARGUMENTS
 
 logger = logging.getLogger(__name__)
@@ -100,7 +100,7 @@ def _call_summary_model(
         "tool_name": tool_name,
         "agent_name": managed_agent_name,
         "agent_reasoning": (agent_reasoning or "")[:500] or None,
-        "tool_args": _compact_args(tool_args),
+        "tool_args": _compact_args(omit_generated_username(tool_args)),
     }
     from preloop.services.mcp_catalog import amount_phrases
 

@@ -32,7 +32,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from preloop.models.crud.member_display import member_label
+from preloop.models.crud.member_display import member_label, members_called
 from preloop.models import models
 from preloop.models.gateway_usage import (
     AGENT_GATEWAY_INDEX_PREDICATE,
@@ -2920,6 +2920,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         status: str = "all",
         tags: Optional[dict[str, str]] = None,
         owner_username: Optional[str] = None,
+        owner: Optional[str] = None,
         limit: Optional[int] = 20,
         offset: int = 0,
         page_ids: list[str] | None = None,
@@ -2927,6 +2928,8 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         """List managed agents with runtime-session and gateway usage summary.
 
         ``limit=None`` returns every matching agent, in the same stable order.
+        ``owner_username`` matches the login name only. ``owner`` is what a
+        person types: a username, an email or the name the page shows.
         """
         base_query = (
             db.query(self.model)
@@ -2990,6 +2993,10 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             base_query = base_query.filter(self.model.last_seen_at >= last_seen_utc)
         if owner_username:
             base_query = base_query.filter(User.username == owner_username)
+        if owner:
+            base_query = base_query.filter(
+                self.model.owner_user_id.in_(members_called(account_id, owner))
+            )
         if tags:
             base_query = base_query.filter(self.model.tags.contains(tags))
         if status == "active":
@@ -3078,7 +3085,8 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 self.model.control_session_mode,
                 self.model.control_last_heartbeat_at,
                 self.model.tags,
-                member_label(User).label("owner_username"),
+                User.username.label("owner_username"),
+                member_label(User).label("owner_display_name"),
                 User.email.label("owner_email"),
                 _owner_claimed(self.model).label("owner_claimed"),
                 RuntimeSession.started_at,
@@ -3422,7 +3430,8 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 self.model.control_session_mode,
                 self.model.control_last_heartbeat_at,
                 self.model.tags,
-                member_label(User).label("owner_username"),
+                User.username.label("owner_username"),
+                member_label(User).label("owner_display_name"),
                 User.email.label("owner_email"),
                 _owner_claimed(self.model).label("owner_claimed"),
                 RuntimeSession.started_at,
@@ -3457,6 +3466,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 self.model.control_last_heartbeat_at,
                 self.model.tags,
                 User.id,
+                User.username,
                 User.email,
                 RuntimeSession.started_at,
                 RuntimeSession.last_activity_at,
@@ -3839,6 +3849,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 row, "others_may_start_sessions", "ask_me"
             ),
             "owner_username": row.owner_username,
+            "owner_display_name": getattr(row, "owner_display_name", None),
             "owner_email": row.owner_email,
             "owner_claimed": bool(getattr(row, "owner_claimed", False)),
             "agent_kind": row.agent_kind,

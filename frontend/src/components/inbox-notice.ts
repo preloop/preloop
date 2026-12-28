@@ -1,3 +1,4 @@
+import { memberName } from '../utils/member-name';
 import { saveGovernanceChange } from '../utils/governance-change';
 import type { SubjectGovernanceResponse } from '../types';
 import { ESTIMATE_BASIS, ESTIMATE_LABEL } from '../utils/budget-basis';
@@ -1526,12 +1527,16 @@ export class InboxNotice extends LitElement {
       typeof e.last_latency_ms === 'number'
         ? `${Math.round(e.last_latency_ms)} ms${e.last_cache_hit === true ? ' (cached)' : e.last_cache_hit === false ? ' (fresh)' : ''}`
         : null;
+    const lastBy = memberName({
+      display_name: e.last_display_name as string | null,
+      username: e.last_username as string | null,
+    });
     const rows: Fact[] = [
       ['Rule', html`<code>${e.rule_id}</code>`],
       ['Matches in the last 7 days', count.toLocaleString()],
       [
         'Last match',
-        html`${when(e.last_at)}${e.last_username ? html` by ${e.last_username}` : nothing}`,
+        html`${when(e.last_at)}${lastBy ? html` by ${lastBy}` : nothing}`,
       ],
       [
         'Latest excerpt (secrets redacted)',

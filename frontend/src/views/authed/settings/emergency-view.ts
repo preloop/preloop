@@ -1,3 +1,4 @@
+import { memberName } from '../../../utils/member-name';
 import { isNewConsole } from '../../../utils/console-preferences';
 import {
   consoleSessionReady,
@@ -41,6 +42,14 @@ import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
+
+/** Who started a halt, as shown to people. */
+function activatedBy(entry: KillSwitchScopeState): string {
+  return memberName({
+    display_name: entry.activated_by_display_name,
+    username: entry.activated_by_username,
+  });
+}
 
 /**
  * Emergency controls: the account kill switch (#157).
@@ -503,8 +512,7 @@ export class EmergencyView extends LitElement {
                   ${
                     row
                       ? html`<small
-                            >${row.activated_by_username || 'Unknown operator'}
-                            ·
+                            >${activatedBy(row) || 'Unknown operator'} ·
                             ${row.activated_at ? formatLocalDateTime(row.activated_at) : 'Time unknown'}</small
                           >
                           <small>${row.reason}</small>`
@@ -785,9 +793,8 @@ export class EmergencyView extends LitElement {
   /** "Halted by Jane Doe · 3m ago", with the exact time on hover. */
   private _renderAttribution(entry: KillSwitchScopeState) {
     const parts: string[] = [];
-    if (entry.activated_by_username) {
-      parts.push(`Halted by ${entry.activated_by_username}`);
-    }
+    const by = activatedBy(entry);
+    if (by) parts.push(`Halted by ${by}`);
     let exact = '';
     if (entry.activated_at) {
       const date = parseUTCDate(entry.activated_at);
@@ -797,7 +804,7 @@ export class EmergencyView extends LitElement {
       }
     }
     if (parts.length === 0) return nothing;
-    if (!entry.activated_by_username) parts[0] = `Halted ${parts[0]}`;
+    if (!by) parts[0] = `Halted ${parts[0]}`;
     return html`<span class="scope-meta" title=${exact || nothing}
       >${parts.join(' · ')}</span
     >`;

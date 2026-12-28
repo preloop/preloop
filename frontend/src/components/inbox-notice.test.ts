@@ -426,7 +426,8 @@ describe('inbox-notice', () => {
         count: 4,
         last_at: new Date().toISOString(),
         last_excerpt: 'token=[redacted]',
-        last_username: 'Jane Doe',
+        last_username: 'member-' + 'a'.repeat(32),
+        last_display_name: 'Jane Doe',
         last_latency_ms: 42,
         last_cache_hit: true,
       })
@@ -436,6 +437,7 @@ describe('inbox-notice', () => {
     expect(words).to.contain('matched tool arguments 4 times');
     expect(words).to.contain('token=[redacted]');
     expect(words).to.contain('by Jane Doe');
+    expect(words).to.not.contain('member-');
     expect(words).to.contain('42 ms (cached)');
     expect(
       element.shadowRoot!.querySelector('a')!.getAttribute('href')

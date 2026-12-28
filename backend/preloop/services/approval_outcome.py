@@ -80,8 +80,22 @@ def approval_user_label(
     user_id: UUID | str | None,
     *,
     shared: bool = False,
+    prefer_email: bool = False,
 ) -> str:
-    """Resolve an account-scoped voter to a display label."""
+    """Resolve an account-scoped voter to a label.
+
+    Args:
+        db: Database session.
+        account_id: Account the voter must belong to.
+        user_id: The voter.
+        shared: The reader may be outside the account, so never an address.
+        prefer_email: Name the voter by the verified address. A person can
+            change their display name to another person's; an agent that is
+            told who answered needs the one that cannot be copied.
+
+    Returns:
+        The label, never a generated username.
+    """
     fallback = "Unknown approver"
     if user_id is None or user_id == "anonymous":
         return "anonymous"
@@ -90,6 +104,8 @@ def approval_user_label(
         with db.begin_nested():
             user = crud_user.get(db, id=UUID(str(user_id)), account_id=account_id)
             if user:
+                if prefer_email and user.email:
+                    return str(user.email)
                 name = member_name(user, fallback=fallback)
                 return fallback if shared and "@" in name else name
     except (ValueError, SQLAlchemyError) as exc:

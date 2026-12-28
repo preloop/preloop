@@ -152,6 +152,7 @@ def policy_entries(
                     "last_at": _iso(rule.last_hit_at),
                     "last_excerpt": rule.last_excerpt,
                     "last_username": rule.last_username,
+                    "last_display_name": rule.last_display_name,
                     "last_latency_ms": rule.last_latency_ms,
                     "last_cache_hit": rule.last_cache_hit,
                     "newest_at": _iso(rule.last_hit_at),

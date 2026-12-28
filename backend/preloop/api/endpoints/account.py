@@ -2136,6 +2136,11 @@ def list_account_managed_agents(
     last_seen_after: Optional[datetime] = Query(None),
     status: str = Query("all", pattern="^(all|active|ended)$"),
     owner_username: Optional[str] = Query(None),
+    owner: Optional[str] = Query(
+        None,
+        max_length=512,
+        description="The owner's exact username, email or shown name",
+    ),
     tags: Optional[str] = Query(None),
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
@@ -2159,6 +2164,7 @@ def list_account_managed_agents(
         "last_seen_after": last_seen_after,
         "status": status,
         "owner_username": owner_username,
+        "owner": owner,
         "tags": parsed_tags,
     }
     if name_only:

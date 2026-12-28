@@ -1,3 +1,4 @@
+import { memberName } from '../utils/member-name';
 import { isNewConsole } from '../utils/console-preferences';
 import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
@@ -327,9 +328,11 @@ export class KillSwitchBanner extends LitElement {
     const parts: string[] = [];
     const when = this.formatActivationTime(first.activated_at);
     if (when) parts.push(when);
-    if (first.activated_by_username) {
-      parts.push(`by ${first.activated_by_username}`);
-    }
+    const by = memberName({
+      display_name: first.activated_by_display_name,
+      username: first.activated_by_username,
+    });
+    if (by) parts.push(`by ${by}`);
     return parts.join(' ');
   }
 

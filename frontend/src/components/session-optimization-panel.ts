@@ -1,3 +1,4 @@
+import { memberName } from '../utils/member-name';
 import { parseUTCDate } from '../utils/date';
 import { LitElement, css, html, nothing } from 'lit';
 import type { PropertyValues } from 'lit';
@@ -66,6 +67,14 @@ const SEGMENT_LABELS: Record<string, string> = {
   user_messages: 'User messages',
   other: 'Other',
 };
+
+/** Who applied a suggestion, as shown to people. */
+function appliedBy(item: RuntimeSessionOptimizationAppliedAction): string {
+  return memberName({
+    display_name: item.applied_by_display_name,
+    username: item.applied_by,
+  });
+}
 
 @customElement('session-optimization-panel')
 export class SessionOptimizationPanel extends LitElement {
@@ -1316,7 +1325,7 @@ export class SessionOptimizationPanel extends LitElement {
                   ? item.applied_at
                   : appliedAt.toLocaleString()
               }
-              ${item.applied_by ? html`by ${item.applied_by}` : nothing}
+              ${appliedBy(item) ? html`by ${appliedBy(item)}` : nothing}
             </div>
             ${
               outcome

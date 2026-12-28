@@ -865,7 +865,8 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
 
         result = (
             db.query(
-                member_label(User).label("username"),
+                User.username,
+                member_label(User).label("display_name"),
                 User.email,
                 func.count().label("action_count"),
             )
@@ -883,6 +884,7 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
         return [
             {
                 "username": row.username,
+                "display_name": row.display_name,
                 "email": row.email,
                 "action_count": row.action_count,
             }

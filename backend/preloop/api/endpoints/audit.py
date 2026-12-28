@@ -220,7 +220,12 @@ class AuditStatsResponse(BaseModel):
     user_activity: List[dict] = Field(
         description="Top active users",
         example=[
-            {"username": "admin", "email": "admin@example.com", "action_count": 150}
+            {
+                "username": "admin",
+                "display_name": "Jane Doe",
+                "email": "admin@example.com",
+                "action_count": 150,
+            }
         ],
     )
     total_count: int = Field(description="Total number of audit logs in period")

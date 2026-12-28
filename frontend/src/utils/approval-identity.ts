@@ -1,3 +1,4 @@
+import { chosenUsername } from './member-name';
 import { visibleLine } from './visible-text';
 import { RESERVED_ARGUMENTS } from '../generated/reserved-arguments';
 
@@ -156,6 +157,27 @@ const CALL_DETAILS = new Set([
 ]);
 
 /**
+ * Leave out a generated requester handle that sits beside the person's name.
+ *
+ * The stored request keeps both. Only a value of exactly the generated form
+ * goes, so nothing an agent chose can hide this way.
+ */
+export function withoutGeneratedHandle(
+  args: Record<string, unknown>
+): Record<string, unknown> {
+  const handle = args.requested_by_username;
+  if (
+    !('requested_by_display_name' in args) ||
+    typeof handle !== 'string' ||
+    !handle.trim() ||
+    chosenUsername(handle)
+  )
+    return args;
+  const { requested_by_username: _handle, ...rest } = args;
+  return rest;
+}
+
+/**
  * The arguments of a call without the server's own stamps.
  *
  * Every surface that draws a call uses this one filter. It drops the exact
@@ -167,7 +189,7 @@ const CALL_DETAILS = new Set([
 export function visibleApprovalArguments(
   args: Record<string, unknown> | null | undefined
 ): Record<string, unknown> {
-  const entries = Object.entries(args ?? {}).filter(
+  const entries = Object.entries(withoutGeneratedHandle(args ?? {})).filter(
     ([key]) => !INTERNAL_ARGUMENTS.has(key)
   );
   if (!entries.some(([key]) => key === 'command'))

@@ -1704,7 +1704,8 @@ export interface ManagedAgentListParams {
   query?: string;
   nameOnly?: boolean;
   tags?: string;
-  ownerUsername?: string;
+  /** Exact username, email or shown name of the owner. */
+  owner?: string;
   agentKind?: string;
   lastSeenAfter?: string;
   status?: 'all' | 'active' | 'ended';
@@ -1840,8 +1841,8 @@ function buildManagedAgentListQuery(
   if (params.tags) {
     queryParams.set('tags', params.tags);
   }
-  if (params.ownerUsername) {
-    queryParams.set('owner_username', params.ownerUsername);
+  if (params.owner) {
+    queryParams.set('owner', params.owner);
   }
   if (params.agentKind) {
     queryParams.set('agent_kind', params.agentKind);
@@ -2019,6 +2020,7 @@ export interface PolicyNoticeRuleSummary {
   last_excerpt?: string | null;
   last_user_id?: string | null;
   last_username?: string | null;
+  last_display_name?: string | null;
   /** Classifier scan time of the newest hit, when a classifier ran. */
   last_latency_ms?: number | null;
   last_cache_hit?: boolean | null;

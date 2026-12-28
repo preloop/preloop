@@ -1,3 +1,4 @@
+import { withoutGeneratedHandle } from '../utils/approval-identity';
 /**
  * Node details: the drawer shared by the graph and its table. Title is the
  * resource name, then one state sentence, scoped facts, labelled neighbours
@@ -393,7 +394,7 @@ export class MapNodeDrawer extends LitElement {
 
   /** One line per argument, complete and wrapped, never truncated. */
   private renderArguments(args: Record<string, unknown>): unknown {
-    const entries = Object.entries(args);
+    const entries = Object.entries(withoutGeneratedHandle(args));
     if (!entries.length) return 'None';
     return entries.map(
       ([key, value]) =>

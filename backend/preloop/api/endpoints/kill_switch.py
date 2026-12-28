@@ -146,13 +146,12 @@ def _status_response(db: Session, account_id: UUID) -> KillSwitchStatus:
     account = crud_account.get(db, id=account_id)
     scopes = []
     for scope, entry in snapshot["scopes"].items():
-        username = None
+        username = name = None
         user_id = entry.get("activated_by_user_id")
         if user_id is not None:
             user = crud_user.get(db, id=user_id)
-            username = (
-                member_name(user) if user and user.account_id == account_id else None
-            )
+            if user and user.account_id == account_id:
+                username, name = user.username, member_name(user)
         requested = confirmed = None
         if scope == HALT_SCOPE_FLOWS and entry.get("activated_at"):
             requested, confirmed = crud_account_halt.stop_receipts(
@@ -169,6 +168,7 @@ def _status_response(db: Session, account_id: UUID) -> KillSwitchStatus:
                 stop_confirmed=confirmed,
                 activated_by_user_id=user_id,
                 activated_by_username=username,
+                activated_by_display_name=name,
                 activated_at=entry.get("activated_at"),
                 reason=entry.get("reason"),
             )

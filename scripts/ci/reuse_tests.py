@@ -29,10 +29,9 @@ REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 SUITES = {
     "backend": {"CI": ("Combine coverage and enforce floor",)},
     "frontend": {
-        "Frontend Tests": (
-            "Run frontend config and fleet-map tests",
-            "CSP violation sweep",
-        ),
+        "Frontend Tests": ("Run frontend config and fleet-map tests",),
+        "Frontend Tests (CSP 1/2)": ("CSP violation sweep",),
+        "Frontend Tests (CSP 2/2)": ("CSP violation sweep",),
     },
     "plugins": {
         "Runtime Plugin Tests": (

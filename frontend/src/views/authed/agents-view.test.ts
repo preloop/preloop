@@ -2042,6 +2042,35 @@ describe('AgentsView', () => {
     );
   });
 
+  it('searches an owner by the name the list shows', async () => {
+    const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+    await waitForAgents(el);
+    const owners = () =>
+      fetchStub
+        .getCalls()
+        .map((call) => new URL(String(call.args[0]), location.origin))
+        .filter((url) => url.pathname === '/api/v1/agents')
+        .map((url) => url.searchParams.get('owner'));
+    for (const [search, owner] of [
+      ['owner:"Jane Doe"', 'Jane Doe'],
+      ['owner:jane@example.com', 'jane@example.com'],
+      ['owner:jane.doe', 'jane.doe'],
+    ]) {
+      el.shadowRoot!.querySelector('list-toolbar')!.dispatchEvent(
+        new CustomEvent('search-change', {
+          detail: { value: search },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await waitUntil(
+        () => owners().includes(owner),
+        `no request for ${owner}`,
+        { timeout: 3000 }
+      );
+    }
+  });
+
   it('renders claude_desktop agents and agents of unknown kinds', async () => {
     localStorage.setItem('preloop.agents.view_mode', 'canvas');
     agentItems = [

@@ -62,6 +62,7 @@ class KillSwitchScopeState(BaseModel):
     stop_confirmed: int | None = None
     activated_by_user_id: Optional[UUID] = None
     activated_by_username: Optional[str] = None
+    activated_by_display_name: str | None = None
     activated_at: Optional[datetime] = None
     reason: Optional[str] = None
 

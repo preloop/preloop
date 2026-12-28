@@ -49,6 +49,8 @@ Every line carries an owner where one is recorded, `first_seen` and
 `attached_policies` listing the controls attached to that asset: budget
 policies, tool access rules, approval routes. `parent_asset_id` links a
 tool to its MCP server and a model to its provider.
+`owner_username` is the username to match on; `owner_display_name`, the last
+column, is the name people see, which a member can change.
 
 A provider is not a table in Preloop. It is the third party your models point
 at, which is exactly the thing an Art. 28 register wants a line for, so it is

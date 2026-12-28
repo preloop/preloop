@@ -80,6 +80,29 @@ def _is_sensitive_key(key: str) -> bool:
     return False
 
 
+def omit_generated_username(args: Any) -> Any:
+    """Drop a generated requester handle that sits beside the person's name.
+
+    A desktop control request records both. The handle identifies the member in
+    the stored record; ``member-<hex>`` tells a reader nothing. The value must
+    have exactly that form, so no argument an agent chose can hide this way.
+
+    Args:
+        args: Tool arguments, or any other value.
+
+    Returns:
+        The arguments without that handle, or the value unchanged.
+    """
+    if not isinstance(args, dict) or "requested_by_display_name" not in args:
+        return args
+    from preloop.models.crud.member_display import INTERNAL_USERNAME
+
+    handle = args.get("requested_by_username")
+    if not isinstance(handle, str) or not re.fullmatch(INTERNAL_USERNAME, handle, re.I):
+        return args
+    return {key: value for key, value in args.items() if key != "requested_by_username"}
+
+
 def omit_preloop_markers(data: Any) -> Any:
     """Drop Preloop's own markers from a tool-argument display copy.
 
@@ -98,6 +121,7 @@ def omit_preloop_markers(data: Any) -> Any:
     """
     if not isinstance(data, dict):
         return data
+    data = omit_generated_username(data)
     return {key: value for key, value in data.items() if key not in RESERVED_ARGUMENTS}
 
 

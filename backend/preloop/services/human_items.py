@@ -767,13 +767,16 @@ def answer_is_owed(row: Any) -> bool:
 
 
 def _answered_by(db: Any, row: Any) -> Optional[str]:
+    """Identify who answered by address: display names can be equal."""
     from preloop.services.approval_outcome import approval_user_label
 
     responses = getattr(row, "responses", None) or []
     for response in reversed(responses):
         user_id = response.get("user_id") if isinstance(response, dict) else None
         if user_id and user_id != "anonymous":
-            label = approval_user_label(db, str(row.account_id), user_id)
+            label = approval_user_label(
+                db, str(row.account_id), user_id, prefer_email=True
+            )
             return str(label) if label else None
     return None
 

@@ -1599,7 +1599,8 @@ def test_account_agent_update_endpoint_controls_lifecycle_and_owner(
     assert update_response.status_code == 200
     body = update_response.json()
     assert body["owner_user_id"] == str(test_user.id)
-    assert body["owner_username"] == test_user.full_name
+    assert body["owner_username"] == test_user.username
+    assert body["owner_display_name"] == test_user.full_name
     assert body["lifecycle_state"] == "suspended"
     assert body["lifecycle_reason"] == "maintenance window"
     assert body["activity_status"] == "suspended"

@@ -1,4 +1,4 @@
-import { memberName } from '../../utils/member-name';
+import { memberName, ownerName } from '../../utils/member-name';
 import {
   COMBINED_NOTICE,
   GovernanceConflictError,
@@ -2916,7 +2916,7 @@ export class AgentDetailView extends LitElement {
   private renderStripOwner(): TemplateResult | typeof nothing {
     const agent = this.agent;
     if (!agent?.owner_user_id) return nothing;
-    const name = agent.owner_username || agent.owner_email || 'Unknown user';
+    const name = ownerName(agent) || 'Unknown user';
     return html`<span class="strip-sep" aria-hidden="true">·</span>
       <span class="strip-devices" data-testid="agent-owner">
         <span class="strip-label">Owner</span>
@@ -6254,7 +6254,7 @@ export class AgentDetailView extends LitElement {
     const agent = this.agent!;
     const state = this.pageStateLabel();
     const owner = agent.owner_user_id
-      ? agent.owner_username || agent.owner_email || 'Unknown person'
+      ? ownerName(agent) || 'Unknown person'
       : null;
     /** A text holds the place of a fact that is not read yet. */
     const links: (TemplateResult | string)[] = [];

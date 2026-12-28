@@ -64,6 +64,7 @@ from preloop.models.models.mcp_server import MCPServer
 from preloop.models.models.runtime_session_activity import RuntimeSessionActivity
 from preloop.models.models.tool_access_rule import ToolAccessRule
 from preloop.models.models.tool_configuration import ApprovalWorkflow, ToolConfiguration
+from preloop.models.models.user import User
 from preloop.models.crud.member_display import names_for_account
 from preloop.services.flow_failure_category import FAILURE_STATUSES
 from preloop.services.kill_switch import KILL_SWITCH_ERROR_CLASS
@@ -137,6 +138,8 @@ ASSET_COLUMNS = (
     "last_config_change_at",
     "last_config_change_by",
     "source_table",
+    # Last, so that readers which count columns keep working.
+    "owner_display_name",
 )
 
 #: config_type values the audit service uses, mapped to the record type they
@@ -482,8 +485,11 @@ def _build_manifest(
 
 
 def _owner_names(db: Session, account_id: Any) -> dict[str, str]:
-    """Map member IDs to display names for the owner column."""
-    return names_for_account(db, account_id)
+    """user id -> username, for the owner column."""
+    rows = db.execute(
+        select(User.id, User.username, User.email).where(User.account_id == account_id)
+    ).all()
+    return {str(row[0]): (row[1] or row[2] or "") for row in rows}
 
 
 def _budget_policies(db: Session, account_id: Any) -> list[BudgetPolicy]:
@@ -569,6 +575,7 @@ def _agent_rows(
     *,
     account_id: Any,
     owners: dict[str, str],
+    names: dict[str, str],
     budgets: Sequence[BudgetPolicy],
     changes: dict[tuple[str, str], Any],
 ) -> list[dict[str, Any]]:
@@ -602,6 +609,7 @@ def _agent_rows(
                 "provider": agent.session_source_type,
                 "location": agent.enrollment_hostname,
                 "owner_username": owners.get(str(agent.owner_user_id)),
+                "owner_display_name": names.get(str(agent.owner_user_id)),
                 "owner_user_id": _str_or_none(agent.owner_user_id),
                 "lifecycle_state": agent.lifecycle_state,
                 "first_seen": _iso(agent.created_at),
@@ -702,6 +710,7 @@ def _tool_rows(
                 "provider": None,
                 "location": None,
                 "owner_username": None,
+                "owner_display_name": None,
                 "owner_user_id": None,
                 "lifecycle_state": "enabled" if tool.is_enabled else "disabled",
                 "first_seen": _iso(tool.created_at),
@@ -756,6 +765,7 @@ def _mcp_server_rows(
                 "provider": None,
                 "location": server.url,
                 "owner_username": None,
+                "owner_display_name": None,
                 "owner_user_id": None,
                 "lifecycle_state": server.status,
                 "first_seen": _iso(server.created_at),
@@ -843,6 +853,7 @@ def _model_rows(
                 "provider": model.provider_name,
                 "location": model.api_endpoint,
                 "owner_username": None,
+                "owner_display_name": None,
                 "owner_user_id": None,
                 "lifecycle_state": "default" if model.is_default else "configured",
                 "first_seen": _iso(model.created_at),
@@ -934,6 +945,7 @@ def _provider_rows(
                 "provider": entry["name"],
                 "location": None,
                 "owner_username": None,
+                "owner_display_name": None,
                 "owner_user_id": None,
                 "lifecycle_state": "in_use" if entry["last_seen"] else "configured",
                 "first_seen": entry["first_seen"],
@@ -958,6 +970,7 @@ def _runner_rows(
     *,
     account_id: Any,
     owners: dict[str, str],
+    names: dict[str, str],
     changes: dict[tuple[str, str], Any],
 ) -> list[dict[str, Any]]:
     rows = _guard(
@@ -985,6 +998,7 @@ def _runner_rows(
                 "provider": None,
                 "location": runner.hostname,
                 "owner_username": owners.get(str(runner.registered_by_user_id)),
+                "owner_display_name": names.get(str(runner.registered_by_user_id)),
                 "owner_user_id": _str_or_none(runner.registered_by_user_id),
                 "lifecycle_state": runner.status,
                 "first_seen": _iso(runner.created_at),
@@ -1019,13 +1033,19 @@ def build_asset_register(
     export_format = normalize_format(export_format)
     account_id = account.id
     owners = _owner_names(db, account_id)
+    names = names_for_account(db, account_id)
     budgets = _budget_policies(db, account_id)
     changes = _config_change_index(db, account_id)
     tool_last_seen, server_last_seen = _tool_last_seen(db, account_id)
     model_usage, provider_usage = _model_usage(db, account_id)
 
     agents = _agent_rows(
-        db, account_id=account_id, owners=owners, budgets=budgets, changes=changes
+        db,
+        account_id=account_id,
+        owners=owners,
+        names=names,
+        budgets=budgets,
+        changes=changes,
     )
     tools = _tool_rows(
         db,
@@ -1064,7 +1084,9 @@ def build_asset_register(
     providers = _provider_rows(
         db, account_id=account_id, models=models, usage=provider_usage
     )
-    runners = _runner_rows(db, account_id=account_id, owners=owners, changes=changes)
+    runners = _runner_rows(
+        db, account_id=account_id, owners=owners, names=names, changes=changes
+    )
 
     rows = agents + tools + servers + models + providers + runners
     counts = {

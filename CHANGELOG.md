@@ -700,6 +700,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `owner_username` and the other `*_username` fields of the API, exports and
+  webhooks carry the username again. For a short time they carried the name a
+  person can edit, so an owner filter on Agents found nothing and an access rule
+  could match a name another person chose. A `*_display_name` field beside each
+  one holds the name to show, and `owner=` on `GET /api/v1/agents` finds an
+  owner by username, email or shown name. The Users tab in Spend no longer adds
+  up two members who have the same name.
+- A question that an agent asks again and then stops waiting for at once is
+  delivered when it is answered. Its answer could stay undelivered before.
 - REST APIs as tools have tighter limits. An OpenAPI document that is nested too
   deeply or repeats itself too often is refused early, and one unusable
   parameter no longer makes the whole document unreadable. Arguments cannot add

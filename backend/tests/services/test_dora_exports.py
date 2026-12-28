@@ -322,7 +322,8 @@ class TestAssetRegister:
         agent = _rows_by_type(export)["agent"][0]
         assert agent["name"] == "Reconciliation agent"
         assert agent["owner_user_id"] == str(test_user.id)
-        assert agent["owner_username"] == test_user.full_name
+        assert agent["owner_username"] == test_user.username
+        assert agent["owner_display_name"] == test_user.full_name
         assert agent["first_seen"] is not None
         assert agent["last_seen"].endswith("Z")
         assert agent["attached_policy_count"] == 1

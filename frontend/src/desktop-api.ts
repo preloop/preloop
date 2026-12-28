@@ -35,6 +35,7 @@ export interface DesktopViewHolder {
   view_id: string;
   user_id: string;
   username: string;
+  display_name?: string | null;
   since: string;
 }
 

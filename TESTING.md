@@ -316,8 +316,8 @@ coverage locally.
 
 The frontend uses recorded session timings to generate Web Test Runner
 shards. **Frontend Tests** keeps formatting, type checks, the production build,
-config and fleet-map tests, and the CSP sweep. The **CI** result covers all
-frontend groups.
+and config and fleet-map tests. Two **Frontend Tests (CSP)** jobs run the CSP
+specs. The **CI** result covers all frontend groups.
 CI selects jobs using the changed paths and the run type. On settled `main`
 runs, backend selection uses the diff against the last green `main` commit
 when full-suite evidence cannot be reused. The **CI** aggregator requires

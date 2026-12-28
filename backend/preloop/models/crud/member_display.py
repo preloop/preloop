@@ -114,6 +114,36 @@ def named_users(
     return query.order_by(func.lower(label), user.id)
 
 
+def members_called(account_id: Any, value: str) -> Select[tuple[UUID]]:
+    """Find members by exact username, email or the name a page shows for them.
+
+    For filters a person types. Never use it to decide access: people can edit
+    their own display name.
+
+    Args:
+        account_id: Account whose members are searched.
+        value: Username, email address or display name, without wildcards.
+
+    Returns:
+        A select of matching membership ids.
+    """
+    directory = member_directory([account_id])
+    user = aliased(models.User)
+    wanted = " ".join(value.split()).lower()
+    return (
+        select(user.id)
+        .join(directory, directory.c.id == user.id)
+        .where(
+            user.account_id == account_id,
+            or_(
+                user.username == value.strip(),
+                func.lower(user.email) == wanted,
+                func.lower(directory.c.display_name) == wanted,
+            ),
+        )
+    )
+
+
 def names_for_account(db: Session, account_id: UUID) -> dict[str, str]:
     """Name owners for an account-wide asset register."""
     directory = member_directory([account_id])

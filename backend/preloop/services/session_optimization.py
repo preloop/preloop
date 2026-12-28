@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from preloop.models.crud.member_display import member_name
 from preloop.config import settings
 from preloop.models.crud import (
+    crud_user,
     crud_account,
     crud_ai_model,
     crud_api_usage,
@@ -1861,7 +1862,7 @@ class SessionOptimizationService:
             suggestion_title=request.suggestion_title,
             action_type=action.type,
             params=action.params,
-            applied_by=member_name(current_user),
+            applied_by=current_user.username,
             runtime_principal_id=summary.runtime_principal_id,
             baseline=baseline,
             result=result,
@@ -2240,6 +2241,11 @@ class SessionOptimizationService:
             API schema with ``outcome`` populated when post-apply requests
             exist for the same runtime principal.
         """
+        applied_by_name = None
+        if row.applied_by:
+            person = crud_user.get_by_username(self.db, username=row.applied_by)
+            if person is not None and person.account_id == row.account_id:
+                applied_by_name = member_name(person)
         outcome: Optional[dict[str, Any]] = None
         baseline = row.baseline if isinstance(row.baseline, dict) else None
         if row.runtime_principal_id:
@@ -2280,6 +2286,7 @@ class SessionOptimizationService:
             params=row.params or {},
             status=row.status,
             applied_by=row.applied_by,
+            applied_by_display_name=applied_by_name,
             applied_at=row.created_at,
             result=row.result or {},
             baseline=baseline,

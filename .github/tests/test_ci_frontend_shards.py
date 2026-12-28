@@ -9,7 +9,12 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-from ci_frontend_shards import MAX_SESSIONS_PER_SHARD, plan  # noqa: E402
+from ci_frontend_shards import (  # noqa: E402
+    CSP_SWEEP,
+    MAX_SESSIONS_PER_SHARD,
+    csp_groups,
+    plan,
+)
 
 
 def test_frontend_budget_keeps_new_files_and_ignores_removed_files() -> None:
@@ -60,9 +65,9 @@ def test_frontend_matrix_keeps_build_config_fleet_map_and_csp() -> None:
         "Check formatting and types",
         "Production build",
         "Run frontend config and fleet-map tests",
-        "CSP violation sweep",
     ]
     assert all(steps[name]["if"] == "matrix.kind == 'checks'" for name in checks)
+    assert steps["CSP violation sweep"]["if"] == "matrix.kind == 'csp'"
     assert steps["Run browser tests"]["if"] == "matrix.kind == 'browser'"
     assert steps["Run browser tests"]["env"]["PRELOOP_TEST_CONCURRENCY"] == "2"
     package = json.loads((ROOT / "frontend/package.json").read_text())
@@ -78,16 +83,36 @@ def test_frontend_bounds_browser_sessions_even_for_fast_files() -> None:
     assert sorted(file for group in groups for file in group["files"]) == sorted(files)
 
 
-def test_checks_job_with_the_csp_sweep_never_uses_private_runners() -> None:
+def test_checks_and_csp_jobs_never_use_private_runners() -> None:
     """The sweep runs past the job's time limit on most private AWS runners."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     frontend = jobs["test-frontend"]
-    sweep = next(
-        step for step in frontend["steps"] if step.get("name") == "CSP violation sweep"
-    )
-    assert sweep["if"] == "matrix.kind == 'checks'"
     assert frontend["runs-on"].startswith(
-        "${{ matrix.kind == 'checks' && 'ubuntu-24.04' || (fromJSON("
+        "${{ matrix.kind != 'browser' && 'ubuntu-24.04' || (fromJSON("
     )
     # Browser legs still follow the routes picked for the first attempt.
     assert "needs.pick-runner.outputs.routes" in frontend["runs-on"]
+
+
+def test_every_csp_spec_runs_in_exactly_one_job() -> None:
+    """Splitting the CSP specs must not drop one, also not a new one."""
+    frontend = ROOT / "frontend"
+    files = [
+        path.relative_to(frontend).as_posix()
+        for path in (frontend / "tests/csp").rglob("*.spec.ts")
+    ]
+    groups = csp_groups([*files, "tests/csp/new.spec.ts"])
+    planned = [file for group in groups for file in group["files"]]
+    assert sorted(planned) == sorted([*files, "tests/csp/new.spec.ts"])
+    assert groups[0]["files"] == [CSP_SWEEP]
+    with pytest.raises(ValueError, match="route sweep"):
+        csp_groups(["tests/csp/new.spec.ts"])
+
+
+def test_csp_job_names_match_the_evidence_reader() -> None:
+    """Reused evidence must name every CSP job that the plan creates."""
+    sys.path.insert(0, str(ROOT / "scripts/ci"))
+    from reuse_tests import SUITES
+
+    names = {group["name"] for group in csp_groups([CSP_SWEEP, "tests/csp/a.spec.ts"])}
+    assert names | {"Frontend Tests"} == set(SUITES["frontend"])

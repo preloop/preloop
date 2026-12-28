@@ -999,6 +999,46 @@ describe('CostView', () => {
     expect(figures.hasAttribute('wrap')).to.be.true;
   });
 
+  it('keeps two members with one name apart in the users tab', async () => {
+    const element = (await fixture(html`<cost-view></cost-view>`)) as CostView;
+    await waitUntil(
+      () => (element as unknown as { loading: boolean }).loading === false
+    );
+    const session = summary.usage_by_session[0];
+    summaryPayload = summary;
+    element['agentOwnerMap'] = new Map([
+      ['agent-a', { key: 'user-a', name: 'Jane Doe' }],
+      ['agent-b', { key: 'user-b', name: 'Jane Doe' }],
+    ]);
+    element['summary'] = {
+      ...summary,
+      usage_by_session: ['agent-a', 'agent-b', 'agent-a'].map(
+        (agent_id, index) => ({
+          ...session,
+          runtime_session_id: `session-${index}`,
+          agent_id,
+          estimated_cost: index + 1,
+        })
+      ),
+      subscription_fees: {
+        total: 7,
+        currency: 'USD',
+        other_currencies: [],
+        unassigned: 0,
+        by_user: [{ user_id: 'user-b', name: 'Jane Doe', amount: 7 }],
+        by_subscription: [],
+        unpriced: [],
+      },
+    } as unknown as (typeof element)['summary'];
+    const rows = element['buildUserGroups']().map(
+      ({ key, name, cost, fees }) => ({ key, name, cost, fees })
+    );
+    expect(rows).to.have.deep.members([
+      { key: 'user-a', name: 'Jane Doe', cost: 4, fees: undefined },
+      { key: 'user-b', name: 'Jane Doe', cost: 2, fees: 7 },
+    ]);
+  });
+
   it('carries the shared range control, restates the window and drops Refresh', async () => {
     const element = (await fixture(html`<cost-view></cost-view>`)) as CostView;
     await waitUntil(

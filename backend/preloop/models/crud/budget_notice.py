@@ -597,7 +597,10 @@ def subject_options(
     if kind == "user":
         stmt = stmt.where(models.User.is_active.is_(True))
     if query:
-        stmt = stmt.where(func.lower(label).contains(query.lower(), autoescape=True))
+        matches = func.lower(label).contains(query.lower(), autoescape=True)
+        if kind == "user":
+            matches |= models.User.username.icontains(query, autoescape=True)
+        stmt = stmt.where(matches)
     return [
         dict(id=str(row[0]), name=row[1])
         for row in db.execute(stmt.order_by(label, model.id).offset(offset).limit(50))

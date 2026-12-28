@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import UUID, uuid4
 
-from sqlalchemy import case, event, false, inspect, or_, select
+from sqlalchemy import case, event, false, func, inspect, or_, select
 from sqlalchemy.orm import Query, Session, load_only
 
 from preloop.models.crud.member_display import member_label
@@ -709,7 +709,8 @@ def roster(db: Session, server: models.MCPServer) -> list[dict[str, Any]]:
     rows = (
         db.query(
             models.User.id,
-            member_label(models.User).label("username"),
+            models.User.username,
+            member_label(models.User).label("display_name"),
             _display_state().label("state"),
             models.UpstreamConnection.last_used_at,
             models.UpstreamConnection.expired_attempts,
@@ -722,12 +723,13 @@ def roster(db: Session, server: models.MCPServer) -> list[dict[str, Any]]:
         .filter(
             models.User.account_id == server.account_id, models.User.is_active.is_(True)
         )
-        .order_by(models.User.username)
+        .order_by(func.lower(member_label(models.User)), models.User.id)
     )
     return [
         {
             "user_id": row.id,
             "username": row.username,
+            "display_name": row.display_name,
             "state": row.state or "disconnected",
             "last_used_at": row.last_used_at,
             "expired_attempts": row.expired_attempts or 0,
@@ -1164,7 +1166,7 @@ def mode_change(db: Session, server_id: UUID, user: models.User) -> dict[str, An
     members = roster(db, server)
     states = {m["user_id"]: m["state"] for m in members}
     for m in members:
-        include("member", m["username"], m["state"], member_id=m["user_id"])
+        include("member", m["display_name"], m["state"], member_id=m["user_id"])
     for machine in machine_roster(db, server, user, include_bindings=True):
         personal = machine["mode"] == "personal"
         include(
