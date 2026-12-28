@@ -21,8 +21,10 @@ from preloop.api.endpoints.gemini_gateway import get_gemini_gateway_auth_context
 from preloop.api.endpoints.openai_gateway import get_model_gateway_auth_context
 from preloop.models.crud import crud_ai_model
 from preloop.models.models.api_usage import ApiUsage
+from preloop.plugins import get_plugin_manager
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.model_gateway_budget import BudgetCheckResult
+from preloop.services.model_gateway_errors import ModelGatewayAPIError
 from preloop.services.openai_gateway import OpenAIGatewayService
 
 COMPLETION = "preloop.services.openai_gateway.litellm.completion"
@@ -332,3 +334,115 @@ def test_streaming_budget_denial_is_json_429_before_stream_opens(
     assert response.headers["x-should-retry"] == "false"
     assert response.json()["error"]["message"] == BUDGET_MESSAGE
     upstream.assert_not_called()
+
+
+ALLOWANCE_MESSAGE = (
+    "Monthly hosted allowance cannot cover this request's worst-case reservation."
+)
+
+
+class _SpentAllowance:
+    """A hosted meter whose account has used its allowance.
+
+    It refuses the way the real one does: before anything is sent, with an
+    error built for the one protocol it knows.
+    """
+
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        """Admit every model; refuse only the hold."""
+        return lambda *args, **kwargs: True
+
+    def prepare(self, db: Any, **kwargs: Any) -> None:
+        """Refuse the hold for a request the allowance cannot cover."""
+        raise ModelGatewayAPIError(
+            provider="openai",
+            status_code=402,
+            message=ALLOWANCE_MESSAGE,
+            code="hosted_credit_exhausted",
+            error_class="upstream_quota_exhausted",
+            terminal=True,
+        )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("router", ["openai", "anthropic", "gemini"])
+def test_meter_refusal_is_402_in_the_shape_of_every_router(
+    app, client, db_session, test_user, monkeypatch, router, stream
+):
+    """A client on any route can read why its call was refused.
+
+    The meter builds one error for every caller. Rendered as it was built, a
+    client of the Anthropic or Gemini route got an OpenAI error object.
+    """
+    manager = get_plugin_manager()
+    original = type(manager).get_service.__get__(manager)
+    monkeypatch.setattr(
+        manager,
+        "get_service",
+        lambda name: _SpentAllowance() if name == "hosted_spend" else original(name),
+    )
+    with patch(COMPLETION) as upstream:
+        response = ROUTERS[router](app, client, db_session, test_user, stream=stream)
+
+    assert response.status_code == 402, response.text
+    body = response.json()
+    if router == "openai":
+        assert body == {
+            "error": {
+                "message": ALLOWANCE_MESSAGE,
+                "type": "api_error",
+                "param": None,
+                "code": "hosted_credit_exhausted",
+            }
+        }
+    elif router == "anthropic":
+        assert body == {
+            "type": "error",
+            "error": {"type": "api_error", "message": ALLOWANCE_MESSAGE},
+        }
+    else:
+        assert body == {
+            "error": {"code": 402, "message": ALLOWANCE_MESSAGE, "status": "UNKNOWN"}
+        }
+    # What decides how the refusal is handled is the same on every route.
+    assert response.headers["x-preloop-error-class"] == "upstream_quota_exhausted"
+    assert response.headers["x-preloop-retry-terminal"] == "true"
+    assert "retry-after" not in response.headers
+    upstream.assert_not_called()
+    rows = (
+        db_session.query(ApiUsage)
+        .filter(ApiUsage.account_id == test_user.account_id)
+        .all()
+    )
+    assert [(row.status_code, row.error_class) for row in rows] == [
+        (402, "upstream_quota_exhausted")
+    ]
+
+
+def test_an_error_keeps_everything_but_its_shape_in_another_protocol():
+    built = ModelGatewayAPIError(
+        provider="openai",
+        status_code=429,
+        message="Held by outstanding calls.",
+        code="hosted_credit_reserved",
+        error_class="hosted_credit_reserved",
+        retry_after_seconds=1,
+    )
+    assert built.for_provider("openai") is built
+    shaped = built.for_provider("anthropic")
+    assert shaped is not built
+    assert shaped.to_payload() == {
+        "type": "error",
+        "error": {"type": "rate_limit_error", "message": "Held by outstanding calls."},
+    }
+    assert built.for_provider("gemini").to_payload()["error"]["status"] == (
+        "RESOURCE_EXHAUSTED"
+    )
+    for name in ("status_code", "message", "code", "error_class", "terminal"):
+        assert getattr(shaped, name) == getattr(built, name)
+    assert shaped.response_headers() == built.response_headers()
+    # A type the caller chose on purpose is not replaced by a default.
+    chosen = ModelGatewayAPIError(
+        provider="openai", status_code=429, message="x", error_type="insufficient_quota"
+    )
+    assert chosen.for_provider("anthropic").error_type == "insufficient_quota"

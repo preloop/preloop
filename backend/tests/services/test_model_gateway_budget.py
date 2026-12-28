@@ -866,3 +866,99 @@ def test_free_preflight_resolves_enforcement_once_only_for_hosted_models(
     result = service.preflight_check(model, {"model": "openai/gpt-5", "input": "Hi"})
     assert result.hard_limit_exceeded is False
     assert resolver.call_count == expected_calls
+
+
+def _trial(db_session, test_user) -> None:
+    """Put the account on a live trial, one day in."""
+    now = datetime.now(timezone.utc)
+    crud_plan.create(
+        db_session,
+        obj_in={
+            "id": "teams",
+            "name": "Teams",
+            "price_monthly": 0.0,
+            "price_annually": 0.0,
+            "is_active": True,
+            "features": {},
+            "is_custom": False,
+        },
+    )
+    crud_subscription.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "plan_id": "teams",
+            "status": "trialing",
+            "current_period_start": now - timedelta(days=1),
+            "current_period_end": now + timedelta(days=13),
+        },
+    )
+
+
+@pytest.mark.parametrize("trial", [False, True])
+@pytest.mark.parametrize("refusing", [True, False])
+def test_hosted_caps_refuse_only_while_refusals_are_on(
+    db_session, test_user, monkeypatch, trial, refusing
+):
+    """While billing only observes, neither cap refuses or reads usage.
+
+    Both caps sum the account's recorded usage for the period, so on the day
+    the hosted switch reaches the gateway they would count everything used
+    while nothing was metered.
+    """
+    from preloop.services import billing_enforcement
+
+    if trial:
+        _trial(db_session, test_user)
+    resolver = Mock(return_value=refusing)
+    monkeypatch.setitem(
+        billing_enforcement.get_plugin_manager()._services,
+        "hosted_refusals",
+        resolver,
+    )
+    model = _hosted_model(db_session, test_user)
+    service = ModelGatewayBudgetService(
+        db_session, ModelGatewayAuthContext(token="test-token", user=test_user)
+    )
+    spend = Mock(return_value=0.0)
+    monkeypatch.setattr(service, "_get_trial_hosted_model_spend", spend)
+
+    result = service.preflight_check(model, {"model": "openai/gpt-5", "input": "Hi"})
+
+    resolver.assert_called_once_with(test_user.account_id)
+    assert result.hard_limit_exceeded is refusing
+    assert spend.call_count == int(refusing)
+    if refusing:
+        assert result.enforcement_reason == (
+            "trial_hosted_model_budget_exceeded"
+            if trial
+            else "free_hosted_model_budget_exceeded"
+        )
+    else:
+        assert result.enforcement_reason is None
+        assert result.trial_hosted_model_limit_usd is None
+
+
+def test_observed_account_with_its_own_model_is_never_asked(
+    db_session, test_user, monkeypatch
+):
+    """The refusal policy is only consulted for a built-in model."""
+    from preloop.services import billing_enforcement
+
+    resolver = Mock(return_value=True)
+    monkeypatch.setitem(
+        billing_enforcement.get_plugin_manager()._services,
+        "hosted_refusals",
+        resolver,
+    )
+    model = _hosted_model(db_session, test_user)
+    model.meta_data = {"pricing": {"price_per_1k": 100.0}}
+    db_session.flush()
+    service = ModelGatewayBudgetService(
+        db_session, ModelGatewayAuthContext(token="test-token", user=test_user)
+    )
+
+    result = service.preflight_check(model, {"model": "openai/gpt-5", "input": "Hi"})
+
+    assert result.hard_limit_exceeded is False
+    resolver.assert_not_called()

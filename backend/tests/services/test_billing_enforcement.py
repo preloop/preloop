@@ -107,3 +107,25 @@ def test_absent_billing_preserves_standalone_operator_concurrency(monkeypatch):
         )
         == 1
     )
+
+
+@pytest.mark.parametrize(
+    "answer,expected",
+    [(None, True), (True, True), (False, False), (RuntimeError("down"), True)],
+)
+def test_hosted_refusals_stay_on_unless_billing_says_otherwise(
+    monkeypatch, answer, expected
+):
+    """No plugin, an older plugin or a failing one keeps refusing, as before."""
+    resolver = None
+    if answer is not None:
+        resolver = Mock(
+            side_effect=answer if isinstance(answer, Exception) else None,
+            return_value=answer,
+        )
+    monkeypatch.setitem(
+        policy.get_plugin_manager()._services, "hosted_refusals", resolver
+    )
+    assert policy.hosted_refusals_active("account") is expected
+    if resolver is not None:
+        resolver.assert_called_once_with("account")

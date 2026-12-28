@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Helm: `environment.hostedMeterObserveOnly`, `environment.hostedMeterRefusalsStart`
+  and `environment.prepaidCreditsEnabled`, for the hosted service. With
+  observe-only on, the hosted caps on built-in models refuse nothing; a billing
+  plugin that publishes the `hosted_refusals` service decides per account.
 - Move flow execution between Kubernetes clusters without a pause. A second
   kubeconfig (`agentExecution.next.kubeconfigKey`) and a list of account ids
   select which new runs start on the second cluster. The list is read at every
@@ -265,6 +269,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Helm: `environment.hosted` now reaches every workload that runs the backend
+  (gateway, workers, scheduler, monitor, chat worker and jobs). It used to be
+  set on the API alone, so the processes that make model calls ran as
+  self-hosted. A deployment that sets it applies its hosted rules there from
+  the next upgrade. Rendering is unchanged while it is unset.
 - New console: what you type into a rule, agent, approval route, budget, server
   connection or the account settings is kept in this browser tab. Escape, a
   click outside, the menu, Back and a refresh keep it, and the form says "Your
@@ -625,6 +634,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A model call that the hosted meter refuses is answered in the error format
+  of the route it came in on. `/anthropic/v1/messages` and the Gemini routes
+  returned an OpenAI error object for it. Status, message and the
+  `x-preloop-error-class` header are the same on every route.
 - **Test as a caller** now shows the saved policy decision even when shared
   sign-in is unverified. Open it above the executor’s rules in **Tools** and
   follow **Review connection in Tools** to check the affected server.

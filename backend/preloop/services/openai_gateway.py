@@ -10746,17 +10746,24 @@ class OpenAIGatewayService:
             from preloop.plugins import get_plugin_manager
 
             meter = get_plugin_manager().get_service("hosted_spend")
-            reservation = (
-                meter.prepare(
-                    self.db,
-                    account_id=self.auth_context.account_id,
-                    model=ai_model,
-                    kwargs=kwargs,
-                    owns_session=self._owns_db_session,
+            try:
+                reservation = (
+                    meter.prepare(
+                        self.db,
+                        account_id=self.auth_context.account_id,
+                        model=ai_model,
+                        kwargs=kwargs,
+                        owns_session=self._owns_db_session,
+                    )
+                    if meter is not None
+                    else None
                 )
-                if meter is not None
-                else None
-            )
+            except ModelGatewayAPIError as exc:
+                # The meter does not know which protocol the client speaks.
+                refusal = exc.for_provider(provider)
+                if refusal is exc:
+                    raise
+                raise refusal from exc
             self._bind_agent_hosted_call(ai_model, reservation)
             if reservation is not None:
                 return reservation.invoke(_completion, stream=stream)
