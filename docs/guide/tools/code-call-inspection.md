@@ -45,7 +45,11 @@ can enable it with `custom_config: {code_inspection: fetch}`.
    paste a script without secrets, then select **Test saved rules**.
    Unsaved edits are excluded. The preview sends the source to Preloop for
    evaluation without executing it, contacting the provider or opening an approval.
-4. Check the matched rule, tool sets and configured provider identity. The
+4. Compare **Policy decision** with **Overall result**. An access rule can
+   allow a script even when Preloop cannot verify the server’s shared sign-in.
+   In that case, choose **Review connection in Tools** to open the server in
+   another tab, or ask your administrator to check the connection.
+5. Check the matched rule, tool sets and configured provider identity. The
    provider may still reject a credential or request at runtime. Data policies
    can hide request details. Try **Unknown method** and verify that the
    decision is as restrictive as you intended.
