@@ -111,6 +111,11 @@ _SERVER_ADDRESS = frozenset({"url"})
 _ORIGIN = re.compile(r"(?is)^\s*([a-z][a-z0-9+.-]{1,30}://[^/?#\s]+)[/?#].+")
 _URL = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{1,30}://[^\s\"'<>`\\]+")
 _USERINFO = re.compile(r"(?<=://)[^/?#@\s]+@")
+# The same with a password in it, which is the only part code may not carry.
+_PASSWORD = re.compile(r"(?<=://)[^/?#@\s:]*:[^/?#@\s]+@")
+_HEX = re.compile(r"[0-9a-fA-F]+")
+# ``sha512-...`` as lock files write it.
+_CHECKSUM = re.compile(r"(?i)sha(?:1|224|256|384|512)-")
 _PAIR = re.compile(r"([?&#;][^=&#;]*=)[^&#;]*")
 # A named secret written into text: ``PGPASSWORD=...``, ``password: ...``,
 # ``X-Api-Key: ...``. The name stays and the value is hidden. Every repeat is
@@ -187,7 +192,17 @@ def _address(match: re.Match[str]) -> str:
     return head + tail
 
 
-def scan_text(text: str, *, named: bool = True) -> str:
+def _login(match: re.Match[str]) -> str:
+    """Hide a password written into a web address, and nothing else of it."""
+    return _PASSWORD.sub(MASK + "@", match[0])
+
+
+def _digest(run: str) -> bool:
+    """Tell a commit id or a checksum from other long random strings."""
+    return bool(_HEX.fullmatch(run) or _CHECKSUM.match(run))
+
+
+def scan_text(text: str, *, code: bool = False) -> str:
     """Mask known token shapes, private key blocks and long random strings.
 
     Also hidden: the user part and the parameter values of every web
@@ -195,20 +210,27 @@ def scan_text(text: str, *, named: bool = True) -> str:
 
     Args:
         text: What to scan.
-        named: Also hide whatever follows the name of a secret. Source code
-            names secrets all the time without holding one, so a scan of
-            code turns this off and looks at the value instead.
+        code: The text is source code or a file of a repository. Code names
+            secrets all the time without holding one, links pages with
+            parameters, and pins commits and checksums. So here a name
+            alone hides nothing, an address loses only a password written
+            into it, and a commit id or a labelled checksum stays. Token
+            shapes, key blocks and other long random strings are hidden as
+            everywhere.
     """
     if len(text) < 8:
         return text
     cleaned = _PRIVATE_KEY.sub(MASK, text)
     cleaned = scrub_secrets(cleaned) or ""
     cleaned = _SHAPES.sub(MASK, cleaned)
-    cleaned = _URL.sub(_address, cleaned)
-    if named:
+    cleaned = _URL.sub(_login if code else _address, cleaned)
+    if not code:
         cleaned = _ASSIGNED.sub(rf"\g<name>{MASK}", cleaned)
     cleaned = _COMMAND_USER.sub(rf"\1\2{MASK}", cleaned)
-    return _RUN.sub(lambda m: MASK if _random(m[0]) else m[0], cleaned)
+    return _RUN.sub(
+        lambda m: MASK if _random(m[0]) and not (code and _digest(m[0])) else m[0],
+        cleaned,
+    )
 
 
 def _name(key: Any) -> str:

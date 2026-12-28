@@ -129,7 +129,10 @@ export function repositoryOf(row: Pick<Proposal, 'repository'>): string {
 
 /** A GitHub account name that is safe to show and to put in an address. */
 export const githubName = (name: string | null | undefined): string =>
-  /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(name ?? '') ? name! : '';
+  /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(name ?? '') &&
+  !name!.includes('--')
+    ? name!
+    : '';
 
 /** The header a tab proves itself with while GitHub waits for a code. */
 export const TAB_KEY_HEADER = 'X-Contribution-Secret';

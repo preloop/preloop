@@ -99,7 +99,11 @@ describe('Private contribution review and verified receipts', () => {
     data: Record<string, unknown>
   ): Pick<Proposal, 'publish_as' | 'account'> => {
     const typed = String(data.login ?? before ?? '');
-    const name = /^[A-Za-z0-9-]{1,39}$/.test(typed) ? typed : null;
+    const name =
+      /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(typed) &&
+      !typed.includes('--')
+        ? typed
+        : null;
     const changed =
       !!before &&
       !!name &&
@@ -1263,6 +1267,8 @@ describe('Private contribution review and verified receipts', () => {
       expect(said(el)).to.contain('recorded in this account’s audit log');
       for (const [typed, sent] of [
         ['not a name', 'not a name'],
+        ['octo-', 'octo-'],
+        ['octo--new', 'octo--new'],
         ['@octo-new', 'octo-new'],
       ]) {
         name(el).value = typed;

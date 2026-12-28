@@ -194,6 +194,18 @@ def test_a_failure_while_the_token_is_held_reports_nothing_of_it(
         assert secret not in sent
 
 
+def test_requests_to_github_use_no_proxy_setting_of_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's authorisation travels on a connection this server opened."""
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://proxy.invalid:3128")
+    with contribution_app.client() as http:
+        assert http._trust_env is False and http.follow_redirects is False
+        # No route through a proxy was set up for any address.
+        assert not http._mounts
+
+
 def test_error_reports_are_scrubbed_at_every_depth() -> None:
     """A credential inside a dictionary in a local variable is not reported."""
     reports = Reports(before_send=sentry_before_send, event_scrubber=event_scrubber())
@@ -240,7 +252,7 @@ def test_github_naming_another_account_publishes_nothing(case: Case) -> None:
 
 def test_a_review_without_a_github_name_cannot_be_approved(case: Case) -> None:
     """Who publishes is part of the signed review, for a pull request too."""
-    for name in ("", "not a name", "-dash", "double--dash", "x" * 40):
+    for name in ("", "not a name", "-dash", "dash-", "double--dash", "x" * 40):
         blank = case.draft(kind="issue", via="person", login=name)
         assert blank["publish_as"] is None
         case.confirm(blank, 422)
@@ -418,6 +430,33 @@ def test_nothing_found_has_its_own_reason(case: Case) -> None:
     assert failed["status"] == "failed" and failed["url"] is None
     assert failed["refusal"] == {"reason": "not_found"}
     assert failed["posted_url"] is None and not github.issues
+    # Nothing was published: no place in the week is taken, and it is not
+    # the account of the person's last publication.
+    fx = case.fx
+    week = datetime.now(UTC) - timedelta(days=7)
+    assert case.row(failed).published_at is None
+    assert journal.issues_published(fx.db, fx.user, week) == 0
+    assert journal.last_identity(fx.db, fx.user) is None
+    # What GitHub did open and no longer shows was published all the same.
+    github.crash.clear()
+    opened = case.published("issue", title="Another request")
+    assert opened["status"] == "opened"
+    row = case.row(opened)
+    del github.issues[opened["number"]]
+    row.status, row.result = (
+        runs.PENDING,
+        {
+            key: value
+            for key, value in {**row.result, "created": opened["number"]}.items()
+            if key not in ("forge_sequence", "forge_state", "number", "verified")
+        },
+    )
+    journal.save(fx.db, row)
+    fx.db.commit()
+    gone = case.later(opened)
+    assert gone["refusal"] == {"reason": "not_found"}
+    assert journal.issues_published(fx.db, fx.user, week) == 1
+    assert journal.last_identity(fx.db, fx.user) == (4242, LOGIN)
 
 
 def test_a_fast_server_clock_still_finds_a_lost_answer(case: Case) -> None:
@@ -947,6 +986,14 @@ def test_added_lines_are_scanned_like_public_text(line: str) -> None:
         "api_key = os.environ['OPENAI_API_KEY']",
         "headers = {'Authorization': f'Bearer {self.token_value}'}",
         "lock = threading.local()",
+        "docs = 'https://docs.example.com/guide?tab=python&version=2#install'",
+        "See https://github.com/preloop/preloop/blob/main/README.md#quick-start",
+        "ref: 9f2c1e7a4b6d8035c1a2e4f60718293a4b5c6d7e",
+        '"integrity": "sha512-'
+        + "Qm9yZWQgYnV0IGhhcm1sZXNzIGNoZWNrc3VtIGJ5dGVz" * 2
+        + '=="',
+        "    --hash=sha256:" + "0123456789abcdef" * 4,
+        "clone = 'ssh://git@github.com/preloop/preloop.git'",
         "host = '127.0.0.1'",
         "mail = 'person@example.com'",
         "import '@shoelace-style/shoelace/dist/components/button/button.js';",

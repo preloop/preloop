@@ -175,15 +175,17 @@ def blocked(text: str) -> list[Finding]:
 def leaks(text: str) -> bool:
     """Whether lines a change adds to a file carry a secret or a private place.
 
-    The scan of public text runs here too, except that naming a secret is
-    not enough in code: a value has to be written out after the name. A
-    private network address, a host name that only resolves inside a
-    network and an email address outside the example domains count as well.
+    The scan of public text runs here too, in the form it has for code:
+    naming a secret is not enough, a value has to be written out after the
+    name, and a link with parameters, a commit id or a labelled checksum is
+    not a secret. A private network address, a host name that only resolves
+    inside a network and an email address outside the example domains count
+    as well.
 
     Args:
         text: The path and the added lines, look-alike letters made plain.
     """
-    if scan_text(text, named=False) != text or _CODE_CREDENTIAL.search(text):
+    if scan_text(text, code=True) != text or _CODE_CREDENTIAL.search(text):
         return True
     for match in _CODE_ASSIGNED.finditer(text):
         value = match["quoted"] or match["bare"]
@@ -192,7 +194,12 @@ def leaks(text: str) -> bool:
     return bool(
         _PRIVATE_NETWORK.search(text)
         or _INTERNAL_HOST.search(text)
-        or any(not _EXAMPLE_MAIL.fullmatch(m[1]) for m in _MAIL.finditer(text))
+        or any(
+            not _EXAMPLE_MAIL.fullmatch(m[1])
+            # ``git@host`` is how a repository is addressed, not a person.
+            and not m[0].startswith("git@")
+            for m in _MAIL.finditer(text)
+        )
     )
 
 

@@ -54,7 +54,8 @@ ACCOUNT = "Confirm that you publish under another GitHub account than before."
 DRAFTS = "You started twenty drafts today. Try again tomorrow."
 EMPTY = "Write a title and a description."
 # A GitHub login: letters, digits and single hyphens, at most 39 characters.
-_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+# A GitHub account name: letters, digits and single hyphens inside it.
+_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 # A link longer than this is cut off by some browsers and by GitHub.
 MAX_LINK = 6000
 MISSING = "This draft belongs to another person or an account you left."

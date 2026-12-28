@@ -380,7 +380,13 @@ def reconcile(
                 # Either what is public is not what was approved, or nothing
                 # was found. Each has its own words, and nothing is sent again.
                 row.status = "failed"
-                row.result = {**row.result, "refusal": {"reason": source}}
+                result = {**row.result, "refusal": {"reason": source}}
+                if source == NOT_FOUND and "created" not in result:
+                    # GitHub never named anything it opened, so nothing was
+                    # published: it takes no place in the week and is not
+                    # the account of the person's last publication.
+                    result.pop("published_at", None)
+                row.result = result
                 contribution.save(db, row)
                 runs.audit(db, row, "failed", reason=source)
                 db.commit()
