@@ -51,6 +51,22 @@ describe('flowExecutionActions', () => {
     }
   });
 
+  it('links to the parent flow using the list or detail binding', () => {
+    for (const [binding, page] of [
+      [{ agent_type: 'mcp_code' }, 'code-flows'],
+      [{ trigger_event_details: { _code_flow_revision: 3 } }, 'code-flows'],
+      [{ agent_type: 'claude' }, 'flows'],
+    ] as const) {
+      const actions = flowExecutionActions(
+        { id: 'run', flow_id: 'flow/1', status: 'FAILED', ...binding },
+        { ...ctx, includeViewFlow: true }
+      );
+      expect(actions.find((item) => item.id === 'view-flow')?.href).to.equal(
+        `/console/${page}/flow%2F1`
+      );
+    }
+  });
+
   it('offers Retry run on a failed run, and no cancel', () => {
     for (const status of [
       'FAILED',

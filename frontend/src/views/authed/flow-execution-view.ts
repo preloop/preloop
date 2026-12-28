@@ -108,6 +108,7 @@ import { RUNNING_STATUSES, executionDurationText } from '../../utils/execution';
 import { actionsFor } from '../../actions';
 import {
   canRetryExecution,
+  executionFlowUrl,
   isManualRepair,
 } from '../../actions/flow-execution-actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
@@ -6906,8 +6907,7 @@ ${execution.resolved_input_prompt}</pre>
           </div>`
         : nothing
     }`;
-    const flowStep = html`<a
-        href=${consoleHref(`/console/flows/${execution.flow_id}`)}
+    const flowStep = html`<a href=${consoleHref(executionFlowUrl(execution))}
         >${flowName}</a
       >${
         execution.runner && execution.runner.kind !== 'unknown'
@@ -7046,7 +7046,7 @@ ${execution.resolved_input_prompt}</pre>
       .signinHref=${this.trackerRepairHref(execution)}
       .trackerReturn=${this.trackerReturn}
       .ruleHref=${consoleHref('/console/rules')}
-      .flowEditHref=${consoleHref(`/console/flows/${execution.flow_id}?edit=true`)}
+      .flowEditHref=${consoleHref(`${executionFlowUrl(execution)}?edit=true`)}
       ?open=${this.repairOpen && this.canGuideRepair(execution)}
       @repair-close=${() => {
         this.repairOpen = false;

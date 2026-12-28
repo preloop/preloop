@@ -15,6 +15,7 @@ import {
   runCause,
   failureCategoryTooltip,
 } from '../utils/failure-category';
+import { flowDetailUrl } from './flow-actions';
 import { defineActions, type ActionContext } from './registry';
 
 /**
@@ -201,6 +202,15 @@ function isCodeExecution(execution: FlowExecutionActionResource): boolean {
       Number.isSafeInteger(revision) &&
       revision > 0)
   );
+}
+
+export function executionFlowUrl(
+  execution: FlowExecutionActionResource
+): string {
+  return flowDetailUrl({
+    id: execution.flow_id || '',
+    agent_type: isCodeExecution(execution) ? 'mcp_code' : undefined,
+  });
 }
 
 export function canRetryExecution(
@@ -411,9 +421,7 @@ export function flowExecutionActions(
             label: 'View flow',
             icon: 'diagram-3',
             available: (item) => Boolean(item.flow_id),
-            href: `/console/flows/${encodeURIComponent(
-              execution.flow_id || ''
-            )}`,
+            href: executionFlowUrl(execution),
           }
         : null,
       // Stopping a run destroys work in progress, so it is destructive and
