@@ -133,6 +133,7 @@ import {
 } from '../../../utils/view-mode';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import { consoleDialogStyles } from '../../../styles/console-dialog';
+import '../../../components/allowance-notice';
 import '../../../components/view-header';
 
 function modelCatalogueSnapshot(models: AIModel[]): AIModel[] {
@@ -1450,6 +1451,7 @@ export class AIModelsView extends LitElement {
       <div class="column-layout narrow">
         <div class="main-column">
           <div class="page">
+            <allowance-notice></allowance-notice>
             ${
               this.additionalModelsWarning
                 ? html`<sl-alert

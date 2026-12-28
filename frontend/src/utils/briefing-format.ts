@@ -391,7 +391,7 @@ function refusalText(reason: string | undefined): string {
     case 'limit_budget':
       return 'a budget was reached';
     case 'limit_hosted':
-      return 'the limit for hosted models was reached';
+      return 'the allowance for built-in models was used';
     case 'limit_unpriced':
       return 'a budget needs a price for the model';
     default:

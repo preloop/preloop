@@ -53,6 +53,7 @@ import {
   type ListAnchor,
 } from '../../components/console-windowed-list';
 import '../../components/console-windowed-list';
+import '../../components/allowance-notice';
 import '../../components/view-header';
 import { accountAliases } from '../../components/add-model';
 import { modelAccess } from '../../components/model-access';
@@ -1790,6 +1791,7 @@ export class ModelDirectory extends LitElement {
             </nav></view-header
           >`
     }
+    ${this.embedded ? nothing : html`<allowance-notice></allowance-notice>`}
     ${!this.embedded && !empty ? this.toolbar(count) : nothing}
     ${
       this.message

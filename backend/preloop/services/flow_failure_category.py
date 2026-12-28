@@ -98,7 +98,8 @@ it*, not about severity:
     gateway budget hard limit (the gateway's ``429`` budget denial, #1447).
     The gateway refuses further model requests once the limit is reached and
     the run ends here. Unlike ``provider_billing`` (the upstream says "pay us"), this
-    is the account's own per-run cap doing its job.
+    is the account's own per-run cap doing its job. An account that used its
+    allowance for built-in models is stored here too.
 ``model_stream_idle``
     The execution exceeded its wall-clock budget while the model stream was
     silent: the harness hit its stream idle timeout, reconnected, and the
@@ -460,6 +461,40 @@ _MODEL_AUTH_RE = re.compile(
     r"|invalid api key|incorrect api key",
     re.IGNORECASE,
 )
+# "The monthly allowance for built-in models cannot cover this request: ..."
+# The gateway's own refusal once an account's allowance is used. It carries
+# HTTP 402 like a provider's, but no provider asked for money, so it is matched
+# before the repeated-failure and provider billing rules. The amount or date
+# after it is part of the match, so that source code and prose which only
+# mention the sentence are not taken for a refusal.
+_ALLOWANCE_CORE = (
+    r"for built-in models cannot cover this request"
+    r"(?:: \$[\d.,]+ of \$|\. The allowance renews on \d)"
+)
+ALLOWANCE_USED_PATTERN = rf"{_ALLOWANCE_CORE}|hosted_credit_exhausted"
+_ALLOWANCE_USED_RE = re.compile(ALLOWANCE_USED_PATTERN, re.IGNORECASE)
+# The whole refusal as the gateway writes it.
+_ALLOWANCE_REFUSAL_RE = re.compile(
+    rf"The [\w -]{{3,60}} {_ALLOWANCE_CORE}" r"[^\"\\\n]{0,800}"
+)
+
+
+def allowance_refusal(text: Optional[str]) -> Optional[str]:
+    """Return the last allowance refusal in a text, whole, or None.
+
+    It names the renewal date and how to continue, so whoever reports the
+    failure shows it instead of the HTTP status it travelled with.
+
+    Args:
+        text: A log or an error detail.
+
+    Returns:
+        The refusal, or None when the text has none.
+    """
+    found = _ALLOWANCE_REFUSAL_RE.findall(text or "")
+    return found[-1].strip() if found else None
+
+
 # 'insufficient_quota', 'exceeded your current quota', 'credit balance',
 # 'AI_APICallError: Insufficient Balance' (deepseek, HTTP 402). A refusal on
 # money is not a hiccup: it identifies the failing layer whatever else the
@@ -798,6 +833,7 @@ _STRUCTURAL_MESSAGE_RULES = (
     (_RESULT_SELECTION_FAILED_RE, FAILURE_CATEGORY_RESULT_SELECTION_FAILED),
     (_AGENT_NO_PROGRESS_RE, FAILURE_CATEGORY_AGENT_NO_PROGRESS),
     (_HOSTED_TARIFF_RE, FAILURE_CATEGORY_MODEL_CONFIG),
+    (_ALLOWANCE_USED_RE, FAILURE_CATEGORY_BUDGET_EXCEEDED),
     (_REPEATED_UPSTREAM_FAILURE_RE, FAILURE_CATEGORY_REPEATED_UPSTREAM_FAILURE),
     (_DEFAULT_LIMIT_RE, FAILURE_CATEGORY_DEFAULT_LIMIT_REACHED),
     (_EXECUTION_BUDGET_RE, FAILURE_CATEGORY_BUDGET_EXCEEDED),

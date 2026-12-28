@@ -689,9 +689,9 @@ TURN_FAILURES = {
         "Preloop agent. Ask again in a few minutes."
     ),
     "allowance": (
-        "The account allowance and any prepaid credit cannot cover this turn. Add "
-        "credit and ask again, or set your own model in Models and start a new "
-        "conversation."
+        "The allowance for built-in models cannot cover this turn. Built-in "
+        "allowance in Spend shows when it renews and how to add credit. To "
+        "continue now, set your own model in Models and start a new conversation."
     ),
     "budget": (
         "A budget on this account stopped this turn. An account admin can review "

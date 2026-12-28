@@ -24,6 +24,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
+from preloop.services.flow_failure_category import allowance_refusal
 from preloop.services.upstream_errors import (
     classify_recorded_error,
     is_terminal_error_class,
@@ -712,6 +713,12 @@ def analyze_agent_failure(logs_text: str) -> AgentFailureAnalysis:
     prompt_failure = _scan_prompt_delivery_failure(logs_text)
     if prompt_failure is not None:
         return prompt_failure
+
+    # The account's allowance is used. The gateway's own sentence says when it
+    # renews and how to continue; its HTTP 402 would read as the provider's.
+    refused = allowance_refusal(logs_text)
+    if refused is not None:
+        return AgentFailureAnalysis(message=scrub_secrets(refused) or "")
 
     # The gateway's breaker (#1336) stopped the run after identical failing
     # calls. Its sentence names the HTTP status it saw, which must not read as

@@ -113,6 +113,7 @@ import '../../components/preloop-invite-dialog';
 import '../../components/preloop-flow-form';
 import '../../components/add-ai-model-modal';
 import '../../components/preloop-deploy-wizard';
+import '../../components/allowance-notice';
 import '../../components/next-steps-card';
 import { confirmDialog } from '../../components/confirm-dialog';
 import {
@@ -6506,6 +6507,7 @@ export class DashboardView extends AuthedElement {
         </span>
       </view-header>
       <div class="extra-wide" style="margin-bottom: var(--sl-spacing-large);">
+        <allowance-notice></allowance-notice>
         ${
           this.error
             ? html`<sl-alert variant="danger" open>${this.error}</sl-alert>`
