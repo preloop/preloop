@@ -1,6 +1,7 @@
 """Core stays compatible with absent and older billing plugins."""
 
 from types import SimpleNamespace
+from datetime import datetime, timezone
 from unittest.mock import Mock
 
 import pytest
@@ -127,5 +128,38 @@ def test_hosted_refusals_stay_on_unless_billing_says_otherwise(
         policy.get_plugin_manager()._services, "hosted_refusals", resolver
     )
     assert policy.hosted_refusals_active("account") is expected
+    if resolver is not None:
+        resolver.assert_called_once_with("account")
+
+
+@pytest.mark.parametrize(
+    "answer,expected",
+    [
+        (None, None),
+        (
+            datetime(2027, 1, 15, tzinfo=timezone.utc),
+            datetime(2027, 1, 15, tzinfo=timezone.utc),
+        ),
+        (datetime(2027, 1, 15), datetime(2027, 1, 15, tzinfo=timezone.utc)),
+        ("2027-01-15", None),
+        (False, None),
+        (RuntimeError("down"), None),
+    ],
+    ids=["no plugin", "a day", "a day without a zone", "text", "no day", "failing"],
+)
+def test_the_day_refusals_began_is_known_only_when_billing_names_one(
+    monkeypatch, answer, expected
+):
+    """Without a day from billing, a cap counts exactly as it did before."""
+    resolver = None
+    if answer is not None:
+        resolver = Mock(
+            side_effect=answer if isinstance(answer, Exception) else None,
+            return_value=answer,
+        )
+    monkeypatch.setitem(
+        policy.get_plugin_manager()._services, "hosted_refusals_since", resolver
+    )
+    assert policy.hosted_refusals_since("account") == expected
     if resolver is not None:
         resolver.assert_called_once_with("account")

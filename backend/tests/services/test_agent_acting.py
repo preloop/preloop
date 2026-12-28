@@ -17,6 +17,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import httpx
@@ -1478,6 +1479,58 @@ def test_reading_on_a_built_in_model_goes_through_the_allowance_meter(
     assert ledger.day_totals(
         desk.rig.db, desk.rig.user.account_id, desk.rig.user.id
     ) == (Decimal("0.05"), 0)
+
+
+def test_no_reading_is_made_when_the_allowance_cannot_hold_its_turn(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reading whose turn would be refused for the allowance costs nothing."""
+    from preloop.plugins import get_plugin_manager
+    from preloop.services import model_gateway_budget_enforcer as enforcer
+
+    _flow(desk.rig)
+    seen = _reader(monkeypatch, {"kind": "question", "changes": []})
+    monkeypatch.setattr(enforcer, "uses_agent_hosted_tariff", lambda model: True)
+    monkeypatch.setattr(enforcer, "maximum_agent_cost", lambda *a, **k: Decimal("0.05"))
+    asked: list[tuple[Any, Any, Decimal]] = []
+
+    class Asking(Meter):
+        """A meter that can say whether the allowance has room."""
+
+        room = False
+
+        def has_room(
+            self, db: Any, *, account_id: Any, model: Any, amount: Decimal
+        ) -> bool:
+            """Record what core asked for and answer as the test set it."""
+            asked.append((account_id, model.id, amount))
+            return self.room
+
+    meter = Asking()
+    monkeypatch.setattr(
+        get_plugin_manager(), "get_service", {"hosted_spend": meter}.get
+    )
+
+    def day() -> tuple[Decimal, Decimal]:
+        return ledger.day_totals(
+            desk.rig.db, desk.rig.user.account_id, desk.rig.user.id
+        )
+
+    # No room for the reading and the request that would answer: nothing is
+    # sent, held or counted for the reading.
+    desk.open("Please pause the Review flow.")
+    assert seen == [] and meter.prepared == [] and not desk.usage()
+    assert day() == (0, 0)
+    # Core asked once, for the reading and the turn's first request together.
+    assert asked == [(desk.rig.user.account_id, desk.rig.model.id, Decimal("0.05") * 2)]
+    # With room the message is read, through the meter.
+    meter.room = True
+    desk.say("Please resume the Review flow.")
+    assert len(seen) == 1 and len(meter.prepared) == 1 and len(asked) == 2
+    # A meter that cannot answer leaves reading as it was.
+    monkeypatch.setattr(meter, "has_room", Mock(side_effect=RuntimeError("away")))
+    desk.say("Please pause the Review flow.")
+    assert len(seen) == 2 and len(meter.prepared) == 2
 
 
 @pytest.mark.parametrize(

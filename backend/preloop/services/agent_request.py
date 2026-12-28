@@ -180,6 +180,26 @@ def prompt(text: str) -> list[dict[str, str]]:
     ]
 
 
+def maximum(model: models.AIModel, text: str) -> Decimal:
+    """Bound what reading this message can cost on a deployment's model.
+
+    Args:
+        model: A model the deployment pays for.
+        text: The message.
+
+    Returns:
+        The most the one request can cost, in USD.
+
+    Raises:
+        ValueError: The model has no usable price.
+    """
+    from preloop.services.model_gateway_budget_enforcer import maximum_agent_cost
+
+    return maximum_agent_cost(
+        model, {"max_tokens": MAX_OUTPUT_TOKENS, "messages": prompt(text)}
+    )
+
+
 def content_allowed(
     db: Session,
     user: models.User,

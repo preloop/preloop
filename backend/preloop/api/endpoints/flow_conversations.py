@@ -295,6 +295,9 @@ def read_request(
     if not agent.has_room(db, user, existing, state, text):
         # The send is refused for the day's amount. It costs no reading.
         return None
+    if not agent.allowance_has_room(db, user, existing, state, text):
+        # The send would be refused for the allowance. It costs no reading.
+        return None
     try:
         if agent.fixed_intent(db, user, text):
             return None

@@ -1,5 +1,6 @@
 """Owner-only admission shared by the console, controller, MCP and gateway."""
 
+import logging
 import os
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
@@ -37,6 +38,8 @@ from preloop.services.model_runtime_resolver import effective_gateway_alias
 from preloop.tools.builtin_defs import COMPANIONS, FIND_OPERATIONS
 from preloop.utils.permissions import user_holds_permission
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 TOOLS = ("preloop_find_operations", "preloop_call", "preloop_code_mode")
 AGENT = "preloop_agent"
@@ -668,6 +671,38 @@ def reachable(state: dict[str, Any]) -> bool:
     return bool(state["available"] or state["reason"] == "daily_cap")
 
 
+def _next_request_cost(
+    db: Session,
+    user: models.User,
+    row: models.FlowConversation | None,
+    model: models.AIModel,
+    text: str,
+) -> Decimal:
+    """Bound the request that carries this message.
+
+    Args:
+        db: Database session.
+        user: The person who sends the message.
+        row: Its conversation, or None for a new one.
+        model: The model that answers.
+        text: The message.
+
+    Returns:
+        The most that request can cost, in USD.
+
+    Raises:
+        ValueError: The model has no usable price.
+    """
+    needed = _opening_cost(db, user, model, text)
+    last = agent_reservation.last_maximum(db, row) if row and row.turns else None
+    if row and last is not None:
+        turn = flow_conversation.messages(db, row.id, after=row.turns - 1, limit=1)
+        added = "".join(message.answer for message in turn) + text
+        more = _opening_cost(db, user, model, added) - _opening_cost(db, user, model)
+        needed = max(needed, last + more)
+    return needed
+
+
 def _short_of(
     db: Session,
     user: models.User,
@@ -686,13 +721,7 @@ def _short_of(
     model = crud_ai_model.get(db, id=state["model_id"])
     if model is None:
         return None
-    needed = _opening_cost(db, user, model, text)
-    last = agent_reservation.last_maximum(db, row) if row and row.turns else None
-    if row and last is not None:
-        turn = flow_conversation.messages(db, row.id, after=row.turns - 1, limit=1)
-        added = "".join(message.answer for message in turn) + text
-        more = _opening_cost(db, user, model, added) - _opening_cost(db, user, model)
-        needed = max(needed, last + more)
+    needed = _next_request_cost(db, user, row, model, text)
     if needed <= state["remaining_usd"]:
         return None
     fits = state["spent_usd"] + needed <= state["daily_usd"]
@@ -708,6 +737,56 @@ def has_room(
 ) -> bool:
     """Whether the day can hold the first request for this message."""
     return _short_of(db, user, row, state, text) is None
+
+
+def allowance_has_room(
+    db: Session,
+    user: models.User,
+    row: models.FlowConversation | None,
+    state: dict[str, Any],
+    text: str,
+) -> bool:
+    """Whether a metered allowance can hold a reading and its turn's request.
+
+    A message is read before its turn is admitted, and the reading is paid
+    for. Where a deployment meters its built-in models against an allowance,
+    a reading whose turn is then refused for that allowance would be charged
+    for nothing. The metering service is asked first, when it can answer.
+    Its answer is a snapshot: the turn's own reservation stays the authority.
+
+    Args:
+        db: Database session.
+        user: The person who sends the message.
+        row: Its conversation, or None for a new one.
+        state: The person's eligibility, as ``eligibility`` returned it.
+        text: The message.
+
+    Returns:
+        False only when the metering service says the allowance cannot hold
+        both requests. True for a model it does not meter, without such a
+        service, and when the amount cannot be worked out (the send reports
+        that itself).
+    """
+    from preloop.plugins import get_plugin_manager
+    from preloop.services import agent_request
+    from preloop.services.model_gateway_budget_enforcer import (
+        uses_agent_hosted_tariff,
+    )
+
+    model = crud_ai_model.get(db, id=state["model_id"]) if state["model_id"] else None
+    if model is None or not uses_agent_hosted_tariff(model):
+        return True
+    ask = getattr(get_plugin_manager().get_service("hosted_spend"), "has_room", None)
+    if not callable(ask):
+        return True
+    try:
+        needed = _next_request_cost(db, user, row, model, text)
+        needed += agent_request.maximum(model, text)
+        return bool(ask(db, account_id=user.account_id, model=model, amount=needed))
+    except Exception:  # noqa: BLE001 - no answer changes nothing
+        # No exception text: it could contain connection details.
+        logger.info("Allowance room could not be asked; the message is read")
+        return True
 
 
 def require_room(

@@ -272,6 +272,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `environment.prepaidCreditsEnabled`, for the hosted service. With
   observe-only on, the hosted caps on built-in models refuse nothing; a billing
   plugin that publishes the `hosted_refusals` service decides per account.
+- The hosted caps on built-in models count use from the day refusals began,
+  when a billing plugin names that day through the `hosted_refusals_since`
+  service. What an account used while nothing was refused is not held against
+  it. Without the service, or before the day, the caps count as before.
+- The Preloop agent does not read a message with a model when a metered
+  allowance for built-in models cannot hold the reading and the request that
+  would answer it, so a turn that would be refused costs nothing. This needs a
+  metering plugin that answers `has_room`; without one nothing changes.
 
 ### Changed
 

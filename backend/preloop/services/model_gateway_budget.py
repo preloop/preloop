@@ -20,6 +20,7 @@ from preloop.models.crud.entitlement import is_live_trial
 from preloop.services.billing_enforcement import (
     entitlements_enforced,
     hosted_refusals_active,
+    hosted_refusals_since,
 )
 from preloop.models.crud.plan import subscription as crud_subscription
 from preloop.models.models.ai_model import AIModel
@@ -428,6 +429,20 @@ class ModelGatewayBudgetService:
     def _get_trial_hosted_model_spend(
         self, *, account_id: str, start: datetime, end: datetime
     ) -> float:
+        """Sum what the account used on built-in models inside a cap's window.
+
+        The window never opens before the day refusals began: use from the
+        time nothing was refused is not held against the account.
+
+        Args:
+            account_id: The account whose use is summed.
+            start: Inclusive start of the cap's window.
+            end: Exclusive end of the cap's window.
+
+        Returns:
+            The estimated cost, in USD, of the counted use.
+        """
+        start = self._counted_from(start, end, hosted_refusals_since(account_id))
         hosted_model_ids = {
             str(model.id)
             for model in crud_ai_model.get_all_for_account(
@@ -451,6 +466,33 @@ class ModelGatewayBudgetService:
             limit=None,
         )
         return float(sum(float(row.get("estimated_cost") or 0.0) for row in usage_rows))
+
+    @staticmethod
+    def _counted_from(
+        start: datetime, end: datetime, since: Optional[datetime]
+    ) -> datetime:
+        """Move a window's start up to the day refusals began.
+
+        Args:
+            start: Inclusive start of the cap's window.
+            end: Exclusive end of the cap's window.
+            since: First counted instant, or None when no day is set.
+
+        Returns:
+            ``since`` when it falls inside the window, else ``start``. A day
+            that has not come leaves the window as it was.
+        """
+        if since is None:
+            return start
+
+        def aware(value: datetime) -> datetime:
+            return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+        # A window can end later than now, a day that has come cannot.
+        latest = min(aware(end), datetime.now(timezone.utc))
+        if aware(start) < since <= latest:
+            return since
+        return start
 
     @staticmethod
     def _is_built_in_hosted_model(ai_model: AIModel) -> bool:
