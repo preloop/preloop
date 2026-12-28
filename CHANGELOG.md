@@ -1434,6 +1434,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Error reports no longer contain sign-ins. Session tokens, API keys, gateway and
+  flow tokens, and the values of `Authorization`, `Cookie` and `X-*` credential
+  headers are removed from every part of a report, whatever name they are stored
+  under. Local variables and all other fields are still reported.
 - A tool of an agent or an MCP server that is itself named `ask_user` is an
   approval, not a question, in the API, the console, chat and push. The API
   sends it as `agent/ask_user` or `mcp/ask_user`, with the real name in
