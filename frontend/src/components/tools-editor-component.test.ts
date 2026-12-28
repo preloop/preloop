@@ -3,6 +3,7 @@ import type SlButton from '@shoelace-style/shoelace/dist/components/button/butto
 import sinon from 'sinon';
 
 import './tools-editor-component';
+import type { CodeProtectionPreview } from './code-protection-preview';
 import type { MCPServer } from './mcp-server-card';
 import type { ToolsEditorComponent } from './tools-editor-component';
 import type { ToolWithRules } from './tools-editor-component';
@@ -57,6 +58,43 @@ describe('ToolsEditorComponent – MCP server actions', () => {
         ></tools-editor-component>
       `);
     }
+
+    it('lets an administrator test saved rules from the expanded server executor', async () => {
+      sessionStorage.removeItem('preloopExpandedTools');
+      const el = await discovered();
+      el.permissions = [...permissions, 'manage_account'];
+      el.canManageDiscovery = true;
+      await el.updateComplete;
+      const row = el.shadowRoot!.querySelector('tool-list-item')!;
+      const preview = () =>
+        row.querySelector<CodeProtectionPreview>('code-protection-preview');
+      expect(preview()).to.equal(null);
+      row
+        .shadowRoot!.querySelector<HTMLButtonElement>('.expand-toggle')!
+        .click();
+      await waitUntil(
+        () => !!row.shadowRoot!.querySelector('tool-rule-ladder')
+      );
+      expect(preview()?.toolId).to.equal('srv-1/execute');
+      expect(preview()?.toolName).to.equal('edge_execute');
+      expect(preview()?.profile).to.equal('cloudflare');
+      expect(preview()?.assignedSlot).to.exist;
+      expect(preview()?.shadowRoot!.textContent).to.contain('Test as a caller');
+      expect(preview()?.expanded).to.equal(false);
+
+      el.permissions = permissions;
+      await el.updateComplete;
+      expect(preview()).to.equal(null);
+      el.permissions = [...permissions, 'manage_account'];
+      el.canManageDiscovery = false;
+      await el.updateComplete;
+      expect(preview()).to.equal(null);
+      el.canManageDiscovery = true;
+      el.tools = [{ ...executor, inspection_profile: null }];
+      await el.updateComplete;
+      expect(preview()).to.equal(null);
+      sessionStorage.removeItem('preloopExpandedTools');
+    });
 
     it('opens the same review from the server card and server details', async () => {
       for (const directory of [false, true]) {

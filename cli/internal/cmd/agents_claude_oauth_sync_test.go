@@ -1168,7 +1168,11 @@ func TestClaudeSessionStartUpdatesEnrolledPins(t *testing.T) {
 		if i == 2 {
 			notice = errClaudeOAuthKeychain.Error()
 		}
-		if got := runSessionSubscriptionSync(permissionSourceClaudeCode, time.Now(), prompt); got != notice {
+		got, finished := runSessionSubscriptionSync(permissionSourceClaudeCode, time.Now(), prompt)
+		if finished != nil {
+			<-finished
+		}
+		if got != notice {
 			t.Fatal("session notice was lost")
 		}
 		doc, err := loadAgentConfigDocument(f.agent)
