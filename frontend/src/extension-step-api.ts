@@ -37,23 +37,17 @@ const LIMIT = 500;
 const PARALLEL = 6;
 export const CHANGED = 'it changed since this list was read';
 
-const held = new Map<string, boolean>();
-
-/** What a decision that can still be undone will do. */
-export const heldChoice = (id: string): boolean | undefined => held.get(id);
-
 /** Hold a decision for the time Undo is offered, then return what is left. */
 export async function holdExtensions(
   rows: readonly InboxRow[],
   approve: boolean
 ): Promise<InboxRow[]> {
-  for (const { id } of rows) held.set(id, approve);
-  try {
-    const going = await holdApproval(rows.map(({ id }) => id));
-    return rows.filter(({ id }) => going.has(id));
-  } finally {
-    for (const { id } of rows) held.delete(id);
-  }
+  const going = await holdApproval(
+    rows.map(({ id }) => id),
+    null,
+    approve
+  );
+  return rows.filter(({ id }) => going.has(id));
 }
 
 interface Draft {

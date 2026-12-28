@@ -156,6 +156,31 @@ def test_unknown_change_date_is_said_and_not_invented(
     assert row["requested_at"] == decided.isoformat()
 
 
+@pytest.mark.parametrize("legacy_first", [True, False])
+@pytest.mark.parametrize("routed", [False, True])
+def test_a_later_device_does_not_date_an_undated_change(
+    db_session: Session, test_user: models.User, legacy_first: bool, routed: bool
+) -> None:
+    """A second device with the same version arrives now. The change is older."""
+    decided = NOW - timedelta(days=30)
+    for legacy in (legacy_first, not legacy_first):
+        report(
+            db_session,
+            test_user,
+            "old",
+            content=C,
+            first=NOW - timedelta(days=40) if legacy else NOW,
+            changed=None if legacy else NOW,
+        )
+    approve(db_session, test_user, "old", A, at=decided)
+    if routed:
+        route(db_session, test_user)
+    (row,) = rows(db_session, test_user)
+    assert row["evidence"]["devices"] == 2
+    assert row["evidence"]["changed_at"] is None
+    assert row["requested_at"] == decided.isoformat()
+
+
 def test_new_row_says_new_by_kind(db_session: Session, test_user: models.User) -> None:
     """A new item is named by its kind, also an MCP server."""
     report(db_session, test_user, "tickets", kind="mcp_server")

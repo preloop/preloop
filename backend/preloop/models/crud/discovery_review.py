@@ -171,9 +171,10 @@ def inventory(
                     key,
                 ),
             )
-        if row.content_changed_at:
-            item["changed_at"] = min(
-                item["changed_at"] or row.content_changed_at, row.content_changed_at
+        # One undated device had it first, so a later report is not the date.
+        if item["changed_at"]:
+            item["changed_at"] = row.content_changed_at and min(
+                item["changed_at"], row.content_changed_at
             )
         if row.version:
             item["versions"].add(row.version)
