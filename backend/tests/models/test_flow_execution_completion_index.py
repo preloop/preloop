@@ -131,6 +131,7 @@ def test_execution_page_uses_index_without_sort(
     # can serve the real query without a sort.
     db_session.execute(text("SET LOCAL enable_seqscan = off"))
     db_session.execute(text("SET LOCAL enable_sort = off"))
+    db_session.execute(text("SET LOCAL enable_incremental_sort = off"))
     plan = "\n".join(
         row[0]
         for row in db_session.connection().exec_driver_sql(
