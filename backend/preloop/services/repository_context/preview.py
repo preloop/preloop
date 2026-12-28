@@ -8,7 +8,10 @@ from sqlalchemy.orm import Session
 
 from preloop.models import crud, models
 from preloop.services.flow_review_scope import project_visible
-from preloop.services.review_context import _repository_identity, context_requested
+from preloop.services.review_context import (
+    _repository_identity,
+    project_context_requested,
+)
 
 from . import (
     LEASE_SECONDS,
@@ -101,7 +104,7 @@ def preview(
             "credential_type": model.credential_type,
             "model_id": str(model.id),
         }
-    if context_requested(primary[0]):
+    if project_context_requested(config, proposal.primary_id):
         errors.append("Remove the existing pinned comparison before requesting access.")
     if (
         flow.runner_pool != "server"
@@ -114,8 +117,8 @@ def preview(
             errors.append("Select this primary in the saved review triggers.")
         if not all(source.required for source in proposal.sources):
             errors.append("Select at least one required file for each review source.")
-    elif len(repositories) != 1 or primary[0].get("branch") != proposal.primary_commit:
-        errors.append("Select one fixed primary at the requested commit.")
+    elif len(repositories) != 1:
+        errors.append("Select one fixed primary for manual analysis.")
     if proposal.sources:
         errors.extend(
             [

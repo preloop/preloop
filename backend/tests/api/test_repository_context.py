@@ -72,3 +72,58 @@ def test_preview_only_selected_primary(
         )
         assert client.post(url, json={**proposal, "mode": "manual"}).status_code == 422
         assert world.flow.git_clone_config == original
+
+
+@pytest.mark.parametrize("pins", ["none", "flow", "primary", "sibling"])
+def test_preview_pin_scope_and_manual_branch(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    pins: str,
+) -> None:
+    """A primary commit is proposed independently of the ordinary checkout branch."""
+    from preloop.services.repository_context import Proposal
+    from preloop.services.repository_context.preview import preview
+
+    monkeypatch.setenv(
+        "PRELOOP_REPOSITORY_CONTEXT_PREVIEW_ACCOUNTS", str(test_user.account_id)
+    )
+    grant_permission(db_session, test_user, "edit_flows")
+    world = world_for(db_session, test_user, projects=2 if pins == "sibling" else 1)
+    extra = world_for(db_session, test_user)
+    for project in (world, extra):
+        _allow_organization(db_session, project)
+    _review_model(db_session, world)
+    config = deepcopy(world.flow.git_clone_config)
+    repos = config["repositories"]
+    repos[0]["branch"] = "main"
+    if pins != "none":
+        target = {"flow": config, "primary": repos[0], "sibling": repos[-1]}[pins]
+        target["context_repositories"] = [{"project_id": str(extra.projects[0].id)}]
+    world.flow.git_clone_config = config
+    db_session.flush()
+    proposal = Proposal.model_validate(
+        {
+            "primary_id": world.projects[0].id,
+            "mode": "event" if pins == "sibling" else "manual",
+            "primary_commit": None if pins == "sibling" else "a" * 40,
+            "sources": [
+                {
+                    "project_id": extra.projects[0].id,
+                    "alias": "core",
+                    "kind": "fixed",
+                    "commit": "b" * 40,
+                    "roots": ["api.h"],
+                    "required": [{"path": "api.h"}],
+                }
+            ],
+        }
+    )
+    result = preview(db_session, test_user, world.flow, proposal)
+    assert result["selection"]["proposal"]["primary_commit"] == proposal.primary_commit
+    blockers = result["blockers"]
+    assert any("pinned comparison" in reason for reason in blockers) == (
+        pins in {"flow", "primary"}
+    )
+    assert not any("one fixed primary" in reason for reason in blockers)
+    assert result["missing_controls"] and not result["objects_verified"]
