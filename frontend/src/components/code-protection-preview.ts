@@ -41,6 +41,12 @@ const decisions = {
   blocked: 'Blocked',
   indeterminate: 'Cannot determine',
 };
+const policyDecisions = {
+  pass: decisions.allowed,
+  approval: decisions.approval_required,
+  block: decisions.blocked,
+  unknown: decisions.indeterminate,
+};
 const labels = ['Read', 'Write', 'Read + write', 'Delete', 'Unknown method'];
 
 /** Examples are inert source strings. Only the server evaluates saved rules. */
@@ -169,6 +175,10 @@ export class CodeProtectionPreview extends LitElement {
       border-left: 3px solid var(--console-meta-color);
       padding-inline-start: 0.75rem;
       margin-block: 1rem;
+    }
+    .decision a {
+      color: var(--console-link-color);
+      text-underline-offset: 0.18em;
     }
     .allowed {
       border-color: var(--sl-color-success-600);
@@ -417,6 +427,24 @@ export class CodeProtectionPreview extends LitElement {
     this.source = source;
   }
 
+  private reviewConnection() {
+    const permissions = (this.session ?? currentConsoleSession())?.permissions;
+    const [server, tool] = this.toolId.split('/');
+    if (
+      !server ||
+      !tool ||
+      !hasPermission(permissions, 'view_tools') ||
+      !hasPermission(permissions, 'view_mcp_servers')
+    )
+      return html`<p>Ask an administrator to check the shared connection.</p>`;
+    return html`<a
+      href=${'/console/tools?server=' + encodeURIComponent(server)}
+      target="_blank"
+      rel="noopener noreferrer"
+      >Review connection in Tools</a
+    >`;
+  }
+
   private outcome(result: Inspection) {
     const {
       preview: p,
@@ -426,6 +454,11 @@ export class CodeProtectionPreview extends LitElement {
       requests,
       redacted,
     } = result;
+    const policy = p.stages.find((stage) => stage.key === 'policy');
+    const checkSharedConnection =
+      p.controlling?.key === 'credential' &&
+      p.controlling.outcome === 'unknown' &&
+      p.credential.upstream?.mode === 'shared';
     const held = p.outcome === 'approval_required';
     const reasonText =
       decidingPhrase(p) ||
@@ -438,11 +471,19 @@ export class CodeProtectionPreview extends LitElement {
       }[p.outcome];
     return html`
       <div class="decision ${p.outcome}">
+        <small>Overall result</small><br />
         <strong>${decisions[p.outcome]}</strong>
         <p>${reasonText}</p>
+        ${checkSharedConnection ? this.reviewConnection() : nothing}
         ${held ? html`<p>The whole script waits, including any reads. ${p.approval_route?.workflow_id ? reviewerPhrase(p) : 'Approval route unconfirmed. Verify a route before granting access.'}</p>` : nothing}
       </div>
       <dl>
+        ${
+          policy
+            ? html`<dt>Policy decision</dt>
+                <dd><strong>${policyDecisions[policy.outcome]}</strong></dd>`
+            : nothing
+        }
         <dt>Caller</dt>
         <dd>${this.caller?.name}</dd>
         <dt>Provider identity</dt>
@@ -479,7 +520,7 @@ export class CodeProtectionPreview extends LitElement {
                   ·
                   ${profile === 'cloudflare' ? 'Cloudflare' : 'JavaScript fetch'}</small
                 >
-                ${!complete ? html`<p>Could not fully inspect this script. ${reason} ${p.outcome === 'allowed' ? 'These rules let unverified code through. Consider requiring approval.' : nothing}</p>` : nothing}
+                ${!complete ? html`<p>Could not fully inspect this script. ${reason} ${p.outcome === 'allowed' || policy?.outcome === 'pass' ? 'These rules let unverified code through. Consider requiring approval.' : nothing}</p>` : nothing}
                 ${
                   requests.length
                     ? html`<ul class="requests">

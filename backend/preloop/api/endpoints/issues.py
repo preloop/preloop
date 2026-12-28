@@ -625,6 +625,29 @@ async def create_issue(
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "create_issues")
     )
+    return await create_issue_unchecked(issue=issue, db=db, current_user=current_user)
+
+
+async def create_issue_unchecked(
+    *, issue: IssueCreate, db: Session, current_user: Any
+) -> IssueResponse:
+    """Create an issue for a caller whose permission was already checked.
+
+    The REST route and the MCP tool share this body and check the caller
+    differently. Every lookup stays inside the caller's account.
+
+    Args:
+        issue: The issue to create and the project it belongs to.
+        db: Database session.
+        current_user: The authenticated person or managed agent.
+
+    Returns:
+        The stored issue.
+
+    Raises:
+        HTTPException: When the project cannot be resolved or used, or the
+            tracker or database write fails.
+    """
     try:
         # Resolve organization and project using either ID, name, or identifier
         from preloop.models.crud import crud_organization, crud_project
