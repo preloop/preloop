@@ -1125,7 +1125,8 @@ to go there. The person always presses the final button. The tab keeps the id of
 the step whose form is open, never a value: after a reload the proposed values go
 into the form again, or the panel says that the form closed. A form that brings
 back the person's own draft names itself in `data-agent-restored`, and nothing is
-filled into it. When the person
+filled into it. Its own step leads back to it; another draft for the same form
+asks first whether to replace it. When the person
 closes the form, the card says that no change was recorded.
 
 A step is

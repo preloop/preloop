@@ -2235,7 +2235,23 @@ describe('Preloop agent panel', () => {
         // What the person had in it is theirs.
         expect(after.querySelector('input')!.value).to.equal('Edited name');
         expect(after.textContent).not.to.contain('Filled by Preloop agent');
-        after.remove();
+        // Its own step leads to it. It is not another form in the way.
+        const dialog = Object.assign(document.createElement('sl-dialog'), {
+          open: true,
+        });
+        dialog.setAttribute('data-test-dialog', '');
+        after.replaceWith(dialog);
+        dialog.append(after);
+        const asked = opens.length;
+        inStep(again, 'agent-step-open')!.click();
+        await waitUntil(() =>
+          after.querySelector('[data-agent-field]')!.matches(':focus-within')
+        );
+        expect(q(again, '[data-testid=agent-blocked-offer]')).to.equal(null);
+        expect(opens.length).to.equal(asked);
+        expect(after.querySelector('input')!.value).to.equal('Edited name');
+        dialog.remove();
+        await again.show();
         await waitUntil(() => inStep(again, 'agent-step-closed'));
       });
 

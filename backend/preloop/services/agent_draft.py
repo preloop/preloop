@@ -67,6 +67,12 @@ _SUBJECT = r"(?:as drafted|(?:the|this|your) (?:draft|rule)(?: rule)?|it)\b"
 _EVERY = re.compile(r"\b(?:every|all|any)\s(?:\w+\s){0,2}calls?\b", re.I)
 _ALL = re.compile(rf"(?:^|[—–:,(]\s?){_SUBJECT}[^.!?;\n]*?{_EVERY.pattern}", re.I)
 _SOME = re.compile(rf"(?:^|[—–:,(]\s?){_SUBJECT}[^.!?;\n]*?\bonly\b", re.I)
+# What may stand around the tool's name when only the tool is meant.
+_TOOL_ONLY = re.compile(
+    r"\b(?:to|for|on|in|the|this|that|your|tool|calls?|appl(?:y|ies)|covers?|holds?|"
+    r"names?|affects?|concerns?|about|and|not|other|another|tools?|any)\b|\W+",
+    re.I,
+)
 _LAST = r"(?:the\s)?(?:one|only|single|last)\s(?:\w+\s)?(?:thing|part|step|choice|field|decision)"
 _ALONE = re.compile(
     rf"\b{_LAST}\b[^.!?;\n]{{0,40}}\b(?:left|remain\w*|missing|open|for you|you)\b"
@@ -304,6 +310,16 @@ def _each(answer: str, keep: Any) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
+def _names_tool(sentence: str, tool: object) -> bool:
+    """Whether "only" in a sentence limits a rule to its tool, not its calls."""
+    said = re.split(r"\bonly\b", sentence, maxsplit=1, flags=re.I)[-1]
+    name = str(tool or "")
+    if not name or name.casefold() not in said.casefold():
+        return False
+    rest = re.sub(re.escape(name), " ", said, flags=re.I)
+    return not _TOOL_ONLY.sub("", rest)
+
+
 def true_to(answer: str, row: models.AgentGuideStep) -> str:
     """Make what an answer says about a draft agree with the draft as built.
 
@@ -319,16 +335,22 @@ def true_to(answer: str, row: models.AgentGuideStep) -> str:
     fields, missing = row.fields, empty(row)
     held, tool = "condition" in fields, "tool" in fields
     wrong = (_ALL if held or not tool else _SOME) if rule else None
+    everything = left(row)
+    alone = False
 
     def keep(sentence: str) -> str:
         """Drop one sentence that is not true of the draft."""
+        nonlocal alone
         if wrong and wrong.search(sentence):
             # "Every call, not only some" is true of a rule without a condition.
-            if wrong is _ALL or not _EVERY.search(sentence):
+            if wrong is _ALL or not (
+                _EVERY.search(sentence) or _names_tool(sentence, fields.get("tool"))
+            ):
                 return ""
-        if missing:
+        if missing and len(everything) > 1:
             aside = _ASIDE.sub(lambda m: _seam(m[0]), sentence)
             if aside == sentence and _ALONE.search(sentence.rstrip(" .!?;")):
+                alone = True
                 return ""
             sentence = aside
         return sentence
@@ -356,12 +378,12 @@ def true_to(answer: str, row: models.AgentGuideStep) -> str:
         and outside.casefold() not in answer.casefold()
     ):
         said.append(f"Not in the draft: {outside.rstrip('.')}.")
-    if missing:
+    if missing or alone:
         sentences = [
             part for line in answer.split("\n") for part in _SENTENCE.split(line)
         ]
-        if not all(_mentions(sentences, part) for part in missing):
-            said.append(f"Left for you: {joined(left(row))}.")
+        if alone or not all(_mentions(sentences, part) for part in missing):
+            said.append(f"Left for you: {joined(everything)}.")
     return "\n\n".join(filter(None, [answer, " ".join(said)]))
 
 
@@ -396,10 +418,15 @@ def unpromised(answer: str) -> str:
     return f"{kept}\n\n{_OPENS}".strip()
 
 
-# The answer already asks whether the missing part should be proposed.
+# The answer already offers to propose the missing part. It has to be an offer:
+# "The draft holds update_issue when the issue is closed" is none.
 _OFFERED = re.compile(
-    r"\b(?:propos\w+|(?:draft|open|write|file|create|suggest)\w*\b[^.!?\n]{0,50}"
-    r"\b(?:issue|proposal|feature request|suggestion))\b",
+    r"\b(?:I can|I could|I will|I['’]ll|let me|(?:want|like) me to|shall I|should I)\s"
+    r"(?:\w+\s){0,2}?"
+    r"(?:propose|(?:draft|open|write|file|create|suggest|prepare)\s"
+    r"(?:one\b|(?:[\w-]+\s){0,5}?(?:public issue|proposal|feature request|suggestion)\b"
+    r"|an?\s(?:[\w-]+\s){0,3}?issue\b))"
+    r"|\bpropos\w+\b[^.!?\n]*\?",
     re.I,
 )
 # Left out of a draft, but a choice of the same form and no missing feature.

@@ -28,6 +28,7 @@ from .test_agent_guiding import (
 RULE, INVITE = "draft.rule.create", "draft.person.invite"
 REVIEW, BUDGET = "draft.review.setup", "draft.budget.set"
 CLOSES = "Let my agent read issues but ask me before it closes one."
+ASSIGNS = "Ask me before an agent assigns an issue."
 SHELL = "My agents keep running shell commands I never approved."
 
 
@@ -65,7 +66,16 @@ def test_a_message_about_something_else_brings_no_tools(
     ("said", "fields", "names"),
     [
         (CLOSES, {}, "update_issue .*status"),
-        (CLOSES, {"tool": "update_issue"}, "condition on status"),
+        (
+            CLOSES,
+            {"tool": "update_issue"},
+            "condition on status, like status == <value>",
+        ),
+        (
+            ASSIGNS,
+            {"tool": "update_issue"},
+            "condition on assignee, like assignee == <value>",
+        ),
         (SHELL, {}, "Bash .*command"),
     ],
 )
@@ -201,6 +211,45 @@ def test_only_a_repeated_condition_is_dropped(text: str, kept: str) -> None:
     fields = {"tool": "update_issue", "condition": "status == closed"}
     assert agent_draft.uncovered(text, fields) == kept
     assert agent_draft.uncovered(text, {"tool": "update_issue"}) == text
+
+
+@pytest.mark.parametrize(
+    ("said", "stays"),
+    [
+        ("The draft applies only to the update_issue tool.", True),
+        ("The draft applies only to update_issue.", True),
+        ("The rule only holds update_issue calls.", True),
+        ("The draft applies only to update_issue calls that close an issue.", False),
+        ("The rule only covers closing an issue.", False),
+    ],
+)
+def test_a_rule_for_a_whole_tool_may_say_which_tool(said: str, stays: bool) -> None:
+    """Only a claim about some of the calls contradicts the draft."""
+    from preloop.models import models
+
+    row = models.AgentGuideStep(
+        destination=RULE,
+        fields={"tool": "update_issue", "not_covered": agent_draft.NO_CONDITION},
+        withheld=[],
+    )
+    read = agent_draft.true_to(said, row)
+    assert (said in read) is stays
+    assert "covers every call" in read
+
+
+def test_the_last_thing_is_dropped_only_when_more_is_left() -> None:
+    """What is dropped is replaced with everything that is left."""
+    from preloop.models import models
+
+    row = models.AgentGuideStep(
+        destination=RULE, fields={"tool": "update_issue"}, withheld=[]
+    )
+    read = agent_draft.true_to("Only the approvers are left.", row)
+    assert "Only the approvers" not in read
+    assert read.endswith("Left for you: when it applies and the approvers.")
+    row.fields = {"tool": "update_issue", "condition": "status == closed"}
+    said = "Only the approvers are left."
+    assert agent_draft.true_to(said, row) == said
 
 
 # -- Only a screen the person has, with every empty field --------------------
@@ -342,6 +391,24 @@ async def test_what_preloop_can_do_or_nobody_asked_for_is_not_offered(
         ],
     )
     assert OFFER not in _finish(desk, "Choose the approvers, then press Review rule.")
+
+
+@pytest.mark.parametrize(
+    ("answer", "asks"),
+    [
+        ("The draft holds update_issue when the issue is closed.", False),
+        ("A draft issue is not published.", False),
+        ("Preloop cannot open the issue for you.", False),
+        ("Should the agent ask before it opens an issue?", False),
+        ("Want me to draft a public issue for it?", True),
+        ("I can also open a feature request for that.", True),
+        ("Nothing public asks for it. Shall I draft one?", True),
+        ("Do you want to propose it?", True),
+    ],
+)
+def test_only_an_offer_counts_as_an_offer(answer: str, asks: bool) -> None:
+    """The word "issue" in an answer does not replace the question."""
+    assert (agent_draft.offering(answer, "Call me") == answer) is asks
 
 
 async def _partly(desk: Desk) -> dict[str, object]:  # noqa: F811

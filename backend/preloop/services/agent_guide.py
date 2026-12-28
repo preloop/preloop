@@ -232,16 +232,18 @@ def _wider(
     tools = agent_draft.rule_tools(db, user, f"{words} {wanted}")
     if wanted:
         tools = [tool for tool in tools if wanted in (tool.id, tool.name)]
-        limits = {
-            name
-            for tool in tools
-            for name in agent_draft.narrows(words, tool.arguments or {})
-        }
+        limits = sorted(
+            {
+                name
+                for tool in tools
+                for name in agent_draft.narrows(words, tool.arguments or {})
+            }
+        )
         if not limits:
             return
         problem = (
             f"The request is narrower than every call to {wanted}. Send a "
-            f"condition on {' or '.join(sorted(limits))}, like status == closed"
+            f"condition on {' or '.join(limits)}, like {limits[0]} == <value>"
         )
     elif tools:
         problem = (
@@ -306,8 +308,8 @@ def propose(
             "with these values in it. Do not say that it is open or that you "
             "opened or filled it: the card says so. Name everything in "
             "left_for_the_person, and never call one of several the only thing "
-            "left. Say nothing is missing that covers includes. Name a button only as "
-            "next_button or saves_with has it. The person may have closed the "
+            "left. Do not call anything missing that it does not name. Name a button "
+            "only as next_button or saves_with has it. The person may have closed the "
             "form since. Nothing was submitted. The "
             "server says when a step is done, so do not say it yourself."
         ),

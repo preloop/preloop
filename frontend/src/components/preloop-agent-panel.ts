@@ -2295,6 +2295,18 @@ export class PreloopAgentPanel extends LitElement {
   ): Promise<OpenOutcome> {
     const { form } = destinationOf(current);
     if (replace === undefined) {
+      // The step's own form, back with the person's draft: they go to it.
+      const own =
+        form && this.formOf === current.id ? restoredForm(form) : null;
+      const object = own?.dataset.agentObject;
+      if (
+        own &&
+        (!object || Object.values(current.chosen ?? {}).includes(object))
+      ) {
+        own.scrollIntoView({ block: 'nearest' });
+        own.querySelector<HTMLElement>('[data-agent-field]')?.focus();
+        return 'opened';
+      }
       if (formInProgress(document, form)) return 'busy';
     } else if (!(await leaveForm(replace, form))) return 'busy';
     if (form) this.formOf = current.id;
