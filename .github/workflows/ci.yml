@@ -2086,6 +2086,11 @@ jobs:
         env:
           SHARDS: ${{ needs.backend-plan.outputs.count }}
           BACKEND_FULL: ${{ needs.backend-plan.outputs.backend_full }}
+          # Only Codecov reads XML. Full PRs still enforce the floor below.
+          UPLOAD_COVERAGE: &upload_coverage >-
+            ${{ needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success'
+            && needs.changes.outputs.backend_full == 'true' && (github.event_name == 'push'
+            || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         run: |
           coverage_files=()
           for group in $(seq 1 "$SHARDS"); do
@@ -2105,7 +2110,9 @@ jobs:
             coverage_files+=(coverage-shards/coverage-data.fast)
           fi
           coverage combine "${coverage_files[@]}"
-          coverage xml -o coverage.xml
+          if [ "$UPLOAD_COVERAGE" = "true" ]; then
+            coverage xml -o coverage.xml
+          fi
           if [ "$BACKEND_FULL" = "true" ]; then
             coverage report --fail-under=88
           else
@@ -2115,7 +2122,7 @@ jobs:
 
       - name: Upload coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success' && needs.changes.outputs.backend_full == 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        if: *upload_coverage
         with:
           files: ./coverage.xml
           fail_ci_if_error: false
