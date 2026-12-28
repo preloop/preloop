@@ -90,7 +90,7 @@ model with `policy: deepseek_utc_bands`. A policy contains `kind`, `effective_fr
 `peak` and `off_peak` rate objects (`input_per_1m`, `output_per_1m`,
 `cached_input_per_1m`), `peak_hours_utc: [[1,4],[6,10]]`,
 `peak_weekdays: [0,1,2,3,4]`, and `public_holidays: unspecified`.
-Use an existing native key such as `deepseek/deepseek-v4-flash` in the allowlist.
+Use an existing native key such as `deepseek/deepseek-flash` in the allowlist.
 The dedicated estimator resolves the current Flash alias to that native policy.
 
 For example, this is the native policy shape in a catalog entry (illustrative

@@ -387,6 +387,26 @@ def _load_update_model_prices() -> Any:
     return module
 
 
+def test_snapshot_excludes_lyria_mislabeled_as_chat() -> None:
+    """A per-song tariff must never enter the snapshot as free token pricing."""
+    script = _load_update_model_prices()
+    free_chat = {
+        "litellm_provider": "gemini",
+        "mode": "chat",
+        "input_cost_per_token": 0.0,
+        "output_cost_per_token": 0.0,
+    }
+
+    snapshot = script.filter_catalog(
+        {
+            "gemini/lyria-4": {**free_chat, "output_cost_per_image": 0.10},
+            "gemini/example-free-chat": free_chat,
+        }
+    )
+
+    assert snapshot == {"gemini/example-free-chat": free_chat}
+
+
 @pytest.mark.parametrize(
     "entry",
     [

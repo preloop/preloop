@@ -7,7 +7,9 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.services import context_analysis
 
 from preloop.services.context_analysis import (
@@ -653,7 +655,10 @@ class TestDuplicateLogTokens:
 
 class TestBuildFromDatabase:
     def test_idle_expiry_uses_api_usage_ledger_rows(
-        self, db_session, test_user
+        self,
+        db_session: Session,
+        test_user: models.User,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Surfaced idle waste must be traceable to real ApiUsage rows."""
         from preloop.services.context_analysis import (
@@ -666,6 +671,17 @@ class TestBuildFromDatabase:
             crud_runtime_session_activity,
         )
 
+        model_alias = "anthropic/example-cache-model"
+        monkeypatch.setattr(
+            context_analysis,
+            "_vendored_model_price_map",
+            lambda: {
+                model_alias: {
+                    "cache_creation_input_token_cost": 3.75e-6,
+                    "cache_read_input_token_cost": 3e-7,
+                }
+            },
+        )
         now = datetime.now(UTC)
         runtime_session = crud_runtime_session.upsert_by_source(
             db_session,
@@ -694,7 +710,7 @@ class TestBuildFromDatabase:
             user_id=str(test_user.id),
             account_id=str(test_user.account_id),
             runtime_session_id=str(runtime_session.id),
-            model_alias="anthropic/claude-3-5-sonnet-20241022",
+            model_alias=model_alias,
             provider_name="anthropic",
             prompt_tokens=9000,
             completion_tokens=100,
@@ -712,7 +728,7 @@ class TestBuildFromDatabase:
             user_id=str(test_user.id),
             account_id=str(test_user.account_id),
             runtime_session_id=str(runtime_session.id),
-            model_alias="anthropic/claude-3-5-sonnet-20241022",
+            model_alias=model_alias,
             provider_name="anthropic",
             prompt_tokens=10000,
             completion_tokens=120,
@@ -762,8 +778,7 @@ class TestBuildFromDatabase:
         idle = profile.cache_profile.idle_expiry_events[0]
         assert idle.api_usage_id == str(usage_cold.id)
         assert idle.rewritten_tokens == 8000
-        assert idle.measured_extra_cost_usd is not None
-        assert idle.measured_extra_cost_usd > 0
+        assert idle.measured_extra_cost_usd == pytest.approx(0.0276)
 
     def test_build_session_context_profile_reads_stored_payloads(
         self, db_session, test_user
