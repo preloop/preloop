@@ -85,6 +85,13 @@ export class ConsolePager<Row extends { id: string }> {
   private countTime?: number;
   private readonly unsubscribe: () => void;
   rows: Row[] = [];
+  /**
+   * A row somebody is reading or writing about stays in its place when the
+   * server no longer lists it. The page then says what became of it.
+   */
+  keep?(row: Row): boolean;
+  /** Rows on screen that the server no longer lists. */
+  private kept = new Map<string, Row>();
   count?: ConsoleCount;
   private loadingKind?: 'refresh' | 'append';
   private inflight?: Promise<void>;
@@ -159,8 +166,41 @@ export class ConsolePager<Row extends { id: string }> {
       for (const row of block.items)
         if (!byId.has(row.id)) byId.set(row.id, row);
     }
-    this.rows = Array.from(byId.values());
+    this.rows = this.withKept(Array.from(byId.values()), byId);
     this.partial = false;
+    this.changed();
+  }
+
+  /** Put each kept row back after the row it followed. */
+  private withKept(rows: Row[], listed: ReadonlyMap<string, Row>): Row[] {
+    const before = this.rows;
+    const kept = new Map<string, Row>();
+    before.forEach((row, index) => {
+      if (listed.has(row.id) || !this.keep?.(row)) return;
+      let at = 0;
+      for (let i = index - 1; i >= 0 && !at; i--)
+        at = rows.findIndex((other) => other.id === before[i].id) + 1;
+      // A copy: the cached page still holds the row as the server sent it.
+      const own = this.kept.get(row.id) ?? { ...row };
+      kept.set(row.id, own);
+      rows.splice(at, 0, own);
+    });
+    this.kept = kept;
+    return rows;
+  }
+
+  /** Whether the server stopped listing a row that is still on screen. */
+  isKept(id: string): boolean {
+    return this.kept.has(id);
+  }
+
+  /** Say what became of a kept row. */
+  settleKept(id: string, change: Partial<Row>): void {
+    const row = this.kept.get(id);
+    if (!row) return;
+    const next = { ...row, ...change };
+    this.kept.set(id, next);
+    this.rows = this.rows.map((other) => (other.id === id ? next : other));
     this.changed();
   }
 

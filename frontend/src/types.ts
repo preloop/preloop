@@ -1274,8 +1274,27 @@ export interface ManagedAgentToolSetup {
   operation_id: string | null;
 }
 
+/** Attempts with an agent's keys since it was stopped. */
+export interface RefusedAttempts {
+  count: number;
+  first_at: string;
+  last_at: string;
+}
+
+/** A deleted key that something still tries. */
+export interface DeletedKeyInUse {
+  id: string;
+  name: string;
+  deleted_at: string;
+  refused_count: number;
+  first_refused_at: string;
+  last_refused_at: string;
+}
+
 export interface ManagedAgentDetailResponse {
   agent: ManagedAgentSummary;
+  /** Null when nothing was refused, or while the agent works. */
+  refused_attempts?: RefusedAttempts | null;
   /** A runtime access refusal applies to previously loaded pages too. */
   sessions_withheld?: boolean;
   aggregate: ManagedAgentUsageAggregate | null;
@@ -1429,6 +1448,13 @@ export interface AccountGovernanceDefaultsResponse {
   defaults: AccountGovernanceDefaults;
   /** Managed agent ids carrying an explicit per-agent override. */
   override_agent_ids: string[];
+}
+
+/** What ending a session would leave running. */
+export interface RuntimeSessionEndEffect {
+  /** Null when no agent is known. */
+  key_keeps_working: boolean | null;
+  agent: { id: string; name: string; can_pause: boolean } | null;
 }
 
 export interface RuntimeSessionUpdateRequest {

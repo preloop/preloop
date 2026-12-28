@@ -36,7 +36,11 @@ Select a session to read its **Conversation** across the full workspace. Follow 
 
 **Take over** opens the Talk composer for the selected session. The button appears when you have permission to control the agent, its Agent Control plugin is online and the session accepts commands. Opening the composer sends nothing. The composer checks delivery again when you send a message.
 
-Operators can **end a session explicitly**. That updates runtime state, emits audit and realtime events, and refreshes managed-agent summaries.
+Operators can **end a session explicitly**. That updates runtime state, emits audit and realtime events, and refreshes managed-agent summaries. It
+revokes the keys that were issued for that session. An agent with a key of its
+own is not stopped: its next call opens the session again. The dialog says so
+and offers **Pause agent**, which refuses every call the agent makes through
+Preloop.
 
 ---
 

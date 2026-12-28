@@ -108,6 +108,7 @@ import {
   isSessionEnded as isRuntimeSessionEnded,
   runtimeSessionActions,
 } from '../actions/runtime-session-actions';
+import { showToast } from './confirm-dialog';
 import { confirmEndSession, confirmStopRunner } from './session-end';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import './session-chat-view';
@@ -2904,6 +2905,10 @@ export class PreloopSessionObserver extends LitElement {
         'Ended from session observer'
       );
       if (!done) return;
+      showToast(
+        done.message,
+        done.done === 'ended' && done.agent ? 'warning' : 'success'
+      );
       await this.loadSessions({ preserveSelection: true });
     } catch (error) {
       this.error =

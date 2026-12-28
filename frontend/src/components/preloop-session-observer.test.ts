@@ -2761,8 +2761,11 @@ describe('PreloopSessionObserver', () => {
         expect(dialogText).to.include('End session');
         // The dialog describes the end action the API performs and no more:
         // it revokes the session's runtime keys, it does not stop an agent.
-        expect(dialogText).to.include('Its runtime keys are revoked');
-        expect(dialogText).to.include('What it did so far stays.');
+        expect(dialogText).to.include(
+          'Keys issued for this session are revoked'
+        );
+        // Whether another key keeps working is unknown here, so it says so.
+        expect(dialogText).to.include('Any other key the agent uses keeps');
         expect(dialogText).to.not.include('The agent stops running it');
       } finally {
         confirmStub.restore();

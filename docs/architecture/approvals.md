@@ -299,6 +299,27 @@ approver display label, UTC resolution time, and the number of seconds between
 request and resolution. A comment or decline reason follows the route's
 agent-visibility settings. Calls that skip approval keep their original result.
 
+A call handed off for polling appends a `PendingApproval` to the same metadata,
+with `status: "pending"`, the request ID and how to poll. It adds no text block
+and does not set `isError`: supported agents read the existing
+`pending_approval` text and poll, and an error would end their turn.
+`structuredContent` gains `approval_outcomes` only where it already wraps the
+text as `{"result": …}`.
+
+**A caller that disconnects.** The wait records `rule_context.caller_left_at`
+(`mark_caller_left`) and hands the call off to polling, as the end of the
+blocking wait does. An approval then runs nothing. `left_call` finds that
+request for an identical call (same agent, session, tool configuration, route
+and argument digest) and `rejoin_call` takes it under a row lock, so the call
+joins it or claims its approved run exactly once. `_can_poll_approval` lets
+another key of the same named agent poll; every other part of the binding must
+still match.
+
+**Undo.** The console holds an approval in the browser (`approval-hold.ts`) and
+sends it after five seconds, or at once with `keepalive` when the page goes
+away. The server keeps no held state, so an approval it has received is always
+final.
+
 Native permission checks and the hook expiry endpoint return the same
 `approval_outcome`. Claude Code and Codex PreToolUse carry it in
 `additionalContext`. PermissionRequest of both carries refusals in its denial

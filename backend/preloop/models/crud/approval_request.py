@@ -2080,14 +2080,57 @@ async def is_approval_continuation(
     return result.scalar_one_or_none() is not None
 
 
+#: ``rule_context`` key: when the caller of a held call disconnected. The call
+#: then runs only when its agent asks again.
+CALLER_LEFT_AT = "caller_left_at"
+#: ``rule_context`` key: when a waiting call was told to ask again later.
+HANDED_OFF_AT = "handed_off_at"
+#: ``rule_context`` key: digest of the call, to find it when it is repeated.
+CALL_DIGEST = "mcp_call_digest"
+#: How long after an approval the repeated call may still collect it.
+RETRY_WINDOW = timedelta(hours=1)
+
+
+def joined_by_retry(request: Any) -> bool:
+    """Whether the same call, made again by its agent, takes this request.
+
+    Args:
+        request: The approval request.
+
+    Returns:
+        True while its caller is gone or was told to ask again, and the call
+        has not run.
+    """
+    context = request.rule_context or {}
+    return bool(
+        getattr(request, "awaiting_poll", None) is True
+        and context.get(CALL_DIGEST)
+        and (context.get(CALLER_LEFT_AT) or context.get(HANDED_OFF_AT))
+    )
+
+
 async def hand_off_pending_call(
-    db: AsyncSession, request_id: UUID
+    db: AsyncSession, request_id: UUID, *, digest: Optional[str] = None
 ) -> Optional[models.ApprovalRequest]:
-    """Transfer execution to the polling client while the decision is pending."""
+    """Transfer execution to the polling client while the decision is pending.
+
+    Args:
+        db: Async session.
+        request_id: The request the call waits on.
+        digest: Digest of the call, so a repeat of it finds this request.
+
+    Returns:
+        The request, or None when it was decided in the meantime.
+    """
     request = await get_approval_request_for_update_async(db, request_id)
     if request is None or request.status != "pending":
         return None
-    request.rule_context = {**(request.rule_context or {}), "mcp_execution": "poll"}
+    request.rule_context = {
+        **(request.rule_context or {}),
+        "mcp_execution": "poll",
+        HANDED_OFF_AT: datetime.now(timezone.utc).isoformat(),
+        **({CALL_DIGEST: digest} if digest else {}),
+    }
     await db.commit()
     await db.refresh(request)
     return request
@@ -2116,6 +2159,178 @@ async def mark_caller_stopped(
         # keep reading "waiting for approval".
         await db.flush()
         await db.run_sync(lambda sync_db: release_approval_wait(sync_db, [session_id]))
+    await db.commit()
+    await db.refresh(request)
+    return request
+
+
+async def mark_caller_left(
+    db: AsyncSession, request_id: UUID, *, digest: str
+) -> Optional[models.ApprovalRequest]:
+    """Record that the caller of a held call disconnected.
+
+    The request stays open, or stays approved, and the call runs when its
+    agent asks again: by the status of this request, or by the same call.
+
+    Args:
+        db: Async session.
+        request_id: The request the call waited on.
+        digest: Digest of the call.
+
+    Returns:
+        The request, or None when the call ran, was refused, or already waits
+        for its agent to ask again.
+    """
+    request = await get_approval_request_for_update_async(db, request_id)
+    if (
+        request is None
+        or request.status not in ("pending", "approved")
+        or request.tool_result is not None
+        or (request.rule_context or {}).get("mcp_execution") == "poll"
+    ):
+        return None
+    request.rule_context = {
+        **(request.rule_context or {}),
+        "mcp_execution": "poll",
+        CALLER_LEFT_AT: datetime.now(timezone.utc).isoformat(),
+        CALL_DIGEST: digest,
+    }
+    session_id = request.runtime_session_id
+    if session_id is not None:
+        from .runtime_session_turn_state import release_approval_wait
+
+        await db.flush()
+        await db.run_sync(lambda sync_db: release_approval_wait(sync_db, [session_id]))
+    await db.commit()
+    await db.refresh(request)
+    return request
+
+
+async def left_call(
+    db: AsyncSession,
+    *,
+    account_id: Any,
+    digest: str,
+    tool_name: str,
+    tool_configuration_id: UUID,
+    approval_workflow_id: UUID,
+    managed_agent_id: Any,
+    api_key_id: Any,
+    runtime_session_id: Any,
+    execution_id: Any,
+    same_key: bool = False,
+) -> Optional[UUID]:
+    """Find the request that an identical call of this caller left behind.
+
+    Args:
+        db: Async session.
+        account_id: Account of the caller.
+        digest: Digest of the call.
+        tool_name: The tool.
+        tool_configuration_id: Its configuration, so its server too.
+        approval_workflow_id: The route the call needs now.
+        managed_agent_id: The agent that calls, or None.
+        api_key_id: Its credential, which stands for the agent without one.
+        runtime_session_id: The session that calls, if it has one.
+        execution_id: The flow run that calls, if any.
+        same_key: Also require the same credential.
+
+    Returns:
+        The request id, or None. The caller still has to take it with
+        :func:`rejoin_call`, which checks it again under its lock.
+    """
+    row = models.ApprovalRequest
+    if managed_agent_id is None and api_key_id is None:
+        return None
+    asker = [row.managed_agent_id.is_not_distinct_from(managed_agent_id)]
+    if managed_agent_id is None or same_key:
+        asker.append(row.api_key_id == api_key_id)
+    from preloop.config import settings
+
+    now = datetime.utcnow()
+    # No request is open for longer than this, so none that still counts is
+    # older. It keeps the search within the index on the time asked.
+    oldest = timedelta(seconds=int(settings.approval_max_window_seconds)) + RETRY_WINDOW
+    found: Optional[UUID] = await db.scalar(
+        select(row.id)
+        .where(
+            row.account_id == account_id,
+            row.status.in_(("pending", "approved")),
+            row.requested_at >= now - oldest,
+            row.tool_name == tool_name,
+            row.tool_configuration_id == tool_configuration_id,
+            row.approval_workflow_id == approval_workflow_id,
+            *asker,
+            row.runtime_session_id.is_not_distinct_from(runtime_session_id),
+            row.execution_id.is_not_distinct_from(
+                str(execution_id) if execution_id else None
+            ),
+            row.item_kind.is_(None),
+            row.tool_result.is_(None),
+            or_(
+                and_(row.status == "pending", row.expires_at > now),
+                row.resolved_at >= now - RETRY_WINDOW,
+            ),
+            row.rule_context[CALL_DIGEST].astext == digest,
+            row.rule_context["mcp_execution"].astext == "poll",
+            or_(
+                row.rule_context.has_key(CALLER_LEFT_AT),
+                row.rule_context.has_key(HANDED_OFF_AT),
+            ),
+        )
+        .order_by((row.status == "approved").desc(), row.requested_at, row.id)
+        .limit(1)
+    )
+    return found
+
+
+async def rejoin_call(
+    db: AsyncSession, request_id: UUID, *, rule_context: Dict[str, Any]
+) -> Optional[models.ApprovalRequest]:
+    """Let a repeated call wait on, or use, the request it left behind.
+
+    The row lock makes this the only call that owns the request: it is no
+    longer waiting for its agent, so neither a second repeat nor a poll for
+    its status can run the call as well.
+
+    Args:
+        db: Async session.
+        request_id: The request from :func:`left_call`.
+        rule_context: Why the call is held now. The caller and the upstream
+            identity in it must be the ones of the first call.
+
+    Returns:
+        The request, or None when another call took it first.
+    """
+    request = await get_approval_request_for_update_async(db, request_id)
+    if request is None or not joined_by_retry(request):
+        return None
+    now = datetime.utcnow()
+    context = dict(request.rule_context or {})
+    if any(
+        context.get(key) != rule_context.get(key)
+        for key in ("tool_set_caller", "upstream_identity", "poll_resource")
+    ):
+        return None
+    if request.status == "pending":
+        if request.expires_at is None or request.expires_at <= now:
+            return None
+    elif request.resolved_at is None or request.resolved_at < now - RETRY_WINDOW:
+        return None
+    count = context.get(ASKED_COUNT)
+    context[ASKED_COUNT] = (count if isinstance(count, int) and count > 0 else 1) + 1
+    context.pop(CALLER_LEFT_AT, None)
+    context.pop(HANDED_OFF_AT, None)
+    context["mcp_execution"] = "inline"
+    request.rule_context = context
+    db.add(
+        models.ApprovalEvent(
+            approval_request_id=request.id,
+            account_id=request.account_id,
+            event_type="asked_again",
+            detail="The agent made the same call again",
+        )
+    )
     await db.commit()
     await db.refresh(request)
     return request

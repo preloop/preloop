@@ -172,6 +172,29 @@ async def _can_poll_flow_approval(
     )
 
 
+def _is_new_key_of_agent(caller: UserContext, request: models.ApprovalRequest) -> bool:
+    """Whether the caller is the agent that asked, with another key of its own.
+
+    Replacing the key of an agent must not strand the call it waits for. The
+    agent is the principal here, so the agent must be named on both sides and
+    be the same one. A caller without an agent has only its key to go by.
+
+    Args:
+        caller: The authenticated caller.
+        request: The request being read.
+
+    Returns:
+        True when only the key differs.
+    """
+    agent = getattr(caller, "managed_agent_id", None)
+    return bool(
+        agent
+        and getattr(caller, "api_key_id", None)
+        and request.managed_agent_id
+        and str(request.managed_agent_id) == str(agent)
+    )
+
+
 async def _can_poll_approval(
     db: AsyncSession, caller: UserContext, request: models.ApprovalRequest
 ) -> bool:
@@ -233,8 +256,11 @@ async def _can_poll_approval(
             ):
                 return False
             for field in ("api_key_id", "managed_agent_id", "runtime_session_id"):
-                if str(getattr(request, field)) != str(getattr(caller, field, None)):
-                    return False
+                if str(getattr(request, field)) == str(getattr(caller, field, None)):
+                    continue
+                if field == "api_key_id" and _is_new_key_of_agent(caller, request):
+                    continue
+                return False
         allowed = getattr(caller, "allowed_flow_tools", None)
         if allowed is not None and request.tool_name not in flow_allowed_tool_names(
             allowed, caller

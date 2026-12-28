@@ -1058,6 +1058,9 @@ def review_rule(
             result["order"] = [
                 r.description or r.action for r in sequence if r.is_enabled
             ]
+            result.update(
+                rules.precedence(account, targets, selected, change, current_user)
+            )
             if change.scoped:
                 result["order"] = [
                     r.get("description") or r["action"]

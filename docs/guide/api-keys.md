@@ -82,6 +82,11 @@ page has these sections:
 
 Anything that still uses the key stops working at once. This cannot be undone.
 
+If something still tries a deleted key, the top of this page names the key, the
+number of refused attempts and the time of the last one. The first attempt is
+also in the audit log, as **Stopped keys still tried**. Later attempts are only
+counted.
+
 To revoke several keys, select their rows and click **Revoke**. Revoked and
 expired keys cannot be selected.
 

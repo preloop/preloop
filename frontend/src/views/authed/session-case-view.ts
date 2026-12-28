@@ -49,6 +49,7 @@ import '../../components/session-subagents';
 import { costText } from '../../components/session-case-blocks';
 import {
   confirmEndSession,
+  pauseAgent,
   confirmStopRunner,
 } from '../../components/session-end';
 import { showToast } from '../../components/confirm-dialog';
@@ -628,6 +629,10 @@ export class SessionCaseView extends LitElement {
       .danger-item::part(base) {
         color: var(--sl-color-danger-700);
       }
+      .ended-note {
+        color: var(--sl-color-neutral-700);
+        font-size: var(--console-text-meta);
+      }
       .control-error {
         color: var(--sl-color-danger-600);
         font-size: var(--console-text-meta);
@@ -751,9 +756,13 @@ export class SessionCaseView extends LitElement {
     this.agentEnabled = false;
     this.threadError = '';
     this.ending = false;
+    this.ended = null;
     this.threadRequestId = null;
     this.threadRequestText = '';
   }
+
+  /** One read may still be from before the end. Live after it is a new call. */
+  private sawEnd = false;
 
   private stopReads(): void {
     this.forgetScope?.();
@@ -909,6 +918,13 @@ export class SessionCaseView extends LitElement {
     this.row = row;
     this.loading = false;
     this.error = '';
+    if (this.ended && !this.ended.again) {
+      // Live again after the end: calls kept coming.
+      if (this.sawEnd && row.state !== 'ended')
+        this.ended = { ...this.ended, again: true };
+      this.sawEnd = true;
+      if (this.isConnected && !document.hidden) this.followFacts();
+    }
     if (row.control.controller === 'you' || row.control.controller === 'other')
       this.claimed = false;
     document.title = pageTitle(sessionDocumentTitle(row, row.agent_name, ''));
@@ -1100,6 +1116,62 @@ export class SessionCaseView extends LitElement {
     };
   }
 
+  /**
+   * An agent whose own key outlived the session this person ended. The page
+   * keeps reading, so Ended does not stay up while its calls arrive.
+   */
+  @state() private ended: {
+    agent: { id: string; name: string; can_pause: boolean };
+    /** Calls came after the end, and the session is open again. */
+    again: boolean;
+  } | null = null;
+
+  private async pauseAfterEnd(): Promise<void> {
+    const ended = this.ended;
+    if (!ended || this.ending) return;
+    const generation = this.generation;
+    this.ending = true;
+    this.controlError = '';
+    try {
+      const message = await pauseAgent(ended.agent, 'the session page');
+      showToast(message, 'success');
+      if (generation !== this.generation) return;
+      this.ended = null;
+      this.refresh();
+    } catch (error) {
+      if (generation !== this.generation) return;
+      this.controlError =
+        error instanceof Error ? error.message : 'Could not pause the agent.';
+    } finally {
+      this.ending = false;
+    }
+  }
+
+  private renderEnded(): unknown {
+    const ended = this.ended;
+    if (!ended) return nothing;
+    return html`<span
+        class="ended-note"
+        role="status"
+        data-testid="session-ended-note"
+        >${
+          ended.again
+            ? `${ended.agent.name} called again after you ended this session.`
+            : `${ended.agent.name} can still call: its own key keeps working. Watching for new calls.`
+        }</span
+      >${
+        ended.agent.can_pause
+          ? html`<sl-button
+              size="small"
+              data-testid="session-pause-agent"
+              ?loading=${this.ending}
+              @click=${() => void this.pauseAfterEnd()}
+              >Pause agent</sl-button
+            >`
+          : nothing
+      }`;
+  }
+
   private async endSession(action: 'end' | 'runner'): Promise<void> {
     const row = this.row;
     const id = row?.runtime_session_id;
@@ -1109,17 +1181,24 @@ export class SessionCaseView extends LitElement {
     this.ending = true;
     this.controlError = '';
     try {
-      const done =
+      const ending =
         action === 'end'
           ? await confirmEndSession(session, 'Ended from the session page')
+          : null;
+      const done =
+        action === 'end'
+          ? ending
           : await confirmStopRunner(session, this.stoppingRunner === id);
       if (!done || generation !== this.generation) return;
-      if (action === 'runner') {
+      if (!ending) {
         this.stoppingRunner = id;
         showToast('The runner was asked to stop this session.', 'success');
       } else {
         this.claimed = this.sentHere = false;
-        showToast('Session ended.', 'success');
+        const agent = ending.done === 'ended' ? ending.agent : null;
+        this.sawEnd = false;
+        this.ended = agent && { agent, again: false };
+        showToast(ending.message, agent ? 'warning' : 'success');
       }
       this.post('release');
       this.refresh();
@@ -1245,6 +1324,7 @@ export class SessionCaseView extends LitElement {
     if (generation !== this.generation) return;
     this.factsTimer = null;
     if (!current()) return;
+    if (this.ended && !this.ended.again && !document.hidden) this.followFacts();
     if (summary.status === 'rejected') {
       const { status } = (summary.reason ?? {}) as { status?: number };
       if (status === 401 || status === 403 || status === 404) this.loseAccess();
@@ -1408,6 +1488,7 @@ export class SessionCaseView extends LitElement {
             >`
           : nothing
       }
+      ${this.renderEnded()}
       ${
         this.controlError
           ? html`<span class="control-error" role="alert"

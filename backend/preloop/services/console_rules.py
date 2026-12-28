@@ -1,6 +1,7 @@
 """Resolve a rule draft and its routing without executing the sample."""
 
 from collections import defaultdict
+from collections.abc import Sequence
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -622,6 +623,109 @@ def ordered(
             change.position if change.position is not None else position, draft
         )
     return rules, draft, existing
+
+
+def answers_first(
+    sequence: Sequence[Any], rule_id: Any
+) -> tuple[Any | None, list[Any]]:
+    """Find what keeps a rule from ever deciding, and what it silences itself.
+
+    The first match wins, so nothing after a rule for every call is read, and
+    a condition that an earlier rule already has never decides either.
+
+    Args:
+        sequence: The rules of one tool or caller in order, as rows or dicts.
+        rule_id: The rule under review.
+
+    Returns:
+        The earlier rule that answers every call this one could match, or
+        None, and the active later rules this one keeps from deciding.
+    """
+
+    def read(rule: Any, key: str) -> Any:
+        return rule.get(key) if isinstance(rule, dict) else getattr(rule, key)
+
+    def expression(rule: Any) -> str:
+        return (read(rule, "condition_expression") or "true").strip()
+
+    live = [r for r in sequence if read(r, "is_enabled") is not False]
+    place = next(
+        (i for i, r in enumerate(live) if str(read(r, "id")) == str(rule_id)), None
+    )
+    if place is None:
+        return None, []
+    own = expression(live[place])
+    earlier = next(
+        (r for r in live[:place] if expression(r) in ("true", own)),
+        None,
+    )
+    if earlier is not None:
+        return earlier, []
+    reached = {expression(r) for r in live[:place]}
+    return None, [
+        r
+        for r in live[place + 1 :]
+        if own in ("true", expression(r))
+        and "true" not in reached
+        and expression(r) not in reached
+    ]
+
+
+def precedence(
+    account: models.Account,
+    targets: list[dict[str, Any]],
+    sample: dict[str, Any],
+    change: RuleChange,
+    user: models.User,
+) -> dict[str, Any]:
+    """Say when the reviewed rule would never decide a call, before it is saved.
+
+    Args:
+        account: Account of the rules.
+        targets: Every tool the change was matched against.
+        sample: The tool the review shows.
+        change: The reviewed change.
+        user: The person who reviews it.
+
+    Returns:
+        ``never_applies`` with the rule that answers first and on how many of
+        the matched tools, and ``silences`` with rules this one would hide.
+    """
+    if change.remove:
+        return {}
+
+    def order(target: dict[str, Any]) -> tuple[Any | None, list[Any]]:
+        sequence, draft, _ = ordered(target, change, user)
+        rows: Sequence[Any] = (
+            scoped_rules(account, target, change, draft) if change.scoped else sequence
+        )
+        return answers_first(rows, draft.id)
+
+    def label(rule: Any) -> dict[str, Any]:
+        row = rule if isinstance(rule, dict) else serialize(rule)
+        return {
+            "id": str(row["id"]),
+            "description": row.get("description") or row["action"],
+            "action": row["action"],
+        }
+
+    chosen = [t for t in targets if match(t, change) == "Matched"]
+    hidden = [t for t in chosen if order(t)[0] is not None]
+    # Lead with the shown tool, so the text and the comparison agree.
+    shown = sample if sample in hidden or not hidden else hidden[0]
+    first, silenced = order(shown)
+    return {
+        "never_applies": {
+            "rule": label(first),
+            "tool": shown["name"],
+            "tool_id": shown["id"],
+            "tools": len(hidden),
+            "of": len(chosen),
+        }
+        if first is not None
+        else None,
+        "silences": [label(rule) for rule in silenced],
+    }
 
 
 def target_revision(target: dict[str, Any], *, scoped_proposal: bool = False) -> str:

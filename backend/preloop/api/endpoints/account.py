@@ -55,6 +55,7 @@ from preloop.models.crud import (
     crud_account,
     crud_ai_model,
     crud_api_key,
+    crud_refused_credential,
     crud_api_usage,
     crud_attention_dismissal,
     crud_audit_log,
@@ -160,6 +161,8 @@ from preloop.schemas.gateway_usage import (
     RuntimeSessionRequestTool,
     RuntimeSessionSummaryInsight,
     RuntimeSessionSummary,
+    RuntimeSessionEndAgent,
+    RuntimeSessionEndEffect,
     RuntimeSessionUpdateRequest,
     DashboardTelemetryResponse,
 )
@@ -1197,6 +1200,13 @@ def _build_managed_agent_detail_response(
 
     return ManagedAgentDetailResponse(
         agent=ManagedAgentSummary(**summary),
+        refused_attempts=(
+            crud_refused_credential.for_agent(
+                db, account_id=account_id, managed_agent_id=agent_id
+            )
+            if summary.get("lifecycle_state") != "active"
+            else None
+        ),
         devices=(
             agent_device_links(db, user=current_user, agent_id=agent_id)
             if include_identity
@@ -4379,6 +4389,9 @@ async def update_account_managed_agent(
             managed_agent_id=str(agent.id),
             commit=False,
         )
+        crud_refused_credential.clear_agent(
+            db, account_id=account.id, managed_agent_id=agent.id
+        )
         # A previous release ended the bound session on suspend and nothing
         # ever reopened it, which kept session-bound runtime keys rejected
         # after resume. Reopen the agent's own session so the inverse of a
@@ -5281,6 +5294,71 @@ async def get_account_runtime_session_detail(
         return detail
 
     return await run_db_off_loop(_query)
+
+
+@router.get(
+    "/runtime-sessions/{runtime_session_id}/end-effect",
+    response_model=RuntimeSessionEndEffect,
+)
+@require_permission("view_runtime_sessions")
+def get_account_runtime_session_end_effect(
+    response: Response,
+    runtime_session_id: str,
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> RuntimeSessionEndEffect:
+    """Say what ending a session would not stop, before anyone ends it."""
+    require_session_reader(db, current_user, response)
+    session = crud_runtime_session.get_account_session(
+        db, account_id=str(account.id), runtime_session_id=runtime_session_id
+    )
+    visible = (
+        visible_session_ids(db, current_user, [str(session.id)])
+        if session is not None
+        else None
+    )
+    if session is None or (visible is not None and str(session.id) not in visible):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Runtime session not found",
+        )
+    agent = crud_managed_agent.get_by_source(
+        db,
+        account_id=str(account.id),
+        session_source_type=session.runtime_principal_type
+        or session.session_source_type,
+        session_source_id=session.runtime_principal_id or session.session_source_id,
+    )
+    if agent is None:
+        return RuntimeSessionEndEffect()
+    return RuntimeSessionEndEffect(
+        key_keeps_working=agent.lifecycle_state == "active"
+        and crud_api_key.agent_has_unbound_key(
+            db,
+            account_id=account.id,
+            managed_agent_id=agent.id,
+            principal_id=agent.session_source_id,
+        ),
+        agent=RuntimeSessionEndAgent(
+            id=str(agent.id),
+            name=agent.display_name,
+            can_pause=agent.lifecycle_state == "active"
+            and _may_pause_agent(db, current_user, agent),
+        ),
+    )
+
+
+def _may_pause_agent(
+    db: Session, current_user: UserModel, agent: models.ManagedAgent
+) -> bool:
+    """Whether the update route would let this person pause the agent."""
+    try:
+        ensure_permission_in_oss(db, current_user, "manage_own_agents")
+        ensure_can_manage_agent(db, current_user, str(agent.id))
+    except HTTPException:
+        return False
+    return True
 
 
 @router.get(

@@ -9,6 +9,8 @@ import {
   undoDismissal,
 } from '../console-inbox-dismiss';
 import type { InboxRow } from '../console-inbox-item';
+import { isHeld, onHeld } from '../approval-hold';
+import { deliberatePressesOnly } from '../utils/deliberate-press';
 import { requestTitle, type InboxDecidedDetail } from './inbox-decision';
 
 /** A press this soon after rows moved was aimed at what stood there before. */
@@ -28,6 +30,23 @@ export class InboxDismiss extends LitElement {
 
   @state() private busy = false;
   @state() private message = '';
+
+  constructor() {
+    super();
+    deliberatePressesOnly(this);
+  }
+
+  private unwatch?: () => void;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.unwatch = onHeld(() => this.requestUpdate());
+  }
+
+  disconnectedCallback(): void {
+    this.unwatch?.();
+    super.disconnectedCallback();
+  }
 
   static styles = css`
     :host {
@@ -49,7 +68,7 @@ export class InboxDismiss extends LitElement {
   /** Close the row without deciding it. */
   async dismiss(): Promise<void> {
     const { row } = this;
-    if (!row?.can_dismiss || this.busy) return;
+    if (!row?.can_dismiss || this.busy || isHeld(row.id)) return;
     if (performance.now() - this.movedAt < SETTLE_MS) {
       this.message = 'The list moved. Press Dismiss again.';
       return;
@@ -93,7 +112,7 @@ export class InboxDismiss extends LitElement {
 
   render(): unknown {
     const { row } = this;
-    if (!row?.can_dismiss) return nothing;
+    if (!row?.can_dismiss || isHeld(row.id)) return nothing;
     return html`<sl-button
         size="small"
         variant="text"

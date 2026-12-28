@@ -26,6 +26,7 @@ from preloop.models.crud.approval_request import NoteApprovalLimitError
 from preloop.services.approval_attribution import CallerAttribution, call_digest
 from preloop.services.approval_outcome import (
     ApprovalOutcome,
+    PendingApproval,
     mcp_approval_outcomes,
     read_approval_outcome,
 )
@@ -974,7 +975,10 @@ async def require_approval(
             )
 
             # Create approval request
-            from preloop.services.approval_service import ApprovalService
+            from preloop.services.approval_service import (
+                ApprovalService,
+                mcp_call_digest,
+            )
 
             base_url = os.getenv("PRELOOP_URL", "http://localhost:8000")
             approval_service = ApprovalService(db, base_url)
@@ -1076,6 +1080,23 @@ async def require_approval(
             if not isinstance(blocking_limit, int):
                 blocking_limit = 100
             waiting_request_id = uuid.uuid4()
+            # A caller that hangs up leaves its request to be taken back by
+            # the same call. A question, a filed item and a call that only its
+            # own process can finish have rules of their own.
+            may_rejoin = (
+                (tool_source == "mcp" or ctx is not None)
+                and config is not None
+                and not original_call_only
+                and not workflow_async_enabled
+                and not file_only
+                and not item_columns
+                and held_content is None
+                and not (rule_context or {}).get("registry_approval_request_id")
+                and _ends_with_caller(tool_name, tool_source, arguments)
+            )
+            retry_digest = (
+                mcp_call_digest(account_id, arguments) if may_rejoin else None
+            )
             # A question outside a flow run outlives the wait of this call.
             question_digest = _question_digest(
                 tool_name, tool_source, arguments, caller, filed=file_only
@@ -1083,6 +1104,7 @@ async def require_approval(
             question_outlives = False
             # Questions whose ended wait this call resumed: it must end again.
             resumed_waits: list[uuid.UUID] = []
+            rejoined = False
             try:
                 # Create approval request and send notification
                 registry_request_id = (rule_context or {}).get(
@@ -1156,6 +1178,41 @@ async def require_approval(
                             runtime_session_id=caller.runtime_session_id,
                             on_wait_resumed=resumed_waits.append,
                         )
+                    if retry_digest is not None:
+                        from preloop.models.crud.approval_request import (
+                            left_call,
+                            rejoin_call,
+                        )
+
+                        left = await left_call(
+                            db,
+                            account_id=account_id,
+                            digest=retry_digest,
+                            tool_name=tool_name,
+                            tool_configuration_id=config.id,
+                            approval_workflow_id=workflow.id,
+                            managed_agent_id=caller.managed_agent_id,
+                            api_key_id=caller.api_key_id,
+                            runtime_session_id=caller.runtime_session_id,
+                            execution_id=caller.execution_id,
+                            same_key=restricted,
+                        )
+                        if left is not None:
+                            # Known before it is taken, so a disconnect at any
+                            # point from here on leaves it again.
+                            fresh_request_id = waiting_request_id
+                            waiting_request_id = left
+                            reasked = await rejoin_call(
+                                db, left, rule_context=rule_context or {}
+                            )
+                            rejoined = reasked is not None
+                            if reasked is None:
+                                waiting_request_id = fresh_request_id
+                            elif reasked.status == "pending":
+                                # Open pages learn that somebody waits again.
+                                await approval_service._broadcast_approval_update(
+                                    reasked, "updated", webhook=False
+                                )
                     approval_request = (
                         reasked
                         or await approval_service.create_and_notify(
@@ -1240,6 +1297,9 @@ async def require_approval(
                 replayable = not is_reference_record(stored_args) and (
                     not isinstance(stored_args, dict) or stored_args == arguments
                 )
+                if not replayable:
+                    # Only this call has the original arguments.
+                    retry_digest = None
                 resolved_workflow_id = workflow.id
                 from types import SimpleNamespace
 
@@ -1252,6 +1312,16 @@ async def require_approval(
                 # workflow default: they are the same number unless the flow
                 # or the tool asked for a longer one.
                 workflow_timeout_seconds = window.seconds
+                if rejoined and approval_request_expires_at is not None:
+                    # The deadline a person sees does not move with a retry.
+                    workflow_timeout_seconds = max(
+                        1,
+                        int(
+                            (
+                                approval_request_expires_at - datetime.utcnow()
+                            ).total_seconds()
+                        ),
+                    )
                 workflow_approver_user_ids = list(workflow.approver_user_ids or [])
                 workflow_escalation_user_ids = workflow.escalation_user_ids
                 workflow_escalation_team_ids = workflow.escalation_team_ids
@@ -1413,6 +1483,17 @@ async def require_approval(
                     if approver_display:
                         async_response["approvers"] = approver_display
 
+                    # The same state for programs, next to where a decision
+                    # is put. The text above stays as every client knows it.
+                    outcomes = mcp_approval_outcomes.get()
+                    if outcomes is not None:
+                        outcomes.append(
+                            PendingApproval(
+                                request_id=str(approval_request_id),
+                                poll_interval_seconds=poll_interval,
+                                timeout_seconds=workflow_timeout_seconds,
+                            )
+                        )
                     return json.dumps(async_response)
 
                 # Check if async approval mode is enabled
@@ -1639,7 +1720,7 @@ async def require_approval(
 
                         async with get_async_db_session() as handoff_db:
                             transferred = await hand_off_pending_call(
-                                handoff_db, approval_request_id
+                                handoff_db, approval_request_id, digest=retry_digest
                             )
                             if transferred:
                                 timeout_notice = transferred.timeout_approval_notice
@@ -1908,16 +1989,24 @@ async def require_approval(
                     tool_name, tool_source, arguments
                 ):
                     import anyio
-                    from preloop.models.crud.approval_request import mark_caller_stopped
+                    from preloop.models.crud.approval_request import (
+                        mark_caller_left,
+                        mark_caller_stopped,
+                    )
 
                     with anyio.CancelScope(shield=True):
                         # Release any locks taken before cancellation before the
                         # independent transaction records the stopped waiter.
                         await db.rollback()
                         async with get_async_db_session() as stopped_db:
-                            stopped = await mark_caller_stopped(
-                                stopped_db, waiting_request_id
-                            )
+                            if retry_digest is not None:
+                                stopped = await mark_caller_left(
+                                    stopped_db, waiting_request_id, digest=retry_digest
+                                )
+                            else:
+                                stopped = await mark_caller_stopped(
+                                    stopped_db, waiting_request_id
+                                )
                             if stopped:
                                 service = ApprovalService(stopped_db, base_url)
                                 await service._broadcast_approval_update(

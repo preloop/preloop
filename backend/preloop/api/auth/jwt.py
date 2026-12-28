@@ -33,6 +33,7 @@ from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import (
     crud_api_key,
+    crud_refused_credential,
     crud_flow_execution,
     crud_managed_agent,
     crud_runtime_session,
@@ -195,7 +196,34 @@ def _reject_finished_flow_execution_key(
         )
 
 
-def _authenticate_with_api_key(
+def _authenticate_with_api_key(session: Any, api_key: Any, **allowed: bool) -> Any:
+    """Validate an API key, and count the attempt when the key was stopped.
+
+    Args:
+        session: Database session of the request.
+        api_key: The presented key, or None when it is unknown.
+        **allowed: The exceptions of :func:`_check_api_key`.
+
+    Returns:
+        The active owner of the key.
+
+    Raises:
+        HTTPException: When the key is refused.
+    """
+    try:
+        return _check_api_key(session, api_key, **allowed)
+    except HTTPException as exc:
+        if api_key is not None:
+            crud_refused_credential.record(
+                session,
+                api_key,
+                detail=exc.detail,
+                resolve_agent=lambda: _managed_agent_for_api_key(session, api_key),
+            )
+        raise
+
+
+def _check_api_key(
     session: Any,
     api_key: Any,
     *,
@@ -922,6 +950,7 @@ def get_current_user(
                     f"API key authentication successful for user: {user.username}"
                 )
                 return user  # Return the full User object
+            crud_refused_credential.record_unknown(db, token)
         except (HTTPException, SQLAlchemyPoolTimeout):
             # Preserve authentication errors and transient database capacity failures
             raise
@@ -1229,6 +1258,7 @@ def get_user_from_token_if_valid_sync(
                     allow_read_only_review=allow_read_only_review,
                     allow_managed_agent=allow_managed_agent,
                 )
+            crud_refused_credential.record_unknown(db_session, token)
 
         token_data = decode_token(token)
         # TokenData model, not a dict — read the refresh flag as an attribute so

@@ -138,6 +138,7 @@ import { NOTES_FIRST_PAGE } from '../../components/agent-notes-tab';
 import '../../components/talk-button.ts';
 import '../../components/time-range-select.ts';
 import '../../components/confirm-dialog.ts';
+import '../../components/refused-attempts';
 import '../../components/agent-manual-setup.ts';
 import type { ManualSetupCancelledDetail } from '../../components/agent-manual-setup';
 import { confirmDialog } from '../../components/confirm-dialog';
@@ -146,6 +147,7 @@ import { actionsFor } from '../../actions';
 import {
   AGENT_LIFECYCLE_WORDING,
   agentLifecycleReason,
+  isAgentStopped,
   type AgentLifecycleMove,
 } from '../../actions/agent-actions';
 import {
@@ -6989,6 +6991,17 @@ export class AgentDetailView extends LitElement {
     </div>`;
   }
 
+  /** A stopped agent makes no calls, so only this says whether it tries. */
+  private renderRefusedAttempts(): TemplateResult | typeof nothing {
+    const agent = this.agent;
+    return agent && isAgentStopped(agent)
+      ? html`<stopped-agent-attempts
+          .agentId=${agent.id}
+          .lifecycle=${agent.lifecycle_state}
+        ></stopped-agent-attempts>`
+      : nothing;
+  }
+
   private renderConsolePage(): TemplateResult {
     if (this.loading && !this.agent) return this.renderPageSkeleton();
     if (this.error || !this.agent)
@@ -7015,8 +7028,8 @@ export class AgentDetailView extends LitElement {
         }
       </div>`;
     return html`<div class="ap-page">
-        ${this.renderPageHeader()} ${this.renderPageFacts()}
-        ${this.renderDesktopEnable()}
+        ${this.renderPageHeader()} ${this.renderRefusedAttempts()}
+        ${this.renderPageFacts()} ${this.renderDesktopEnable()}
         <div
           id="ap-panel"
           role="tabpanel"
@@ -7115,7 +7128,8 @@ export class AgentDetailView extends LitElement {
         </div>
       </view-header>
       <div class="page" style="padding-top: 0;">
-        ${this.renderSummaryStrip(aggregate)} ${this.renderDesktopEnable()}
+        ${this.renderRefusedAttempts()} ${this.renderSummaryStrip(aggregate)}
+        ${this.renderDesktopEnable()}
         ${
           this.canViewApprovalReadiness &&
           this.activeTab !== 'tools' &&

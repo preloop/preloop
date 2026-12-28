@@ -384,6 +384,87 @@ describe('session-case-view', () => {
     await waitUntil(() => !end());
   });
 
+  describe('when the agent has a key of its own', () => {
+    let sent: string[];
+    const outlives = (can_pause: boolean) => {
+      sent = recordEndings();
+      const endings = extra;
+      extra = (url, init) => {
+        if (url.pathname.endsWith('/end-effect'))
+          return json({
+            key_keeps_working: true,
+            agent: { id: AGENT, name: 'Example agent', can_pause },
+          });
+        if (init?.method === 'PATCH' && url.pathname.endsWith('/' + AGENT)) {
+          sent.push(JSON.parse(String(init.body)).lifecycle_action);
+          return json(agent);
+        }
+        return endings(url, init);
+      };
+    };
+    const question = () => document.querySelector('confirm-dialog')?.shadowRoot;
+    const ask = async () => {
+      const el = await mount('?mode=live', ['manage_runtime_sessions']);
+      await waitUntil(() => shadow(el, '[data-testid="case-end-session"]'));
+      shadow(el, '[data-testid="case-end-session"]')!.click();
+      await waitUntil(() => question()?.querySelector('sl-dialog[open]'));
+      return el;
+    };
+
+    it('says ending stops nothing, and pauses the agent instead', async () => {
+      outlives(true);
+      const el = await ask();
+      const words = question()!.textContent!;
+      expect(words).to.contain('This does not stop Example agent.');
+      expect(words).to.contain('Its own key keeps working');
+      expect(words).not.to.contain('nothing more is recorded');
+      question()!
+        .querySelector<HTMLElement>(
+          '[data-testid="confirm-dialog-alternative"]'
+        )!
+        .click();
+      await waitUntil(() => sent.length === 1);
+      expect(sent).to.deep.equal(['suspend']);
+      expect(shadow(el, '[data-testid="session-ended-note"]')).to.equal(null);
+    });
+
+    it('offers no pause to somebody who may not', async () => {
+      outlives(false);
+      await ask();
+      expect(
+        question()!.querySelector('[data-testid="confirm-dialog-alternative"]')
+      ).to.equal(null);
+      expect(question()!.textContent).to.contain('ask someone who manages');
+      await answer('End session', 'cancel');
+      expect(sent).to.deep.equal([]);
+    });
+
+    it('keeps looking after the end, and says when calls came back', async () => {
+      outlives(true);
+      const el = await ask();
+      await answer('End session', 'confirm');
+      const note = () => shadow(el, '[data-testid="session-ended-note"]');
+      await waitUntil(() => note()?.textContent?.includes('can still call'));
+      await waitUntil(
+        () => (el as unknown as { row: SessionRow }).row.state === 'ended'
+      );
+      // The agent's next call opened the session again.
+      summary = () => json(row({ state: 'live' }));
+      const page = el as unknown as {
+        factsTimer: number | null;
+        rereadFacts(): Promise<void>;
+      };
+      expect(page.factsTimer, 'keeps reading by itself').not.to.equal(null);
+      window.clearTimeout(page.factsTimer!);
+      await page.rereadFacts();
+      await waitUntil(() => note()?.textContent?.includes('called again'));
+      shadow(el, '[data-testid="session-pause-agent"]')!.click();
+      await waitUntil(() => sent.length === 2);
+      expect(sent).to.deep.equal(['end', 'suspend']);
+      await waitUntil(() => !note());
+    });
+  });
+
   it('stops the runner from Live and then offers to kill it', async () => {
     summary = () => json(row({ source: 'runner_session' }));
     const sent = recordEndings();

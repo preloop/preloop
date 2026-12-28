@@ -264,6 +264,7 @@ const EVENT_TYPE_OPTIONS = [
   { value: 'runtime_session_created', label: 'Sessions started' },
   { value: 'runtime_session_updated', label: 'Sessions updated' },
   { value: 'runtime_session_ended', label: 'Sessions ended' },
+  { value: 'stopped_key_refused', label: 'Stopped keys still tried' },
   { value: 'pull_request_opened', label: 'Pull requests opened' },
   { value: 'config:tool_configuration', label: 'Tool enabled or disabled' },
   { value: 'config:tool_rule', label: 'Rule changes' },
@@ -2989,6 +2990,8 @@ export class AuditView extends AuthedElement {
         return 'Runtime session updated';
       case 'runtime_session_ended':
         return 'Runtime session ended';
+      case 'stopped_key_refused':
+        return `Refused a stopped key: ${event.details?.key_name || 'unknown key'}`;
       case 'model_gateway_request': {
         const modelLabel =
           event.details?.requested_model ||

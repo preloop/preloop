@@ -7,6 +7,7 @@ import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
+import { deliberatePressesOnly } from '../utils/deliberate-press';
 
 export interface ConfirmDialogOptions {
   title: string;
@@ -25,6 +26,8 @@ export interface ConfirmDialogOptions {
   cancelLabel?: string;
   rememberKey?: string;
   variant?: 'danger' | 'primary';
+  /** Another way out of the question. It closes the dialog unconfirmed. */
+  alternative?: { label: string; onChoose: () => void };
 }
 
 /**
@@ -40,6 +43,12 @@ export class ConfirmDialog extends LitElement {
   @state() private options: ConfirmDialogOptions | null = null;
   @state() private remember = false;
   @state() private isOpen = false;
+
+  constructor() {
+    super();
+    // The press that opened the dialog is no answer to it.
+    deliberatePressesOnly(this);
+  }
 
   private returnFocusOnCancel?: HTMLElement;
   private readonly remembered = new Set<string>();
@@ -296,6 +305,20 @@ export class ConfirmDialog extends LitElement {
         <sl-button slot="footer" class="cancel" @click=${() => this.cancel()}>
           ${options.cancelLabel || 'Cancel'}
         </sl-button>
+        ${
+          options.alternative
+            ? html`<sl-button
+                slot="footer"
+                data-testid="confirm-dialog-alternative"
+                @click=${() => {
+                  // Before the cancel, which resolves the question.
+                  options.alternative!.onChoose();
+                  this.cancel();
+                }}
+                >${options.alternative.label}</sl-button
+              >`
+            : nothing
+        }
         <sl-button
           slot="footer"
           variant=${variant}

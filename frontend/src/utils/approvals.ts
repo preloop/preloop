@@ -245,6 +245,8 @@ export interface HeldCallNews {
   /** The part of an Inbox row's evidence that the message renews. */
   evidence: {
     awaiting_poll: boolean;
+    /** The caller disconnected. The call waits for the agent to ask again. */
+    caller_left: boolean;
     caller_stopped: boolean;
     did_not_run: boolean;
   };
@@ -268,6 +270,10 @@ export function heldCallNews(message: unknown): HeldCallNews | null {
     id: `approval:${news.approval_request_id}`,
     evidence: {
       awaiting_poll: !!news.awaiting_poll,
+      caller_left:
+        !!news.awaiting_poll &&
+        !!(news.rule_context as { caller_left_at?: unknown } | null)
+          ?.caller_left_at,
       caller_stopped: callerStoppedWaiting(news),
       did_not_run: approvedButDidNotRun(news),
     },

@@ -123,7 +123,19 @@ export interface Match {
   match: string;
   reason: string;
 }
+/** An earlier rule that answers every call this one could match. */
+export interface NeverApplies {
+  rule: { id: string; description: string; action: Action };
+  tool: string;
+  tool_id: string;
+  /** On how many of the matched tools. */
+  tools: number;
+  of: number;
+}
 export interface Review extends CursorPage<Match> {
+  never_applies?: NeverApplies | null;
+  /** Later rules that this one keeps from ever deciding. */
+  silences?: { id: string; description: string; action: Action }[];
   route?: Destination;
   revision: string;
   comparison: { saved: Result; proposed: Result }[];

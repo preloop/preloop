@@ -1,3 +1,4 @@
+import { setUndoWindowForTest } from '../../approval-hold';
 import {
   dropLive,
   endLive,
@@ -164,6 +165,7 @@ describe('ApprovalView in the new console', () => {
   }
 
   beforeEach(() => {
+    setUndoWindowForTest(0);
     invalidateApiCaches();
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
@@ -754,36 +756,30 @@ describe('ApprovalView in the new console', () => {
     return shown;
   }
 
-  for (const how of ['button', 'D key'] as const) {
-    const deny = (view: ApprovalView) =>
-      how === 'button'
-        ? view
-            .shadowRoot!.querySelector<HTMLElement>(
-              'work-case > sl-button.deny'
-            )!
-            .click()
-        : document.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }));
+  const deny = (view: ApprovalView) =>
+    view
+      .shadowRoot!.querySelector<HTMLElement>('work-case > sl-button.deny')!
+      .click();
 
-    it(`asks before denying from the ${how}`, async () => {
-      stubFetch(request(), caseOf());
-      const { view } = await mount();
-      deny(view);
-      const said = await confirmation('confirm');
-      expect(said).to.include('create_refund will not run.');
-      expect(said).to.include('is told it was denied.');
-      await waitUntil(() => decisions.length === 1);
-      expect(decisions).to.deep.equal(['decline']);
-    });
+  it('asks before denying', async () => {
+    stubFetch(request(), caseOf());
+    const { view } = await mount();
+    deny(view);
+    const said = await confirmation('confirm');
+    expect(said).to.include('create_refund will not run.');
+    expect(said).to.include('is told it was denied.');
+    await waitUntil(() => decisions.length === 1);
+    expect(decisions).to.deep.equal(['decline']);
+  });
 
-    it(`keeps the request when the ${how} confirmation is dismissed`, async () => {
-      stubFetch(request(), caseOf());
-      const { view } = await mount();
-      deny(view);
-      await confirmation('cancel');
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(decisions).to.deep.equal([]);
-    });
-  }
+  it('keeps the request when the confirmation is dismissed', async () => {
+    stubFetch(request(), caseOf());
+    const { view } = await mount();
+    deny(view);
+    await confirmation('cancel');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(decisions).to.deep.equal([]);
+  });
 
   /** The open call, outside the folded history. */
   function call(view: ApprovalView): HTMLElement {

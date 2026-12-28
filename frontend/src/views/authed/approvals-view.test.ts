@@ -1267,7 +1267,7 @@ describe('ApprovalsView', () => {
       expect(refresh.calledOnce).to.equal(true);
     });
 
-    it('keeps a on the same request when a live insert lands above it', async () => {
+    it('keeps the focus on the same request when a live insert lands above it', async () => {
       const element = await renderList([
         baseRequest({ id: 'first', expires_at: inMinutes(10) }),
         baseRequest({ id: 'second', expires_at: inMinutes(30) }),
@@ -1293,11 +1293,13 @@ describe('ApprovalsView', () => {
       );
       expect(focusedRow?.dataset.requestId).to.equal('second');
 
-      await press(element, 'a');
-      await waitUntil(() => !!decisionCall('approve'), 'no approve call');
-      expect(String(decisionCall('approve')!.args[0])).to.contain(
-        '/approval-requests/second/approve'
-      );
+      const go = sinon.stub(Router, 'go');
+      try {
+        await press(element, 'Enter');
+        expect(go.calledWith('/console/approval/second')).to.equal(true);
+      } finally {
+        go.restore();
+      }
     });
 
     it('clears the focus instead of sliding onto a neighbour when the row leaves', async () => {
@@ -1316,70 +1318,25 @@ describe('ApprovalsView', () => {
       await element.updateComplete;
 
       expect((element as any).focusedId).to.equal(null);
+      const before = location.href;
       element.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'a', bubbles: true })
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
       );
       await element.updateComplete;
-      expect(decisionCall('approve'), 'approved a neighbour').to.be.undefined;
+      expect(location.href, 'opened a neighbour').to.equal(before);
     });
 
-    it('approves the focused row with a', async () => {
+    it('decides nothing when letters are typed on a focused row', async () => {
       const element = await renderList([
         baseRequest({ id: 'ar-1', expires_at: inMinutes(10) }),
       ]);
-
       await press(element, 'j');
-      await press(element, 'a');
-
-      await waitUntil(() => !!decisionCall('approve'), 'no approve call');
-    });
-
-    it('ignores a second a while the first decision is in flight', async () => {
-      const element = await renderList([
-        baseRequest({ id: 'ar-1', expires_at: inMinutes(10) }),
-      ]);
-
-      await press(element, 'j');
-      // The Approve button is disabled while the POST is out; the key has to
-      // behave the same, or an impatient double tap decides twice.
-      const first = press(element, 'a');
-      const second = press(element, 'a');
-      await Promise.all([first, second]);
-      await waitUntil(() => !!decisionCall('approve'), 'no approve call');
-
-      const approveCalls = fetchStub
-        .getCalls()
-        .filter(
-          (c) =>
-            String(c.args[0]).includes('/approve') &&
-            String((c.args[1] as RequestInit)?.method || '').toUpperCase() ===
-              'POST'
-        );
-      expect(approveCalls).to.have.length(1);
-    });
-
-    it('confirms before d denies the focused row', async () => {
-      const element = await renderList([
-        baseRequest({ id: 'ar-1', expires_at: inMinutes(10) }),
-      ]);
-
-      await press(element, 'j');
-      await press(element, 'd');
-
-      await waitUntil(
-        () => !!document.querySelector('confirm-dialog'),
-        'no confirm dialog'
-      );
-      expect(decisionCall('decline'), 'denied without confirming').to.be
-        .undefined;
-      (
-        document
-          .querySelector('confirm-dialog')!
-          .shadowRoot?.querySelector(
-            '[data-testid="confirm-dialog-confirm"]'
-          ) as HTMLElement
-      ).click();
-      await waitUntil(() => !!decisionCall('decline'), 'no decline call');
+      expect((element as any).focusedId).to.equal('ar-1');
+      for (const key of 'aAdD') await press(element, key);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(decisionCall('approve'), 'a letter approved').to.be.undefined;
+      expect(decisionCall('decline'), 'a letter denied').to.be.undefined;
+      expect(document.querySelector('confirm-dialog')).to.equal(null);
     });
 
     it('selects the focused row with x and says so to a screen reader', async () => {
@@ -1464,8 +1421,8 @@ describe('ApprovalsView', () => {
 
       const legend = element.shadowRoot?.querySelector('.key-legend');
       expect(legend, 'expected a key legend').to.exist;
-      expect(legend?.textContent).to.contain('A approve');
-      expect(legend?.textContent).to.contain('D deny');
+      expect(legend?.textContent).to.contain('X select');
+      expect(legend?.textContent).to.not.match(/approve|deny/i);
     });
   });
 

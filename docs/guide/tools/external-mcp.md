@@ -337,7 +337,7 @@ Once tools are discovered, you control access using **access rules**. Each rule 
 - **Description**: Human-readable explanation of the rule
 
 !!! tip "Rule Evaluation"
-    Rules are evaluated in **priority order** (lowest priority value first). The first matching rule determines the action. If no rules match, the tool's default behavior applies.
+    Rules are evaluated in **priority order** (lowest priority value first). The first matching rule determines the action, so a rule after one for every call never applies. The console says so before you save such a rule and offers to put it first. If no rules match, the tool's default behavior applies.
 
 ### Option 1: Via Web UI
 

@@ -1,3 +1,4 @@
+import { setUndoWindowForTest } from '../approval-hold';
 import {
   dropLive,
   endLive,
@@ -71,6 +72,7 @@ describe('Needs you and the Inbox badge', () => {
   };
 
   beforeEach(() => {
+    setUndoWindowForTest(0);
     badge = undefined;
     localStorage.setItem('accessToken', 'test-only');
     resetInboxCountForTest();

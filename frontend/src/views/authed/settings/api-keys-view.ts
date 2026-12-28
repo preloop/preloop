@@ -87,6 +87,7 @@ import {
 } from '../../../utils/scoped-governance';
 import type { FormRequest } from '../../../services/console-form';
 import { consoleDialogStyles } from '../../../styles/console-dialog';
+import '../../../components/refused-attempts';
 import '../../../components/view-header';
 import '../../../components/tool-set-binding';
 import { toolSetRequest, type ToolSet } from '../../../services/tool-sets';
@@ -1306,6 +1307,7 @@ export class ApiKeysView extends LitElement {
               </p>`
             : nothing
         }
+        <deleted-keys-in-use></deleted-keys-in-use>
         <section class="settings-panel">
           ${
             empty
@@ -1420,6 +1422,7 @@ export class ApiKeysView extends LitElement {
           bulkLabel: 'API key bulk actions',
           onBulkAction: () => void this.handleBulkRevoke(),
         })}
+        <deleted-keys-in-use></deleted-keys-in-use>
         <sl-card class="table-card">
           <data-table
             .table=${this.table}

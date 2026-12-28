@@ -661,6 +661,7 @@ def _caller_waits(now: datetime) -> Any:
         row.status == "pending",
         row.rule_context["caller_stopped_at"].as_string().is_(None),
         row.rule_context["wait_ended_at"].as_string().is_(None),
+        row.rule_context["caller_left_at"].as_string().is_(None),
         or_(
             row.execution_id.is_not(None),
             and_(
@@ -694,15 +695,19 @@ def _asker(
     session = row.runtime_session_id
     context = row.rule_context or {}
     stopped = context.get("caller_stopped_at") or context.get("wait_ended_at")
+    # A caller that only disconnected can still collect the call.
+    left = context.get("caller_left_at")
     state, since = "unknown", None
     if waits:
         state, since = "waiting", _iso(row.requested_at)
     elif session in ended and ended[session] is not None:
         state, since = "ended", _iso(ended[session])
     elif session in ended:
-        state, since = "running", stopped
+        state, since = "running", stopped or left
     elif stopped:
         state, since = "ended", stopped
+    elif left:
+        since = left
     return {
         "state": state,
         "session_id": str(session) if session else None,
@@ -720,6 +725,9 @@ def request_revision(row: models.ApprovalRequest) -> str:
     if stopped and row.status == "pending":
         # The choice on show changed: approving no longer runs the call.
         revision += ":stopped"
+    if row.awaiting_poll and row.status == "pending":
+        # Approving no longer runs the call at once.
+        revision += ":later"
     if row.awaiting_poll and row.status == "approved":
         # The row reads differently once the call has run.
         revision += ":poll"
@@ -1078,6 +1086,7 @@ def _approval_entry(
     evidence: dict[str, Any] = {
         "request_id": str(row.id),
         "caller_stopped": stopped,
+        "caller_left": awaiting_poll and bool(rule_context.get("caller_left_at")),
         "did_not_run": row.did_not_run,
         "awaiting_poll": awaiting_poll,
         "auto_approved_reason": row.auto_approved_reason,

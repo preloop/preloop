@@ -305,6 +305,7 @@ def timeout_approval_notice(request: Any) -> str:
         getattr(request, "timeout_decision", None) != "approve"
         or not request.expires_at
         or context.get("caller_stopped_at")
+        or context.get("caller_left_at")
     ):
         return ""
     deadline = f"{request.expires_at:%Y-%m-%d %H:%M:%S} UTC"

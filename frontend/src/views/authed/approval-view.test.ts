@@ -1,3 +1,4 @@
+import { setUndoWindowForTest } from '../../approval-hold';
 import { aTimeout, html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
@@ -661,6 +662,7 @@ describe('ApprovalView', () => {
   }
 
   beforeEach(() => {
+    setUndoWindowForTest(0);
     invalidateApiCaches();
     governanceWrites = [];
     localStorage.setItem('accessToken', 'test-access-token');
@@ -1070,114 +1072,99 @@ describe('ApprovalView', () => {
         comment.getAttribute('label'),
         'the comment field needs an accessible name'
       ).to.contain('Comment');
-
-      bar.querySelectorAll('kbd').forEach((key) => {
-        expect(
-          key.getAttribute('aria-hidden'),
-          'the shortcut hint is read out as part of the button label'
-        ).to.equal('true');
-      });
-      expect(
-        (bar.querySelector('.approve') as HTMLElement).getAttribute('title')
-      ).to.equal('Approve (A)');
-      expect(
-        (bar.querySelector('.deny') as HTMLElement).getAttribute('title')
-      ).to.equal('Deny (D)');
     });
 
-    it('approves on the A key', async () => {
-      const element = await renderRequest(pendingRequest());
-
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
-      await waitUntil(() => !!decisionCall('approve'), 'no approve call');
-      await waitUntil(
-        () => (element as any).approvalRequest?.status === 'approved',
-        'the request was not approved'
-      );
-    });
-
-    it('opens the confirm on the D key and only then denies', async () => {
-      const element = await renderRequest(pendingRequest());
-
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }));
-      await waitUntil(
-        () => !!document.querySelector('confirm-dialog'),
-        'no confirm dialog'
-      );
-      const dialog = document.querySelector('confirm-dialog') as HTMLElement;
-      expect(decisionCall('decline'), 'denied without confirming').to.be
-        .undefined;
-
-      const confirm = dialog.shadowRoot?.querySelector(
-        '[data-testid="confirm-dialog-confirm"]'
-      ) as HTMLElement;
-      confirm.click();
-      await waitUntil(() => !!decisionCall('decline'), 'no decline call');
-      await waitUntil(
-        () => (element as any).approvalRequest?.status === 'declined',
-        'the request was not denied'
-      );
-    });
-
-    it('ignores the A key while the deny confirm is open', async () => {
+    it('decides nothing on a letter', async () => {
       await renderRequest(pendingRequest());
-
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }));
-      await waitUntil(
-        () => !!document.querySelector('confirm-dialog'),
-        'no confirm dialog'
-      );
-
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+      for (const key of ['a', 'd', 'A', 'D'])
+        document.dispatchEvent(new KeyboardEvent('keydown', { key }));
       await aTimeout(0);
-      expect(
-        decisionCall('approve'),
-        'A approved behind the open deny confirmation'
-      ).to.be.undefined;
-      expect(
-        document.querySelectorAll('confirm-dialog').length,
-        'the confirmation should still be the only thing asking'
-      ).to.equal(1);
+      expect(decisionCall('approve')).to.equal(undefined);
+      expect(decisionCall('decline')).to.equal(undefined);
+      expect(document.querySelector('confirm-dialog')).to.equal(null);
     });
 
-    it('ignores a held-down D key', async () => {
-      await renderRequest(pendingRequest());
-
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }));
-      await waitUntil(
-        () => !!document.querySelector('confirm-dialog'),
-        'no confirm dialog'
-      );
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'd', repeat: true })
-      );
-      await aTimeout(0);
-
-      const dialog = document.querySelector('confirm-dialog') as HTMLElement;
-      const confirm = dialog.shadowRoot?.querySelector(
-        '[data-testid="confirm-dialog-confirm"]'
-      ) as HTMLElement;
-      confirm.click();
-      await waitUntil(() => !!decisionCall('decline'), 'no decline call');
-    });
-
-    it('leaves the keys alone while a comment is being typed', async () => {
+    it('sends an approval only after Undo was offered', async () => {
+      setUndoWindowForTest(150);
       const element = await renderRequest(pendingRequest());
+      const root = element.shadowRoot!;
+      const approve = () => root.querySelector<HTMLElement>('.approve');
+      approve()!.click();
+      await waitUntil(() => root.querySelector('[data-undo]'));
+      expect(root.textContent).to.contain('Nothing has run yet');
+      expect(approve()).to.equal(null);
+      root.querySelector<HTMLElement>('[data-undo]')!.click();
+      await waitUntil(approve);
+      await aTimeout(200);
+      expect(decisionCall('approve'), 'sent after Undo').to.equal(undefined);
+      approve()!.click();
+      await waitUntil(() => !!decisionCall('approve'));
+    });
 
-      const comment = element.shadowRoot?.querySelector(
-        '.decision-comment'
-      ) as HTMLElement;
-      comment.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'a',
-          bubbles: true,
-          composed: true,
-        })
+    it('keeps Undo with its own request when another one opens', async () => {
+      setUndoWindowForTest(400);
+      const element = await renderRequest(pendingRequest());
+      const root = element.shadowRoot!;
+      fetchStub
+        .withArgs('/api/v1/approval-requests/req-2')
+        .resolves(json(pendingRequest({ id: 'req-2' })));
+      const show = async (id: string) => {
+        element.requestId = id;
+        await element.updateComplete;
+        await waitUntil(() => !(element as any).loading);
+        await element.updateComplete;
+      };
+      root.querySelector<HTMLElement>('.approve')!.click();
+      await waitUntil(() => root.querySelector('[data-undo]'));
+
+      await show('req-2');
+      expect(root.querySelector('[data-undo]'), 'on the other').to.equal(null);
+      expect(root.querySelector('.approve')).to.not.equal(null);
+
+      await show('req-1');
+      expect(root.querySelector('[data-undo]'), 'back again').to.not.equal(
+        null
       );
-      await aTimeout(0);
+      expect(root.querySelector('.approve')).to.equal(null);
+      const reads = () =>
+        fetchStub
+          .getCalls()
+          .filter((c) => /approval-requests\/req-1$/.test(String(c.args[0])))
+          .length;
+      const before = reads();
+      await waitUntil(() => !!decisionCall('approve'));
+      await waitUntil(() => reads() > before, 'the outcome was not read');
+      await waitUntil(() => !root.querySelector('[data-undo]'));
+    });
 
-      expect(decisionCall('approve'), 'a typed "a" approved the request').to.be
-        .undefined;
+    it('takes it back after the person left and returned', async () => {
+      setUndoWindowForTest(400);
+      const element = await renderRequest(pendingRequest());
+      const root = element.shadowRoot!;
+      root.querySelector<HTMLElement>('.approve')!.click();
+      await waitUntil(() => root.querySelector('[data-undo]'));
+      fetchStub
+        .withArgs('/api/v1/approval-requests/req-2')
+        .resolves(json(pendingRequest({ id: 'req-2' })));
+      for (const id of ['req-2', 'req-1']) {
+        element.requestId = id;
+        await element.updateComplete;
+        await waitUntil(() => !(element as any).loading);
+      }
+      await waitUntil(() => root.querySelector('[data-undo]'));
+      root.querySelector<HTMLElement>('[data-undo]')!.click();
+      await waitUntil(() => root.querySelector('.approve'));
+      await aTimeout(450);
+      expect(decisionCall('approve')).to.equal(undefined);
+    });
+
+    it('still sends it when the person opens another page', async () => {
+      setUndoWindowForTest(100);
+      const element = await renderRequest(pendingRequest());
+      element.shadowRoot!.querySelector<HTMLElement>('.approve')!.click();
+      await waitUntil(() => element.shadowRoot!.querySelector('[data-undo]'));
+      element.remove();
+      await waitUntil(() => !!decisionCall('approve'));
     });
 
     it('does not toast twice when the websocket echoes this page own decision', async () => {

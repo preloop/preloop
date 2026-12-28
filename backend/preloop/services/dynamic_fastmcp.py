@@ -76,7 +76,11 @@ from preloop.services.mcp_discovery import (
     discovery_tools,
     search_tools,
 )
-from preloop.services.approval_outcome import ApprovalOutcome, mcp_approval_outcomes
+from preloop.services.approval_outcome import (
+    ApprovalOutcome,
+    PendingApproval,
+    mcp_approval_outcomes,
+)
 from preloop.services.audit.async_writer import outbox_enabled
 
 from preloop.services.dynamic_mcp_server import (
@@ -606,9 +610,16 @@ _builtin_approval_var: ContextVar[BuiltinApproval | None] = ContextVar(
 
 
 def _with_approval_outcomes(
-    result: ToolResult, outcomes: list[ApprovalOutcome], *, set_builtin: bool = False
+    result: ToolResult,
+    outcomes: list[ApprovalOutcome | PendingApproval],
+    *,
+    set_builtin: bool = False,
 ) -> ToolResult:
-    """Attach approval records while retaining the original tool payload."""
+    """Attach approval records while retaining the original tool payload.
+
+    A pending request adds no text block: its result already says so in text,
+    and a client that reads that text as one JSON object must keep working.
+    """
     if not outcomes:
         return result
     blocks = [
@@ -616,12 +627,18 @@ def _with_approval_outcomes(
             type="text", text="Preloop approval outcome:\n" + outcome.model_dump_json()
         )
         for outcome in outcomes
+        if not isinstance(outcome, PendingApproval)
     ]
+    pending = isinstance(outcomes[-1], PendingApproval)
     decisions = [outcome.model_dump() for outcome in outcomes]
     structured = result.structured_content
     # Some clients give the model only structuredContent when it exists.
     # Nest the original object so arbitrary upstream keys cannot collide.
-    if set_builtin and isinstance(structured, dict) and structured.keys() == {"result"}:
+    if (
+        (set_builtin or pending)
+        and isinstance(structured, dict)
+        and structured.keys() == {"result"}
+    ):
         # FastMCP validates the required top-level result of string builtins.
         structured = {**structured, "approval_outcomes": decisions}
     elif structured is not None:
@@ -4305,7 +4322,7 @@ async def proxied_tool_wrapper({params_str}):
                         }
                     )
 
-        outcomes: list[ApprovalOutcome] = []
+        outcomes: list[ApprovalOutcome | PendingApproval] = []
         builtin_approval = None
         # ── Evaluate access rules (ToolAccessRule) ──────────────────────
         # This is the central enforcement point for all tool calls.

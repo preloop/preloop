@@ -504,6 +504,53 @@ class CRUDApiKey(CRUDBase[ApiKey]):
             db.flush()
         return deactivated
 
+    def agent_has_unbound_key(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        managed_agent_id: Any,
+        principal_id: Optional[str] = None,
+    ) -> bool:
+        """Whether an agent holds a working key that no session owns.
+
+        Ending a session turns off only the keys issued for that session. Such
+        a key keeps working afterwards, and its next call opens the session
+        again.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            managed_agent_id: The agent the key must name.
+            principal_id: The agent's durable identity, for older keys that
+                name it instead of the agent.
+
+        Returns:
+            True when at least one active, unexpired key exists.
+        """
+        names = [
+            ApiKey.context_data.op("->>")("managed_agent_id") == str(managed_agent_id)
+        ]
+        if principal_id:
+            names.append(
+                ApiKey.context_data[("runtime_principal", "id")].as_string()
+                == principal_id
+            )
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+        return (
+            db.query(ApiKey.id)
+            .filter(
+                ApiKey.account_id == account_id,
+                ApiKey.is_active.is_(True),
+                or_(ApiKey.expires_at.is_(None), ApiKey.expires_at > now_naive),
+                ApiKey.context_data.op("->>")("runtime_session_id").is_(None),
+                or_(*names),
+            )
+            .limit(1)
+            .first()
+            is not None
+        )
+
     def deactivate_runtime_keys_for_principal(
         self,
         db: Session,
@@ -1151,12 +1198,21 @@ class CRUDApiKey(CRUDBase[ApiKey]):
     def delete_for_owner(
         self, db: Session, *, key_id: Any, user_id: Any, account_id: Any
     ) -> bool:
-        """Delete a personal key and let its database foreign keys cascade."""
+        """Delete a personal key and let its database foreign keys cascade.
+
+        Its fingerprint stays with the account, so that a key somebody still
+        uses after this is noticed.
+        """
+        from .refused_credential import crud_refused_credential
+
         query = self._legacy_only(db.query(ApiKey)).filter(
             ApiKey.id == key_id,
             ApiKey.user_id == user_id,
             ApiKey.account_id == account_id,
         )
+        key = query.one_or_none()
+        if key is not None:
+            crud_refused_credential.keep_deleted(db, key)
         return bool(query.delete(synchronize_session=False))
 
     def get_by_id_and_user(

@@ -89,6 +89,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Administrators can test saved rules for an upstream MCP executor as a
   specific caller and review detected requests before sending a script.
 
+- Inbox: an approval can be taken back for five seconds. It is sent only then,
+  so nothing has run. Denials are sent at once, and approvals from phones,
+  notifications, Slack, the command line, rules and timeouts are not held.
+- MCP: a tool call that waits for approval says so in
+  `_meta["preloop.dev/approval-outcomes"]` with `status: "pending"`, the request
+  id and how to poll. The text of the result has not changed.
+- Refused attempts are counted once a key or an agent is stopped. A paused
+  agent's page says how many and when the last one was, API keys names deleted
+  keys that something still tries, and the audit log gets one entry per stopped
+  key. `GET /api/v1/auth/api-keys/deleted-in-use` lists those keys.
+- `GET /api/v1/runtime-sessions/{id}/end-effect` says whether the agent has a
+  key that keeps working after its session ends.
 - Inbox: a decision continues the work (#3597). An open approval, question or
   worker question says what your decision will do: the session that asked reads
   it, the session that started a worker takes it as a prompt, the session that
@@ -272,8 +284,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Home shows what agents are working on now. The Agents list has a column
   chooser with usage, cost and last activity.
 - New console: end a session, or stop its runner, from the **Live** page.
-- Inbox: `A` approves and `D` denies the selected request. Decided requests
-  can be listed for all time.
+- Inbox: decided requests can be listed for all time.
 - New console, **What moved**: under **Help** at any time, with every page that
   has another name or place.
 - Flow editors can inspect and edit publication checks and file patterns
@@ -360,6 +371,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the saved values beside your draft. Continue with yours or take theirs.
 - Write a rule: the tool search lists its results under the field and says how
   many tools match. Arrow keys and Enter choose one.
+- A call whose caller disconnected no longer loses its approval. The request
+  says that the caller disconnected, the approved call runs when the agent asks
+  again, and an identical call joins the open request instead of creating a
+  second one, so it runs once. A new key of the same agent can poll it.
+- Inbox: "Select all" leaves out requests that only offer Review, groups alike
+  requests and lists the ones that differ first.
+- End session says when the agent's own key keeps working, offers Pause agent,
+  and tells you when the agent calls again.
+- Write a rule: a rule that an earlier one always answers first is named before
+  it is saved, with Put mine first and Edit the existing rule. It is never
+  called verified, and the rules list marks it "No effect".
 - A question to the Preloop agent no longer waits behind idle conversations. When
   the account is at its limit of running work, the conversation that has been
   idle for the longest time closes its workspace. It stays readable and goes on
@@ -822,6 +844,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A person's page lists calls made through a signed-in app or a personal key. An
   agent added with a key is no longer shown as waiting for its first call after
   a call worked.
+- Inbox: typing no longer decides requests. The single-letter keys for approve,
+  deny and dismiss are gone; press Tab to a button and Enter to use it. J, K,
+  the arrow keys and X still work. The approvals list of the classic console
+  lost its A and D keys too.
+- Inbox: a held Enter key or a double click no longer decides the next request.
+  Review next moves to its title.
+- Inbox: a request that somebody else decides stays on screen with the outcome
+  and the reason you were typing. A typed reason survives opening another one.
 - After Stop during the start of a conversation, the Preloop agent has its tools
   again in the next turn.
 - A tool call that the model wrote out as text is no longer shown as an answer.
