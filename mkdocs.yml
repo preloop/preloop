@@ -414,6 +414,7 @@ nav:
       - Data model: architecture/data-model.md
       - Durable callback receipts: architecture/callback-receipts.md
       - Review and status posted by Preloop: architecture/platform-posted-review.md
+      - Repository context preview: architecture/repository-context.md
       - Shared review flows for restricted CI: architecture/shared-ci-review-flows.md
       - Technical decisions and ADRs:
           - Technical decisions: architecture/decisions.md
