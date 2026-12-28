@@ -136,9 +136,8 @@ spec:
             - name: SKIP_EXECUTION_RECOVERY
               value: "true"
             {{- end }}
-            {{- if .Values.environment.hosted }}
-            - name: PRELOOP_HOSTED
-              value: "1"
+            {{- with (include "preloop.hostedEnv" . | trim) }}
+            {{- . | nindent 12 }}
             {{- end }}
             {{- if .Values.environment.releasesRepo }}
             - name: PRELOOP_RELEASES_REPO
