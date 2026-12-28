@@ -467,7 +467,12 @@ def test_hook_event_reads_use_the_partial_timestamp_index(db_session: Session) -
     """The worker's cross-account hook read can be served by the index."""
     from sqlalchemy import text
 
+    # On a tiny table the generic timestamp or activity-type index can win.
+    # The fixture rolls these drops back at the end of the test.
+    db_session.execute(text("DROP INDEX ix_runtime_session_activity_timestamp"))
+    db_session.execute(text("DROP INDEX ix_runtime_session_activity_activity_type"))
     db_session.execute(text("SET LOCAL enable_seqscan = off"))
+    db_session.execute(text("SET LOCAL enable_bitmapscan = off"))
     plan = "\n".join(
         row[0]
         for row in db_session.execute(
@@ -481,6 +486,8 @@ def test_hook_event_reads_use_the_partial_timestamp_index(db_session: Session) -
         )
     )
     assert "ix_rsa_account_turn_events" in plan, plan
+    _, _, bounds = plan.partition("Index Cond:")
+    assert '("timestamp" >' in bounds and '("timestamp" <=' in bounds, plan
 
 
 def test_board_rollups_keep_account_buckets_and_sum_subjects(

@@ -238,8 +238,13 @@ def test_retry_query_uses_partial_queue_index(db_session: Session) -> None:
     )
     assert gov.SESSION_DIGEST_RETRY_PREDICATE in sql
     assert gov.SESSION_DIGEST_CAPTURE_RETRY_PREDICATE in sql
-    # Prove predicate/index eligibility independently of tiny-fixture cost estimates.
+    # The generic account/window index competes with each partial queue index
+    # on the tiny fixture. The fixture rolls back the drop.
+    db_session.execute(
+        text("DROP INDEX ix_governance_session_digest_account_window_end")
+    )
     db_session.execute(text("SET LOCAL enable_seqscan = off"))
+    db_session.execute(text("SET LOCAL enable_bitmapscan = off"))
     plan = "\n".join(db_session.execute(text("EXPLAIN (COSTS OFF) " + sql)).scalars())
     assert "ix_governance_session_digest_retry_queue" in plan
     # Check each UNION branch separately: one indexed branch must not hide a
