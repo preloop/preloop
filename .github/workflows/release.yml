@@ -152,6 +152,9 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           sbom: generator=docker/buildkit-syft-scanner@sha256:ae4f3b554449e7e25548e7d8ccc029d17357348e30c6e3df01b92bc93654d6a9
+          # The commit whose source the Preloop agent of this image reads.
+          build-args: |
+            PRELOOP_SOURCE_COMMIT=${{ github.sha }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -168,6 +171,8 @@ jobs:
           push: false
           provenance: false
           sbom: generator=docker/buildkit-syft-scanner@sha256:ae4f3b554449e7e25548e7d8ccc029d17357348e30c6e3df01b92bc93654d6a9
+          build-args: |
+            PRELOOP_SOURCE_COMMIT=${{ github.sha }}
           outputs: type=oci,dest=${{ runner.temp }}/backend-image.tar
           cache-from: type=gha
 

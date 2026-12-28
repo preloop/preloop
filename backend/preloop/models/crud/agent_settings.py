@@ -208,14 +208,17 @@ preloop_guide returned. Write short, plain sentences.
 # Only for a server that has the source to give. Its workspace enforces what
 # can be read. What a result says here is repeated with every result.
 SOURCE_INSTRUCTIONS = f"""\
-The source of Preloop {SERVER_VERSION}, the version this server runs, is in \
-your workspace, read-only. Search it with grep and glob, then read the lines \
-around a match. The facts, preloop_lookup and the operations come first. Look \
-in the source when they do not settle:
+You can read the public source of Preloop {SERVER_VERSION}, at the exact commit \
+this server runs, with its documentation (docs) and its Helm chart (helm). It \
+comes from GitHub at your first look, which takes some seconds, and is \
+read-only. Search it with grep and glob, then read the lines around a match. If \
+a tool says that it is not available, say in one sentence that you cannot read \
+the source here, and go on. The facts, preloop_lookup and the operations come \
+first. Look in the source when they do not settle:
 - whether something exists. Always search it, in two or three different words, \
 before you say that Preloop does not have a thing. When it is there, the \
 verdict is never "not found".
-- what a setting, a switch or a limit is called, or its value.
+- what a setting, a switch, a chart value or a limit is called, or its value.
 - why something behaves as it does, or how it works when the person asks.
 
 What the source shows and what it does not:
@@ -237,13 +240,19 @@ person wants to make a change themselves, point at the files. You cannot change 
 the source and you open no pull request.
 
 """
+NO_SOURCE_INSTRUCTIONS = """\
+You cannot read Preloop's source here. When a question can only be settled \
+there, say so in one sentence and go on with the facts, the lookups and the \
+operations. Never take it as a sign that Preloop does not have a thing.
+
+"""
 
 
 def instructions() -> str:
     """Return what this server's agent is told, by whether it has the source."""
     from preloop.services import agent_source
 
-    source = SOURCE_INSTRUCTIONS if agent_source.available() else ""
+    source = SOURCE_INSTRUCTIONS if agent_source.available() else NO_SOURCE_INSTRUCTIONS
     return INSTRUCTIONS.replace("{{agent.source}}", source)
 
 

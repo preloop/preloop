@@ -7,7 +7,6 @@ from uuid import UUID, uuid4
 import jwt
 from anyio import from_thread
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
@@ -37,7 +36,6 @@ from preloop.services import (
     agent_guide,
     agent_openers,
     agent_request,
-    agent_source,
     agent_workspace,
     session_reader,
 )
@@ -1081,23 +1079,6 @@ def runtime_poll(
         if turn and turn[0].status in {"pending", crud.STOPPING} and not stop
         else None,
     }
-
-
-@router.get("/flow-conversations/{conversation_id}/source", response_class=FileResponse)
-def runtime_source(
-    row: models.FlowConversation = Depends(runtime_conversation),
-    db: Session = Depends(get_db_session),
-) -> FileResponse:
-    """Give the Preloop agent's workspace the public source of this version."""
-    flow = crud_flow.get(
-        db, id=row.flow_id, account_id=row.account_id, include_builtin=True
-    )
-    offered = flow is not None and flow.builtin_agent is True
-    # Release the conversation and the connection before the file is sent.
-    db.commit()
-    if not offered or not agent_source.available():
-        raise HTTPException(404, "This server has no source to read.")
-    return FileResponse(agent_source.ARCHIVE, media_type="application/gzip")
 
 
 @router.post("/flow-conversations/{conversation_id}/runtime")

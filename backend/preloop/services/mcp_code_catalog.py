@@ -91,6 +91,13 @@ class CodeEntry:
     version_field: str | None = None
     identity_revision: str | None = None
 
+    @property
+    def schema_digest(self) -> str:
+        """Fingerprint the operation contract at use for later comparison."""
+        return hashlib.sha256(
+            _encode([self.name, self.tool.parameters, self.tool.output_schema])
+        ).hexdigest()
+
     def describe(self) -> dict[str, Any]:
         """Generate declarations only for the requested page."""
         description = self.tool.description or ""

@@ -107,10 +107,17 @@ asynchronous delay. The writer retains the batch until the database recovers;
 exhausting one retry cycle does not drop it. Known logs for deleted executions
 are discarded, while non-retryable data errors still produce a loss alert.
 
-Shutdown stops subscriptions and allows accepted logs to drain. Cancellation
-joins an active database write and retains unfinished batches for a writer
-restart on the same event loop. A drain timeout reports both queued and active
-counts. The queue and retained batch are process memory: a process exit, an
+The NATS consumer starts the log writer before subscribing. Persistence
+does not depend on connected sockets. The log subscription skips updates
+already marked `persisted: true`.
+
+On shutdown the consumer unsubscribes and gives accepted logs up to 10 seconds
+to drain. A timeout reports queued and active counts. Cancellation still waits
+for an active database transaction, which can extend shutdown beyond that
+deadline. The writer accounts for a completed write once. If the write fails
+with a transient error, it reports the interruption and retains the batch for
+a restart on the same event loop. The queue and retained batch are in memory.
+A process exit, an
 extended outage that exceeds Core NATS client buffering, or a failed publish can
 still lose logs. Core NATS provides no durable acknowledgement or redelivery.
 Restart-safe delivery requires a separate durable transport change. Limiting
