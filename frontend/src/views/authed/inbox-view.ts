@@ -86,7 +86,23 @@ import {
   type InboxDecidedDetail,
   type InboxDecision,
 } from '../../components/inbox-decision';
-import '../../components/inbox-discovery';
+import { extensionReviewHref } from '../../components/inbox-discovery';
+import '../../components/extension-change';
+import '../../components/inbox-extension-step';
+import type {
+  ExtensionStepDetail,
+  InboxExtensionStep,
+} from '../../components/inbox-extension-step';
+import { decideExtensions, holdExtensions } from '../../extension-step-api';
+import {
+  evidenceOf,
+  groupTitle as alikeTitle,
+  happened,
+  mayDecideExtensions,
+  nameOf,
+  stepOf,
+  unreadPart,
+} from '../../utils/extension-step';
 import { isWorkerRow } from '../../components/inbox-worker';
 import {
   planOf,
@@ -94,12 +110,6 @@ import {
   receiptLine,
   receiptOf,
 } from '../../utils/continuation';
-import '../../components/extension-bulk-review';
-import {
-  route,
-  type Key,
-  type Selection,
-} from '../../components/extension-evidence';
 import { skeletonStroke } from '../../components/console-route-skeleton';
 import {
   DECISION_KINDS,
@@ -134,7 +144,6 @@ import {
 import {
   bulkChoices,
   bulkGroups,
-  extensionSelection,
   bulkKind,
   bulkName,
   letterKeysOn,
@@ -144,6 +153,7 @@ import {
   selectable,
   selectedByAll,
   type BulkChoice,
+  type BulkOutcome,
 } from '../../console-inbox-bulk';
 import {
   CONSOLE_PAGE_SIZE,
@@ -298,8 +308,84 @@ function needsReview(row: InboxRow): boolean {
   );
 }
 
+/** What the confirmed decision does, for calls and for extensions. */
+function consequence(
+  approve: boolean,
+  calls: number,
+  extensions: number
+): string {
+  if (!approve)
+    return [
+      calls && 'These calls will not run.',
+      extensions &&
+        `${calls ? 'The' : 'These'} versions are denied. Where your settings are enforced, they stop working.`,
+    ]
+      .filter(Boolean)
+      .join(' ');
+  return [
+    'You can undo for a few seconds after you confirm.',
+    calls && 'Then each call may run once.',
+    extensions &&
+      'Only the exact versions listed here are approved. A later change asks again.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** Extensions by what they have in common, then what differs, one by one. */
+function extensionReview(rows: readonly InboxRow[]): unknown {
+  const groups = new Map<string, InboxRow[]>();
+  for (const row of rows) {
+    const key = evidenceOf(row).group?.key ?? row.id;
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  const alone = [...groups.values()].filter((g) => g.length === 1).flat();
+  const line = (row: InboxRow): unknown => {
+    const { text } = happened(row);
+    return html`<details
+      data-item
+      @toggle=${(event: Event) => {
+        const details = event.currentTarget as HTMLDetailsElement;
+        const change = details.querySelector('extension-change');
+        // Reading the text is recorded, so it is read only when asked for.
+        if (change && details.open) change.row = row;
+      }}
+    >
+      <summary>
+        ${row.title}<small>${row.detail}${text ? ` · ${text}` : ''}</small>
+      </summary>
+      <extension-change></extension-change>
+    </details>`;
+  };
+  return html`${[...groups.values()]
+    .filter((g) => g.length > 1)
+    .map(
+      (g) =>
+        html`<section>
+          <h3>
+            ${g.length.toLocaleString()} ·
+            ${alikeTitle(evidenceOf(g[0]).group!)}
+          </h3>
+          ${g.map(line)}
+        </section>`
+    )}${
+    alone.length
+      ? html`<section>
+          <h3>
+            ${groups.size > alone.length ? 'Others' : 'Skills and extensions'}
+          </h3>
+          ${alone.map(line)}
+        </section>`
+      : nothing
+  }`;
+}
+
 /** What a bulk decision is about: what stands out first, alike calls together. */
 function bulkReview(rows: readonly InboxRow[]): unknown {
+  return html`${callReview(rows.filter((row) => row.kind !== 'discoveries'))}${extensionReview(rows.filter((row) => row.kind === 'discoveries'))}`;
+}
+
+function callReview(rows: readonly InboxRow[]): unknown {
   const groups = bulkGroups(rows);
   const facts = (row: InboxRow): unknown =>
     html`<inbox-decision reviewOnly .row=${row}></inbox-decision>`;
@@ -361,6 +447,8 @@ function rowDetail(row: InboxRow): string {
     const next = plan ? planSummary(plan, 'answer') : '';
     if (next) return [next, requestLine(row)].filter(Boolean).join(' · ');
   }
+  if (row.kind === 'discoveries' && stepOf(row) === 'confirm')
+    return `${row.detail} · ${evidenceOf(row).text?.state === 'none' ? 'Cannot be read here' : 'Partly readable here'}`;
   return row.kind === 'approvals' || row.kind === 'questions'
     ? requestLine(row)
     : row.detail;
@@ -413,6 +501,12 @@ function rowMeta(row: InboxRow): unknown {
   if (left && (row.kind === 'approvals' || row.kind === 'questions'))
     return nothing;
   if (left) return html`<span class="when">${left}</span>`;
+  if (row.kind === 'discoveries') {
+    const { at, text, title } = happened(row);
+    return at
+      ? html`<time class="when" datetime=${at} title=${title}>${text}</time>`
+      : nothing;
+  }
   // A failure group is as fresh as its newest failure.
   const newest = (row.evidence as { newest_at?: string }).newest_at;
   const at = newest ?? row.latest_at ?? row.requested_at;
@@ -501,8 +595,9 @@ export class InboxView extends LitElement {
   /** Rows picked for a bulk decision, by id; kept across a partial failure. */
   @state() private selected = new Map<string, InboxRow>();
   private confirmation?: AbortController;
-  @state() private reviewing?: Selection[];
-  private reviewOpener?: HTMLElement;
+  /** Extensions whose decision is on its way, and why the last one failed. */
+  @state() private deciding = new Set<string>();
+  @state() private problems = new Map<string, string>();
   @state() private bulkBusy = false;
   @state() private bulkResult = '';
   /** Waiting rows that arrived since the last visit: one dot each, once. */
@@ -722,20 +817,33 @@ export class InboxView extends LitElement {
           padding-bottom: var(--sl-spacing-x-small);
         }
       }
-      .fold {
+      /* Extensions that belong together: one line, one step for all. */
+      .alike {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
+        justify-content: space-between;
         gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
-        margin-top: var(--sl-spacing-large);
-        padding: var(--sl-spacing-small) 0;
+        padding: var(--sl-spacing-small) 0 var(--sl-spacing-x-small);
         border-top: 1px solid var(--console-hairline);
       }
-      .fold sl-icon {
+      .group + .alike {
+        border-top: 0;
+        padding-top: 0;
+      }
+      .alike h3 {
+        margin: 0;
+        font-size: var(--console-text-body);
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .alike small {
+        font-size: var(--console-text-meta);
+        font-weight: 400;
         color: var(--console-meta-color);
       }
-      .fold a {
-        margin-inline-start: auto;
+      .body inbox-extension-step {
+        margin-top: var(--sl-spacing-small);
       }
       .group {
         display: flex;
@@ -944,13 +1052,8 @@ export class InboxView extends LitElement {
         text-align: left;
         cursor: pointer;
       }
-      /* Hover tints; the row Review next last opened carries an accent
-         edge instead, so the two never look alike. */
       .line:hover {
         background: var(--console-hover-tint);
-      }
-      article.current .line {
-        box-shadow: inset 2px 0 0 var(--sl-color-primary-600);
       }
       .row:focus-visible {
         outline: 2px solid var(--sl-color-primary-600);
@@ -1080,6 +1183,7 @@ export class InboxView extends LitElement {
         min-width: 0;
       }
       .line > inbox-decision,
+      .line > inbox-extension-step,
       .line > .open-row {
         flex: none;
       }
@@ -1249,6 +1353,7 @@ export class InboxView extends LitElement {
         }
         .line > .acts,
         .line > inbox-decision,
+        .line > inbox-extension-step,
         .line > .open-row {
           grid-area: 2 / 2;
           justify-self: start;
@@ -1378,7 +1483,6 @@ export class InboxView extends LitElement {
         this.dismissedRead?.abort();
         this.accessLaunch = undefined;
         this.spendAlerts = false;
-        this.reviewing = undefined;
         this.notice = this.bulkResult = '';
         resetInboxStats();
         this.counts = undefined;
@@ -1732,7 +1836,6 @@ export class InboxView extends LitElement {
         history.pushState(history.state, '', href);
     }
     if (same || this.cache?.disposed) return;
-    this.reviewing = undefined;
     this.decided = [];
     this.newer = 0;
     this.pager?.disconnect();
@@ -1817,8 +1920,8 @@ export class InboxView extends LitElement {
         this.movedAt = performance.now();
       this.order = order;
     }
-    // Waiting exposes the first actionable item. History only opens on
-    // request, including an explicit deep link or a scoped Back traversal.
+    // A row opens only for a person: by a press, a link that names it or a
+    // scoped Back traversal. The list never opens one by itself.
     const key = inboxHref(this.filters);
     if (pager.ready && this.openedFor !== key && pager.rows.length) {
       const saved =
@@ -1829,17 +1932,7 @@ export class InboxView extends LitElement {
       const linked = back?.id ?? this.lastLinked;
       const target = linked
         ? pager.rows.find((row) => row.id === linked)
-        : this.filters.state === 'waiting' &&
-          (pager.rows.find(
-            (row) =>
-              row.eligible &&
-              row.state === 'waiting' &&
-              (row.kind === 'access' ||
-                ((row.kind === 'approvals' || row.kind === 'questions') &&
-                  !row.evidence?.own &&
-                  hasDecisionFacts(row)))
-          ) ??
-            pager.rows.find((row) => row.eligible));
+        : undefined;
       if (target || !linked || !pager.hasMore) {
         this.openedFor = key;
         this.returning = false;
@@ -2058,6 +2151,9 @@ export class InboxView extends LitElement {
     );
     const top = control?.getBoundingClientRect().top;
     this.expanded = new Set(opening ? [row.id] : []);
+    // Review next goes on from the row the person is reading.
+    if (opening && row.eligible && this.filters.state === 'waiting')
+      this.markReviewed(row.id);
     if (!opening || !control || top === undefined) return;
     void this.updateComplete.then(() => {
       const moved = control.getBoundingClientRect().top - top;
@@ -2067,7 +2163,6 @@ export class InboxView extends LitElement {
   }
 
   private resetReview(): void {
-    this.unfolded = false;
     this.reviewToken++;
     this.reviewBusy = false;
     this.reviewLoading = false;
@@ -2191,7 +2286,6 @@ export class InboxView extends LitElement {
       }
       const target = pager.rows[index];
       if (!live()) return;
-      if (target?.kind === 'discoveries') this.unfolded = true;
       if (!target) {
         if (pager.pageFailed) {
           this.reviewSaid = 'Could not load more items.';
@@ -2452,6 +2546,84 @@ export class InboxView extends LitElement {
       this.cache?.invalidate('console.inbox');
       void this.pager?.refresh();
     }, 1500);
+  }
+
+  /** Approve or Deny was pressed on an extension or on a group of them. */
+  private onExtensionStep = async (
+    event: CustomEvent<ExtensionStepDetail>
+  ): Promise<void> => {
+    const { rows, approve } = event.detail;
+    const opener = event.composedPath()[0] as InboxExtensionStep;
+    if (rows.length > 1) {
+      await this.decideRows(rows, approve ? 'approve' : 'deny', opener);
+      return;
+    }
+    const [row] = rows;
+    if (!row || this.deciding.has(row.id) || isHeld(row.id)) return;
+    if (approve && stepOf(row) === 'confirm') {
+      const controller = (this.confirmation = new AbortController());
+      const confirmed = await confirmDialog({
+        signal: controller.signal,
+        returnFocusOnCancel: opener,
+        title: `Approve ${nameOf(row)}?`,
+        message: `${unreadPart(row)} You approve this version as it is.`,
+        confirmLabel: 'Approve this version',
+        variant: 'primary',
+      });
+      if (this.confirmation === controller) this.confirmation = undefined;
+      if (!confirmed || !this.isConnected || this.cache?.disposed) return;
+      await this.dialogClosed();
+    }
+    const waiting = holdExtensions([row], approve);
+    await this.updateComplete;
+    await opener.updateComplete;
+    if (opener.isConnected) opener.focusUndo();
+    const sent = await waiting;
+    if (!sent.length) {
+      if (this.isConnected && this.focusNowhere()) void this.focusRow(row.id);
+      return;
+    }
+    const [result] = await this.sendExtensions(sent, approve);
+    if (!result || !this.isConnected || this.cache?.disposed) return;
+    if (result.status !== 'saved') {
+      this.problems = new Map(this.problems).set(
+        row.id,
+        `Not ${approve ? 'approved' : 'denied'}: ${result.message}.`
+      );
+      if (result.status === 'changed') this.onChanged();
+      return;
+    }
+    const pressed = this.focusedRow() === row.id;
+    this.keepSaved(row, approve);
+    if (pressed || this.focusNowhere()) void this.focusAfter(row.id);
+    this.onChanged();
+  };
+
+  /** Send what can no longer be undone. Every surface reads again after. */
+  private async sendExtensions(
+    rows: InboxRow[],
+    approve: boolean
+  ): Promise<Awaited<ReturnType<typeof decideExtensions>>> {
+    this.deciding = new Set([...this.deciding, ...rows.map(({ id }) => id)]);
+    const problems = new Map(this.problems);
+    for (const { id } of rows) problems.delete(id);
+    this.problems = problems;
+    try {
+      return await decideExtensions(rows, approve);
+    } finally {
+      const left = new Set(this.deciding);
+      for (const { id } of rows) left.delete(id);
+      this.deciding = left;
+    }
+  }
+
+  private keepSaved(row: InboxRow, approve: boolean): void {
+    this.keepLine({
+      id: row.id,
+      text: `${approve ? 'Approved' : 'Denied'} ${nameOf(row)}.`,
+      href: extensionReviewHref(row).replace(/\?.*/, ''),
+      linkLabel: 'Open in Agents',
+    });
   }
 
   /** An approval was taken back: go on from its title. */
@@ -2727,39 +2899,27 @@ export class InboxView extends LitElement {
    * Decide the selection after a confirm that names every row. Failed rows
    * stay selected with the reason, so a retry takes only those.
    */
-  private async decideSelection(
+  private async decideSelection(choice: BulkChoice): Promise<void> {
+    await this.decideRows([...this.selected.values()], choice);
+  }
+
+  /** Decide a selection, or a group that was pressed as a whole. */
+  private async decideRows(
+    rows: InboxRow[],
     choice: BulkChoice,
-    opener: HTMLElement
+    opener?: HTMLElement
   ): Promise<void> {
-    const rows = [...this.selected.values()];
+    // Selected before its own decision was pressed: that one is on its way.
+    rows = rows.filter((row) => !isHeld(row.id));
     if (!rows.length || this.bulkBusy) return;
     if (!bulkChoices(rows).includes(choice)) return;
-    if (choice === 'review') {
-      const session = currentConsoleSession();
-      if (
-        !session?.enabled ||
-        session.cache !== this.cache ||
-        !hasPermission(session.permissions, 'view_agents') ||
-        !hasPermission(session.permissions, 'manage_agents')
-      ) {
-        this.bulkResult = 'You cannot review these extensions here.';
-        return;
-      }
-      const keys = rows.map((row) => extensionSelection(row)!);
-      if (keys.length > 500 || new Set(keys.map(route)).size !== keys.length) {
-        this.bulkResult =
-          'Select up to 500 distinct definitions. Review different hashes of one definition together in its own review.';
-        return;
-      }
-      this.reviewOpener = opener;
-      this.reviewing = keys;
-      return;
-    }
     if (choice === 'dismiss') {
       await this.dismissSelection(rows);
       return;
     }
     const approve = choice === 'approve';
+    const extensions = rows.filter((row) => row.kind === 'discoveries');
+    const calls = rows.length - extensions.length;
     const noun = rows.length === 1 ? 'item' : 'items';
     // Every selected call needs its full evidence, even beyond the name
     // summary limit and when the row is outside the viewport.
@@ -2771,13 +2931,12 @@ export class InboxView extends LitElement {
       content,
       signal: controller.signal,
       returnFocusOnCancel:
-        this.shadowRoot?.activeElement instanceof HTMLElement
+        opener ??
+        (this.shadowRoot?.activeElement instanceof HTMLElement
           ? this.shadowRoot.activeElement
-          : undefined,
+          : undefined),
       title: `${approve ? 'Approve' : 'Deny'} ${rows.length} ${noun}?`,
-      message: approve
-        ? 'You can undo for a few seconds after you confirm. Then each call may run once.'
-        : 'These calls will not run.',
+      message: consequence(approve, calls, extensions.length),
       confirmLabel: approve ? 'Approve' : 'Deny',
       variant: approve ? 'primary' : 'danger',
     });
@@ -2791,22 +2950,33 @@ export class InboxView extends LitElement {
     )
       return;
     if (
-      rows.some((row) => this.selected.get(row.id)?.revision !== row.revision)
+      // An extension is compared with its exact version again when it is sent.
+      rows.some(
+        (row) =>
+          row.kind !== 'discoveries' &&
+          this.selected.get(row.id)?.revision !== row.revision
+      )
     ) {
       this.bulkResult = 'The selection changed. Review it again.';
       return;
     }
     this.bulkResult = '';
     let sent = rows;
-    if (approve) {
+    if (approve || extensions.length) {
       const deadline = rows
         .map((row) => row.deadline)
         .filter((at) => at !== null)
         .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
-      const waiting = holdApproval(
-        rows.map((row) => row.id),
-        deadline ?? null
-      );
+      const waiting = calls
+        ? holdApproval(
+            rows.map((row) => row.id),
+            deadline ?? null,
+            approve
+          )
+        : holdExtensions(rows, approve).then(
+            (left) => new Set(left.map(({ id }) => id))
+          );
+      this.undoableApprove = approve;
       if (rows.some((row) => isHeld(row.id))) {
         this.undoableBulk = rows.map((row) => row.id);
         await this.dialogClosed();
@@ -2819,13 +2989,28 @@ export class InboxView extends LitElement {
       this.undoableBulk = undefined;
       sent = rows.filter((row) => going.has(row.id));
       if (!sent.length) {
-        this.bulkResult = 'Undone. Nothing was approved.';
+        this.bulkResult = `Undone. Nothing was ${approve ? 'approved' : 'denied'}.`;
         return;
       }
     }
     this.bulkBusy = true;
     try {
-      const { done, failed, lost } = await runBulk(sent, choice);
+      const asked = sent.filter((row) => row.kind === 'approvals');
+      const [{ done, failed, lost }, versions] = await Promise.all([
+        asked.length
+          ? runBulk(asked, choice)
+          : ({ done: [], failed: [], lost: [] } as BulkOutcome),
+        this.sendExtensions(
+          sent.filter((row) => row.kind === 'discoveries'),
+          approve
+        ),
+      ]);
+      const moved: string[] = [];
+      for (const { row, status, message = '' } of versions) {
+        if (status === 'saved') done.push(row);
+        else if (status === 'changed') moved.push(nameOf(row));
+        else failed.push({ row, message });
+      }
       // Their part of the list says what was decided. Nothing stays open.
       this.expanded = new Set(
         [...this.expanded].filter((id) => !done.some((row) => row.id === id))
@@ -2841,6 +3026,12 @@ export class InboxView extends LitElement {
         parts.push(
           `${lost.length} did not count: already decided. See the top of the page.`
         );
+      if (moved.length)
+        parts.push(
+          `Could not ${approve ? 'approve' : 'deny'} ${moved.length}: ` +
+            `${moved.join(', ')} changed since this list was read. ` +
+            `Read ${moved.length === 1 ? 'it' : 'them'} again.`
+        );
       if (failed.length) {
         const reasons = new Map<string, string[]>();
         for (const { row, message } of failed)
@@ -2853,12 +3044,18 @@ export class InboxView extends LitElement {
             [...reasons]
               .map(([message, names]) => `${names.join(', ')} (${message})`)
               .join('; ') +
-            '. They stay selected.'
+            '. ' +
+            (opener ? 'They still wait.' : 'They stay selected.')
         );
       }
       this.bulkResult = parts.join(' ');
-      this.selected = new Map(failed.map(({ row }) => [row.id, row]));
-      if (done.length || lost.length) this.onChanged();
+      if (!opener)
+        this.selected = new Map(failed.map(({ row }) => [row.id, row]));
+      else if (this.selected.size)
+        this.selected = new Map(
+          [...this.selected].filter(([id]) => !done.some((r) => r.id === id))
+        );
+      if (done.length || lost.length || moved.length) this.onChanged();
     } finally {
       this.bulkBusy = false;
     }
@@ -2866,6 +3063,7 @@ export class InboxView extends LitElement {
 
   /** Rows of a confirmed bulk approval that was not sent yet. */
   @state() private undoableBulk?: string[];
+  private undoableApprove = true;
 
   /** Close the selection without deciding it, after saying what it affects. */
   private async dismissSelection(rows: InboxRow[]): Promise<void> {
@@ -3012,8 +3210,6 @@ export class InboxView extends LitElement {
       return groupCount(counts, 'requests') || counts.by_kind.discoveries
         ? decisionSentence(counts.decisions, 0, {
             ...inboxAsides(counts),
-            // The line under the requests already counts them.
-            ...(counts.decisions && { discoveries: 0 }),
           })
         : 'Nothing needs your decision.';
     if (waiting && kind) return this.partSentence(kind, waiting, counts);
@@ -3029,11 +3225,7 @@ export class InboxView extends LitElement {
     const rows = this.pager?.rows ?? [];
     const actionable = decided
       ? rows.length > 0
-      : !!this.policies.preview?.first ||
-        rows.some(
-          (row) =>
-            needsReview(row) && !(this.folding && row.kind === 'discoveries')
-        );
+      : !!this.policies.preview?.first || rows.some(needsReview);
     const approvals =
       this.permissions !== undefined &&
       hasPermission(this.permissions, 'view_approvals');
@@ -3172,10 +3364,7 @@ export class InboxView extends LitElement {
   /** Whether any row in view can be decided or dismissed with others. */
   private get selectable(): boolean {
     if (this.filters.state !== 'waiting') return false;
-    const folding = this.folding;
-    return (this.pager?.rows ?? []).some(
-      (row) => selectable(row) && !(folding && row.kind === 'discoveries')
-    );
+    return (this.pager?.rows ?? []).some(selectable);
   }
 
   /** Checkboxes show once the person asks to decide several rows at once. */
@@ -3209,9 +3398,9 @@ export class InboxView extends LitElement {
       return html`<div class="bulk" role="group" aria-label="Bulk decisions">
         <span role="status"
           ><hold-countdown .until=${heldUntil(this.undoableBulk[0])}
-            >Approving
+            >${this.undoableApprove ? 'Approving' : 'Denying'}
             ${this.undoableBulk.length.toLocaleString()}</hold-countdown
-          >. Nothing has run yet.</span
+          >. Nothing is decided yet.</span
         >
         <sl-button
           size="small"
@@ -3222,9 +3411,7 @@ export class InboxView extends LitElement {
       </div>`;
     // With groups the control ends the heading line and takes no line itself.
     if (!this.selecting)
-      return this.filters.kind && this.selectable
-        ? html`<div class="bulk quiet">${this.renderSelectSeveral()}</div>`
-        : nothing;
+      return html`${this.filters.kind && this.selectable ? html`<div class="bulk quiet">${this.renderSelectSeveral()}</div>` : nothing}${this.renderBulkResult()}`;
     const count = this.selected.size;
     const pickable = rows.filter(selectedByAll);
     const unread = rows.filter(selectable).length - pickable.length;
@@ -3268,8 +3455,8 @@ export class InboxView extends LitElement {
                       variant=${choice === 'approve' ? 'success' : 'default'}
                       ?loading=${this.bulkBusy}
                       ?disabled=${this.bulkBusy}
-                      @click=${(e: Event) => this.decideSelection(choice, e.currentTarget as HTMLElement)}
-                      >${{ dismiss: 'Dismiss', review: 'Review', approve: 'Approve', deny: 'Deny' }[choice]}
+                      @click=${() => this.decideSelection(choice)}
+                      >${{ dismiss: 'Dismiss', approve: 'Approve', deny: 'Deny' }[choice]}
                       ${count.toLocaleString()}</sl-button
                     >`
                 )}
@@ -3291,16 +3478,18 @@ export class InboxView extends LitElement {
                   >`
         }
       </div>
-      ${
-        this.bulkResult
-          ? html`<div
-              class="bulk-result"
-              role=${/Could not|did not count/.test(this.bulkResult) ? 'alert' : 'status'}
-            >
-              ${this.bulkResult}
-            </div>`
-          : nothing
-      }`;
+      ${this.renderBulkResult()}`;
+  }
+
+  private renderBulkResult(): unknown {
+    return this.bulkResult
+      ? html`<div
+          class="bulk-result"
+          role=${/Could not|did not count/.test(this.bulkResult) ? 'alert' : 'status'}
+        >
+          ${this.bulkResult}
+        </div>`
+      : nothing;
   }
 
   private renderFilters(): unknown {
@@ -3455,7 +3644,8 @@ export class InboxView extends LitElement {
           }}
         ></inbox-access>`;
       case 'discoveries':
-        return html`<inbox-discovery .row=${row}></inbox-discovery>`;
+        return html`<inbox-discovery .row=${row}></inbox-discovery>
+          ${this.renderExtensionStep(row)}`;
       default:
         return html`<inbox-notice
           .row=${row}
@@ -3528,6 +3718,10 @@ export class InboxView extends LitElement {
   }
 
   private renderRowActions(row: InboxRow): unknown {
+    if (row.state === 'waiting' && row.eligible) {
+      const step = this.renderNextStep(row);
+      if (step) return step;
+    }
     if (!DECISION_KINDS.has(row.kind) || !row.eligible) return nothing;
     if (row.state !== 'waiting' || (row.evidence as { own?: boolean }).own)
       return nothing;
@@ -3551,6 +3745,128 @@ export class InboxView extends LitElement {
       @click=${() => void this.openRow(row)}
       >${label}</sl-button
     >`;
+  }
+
+  /** The suggested step of a row that is not an answer to a held call. */
+  private renderNextStep(row: InboxRow): unknown {
+    const e = row.evidence as Record<string, unknown>;
+    const about = requestTitle(row);
+    const link = (label: string, href: string): unknown =>
+      html`<sl-button
+        class="open-row"
+        size="small"
+        href=${href}
+        aria-label=${`${label}: ${about}`}
+        >${label}</sl-button
+      >`;
+    if (row.kind === 'discoveries') {
+      if (e.extension_kind === 'device')
+        return /^[0-9a-f]{64}$/.test(String(e.fingerprint))
+          ? link(
+              'Check evidence',
+              `/console/devices/${String(e.fingerprint)}?tab=evidence`
+            )
+          : undefined;
+      if (stepOf(row) !== 'review') return this.renderExtensionStep(row);
+      return mayDecideExtensions() && e.agent_kind && !e.evidence_only
+        ? link('Review', extensionReviewHref(row))
+        : undefined;
+    }
+    if (row.kind === 'steps' && e.step)
+      return link(
+        'Open step',
+        `/console/plan#${encodeURIComponent(String(e.step))}`
+      );
+    if (row.kind !== 'access') return undefined;
+    if (e.server_request)
+      return link(
+        'Connect',
+        `/console/tools?dialog=connect&server_request=${encodeURIComponent(String(e.request_id))}`
+      );
+    if (e.proposal && e.refused_case_id)
+      return link(
+        'Review rule',
+        `/console/rules/edit?from_approval=${encodeURIComponent(String(e.refused_case_id))}&proposal=${encodeURIComponent(String(e.request_id))}`
+      );
+    if (!e.request_id || e.own) return undefined;
+    // Both open the dialog that says what this allows and asks again.
+    const decide = (decline: boolean, label: string): unknown =>
+      html`<sl-button
+        class="open-row"
+        size="small"
+        aria-label=${`${label}: ${about}`}
+        @click=${() =>
+          (this.accessLaunch = { request: String(e.request_id), decline })}
+        >${label}</sl-button
+      >`;
+    return html`<div class="acts">
+      ${decide(true, 'Deny')}${decide(false, e.agent_access ? 'Review access' : 'Give access')}
+    </div>`;
+  }
+
+  private renderExtensionStep(row: InboxRow): unknown {
+    if (stepOf(row) === 'review' || !mayDecideExtensions()) return nothing;
+    return html`<inbox-extension-step
+      .rows=${[row]}
+      .about=${row.title}
+      .problem=${this.problems.get(row.id) ?? ''}
+      .busy=${this.deciding.has(row.id)}
+      .movedAt=${this.movedAt}
+    ></inbox-extension-step>`;
+  }
+
+  /**
+   * One line above extensions that belong together, with one step for all of
+   * them that can be read here. They follow each other in the served order.
+   */
+  private renderAlike(at: number, first: boolean): unknown {
+    const rows = this.pager?.rows ?? [];
+    if (rows[at]?.kind !== 'discoveries') return nothing;
+    const key = (row?: InboxRow): string | undefined =>
+      row && this.alikeOf(row)?.key;
+    const of = (one?: string): InboxRow[] =>
+      one ? rows.filter((row) => key(row) === one) : [];
+    const group = this.alikeOf(rows[at]);
+    const before = key(rows[at - 1]);
+    if (group && before === group.key && !first) return nothing;
+    const alike = of(group?.key);
+    if (!group || alike.length < 2)
+      // A group ends here, or this row would read as a part of it.
+      return of(before).length > 1
+        ? html`<div class="alike"><h3>Others</h3></div>`
+        : nothing;
+    // A held row already has its decision: the group takes only the others.
+    const open = alike.every((row) => isHeld(row.id))
+      ? alike
+      : alike.filter(selectable);
+    const total = Math.max(group.count ?? 0, alike.length);
+    const title = alikeTitle(group);
+    const facts = [
+      `${total.toLocaleString()} items`,
+      total > alike.length && `${alike.length.toLocaleString()} shown`,
+      open.length > 1 &&
+        open.length < alike.length &&
+        `${(alike.length - open.length).toLocaleString()} to decide one by one`,
+    ].filter(Boolean);
+    return html`<div class="alike" data-alike=${group.key}>
+      <h3>${title} <small>${facts.join(' · ')}</small></h3>
+      ${
+        open.length > 1
+          ? html`<inbox-extension-step
+              .rows=${open}
+              .about=${title}
+              .busy=${open.some((row) => this.deciding.has(row.id))}
+              .movedAt=${this.movedAt}
+            ></inbox-extension-step>`
+          : nothing
+      }
+    </div>`;
+  }
+
+  private alikeOf(row: InboxRow) {
+    return row.kind === 'discoveries' && row.state === 'waiting'
+      ? evidenceOf(row).group
+      : undefined;
   }
 
   /** Open a row from its button and go to the first thing to read or do. */
@@ -3593,7 +3909,7 @@ export class InboxView extends LitElement {
       aria-posinset=${this.windowStart + index + 1}
       aria-setsize=${this.pager?.count?.matched ?? -1}
       id=${`item-${row.id}`}
-      class=${[picked ? 'picked' : '', this.reviewAt === row.id && this.filters.state === 'waiting' ? 'current' : ''].join(' ').trim()}
+      class=${picked ? 'picked' : ''}
     >
       <div class="line">
         ${
@@ -3697,27 +4013,6 @@ export class InboxView extends LitElement {
     row?.scrollIntoView({ block: 'nearest' });
   }
 
-  /** With no filter, discoveries are one row, so nothing waits behind them. */
-  private get folding(): boolean {
-    const { state, kind, q, routed, others } = this.filters;
-    const rows = this.pager?.rows ?? [];
-    return (
-      state === 'waiting' &&
-      !kind &&
-      !q &&
-      !routed &&
-      !others &&
-      !this.unfolded &&
-      // An opened discovery (a link, Review next) stays in view.
-      !rows.some(
-        (row) => row.kind === 'discoveries' && this.expanded.has(row.id)
-      )
-    );
-  }
-
-  /** Review next walked on into the discoveries. */
-  @state() private unfolded = false;
-
   /** What waits beside approvals: each part by its own name and number. */
   private renderOtherParts(): unknown {
     const { counts } = this;
@@ -3737,7 +4032,7 @@ export class InboxView extends LitElement {
       },
       found > 0 && {
         href: '/console/inbox?kind=discoveries',
-        text: `${least}${found.toLocaleString()} new ${found === 1 ? 'discovery' : 'discoveries'}`,
+        text: `${least}${found.toLocaleString()} new or changed extension${found === 1 ? '' : 's'}`,
       },
     ].filter((part) => !!part);
     if (!parts.length) return undefined;
@@ -3820,27 +4115,6 @@ export class InboxView extends LitElement {
     </p>`;
   }
 
-  private renderFold(found: boolean): unknown {
-    const count = this.counts?.by_kind.discoveries ?? 0;
-    if (!this.folding || !(found || count)) return nothing;
-    const text = !count
-      ? 'New discoveries'
-      : `${this.counts?.partial ? 'At least ' : ''}${count.toLocaleString()} new ${count === 1 ? 'discovery' : 'discoveries'}`;
-    return html`<div class="fold">
-      <sl-icon name=${KIND_ICON.discoveries} aria-hidden="true"></sl-icon>
-      <span>${text}</span>
-      <a
-        href="/console/inbox?kind=discoveries"
-        @click=${(event: MouseEvent) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-          event.preventDefault();
-          this.set('kind', 'discoveries');
-        }}
-        >Review discoveries</a
-      >
-    </div>`;
-  }
-
   private renderList(): unknown {
     const pager = this.pager;
     // Deciding the last item leaves an empty list, never an empty answer.
@@ -3856,16 +4130,12 @@ export class InboxView extends LitElement {
         <sl-button size="small" @click=${() => pager.retry()}>Retry</sl-button>
       </div>`;
     if (!pager.ready) return this.renderSkeleton();
-    if (
-      !pager.rows.length ||
-      (this.folding && pager.rows[0].kind === 'discoveries')
-    ) {
+    if (!pager.rows.length) {
       if (
-        !pager.rows.length &&
-        (this.policies.visible ||
-          (this.canReviewPolicies &&
-            this.showPolicyReviews &&
-            proposalPrefix(this.filters.q)))
+        this.policies.visible ||
+        (this.canReviewPolicies &&
+          this.showPolicyReviews &&
+          proposalPrefix(this.filters.q))
       )
         return nothing;
       if (this.counts?.partial && this.filters.state === 'waiting')
@@ -3916,31 +4186,24 @@ export class InboxView extends LitElement {
             ${this.renderElsewhere()} ${this.renderOthers()}
           </div>`
         : html`<div class="empty">
-              <p>
-                ${
-                  this.filters.others
-                    ? 'Requests for other people will appear here.'
-                    : this.filters.state === 'decided'
-                      ? 'Decisions you make will appear here.'
-                      : this.filters.group === 'problems'
-                        ? 'Failures, limits and setup gaps will appear here.'
-                        : 'Requests for you will appear here.'
-                }
-              </p>
-              ${this.renderElsewhere() ?? html`<a href="/console">Go Home</a>`}
-              ${this.renderOthers()}
-            </div>
-            ${this.renderFold(pager.rows.length > 0)}`;
+            <p>
+              ${
+                this.filters.others
+                  ? 'Requests for other people will appear here.'
+                  : this.filters.state === 'decided'
+                    ? 'Decisions you make will appear here.'
+                    : this.filters.group === 'problems'
+                      ? 'Failures, limits and setup gaps will appear here.'
+                      : 'Requests for you will appear here.'
+              }
+            </p>
+            ${this.renderElsewhere() ?? html`<a href="/console">Go Home</a>`}
+            ${this.renderOthers()}
+          </div>`;
     }
     const start = this.windowStart < pager.rows.length ? this.windowStart : 0;
-    const page = pager.rows.slice(start, start + 2 * CONSOLE_PAGE_SIZE);
-    // Discoveries are the last group: nothing else follows the first one.
-    const rows = this.folding
-      ? page.filter((row) => row.kind !== 'discoveries')
-      : page;
-    const folded = rows.length < page.length;
-    const more =
-      !folded && (pager.hasMore || start + rows.length < pager.rows.length);
+    const rows = pager.rows.slice(start, start + 2 * CONSOLE_PAGE_SIZE);
+    const more = pager.hasMore || start + rows.length < pager.rows.length;
     return html`${
         start > 0
           ? html`<div class="more">
@@ -3958,6 +4221,7 @@ export class InboxView extends LitElement {
         @focusin=${this.rememberRow}
         @inbox-decided=${this.onDecided}
         @inbox-undone=${this.onUndone}
+        @inbox-extension-step=${this.onExtensionStep}
         @inbox-notice-dismiss=${this.onNoticeDismiss}
         @inbox-spend-alerts=${() => (this.spendAlerts = true)}
       >
@@ -3966,10 +4230,10 @@ export class InboxView extends LitElement {
           rows,
           (row) => row.id,
           (row, index) =>
-            html`${this.renderGroup(rows, index, start)}${this.renderRow(row, index)}${this.renderDecided(row.id)}`
+            html`${this.renderGroup(rows, index, start)}${this.renderAlike(start + index, index === 0)}${this.renderRow(row, index)}${this.renderDecided(row.id)}`
         )}
       </div>
-      ${more ? nothing : html`${this.renderFold(folded)}${this.renderOthers()}`}
+      ${more ? nothing : this.renderOthers()}
       ${
         pager.pageFailed
           ? html`<div role="alert">
@@ -3997,54 +4261,6 @@ export class InboxView extends LitElement {
             )
           : nothing
       }`;
-  }
-
-  private reviewDialog(): unknown {
-    const session = currentConsoleSession(),
-      selected = this.reviewing;
-    if (!session?.enabled || session.cache !== this.cache || !selected)
-      return nothing;
-    const refresh = (saved: Key[] = []) => {
-      if (
-        session.cache.disposed ||
-        currentConsoleSession()?.cache !== session.cache
-      )
-        return;
-      const keys = new Set(saved.map(route));
-      this.selected = new Map(
-        [...this.selected].filter(([, row]) => {
-          const item = extensionSelection(row);
-          return !item || !keys.has(route(item));
-        })
-      );
-      session.cache.invalidate(
-        'console.home.inbox',
-        'discovery.rule',
-        'device.evidence',
-        'extension.review'
-      );
-      window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
-    };
-    return keyed(
-      selected,
-      html`<extension-bulk-review
-        .session=${session}
-        .selection=${selected}
-        @decisions-saved=${(e: CustomEvent<Key[]>) => refresh(e.detail)}
-        @decision-uncertain=${() => refresh()}
-        @review-close=${() => {
-          this.reviewing = undefined;
-          const opener = this.reviewOpener;
-          this.reviewOpener = undefined;
-          void this.updateComplete.then(() =>
-            (opener?.isConnected
-              ? opener
-              : this.renderRoot.querySelector<HTMLElement>('.pick input,h1')
-            )?.focus()
-          );
-        }}
-      ></extension-bulk-review>`
-    );
   }
 
   /** Worker rows that need nobody any more, folded, on the whole list only. */
@@ -4154,7 +4370,7 @@ export class InboxView extends LitElement {
           .arguments?._preloop_native_delivery_warning === 'string'
     );
     return html`<div class="page">
-      ${this.renderHeader()} ${this.renderTabs()} ${this.reviewDialog()}
+      ${this.renderHeader()} ${this.renderTabs()}
       ${
         waiting
           ? html`<inbox-summary

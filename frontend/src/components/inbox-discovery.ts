@@ -5,50 +5,58 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import type { InboxRow } from '../console-inbox-item';
 import './short-hash';
 import { isHash } from './short-hash';
-import { currentConsoleSession } from '../console-session';
-import { hasPermission } from '../permissions';
-import { extensionSelection } from '../console-inbox-bulk';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { agentKindLabel } from '../utils/agent-kinds';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
-
-/** A discovery grouped by decision identity, as the routed read projects it. */
-export interface DiscoveryEvidence {
-  agent_kind: string;
-  extension_kind: string;
-  extension_id?: string;
-  name?: string;
-  versions?: string[];
-  sources?: string[];
-  devices: number;
-  fingerprint?: string;
-  reason?: string;
-  content_hash?: string;
-  missing_hash?: boolean;
-  evidence_only?: boolean;
-  review_id?: string;
-  device_refs?: string[];
-  people?: number;
-  approval_state?: string;
-  effective_state?: string;
-  pin_count?: number;
-  content_hashes?: Array<{ content_hash?: string | null; count?: number }>;
-  capabilities?: string[];
-  last_seen_at?: string | null;
-}
-
-const KIND_WORDS: Record<string, string> = {
-  skill: 'Skill',
-  command: 'Command',
-  subagent: 'Subagent',
-  plugin: 'Plugin',
-  mcp_server: 'MCP server',
-  hook: 'Hook',
-  agent: 'Agent type',
-};
+import {
+  evidenceOf,
+  extensionSelection,
+  happened,
+  mayDecideExtensions,
+  nounOf,
+  reviewReason,
+  stepOf,
+  type DiscoveryEvidence,
+} from '../utils/extension-step';
+import { visibleText } from '../utils/visible-text';
+import './extension-change';
 
 function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
+}
+
+function extensionPath(e: DiscoveryEvidence): string {
+  return (
+    '/console/agents/extensions/' +
+    [e.agent_kind, e.extension_kind, e.extension_id || '']
+      .map(encodeURIComponent)
+      .join('/')
+  );
+}
+
+function reviewQuery(e: DiscoveryEvidence): URLSearchParams {
+  const query = new URLSearchParams();
+  if (e.review_id) query.set('reviewId', e.review_id);
+  if (e.content_hash) query.set('hash', e.content_hash);
+  return query;
+}
+
+/** The page that decides a discovery which needs more than one press. */
+export function extensionReviewHref(row: InboxRow): string {
+  const e = evidenceOf(row);
+  const query = reviewQuery(e);
+  if (e.extension_kind === 'agent')
+    return (
+      '/console/agents?reviewType=' +
+      encodeURIComponent(e.agent_kind) +
+      (query.size ? '&' + query : '')
+    );
+  return extensionPath(e) + '?review=1' + (query.size ? '&' + query : '');
+}
+
+function extensionDetailHref(row: InboxRow): string {
+  const e = evidenceOf(row);
+  return extensionPath(e) + (e.review_id ? '?' + reviewQuery(e) : '');
 }
 
 @customElement('inbox-discovery')
@@ -190,7 +198,7 @@ export class InboxDiscovery extends LitElement {
   ];
 
   private get evidence(): DiscoveryEvidence | undefined {
-    return this.row?.evidence as unknown as DiscoveryEvidence | undefined;
+    return this.row && evidenceOf(this.row);
   }
 
   focusDecision(options?: FocusOptions): boolean {
@@ -203,7 +211,8 @@ export class InboxDiscovery extends LitElement {
 
   /** Who reported it, from where, in which version and source. */
   private metaLine(evidence: DiscoveryEvidence): unknown {
-    const kind = KIND_WORDS[evidence.extension_kind] ?? evidence.extension_kind;
+    const noun = nounOf(evidence.extension_kind) || 'extension';
+    const kind = noun[0].toUpperCase() + noun.slice(1);
     const agentWords = agentKindLabel(evidence.agent_kind);
     const people = evidence.people
       ? `${evidence.people} ${evidence.people === 1 ? 'person' : 'people'}`
@@ -239,7 +248,7 @@ export class InboxDiscovery extends LitElement {
     );
     if (evidence.sources?.length) parts.push(evidence.sources.join(', '));
     if (evidence.pin_count)
-      parts.push(plural(evidence.pin_count, 'pinned version'));
+      parts.push(plural(evidence.pin_count, 'approved version'));
     parts.push(this.stateWords(evidence));
     const seen = evidence.last_seen_at;
     if (seen)
@@ -254,30 +263,28 @@ export class InboxDiscovery extends LitElement {
     </p>`;
   }
 
-  /** The state, said once in people's words, on the meta line. */
-  private stateWords(evidence: DiscoveryEvidence): string {
+  /** What happened and when, said once in people's words. */
+  private stateWords(evidence: DiscoveryEvidence): unknown {
     if (this.row?.state === 'decided') return 'Reviewed';
     if (evidence.extension_kind === 'agent') return 'Check reported version';
+    const { at, text, title } = happened(this.row!);
+    const when = at
+      ? html` <time datetime=${at} title=${title}>${text}</time>`
+      : nothing;
+    if (evidence.change === 'unreadable' || evidence.missing_hash)
+      return 'Its content could not be read';
     if (evidence.effective_state === 'content_changed')
-      return evidence.approval_state === 'unapproved'
-        ? 'Content changed since denial'
-        : 'Content changed outside its pin';
-    return evidence.approval_state === 'unknown'
-      ? 'Not yet decided'
-      : 'Content not verified';
+      return html`Changed${when} since
+      ${evidence.approval_state === 'unapproved' ? 'it was denied' : 'the approved version'}`;
+    return html`New, first seen${when}`;
   }
 
   render(): unknown {
     const e = this.evidence,
       row = this.row;
     if (!row || !e) return nothing;
-    const session = currentConsoleSession();
     const canReview =
-      session?.enabled &&
-      hasPermission(session.permissions, 'manage_agents') &&
-      hasPermission(session.permissions, 'view_agents') &&
-      row.eligible &&
-      row.state === 'waiting';
+      mayDecideExtensions() && row.eligible && row.state === 'waiting';
     if (e.extension_kind === 'device') {
       const device = e.fingerprint;
       return html`<p class="meta">
@@ -291,45 +298,28 @@ export class InboxDiscovery extends LitElement {
     const selection = extensionSelection(row);
     const valid =
       e.agent_kind && (agent || (e.extension_kind && e.extension_id));
-    const path = agent
-      ? '/console/agents?reviewType=' + encodeURIComponent(e.agent_kind)
-      : '/console/agents/extensions/' +
-        [e.agent_kind, e.extension_kind, e.extension_id || '']
-          .map(encodeURIComponent)
-          .join('/');
-    const query = new URLSearchParams();
-    if (!agent) query.set('review', '1');
-    if (e.review_id) query.set('reviewId', e.review_id);
-    if (e.content_hash) query.set('hash', e.content_hash);
-    const target = path + (query.size ? (agent ? '&' : '?') + query : '');
-    query.delete('review');
+    const target = extensionReviewHref(row);
     const detail = agent
       ? '/console/agents?kinds=' + encodeURIComponent(e.agent_kind)
-      : path + (selection?.review_id ? '?' + query : '');
+      : extensionDetailHref(row);
     const changed = e.effective_state === 'content_changed';
     return html`${this.metaLine(e)}
       ${
         !this.compact && !agent
           ? html`<div class="what">
-              ${e.evidence_only ? 'Request a named report before deciding.' : nothing}
+              ${e.description ? html`<p class="meta">${visibleText(e.description)}</p>` : nothing}
+              ${reviewReason(row)}
               ${
                 e.content_hash
-                  ? html`<p class="meta">
-                      Reported hash ·
-                      <short-hash
-                        label="content hash"
-                        .value=${e.content_hash}
-                      ></short-hash>
-                    </p>`
+                  ? html`<extension-change .row=${row}></extension-change>`
                   : nothing
               }
-              ${e.missing_hash ? 'Content could not be verified. Ask for a fresh report.' : changed && e.pin_count ? 'Compare the changed content with the previous pins.' : ''}
             </div>`
           : nothing
       }
       <div class="actions">
         ${valid && !e.evidence_only ? html`<span class="links"><a @pointerdown=${pressConsoleLink} href=${detail}>Open in Agents</a></span>` : nothing}
-        ${canReview && valid && (agent || selection) ? html`<span class="decide"><a @pointerdown=${pressConsoleLink} href=${target}>${agent ? 'Review agent type' : changed ? 'Review changed content' : 'Review extension'}</a></span>` : nothing}
+        ${canReview && valid && (agent || selection) && (this.compact || stepOf(row) === 'review') ? html`<span class="decide"><a @pointerdown=${pressConsoleLink} href=${target}>${agent ? 'Review agent type' : changed ? 'Review the change' : 'Review'}</a></span>` : nothing}
       </div>`;
   }
 }

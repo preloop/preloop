@@ -296,6 +296,7 @@ def apply_review(
             prior.previous_state,
             False,
         )
+    routed_hash: str | None = None
     if decision.review_id:
         from . import discovery_review
 
@@ -316,6 +317,7 @@ def apply_review(
             )
         ):
             raise PinConflictError("Check the content for this review")
+        routed_hash = routed.facts.get("content_hash")
     installations: dict[str, str] = {}
     scope = review(db, account_id, identity, installation_digests=installations)
     if (
@@ -339,8 +341,20 @@ def apply_review(
             raise PinStateError("Check the remaining pins")
     elif not wanted.issubset(scope["hashes"]):
         raise PinStateError("Only current reported hashes can be pinned")
+    # What one decision in a batch is about: the versions nobody approved yet,
+    # or the current one when it is approved already.
+    reported = set(scope["hashes"])
+    approved = set(before) if old and old["approval_state"] == "approved" else set()
+    subject = (reported - approved) or reported
     if bulk and (
-        len(scope["hashes"]) != 1
+        # A routed review names its one version itself, checked above.
+        (len(subject) != 1 and not (routed_hash and wanted == {routed_hash}))
+        or not wanted <= subject
+        or (
+            wanted
+            and approved & (reported - wanted)
+            and not decision.keep_existing_pins
+        )
         or scope["missing_hashes"]
         or decision.remove_pin
         or decision.content_scope == "any"
@@ -348,7 +362,7 @@ def apply_review(
         or any(
             f["verification"] != "verified" or f["withheld_count"]
             for f in scope["files"]
-            if f["content_hash"] in scope["hashes"]
+            if f["content_hash"] in (wanted or subject)
         )
     ):
         raise PinStateError("Review mixed or unreadable content individually")

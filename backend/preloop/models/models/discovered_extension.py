@@ -115,6 +115,9 @@ class DiscoveredExtension(Base):
     id_hashed: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     present: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    #: When this device first reported the current content. None for content
+    #: that was already there when the date began to be recorded.
+    content_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_observation_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("discovery_observation.id", ondelete="SET NULL"), index=True

@@ -359,6 +359,27 @@ notices commit together. Both runtime evaluators share the predicate for
 supported refusals. Assigning a repair leaves the gap open until fresh evidence
 matches the device, policy revision and expected settings.
 
+The Inbox lists what waits newest first by the date of the change
+(`discovered_extension.content_changed_at`, written when a reported hash
+differs from the stored one). Changes from before that column existed have no
+recorded date. They sort by the last decision, and the console says "after"
+that date. Items of one marketplace, plugin or publisher, or with the same
+content, are served next to each other at the place of the newest one, so a
+page never splits a group by order. The publisher is what the extension says
+about itself and is worded that way.
+
+A row can be approved or denied in place when exactly one unapproved version is
+reported. The console shows the difference from the version approved last, or
+the text when there is none. Before it saves, it reads the evidence again and
+sends the shown hash only if that version is still the one that waits. The
+server compares revision, evidence and hashes in the same transaction. A
+version that is partly or not readable needs its own confirmation and never
+joins a group decision. Several open versions, or an unreadable one, lead to
+the extension's own page. A bulk decision accepts one new version per
+extension. A device that still runs the approved version keeps its approval
+through `keep_existing_pins`. The decision is held in the browser for five
+seconds, so Undo means that nothing was sent.
+
 Each distinct settings report appends an account-scoped receipt. A reporter
 can supply an event ID and observation time to deduplicate retries. A runner can report
 only for its own device. An administrator's manual report retains its source.

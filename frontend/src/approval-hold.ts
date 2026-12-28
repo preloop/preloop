@@ -20,6 +20,7 @@ let undoMs = UNDO_MS;
 
 interface Hold {
   ids: Set<string>;
+  approve: boolean;
   /** When the approval is sent, on the clock of `performance.now()`. */
   until: number;
   release: () => void;
@@ -38,6 +39,12 @@ export function isHeld(id: string | undefined): boolean {
 export function heldUntil(id: string | undefined): number | undefined {
   if (id === undefined) return undefined;
   return [...holds].find((hold) => hold.ids.has(id))?.until;
+}
+
+/** What a held decision will do. Undefined when nothing is held. */
+export function heldChoice(id: string | undefined): boolean | undefined {
+  if (id === undefined) return undefined;
+  return [...holds].find((hold) => hold.ids.has(id))?.approve;
 }
 
 /** Take approvals back that were not sent yet. */
@@ -68,17 +75,20 @@ function onHidden(): void {
  *
  * @param ids The rows approved with one press.
  * @param deadline The earliest deadline among them.
+ * @param approve What the press was. Extensions and mixed lists hold a denial.
  * @returns The rows still to approve: none after Undo or a sign-out.
  */
 export async function holdApproval(
   ids: readonly string[],
-  deadline: string | null = null
+  deadline: string | null = null,
+  approve = true
 ): Promise<Set<string>> {
   const left = deadline ? Date.parse(deadline) - Date.now() : Infinity;
   if (!undoMs || left < undoMs + SPARE_MS) return new Set(ids);
   const cache = currentConsoleSession()?.cache;
   const hold: Hold = {
     ids: new Set(ids),
+    approve,
     until: performance.now() + undoMs,
     release: () => {},
   };

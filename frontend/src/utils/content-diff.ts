@@ -12,6 +12,8 @@ export interface ContentFileChange {
   change: 'added' | 'removed' | 'changed';
   /** Empty when either side has no readable text (binary, withheld...). */
   lines: DiffLine[];
+  /** The bytes differ and the stored text does not: a redacted value moved. */
+  hidden?: boolean;
 }
 
 interface Entry {
@@ -74,6 +76,10 @@ export function contentDiff(
     else if (old && now) {
       const sameText = old.text !== null && old.text === now.text;
       const sameHash = !!old.hash && old.hash === now.hash;
+      if (sameText && old.hash && now.hash && !sameHash) {
+        changes.push({ path, change: 'changed', lines: [], hidden: true });
+        continue;
+      }
       if (sameText || (sameHash && (old.text === null || now.text === null)))
         continue;
       if (old.text === null || now.text === null) {

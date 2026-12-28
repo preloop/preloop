@@ -360,7 +360,7 @@ export class DiscoveryRuleForm extends DiscoveryRead<Rule> {
               </div>`
             : html`
                 <label class="line"
-                  ><span>Route new discoveries to Inbox</span
+                  ><span>Route new and changed extensions to the Inbox</span
                   ><input
                     type="checkbox"
                     .checked=${d.enabled}
@@ -496,7 +496,7 @@ export class DiscoveryRuleForm extends DiscoveryRead<Rule> {
           ? html`<section class="surface" id="confirm" tabindex="-1">
               <h2>Review changes</h2>
               <p>
-                ${d.enabled ? html`Send new discoveries to ${route}. ${d.include_backlog ? 'Include' : 'Leave out'} ${p.backlog} existing undecided items. ${refuse ? 'Refuse supported calls until approved.' : 'Leave runtime behavior unchanged.'}` : 'Stop new reviews and close waiting discovery items. Existing decisions and device follow-ups remain.'}
+                ${d.enabled ? html`Send new and changed extensions to ${route}. ${d.include_backlog ? 'Include' : 'Leave out'} ${p.backlog} existing undecided items. ${refuse ? 'Refuse supported calls until approved.' : 'Leave runtime behavior unchanged.'}` : 'Stop new reviews and close waiting discovery items. Existing decisions and device follow-ups remain.'}
               </p>
               <div class="actions">
                 <sl-button

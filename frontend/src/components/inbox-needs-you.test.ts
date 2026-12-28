@@ -768,7 +768,7 @@ describe('Needs you and the Inbox badge', () => {
     );
     await waitUntil(() => label(el).length > 0);
     expect(label(el)).to.equal(
-      '1 plan step was handed to you. 1 new discovery to review. 2 notices.'
+      '1 plan step was handed to you. 1 new or changed extension to review. 2 notices.'
     );
     // A person waits for the step, so it stands before the notice.
     expect(

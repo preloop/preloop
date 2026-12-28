@@ -4,8 +4,8 @@
  * Every row this person may dismiss is selectable. Only rows a person can
  * decide from the row itself can also be decided together: a plain approval
  * (no required reason, no answer form, not a question, not their own request)
- * and an undecided extension. Anything that needs a reason, an answer or a
- * version choice is decided one at a time.
+ * and an extension with one exact version that can be read here. Anything that
+ * needs a reason, an answer or a version choice is decided one at a time.
  */
 import { visibleLine } from './utils/visible-text';
 import { visibleApprovalArguments } from './utils/approval-identity';
@@ -13,9 +13,9 @@ import { mustReview, type ApprovalEvidence } from './components/inbox-decision';
 import { isHeld } from './approval-hold';
 import { decideApprovalsBatch } from './api';
 import { hasDecisionFacts, type InboxRow } from './console-inbox-item';
-import type { Selection } from './components/extension-evidence';
+import { mayDecideExtensions, nameOf, stepOf } from './utils/extension-step';
 
-export type BulkChoice = 'approve' | 'deny' | 'review' | 'dismiss';
+export type BulkChoice = 'approve' | 'deny' | 'dismiss';
 
 interface ApprovalLike {
   request_id?: string;
@@ -26,19 +26,6 @@ interface ApprovalLike {
   item_kind?: string | null;
   question?: string | null;
   tool?: string;
-}
-
-interface DiscoveryLike {
-  agent_kind?: string;
-  extension_kind?: string;
-  extension_id?: string;
-  name?: string;
-  approval_state?: string;
-  evidence_only?: boolean;
-  review_id?: string;
-  decision_revision?: number;
-  content_hash?: string;
-  effective_state?: string;
 }
 
 /** Whether a row can be selected: to decide it, or to dismiss it. */
@@ -146,62 +133,26 @@ export function bulkKind(row: InboxRow): 'approval' | 'extension' | null {
     if (e.question || (e.item_kind && e.item_kind !== 'approval')) return null;
     return 'approval';
   }
-  if (row.kind === 'discoveries') {
-    const e = row.evidence as DiscoveryLike;
-    if (
-      !extensionSelection(row) ||
-      (e.approval_state !== 'unknown' &&
-        e.effective_state !== 'content_changed')
-    )
-      return null;
-    return 'extension';
-  }
+  // What cannot be read here is decided alone, after its own question.
+  if (row.kind === 'discoveries')
+    return stepOf(row) === 'decide' && mayDecideExtensions()
+      ? 'extension'
+      : null;
   return null;
 }
 
-/** Freeze the exact natural key, revision and routed evidence. */
-export function extensionSelection(row: InboxRow): Selection | undefined {
-  const e = row.evidence as DiscoveryLike;
-  if (
-    row.kind !== 'discoveries' ||
-    !row.eligible ||
-    row.state !== 'waiting' ||
-    e.evidence_only ||
-    !e.agent_kind ||
-    !e.extension_id ||
-    !e.extension_kind ||
-    !['skill', 'plugin', 'command', 'hook', 'subagent', 'mcp_server'].includes(
-      e.extension_kind
-    )
-  )
-    return;
-  return {
-    agent_kind: e.agent_kind,
-    extension_kind: e.extension_kind as Selection['extension_kind'],
-    extension_id: e.extension_id,
-    revision: e.decision_revision,
-    review_id: e.review_id,
-    content_hash: e.content_hash,
-  };
-}
-
-/** Held calls and extension reviews require separate confirmations. */
+/** The actions all of these rows share. */
 export function bulkChoices(rows: readonly InboxRow[]): BulkChoice[] {
   const dismiss: BulkChoice[] =
     rows.length && rows.every((row) => row.can_dismiss) ? ['dismiss'] : [];
-  const kinds = new Set(rows.map(bulkKind));
-  if (kinds.size !== 1 || kinds.has(null)) return dismiss;
-  return kinds.has('extension')
-    ? [...dismiss, 'review']
-    : [...dismiss, 'deny', 'approve'];
+  return rows.length && rows.every((row) => bulkKind(row) !== null)
+    ? [...dismiss, 'deny', 'approve']
+    : dismiss;
 }
 
 /** A readable name for a confirm dialog or a failure line. */
 export function bulkName(row: InboxRow): string {
-  if (row.kind === 'discoveries') {
-    const e = row.evidence as DiscoveryLike;
-    return e.name || e.extension_id || row.title;
-  }
+  if (row.kind === 'discoveries') return nameOf(row);
   return visibleLine((row.evidence as ApprovalLike).tool || row.title);
 }
 
@@ -215,12 +166,12 @@ export interface BulkOutcome {
 /** The batch writer only handles approval requests. */
 export async function runBulk(
   rows: readonly InboxRow[],
-  choice: Exclude<BulkChoice, 'review' | 'dismiss'>
+  choice: Exclude<BulkChoice, 'dismiss'>
 ): Promise<BulkOutcome> {
   const outcome: BulkOutcome = { done: [], failed: [], lost: [] };
   const approvals = rows.filter((row) => bulkKind(row) === 'approval');
   if (approvals.length !== rows.length)
-    throw new Error('Review extensions separately.');
+    throw new Error('Only approval requests are decided here.');
   if (approvals.length) {
     const byRequest = new Map(
       approvals.map((row) => [
