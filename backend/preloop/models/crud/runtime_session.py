@@ -229,11 +229,29 @@ _RANKING_WINDOW_MAX_UNRESOLVED = 500
 _RANKING_SMALL_SESSION_LIMIT = 500
 
 
-def _private_aliases(db: Session, account_id: Any) -> list[Any]:
+def _private_aliases(db: Session, account_id: Any, target_id: Any = None) -> list[Any]:
     """Apply the authenticated owner restriction before legacy list paging."""
     from .agent_settings import private_aliases
 
-    return [~RuntimeSession.id.in_(query) for query in private_aliases(db, account_id)]
+    return [
+        ~RuntimeSession.id.in_(query)
+        for query in private_aliases(db, account_id, target_id=target_id)
+    ]
+
+
+def _source_id(account_id: Any, kind: str, identity: str) -> Any:
+    """Name the one session a unique source identifies, for a targeted check."""
+    source = aliased(RuntimeSession)
+    return (
+        select(source.id)
+        .where(
+            source.account_id == account_id,
+            source.session_source_type == kind,
+            source.session_source_id == identity,
+        )
+        .correlate(None)
+        .scalar_subquery()
+    )
 
 
 class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
@@ -318,7 +336,12 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 RuntimeSession.runtime_principal_id,
             )
             .filter(
-                ordinary_session_id(RuntimeSession.id, account_id),
+                ordinary_session_id(
+                    RuntimeSession.id,
+                    account_id,
+                    # Almost every call names one session.
+                    target_id=uuids[0] if len(set(uuids)) == 1 else None,
+                ),
                 RuntimeSession.id.in_(set(uuids)),
                 RuntimeSession.account_id == account_id,
             )
@@ -467,7 +490,11 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         )
         if for_execution:
             return db.query(self.model).filter(*source).first()
-        visible = ordinary_session_id(self.model.id, account_id)
+        visible = ordinary_session_id(
+            self.model.id,
+            account_id,
+            target_id=_source_id(account_id, session_source_type, session_source_id),
+        )
         if not for_upsert:
             return db.query(self.model).filter(*source, visible).first()
 
@@ -493,7 +520,14 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
     ) -> tuple[str | None, bool]:
         """Return the public id or whether the adapter may create a missing key."""
         row = db.execute(
-            select(self.model.id, ordinary_session_id(self.model.id, account_id)).where(
+            select(
+                self.model.id,
+                ordinary_session_id(
+                    self.model.id,
+                    account_id,
+                    target_id=_source_id(account_id, kind, identity),
+                ),
+            ).where(
                 self.model.account_id == account_id,
                 self.model.session_source_type == kind,
                 self.model.session_source_id == identity,
@@ -2873,7 +2907,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             .filter(
                 self.model.account_id == account_id,
                 self.model.id == runtime_session_id,
-                *_private_aliases(db, account_id),
+                *_private_aliases(db, account_id, runtime_session_id),
             )
             .first()
         )
@@ -3258,7 +3292,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             .filter(
                 self.model.account_id == account_id,
                 self.model.id == runtime_session_id,
-                *_private_aliases(db, account_id),
+                *_private_aliases(db, account_id, runtime_session_id),
             )
             .first()
         )
