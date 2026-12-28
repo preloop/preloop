@@ -172,25 +172,23 @@ describe('Pending rule reviews in the new Inbox', () => {
     await waitUntil(() => next(view)?.textContent?.includes('Review next'));
   });
 
-  it('keeps the first native row open, then reaches a review and the next native item', async () => {
+  it('goes on from the row that is open, then reaches a review and the next native item', async () => {
     rows = [found, { ...found, id: 'discovery:second' }];
     const view = await inbox();
     await waitUntil(
       () =>
-        view.shadowRoot!.querySelector('article.current') &&
+        view.shadowRoot!.querySelector('article') &&
         link(view) &&
         view['counts']
     );
+    view.shadowRoot!.querySelector<HTMLElement>('article .row')!.click();
+    await view.updateComplete;
     next(view)!.click();
     await nextFrame();
     expect(link(view)).to.exist;
     expect(view.shadowRoot!.activeElement).to.equal(link(view));
     next(view)!.click();
-    await waitUntil(() =>
-      view.shadowRoot!.querySelector(
-        'article.current[data-id="discovery:second"]'
-      )
-    );
+    await waitUntil(() => view['reviewAt'] === 'discovery:second');
     expect(view['selected'].size).to.equal(0);
     expect(text(view)).to.include('1 waiting for you.');
     expect(text(view)).to.include('Other items · 2 of 2');
@@ -365,7 +363,9 @@ describe('Pending rule reviews in the new Inbox', () => {
     let reply!: (response: Response) => void;
     answer = () => new Promise((resolve) => (reply = resolve));
     const view = await inbox();
-    await waitUntil(() => view.shadowRoot!.querySelector('article.current'));
+    await waitUntil(() => view.shadowRoot!.querySelector('article'));
+    view.shadowRoot!.querySelector<HTMLElement>('article .row')!.click();
+    await view.updateComplete;
     next(view)!.click();
     await nextFrame();
     expect(text(view)).not.to.include('No more items to review.');

@@ -68,13 +68,11 @@ describe('inbox-discovery', () => {
     });
   }
 
-  it('shows a nameless device and the content as short hashes to copy', async () => {
+  it('shows a nameless device as a short hash to copy', async () => {
     const device = 'ab12cd34'.repeat(8);
-    const content = `sha256:${'0f9e8d7c'.repeat(8)}`;
     const el = await mount(
       discovery({
         device_refs: ['laptop-a', device],
-        content_hash: content,
       })
     );
     const hashes = [...el.shadowRoot!.querySelectorAll('short-hash')];
@@ -83,12 +81,12 @@ describe('inbox-discovery', () => {
       hashes.map((hash) =>
         hash.shadowRoot!.querySelector('code')!.textContent!.trim()
       )
-    ).to.deep.equal(['ab12cd34', '0f9e8d7c']);
+    ).to.deep.equal(['ab12cd34']);
     expect(
       hashes.map(
         (hash) => hash.shadowRoot!.querySelector('sl-copy-button')!.value
       )
-    ).to.deep.equal([device, content]);
+    ).to.deep.equal([device]);
     expect(el.shadowRoot!.textContent).to.contain('laptop-a');
     expect(el.shadowRoot!.textContent).not.to.contain(device);
   });
@@ -164,14 +162,23 @@ describe('inbox-discovery', () => {
       '/console/devices/' + fp + '?tab=evidence'
     );
   });
-  it('warns that content changed outside the pin', async () => {
+  it('says that it changed since the approved version, and when', async () => {
     const el = await mount(
-      discovery({ effective_state: 'content_changed', pin_count: 1 })
+      discovery({
+        effective_state: 'content_changed',
+        change: 'changed',
+        changed_at: '2026-01-03T10:00:00Z',
+        pin_count: 1,
+      })
     );
-    expect(el.shadowRoot!.textContent).to.contain(
-      'Content changed outside its pin'
-    );
-    expect(el.shadowRoot!.textContent).to.contain('1 pinned version');
+    const text = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.match(/Changed .+ since the approved version/);
+    expect(text).to.contain('1 approved version');
+    expect(
+      el
+        .shadowRoot!.querySelector('time[title^="Changed"]')!
+        .getAttribute('datetime')
+    ).to.equal('2026-01-03T10:00:00Z');
   });
   it('distinguishes a denial from a pin', async () => {
     const el = await mount(
@@ -180,10 +187,9 @@ describe('inbox-discovery', () => {
         effective_state: 'content_changed',
       })
     );
-    expect(el.shadowRoot!.textContent).to.contain(
-      'Content changed since denial'
+    expect(el.shadowRoot!.textContent!.replace(/\s+/g, ' ')).to.match(
+      /Changed .+ since it was denied/
     );
-    expect(el.shadowRoot!.textContent).not.to.contain('previous pins');
   });
 
   describe('compact on Home', () => {
@@ -202,7 +208,7 @@ describe('inbox-discovery', () => {
         '2 devices: laptop-a, laptop-b',
         'Version 1.2.0',
         'file',
-        '1 pinned version',
+        '1 approved version',
         'last seen',
       ])
         expect(meta).to.contain(fact);

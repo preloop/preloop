@@ -351,6 +351,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Inbox: new and changed skills, plugins, hooks, commands, subagents and MCP
+  servers can be approved or denied in their row, with the difference from the
+  approved version readable in place. Alike items are grouped with one action for
+  the group, and a selection can mix them with approvals. Only the exact versions
+  shown are approved, and each item that changed meanwhile is reported. Rows say
+  what changed and when, newest first. No row opens by itself, and closing a row
+  no longer empties the list. Migration `20270314_ext_changed_at` adds one
+  nullable column.
+
 - Preloop agent: a contribution is always published by the person. The shared
   publishing account, its credit line and its monthly allowance are gone. The
   limits are per person: one open pull request, two runs a day and three

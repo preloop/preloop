@@ -129,6 +129,13 @@ describe('Inbox, the routed queue', () => {
         root(view).querySelector('article, .empty, [role="alert"]')
     );
 
+  /** The list, with its first row opened by a press. */
+  const opened = async (view: InboxView, at = 0) => {
+    await ready(view);
+    root(view).querySelectorAll<HTMLElement>('.row')[at].click();
+    await view.updateComplete;
+  };
+
   beforeEach(async () => {
     setUndoWindowForTest(0);
     clearTypedReasonsForTest();
@@ -334,7 +341,7 @@ describe('Inbox, the routed queue', () => {
       let rows = [approval(1), approval(2)];
       pages = () => json({ items: rows, next_cursor: null });
       const view = await mount();
-      await ready(view);
+      await opened(view);
       const decision = root(view).querySelector<
         HTMLElement & { updateComplete: Promise<unknown> }
       >('inbox-decision')!;
@@ -582,7 +589,7 @@ describe('Inbox, the routed queue', () => {
     expect(view['cache']).to.equal(undefined);
   });
 
-  it('states the routed count and opens the first item without a click', async () => {
+  it('states the routed count and opens a row only when it is pressed', async () => {
     const view = await mount();
     await ready(view);
     await waitUntil(() =>
@@ -594,8 +601,12 @@ describe('Inbox, the routed queue', () => {
     );
     const rows = root(view).querySelectorAll('.row');
     expect(rows).to.have.length(3);
+    expect(root(view).querySelector('.row[aria-expanded="true"]')).to.equal(
+      null
+    );
+    (rows[0] as HTMLElement).click();
+    await view.updateComplete;
     expect(rows[0].getAttribute('aria-expanded')).to.equal('true');
-    expect(rows[1].getAttribute('aria-expanded')).to.equal('false');
     const decision = root(view).querySelector('inbox-decision')!;
     await decision.updateComplete;
     const buttons = Array.from(
@@ -630,7 +641,7 @@ describe('Inbox, the routed queue', () => {
     );
   });
 
-  it('opens the first decidable request ahead of eligible notices and incomplete evidence', async () => {
+  it('opens nothing by itself, whatever waits', async () => {
     counts = { ...counts, waiting: 4, by_kind: { approvals: 3, failures: 1 } };
     pages = () =>
       json({
@@ -646,8 +657,10 @@ describe('Inbox, the routed queue', () => {
       });
     const view = await mount();
     await ready(view);
-    const open = root(view).querySelector('button[aria-expanded=true].row');
-    expect(open?.closest('article')?.dataset.id).to.equal('approval:req-2');
+    await nextFrame();
+    expect(root(view).querySelector('.row[aria-expanded="true"]')).to.equal(
+      null
+    );
     expect(
       root(view).querySelector('[data-id="approval:req-3"] .detail')
         ?.textContent
@@ -956,7 +969,7 @@ describe('Inbox, the routed queue', () => {
 
       it('keeps the row, the typed text and the cursor, and names who', async () => {
         const view = await mount();
-        await ready(view);
+        await opened(view);
         const field = await typeReason(view, 'Wrong customer, ask');
         decideElsewhere();
         await waitUntil(() => body(view)?.textContent?.includes('by Ana'));
@@ -970,7 +983,7 @@ describe('Inbox, the routed queue', () => {
 
       it('moves focus from a button that is gone to the same request', async () => {
         const view = await mount();
-        await ready(view);
+        await opened(view);
         body(view)!.querySelector<HTMLElement>('[data-decide]')!.focus();
         decideElsewhere();
         await waitUntil(() => body(view)?.textContent?.includes('by Ana'));
@@ -989,7 +1002,7 @@ describe('Inbox, the routed queue', () => {
 
       it('reads the rest of a sentence as text, not as keys', async () => {
         const view = await mount();
-        await ready(view);
+        await opened(view);
         const field = await typeReason(view, 'Wrong');
         const type = (key: string, target: EventTarget) => {
           const event = new KeyboardEvent('keydown', {
@@ -1020,7 +1033,7 @@ describe('Inbox, the routed queue', () => {
 
       it('keeps a typed reason while another request is open', async () => {
         const view = await mount();
-        await ready(view);
+        await opened(view);
         await typeReason(view, 'Wrong customer, ask first');
         const row = (which: string) =>
           root(view).querySelector<HTMLElement>(`[data-id="${which}"] .row`)!;
@@ -1118,6 +1131,11 @@ describe('Inbox, the routed queue', () => {
 
       it('goes on to the title of the next row after a decision', async () => {
         const view = await open();
+        root(view)
+          .querySelector<HTMLElement>('[data-id="approval:req-1"] .row')!
+          .click();
+        await view.updateComplete;
+        await nextFrame();
         const deny = Array.from(
           root(view)
             .querySelector('[data-id="approval:req-1"] .body inbox-decision')!
@@ -1237,12 +1255,12 @@ describe('Inbox, the routed queue', () => {
         next_cursor: null,
       });
     const view = await mount();
-    await ready(view);
+    await opened(view);
     await waitUntil(() =>
       root(view).querySelector('.state')!.textContent!.includes('decision')
     );
     expect(root(view).querySelector('.state')!.textContent!.trim()).to.equal(
-      '1 request needs your decision.'
+      '1 request needs your decision. 90 new or changed extensions to review.'
     );
     const first = root(view).querySelector('article')!;
     expect(first.dataset.id).to.equal('approval:req-1');
@@ -1257,7 +1275,7 @@ describe('Inbox, the routed queue', () => {
     );
   });
 
-  it('folds discoveries into one row behind every other notice', async () => {
+  it('lists extensions below every other request, whatever is open', async () => {
     counts = {
       waiting: 92,
       decisions: 1,
@@ -1276,24 +1294,34 @@ describe('Inbox, the routed queue', () => {
       id: `discovery:${n}`,
       kind: 'discoveries',
       title: 'Claude Code loaded a new plugin',
+      evidence: { agent_kind: 'claude_code', extension_kind: 'plugin' },
     })) as InboxRow[];
     pages = () =>
       json({ items: [approval(1), limit, ...found], next_cursor: 'next' });
     const view = await mount();
     await ready(view);
-    await waitUntil(() => root(view).querySelector('.fold'));
-    const ids = [
-      ...root(view).querySelectorAll<HTMLElement>('article[data-id]'),
-    ].map((row) => row.dataset.id);
-    expect(ids).to.deep.equal(['approval:req-1', 'limit:one']);
-    expect(root(view).querySelector('.more')).to.equal(null);
-    const fold = root(view).querySelector('.fold')!;
-    expect(fold.textContent).to.contain('90 new discoveries');
-    fold.querySelector('a')!.click();
-    await waitUntil(() =>
-      requests.some((u) => u.searchParams.get('kind') === 'discoveries')
-    );
-    expect(location.search).to.contain('kind=discoveries');
+    const ids = () =>
+      [...root(view).querySelectorAll<HTMLElement>('.list > *')]
+        .filter((el) => el.localName === 'article' || el.ariaHidden)
+        .map((el) => el.dataset.id ?? 'below');
+    const before = ids();
+    expect(before.slice(0, 3)).to.deep.equal([
+      'approval:req-1',
+      'limit:one',
+      'discovery:0',
+    ]);
+    expect(before).to.have.length(50);
+    // Opening and closing a row changes nothing about which rows are listed.
+    const row = root(view).querySelector<HTMLElement>(
+      '[data-id="discovery:0"] .row'
+    )!;
+    row.click();
+    await view.updateComplete;
+    expect(ids()).to.have.length(50);
+    row.click();
+    await view.updateComplete;
+    expect(ids()).to.deep.equal(before);
+    expect(root(view).textContent).to.contain('Skills and extensions');
   });
 
   it('reads only what is routed to me by name (#3355)', async () => {
@@ -1509,7 +1537,7 @@ describe('Inbox, the routed queue', () => {
         next_cursor: null,
       });
     const view = await mount();
-    await ready(view);
+    await opened(view);
     const notice = root(view).querySelector('inbox-notice')!;
     await notice.updateComplete;
     const body = notice.shadowRoot!;
@@ -1651,10 +1679,10 @@ describe('Inbox, the routed queue', () => {
     pages = () => json({ items: [], next_cursor: null });
     const view = await mount();
     await waitUntil(() =>
-      root(view).querySelector('.state')?.textContent?.includes('discovery')
+      root(view).querySelector('.state')?.textContent?.includes('extension')
     );
     expect(root(view).querySelector('.state')!.textContent!.trim()).to.equal(
-      '1 plan step was handed to you. 1 new discovery to review.'
+      '1 plan step was handed to you. 1 new or changed extension to review.'
     );
     const tabs = root(view).querySelector('nav.page-tabs')!.textContent!;
     expect(tabs).to.contain('Requests (1)');
@@ -1898,7 +1926,7 @@ describe('Inbox, the routed queue', () => {
         next_cursor: null,
       });
     const view = await mount();
-    await ready(view);
+    await opened(view);
     const notice = root(view).querySelector('inbox-notice')!;
     await notice.updateComplete;
     const actions = notice.shadowRoot!.querySelector('.actions')!;
@@ -2138,7 +2166,7 @@ describe('Inbox, the routed queue', () => {
     try {
       pages = () => json({ items: [failure], next_cursor: null });
       const first = await mount();
-      await ready(first);
+      await opened(first);
       const notice = root(first).querySelector('inbox-notice')!;
       await notice.updateComplete;
       const link = notice.shadowRoot!.querySelector<HTMLAnchorElement>(
@@ -2175,7 +2203,7 @@ describe('Inbox, the routed queue', () => {
     const old = history.state;
     try {
       const first = await mount();
-      await ready(first);
+      await opened(first);
       const link = root(first)
         .querySelector('inbox-decision')!
         .shadowRoot!.querySelector<HTMLAnchorElement>('[data-case]')!;
@@ -2310,7 +2338,7 @@ describe('Inbox, the routed queue', () => {
     expect(parts().map(([text]) => text)).to.deep.equal([
       '2 other requests',
       '11 problems',
-      '3 new discoveries',
+      '3 new or changed extensions',
     ]);
     expect(root(view).querySelector('header sl-button[variant=primary]')).not.to
       .exist;
@@ -2545,7 +2573,7 @@ describe('Inbox, the routed queue', () => {
             next_cursor: 'c1',
           });
     const view = await mount();
-    await ready(view);
+    await opened(view);
     const first = root(view).querySelector('article')!;
     const list = root(view).querySelector('.list')!;
     const offset = () =>
@@ -2756,12 +2784,11 @@ describe('Inbox, the routed queue', () => {
         el = el.shadowRoot.activeElement;
       return el;
     };
-    const current = (view: InboxView) =>
-      root(view).querySelector<HTMLElement>('article.current')?.dataset.id;
+    const current = (view: InboxView) => view['reviewAt'];
 
     it('moves past the row already open, then forward on each press', async () => {
       const view = await mount();
-      await ready(view);
+      await opened(view);
       expect(current(view)).to.equal('approval:req-1');
       await press(view);
       expect(current(view)).to.equal('approval:req-2');
@@ -2787,7 +2814,7 @@ describe('Inbox, the routed queue', () => {
 
     it('says when it reached the end and then starts again', async () => {
       const view = await mount();
-      await ready(view);
+      await opened(view);
       await press(view);
       await press(view);
       expect(primary(view).textContent).to.contain('Back to first');
@@ -2802,7 +2829,7 @@ describe('Inbox, the routed queue', () => {
     it('offers no button when only notices wait', async () => {
       pages = () => json({ items: [failure], next_cursor: null });
       const view = await mount();
-      await ready(view);
+      await opened(view);
       expect(primary(view)).to.equal(null);
       // The first notice is open, with its own way to act.
       expect(!!root(view).querySelector('inbox-notice')).to.equal(true);
@@ -2829,7 +2856,7 @@ describe('Inbox, the routed queue', () => {
               next_cursor: 'c2',
             });
       const view = await mount();
-      await ready(view);
+      await opened(view);
       await press(view);
       await waitUntil(() => current(view) === 'approval:req-7');
     });
@@ -2856,7 +2883,7 @@ describe('Inbox, the routed queue', () => {
               next_cursor: 'c2',
             });
       const view = await mount();
-      await ready(view);
+      await opened(view);
       await press(view);
       await waitUntil(() => said(view).includes('Could not load'));
       expect(said(view)).not.to.contain('No more items');
@@ -2879,7 +2906,7 @@ describe('Inbox, the routed queue', () => {
         return json({ items: [approval(7)], next_cursor: null });
       };
       const view = await mount();
-      await ready(view);
+      await opened(view);
       // Another reader (scrolling) starts the next page first.
       void view['pager']!.loadMore();
       primary(view).click();
@@ -2902,7 +2929,7 @@ describe('Inbox, the routed queue', () => {
             })
           : json({ items: [approval(1)], next_cursor: 'c1' });
       const view = await mount();
-      await ready(view);
+      await opened(view);
       await press(view);
       await waitUntil(() => said(view).includes('None of the next'));
       expect(cursorReads()).to.equal(2);
@@ -2923,7 +2950,7 @@ describe('Inbox, the routed queue', () => {
         return json({ items: [approval(7)], next_cursor: null });
       };
       const view = await mount();
-      await ready(view);
+      await opened(view);
       primary(view).click();
       await waitUntil(() => cursorReads() === 1);
       view.location = { pathname: '/console/inbox', search: '?kind=failures' };
@@ -2953,7 +2980,7 @@ describe('Inbox, the routed queue', () => {
         return json({ items: [approval(7)], next_cursor: null });
       };
       const view = await mount();
-      await ready(view);
+      await opened(view);
       const header = root(view).querySelector('header')!;
       const height = header.getBoundingClientRect().height;
       const before = document.activeElement;
@@ -2989,7 +3016,7 @@ describe('Inbox, the routed queue', () => {
                 next_cursor: 'c2',
               });
         const view = await mount();
-        await ready(view);
+        await opened(view);
         const tabs = root(view).querySelector('nav.tabs')!;
         const header = root(view).querySelector('header')!;
         // Relative to the header: a reveal may scroll the page itself.
@@ -3012,15 +3039,17 @@ describe('Inbox, the routed queue', () => {
       await setViewport({ width: 1280, height: 900 });
     });
 
-    it('marks the row it opened apart from the hover fill', async () => {
+    it('shows where it is by focus, never by a colored edge', async () => {
       const view = await mount();
-      await ready(view);
+      await opened(view);
+      await press(view);
       const row = root(view).querySelector<HTMLElement>(
-        'article.current .line'
+        '[data-id="approval:req-2"] .row'
       )!;
-      const style = getComputedStyle(row);
-      expect(style.boxShadow).to.contain('inset');
-      expect(style.backgroundColor).to.equal('rgba(0, 0, 0, 0)');
+      await waitUntil(() => deepActive() === row);
+      expect(getComputedStyle(row.closest('.line')!).boxShadow).to.equal(
+        'none'
+      );
     });
 
     it('keeps the header with Review next pinned while the list scrolls', async () => {
@@ -3035,7 +3064,7 @@ describe('Inbox, the routed queue', () => {
       let rows = [approval(1), approval(2), approval(3), approval(4)];
       pages = () => json({ items: rows, next_cursor: null });
       const view = await mount();
-      await ready(view);
+      await opened(view);
       await press(view);
       expect(current(view)).to.equal('approval:req-2');
       // The decision component reports a decision on the second row; the
@@ -3095,7 +3124,7 @@ describe('Inbox, the routed queue', () => {
         return json({ detail: 'Not allowed' }, 403);
       };
       const view = await mount();
-      await ready(view);
+      await opened(view);
       primary(view).click();
       await waitUntil(() => cursorReads() === 1);
       expect(said(view)).to.contain('Loading more items');
@@ -3120,7 +3149,7 @@ describe('Inbox, the routed queue', () => {
         return json({ detail: 'Not allowed' }, 403);
       };
       const view = await mount();
-      await ready(view);
+      await opened(view);
       primary(view).click();
       await waitUntil(
         () => root(view).querySelector('permission-denied'),
@@ -3956,78 +3985,6 @@ describe('Inbox, the routed queue', () => {
       ).to.equal(false);
     });
 
-    for (const action of ['decisions-saved', 'decision-uncertain']) {
-      it(
-        'opens the scoped extension review and refreshes on ' + action,
-        async () => {
-          const cache = new ConsoleReadCache({
-            scope: 'one',
-            person: 'p',
-            effectivePerson: 'p',
-            account: 'a',
-            accessRevision: '1',
-          });
-          setConsoleSession({ enabled: true, permissions: null, cache });
-          try {
-            pages = () =>
-              json({
-                scope: 'one',
-                items: [discovery(1), discovery(2)],
-                next_cursor: null,
-              });
-            const view = await mount();
-            await ready(view);
-            await several(view);
-            root(view)
-              .querySelector<HTMLInputElement>('.pick-all input')!
-              .click();
-            await view.updateComplete;
-            const review =
-              root(view).querySelector<HTMLElement>('.bulk sl-button')!;
-            expect(review.textContent).to.contain('Review');
-            review.click();
-            await view.updateComplete;
-            const modal = root(view).querySelector<
-              HTMLElement & {
-                selection: { extension_id: string }[];
-                session: { cache: ConsoleReadCache };
-              }
-            >('extension-bulk-review')!;
-            expect(modal.session.cache).to.equal(cache);
-            expect(modal.selection.map((k) => k.extension_id)).to.deep.equal([
-              'notes-1',
-              'notes-2',
-            ]);
-            const before = requests.filter((u) =>
-              u.pathname.endsWith('/console/inbox')
-            ).length;
-            modal.dispatchEvent(
-              new CustomEvent(action, { detail: modal.selection.slice(0, 1) })
-            );
-            await waitUntil(
-              () =>
-                requests.filter((u) => u.pathname.endsWith('/console/inbox'))
-                  .length > before
-            );
-            expect(checkboxes(view)[0].checked).to.equal(
-              action !== 'decisions-saved'
-            );
-            expect(checkboxes(view)[1].checked).to.equal(true);
-            expect(
-              requests.some((u) =>
-                u.pathname.endsWith('/extension-approvals/bulk')
-              )
-            ).to.equal(false);
-            cache.dispose();
-            await view.updateComplete;
-            expect(root(view).querySelector('extension-bulk-review')).not.to
-              .exist;
-          } finally {
-            setConsoleSession(null);
-          }
-        }
-      );
-    }
     it('dismisses different kinds together after saying what it affects', async () => {
       let sent: { id: string }[] = [];
       fetchStub
@@ -4099,21 +4056,6 @@ describe('Inbox, the routed queue', () => {
         requests.some((url) => url.searchParams.get('group') === 'earlier'),
         'nothing is read before it is opened'
       ).to.equal(false);
-    });
-
-    it('does not decide extensions and held calls together', async () => {
-      pages = () =>
-        json({ items: [approval(1), discovery(2)], next_cursor: null });
-      // A search lists every kind; the plain queue folds the discoveries.
-      const view = await mount('/console/inbox', '?q=example');
-      await ready(view);
-      await several(view);
-      root(view).querySelector<HTMLInputElement>('.pick-all input')!.click();
-      await view.updateComplete;
-      expect(root(view).querySelector('.bulk')!.textContent).to.contain(
-        'cannot be decided together'
-      );
-      expect(root(view).querySelectorAll('.bulk sl-button')).to.have.length(1);
     });
 
     it('keeps bulk targets touch sized at 390 px', async () => {

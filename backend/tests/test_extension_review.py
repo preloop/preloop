@@ -569,3 +569,38 @@ def test_competing_reviewers(db_engine: Engine) -> None:
     finally:
         with Session(db_engine) as db:
             crud_account.delete(db, id=account)
+
+
+def test_batch_approves_the_new_version_beside_the_approved_one(
+    client: TestClient,
+) -> None:
+    """During a rollout one device still runs what was approved before."""
+    report_hashes(client, H1)
+    client.put(APPROVAL, json=draft(client)).raise_for_status()
+    newer = report([extension(content_hash=H2)], profile_ref="a" * 64)
+    assert client.post(REPORTS, json=newer).status_code == 202
+    body = {**draft(client), "hashes": [H2]}
+
+    def send(**changes: Any) -> dict[str, Any]:
+        payload = {"decisions": [{**KEY, "decision": {**body, **changes}}]}
+        response = client.post(BULK, json=payload)
+        assert response.status_code == 200, response.text
+        return cast(dict[str, Any], response.json()["items"][0])
+
+    # Without keeping it, the version still in use would silently lose approval.
+    assert send(keep_existing_pins=False)["status"] == "skipped"
+    # A hash that is approved already is not what this decision is about.
+    assert send(hashes=[H1], keep_existing_pins=True)["status"] == "skipped"
+    saved = send(keep_existing_pins=True)
+    assert saved["status"] == "saved"
+    assert {pin["content_hash"] for pin in saved["result"]["pins"]} == {H1, H2}
+
+
+def test_batch_can_confirm_a_version_that_is_approved_already(
+    client: TestClient,
+) -> None:
+    """Approving the current version again stays possible in a batch."""
+    report_hashes(client, H1)
+    client.put(APPROVAL, json=draft(client)).raise_for_status()
+    again = {"decisions": [{**KEY, "decision": draft(client)}]}
+    assert client.post(BULK, json=again).json()["items"][0]["status"] == "saved"
