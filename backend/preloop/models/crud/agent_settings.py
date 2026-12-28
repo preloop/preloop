@@ -46,16 +46,24 @@ def private_sources(account_id: UUID | str) -> Any:
     )
 
 
-def private_aliases(db: Session, account_id: UUID | str) -> list[Any]:
-    """Exclude private aliases unless this reader may see the exact host."""
+def private_aliases(
+    db: Session, account_id: UUID | str, *, target_id: Any = None
+) -> list[Any]:
+    """Exclude private aliases unless this reader may see the exact host.
+
+    A caller that reads one session names it as ``target_id``, so the check
+    follows that session's ancestors instead of the account's whole history.
+    """
     from .flow_visibility import ordinary_session_id
 
     runtime, alias = models.RuntimeSession, models.SessionBinding
     thread, run = models.FlowConversation, models.FlowExecution
     hidden = select(runtime.id).where(
         runtime.account_id == account_id,
-        ~ordinary_session_id(runtime.id, account_id),
+        ~ordinary_session_id(runtime.id, account_id, target_id=target_id),
     )
+    if target_id is not None:
+        hidden = hidden.where(runtime.id == target_id)
     owner = history_owner(db, account_id)
     if owner:
         user_id, host = owner

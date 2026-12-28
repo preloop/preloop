@@ -49,6 +49,10 @@ def ordinary_session_id(
     access. Follow descendants without looping on malformed parent cycles.
     A bulk reader checking every ancestor itself can supply that complete set
     to bound direct evidence and skip the second traversal.
+
+    Pass ``target_id`` (an id or a scalar subquery) whenever one session is
+    read. Without it every session and usage row of an account that has a
+    reserved flow is evaluated to answer for that one.
     """
     flow = models.Flow
     run = models.FlowExecution
@@ -121,14 +125,27 @@ def ordinary_session_id(
     # For single-resource checks follow only the target's ancestors and
     # constrain the history probes to that set. UNION terminates cycles.
     candidates = select(session.id).where(scoped(session.account_id))
+    node: Any = session
     if target_id is not None:
+        # Carry the compared columns, so that the checks below read these few
+        # rows. Joined back to the session table, the planner ran every check
+        # on each of the account's sessions before narrowing to the ancestors.
+        links = (
+            session.id,
+            session.parent_session_id,
+            session.root_session_id,
+            session.session_source_type,
+            session.session_source_id,
+            session.runtime_principal_type,
+            session.runtime_principal_id,
+        )
         ancestors = (
-            candidates.add_columns(session.parent_session_id, session.root_session_id)
-            .where(session.id == target_id)
+            select(*links)
+            .where(scoped(session.account_id), session.id == target_id)
             .cte(recursive=True)
         )
         ancestors = ancestors.union(
-            select(session.id, session.parent_session_id, session.root_session_id)
+            select(*links)
             .join(
                 ancestors,
                 or_(
@@ -139,8 +156,12 @@ def ordinary_session_id(
             .where(scoped(session.account_id))
         )
         ancestor_ids = select(ancestors.c.id)
-    if ancestor_ids is not None:
+        node = ancestors.c
+        candidates = ancestor_ids
+        probe_usage = True
+    elif ancestor_ids is not None:
         candidates = candidates.where(session.id.in_(ancestor_ids))
+    if ancestor_ids is not None:
         if not probe_usage:
             linked = linked.where(usage.runtime_session_id.in_(ancestor_ids))
         recorded = recorded.where(activity.runtime_session_id.in_(ancestor_ids))
@@ -160,22 +181,22 @@ def ordinary_session_id(
     # An IN subplan can scan every receipt before checking the ancestor set.
     # Bulk reports retain their set-based lookup.
     has_link = (
-        linked.where(usage.runtime_session_id == session.id)
-        .correlate(session)
+        linked.where(usage.runtime_session_id == node.id)
+        .correlate(ancestors if target_id is not None else session)
         .offset(0)
         .exists()
         if probe_usage
-        else session.id.in_(linked)
+        else node.id.in_(linked)
     )
     direct = candidates.where(
         or_(
-            bound(session.session_source_type, session.session_source_id),
-            bound(session.runtime_principal_type, session.runtime_principal_id),
+            bound(node.session_source_type, node.session_source_id),
+            bound(node.runtime_principal_type, node.runtime_principal_id),
             has_link,
-            session.id.in_(bound_sessions),
-            session.id.in_(recorded),
-            session.id.in_(controlled),
-            cast(session.id, String).in_(dispatched),
+            node.id.in_(bound_sessions),
+            node.id.in_(recorded),
+            node.id.in_(controlled),
+            cast(node.id, String).in_(dispatched),
         )
     )
     if target_id is not None:
