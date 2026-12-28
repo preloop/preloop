@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { ConsoleReadCache } from '../console-read-cache';
 import './code-protection-preview';
 import type { CodeProtectionPreview } from './code-protection-preview';
 
@@ -119,6 +120,71 @@ describe('upstream code protection preview', () => {
     expect(request.callCount).to.equal(2);
   });
 
+  for (const [outcome, label, canReview] of [
+    ['pass', 'Allowed', true],
+    ['approval', 'Needs approval', true],
+    ['unknown', 'Cannot determine', false],
+  ] as const) {
+    it(`keeps the ${outcome} policy result separate when shared sign-in is unverified`, async () => {
+      const credential = {
+        key: 'credential',
+        outcome: 'unknown',
+        detail: 'Shared sign-in could not be verified',
+      };
+      const request = sinon.stub(window, 'fetch');
+      request.onFirstCall().resolves(Response.json(choices));
+      request.onSecondCall().resolves(
+        Response.json({
+          ...held,
+          preview: {
+            ...preview,
+            outcome: 'indeterminate',
+            controlling: credential,
+            credential: { upstream: { mode: 'shared', auth_type: 'oauth' } },
+            stages: [credential, { key: 'policy', outcome }],
+          },
+        })
+      );
+      const p = await panel();
+      p.el.session = {
+        enabled: true,
+        permissions: canReview
+          ? ['manage_account', 'view_tools', 'view_mcp_servers']
+          : ['manage_account', 'view_tools'],
+        cache: new ConsoleReadCache({
+          person: 'member',
+          effectivePerson: 'member',
+          account: 'account',
+          scope: 'account',
+          accessRevision: '1',
+        }),
+      };
+      await p.el.updateComplete;
+      await p.open();
+      await p.select(0);
+      await p.script(2);
+      p.test();
+      await waitUntil(() => p.text().includes(credential.detail));
+      expect(p.root.querySelector('.decision strong')!.textContent).to.equal(
+        'Cannot determine'
+      );
+      expect(p.text()).to.contain('Policy decision ' + label);
+      expect(p.text()).not.to.contain('whole script waits');
+      const link = p.root.querySelector('a');
+      if (canReview) {
+        expect(link!.getAttribute('href')).to.equal(
+          '/console/tools?server=server'
+        );
+        expect(link!.target).to.equal('_blank');
+      } else {
+        expect(link).to.equal(null);
+        expect(p.text()).to.contain('Ask an administrator');
+      }
+      expect(request.callCount).to.equal(2);
+      p.el.session.cache.dispose();
+    });
+  }
+
   it('ignores a superseded result and discards pasted source on a tool change', async () => {
     let finish!: (response: Response) => void;
     const pending = new Promise<Response>((resolve) => {
@@ -183,6 +249,8 @@ describe('upstream code protection preview', () => {
     p.test();
     await waitUntil(() => p.text().includes('Whole script only'));
     expect(p.text()).to.contain('Missing sign-in');
+    expect(p.text()).not.to.contain('Policy decision');
+    expect(p.root.querySelector('a')).to.equal(null);
     expect(p.text()).not.to.contain('Detected in source');
   });
 

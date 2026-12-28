@@ -29,6 +29,7 @@ import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
 import type { AgentToolLimit, GatewayUsageByTool, McpDefault } from '../types';
 import './tool-list-item';
+import './code-protection-preview';
 import '../table/table-pagination';
 import { confirmDialog } from './confirm-dialog';
 import {
@@ -1584,6 +1585,7 @@ export class ToolsEditorComponent extends LitElement {
           : tool.is_enabled;
 
       const rank = searchRank(tool, this.query, group.name);
+      const expanded = this.expandedTools.has(toolRowKey(tool));
       return html`
         <tool-list-item
           data-row-index=${index}
@@ -1607,9 +1609,29 @@ export class ToolsEditorComponent extends LitElement {
           .accountAsksByDefault=${this.accountAsksByDefault}
           .policies=${this.approvalPolicies}
           .features=${this.features}
-          .expanded=${this.expandedTools.has(toolRowKey(tool))}
+          .expanded=${expanded}
           @toggle-expand=${this._handleToggleExpand}
-        ></tool-list-item>
+        >
+          ${
+            expanded &&
+            this.detailView &&
+            this.mode === 'global' &&
+            !readOnly &&
+            this.canManageDiscovery &&
+            this.can('manage_account') &&
+            tool.source_id &&
+            tool.upstream_name &&
+            isUpstreamExecutor(tool)
+              ? html`<code-protection-preview
+                  slot="caller-preview"
+                  .toolId=${tool.source_id + '/' + tool.upstream_name}
+                  .toolName=${tool.name}
+                  .profile=${tool.inspection_profile}
+                  .inspection=${tool.code_inspection === true}
+                ></code-protection-preview>`
+              : nothing
+          }
+        </tool-list-item>
       `;
     };
 

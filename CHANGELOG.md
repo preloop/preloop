@@ -625,6 +625,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Test as a caller** now shows the saved policy decision even when shared
+  sign-in is unverified. Open it above the executor’s rules in **Tools** and
+  follow **Review connection in Tools** to check the affected server.
 - Preloop agent: a rule draft carries the tool and the condition you asked for,
   such as "state is closed". What the rule editor cannot express is named beside
   **When** and in the answer, so a draft for every call is never silent.
