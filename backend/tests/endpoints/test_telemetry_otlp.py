@@ -2,7 +2,8 @@
 
 Bodies are built with the ``opentelemetry-proto`` classes and posted as
 protobuf or OTLP JSON, exactly as a Claude client or the apps gateway relay
-sends them.
+sends them. Full application wiring and gateway integration are covered in
+``test_telemetry_otlp_app.py``.
 """
 
 from __future__ import annotations
@@ -10,20 +11,22 @@ from __future__ import annotations
 import gzip
 import json
 import uuid
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from google.protobuf import json_format
+from httpx import Response
 from opentelemetry.proto.collector.logs.v1 import logs_service_pb2
 from opentelemetry.proto.collector.metrics.v1 import metrics_service_pb2
-from opentelemetry.proto.collector.trace.v1 import trace_service_pb2
 from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
 from opentelemetry.proto.logs.v1 import logs_pb2
 from opentelemetry.proto.metrics.v1 import metrics_pb2
-from opentelemetry.proto.trace.v1 import trace_pb2
+from sqlalchemy.orm import Session
 from starlette.requests import Request
 
 from preloop.api.auth.key_scopes import (
@@ -35,11 +38,11 @@ from preloop.api.auth.key_scopes import (
 from preloop.api.endpoints import telemetry_otlp
 from preloop.models import models
 from preloop.models.crud import crud_api_key, crud_api_usage
+from preloop.models.db.session import get_db_session
 from preloop.models.models.api_usage import ApiUsage
 from preloop.models.models.gateway_subject import GatewaySubject
 from preloop.models.models.telemetry_ingest import TelemetryMetricSeries
 from preloop.services import otlp_telemetry as otlp
-from preloop.services.session_summary_queue import get_session_summary_queue
 
 LOGS = "/api/v1/telemetry/otlp/v1/logs"
 METRICS = "/api/v1/telemetry/otlp/v1/metrics"
@@ -51,7 +54,7 @@ SECRET_PROMPT = "please refactor /Users/alice/secret/project.py and rm -rf build
 
 
 @pytest.fixture(autouse=True)
-def _reset_rate_limits():
+def _reset_rate_limits() -> Iterator[None]:
     telemetry_otlp.reset_rate_limits()
     yield
     telemetry_otlp.reset_rate_limits()
@@ -201,13 +204,32 @@ def _key(db_session, user, scopes, name="otlp ingest") -> tuple[Any, str]:
 
 
 @pytest.fixture
-def ingest_key(db_session, test_user):
+def otlp_client(db_session: Session) -> Iterator[TestClient]:
+    """Exercise the real receiver and its authentication on the test transaction."""
+    receiver = FastAPI()
+    receiver.include_router(telemetry_otlp.router, prefix="/api/v1")
+    receiver.dependency_overrides[get_db_session] = lambda: db_session
+    with TestClient(receiver) as transport:
+        yield transport
+
+
+@pytest.fixture(name="ingest_key")
+def _ingest_key(
+    db_session: Session, test_user: models.User
+) -> tuple[models.ApiKey, str]:
     return _key(db_session, test_user, [TELEMETRY_INGEST_SCOPE])
 
 
 def _post(
-    client, path, token, message, content_type=PB, *, gzip_body=False, header="bearer"
-):
+    transport: TestClient,
+    path: str,
+    token: str | None,
+    message: Any,
+    content_type: str = PB,
+    *,
+    gzip_body: bool = False,
+    header: str = "bearer",
+) -> Response:
     body = _encode(message, content_type)
     headers = {"Content-Type": content_type}
     if gzip_body:
@@ -218,7 +240,7 @@ def _post(
             headers["Authorization"] = f"Bearer {token}"
         else:
             headers["x-api-key"] = token
-    return client.post(path, content=body, headers=headers)
+    return transport.post(path, content=body, headers=headers)
 
 
 def _otlp_rows(db_session, account_id):
@@ -257,56 +279,7 @@ def _gateway_row(db_session, user, **kwargs):
 # --- endpoint behaviour -------------------------------------------------------
 
 
-@pytest.mark.parametrize("content_type", [PB, JSON])
-def test_logs_export_both_encodings(
-    client, db_session, test_user, ingest_key, content_type
-):
-    _, token = ingest_key
-    response = _post(client, LOGS, token, _logs_request(_api_request()), content_type)
-
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith(content_type)
-    if content_type == PB:
-        parsed = logs_service_pb2.ExportLogsServiceResponse.FromString(response.content)
-    else:
-        parsed = json_format.Parse(
-            response.content, logs_service_pb2.ExportLogsServiceResponse()
-        )
-    assert not parsed.HasField("partial_success")
-    rows = _otlp_rows(db_session, test_user.account_id)
-    assert len(rows) == 1
-
-
-@pytest.mark.parametrize("content_type", [PB, JSON])
-def test_metrics_and_traces_export_both_encodings(client, ingest_key, content_type):
-    _, token = ingest_key
-    metrics = _metrics_request(
-        _sum_metric(otlp.METRIC_SESSIONS, [(1.0, {"session.id": "s-1"})])
-    )
-    assert _post(client, METRICS, token, metrics, content_type).status_code == 200
-
-    traces = trace_service_pb2.ExportTraceServiceRequest(
-        resource_spans=[
-            trace_pb2.ResourceSpans(
-                scope_spans=[
-                    trace_pb2.ScopeSpans(
-                        spans=[
-                            trace_pb2.Span(
-                                trace_id=b"\x01" * 16,
-                                span_id=b"\x02" * 8,
-                                name="claude_code.interaction",
-                            )
-                        ]
-                    )
-                ]
-            )
-        ]
-    )
-    response = _post(client, TRACES, token, traces, content_type)
-    assert response.status_code == 200
-
-
-def test_otlp_json_with_hex_trace_ids_decodes(client, ingest_key):
+def test_otlp_json_with_hex_trace_ids_decodes(otlp_client, ingest_key):
     """OTLP JSON carries hex ids, which protobuf JSON mapping rejects."""
     _, token = ingest_key
     body = {
@@ -338,7 +311,7 @@ def test_otlp_json_with_hex_trace_ids_decodes(client, ingest_key):
             }
         ]
     }
-    response = client.post(
+    response = otlp_client.post(
         LOGS,
         content=json.dumps(body),
         headers={"Content-Type": JSON, "x-api-key": token},
@@ -346,33 +319,19 @@ def test_otlp_json_with_hex_trace_ids_decodes(client, ingest_key):
     assert response.status_code == 200
 
 
-def test_gzip_and_x_api_key(client, db_session, test_user, ingest_key):
+def test_undecodable_body_is_400(otlp_client, ingest_key):
     _, token = ingest_key
-    response = _post(
-        client,
-        LOGS,
-        token,
-        _logs_request(_api_request()),
-        gzip_body=True,
-        header="x-api-key",
-    )
-    assert response.status_code == 200
-    assert len(_otlp_rows(db_session, test_user.account_id)) == 1
-
-
-def test_undecodable_body_is_400(client, ingest_key):
-    _, token = ingest_key
-    response = client.post(
+    response = otlp_client.post(
         LOGS,
         content=b"\xff\xff\xff not protobuf",
         headers={"Content-Type": PB, "Authorization": f"Bearer {token}"},
     )
     assert response.status_code == 400
-    bad_json = client.post(
+    bad_json = otlp_client.post(
         LOGS, content=b"{not json", headers={"Content-Type": JSON, "x-api-key": token}
     )
     assert bad_json.status_code == 400
-    bad_gzip = client.post(
+    bad_gzip = otlp_client.post(
         LOGS,
         content=b"not gzip",
         headers={"Content-Type": PB, "Content-Encoding": "gzip", "x-api-key": token},
@@ -380,26 +339,9 @@ def test_undecodable_body_is_400(client, ingest_key):
     assert bad_gzip.status_code == 400
 
 
-def test_oversize_and_gzip_bomb_are_413(client, ingest_key):
+def test_other_content_type_is_415(otlp_client, ingest_key):
     _, token = ingest_key
-    huge = b"\x00" * (otlp.MAX_BODY_BYTES + 1)
-    response = client.post(
-        LOGS, content=huge, headers={"Content-Type": PB, "x-api-key": token}
-    )
-    assert response.status_code == 413
-    bomb = gzip.compress(b"\x00" * (otlp.MAX_BODY_BYTES * 4))
-    assert len(bomb) < otlp.MAX_BODY_BYTES
-    response = client.post(
-        LOGS,
-        content=bomb,
-        headers={"Content-Type": PB, "Content-Encoding": "gzip", "x-api-key": token},
-    )
-    assert response.status_code == 413
-
-
-def test_other_content_type_is_415(client, ingest_key):
-    _, token = ingest_key
-    response = client.post(
+    response = otlp_client.post(
         LOGS,
         content=b"hello",
         headers={"Content-Type": "text/plain", "x-api-key": token},
@@ -407,26 +349,19 @@ def test_other_content_type_is_415(client, ingest_key):
     assert response.status_code == 415
 
 
-def test_no_key_is_401_and_wrong_scope_is_403(client, db_session, test_user):
-    response = _post(client, LOGS, None, _logs_request(_api_request()))
-    assert response.status_code == 401
-    assert _post(client, LOGS, "nope", _logs_request()).status_code == 401
-    _, token = _key(db_session, test_user, ["mcp:read"], name="mcp only")
-    response = _post(client, LOGS, token, _logs_request(_api_request()))
-    assert response.status_code == 403
-
-
-def test_rate_limit_is_429_with_retry_after(client, ingest_key, monkeypatch):
+def test_rate_limit_is_429_with_retry_after(otlp_client, ingest_key, monkeypatch):
     _, token = ingest_key
     monkeypatch.setattr(telemetry_otlp, "RATE_LIMIT_PER_MINUTE", 2)
     for _ in range(2):
-        assert _post(client, LOGS, token, _logs_request()).status_code == 200
-    response = _post(client, LOGS, token, _logs_request())
+        assert _post(otlp_client, LOGS, token, _logs_request()).status_code == 200
+    response = _post(otlp_client, LOGS, token, _logs_request())
     assert response.status_code == 429
     assert int(response.headers["Retry-After"]) >= 1
 
 
-def test_mixed_batch_reports_partial_success(client, db_session, test_user, ingest_key):
+def test_mixed_batch_reports_partial_success(
+    otlp_client, db_session, test_user, ingest_key
+):
     _, token = ingest_key
     request = _logs_request(
         _api_request(),
@@ -435,7 +370,7 @@ def test_mixed_batch_reports_partial_success(client, db_session, test_user, inge
             "tool_result", {"tool_name": "Bash", "tool_parameters": "rm -rf build"}
         ),
     )
-    response = _post(client, LOGS, token, request)
+    response = _post(otlp_client, LOGS, token, request)
     assert response.status_code == 200
     parsed = logs_service_pb2.ExportLogsServiceResponse.FromString(response.content)
     assert parsed.partial_success.rejected_log_records == 2
@@ -445,7 +380,7 @@ def test_mixed_batch_reports_partial_success(client, db_session, test_user, inge
         _sum_metric(otlp.METRIC_SESSIONS, [(1.0, {"session.id": "s-1"})]),
         _sum_metric("claude_code.lines_of_code.count", [(5.0, {"type": "added"})]),
     )
-    response = _post(client, METRICS, token, metrics, JSON)
+    response = _post(otlp_client, METRICS, token, metrics, JSON)
     parsed = json_format.Parse(
         response.content, metrics_service_pb2.ExportMetricsServiceResponse()
     )
@@ -497,47 +432,11 @@ def test_ingest_only_key_is_refused_elsewhere():
     assert not is_single_purpose_api_key(mixed)
 
 
-def test_ingest_only_key_is_refused_on_a_real_rest_route(
-    app, client, db_session, test_user
-):
-    """The real REST dependency refuses the key (no user override)."""
-    from preloop.api.auth import get_current_active_user
-
-    _, token = _key(db_session, test_user, [TELEMETRY_INGEST_SCOPE], name="rest probe")
-    app.dependency_overrides.pop(get_current_active_user, None)
-    response = client.get(
-        "/api/v1/auth/api-keys", headers={"Authorization": f"Bearer {token}"}
-    )
-    assert response.status_code == 403, response.text
-    assert response.json()["detail"]["code"] == "api_key_scope_denied"
-
-
-def test_creating_an_ingest_key_requires_admin(
-    client, db_session, test_user, monkeypatch
-):
-    from preloop.api.auth import router as auth_router
-
-    monkeypatch.setattr(auth_router, "_is_account_admin", lambda db, user: True)
-    response = client.post(
-        "/api/v1/auth/api-keys",
-        json={"name": "otlp-admin", "scopes": [TELEMETRY_INGEST_SCOPE]},
-    )
-    assert response.status_code == 201
-    assert response.json()["scopes"] == [TELEMETRY_INGEST_SCOPE]
-
-    monkeypatch.setattr(auth_router, "_is_account_admin", lambda db, user: False)
-    response = client.post(
-        "/api/v1/auth/api-keys",
-        json={"name": "otlp-member", "scopes": [TELEMETRY_INGEST_SCOPE]},
-    )
-    assert response.status_code == 403
-
-
 # --- reconciliation -------------------------------------------------------------
 
 
 def test_matching_client_request_id_enriches_and_creates_no_row(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     gateway = _gateway_row(
@@ -546,7 +445,7 @@ def test_matching_client_request_id_enriches_and_creates_no_row(
         meta_data={"client_request_id": "cr-1", "client": "claude_code"},
     )
     response = _post(
-        client,
+        otlp_client,
         LOGS,
         token,
         _logs_request(_api_request("req_x", client_request_id="cr-1")),
@@ -563,7 +462,7 @@ def test_matching_client_request_id_enriches_and_creates_no_row(
 
 
 def test_internal_row_with_the_same_client_request_id_is_never_matched(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     """A session summary row can never take a client request's telemetry."""
     _, token = ingest_key
@@ -583,7 +482,7 @@ def test_internal_row_with_the_same_client_request_id_is_never_matched(
         meta_data={"client_request_id": "cr-internal", "purpose": "session_summary"},
     )
     _post(
-        client,
+        otlp_client,
         LOGS,
         token,
         _logs_request(_api_request("req_internal", client_request_id="cr-internal")),
@@ -595,22 +494,22 @@ def test_internal_row_with_the_same_client_request_id_is_never_matched(
 
 
 def test_matching_upstream_request_id_enriches(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     gateway = _gateway_row(db_session, test_user, upstream_request_id="req_same")
-    _post(client, LOGS, token, _logs_request(_api_request("req_same")))
+    _post(otlp_client, LOGS, token, _logs_request(_api_request("req_same")))
     assert _otlp_rows(db_session, test_user.account_id) == []
     db_session.refresh(gateway)
     assert gateway.meta_data["telemetry"]["request_id"] == "req_same"
 
 
 def test_unmatched_event_creates_one_telemetry_estimate_row(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     _post(
-        client,
+        otlp_client,
         LOGS,
         token,
         _logs_request(_api_request("req_new", client_request_id="cr-9")),
@@ -630,32 +529,32 @@ def test_unmatched_event_creates_one_telemetry_estimate_row(
 
 
 def test_replaying_the_same_batch_creates_nothing(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     request = _logs_request(_api_request("req_replay"))
     for _ in range(3):
-        assert _post(client, LOGS, token, request).status_code == 200
+        assert _post(otlp_client, LOGS, token, request).status_code == 200
     assert len(_otlp_rows(db_session, test_user.account_id)) == 1
-    assert _post(client, LOGS, token, request, JSON).status_code == 200
+    assert _post(otlp_client, LOGS, token, request, JSON).status_code == 200
     assert len(_otlp_rows(db_session, test_user.account_id)) == 1
 
 
 def test_api_error_without_match_creates_no_row(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     error = _log_record("api_error", {"request_id": "req_err", "status_code": 529})
-    _post(client, LOGS, token, _logs_request(error))
+    _post(otlp_client, LOGS, token, _logs_request(error))
     assert _otlp_rows(db_session, test_user.account_id) == []
 
 
 def test_late_gateway_row_leaves_exactly_one_row(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     _post(
-        client,
+        otlp_client,
         LOGS,
         token,
         _logs_request(_api_request("req_late", client_request_id="cr-late")),
@@ -678,7 +577,7 @@ def test_late_gateway_row_leaves_exactly_one_row(
 
     # A re-sent export after that still leaves one row, enriched.
     _post(
-        client,
+        otlp_client,
         LOGS,
         token,
         _logs_request(_api_request("req_late", client_request_id="cr-late")),
@@ -750,19 +649,19 @@ def _cost_and_tokens(session_id: str, cost: float, tokens: float, **kw) -> Any:
 
 
 def test_metrics_only_stream_creates_hourly_aggregates(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     noon = datetime(2026, 10, 9, 12, 5, tzinfo=timezone.utc)
-    _post(client, METRICS, token, _cost_and_tokens("s-agg", 0.5, 100, when=noon))
+    _post(otlp_client, METRICS, token, _cost_and_tokens("s-agg", 0.5, 100, when=noon))
     _post(
-        client,
+        otlp_client,
         METRICS,
         token,
         _cost_and_tokens("s-agg", 0.25, 50, when=noon + timedelta(minutes=10)),
     )
     _post(
-        client,
+        otlp_client,
         METRICS,
         token,
         _cost_and_tokens("s-agg", 1.0, 10, when=noon + timedelta(hours=1)),
@@ -783,7 +682,9 @@ def test_metrics_only_stream_creates_hourly_aggregates(
     assert second.estimated_cost == pytest.approx(1.0)
 
 
-def test_cumulative_metrics_become_deltas(client, db_session, test_user, ingest_key):
+def test_cumulative_metrics_become_deltas(
+    otlp_client, db_session, test_user, ingest_key
+):
     _, token = ingest_key
     start = datetime(2026, 10, 9, 12, 0, tzinfo=timezone.utc)
     for minutes, total in ((1, 0.25), (2, 0.75), (3, 1.0)):
@@ -796,7 +697,7 @@ def test_cumulative_metrics_become_deltas(client, db_session, test_user, ingest_
                 start=start,
             )
         )
-        assert _post(client, METRICS, token, request).status_code == 200
+        assert _post(otlp_client, METRICS, token, request).status_code == 200
     rows = _otlp_rows(db_session, test_user.account_id)
     assert len(rows) == 1
     assert rows[0].estimated_cost == pytest.approx(1.0)
@@ -825,18 +726,21 @@ def test_series_state_expires_after_24h(db_session, test_user, ingest_key):
 
 
 def test_metrics_plus_logs_for_one_session_creates_no_aggregate(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     session_id = "33333333-3333-4333-8333-333333333333"
     # Metrics first: an aggregate exists until the session's logs show up.
-    _post(client, METRICS, token, _cost_and_tokens(session_id, 0.5, 100))
+    _post(otlp_client, METRICS, token, _cost_and_tokens(session_id, 0.5, 100))
     assert len(_otlp_rows(db_session, test_user.account_id)) == 1
     _post(
-        client, LOGS, token, _logs_request(_api_request("req_s", session_id=session_id))
+        otlp_client,
+        LOGS,
+        token,
+        _logs_request(_api_request("req_s", session_id=session_id)),
     )
     _post(
-        client,
+        otlp_client,
         METRICS,
         token,
         _cost_and_tokens(
@@ -851,7 +755,7 @@ def test_metrics_plus_logs_for_one_session_creates_no_aggregate(
 
 
 def test_metrics_for_a_gateway_session_create_no_aggregate(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     from preloop.models.crud import crud_runtime_session
 
@@ -871,12 +775,12 @@ def test_metrics_for_a_gateway_session_create_no_aggregate(
     )
     _gateway_row(db_session, test_user, runtime_session_id=str(runtime_session.id))
 
-    _post(client, METRICS, token, _cost_and_tokens(session_id, 0.5, 100))
+    _post(otlp_client, METRICS, token, _cost_and_tokens(session_id, 0.5, 100))
     assert _otlp_rows(db_session, test_user.account_id) == []
 
     # A log row of that session joins the gateway session grouping (scope 7).
     _post(
-        client,
+        otlp_client,
         LOGS,
         token,
         _logs_request(_api_request("req_sess", session_id=session_id)),
@@ -890,7 +794,9 @@ def test_metrics_for_a_gateway_session_create_no_aggregate(
 # --- privacy ---------------------------------------------------------------------
 
 
-def test_no_prompt_command_or_path_is_stored(client, db_session, test_user, ingest_key):
+def test_no_prompt_command_or_path_is_stored(
+    otlp_client, db_session, test_user, ingest_key
+):
     _, token = ingest_key
     request = _logs_request(
         _log_record("user_prompt", {"prompt": SECRET_PROMPT, "session.id": "s-p"}),
@@ -915,7 +821,7 @@ def test_no_prompt_command_or_path_is_stored(client, db_session, test_user, inge
             "cwd": "/Users/alice/secret",
         },
     )
-    assert _post(client, LOGS, token, request).status_code == 200
+    assert _post(otlp_client, LOGS, token, request).status_code == 200
 
     rows = _otlp_rows(db_session, test_user.account_id)
     assert len(rows) == 1
@@ -943,7 +849,7 @@ def test_no_prompt_command_or_path_is_stored(client, db_session, test_user, inge
 
 
 def test_enduser_sub_resolves_a_subject_and_links_a_member(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     key, token = ingest_key
     request = _logs_request(
@@ -956,7 +862,7 @@ def test_enduser_sub_resolves_a_subject_and_links_a_member(
             "user.id": "anon-desktop-install",
         },
     )
-    _post(client, LOGS, token, request)
+    _post(otlp_client, LOGS, token, request)
     subject = db_session.query(GatewaySubject).one()
     assert subject.external_subject == "idp-sub-123"
     assert subject.api_key_id == key.id
@@ -967,7 +873,7 @@ def test_enduser_sub_resolves_a_subject_and_links_a_member(
 
 
 def test_desktop_anonymous_user_id_is_ignored(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     users_before = db_session.query(models.User).count()
@@ -975,14 +881,14 @@ def test_desktop_anonymous_user_id_is_ignored(
         _api_request("req_anon"),
         resource={"service.name": "claude-desktop", "user.id": "anon-desktop-install"},
     )
-    _post(client, LOGS, token, request)
+    _post(otlp_client, LOGS, token, request)
     assert db_session.query(GatewaySubject).count() == 0
     assert db_session.query(models.User).count() == users_before
     assert _otlp_rows(db_session, test_user.account_id)[0].user_id is None
 
 
 def test_terminal_gateway_user_id_is_the_subject(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     request = _logs_request(
@@ -994,101 +900,10 @@ def test_terminal_gateway_user_id_is_the_subject(
             "user.email": "someone-else@example.com",
         },
     )
-    _post(client, LOGS, token, request)
+    _post(otlp_client, LOGS, token, request)
     subject = db_session.query(GatewaySubject).one()
     assert subject.external_subject == "idp-sub-terminal"
     assert subject.linked_user_id is None
-
-
-# --- through the real Anthropic gateway route ------------------------------------
-
-
-def test_gateway_request_records_client_request_id_and_supersedes_otlp_row(
-    client, db_session, test_user, ingest_key
-):
-    """Telemetry first, gateway second: one row, carrying the telemetry."""
-    from tests.endpoints.test_anthropic_gateway_trusted_upstream import (
-        _identity,
-        _model,
-        _post as gateway_post,
-        _usage,
-    )
-    from tests.endpoints.test_anthropic_gateway_trusted_upstream import _key as gw_key
-
-    _, token = ingest_key
-    _post(
-        client,
-        LOGS,
-        token,
-        _logs_request(_api_request("req_e2e", client_request_id="cr-e2e")),
-    )
-    assert len(_otlp_rows(db_session, test_user.account_id)) == 1
-
-    _model(db_session, test_user.account_id)
-    api_key, gateway_token = gw_key(db_session, test_user)
-    response = gateway_post(
-        client, gateway_token, {**_identity(), "x-client-request-id": "cr-e2e"}
-    )
-    assert response.status_code == 200
-
-    usage = _usage(db_session, api_key)
-    assert usage.meta_data["client_request_id"] == "cr-e2e"
-    assert usage.meta_data["telemetry"]["request_id"] == "req_e2e"
-    assert _otlp_rows(db_session, test_user.account_id) == []
-    # The session summary the gateway records afterwards is its own row.
-    assert (
-        db_session.query(ApiUsage)
-        .filter(
-            ApiUsage.account_id == test_user.account_id,
-            ApiUsage.endpoint != "session-summary",
-        )
-        .count()
-        == 1
-    )
-
-
-def test_late_telemetry_enriches_the_client_row_not_the_session_summary(
-    client, db_session, test_user, ingest_key
-):
-    """Gateway first, telemetry later: the event lands on the client's row."""
-    from tests.endpoints.test_anthropic_gateway_trusted_upstream import (
-        _identity,
-        _model,
-        _post as gateway_post,
-        _usage,
-    )
-    from tests.endpoints.test_anthropic_gateway_trusted_upstream import _key as gw_key
-
-    _, token = ingest_key
-    _model(db_session, test_user.account_id)
-    api_key, gateway_token = gw_key(db_session, test_user)
-    response = gateway_post(
-        client, gateway_token, {**_identity(), "x-client-request-id": "cr-late-e2e"}
-    )
-    assert response.status_code == 200
-    get_session_summary_queue().drain()
-    summary_row = (
-        db_session.query(ApiUsage)
-        .filter(
-            ApiUsage.account_id == test_user.account_id,
-            ApiUsage.endpoint == "session-summary",
-        )
-        .one()
-    )
-    assert "client_request_id" not in summary_row.meta_data
-
-    _post(
-        client,
-        LOGS,
-        token,
-        _logs_request(_api_request("req_late_e2e", client_request_id="cr-late-e2e")),
-    )
-    usage = _usage(db_session, api_key)
-    db_session.refresh(usage)
-    db_session.refresh(summary_row)
-    assert usage.meta_data["client_request_id"] == "cr-late-e2e"
-    assert usage.meta_data["telemetry"]["request_id"] == "req_late_e2e"
-    assert "telemetry" not in summary_row.meta_data
 
 
 # --- behind the apps gateway: no shared request id --------------------------------
@@ -1142,11 +957,11 @@ def _relayed_event(*, email="alice@example.com", output=100, when=None):
 
 
 def test_relayed_event_without_ids_enriches_by_signature(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     gateway = _apps_gateway_row(db_session, test_user)
-    _post(client, LOGS, token, _relayed_event())
+    _post(otlp_client, LOGS, token, _relayed_event())
 
     assert _otlp_rows(db_session, test_user.account_id) == []
     db_session.refresh(gateway)
@@ -1157,19 +972,19 @@ def test_relayed_event_without_ids_enriches_by_signature(
 
 
 def test_signature_needs_same_person_tokens_and_an_unenriched_row(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     _apps_gateway_row(db_session, test_user)
-    _post(client, LOGS, token, _relayed_event(email="bob@example.com"))
-    _post(client, LOGS, token, _relayed_event(output=99))
+    _post(otlp_client, LOGS, token, _relayed_event(email="bob@example.com"))
+    _post(otlp_client, LOGS, token, _relayed_event(output=99))
     assert len(_otlp_rows(db_session, test_user.account_id)) == 2
 
-    _post(client, LOGS, token, _relayed_event())
+    _post(otlp_client, LOGS, token, _relayed_event())
     assert len(_otlp_rows(db_session, test_user.account_id)) == 2
     # The gateway row is taken now: a second identical event is its own request.
     _post(
-        client,
+        otlp_client,
         LOGS,
         token,
         _relayed_event(when=datetime.now(timezone.utc) + timedelta(seconds=1)),
@@ -1178,12 +993,12 @@ def test_signature_needs_same_person_tokens_and_an_unenriched_row(
 
 
 def test_signature_ignores_rows_outside_the_window(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     _apps_gateway_row(db_session, test_user)
     _post(
-        client,
+        otlp_client,
         LOGS,
         token,
         _relayed_event(when=datetime.now(timezone.utc) - timedelta(minutes=5)),
@@ -1192,10 +1007,10 @@ def test_signature_ignores_rows_outside_the_window(
 
 
 def test_late_gateway_row_without_ids_supersedes_by_signature(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
-    _post(client, LOGS, token, _relayed_event())
+    _post(otlp_client, LOGS, token, _relayed_event())
     assert len(_otlp_rows(db_session, test_user.account_id)) == 1
 
     gateway = _apps_gateway_row(db_session, test_user)
@@ -1208,16 +1023,16 @@ def test_late_gateway_row_without_ids_supersedes_by_signature(
 
 
 def test_late_gateway_row_of_another_person_keeps_the_otlp_row(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
-    _post(client, LOGS, token, _relayed_event(email="bob@example.com"))
+    _post(otlp_client, LOGS, token, _relayed_event(email="bob@example.com"))
     _apps_gateway_row(db_session, test_user, email="alice@example.com")
     assert len(_otlp_rows(db_session, test_user.account_id)) == 1
 
 
 def test_metrics_of_a_person_with_gateway_rows_create_no_aggregate(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     _apps_gateway_row(db_session, test_user)
@@ -1230,7 +1045,7 @@ def test_metrics_of_a_person_with_gateway_rows_create_no_aggregate(
         ),
         resource={"service.name": "claude-code", "user.email": "alice@example.com"},
     )
-    _post(client, METRICS, token, request)
+    _post(otlp_client, METRICS, token, request)
     assert _otlp_rows(db_session, test_user.account_id) == []
 
     other = _metrics_request(
@@ -1241,7 +1056,7 @@ def test_metrics_of_a_person_with_gateway_rows_create_no_aggregate(
         ),
         resource={"service.name": "claude-code", "user.email": "carol@example.com"},
     )
-    _post(client, METRICS, token, other)
+    _post(otlp_client, METRICS, token, other)
     assert len(_otlp_rows(db_session, test_user.account_id)) == 1
 
 
@@ -1289,50 +1104,50 @@ def _keyed_row(db_session, user):
 
 
 def test_signature_skips_a_keyed_row_of_another_member(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     """Harness regression: alice's event matched an admin's curl request."""
     _, token = ingest_key
     gateway = _keyed_row(db_session, test_user)  # owner is test@example.com
-    _post(client, LOGS, token, _relayed_event(email="alice@example.com"))
+    _post(otlp_client, LOGS, token, _relayed_event(email="alice@example.com"))
     assert len(_otlp_rows(db_session, test_user.account_id)) == 1
     db_session.refresh(gateway)
     assert "telemetry" not in gateway.meta_data
 
 
 def test_signature_matches_a_keyed_row_of_the_same_member(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     gateway = _keyed_row(db_session, test_user)
-    _post(client, LOGS, token, _relayed_event(email=test_user.email))
+    _post(otlp_client, LOGS, token, _relayed_event(email=test_user.email))
     assert _otlp_rows(db_session, test_user.account_id) == []
     db_session.refresh(gateway)
     assert gateway.meta_data["telemetry"]["match"] == "signature"
 
 
 def test_late_keyed_row_of_another_member_keeps_the_otlp_row(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
-    _post(client, LOGS, token, _relayed_event(email="alice@example.com"))
+    _post(otlp_client, LOGS, token, _relayed_event(email="alice@example.com"))
     _keyed_row(db_session, test_user)
     assert len(_otlp_rows(db_session, test_user.account_id)) == 1
 
 
 def test_late_keyed_row_of_the_same_member_supersedes(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
-    _post(client, LOGS, token, _relayed_event(email=test_user.email))
+    _post(otlp_client, LOGS, token, _relayed_event(email=test_user.email))
     _keyed_row(db_session, test_user)
     assert _otlp_rows(db_session, test_user.account_id) == []
 
 
-def test_error_bodies_are_fixed_messages(client, ingest_key):
+def test_error_bodies_are_fixed_messages(otlp_client, ingest_key):
     """No exception text or client input is echoed (CodeQL py/stack-trace-exposure)."""
     _, token = ingest_key
-    response = client.post(
+    response = otlp_client.post(
         LOGS,
         content=b"x",
         headers={"Content-Type": "text/<script>", "x-api-key": token},
@@ -1340,13 +1155,13 @@ def test_error_bodies_are_fixed_messages(client, ingest_key):
     assert response.status_code == 415
     assert "<script>" not in response.text
     assert response.json()["message"] == otlp.OtlpUnsupportedMediaError.public_message
-    response = client.post(
+    response = otlp_client.post(
         LOGS,
         content=b"x",
         headers={"Content-Type": PB, "Content-Encoding": "br-evil", "x-api-key": token},
     )
     assert "br-evil" not in response.text
-    response = client.post(
+    response = otlp_client.post(
         LOGS, content=b"\xff\xff\xff", headers={"Content-Type": PB, "x-api-key": token}
     )
     assert response.json()["message"] == otlp.OtlpDecodeError.public_message
@@ -1396,7 +1211,7 @@ def test_subject_resolves_outside_the_ingest_transaction(
 
 
 def test_out_of_order_older_cumulative_point_is_not_counted(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     _, token = ingest_key
     start = datetime(2026, 10, 9, 12, 0, tzinfo=timezone.utc)
@@ -1412,9 +1227,9 @@ def test_out_of_order_older_cumulative_point_is_not_counted(
             )
         )
 
-    _post(client, METRICS, token, point(5, 1.0))
-    _post(client, METRICS, token, point(3, 0.8))  # older and lower: a late retry
-    _post(client, METRICS, token, point(6, 1.5))
+    _post(otlp_client, METRICS, token, point(5, 1.0))
+    _post(otlp_client, METRICS, token, point(3, 0.8))  # older and lower: a late retry
+    _post(otlp_client, METRICS, token, point(6, 1.5))
     rows = _otlp_rows(db_session, test_user.account_id)
     assert len(rows) == 1
     assert rows[0].estimated_cost == pytest.approx(1.5)
@@ -1501,7 +1316,7 @@ def test_non_claude_gateway_rows_skip_the_supersede_lookup(
 
 
 def test_ingested_rows_expire_cached_cost_reads(
-    client, db_session, test_user, ingest_key
+    otlp_client, db_session, test_user, ingest_key
 ):
     """Exported events can land in closed windows: the cost revision moves."""
     from preloop.models.crud import crud_account
@@ -1513,7 +1328,10 @@ def test_ingested_rows_expire_cached_cost_reads(
 
     _, token = ingest_key
     before = revision()
-    assert _post(client, LOGS, token, _logs_request(_api_request())).status_code == 200
+    assert (
+        _post(otlp_client, LOGS, token, _logs_request(_api_request())).status_code
+        == 200
+    )
     assert _otlp_rows(db_session, test_user.account_id)
     assert revision() == before + 1
 
@@ -1523,37 +1341,23 @@ def test_ingested_rows_expire_cached_cost_reads(
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def _frozen_limiter_clock(monkeypatch):
+@pytest.fixture(name="_frozen_limiter_clock")
+def _freeze_limiter_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the shared limiter mid-window so a slow run cannot roll it over."""
     from preloop.services import rate_limit
 
     monkeypatch.setattr(rate_limit, "_clock", lambda: 1_800_000_030.0)
 
 
-def test_ingest_limit_keeps_the_otlp_envelope(
-    client, ingest_key, monkeypatch, _frozen_limiter_clock
-):
-    # OTLP exporters parse a google.rpc.Status body, so the refusal keeps that
-    # envelope and the Retry-After header rather than the generic 429 body.
-    _, token = ingest_key
-    monkeypatch.setattr(telemetry_otlp, "RATE_LIMIT_PER_MINUTE", 1)
-    assert _post(client, LOGS, token, _logs_request()).status_code == 200
-    response = _post(client, LOGS, token, _logs_request())
-    assert response.status_code == 429
-    assert response.json() == {"code": 429, "message": "Rate limit exceeded"}
-    assert response.headers["Retry-After"] == "31"
-
-
 def test_ingest_limit_is_per_key(
-    client, db_session, test_user, ingest_key, monkeypatch, _frozen_limiter_clock
+    otlp_client, db_session, test_user, ingest_key, monkeypatch, _frozen_limiter_clock
 ):
     _, first = ingest_key
     _, second = _key(db_session, test_user, [TELEMETRY_INGEST_SCOPE], name="second")
     monkeypatch.setattr(telemetry_otlp, "RATE_LIMIT_PER_MINUTE", 1)
-    assert _post(client, LOGS, first, _logs_request()).status_code == 200
-    assert _post(client, LOGS, first, _logs_request()).status_code == 429
-    assert _post(client, LOGS, second, _logs_request()).status_code == 200
+    assert _post(otlp_client, LOGS, first, _logs_request()).status_code == 200
+    assert _post(otlp_client, LOGS, first, _logs_request()).status_code == 429
+    assert _post(otlp_client, LOGS, second, _logs_request()).status_code == 200
 
 
 def test_ingest_limit_env_names_still_apply(monkeypatch, _frozen_limiter_clock):
