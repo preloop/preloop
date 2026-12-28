@@ -16,19 +16,6 @@ RUN uv pip install --system --prefix /install --no-cache --require-hashes \
     && uv pip install --system --prefix /install --no-cache --require-hashes \
       -r /tmp/requirements/runtime.txt
 
-# The public source the Preloop agent reads. Only these directories enter the
-# stage, and the script packs source text alone.
-FROM python-base AS source
-WORKDIR /source
-COPY VERSION ./
-COPY backend/preloop/ backend/preloop/
-COPY backend/presets/ backend/presets/
-COPY cli/ cli/
-COPY frontend/src/ frontend/src/
-COPY runtime-plugins/ runtime-plugins/
-COPY scripts/pack_source.py /pack_source.py
-RUN python -I /pack_source.py /source /preloop-source.tar.gz
-
 FROM python-base AS runtime
 WORKDIR /app
 
@@ -52,7 +39,6 @@ COPY pyproject.toml VERSION ./
 # Copy application code (this changes most frequently, so put it last)
 COPY backend/ backend/
 COPY scripts/ scripts/
-COPY --from=source /preloop-source.tar.gz ./
 
 # Install only the local package. Deps came from the hashed runtime lock above.
 # `--no-deps` is what OpenSSF Scorecard accepts for an editable install.
@@ -67,6 +53,12 @@ RUN pip install --no-cache-dir --no-build-isolation --no-deps -e .
 # time, this build fails instead of publishing a broken image.
 RUN python -m pip uninstall -y pip setuptools wheel \
     && python -c "import preloop"
+
+# The public commit this image is built from. The Preloop agent reads the source
+# of exactly this commit from GitHub. Without it, it reads none. Kept last, so a
+# new commit reuses every layer above.
+ARG PRELOOP_SOURCE_COMMIT=""
+ENV PRELOOP_SOURCE_COMMIT=$PRELOOP_SOURCE_COMMIT
 
 # Expose the port
 EXPOSE 8000

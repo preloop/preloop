@@ -1326,22 +1326,45 @@ it opens, when a turn ends or is refused, and once a minute while the day is ful
 
 #### The source the agent reads
 
-The server image carries `preloop-source.tar.gz`: the public source of the
-version it runs, packed by `scripts/pack_source.py` while the image is built.
-It holds source text below `backend/preloop`, `backend/presets`, `cli`,
-`frontend/src` and `runtime-plugins`, and `VERSION`. Tests, fixtures, migrations,
-generated and vendored files, documentation, charts, dotfiles and links are left
-out, and the build stops when source that is not public is in those directories.
-A server without the archive, for example one started from a checkout, offers no
-source, and its agent is not told about any.
+The agent reads the public repository `preloop/preloop` at the exact commit the
+server runs, not `main`, which is often ahead of what is live. No image carries a
+copy. The server only knows its commit (`services/agent_source.py`):
 
-The workspace fetches the archive from the server that started it when the agent
-first uses `read`, `grep` or `glob`
-(`GET /flow-conversations/{id}/source`, with the conversation's own runtime
-capability). It needs no route to a code host, the version always matches the
-server, and a conversation that never looks transfers nothing. The tools wait for
-the whole tree. If it cannot be fetched they say so, because an empty result would
-read as "Preloop does not have this".
+- `PRELOOP_SOURCE_COMMIT`, a build argument the `Dockerfile` records in the image.
+  The release workflow sets it. For your own image of a public commit, use
+  `docker build --build-arg PRELOOP_SOURCE_COMMIT=$(git rev-parse HEAD) .`
+- otherwise `oss_sha` of `EE-RELEASE.json`, which an edition image ships.
+
+A server that knows neither, for example one started from a checkout, offers no
+file tools. Its agent says in one sentence that it cannot read the source and goes
+on with the rest. Set `PRELOOP_SOURCE_COMMIT` to an empty value to get the same on a
+server whose workspaces have no route to GitHub.
+
+The workspace downloads the commit's archive from `codeload.github.com` when the
+agent first uses `read`, `grep` or `glob`, once per workspace. A conversation that
+never looks downloads nothing. The request carries no token or cookie, and a
+redirect is refused. The archive has to name the same commit in its header and in
+every path. The driver writes plain files only and refuses an archive with a path
+outside the commit's directory. Limits:
+
+| Limit | Value |
+|---|---|
+| Time, with one retry after a lost connection | 45 seconds |
+| Download | 150 MB |
+| Unpacked, skipped files included | 500 MB |
+| Entries | 50,000 |
+| One file | 1 MB, larger ones are skipped |
+
+It keeps source text below `backend/preloop`, `backend/presets`, `cli`,
+`frontend/src` and `runtime-plugins`, the documentation (`docs`), the Helm chart
+(`helm`), and the root's `VERSION`, `README.md`, `ARCHITECTURE.md` and
+`docker-compose.yml`. Tests, fixtures, migrations, generated and vendored files,
+binaries, dotfiles, links and instruction files for coding agents are left out.
+Tests would fill the few matches a search returns.
+
+The file tools wait for the whole tree. If it cannot be had, they say so within a
+minute and at once from then on, because an empty result would read as "Preloop
+does not have this". The turn goes on.
 
 OpenCode runs in `/tmp/preloop-source`. Its permission rules deny every tool that
 is not listed, every read outside that directory and every search of another

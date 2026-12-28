@@ -40477,46 +40477,6 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
-  /api/v1/flow-conversations/{conversation_id}/source:
-    get:
-      tags:
-      - Flow conversations
-      summary: Runtime Source
-      description: Give the Preloop agent's workspace the public source of this version.
-      operationId: runtime_source_api_v1_flow_conversations__conversation_id__source_get
-      parameters:
-      - name: conversation_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Conversation Id
-      - name: authorization
-        in: header
-        required: false
-        schema:
-          type: string
-          default: ''
-          title: Authorization
-      responses:
-        '200':
-          description: Successful Response
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
-        '503':
-          description: Credential verification unavailable
-      security:
-      - bearerAuth: []
-      x-restricted-ci: deny
   /api/v1/flow-conversations/{conversation_id}/turns:
     get:
       tags:

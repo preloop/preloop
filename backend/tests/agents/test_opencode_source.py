@@ -1,12 +1,17 @@
 """The Preloop agent reads the public source of Preloop and nothing beside it."""
 
+import contextlib
 import gzip
+import http.server
 import io
 import json
 import shutil
+import socket
 import subprocess
 import tarfile
 import threading
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -18,25 +23,48 @@ from preloop.services import agent_source
 
 HOOK = Path(opencode.__file__).with_name("opencode_source_tools.mjs")
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is required")
+COMMIT = "a1" * 20
+OTHER = "b2" * 20
 FILES = {
     "backend/preloop/config.py": "SWITCH = 'PRELOOP_EXAMPLE'\n",
     "VERSION": "1.2.3\n",
 }
+Answer = Callable[[http.server.BaseHTTPRequestHandler], None]
 
 
-def _archive(files: dict[str, str], link: str | None = None) -> bytes:
-    """Build an archive in memory."""
+def _archive(
+    files: dict[str, str],
+    *,
+    commit: str = COMMIT,
+    top: str | None = None,
+    special: tuple[bytes, str] | None = None,
+) -> bytes:
+    """Build an archive as GitHub does: one directory, the commit in the header."""
+    top = f"preloop-{commit}/" if top is None else top
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-        if link:
-            entry = tarfile.TarInfo("backend/link.py")
-            entry.type, entry.linkname = tarfile.SYMTYPE, link
+    with tarfile.open(
+        fileobj=buffer,
+        mode="w:gz",
+        format=tarfile.PAX_FORMAT,
+        pax_headers={"comment": commit},
+    ) as tar:
+        directory = tarfile.TarInfo(top or ".")
+        directory.type = tarfile.DIRTYPE
+        tar.addfile(directory)
+        if special:
+            entry = tarfile.TarInfo(top + "backend/preloop/special.py")
+            entry.type, entry.linkname = special
             tar.addfile(entry)
         for name, text in files.items():
-            entry = tarfile.TarInfo(name)
+            entry = tarfile.TarInfo(top + name)
             entry.size = len(text)
             tar.addfile(entry, io.BytesIO(text.encode()))
     return buffer.getvalue()
+
+
+def _unpack(data: bytes, root: Path) -> None:
+    """Unpack bytes that are already here."""
+    driver.unpack_source(io.BytesIO(data).read, COMMIT, root, time.monotonic() + 30)
 
 
 @pytest.fixture
@@ -48,22 +76,64 @@ def root(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def capability(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give the driver a synthetic control address and a wish for the source."""
-    monkeypatch.setenv(
-        "PRELOOP_CONVERSATION_URL", "http://example.com/flow-conversations/c/runtime"
-    )
-    monkeypatch.setenv("PRELOOP_CONVERSATION_TOKEN", "synthetic")
-    monkeypatch.setattr(driver.time, "sleep", lambda seconds: None)
-    wanted = threading.Event()
-    wanted.set()
-    monkeypatch.setattr(driver, "SOURCE_WANTED", wanted)
+def wanted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A workspace whose agent has just looked for the source."""
+    monkeypatch.setenv("PRELOOP_CONVERSATION_SOURCE", COMMIT)
+    monkeypatch.setenv("PRELOOP_CONVERSATION_TOKEN", "synthetic-capability")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(driver, "SOURCE_WANTED", threading.Event())
+    driver.SOURCE_WANTED.set()
+
+
+@contextlib.contextmanager
+def _github(monkeypatch: pytest.MonkeyPatch, answer: Answer) -> Iterator[list[Any]]:
+    """Stand in for GitHub on this machine and record what it is asked."""
+    asked: list[Any] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            asked.append((self.path, dict(self.headers)))
+            with contextlib.suppress(OSError):
+                answer(self)
+
+        def log_message(self, *args: Any) -> None:
+            """Keep the test output quiet."""
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    address = f"http://127.0.0.1:{server.server_port}/preloop/preloop/tar.gz/"
+    monkeypatch.setattr(driver, "SOURCE_URL", address)
+    try:
+        yield asked
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _sends(data: bytes, status: int = 200, **headers: str) -> Answer:
+    """Answer every request with the same bytes."""
+
+    def answer(handler: http.server.BaseHTTPRequestHandler) -> None:
+        handler.send_response(status)
+        for name, value in headers.items():
+            handler.send_header(name, value)
+        handler.send_header("Content-Length", str(len(data)))
+        handler.end_headers()
+        handler.wfile.write(data)
+
+    return answer
+
+
+def _is_marked_unavailable(root: Path) -> bool:
+    """Whether the tools are told, and nothing of an archive is left."""
+    left = sorted(item.name for item in root.parent.iterdir())
+    return left == ["source", "source.failed"] and not list(root.iterdir())
 
 
 def test_the_archive_becomes_read_only_files(root: Path) -> None:
     """The directory itself stays, because the server already runs in it."""
     before = root.stat().st_ino
-    driver.unpack_source(io.BytesIO(_archive(FILES)), root)
+    _unpack(_archive(FILES), root)
     assert root.stat().st_ino == before
     for name, text in FILES.items():
         assert (root / name).read_text() == text
@@ -71,77 +141,267 @@ def test_the_archive_becomes_read_only_files(root: Path) -> None:
     assert sorted(item.name for item in root.parent.iterdir()) == ["source"]
 
 
+def test_source_docs_and_chart_are_kept_and_the_rest_is_not(root: Path) -> None:
+    """Tests crowd out answers. Instruction files would be taken as such."""
+    kept = {
+        *FILES,
+        "README.md",
+        "backend/presets/one.yaml",
+        "cli/main.go",
+        "docs/guide/index.md",
+        "frontend/src/app.ts",
+        "helm/preloop/templates/_helpers.tpl",
+        "helm/preloop/values.yaml",
+    }
+    left_out = {
+        "AGENTS.md",
+        "openapi.yaml",
+        "backend/tests/test_config.py",
+        "backend/preloop/CLAUDE.md",
+        "backend/preloop/.env",
+        "backend/preloop/versions/one.py",
+        "cli/main_test.go",
+        "cli/testdata/one.json",
+        "docs/.hidden/one.md",
+        "docs/assets/one.png",
+        "frontend/src/app.test.ts",
+        "frontend/src/large.ts",
+    }
+    files = dict.fromkeys(kept | left_out, "x")
+    files["frontend/src/large.ts"] = "x" * (driver.SOURCE_FILE_BYTES + 1)
+    _unpack(_archive(files), root)
+    found = {
+        path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()
+    }
+    assert found == kept
+
+
+@pytest.mark.parametrize(
+    "special",
+    [
+        (tarfile.SYMTYPE, "/proc/self/environ"),
+        (tarfile.LNKTYPE, "/etc/passwd"),
+        (tarfile.CHRTYPE, ""),
+        (tarfile.FIFOTYPE, ""),
+    ],
+    ids=["link", "hard link", "device", "pipe"],
+)
+def test_only_plain_files_are_written(root: Path, special: tuple[bytes, str]) -> None:
+    """The repository has a few links, so they do not refuse the rest."""
+    _unpack(_archive(FILES, special=special), root)
+    assert (root / "VERSION").exists()
+    assert not (root / "backend/preloop/special.py").is_symlink()
+    assert not (root / "backend/preloop/special.py").exists()
+
+
 @pytest.mark.parametrize(
     "bad",
     [
         _archive({"../outside.py": "x", **FILES}),
-        _archive({"/tmp/outside.py": "x", **FILES}),
-        _archive(FILES, link="/proc/self/environ"),
+        _archive({"docs/../../../outside.md": "x", **FILES}),
+        _archive(FILES, top="/tmp/"),
+        _archive(FILES, top=""),
+        _archive(FILES, commit=OTHER),
+        _archive(FILES, commit=OTHER, top=f"preloop-{COMMIT}/"),
+        _archive(FILES, top=f"preloop-{OTHER}/"),
         _archive({"backend/preloop/config.py": "x"}),
         _archive(FILES)[:-30],
+        _archive(FILES)[:-6] + b"000000",
         gzip.compress(b"not an archive"),
+        b"<html>Sign in to this network</html>",
     ],
-    ids=["parent", "absolute", "link", "no marker", "cut", "other"],
+    ids=[
+        "parent",
+        "deep parent",
+        "absolute",
+        "no directory",
+        "other commit",
+        "other commit in the header",
+        "other commit in the paths",
+        "no marker",
+        "cut",
+        "checksum",
+        "other",
+        "page",
+    ],
 )
 def test_a_bad_archive_leaves_no_tree(root: Path, bad: bytes) -> None:
     """Nothing lands outside, and a search never sees a part of the source."""
     with pytest.raises((ValueError, EOFError, OSError, tarfile.TarError)):
-        driver.unpack_source(io.BytesIO(bad), root)
+        _unpack(bad, root)
     assert not list(root.iterdir())
-    assert not (root.parent / "outside.py").exists()
+    assert not list(root.parent.rglob("outside.*"))
 
 
-def test_the_source_comes_from_the_server_that_started_the_workspace(
-    root: Path, capability: None, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("limit", "value"),
+    [
+        ("SOURCE_DOWNLOAD_BYTES", 200),
+        ("SOURCE_UNPACKED_BYTES", 5_000),
+        ("SOURCE_ENTRIES", 2),
+    ],
+)
+def test_an_oversized_archive_is_refused(
+    root: Path, monkeypatch: pytest.MonkeyPatch, limit: str, value: int
 ) -> None:
-    """One lost request is repeated. The capability is the conversation's own."""
-    asked: list[Any] = []
+    """Skipped files count, so a bomb outside the kept directories does too."""
+    data = _archive({"openapi.yaml": "x" * 100_000, **FILES})
+    monkeypatch.setattr(driver, limit, value)
+    with pytest.raises(ValueError):
+        _unpack(data, root)
+    assert not list(root.iterdir())
 
-    def urlopen(request: Any, timeout: float) -> io.BytesIO:
-        asked.append(request)
-        if len(asked) == 1:
-            raise TimeoutError
-        return io.BytesIO(_archive(FILES))
 
-    monkeypatch.setattr(driver.urllib.request, "urlopen", urlopen)
-    driver.fetch_source(root)
+def test_this_repository_fits_with_room_to_grow(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git packs this checkout as GitHub does. Half of each limit has to do."""
+    checkout = Path(opencode.__file__).resolve().parents[3]
+    git = ["git", "-C", str(checkout)]
+    head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True)
+    if head.returncode or not (checkout / ".git").exists():
+        pytest.skip("Not a checkout of the public repository")
+    commit = head.stdout.strip()
+    packed = subprocess.run(
+        [*git, "archive", "--format=tar.gz", f"--prefix=preloop-{commit}/", commit],
+        capture_output=True,
+        check=True,
+    ).stdout
+    for name in ("DOWNLOAD_BYTES", "UNPACKED_BYTES", "ENTRIES"):
+        limit = f"SOURCE_{name}"
+        monkeypatch.setattr(driver, limit, getattr(driver, limit) // 2)
+    driver.unpack_source(io.BytesIO(packed).read, commit, root, time.monotonic() + 60)
+    for tree in driver.SOURCE_TREES:
+        assert any(path.is_file() for path in (root / tree).rglob("*")), tree
+    for name in (
+        *driver.SOURCE_FILES,
+        "backend/preloop/agents/opencode_conversation.py",
+        "docs/architecture/flows.md",
+        "helm/preloop/values.yaml",
+        "helm/preloop/templates/_helpers.tpl",
+    ):
+        assert (root / name).is_file(), name
+    assert not list(root.rglob("CLAUDE.md")) + list(root.rglob("AGENTS.md"))
+
+
+def test_the_source_comes_from_the_public_repository_at_that_commit(
+    root: Path, wanted: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One download, and nothing in it says who asks."""
+    assert driver.SOURCE_URL == ("https://codeload.github.com/preloop/preloop/tar.gz/")
+    with _github(monkeypatch, _sends(_archive(FILES))) as asked:
+        driver.fetch_source(root)
     assert (root / "VERSION").exists()
-    assert asked[-1].full_url == "http://example.com/flow-conversations/c/source"
-    assert asked[-1].headers["Authorization"] == "Bearer synthetic"
     assert not root.with_name("source.failed").exists()
+    [(path, headers)] = asked
+    assert path == f"/preloop/preloop/tar.gz/{COMMIT}"
+    assert {name.lower() for name in headers} == {
+        "accept-encoding",
+        "connection",
+        "host",
+        "user-agent",
+    }
+    assert "synthetic-capability" not in str(headers)
 
 
-def test_without_the_source_the_tools_are_told(
-    root: Path, capability: None, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _sends(_archive(FILES, commit=OTHER)),
+        _sends(b"404: Not Found", status=404),
+        _sends(b"", status=302, Location="/elsewhere"),
+    ],
+    ids=["other commit", "unknown commit", "redirect"],
+)
+def test_a_final_answer_is_not_asked_again(
+    root: Path, wanted: None, monkeypatch: pytest.MonkeyPatch, answer: Answer
 ) -> None:
-    """An older server or a broken download leaves a mark, not an empty tree."""
+    """GitHub was reached. The same 54 MB would not get better."""
+    with _github(monkeypatch, answer) as asked:
+        driver.fetch_source(root)
+    assert len(asked) == 1
+    assert _is_marked_unavailable(root)
 
-    def urlopen(request: Any, timeout: float) -> io.BytesIO:
-        raise OSError("not found")
 
-    monkeypatch.setattr(driver.urllib.request, "urlopen", urlopen)
+def test_a_lost_connection_is_tried_once_more(
+    root: Path, wanted: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first answer breaks off in the middle of the archive."""
+    data = _archive(FILES)
+    answers = [data[:60], data]
+
+    def answer(handler: http.server.BaseHTTPRequestHandler) -> None:
+        handler.send_response(200)
+        handler.send_header("Content-Length", str(len(data)))
+        handler.end_headers()
+        handler.wfile.write(answers.pop(0))
+
+    with _github(monkeypatch, answer) as asked:
+        driver.fetch_source(root)
+    assert len(asked) == 2
+    assert (root / "VERSION").exists()
+
+
+def test_an_unreachable_host_is_said_and_not_waited_for(
+    root: Path, wanted: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing listens there. The tools hear of it within seconds."""
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    monkeypatch.setattr(driver, "SOURCE_URL", f"http://127.0.0.1:{port}/")
+    began = time.monotonic()
     driver.fetch_source(root)
-    assert root.with_name("source.failed").exists()
-    assert not list(root.iterdir())
+    assert time.monotonic() - began < 10
+    assert _is_marked_unavailable(root)
+
+
+@pytest.mark.parametrize("trickle", [True, False], ids=["trickle", "silence"])
+def test_a_slow_host_meets_the_deadline(
+    root: Path, wanted: None, monkeypatch: pytest.MonkeyPatch, trickle: bool
+) -> None:
+    """Also one that keeps the connection alive with a byte at a time."""
+    over = threading.Event()
+    data = _archive(FILES)
+
+    def answer(handler: http.server.BaseHTTPRequestHandler) -> None:
+        handler.send_response(200)
+        handler.send_header("Content-Length", str(len(data)))
+        handler.end_headers()
+        for byte in data if trickle else b"":
+            handler.wfile.write(bytes([byte]))
+            if over.wait(0.05):
+                return
+        over.wait(20)
+
+    monkeypatch.setattr(driver, "SOURCE_SECONDS", 1.0)
+    began = time.monotonic()
+    with _github(monkeypatch, answer):
+        driver.fetch_source(root)
+        took = time.monotonic() - began
+        over.set()
+    assert took < 5
+    assert _is_marked_unavailable(root)
+
+
+def test_the_tools_wait_longer_than_the_driver_tries() -> None:
+    """Otherwise a download that succeeds late is reported as impossible."""
+    assert f"WAIT_MS = {int(driver.SOURCE_SECONDS) + 5}_000;" in HOOK.read_text()
 
 
 def test_a_conversation_that_never_looks_fetches_nothing(
-    root: Path, capability: None, monkeypatch: pytest.MonkeyPatch
+    root: Path, wanted: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The fetch waits for the first use of one of the file tools."""
     monkeypatch.setattr(driver, "SOURCE_WANTED", threading.Event())
-    asked = threading.Event()
-
-    def urlopen(request: Any, timeout: float) -> io.BytesIO:
-        asked.set()
-        return io.BytesIO(_archive(FILES))
-
-    monkeypatch.setattr(driver.urllib.request, "urlopen", urlopen)
-    fetch = threading.Thread(target=driver.fetch_source, args=(root,), daemon=True)
-    fetch.start()
-    assert not asked.wait(0.2)
-    driver.SOURCE_WANTED.set()
-    fetch.join(10)
+    with _github(monkeypatch, _sends(_archive(FILES))) as asked:
+        fetch = threading.Thread(target=driver.fetch_source, args=(root,), daemon=True)
+        fetch.start()
+        time.sleep(0.2)
+        assert not asked
+        driver.SOURCE_WANTED.set()
+        fetch.join(10)
+        assert len(asked) == 1
     assert (root / "VERSION").exists()
 
 
@@ -149,7 +409,7 @@ def test_the_step_names_the_source_only_where_it_is_the_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Another flow's file tools read its own repository."""
-    monkeypatch.setenv("PRELOOP_CONVERSATION_SOURCE", "1")
+    monkeypatch.setenv("PRELOOP_CONVERSATION_SOURCE", COMMIT)
     assert driver.reported_tool("grep") == driver.SOURCE_TOOL
     assert driver.reported_tool("preloop_preloop_call") == "preloop_preloop_call"
     assert driver.reported_tool(None) is None
@@ -169,14 +429,13 @@ def _config(management_only: bool) -> dict[str, Any]:
 
 
 def test_the_rules_allow_the_source_and_deny_the_rest(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Every rule set begins with a denial, and no tool that writes is there."""
-    archive = tmp_path / "preloop-source.tar.gz"
-    monkeypatch.setattr(agent_source, "ARCHIVE", archive)
+    monkeypatch.setattr(agent_source, "COMMIT", "")
     without = _config(True)
     assert "read" not in without["permission"] and "plugin" not in without
-    archive.touch()
+    monkeypatch.setattr(agent_source, "COMMIT", COMMIT)
     config = _config(True)
     rules = config["permission"]
     assert next(iter(rules)) == "*" and rules["*"] == "deny"
@@ -232,7 +491,7 @@ console.log(JSON.stringify(answers));
 @pytest.fixture
 def filled(root: Path) -> Path:
     """The source as a workspace has it."""
-    driver.unpack_source(io.BytesIO(_archive(FILES)), root)
+    _unpack(_archive(FILES), root)
     return root
 
 
@@ -322,6 +581,13 @@ def test_a_missing_tree_is_never_an_empty_result(root: Path, failed: bool) -> No
     """ "No files found" would read as "Preloop does not have this"."""
     if failed:
         root.with_name("source.failed").touch()
-    [answer] = _hook(root, [{"tool": "grep", "args": {"pattern": "x"}}])
+    look = {"tool": "grep", "args": {"pattern": "x"}}
+    began = time.monotonic()
+    answers = _hook(root, [look] * 20)
+    # Twenty calls share one wait of 0.3 seconds.
+    assert time.monotonic() - began < 5
+    assert len({answer["error"] for answer in answers}) == 1
+    answer = answers[0]
     assert "not available in this workspace" in answer["error"]
     assert "Do not conclude" in answer["error"]
+    assert "Say in one sentence that you cannot read the source" in answer["error"]
