@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import JSON, DateTime, ForeignKey, String
+from sqlalchemy import JSON, DateTime, ForeignKey, String, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from preloop.models.db.encrypted_types import EncryptedText
@@ -28,6 +28,9 @@ class MCPCodeExecution(Base):
     cancel_requested: Mapped[bool]
     state: Mapped[str] = mapped_column(String(24))
     reviews: Mapped[str | None] = mapped_column(EncryptedText())
+    policy_id: Mapped[str | None] = mapped_column(String(64))
+    model_withheld: Mapped[bool] = mapped_column(server_default=false())
+    policy_reason: Mapped[str | None] = mapped_column(String(32))
     error: Mapped[str | None] = mapped_column(String(32))
     limits: Mapped[dict[str, int]] = mapped_column(JSON)
     usage: Mapped[dict[str, int]] = mapped_column(JSON)

@@ -20,6 +20,7 @@ from preloop.services.mcp_code_catalog import (
     normalize_code_result,
 )
 from preloop.services.mcp_code_contract import CodeExecute
+from preloop.services.mcp_code_policy import CodePolicy
 
 if TYPE_CHECKING:
     from preloop.services.dynamic_fastmcp import DynamicFastMCP
@@ -153,6 +154,17 @@ async def handle(
     return await asyncio.shield(task)
 
 
+def withheld(execution_id: str) -> ToolResult:
+    """Disclose no counts, outcomes, errors or timing for protected results."""
+    path = f"/api/v1/mcp/executions/{execution_id}"
+    envelope = {
+        "execution_id": execution_id,
+        "state": "withheld",
+        "links": {"status": path, "cancel": path + "/cancel"},
+    }
+    return ToolResult(content=json.dumps(envelope), structured_content=envelope)
+
+
 async def execute(
     gateway: DynamicFastMCP, caller: UserContext, request: CodeExecute
 ) -> ToolResult:
@@ -161,6 +173,7 @@ async def execute(
 
     from preloop.services.dynamic_fastmcp_http import fresh_code_caller
 
+    policy = CodePolicy(str(caller.account_id))
     reviewed = request.mode != "read"
     if reviewed and not any(
         v.startswith("versioned:") for v in routes(caller.account_id).values()
@@ -169,7 +182,13 @@ async def execute(
     limits = {**_LIMITS, "wall_seconds": 100, "calls": 32} if reviewed else _LIMITS
     try:
         trace = await traces.begin(
-            caller, request.source, limits, request.request_id, mode=request.mode
+            caller,
+            request.source,
+            limits,
+            request.request_id,
+            mode=request.mode,
+            policy_id=policy.policy_id,
+            withhold=policy.strict or bool(policy.reason),
         )
     except traces.TraceCancelledError:
         return _error("cancelled")
@@ -178,6 +197,8 @@ async def execute(
     except traces.TraceUnavailableError:
         return _error("unavailable")
     if trace.duplicate is not None:
+        if trace.duplicate.state == "withheld":
+            return withheld(trace.execution_id)
         receipt = {
             "execution_id": trace.execution_id,
             "state": trace.duplicate.state,
@@ -217,6 +238,7 @@ async def execute(
 
     async def send(entry: CodeEntry, args: dict[str, Any], child: str) -> object:
         # Keep each tool's policy context independent of the next one.
+        policy.dispatch(entry, args, approved=reviewed and entry.effect == "write")
         refused = asyncio.Event()
         token = read_only_call.set(refused)
         try:
@@ -228,6 +250,7 @@ async def execute(
         if refused.is_set():
             raise PermissionError
         value = normalize_code_result(reply)
+        policy.receive(value)
         return value
 
     async def current(
@@ -241,6 +264,7 @@ async def execute(
         )
         if not entry or not entry.server_id:
             raise PermissionError
+        policy.check(entry, args)
         validator = Draft202012Validator(entry.tool.parameters, registry=Registry())
         if not await asyncio.to_thread(validator.is_valid, args):
             raise worker.CodeWorkerError("invalid_call")
@@ -289,7 +313,7 @@ async def execute(
     async def run_reviewed() -> object:
         from preloop.services.mcp_code_changes import Changes
 
-        changes = Changes(trace, request.mode, resolve, apply_one)
+        changes = Changes(trace, request.mode, resolve, apply_one, policy=policy)
 
         async def broker(tool_id: str, args: dict[str, Any]) -> object:
             if tool_id.startswith("propose:"):
@@ -317,6 +341,8 @@ async def execute(
             )
         if await trace.cancelled():
             error = "cancelled"
+        else:
+            policy.output(result)
     except traces.TraceCancelledError:
         error = "cancelled"
     except PermissionError:
@@ -341,24 +367,43 @@ async def execute(
             "invalid_call": "invalid_input",
         }.get(exc.code, "tool_failed")
     except asyncio.CancelledError:
-        await asyncio.shield(trace.finish("cancelled", usage))
+        if policy.strict or policy.reason:
+            usage.update(policy.usage)
+        await asyncio.shield(
+            trace.finish(
+                "cancelled",
+                usage,
+                policy_reason=policy.reason,
+                model_allowed=policy.model_allowed(),
+            )
+        )
         raise
     except Exception:
         error = "tool_failed"
     try:
-        state = await trace.finish(error, usage)
+        if policy.strict or policy.reason:
+            usage.update(policy.usage)
+        state = await trace.finish(
+            error,
+            usage,
+            policy_reason=policy.reason,
+            model_allowed=policy.model_allowed(),
+        )
         if reviewed:
             final = await traces.status(caller, UUID(trace.execution_id))
             if final:
                 usage.update(final.usage)
     except traces.TraceUnavailableError:
         return _error("unavailable")
+    if not policy.model_allowed():
+        return withheld(trace.execution_id)
     if state in {"cancelled", "expired", "unknown"}:
         error = state
     path = f"/api/v1/mcp/executions/{trace.execution_id}"
     payload = {
         "execution_id": trace.execution_id,
         "state": state,
+        **({"policy_reason": policy.reason} if policy.reason else {}),
         "usage": usage,
         "truncated": False,
         "links": {
