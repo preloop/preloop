@@ -2091,6 +2091,38 @@ describe('Shared rule page', () => {
     });
   }
 
+  for (const names of [['guard'], ['guard', 'second']]) {
+    it(`opens a model rule with the classifier detector chosen (${names.length} configured)`, async () => {
+      overrides['policies/export'] = new Response(
+        'sensitive_data:\n  detectors:\n    classifiers:\n' +
+          names
+            .map((name) => `      - {name: ${name}, model: local}\n`)
+            .join('')
+      );
+      const page = await mount(
+        'draft=guard&editor=advanced&detector=classifier&step=when'
+      );
+      const root = page.shadowRoot!;
+      expect(root.querySelector('[data-agent-form="rule.model"]')).not.to.equal(
+        null
+      );
+      expect(
+        root.querySelector<HTMLInputElement>('[data-detector=classifier]')!
+          .checked
+      ).to.equal(true);
+      expect(root.querySelector('textarea')!.value).to.equal(
+        'classifier.flagged == true'
+      );
+      const choice = () =>
+        [...root.querySelectorAll('select')].find((select) =>
+          select.textContent!.includes('Pick a classifier')
+        )!;
+      await waitUntil(() => choice().options.length === names.length + 1);
+      // One classifier is chosen. Between two the person decides.
+      expect(choice().value).to.equal(names.length === 1 ? 'guard' : '');
+      expect(writes()).to.deep.equal([]);
+    });
+  }
   it('creates model presets, allows Notify and keeps it out of tool decisions', async () => {
     const page = await mount('draft=model');
     const root = page.shadowRoot!;

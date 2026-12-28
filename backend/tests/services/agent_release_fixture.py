@@ -504,7 +504,7 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
     ),
     "judging: setup reasons are read live": (
         (GUIDING, "test_setup_reasons_are_named_from_the_live_setup"),
-        (GUIDING, "test_partly_served_judges_the_gap_as_its_own_goal"),
+        (GUIDING, "test_partly_served_names_the_missing_part_in_one_verdict"),
         (GUIDING, "test_a_newer_version_is_named_from_the_daily_check"),
     ),
     "judging: out of scope offers no issue": (

@@ -631,6 +631,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preloop agent: it no longer calls a feature missing when Preloop has it. Before
+  it says "partly" or "not found" it has to search the capability list, the
+  documentation and the API operations, and use or rule out what they return. A
+  turn gives one card, and the card names the missing part.
+- Preloop agent: it knows which features the operator switched off on this server.
+  It says that such a feature is part of Preloop and switched off here, and names
+  the setting that turns it on. On Preloop Cloud it says that the feature is not
+  available on this server.
+- Preloop agent: it knows the classifier detector, which lets your own model judge
+  requests before they go to a public model, and takes you to the form that adds a
+  classifier and to the rule that uses it. The shipped capability list describes
+  many more features by what people ask for.
+- Preloop agent: without a copy of the public issue list the card links to the
+  issue tracker, and the server log says once why the copy is missing.
+- Creating, changing and deleting a rule for model requests is recorded in the
+  audit log.
 - **Test as a caller** now shows the saved policy decision even when shared
   sign-in is unverified. Open it above the executor’s rules in **Tools** and
   follow **Review connection in Tools** to check the affected server.

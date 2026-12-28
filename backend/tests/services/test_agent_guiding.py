@@ -144,7 +144,9 @@ async def _not_found(desk: Desk, **more: Any) -> dict[str, Any]:  # noqa: F811
     await desk.tool(LOOKUP, query="record telephone calls")
     await desk.tool(LOOKUP, query="telephone audio archive")
     blocked = {
-        key for e in desk.usage()["lookups"] for key in (*e["blocked"], *e["limits"])
+        key
+        for e in desk.usage()["lookups"]
+        for key in (*e["blocked"], *e["limits"], *e["answer_for"])
     }
     return dict(
         await desk.tool(
@@ -876,21 +878,45 @@ async def test_out_of_scope_offers_no_issue(desk: Desk) -> None:  # noqa: F811
 
 
 @pytest.mark.asyncio
-async def test_partly_served_judges_the_gap_as_its_own_goal(
+async def test_partly_served_names_the_missing_part_in_one_verdict(
     desk: Desk,  # noqa: F811
 ) -> None:
-    """The gap needs its own lookups. A third verdict in one turn is refused."""
+    """A missing part needs the lookups of a missing goal, and one card says all."""
     _open(desk, "Review my pull requests and phone me about them.")
     _issues(desk, "Something else")
-    await desk.tool(ASSESS, served="partly", scope="in", capabilities=["review"])
-    with pytest.raises(ToolError, match="at least 2"):
-        await desk.tool(ASSESS, served="not_found", scope="edge", about="gap")
-    await _not_found(desk, about="gap")
-    first, second = (v["card"] for v in desk.events().json()["verdicts"])
-    assert first["headline"] == "Preloop can do part of this"
-    assert second["headline"].startswith("I could not find the missing part")
+    claim: dict[str, Any] = {
+        "served": "partly",
+        "scope": "in",
+        "capabilities": ["review"],
+        "missing": "phone me about them",
+    }
+    with pytest.raises(ToolError, match="at least 2 different"):
+        await desk.tool(ASSESS, **claim)
+    await desk.tool(LOOKUP, query="review pull requests")
+    await desk.tool(LOOKUP, query="telephone audio archive")
+    with pytest.raises(ToolError, match="needs missing"):
+        await desk.tool(ASSESS, **{k: v for k, v in claim.items() if k != "missing"})
+    # The card quotes it, so the agent cannot put its own words there.
+    with pytest.raises(ToolError, match="word for word"):
+        await desk.tool(ASSESS, **{**claim, "missing": "outbound voice calls"})
+    found = {key for e in desk.usage()["lookups"] for key in e["answer_for"]}
+    await desk.tool(ASSESS, **claim, ruled_out=sorted(found - {"review"}))
+    # What serves a part of it cannot be missing as a whole afterwards.
+    with pytest.raises(ToolError, match="already has a verdict"):
+        await desk.tool(ASSESS, served="not_found", scope="edge")
+    (shown,) = desk.events().json()["verdicts"]
+    card = shown["card"]
+    assert card["headline"] == "Preloop can do part of this"
+    assert "I could not find this part: “phone me about them”." in card["sentences"]
+    assert card["can_propose"] is True and card["open_tracker"] is False
+    await desk.tool(ASSESS, served="fully", scope="in", capabilities=["review"])
     with pytest.raises(ToolError, match="limit of verdicts"):
         await desk.tool(ASSESS, served="fully", scope="in", capabilities=["review"])
+    # The last verdict of a message is the one the person reads.
+    (shown,) = desk.events().json()["verdicts"]
+    assert shown["card"]["served"] == "fully"
+    with pytest.raises(ToolError, match="needs a not found verdict"):
+        await desk.tool(PROPOSE, title="Phone calls", description="Please.")
 
 
 @pytest.mark.asyncio
@@ -935,7 +961,7 @@ async def test_a_search_without_a_match_names_every_capability(
     assert [item["id"] for item in listed] == list(capabilities.capabilities())
     assert all(set(item) == {"id", "title"} for item in listed)
     # It is read once per miss, so it has to stay a fraction of a request.
-    assert len(json.dumps(listed)) < 6_000
+    assert len(json.dumps(listed)) < 9_000
     found = await desk.tool(LOOKUP, query="approval")
     assert found["capabilities"] and "all_capabilities" not in found
 
@@ -1550,16 +1576,24 @@ async def test_a_typed_goal_is_served_partly_and_only_the_gap_is_proposed(
     desk: Desk,  # noqa: F811
 ) -> None:
     """Any need is judged. An issue is offered for the missing part alone."""
-    _issues(desk, "Export the audit log as CSV")
+    _issues(desk, "Export the audit log as CSV", "Phone the finance lead")
     _open(desk, "Send our finance lead a monthly report and phone them about it.")
     await desk.tool(LOOKUP, query="scheduled report")
-    await desk.tool(ASSESS, served="partly", scope="in", capabilities=["reports"])
-    first = desk.events().json()["verdicts"][0]["card"]
-    assert first["served"] == "partly" and first["can_propose"] is False
-    result = await _not_found(desk, about="gap")
+    await desk.tool(LOOKUP, query="telephone audio archive")
+    found = {key for e in desk.usage()["lookups"] for key in e["answer_for"]}
+    result = await desk.tool(
+        ASSESS,
+        served="partly",
+        scope="in",
+        capabilities=["reports"],
+        missing="phone them",
+        ruled_out=sorted(found - {"reports"}),
+    )
     assert result["may_propose_issue"] is True
-    second = desk.events().json()["verdicts"][1]["card"]
-    assert second["about"] == "gap" and second["can_propose"] is True
+    (shown,) = desk.events().json()["verdicts"]
+    card = shown["card"]
+    assert card["served"] == "partly" and card["can_propose"] is True
+    assert "“phone them”" in " ".join(card["sentences"])
 
 
 def test_the_instructions_ask_for_value_and_name_no_tool_list() -> None:

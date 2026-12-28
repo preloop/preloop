@@ -1137,11 +1137,30 @@ in `backend/preloop/catalog/capabilities.yaml`. A test fails until it has one.
 `exactly` holds what is settled about a capability and is often asked, such as
 where reports are delivered or what a rule can match. It is sent with the first
 message, so the same question gets the same answer. Change it with the feature.
+`parts` lists what a person may ask for under another name than the page's, with
+its own words, limits and place in the console.
+
+A capability or part that an operator turns on or off names its `switch`, a key
+of `backend/preloop/services/server_switches.py`. The facts the agent reads say
+which ones are off on this server, and a verdict on one of them is "Preloop does
+this, switched off here", never partly or not found. The setting is named only
+where the reader's organisation runs the server. On Preloop Cloud the card says
+that the feature is not available on this server. When you add a switch for a
+feature, add it there and name it in the catalogue.
+
+A turn has one verdict and one card. "Partly" and "not found" are refused until
+the capability list, the documentation and the operations have been searched, and
+until each feature, documentation page or operation that matched those searches
+closely is used or ruled out. A page or an operation matches closely when its
+title or headings hold at least half of the words searched for. The card names the missing part in the person's words. If the server finds
+that part in the catalogue, the verdict becomes "Preloop does this".
 
 A scheduled task copies the titles of open public issues of `preloop/preloop`
 every six hours, without sending anything about the account. Set
 `PRELOOP_AGENT_PUBLIC_ISSUES=false` to turn it off. Without a local copy no
-public issue is offered.
+public issue is offered: the card links to the public issue tracker instead. A
+server where the agent is in use and the copy is missing logs that once per
+process as an error, with the reason.
 
 The panel sends the displayed model ID with each turn. If the account changes
 its default, the person reviews the new payer before starting a new conversation.

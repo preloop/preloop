@@ -12,6 +12,7 @@ from preloop.services.action_catalogue import definitions
 from preloop.services.agent_setup import FACTS
 from preloop.services.console_destinations import registry
 from preloop.services.operation_classifier import CORE_ROUTES
+from preloop.services.server_switches import SWITCHES
 
 ROOT = Path(__file__).resolve().parents[3]
 KINDS = ("actions", "destinations", "docs", "areas")
@@ -67,6 +68,15 @@ def test_references_inside_the_list_resolve() -> None:
     listed = shipped.catalogue()
     ids = [item.id for item in listed.capabilities]
     assert len(ids) == len(set(ids))
+    parts = [part for item in shipped.catalogue().capabilities for part in item.parts]
+    known = [*ids, *(part.id for part in parts)]
+    assert len(known) == len(set(known)) == len(shipped.capabilities())
+    for item in shipped.capabilities().values():
+        assert item.switch is None or item.switch in SWITCHES
+        assert item.setup is None or item.setup in FACTS
+        for name in (item.start, item.open):
+            assert name is None or name in registry()
+        assert set(item.docs) <= set(shipped.pages())
     assert not set(ids) & {item.id for item in listed.not_for}
     for item in listed.capabilities:
         assert item.setup is None or item.setup in FACTS, item.id

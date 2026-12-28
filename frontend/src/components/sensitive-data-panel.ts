@@ -8,6 +8,7 @@
  * through the same diff and import path as the YAML editor so versioning and
  * audit are unchanged.
  */
+import { runsOnThisInstallation } from '../utils/run-location';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
@@ -100,6 +101,8 @@ export class SensitiveDataPanel extends LitElement {
   @state() private _testError = '';
   @state() private _testResult: SensitiveDataTestResponse | null = null;
   @state() private _testedText = '';
+  /** The compact form keeps its sections closed until one is needed. */
+  @state() private _adding = false;
   @state() private _classifierStatus: ClassifierStatusResponse | null = null;
   @state() private _classifierStatusError = '';
   /** '' runs the deterministic detectors; a name runs that classifier. */
@@ -428,6 +431,27 @@ export class SensitiveDataPanel extends LitElement {
     this._dirty = true;
   }
 
+  /** Start one more classifier and go to its name. An empty one is reused. */
+  async addClassifier(): Promise<void> {
+    if (!this.hasUpdated) await this.updateComplete;
+    this._adding = true;
+    const list = this._form.classifiers;
+    let index = list.findIndex((item) => !item.name.trim());
+    if (index < 0) {
+      if (this.readonly || list.length >= MAX_CLASSIFIERS) return;
+      index = list.length;
+      this._update((form) => {
+        form.classifiers.push(emptyClassifier());
+      });
+    }
+    await this.updateComplete;
+    const name = this.renderRoot.querySelectorAll<HTMLElement>(
+      '[data-testid="classifier-name"]'
+    )[index];
+    name?.scrollIntoView({ block: 'center' });
+    name?.focus({ preventScroll: true });
+  }
+
   private get _block() {
     return formToBlock(this._form, this._original);
   }
@@ -584,7 +608,7 @@ export class SensitiveDataPanel extends LitElement {
                 <summary>Reference-only records</summary>
                 ${this._renderReferences(errors)}
               </details>
-              <details>
+              <details ?open=${this._adding}>
                 <summary>Classifiers</summary>
                 ${this._renderClassifiers(errors)}
               </details>
@@ -1445,9 +1469,9 @@ export class SensitiveDataPanel extends LitElement {
         ${
           status && !status.enabled
             ? html`<strong
-                >The classifier detector is off on this server
-                (PRELOOP_CLASSIFIER_DETECTOR), so rules using one fail
-                closed.</strong
+                >The classifier detector is off on this
+                server${runsOnThisInstallation() ? ' (PRELOOP_CLASSIFIER_DETECTOR)' : ''},
+                so rules using one fail closed.</strong
               >`
             : nothing
         }
@@ -1467,10 +1491,7 @@ export class SensitiveDataPanel extends LitElement {
           type="button"
           data-testid="classifier-add"
           ?disabled=${this.readonly || classifiers.length >= MAX_CLASSIFIERS}
-          @click=${() =>
-            this._update((form) => {
-              form.classifiers.push(emptyClassifier());
-            })}
+          @click=${() => void this.addClassifier()}
         >
           Add classifier
         </button>
