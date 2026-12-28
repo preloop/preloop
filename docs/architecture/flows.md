@@ -1080,7 +1080,13 @@ fork, or the app not being installed on it, is shown as a step with a link.
 Text and added lines are checked for secrets, private addresses and paths and
 for names from the account before either approval screen. Settings, limits and
 the runner a host must supply are in
-[TESTING.md](../../TESTING.md#publishing-contributions-as-the-person).
+[TESTING.md](https://github.com/preloop/preloop/blob/main/TESTING.md#publishing-contributions-as-the-person). The
+server keeps no token: GitHub issues one for that publication and the server
+drops it when the request ends. Afterwards the execution monitor reads the
+public state of what was published. A pull request is prepared by a runner the
+host installs through the
+[contribution host contract](https://github.com/preloop/preloop/blob/main/TESTING.md#contribution-host-contract); the
+default installation has none.
 
 The console owns every place a step can name, in
 `frontend/src/services/console-destinations.ts`. After changing it, run
