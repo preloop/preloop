@@ -813,16 +813,16 @@ export class InboxView extends LitElement {
       @media (max-width: 600px) {
         .tabs.page-tabs.page-tabs {
           display: grid;
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          height: auto;
-          gap: 0 8px;
+          grid-template-columns: 25fr 30fr 25fr 20fr;
+          gap: 0;
         }
         .tabs.page-tabs.page-tabs a {
           min-width: 0;
-          height: auto;
-          min-height: 44px;
+          justify-content: center;
+          text-align: center;
+          font-size: var(--console-text-meta);
+          line-height: 18px;
           white-space: normal;
-          overflow-wrap: anywhere;
         }
       }
       /* At 400% zoom, or on a phone held sideways, the bar would hide the
@@ -2877,6 +2877,13 @@ export class InboxView extends LitElement {
     }
   }
 
+  private forgetDecision(id: string): void {
+    this.completed.delete(id);
+    clearTimeout(this.timers.get(id));
+    this.timers.delete(id);
+    this.decided = this.decided.filter((item) => item.id !== id);
+  }
+
   /** Take back a result line: the row returns with the next read. */
   private async undoLine(line: ResultLine): Promise<void> {
     if (!line.undo || this.undoing) return;
@@ -2885,8 +2892,7 @@ export class InboxView extends LitElement {
     try {
       await line.undo();
       if (this.cache?.disposed || !this.isConnected) return;
-      this.completed.delete(line.id);
-      this.decided = this.decided.filter((item) => item.id !== line.id);
+      this.forgetDecision(line.id);
       this.cache?.invalidate('console.home.inbox');
       window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
       await this.updateComplete;
@@ -2913,6 +2919,7 @@ export class InboxView extends LitElement {
     try {
       await restoreAttentionItem(row.id);
       if (this.cache?.disposed || !this.isConnected) return;
+      this.forgetDecision(row.id);
       this.cache?.invalidate('console.home.inbox');
       window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
     } catch {

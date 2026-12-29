@@ -104,8 +104,8 @@ KINDS = (
 # Urgency first: a held call blocks an agent now, a hard stop blocks spend.
 # Requests a person asked for (approvals, questions, access and plan steps
 # handed over) come before every notice, so an approver lands on what needs their decision (#3355).
-# Discoveries come last: with no rule for new extensions an account can have
-# hundreds, and a budget or a failing flow must not wait behind them.
+# Extension reviews follow hard stops and budget limits, ahead of advisory
+# failures so the Home page can offer a review before filling with notices.
 PRIORITY = {
     "approvals": 0,
     "questions": 0,

@@ -1772,6 +1772,9 @@ describe('Inbox, the routed queue', () => {
           const view = await mount();
           await ready(view);
           const tabs = root(view).querySelectorAll('nav.tabs a');
+          expect(tabs[0].parentElement!.offsetHeight).to.equal(
+            width === 390 ? 45 : 36
+          );
           const left = tabs[2].getBoundingClientRect().left;
           expect(tabs[3].getBoundingClientRect().right).to.be.at.most(width);
           view['counts'] = undefined;
@@ -3475,6 +3478,28 @@ describe('Inbox, the routed queue', () => {
       .querySelector('.body')!
       .firstElementChild!.getBoundingClientRect();
     expect(Math.round(body.left)).to.equal(Math.round(title.left));
+  });
+
+  it('allows the same revision to return after Restore in the same view', async () => {
+    const view = await mount('/console/inbox', '?tab=problems');
+    await ready(view);
+    view['keepLine']({ id: failure.id, text: 'Dismissed' });
+    await view.updateComplete;
+    expect(view['completed'].has(failure.id)).to.equal(true);
+    await view['restore']({
+      ...failure,
+      reason: 'expected',
+      dismissed_at: null,
+      snooze_until: null,
+      dismissed_by_user_id: null,
+    });
+    expect(view['completed'].has(failure.id)).to.equal(false);
+    expect(view['decided'].some((line) => line.id === failure.id)).to.equal(
+      false
+    );
+    await waitUntil(() =>
+      root(view).querySelector(`article[data-id="${failure.id}"]`)
+    );
   });
 
   it('lists what was dismissed after everything that waits', async () => {
