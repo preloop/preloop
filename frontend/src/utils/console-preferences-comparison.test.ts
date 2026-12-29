@@ -73,6 +73,14 @@ describe('document console comparison', () => {
     history.replaceState(state, '', start);
   });
 
+  it('recovers the temporary Classic view at the console root', async () => {
+    const path = '/console?ui=classic';
+    const prefs = await open(path);
+    expect(location.search).to.equal('');
+    expect(prefs.consoleRecoveryUrl()).to.equal(path);
+    expect((await open(prefs.consoleRecoveryUrl())).isNewConsole()).to.be.false;
+  });
+
   it('restores the comparison only for recovery, preserving filters and fragment', async () => {
     const path = '/console/tools?q=a%20b&status=active&status=disabled#tools';
     const prefs = await open(path.replace('?', '?ui=classic&'));
