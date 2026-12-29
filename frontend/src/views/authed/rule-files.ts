@@ -31,6 +31,7 @@ import {
   canRedactLive,
   receivers,
   type SensitiveTarget,
+  type RestoreDestination,
 } from '../../utils/sensitive-data-policy';
 import { redactionReach } from '../../utils/redaction-reach';
 import { type RulePanels, when } from './rule-panels';
@@ -68,6 +69,7 @@ interface DataRow {
   source: string[];
   workflow?: string;
   upstream: boolean;
+  restore_to?: RestoreDestination[];
   conditional?: boolean;
   scope: Record<string, string[]>;
 }
@@ -79,6 +81,7 @@ interface DraftRule {
   action?: string;
   scope?: Record<string, string[]>;
   redact_upstream?: boolean;
+  restore_to?: RestoreDestination[];
 }
 interface DataBlock extends Record<string, unknown> {
   rules?: DraftRule[];
@@ -96,6 +99,7 @@ interface Review {
     enabled?: boolean;
     types?: string[];
     upstream?: boolean;
+    restore_to?: RestoreDestination[];
     conditional?: boolean;
     routes?: {
       matched: number;
@@ -132,6 +136,14 @@ interface Redaction {
 const current = '/policies/current',
   historyPath = '/policies/history',
   rules = '/policies/sensitive-data/directory';
+const restoreSummary = (routes?: RestoreDestination[]) =>
+  routes?.map(
+    (route) =>
+      html`<small
+        >Restore before sending to ${route.server} / ${route.tool} in
+        ${route.arguments.join(', ')}.</small
+      >`
+  ) ?? nothing;
 const effects: Record<string, string> = {
   redact: 'Hide in records',
   deny: 'Refuse',
@@ -201,8 +213,15 @@ export class PolicyFiles {
   private error = '';
   private editing?: DataRow;
   /** What the open rule form has selected, for the choice that depends on it. */
-  private chosen: { action: string; on: SensitiveTarget[]; live: boolean } = {
+  private restoreTo: RestoreDestination[] = [];
+  private chosen: {
+    types: string[];
+    action: string;
+    on: SensitiveTarget[];
+    live: boolean;
+  } = {
     action: 'redact',
+    types: [],
     on: ['tool.args'],
     live: false,
   };
@@ -592,7 +611,8 @@ export class PolicyFiles {
                     ${c.targets ? html`<small>${targets(c.targets)} · ${describe(c.scope)}</small>` : nothing}
                     ${c.fields?.length ? html`<small>Changed · ${c.fields.map((k) => k.replace(/_/g, ' ')).join(', ')}</small>` : nothing}
                     ${c.enabled === false ? html`<small>Off · This rule will skip new calls.</small>` : nothing}
-                    ${c.upstream ? html`<small>This also hides matching values in live calls.${c.targets?.includes('tool.args') ? ' A tool that needs them will break.' : ''}</small>` : nothing}
+                    ${c.upstream ? html`<small>This also hides matching values in live calls.${c.targets?.includes('tool.args') && !c.restore_to?.length ? ' A tool that needs them will break.' : ''}</small>` : nothing}
+                    ${restoreSummary(c.restore_to)}
                     ${c.conditional ? html`<small>Matching calls still depend on the rule condition.</small>` : nothing}
                     ${c.types?.length ? html`<small>Data types · ${c.types.join(', ')}</small>` : nothing}
                     ${
@@ -1104,7 +1124,9 @@ sensitive_data:
   private async dataEditor(title: string, row?: DataRow): Promise<void> {
     this.open(title);
     this.editing = row;
+    this.restoreTo = [];
     this.chosen = {
+      types: row?.types || [],
       action: row?.state || 'redact',
       on: row?.targets || ['tool.args'],
       live: !!row?.upstream,
@@ -1125,6 +1147,7 @@ sensitive_data:
           this.error = 'This rule changed. Close and refresh.';
           return;
         }
+        this.restoreTo = original.restore_to || [];
       }
       if (title === 'Test detector') return;
       const [types, agents, tools, servers] = await Promise.allSettled([
@@ -1238,6 +1261,7 @@ sensitive_data:
                 : '· Live calls keep the original values.'
               : nothing
           }
+          ${restoreSummary(row.restore_to)}
           ${row.classifiers.length ? '· Cannot tell yet until the classifier runs.' : ''}
           ${row.workflow ? html`<a href="/console/inbox/approval-routes">${row.workflow}</a>` : nothing}
         </div>
@@ -1340,6 +1364,14 @@ sensitive_data:
       )
         rule.redact_upstream = true;
       else delete rule.redact_upstream;
+      if (
+        rule.redact_upstream &&
+        on.includes('tool.result') &&
+        types.some((t) => t === 'email' || t === 'phone') &&
+        this.restoreTo.length
+      )
+        rule.restore_to = this.restoreTo;
+      else delete rule.restore_to;
       if (!original) rules.push(rule);
       void this.compare(undefined, this.dataText(block));
       return;
@@ -1393,6 +1425,7 @@ sensitive_data:
       const data = new FormData(form);
       this.chosen = {
         ...this.chosen,
+        types: data.getAll('type') as string[],
         action: String(data.get('action')),
         on: data.getAll('on') as SensitiveTarget[],
       };
@@ -1422,10 +1455,21 @@ sensitive_data:
       </div>
       ${
         this.chosen.action === 'redact'
-          ? redactionReach(this.chosen.on, this.chosen.live, (live) => {
-              this.chosen = { ...this.chosen, live };
-              this.host.requestUpdate();
-            })
+          ? redactionReach(
+              this.chosen.on,
+              this.chosen.live,
+              (live) => {
+                this.chosen = { ...this.chosen, live };
+                this.host.requestUpdate();
+              },
+              this.chosen.types.some((t) => t === 'email' || t === 'phone')
+                ? this.restoreTo
+                : undefined,
+              (routes) => {
+                this.restoreTo = routes;
+                this.host.requestUpdate();
+              }
+            )
           : nothing
       }
       <details ?open=${!!row?.source.length}>

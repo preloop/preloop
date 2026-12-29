@@ -781,6 +781,36 @@ describe('Rules panels in the personal console', () => {
       });
     });
 
+    it('limits reversible placeholders to the chosen route', async () => {
+      policyText = stored(HAND_WRITTEN);
+      const { root, form, set, submit } = await open('Add data rule');
+      await set('id', 'private-send');
+      await set('type', 'email');
+      await set('on', 'tool.result');
+      await set('redaction-reach', 'live');
+      await set('restore', 'on');
+      for (const [field, value] of Object.entries({
+        server: 'records',
+        tool: 'send',
+        arguments: 'email,recipients[].email',
+      })) {
+        const input = form.querySelector<HTMLInputElement>(
+          `[name="restore-${field}"]`
+        )!;
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+        await (root.host as RulePanels).updateComplete;
+      }
+      const rules = await submit();
+      expect(rules[1].restore_to).to.deep.equal([
+        {
+          server: 'records',
+          tool: 'send',
+          arguments: ['email', 'recipients[].email'],
+        },
+      ]);
+    });
+
     it('shows the stored choice and drops it with the action', async () => {
       policyText = stored(
         '    - {id: Contact details, "on": [tool.args], types: [email], action: redact, redact_upstream: true}\n'

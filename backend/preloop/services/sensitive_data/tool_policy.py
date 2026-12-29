@@ -469,6 +469,7 @@ def evaluate_tool_target(
     rules: Optional[Sequence[SensitiveDataRule]] = None,
     record: bool = True,
     classifier_runtime: Optional[Any] = None,
+    presence_types: Sequence[str] = (),
 ) -> ToolPolicyOutcome:
     """Evaluate every in-scope rule for ``target`` against ``payload``.
 
@@ -481,6 +482,8 @@ def evaluate_tool_target(
         server_name: MCP server name, ``preloop-mcp`` for builtins.
         managed_agent_id: Calling agent, when known.
         account_id, user_id, correlation_id: Audit attribution.
+        presence_types: Restored types that access conditions must see even
+            without a separate tool.args rule.
         rules: Pre-selected rules (skips scope resolution when given).
         record: Write audit rows and notices.
         classifier_runtime: A runtime from
@@ -503,7 +506,7 @@ def evaluate_tool_target(
             managed_agent_id=managed_agent_id,
         )
     )
-    if not selected or config is None:
+    if (not selected and not presence_types) or config is None:
         return ToolPolicyOutcome()
 
     leaves = (
@@ -513,14 +516,14 @@ def evaluate_tool_target(
     )
     leaves = [(path, text) for path, text in leaves if text]
     base_config = detector_config or DetectorConfig()
-    union_types: List[str] = []
+    union_types: List[str] = list(presence_types)
     for rule in selected:
         if not rule.scans_types():
             continue
         for item in config.types_for_rule(rule):
             if item not in union_types:
                 union_types.append(item)
-    timeout_ms = max(rule.detector_timeout_ms for rule in selected)
+    timeout_ms = max((rule.detector_timeout_ms for rule in selected), default=500)
     scan = (
         scan_with_timeout(leaves, base_config.with_types(union_types), timeout_ms)
         if leaves and union_types

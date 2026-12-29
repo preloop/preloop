@@ -1742,6 +1742,11 @@ def _data_rows(block: dict[str, Any]) -> list[dict[str, Any]]:
                     + scope.get("servers", []),
                     "scope": scope,
                     "upstream": rule.get("redact_upstream", False),
+                    **(
+                        {"restore_to": rule["restore_to"]}
+                        if rule.get("restore_to")
+                        else {}
+                    ),
                     "conditional": bool(rule.get("condition")),
                     "route": rule.get("approval_workflow"),
                     "workflow": rule.get("approval_workflow"),
@@ -1886,6 +1891,11 @@ def _changes(current: PolicyDocument, draft: PolicyDocument) -> list[dict[str, A
                         "scope": row["scope"],
                         "effect": row["state"],
                         "upstream": row["upstream"],
+                        **(
+                            {"restore_to": row["restore_to"]}
+                            if row.get("restore_to")
+                            else {}
+                        ),
                         "conditional": row["conditional"],
                     }
                 )

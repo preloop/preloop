@@ -956,6 +956,27 @@ class ApproverView(str, Enum):
     ORIGINAL_UNTIL_DECIDED = "original_until_decided"
 
 
+class RestoreDestination(BaseModel):
+    """Exact proxied tool and declared argument paths allowed to receive values."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    server: str = Field(min_length=1, max_length=255, pattern=r"^[^*?]+$")
+    tool: str = Field(min_length=1, max_length=255, pattern=r"^[a-zA-Z0-9_.-]+$")
+    arguments: List[str] = Field(min_length=1, max_length=64)
+
+    @field_validator("arguments")
+    @classmethod
+    def validate_paths(cls, paths: List[str]) -> List[str]:
+        """Accept only exact properties and explicit array steps."""
+        for path in paths:
+            if len(path) > 512 or not re.fullmatch(
+                r"[a-zA-Z0-9_-]+(?:\[\]|\.[a-zA-Z0-9_-]+)*", path
+            ):
+                raise ValueError("Use exact argument paths such as recipients[].email")
+        return paths
+
+
 class SensitiveDataRule(RouteFields):
     """One rule: which payloads to scan, for which types, and what to do.
 
@@ -1026,6 +1047,30 @@ class SensitiveDataRule(RouteFields):
             compile_cel_program(self.condition)
         except Exception as exc:
             raise ValueError("Invalid CEL condition") from exc
+        return self
+
+    restore_to: Optional[List[RestoreDestination]] = Field(
+        None,
+        min_length=1,
+        max_length=64,
+        description="Issue scoped placeholders in live tool results for these destinations.",
+    )
+
+    @model_validator(mode="after")
+    def validate_restore_to(self) -> "SensitiveDataRule":
+        """Only deterministic live result redaction can issue placeholders."""
+        if self.restore_to and (
+            self.action_value() != "redact"
+            or not self.redact_upstream
+            or "tool.result" not in self.target_values()
+            or self.classifiers
+            or not {"email", "phone"}.intersection(self.types or [])
+            or self.on_detector_timeout == "allow"
+        ):
+            raise ValueError(
+                "restore_to requires live tool.result redaction with explicit "
+                "email or phone types, no classifier and fail-closed detection"
+            )
         return self
 
     redact_upstream: bool = Field(

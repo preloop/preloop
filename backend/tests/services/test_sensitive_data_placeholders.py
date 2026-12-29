@@ -1,0 +1,410 @@
+"""Private result handles, including the final transport and replay boundaries."""
+
+from __future__ import annotations
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy
+from typing import Any
+from unittest.mock import AsyncMock
+from urllib.parse import quote
+from uuid import uuid4
+
+import pytest
+from pydantic import ValidationError
+
+from preloop.models.schemas.rest_api import RestBody, RestOperation
+from preloop.services import dynamic_fastmcp as gateway
+from preloop.services.dynamic_mcp_server import UserContext
+from preloop.services.policy.schema import SensitiveDataConfig
+from preloop.services.policy_evaluator import _evaluate_rule_condition
+from preloop.services.rest_api.client import RestApiClient
+from preloop.services.sensitive_data import placeholders as handles
+from preloop.services.sensitive_data.detectors import DetectorConfig
+from preloop.services.sensitive_data.tool_policy import evaluate_tool_target
+from tests.services.approval_replay_fixtures import approved_mcp_replay
+
+ADDRESS = "jane+test@example.com"
+SCHEMA = {
+    "properties": {
+        "email": {"type": "string"},
+        "phone": {"type": "string"},
+        "body": {
+            "type": "object",
+            "properties": {
+                "recipients": {
+                    "type": "array",
+                    "items": {
+                        "properties": {
+                            "to": {"type": "string", "format": "email"},
+                            "note": {"type": "string", "format": "email"},
+                        }
+                    },
+                },
+            },
+        },
+    }
+}
+
+
+def policy(**changes: Any) -> SensitiveDataConfig:
+    """Create one rule with exact paths on one tool."""
+    return SensitiveDataConfig.model_validate(
+        {
+            "rules": [
+                {
+                    "id": "hide",
+                    "action": "redact",
+                    "on": ["tool.result"],
+                    "types": ["email", "phone"],
+                    "redact_upstream": True,
+                    "restore_to": [
+                        {
+                            "server": "mail",
+                            "tool": "send",
+                            "arguments": [
+                                "email",
+                                "phone",
+                                "body.recipients[].to",
+                                "body.recipients[].note",
+                            ],
+                        }
+                    ],
+                    **changes,
+                }
+            ]
+        }
+    )
+
+
+@pytest.fixture
+def caller() -> UserContext:
+    return UserContext(
+        str(uuid4()),
+        str(uuid4()),
+        "member",
+        managed_agent_id=str(uuid4()),
+        api_key_id=str(uuid4()),
+        runtime_session_id=str(uuid4()),
+    )
+
+
+def issue(
+    caller: UserContext, value: str = ADDRESS, config: SensitiveDataConfig | None = None
+) -> str:
+    """Issue only through a synthetic result."""
+    config = config or policy()
+    result = handles.rewrite_result(
+        value,
+        config=config,
+        rules=config.rules,
+        detectors=DetectorConfig(),
+        caller=caller,
+        tool="lookup",
+        server="records",
+    )
+    assert isinstance(result, str)
+    return result
+
+
+def resolve(
+    caller: UserContext, args: dict[str, Any], **options: Any
+) -> tuple[dict[str, Any], handles.Restoration | None]:
+    return handles.resolve(
+        args,
+        caller=caller,
+        **{
+            "config": policy(),
+            "schema": SCHEMA,
+            "server": "mail",
+            "tool": "send",
+            **options,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"action": "notify"},
+        {"redact_upstream": False},
+        {"types": ["credit_card"]},
+        {"on": ["tool.args"]},
+        {"on_detector_timeout": "allow"},
+        {"restore_to": [{"server": "mail", "tool": "*", "arguments": ["email"]}]},
+        {"restore_to": [{"server": "mail", "tool": "send", "arguments": ["a.*"]}]},
+    ],
+)
+def test_bad_policy_is_rejected(changes: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        policy(**changes)
+
+
+@pytest.mark.parametrize(
+    "attribute",
+    [
+        "account_id",
+        "user_id",
+        "managed_agent_id",
+        "runtime_session_id",
+        "api_key_id",
+        "runtime_principal_id",
+        "flow_execution_id",
+    ],
+)
+def test_no_scope_inheritance(caller: UserContext, attribute: str) -> None:
+    token = issue(caller)
+    other = copy(caller)
+    setattr(other, attribute, str(uuid4()))
+    assert token != issue(other)
+    with pytest.raises(handles.PlaceholderError, match="expired"):
+        resolve(other, {"email": token})
+
+
+def test_no_session_reference_only_and_retention(
+    caller: UserContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = policy()
+    config = SensitiveDataConfig.model_validate(
+        {
+            **config.model_dump(),
+            "reference_only": [{"id": "ref", "scope": {"tools": ["lookup"]}}],
+        }
+    )
+    assert issue(caller, config=config) == "[REDACTED:email]"
+    token = issue(caller)
+    assert ADDRESS not in handles._entries[token].ciphertext
+    caller.runtime_session_id = None
+    assert issue(caller) == "[REDACTED:email]"
+    with pytest.raises(handles.PlaceholderError):
+        resolve(caller, {"note": token})
+    now = handles.monotonic()
+    monkeypatch.setattr(handles, "monotonic", lambda: now + 301)
+    with handles._lock:
+        handles._purge()
+        assert token not in handles._entries and token not in handles._tokens.values()
+
+
+def test_stable_and_confined_to_scalar(caller: UserContext) -> None:
+    encoded = quote(quote(ADDRESS, safe=""), safe="")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        tokens = list(
+            pool.map(lambda value: issue(caller, value), [ADDRESS, encoded] * 8)
+        )
+    assert len(set(tokens)) == 1
+    token = tokens[0]
+    assert resolve(caller, {"email": quote(token)})[0]["email"] == ADDRESS
+    phone = issue(caller, "+14155550123")
+    assert resolve(caller, {"phone": phone})[0]["phone"] == "+14155550123"
+    for value in (phone, token + token, "cc " + token, "[email_1]", "[email_missing"):
+        with pytest.raises(handles.PlaceholderError):
+            resolve(caller, {"email": value})
+    opts: dict[str, Any]
+    for opts in (
+        {"server": "elsewhere"},
+        {"tool": "other"},
+        {"config": None},
+        {"config": policy(description="changed")},
+        {"schema": {}},
+        {"rest": True},
+    ):
+        with pytest.raises(handles.PlaceholderError):
+            resolve(caller, {"email": token}, **opts)
+    with pytest.raises(handles.PlaceholderError):
+        resolve(caller, {"body.recipients[].to": token})
+    assert resolve(caller, {"message": "Send " + token}) == (
+        {"message": "Send " + token},
+        None,
+    )
+
+
+def test_rules_see_value_but_approval_keeps_handle(caller: UserContext) -> None:
+    args = {"email": issue(caller)}
+    checked, binding = resolve(caller, args)
+    assert binding
+    assert _evaluate_rule_condition(
+        expression=f"args.email == '{ADDRESS}'",
+        condition_type="simple",
+        tool_args=args,
+        context={"_condition_arguments": checked},
+    )
+    scan = evaluate_tool_target(
+        config=policy(),
+        target="tool.args",
+        tool_name="send",
+        server_name="mail",
+        managed_agent_id=caller.managed_agent_id,
+        payload=checked,
+        detector_config=None,
+        presence_types=binding.types,
+        record=False,
+    )
+    assert scan.bindings()["pii"]["types_found"] == ["email"]
+    review = binding.review(
+        {"held_spans": {}, "approver_view": "original_until_decided"}
+    )
+    assert review["approver_view"] == "redacted"
+    assert "email to mail / send / email" in review["explanation"]
+    assert ADDRESS not in json.dumps([review, args, scan.detector_summary()])
+
+
+@pytest.mark.asyncio
+async def test_rest_body_dispatch_and_late_expiry(
+    caller: UserContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = issue(caller)
+    args = {"body": {"recipients": [{"to": token, "note": token}] * 2}}
+    _, binding = resolve(caller, args, rest=True)
+    assert binding
+    client = RestApiClient("https://example.com", transport="rest-api")
+    operation = RestOperation(
+        method="POST",
+        name="send",
+        path="/send",
+        description=None,
+        body=RestBody.model_validate({"schema": SCHEMA["properties"]["body"]}),
+    )
+    monkeypatch.setattr(client, "_operation", AsyncMock(return_value=operation))
+    send = AsyncMock(return_value=[])
+    monkeypatch.setattr(client, "_send", send)
+    monkeypatch.setattr(
+        gateway, "_load_sensitive_data_policy", lambda _: (policy(), None)
+    )
+    snapshot = gateway.GrantDispatchSnapshot(
+        caller.account_id,
+        "send",
+        "mail",
+        "send",
+        {"transport": "rest-api", "server_id": str(uuid4())},
+        restoration=binding,
+        restore_schema=SCHEMA,
+    )
+    mcp = gateway.DynamicFastMCP(name="test")
+
+    async def dispatch() -> Any:
+        return await mcp._call_upstream_with_approval(
+            client, snapshot, caller, args, ctx=None, correlation_id=None
+        )
+
+    await dispatch()
+    assert send.await_args
+    request = send.await_args.args[1]
+    assert (
+        json.loads(request.content)["recipients"]
+        == [{"to": ADDRESS, "note": token}] * 2
+    )
+    assert ADDRESS not in json.dumps(args)
+    now = handles.monotonic()
+    monkeypatch.setattr(handles, "monotonic", lambda: now + 301)
+    assert (await dispatch()).is_error
+    send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_replay_requires_original_destination(
+    caller: UserContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from preloop.models.crud import approval_request
+
+    args = {"email": issue(caller)}
+    _, binding = resolve(caller, args)
+    assert binding
+    mcp = gateway.DynamicFastMCP(name="test")
+    mcp.set_user_context_provider(lambda: caller)
+    server_id = uuid4()
+    snapshot = gateway.GrantDispatchSnapshot(
+        caller.account_id,
+        "send",
+        "mail",
+        "send",
+        {"server_id": str(server_id)},
+        restoration=binding,
+        restore_schema=SCHEMA,
+    )
+    monkeypatch.setattr(
+        gateway, "_load_sensitive_data_policy", lambda _: (policy(), None)
+    )
+    monkeypatch.setattr(gateway, "_shared_tool_ceiling", lambda *a, **k: "allow")
+    internal = "account_" + caller.account_id.replace("-", "_") + "_send"
+    grant = gateway._grant_dispatch_var.set(snapshot)
+    route = gateway._approved_mcp_route.set(None)
+    identity = gateway._approved_identity.set(None)
+    try:
+        with approved_mcp_replay(
+            monkeypatch,
+            mcp,
+            account_id=caller.account_id,
+            tool_name="send",
+            server_id=server_id,
+        ):
+            lookup = approval_request.get_approval_request_async
+            assert isinstance(lookup, AsyncMock)
+            request = lookup.return_value
+            request.rule_context = binding.review(None)
+            assert (
+                await mcp._approval_replay_denial(caller.account_id, internal, args)
+                is None
+            )
+            request.rule_context = {}
+            denial = await mcp._approval_replay_denial(
+                caller.account_id, internal, args
+            )
+            assert denial and "not reviewed" in denial
+    finally:
+        gateway._grant_dispatch_var.reset(grant)
+        gateway._approved_mcp_route.reset(route)
+        gateway._approved_identity.reset(identity)
+
+
+def test_an_independent_live_argument_rule_still_hides_the_address(
+    caller: UserContext,
+) -> None:
+    """A destination cannot override another rule's irreversible redaction."""
+    config = policy()
+    block = config.model_dump()
+    block["rules"].append(
+        {
+            "id": "no-egress",
+            "on": ["tool.args"],
+            "action": "redact",
+            "types": ["email"],
+            "redact_upstream": True,
+        }
+    )
+    config = SensitiveDataConfig.model_validate(block)
+    token = handles.rewrite_result(
+        ADDRESS,
+        caller=caller,
+        config=config,
+        rules=config.rules[:1],
+        detectors=DetectorConfig(),
+        tool="lookup",
+        server="records",
+    )
+    assert token.startswith("[email_")
+    with pytest.raises(handles.PlaceholderError, match="destination"):
+        resolve(caller, {"email": token}, config=config)
+
+
+def test_errors_never_issue_handles(caller: UserContext) -> None:
+    from fastmcp.tools import ToolResult
+    from mcp.types import TextContent
+
+    config = policy()
+    error = ToolResult(
+        content=[TextContent(type="text", text=ADDRESS)],
+        structured_content={"error": ADDRESS},
+        is_error=True,
+    )
+    result = handles.rewrite_result(
+        error,
+        caller=caller,
+        config=config,
+        rules=config.rules,
+        detectors=DetectorConfig(),
+        tool="lookup",
+        server="records",
+    )
+    assert result.is_error
+    assert result.structured_content == {"error": "[REDACTED:email]"}
+    assert result.content[0].text == "[REDACTED:email]"

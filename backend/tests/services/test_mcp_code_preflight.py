@@ -181,3 +181,62 @@ async def test_denial_before_review(
     if reason == "sensitive":
         assert scan.call_args.kwargs["record"] is False
     case.gateway.call_tool.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_private_recipient_in_code_review(case: SimpleNamespace) -> None:
+    """Preflight inspects the actual recipient and freezes only the handle."""
+    from preloop.services.mcp_code_changes import FrozenCall
+    from preloop.services.policy.schema import SensitiveDataConfig
+    from preloop.services.sensitive_data import placeholders
+    from preloop.services.sensitive_data.detectors import DetectorConfig
+
+    caller, entry = case.caller, case.entry
+    caller.runtime_session_id = str(uuid4())
+    for schema in (
+        entry.tool.parameters,
+        caller.mcp_proxied_tools["update"].input_schema,
+    ):
+        schema["properties"]["email"] = {"type": "string"}
+    config = SensitiveDataConfig.model_validate(
+        {
+            "rules": [
+                {
+                    "id": "redact",
+                    "on": ["tool.result", "tool.args"],
+                    "types": ["email"],
+                    "action": "redact",
+                    "redact_upstream": True,
+                    "restore_to": [
+                        {"server": "demo", "tool": "update", "arguments": ["email"]}
+                    ],
+                }
+            ]
+        }
+    )
+    case.load.return_value = (config, DetectorConfig())
+    address = "jane@example.com"
+    token = placeholders.rewrite_result(
+        address,
+        caller=caller,
+        config=config,
+        rules=config.rules,
+        detectors=DetectorConfig(),
+        tool="lookup",
+        server="demo",
+    )
+    args = {"email": token, "version": 1}
+    destinations: list[str] = []
+    revision = await check.preflight(
+        case.gateway, caller, entry, args, destinations=destinations
+    )
+    assert case.policy.await_args.kwargs["condition_arguments"]["email"] == address
+    assert case.policy.await_args.kwargs["tool_args"] == args
+    frozen = FrozenCall.from_entry(
+        replace(entry, identity_revision=revision, restorations=tuple(destinations)),
+        args,
+    )
+    assert frozen.preview()["restore_before_sending"] == [
+        "email to demo / update / email"
+    ]
+    assert address not in frozen.model_dump_json()

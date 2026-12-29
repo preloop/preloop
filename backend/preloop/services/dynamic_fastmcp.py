@@ -130,6 +130,7 @@ from preloop.services.subject_governance import (
     oauth_subject,
     tool_enabled_check,
 )
+from preloop.services.sensitive_data import placeholders
 from preloop.services.sensitive_data import tool_policy as sensitive_tool_policy
 from preloop.services.sensitive_data.storage import (
     StorageScope,
@@ -786,6 +787,27 @@ class GrantDispatchSnapshot:
     read_only_arguments: dict[str, Any] | None = None
     #: An earlier call failed at the server. The next answer clears that.
     failing: bool = False
+    restoration: placeholders.Restoration | None = None
+    restore_schema: dict[str, Any] | None = None
+
+
+def _check_placeholders(
+    arguments: dict[str, Any],
+    caller: UserContext | None,
+    config: Any,
+    snapshot: GrantDispatchSnapshot | None,
+    schema: dict[str, Any] | None,
+) -> tuple[dict[str, Any], placeholders.Restoration | None]:
+    """Only proxied tools with a known server and schema can receive originals."""
+    return placeholders.resolve(
+        arguments,
+        caller=caller,
+        config=config,
+        server=snapshot.server_name if snapshot else "",
+        tool=snapshot.tool_name if snapshot else "",
+        schema=schema or {},
+        rest=bool(snapshot and snapshot.client_config.get("transport") == "rest-api"),
+    )
 
 
 _grant_dispatch_var: ContextVar[Optional[GrantDispatchSnapshot]] = ContextVar(
@@ -3206,7 +3228,9 @@ class DynamicFastMCP(FastMCP):
         self._proxied_schema_fingerprints[internal_name] = tool.fingerprint
         self._proxied_schema_fields[internal_name] = _schema_fields(tool.input_schema)
 
-    async def _ensure_replay_wrapper(self, account_id: str, client_name: str) -> None:
+    async def _ensure_replay_wrapper(
+        self, account_id: str, client_name: str
+    ) -> dict[str, Any] | None:
         """Prepare the wrapper of an approved call that may predate this process.
 
         Args:
@@ -3247,6 +3271,7 @@ class DynamicFastMCP(FastMCP):
             self._proxied_tool_servers[client_name] = str(owner.id)
             self._proxied_tool_server_names[client_name] = owner.name
         self._ensure_proxied_wrapper(account_id, tool)
+        return tool.input_schema if isinstance(tool.input_schema, dict) else None
 
     def _create_proxied_tool_wrapper(
         self,
@@ -4286,6 +4311,33 @@ async def proxied_tool_wrapper({params_str}):
         policy_arguments = (
             {**arguments, **lifted_item_args} if lifted_item_args else arguments
         )
+        condition_arguments = None
+        restoration = None
+        if placeholders.contains(policy_arguments):
+            listed_tool = (user_context.mcp_proxied_tools or {}).get(name)
+            schema = getattr(listed_tool, "input_schema", None)
+            try:
+                checked, restoration = _check_placeholders(
+                    policy_arguments, user_context, sensitive_config, snapshot, schema
+                )
+            except placeholders.PlaceholderError as error:
+                return await _refuse(str(error))
+            if restoration and snapshot:
+                if (
+                    not listed_tool
+                    or str(listed_tool.server.id)
+                    != str(snapshot.client_config["server_id"])
+                    or listed_tool.name != snapshot.upstream_name
+                ):
+                    return await _refuse(
+                        "Placeholder destination changed. Repeat the lookup."
+                    )
+                condition_arguments = checked
+                snapshot = replace(
+                    snapshot, restoration=restoration, restore_schema=schema
+                )
+                _grant_dispatch_var.set(snapshot)
+
         if sensitive_config is not None and not _bypass_approval_var.get(False):
             args_outcome = await asyncio.get_event_loop().run_in_executor(
                 None,
@@ -4293,7 +4345,8 @@ async def proxied_tool_wrapper({params_str}):
                     config=sensitive_config,
                     detector_config=sensitive_detectors,
                     target="tool.args",
-                    payload=policy_arguments,
+                    payload=condition_arguments or policy_arguments,
+                    **({"presence_types": restoration.types} if restoration else {}),
                     tool_name=name,
                     server_name=scope_server_name,
                     managed_agent_id=scope_agent_id,
@@ -4309,6 +4362,8 @@ async def proxied_tool_wrapper({params_str}):
                 )
             if args_outcome.scan is not None:
                 sensitive_bindings = args_outcome.bindings()
+            if restoration and args_outcome.scan and args_outcome.scan.timed_out:
+                return await _refuse("Placeholder checks timed out.")
             upstream_types = args_outcome.upstream_redaction_types(sensitive_config)
             if upstream_types:
                 # redact_upstream: the server receives redacted arguments.
@@ -4364,7 +4419,12 @@ async def proxied_tool_wrapper({params_str}):
                     if snapshot
                     else None,
                     snapshot.upstream_name if snapshot else name,
-                    upstream_arguments if upstream_arguments is not None else arguments,
+                    condition_arguments
+                    or (
+                        upstream_arguments
+                        if upstream_arguments is not None
+                        else arguments
+                    ),
                 )
                 set_details = {
                     "tool_set": set_name,
@@ -4378,6 +4438,7 @@ async def proxied_tool_wrapper({params_str}):
                     db=db,
                     tool_name=name,
                     tool_args=policy_arguments,
+                    condition_arguments=condition_arguments,
                     defer_note_scope=not is_proxied,
                     account_id=uuid.UUID(user_context.account_id),
                     user_id=uuid.UUID(user_context.user_id)
@@ -4426,11 +4487,15 @@ async def proxied_tool_wrapper({params_str}):
                 lambda: _shared_tool_ceiling(
                     user_context.account_id,
                     name,
-                    arguments,
+                    condition_arguments or arguments,
                     getattr(user_context, "managed_agent_id", None),
                     is_proxied=is_proxied,
                 )
             )
+            # Do not retain a plaintext view through an approval wait.
+            if restoration:
+                condition_arguments = None
+                del checked
             if owner_action == "deny":
                 return await _refuse("Tool call denied by the resource owner's policy")
             if owner_action == "require_approval" and action != "deny":
@@ -4567,6 +4632,9 @@ async def proxied_tool_wrapper({params_str}):
                     }
                 )
 
+            if restoration:
+                _rule_context_var.set(restoration.review(_rule_context_var.get(None)))
+
             # Planning cannot file requests or notify a workflow. Never skip
             # an outer approval rule to run the dry run.
             if (name == CODE_MODE or _code_child) and _rule_workflow_id_var.get(None):
@@ -4687,6 +4755,7 @@ async def proxied_tool_wrapper({params_str}):
             and getattr(caller, "code_mode", False) is not True
             and user_context.tool_surface is None
             and upstream_arguments is None
+            and restoration is None
             and not lifted_item_args
             and approval_edit.changed_run.get() is None
             and not _bypass_approval_var.get(False)
@@ -4718,6 +4787,8 @@ async def proxied_tool_wrapper({params_str}):
                 # checks, the audit row and the activity row of its own.
                 pass
             elif sensitive_config is not None:
+                # A failed rewrite must not leave the original in finally.
+                unchecked, result = result, _tool_error_result("Result withheld.")
                 result = await self._enforce_sensitive_result_policy(
                     user_context,
                     config=sensitive_config,
@@ -4726,7 +4797,7 @@ async def proxied_tool_wrapper({params_str}):
                     client_tool_name=client_tool_name,
                     server_name=scope_server_name,
                     managed_agent_id=scope_agent_id,
-                    result=result,
+                    result=unchecked,
                     correlation_id=correlation_id,
                 )
             # Intermediate results need mandatory policy evaluation above, but
@@ -5257,11 +5328,45 @@ async def proxied_tool_wrapper({params_str}):
 
         deny replaces the result with a refusal; require_approval holds the
         result on the approval workflow and releases it only when approved;
-        notify records a notice and returns the result unchanged. A result
-        that is already an error is not scanned.
+        notify records a notice and returns the result unchanged. Private
+        results also redact error echoes without issuing new handles.
         """
-        if result is None or getattr(result, "is_error", False):
+        if result is None:
             return result
+        live_rules = [
+            rule
+            for rule in sensitive_tool_policy.applicable_rules(
+                config,
+                "tool.result",
+                tool_name=client_tool_name,
+                server_name=server_name,
+                managed_agent_id=managed_agent_id,
+            )
+            if rule.redact_upstream and rule.scans_types()
+        ]
+        restore = snapshot.restoration if snapshot else None
+        private = bool(restore or any(rule.restore_to for rule in live_rules))
+
+        async def release() -> Any:
+            if not private:
+                return result
+            return await asyncio.to_thread(
+                placeholders.rewrite_result,
+                result,
+                caller=user_context,
+                config=config,
+                rules=live_rules,
+                detectors=detector_config or sensitive_tool_policy.DetectorConfig(),
+                server=server_name,
+                tool=client_tool_name,
+                extra_types=restore.types if restore else (),
+            )
+
+        if private:
+            _proxied_raw_result_var.set(None)
+            _tool_error_detail_var.set(None)
+        if getattr(result, "is_error", False):
+            return await release()
         outcome = await asyncio.get_event_loop().run_in_executor(
             None,
             lambda: _evaluate_sensitive_tool_target(
@@ -5284,6 +5389,8 @@ async def proxied_tool_wrapper({params_str}):
                 # A classifier redact rule flagged the result: the agent
                 # receives the call's result with its text replaced.
                 return _segment_redacted_result(result, category)
+            if private:
+                return await release()
             upstream_types = outcome.upstream_redaction_types(config)
             if upstream_types:
                 # redact_upstream on tool.result: the agent sees redacted text.
@@ -5298,6 +5405,11 @@ async def proxied_tool_wrapper({params_str}):
             return _wrapper_tool_error(
                 _sensitive_denial_text(outcome, where="the tool result"),
                 status=TOOL_CALL_STATUS_REFUSED,
+            )
+        # A previous approval was for dispatch, never for a new result hold.
+        if private and _bypass_approval_var.get(False):
+            return _wrapper_tool_error(
+                "Result withheld: separate approval required.", status="refused"
             )
         # require_approval: hold the result until a human decides.
         workflow_id = await asyncio.get_event_loop().run_in_executor(
@@ -5321,6 +5433,8 @@ async def proxied_tool_wrapper({params_str}):
 
         summary = outcome.detector_summary()
         rule_context = {**(outcome.rule_context() or {}), "target": "tool.result"}
+        if private:
+            rule_context["approver_view"] = "redacted"
         result_text = sensitive_tool_policy.result_text(result)
         approved, error = await require_approval(
             tool_name=client_tool_name,
@@ -5365,7 +5479,7 @@ async def proxied_tool_wrapper({params_str}):
                 await asyncio.get_event_loop().run_in_executor(
                     None, runtime.record_approval, outcome.rule_id, classified
                 )
-            return result
+            return await release()
         return _wrapper_tool_error(
             error or "Result withheld: approval was not granted.",
             status=TOOL_CALL_STATUS_REFUSED,
@@ -5452,29 +5566,67 @@ async def proxied_tool_wrapper({params_str}):
             write.dispatched = True
             return True
 
+        async def verify_private() -> bool:
+            # Check every transport attempt, including read retries, after setup.
+            current, _ = await asyncio.to_thread(
+                _load_sensitive_data_policy, snapshot.account_id
+            )
+            try:
+                _, binding = _check_placeholders(
+                    arguments, user_context, current, snapshot, snapshot.restore_schema
+                )
+            except placeholders.PlaceholderError:
+                return False
+            if binding != snapshot.restoration:
+                return False
+            if write:
+                return await verify_write()
+            return not snapshot.grant_revision or await verify_dispatch(snapshot)
+
+        outbound = arguments
+        if snapshot.restoration:
+            try:
+                current, _ = await asyncio.to_thread(
+                    _load_sensitive_data_policy, snapshot.account_id
+                )
+                outbound, outbound_binding = _check_placeholders(
+                    arguments, user_context, current, snapshot, snapshot.restore_schema
+                )
+                if outbound_binding != snapshot.restoration:
+                    raise placeholders.PlaceholderError(
+                        "Placeholder arguments changed."
+                    )
+            except placeholders.PlaceholderError as error:
+                return _wrapper_tool_error(str(error), status="refused")
         try:
+            options: dict[str, Any] = {}
+            if write:
+                options.update(reviewed_write=True, before_dispatch=verify_write)
+            else:
+                if snapshot.read_only_arguments == arguments:
+                    options["read_only"] = True
+                if snapshot.grant_revision:
+                    options["before_dispatch"] = lambda: verify_dispatch(snapshot)
+            if snapshot.restoration:
+                options["before_dispatch"] = verify_private
             result = await client.call_tool(
                 snapshot.upstream_name,
-                arguments,
+                outbound,
                 correlation_id=correlation_id,
-                **(
-                    {"reviewed_write": True, "before_dispatch": verify_write}
-                    if write
-                    else {"read_only": True}
-                    if snapshot.read_only_arguments == arguments
-                    else {}
-                ),
-                **(
-                    {"before_dispatch": lambda: verify_dispatch(snapshot)}
-                    if snapshot.grant_revision and not write
-                    else {}
-                ),
+                **options,
             )
         except MCPConnectionChangedError as exc:
             if write:
                 mcp_code_gateway.refuse_script()
+            if snapshot.restoration:
+                return _wrapper_tool_error(
+                    "Placeholder expired or dispatch permission changed.",
+                    status="refused",
+                )
             return _wrapper_tool_error(str(exc), status="refused")
         except Exception as exc:
+            if snapshot.restoration:
+                return _wrapper_tool_error("Private delivery failed.", status="failed")
             if write:
                 raise
             if replay:
@@ -5488,6 +5640,13 @@ async def proxied_tool_wrapper({params_str}):
                 raise
             refusal = exc
         else:
+            if snapshot.restoration:
+                # Never turn an upstream echo into a scope retry or approval.
+                if getattr(result, "is_error", False):
+                    return _wrapper_tool_error(
+                        "Private delivery failed.", status="failed"
+                    )
+                return result
             if replay:
                 if getattr(result, "is_error", False):
                     return _wrapper_tool_error(
@@ -6654,6 +6813,88 @@ async def proxied_tool_wrapper({params_str}):
                     snapshot.identity, approved_identity
                 ):
                     return "Access denied: approved upstream identity changed"
+                private_checks: dict[str, Any] = {}
+                if snapshot and snapshot.restoration:
+                    caller = self._get_current_user_context()
+                    review = request.rule_context or {}
+                    if (
+                        not caller
+                        or review.get("restorations")
+                        != list(snapshot.restoration.destinations)
+                        or review.get("restoration_binding")
+                        != snapshot.restoration.digest.hex()
+                    ):
+                        return "Access denied: placeholder destination was not reviewed"
+                    current, detectors = await asyncio.to_thread(
+                        _load_sensitive_data_policy, account_id
+                    )
+                    checked, binding = _check_placeholders(
+                        arguments, caller, current, snapshot, snapshot.restore_schema
+                    )
+                    if binding != snapshot.restoration:
+                        return "Access denied: placeholder binding changed"
+                    outcome = await asyncio.to_thread(
+                        _evaluate_sensitive_tool_target,
+                        config=current,
+                        detector_config=detectors,
+                        target="tool.args",
+                        payload=checked,
+                        presence_types=snapshot.restoration.types,
+                        tool_name=client_name,
+                        server_name=snapshot.server_name,
+                        managed_agent_id=caller.managed_agent_id,
+                        runtime_session_id=caller.runtime_session_id,
+                        account_id=account_id,
+                        user_id=caller.user_id,
+                        record=False,
+                    )
+                    if outcome.action == "deny" or (
+                        outcome.scan and outcome.scan.timed_out
+                    ):
+                        return "Access denied: sensitive data policy blocks replay"
+                    if outcome.action == "require_approval":
+                        workflow = await asyncio.to_thread(
+                            _resolve_approval_workflow_id,
+                            account_id,
+                            outcome.approval_workflow,
+                        )
+                        if not workflow or str(workflow) != str(
+                            request.approval_workflow_id
+                        ):
+                            return (
+                                "Access denied: sensitive data approval route changed"
+                            )
+                    if caller.tool_surface:
+                        action, _, _ = await asyncio.to_thread(
+                            caller.tool_surface.decision,
+                            uuid.UUID(server_id),
+                            snapshot.upstream_name,
+                            checked,
+                        )
+                        if action == "deny":
+                            return "Access denied: tool set blocks replay"
+                    owner = await asyncio.to_thread(
+                        _shared_tool_ceiling,
+                        account_id,
+                        client_name,
+                        checked,
+                        caller.managed_agent_id,
+                        is_proxied=True,
+                    )
+                    if owner != "allow":
+                        return "Access denied: resource owner requires a new call"
+                    private_checks = {
+                        "condition_arguments": checked,
+                        "extra_bindings": {
+                            **outcome.bindings(),
+                            "grant": _grant_binding_var.get() or {},
+                        },
+                        "server_name": snapshot.server_name,
+                        "upstream_name": snapshot.upstream_name,
+                        "user_id": uuid.UUID(caller.user_id)
+                        if caller.user_id
+                        else None,
+                    }
                 decision = await evaluate_policy_async(
                     db,
                     tool_name=client_name,
@@ -6664,6 +6905,7 @@ async def proxied_tool_wrapper({params_str}):
                     subject_context=subject_context,
                     execution_id=execution_id,
                     record=False,
+                    **private_checks,
                 )
                 if outbox_enabled():
                     await db.commit()
@@ -6754,8 +6996,9 @@ async def proxied_tool_wrapper({params_str}):
             return _tool_error_result(denial)
         _approved_mcp_route.set(None)
         _approved_identity.set(None)
+        schema = None
         if not builtin:
-            await self._ensure_replay_wrapper(account_id, client_name)
+            schema = await self._ensure_replay_wrapper(account_id, client_name)
         if not builtin and client_name in self._proxied_tool_servers:
             try:
                 replay_snapshot, replay_grant = await _prepare_grant_dispatch(
@@ -6803,6 +7046,21 @@ async def proxied_tool_wrapper({params_str}):
             _grant_dispatch_var.set(replay_snapshot)
             if replay_snapshot:
                 server_name = replay_snapshot.server_name
+        try:
+            policy, detectors = await asyncio.to_thread(
+                _load_sensitive_data_policy, account_id
+            )
+            route = _grant_dispatch_var.get(None)
+            _, restoration = _check_placeholders(
+                arguments or {}, user_context, policy, route, schema
+            )
+            if restoration and route:
+                route = replace(route, restoration=restoration, restore_schema=schema)
+                _grant_dispatch_var.set(route)
+        except placeholders.PlaceholderError as error:
+            return _tool_error_result(str(error))
+        except Exception:
+            return _tool_error_result("Access denied: replay policy unavailable")
         denial = await self._approval_replay_denial(account_id, name, arguments or {})
         if denial:
             return _tool_error_result(denial)
@@ -6822,9 +7080,26 @@ async def proxied_tool_wrapper({params_str}):
         if name in self._registered_proxied_tools:
             translation_token = _is_proxy_translation_var.set(True)
         try:
-            return await super().call_tool(
+            result = await super().call_tool(
                 name, self._remap_wrapper_arguments(name, arguments or {})
             )
+            if policy and (
+                restoration or any(r.restore_to for r in policy.enabled_rules())
+            ):
+                if user_context is None:
+                    return _tool_error_result("Result withheld: session unavailable")
+                return await self._enforce_sensitive_result_policy(
+                    user_context,
+                    config=policy,
+                    detector_config=detectors,
+                    client_tool_name=client_name,
+                    server_name=server_name or "",
+                    managed_agent_id=user_context.managed_agent_id,
+                    result=result,
+                    correlation_id=_correlation_id_var.get(None),
+                    snapshot=route,
+                )
+            return result
         except FastMCPValidationError as exc:
             # Argument validation fails before the wrapper body runs, so the
             # upstream was not called. For a proxied tool this means the

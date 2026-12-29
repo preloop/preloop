@@ -372,6 +372,16 @@ rather than erase machine markers and turn a CI key into an owner key.
 
 ## Redaction Policy
 
+[Reversible tool placeholders](../guide/sensitive-data.md#actions-and-upstream-behavior)
+use the credential store's Fernet encryption in a bounded worker-local map.
+A keyed fingerprint links repeated matches. Random handles are bound to
+authenticated caller and session metadata, the sensitive data policy and
+the issuing rule's destinations. Checks reject expired entries immediately
+and a timer removes them even without traffic. Neither reuse nor an open
+approval extends the five-minute lifetime. There is no durable vault table,
+backup, search index or export of this map. Retention and legal holds apply
+to the redacted records and cannot prolong or recover these temporary values.
+
 Preloop redacts sensitive data before logging, persisting to audit surfaces, or sending notifications. The centralized redaction module (`preloop.utils.redaction`) provides:
 
 - **`redact_dict(data)`**: Recursively replaces values for sensitive field names (e.g. `password`, `api_key`, `token`, `secret`, `credential`) with `***REDACTED***`.

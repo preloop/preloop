@@ -90,6 +90,7 @@ class CodeEntry:
     upstream: str
     version_field: str | None = None
     identity_revision: str | None = None
+    restorations: tuple[str, ...] = ()
 
     @property
     def schema_digest(self) -> str:

@@ -278,8 +278,13 @@ async def execute(
         if entry.effect == "write":
             from preloop.services.mcp_code_preflight import preflight
 
-            revision = await preflight(gateway, principal, entry, args)
-            return replace(entry, identity_revision=revision)
+            destinations: list[str] = []
+            revision = await preflight(
+                gateway, principal, entry, args, destinations=destinations
+            )
+            return replace(
+                entry, identity_revision=revision, restorations=tuple(destinations)
+            )
         return entry
 
     async def resolve(
@@ -294,6 +299,7 @@ async def execute(
             actual = await current(principal, entry.id, args)
             if (
                 actual.identity_revision != entry.identity_revision
+                or actual.restorations != entry.restorations
                 or actual.describe() != entry.describe()
                 or actual.server_id != entry.server_id
             ):

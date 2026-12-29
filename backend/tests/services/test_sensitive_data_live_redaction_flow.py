@@ -64,6 +64,17 @@ def source() -> Iterator[tuple[list[dict[str, str]], str]]:
         calls.append({"note": note, "link": link})
         return NOTE
 
+    @mcp.tool
+    def lookup() -> dict[str, str]:
+        """Return the same address twice, once encoded."""
+        return {"email": "jane@example.com", "link": "jane%40example.com"}
+
+    @mcp.tool
+    def send(email: str, body: str) -> str:
+        """Record a delivery and echo its address."""
+        calls.append({"email": email, "body": body})
+        return f"Delivered to {email}"
+
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen()
@@ -212,3 +223,110 @@ def test_records_only_changes_neither_side(
     result = _call(client, url, "tool.args, tool.result", upstream=False)
     assert calls == [{"note": NOTE, "link": LINK}]
     assert result["content"][0]["text"] == NOTE
+
+
+def test_scoped_delivery(
+    client: TestClient,
+    source: tuple[list[dict[str, str]], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the intended recipient argument can consume a live handle."""
+    from copy import copy
+    from preloop.services.sensitive_data import placeholders
+
+    calls, url = source
+    policy = f"""
+version: "1.0"
+metadata:
+  name: Private delivery
+mcp_servers:
+  - name: records
+    url: {url}
+    auth_type: none
+tools:
+  - {{name: lookup, source: records}}
+  - {{name: send, source: records}}
+  - {{name: save_note, source: records}}
+sensitive_data:
+  rules:
+    - id: private
+      on: [tool.result, tool.args]
+      types: [email]
+      action: redact
+      redact_upstream: true
+      restore_to:
+        - {{server: records, tool: send, arguments: [email]}}
+    - id: block-delivery
+      on: [tool.args]
+      scope: {{tools: [send]}}
+      condition: "args.body == 'blocked' && args.email.endsWith('@example.com')"
+      action: deny
+"""
+    uploaded = client.post(
+        "/api/v1/policies/upload", files={"file": ("policy.yaml", policy)}
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    rows = client.get("/api/v1/policies/sensitive-data/directory").json()["items"]
+    private = next(row for row in rows if row["name"] == "private")
+    assert private["restore_to"] == [
+        {"server": "records", "tool": "send", "arguments": ["email"]}
+    ]
+    servers = client.get("/api/v1/mcp-servers").json()
+    server = next(s for s in servers if s["name"] == "records")
+    assert client.post(f"/api/v1/mcp-servers/{server['id']}/scan").status_code == 200
+    agent = client.post("/api/v1/agents", json={"display_name": "Example sender"})
+    credential = client.post(
+        f"/api/v1/agents/{agent.json()['id']}/credentials",
+        json={"name": "sender", "scopes": ["mcp:read", "mcp:write"]},
+    )
+
+    def call(name: str, **args: str) -> dict[str, Any]:
+        response = client.post(
+            "/mcp/v1",
+            headers={
+                "Authorization": f"Bearer {credential.json()['token']}",
+                "Accept": ACCEPT,
+                "MCP-Protocol-Version": PROTOCOL,
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": args},
+            },
+        )
+        result: dict[str, Any] = _rpc(response)["result"]
+        return result
+
+    assert "jane" not in json.dumps(call("lookup"))
+    # Simulate authenticated runtime metadata without creating an execution.
+    original = placeholders.scope_for
+    session = "one"
+
+    def scoped(caller: Any) -> Any:
+        bound = copy(caller)
+        bound.runtime_session_id = session
+        return original(bound)
+
+    monkeypatch.setattr(placeholders, "scope_for", scoped)
+    result = call("lookup")
+    token = result["structuredContent"]["email"]
+    assert token.startswith("[email_") and "jane" not in json.dumps(result)
+    assert token == result["structuredContent"]["link"]
+    assert token in result["content"][0]["text"]
+    assert token == call("lookup")["structuredContent"]["email"]
+    assert call("send", email=token, body="blocked")["isError"]
+    assert calls == []
+    sent = call("send", email=token, body=token)
+    assert not sent["isError"] and "jane" not in json.dumps(sent)
+    assert calls == [{"email": "jane@example.com", "body": token}]
+    assert not call("save_note", note=token, link="link")["isError"]
+    assert calls[-1]["note"] == token
+    session = "two"
+    assert call("send", email=token, body="test")["isError"]
+    session = "one"
+    now = placeholders.monotonic()
+    monkeypatch.setattr(placeholders, "monotonic", lambda: now + 301)
+    expired = call("send", email=token, body="test")
+    assert expired["isError"] and "expired" in json.dumps(expired)
+    assert len(calls) == 2

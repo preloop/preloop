@@ -675,10 +675,22 @@ export class SensitiveDataPanel extends LitElement {
       ${types.map((type) => this._renderTypeRow(type))}
       ${
         Object.values(this._form.types).includes('redact')
-          ? redactionReach(this._form.on, this._form.redactLive, (live) =>
-              this._update((form) => {
-                form.redactLive = live;
-              })
+          ? redactionReach(
+              this._form.on,
+              this._form.redactLive,
+              (live) =>
+                this._update((form) => {
+                  form.redactLive = live;
+                }),
+              [this._form.types.email, this._form.types.phone].includes(
+                'redact'
+              )
+                ? this._form.restoreTo
+                : undefined,
+              (routes) =>
+                this._update((form) => {
+                  form.restoreTo = routes;
+                })
             )
           : nothing
       }

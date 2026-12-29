@@ -31,7 +31,12 @@ def identity_revision(snapshot: GrantDispatchSnapshot) -> str:
 
 
 async def preflight(
-    gateway: DynamicFastMCP, caller: UserContext, entry: CodeEntry, args: dict[str, Any]
+    gateway: DynamicFastMCP,
+    caller: UserContext,
+    entry: CodeEntry,
+    args: dict[str, Any],
+    *,
+    destinations: list[str] | None = None,
 ) -> str:
     """Check a freshly resolved proxy mutation. Dispatch still rechecks all gates.
 
@@ -42,14 +47,19 @@ async def preflight(
         PermissionError: Any denial, independent approval or unverifiable gate.
     """
     try:
-        return await _check(gateway, caller, entry, args)
+        return await _check(gateway, caller, entry, args, destinations=destinations)
     except Exception:
         # Keep policy diagnostics, sign-in details and arguments out of the worker.
         raise PermissionError from None
 
 
 async def _check(
-    gateway: DynamicFastMCP, caller: UserContext, entry: CodeEntry, args: dict[str, Any]
+    gateway: DynamicFastMCP,
+    caller: UserContext,
+    entry: CodeEntry,
+    args: dict[str, Any],
+    *,
+    destinations: list[str] | None = None,
 ) -> str:
     route = (caller.mcp_proxied_tools or {}).get(entry.name)
     if (
@@ -92,10 +102,20 @@ async def _check(
     ):
         raise PermissionError
 
+    config, detectors = await asyncio.to_thread(
+        dispatch._load_sensitive_data_policy, caller.account_id
+    )
+    checked, restoration = dispatch._check_placeholders(
+        arguments, caller, config, snapshot, route.input_schema
+    )
+    if restoration:
+        if destinations is None:
+            raise PermissionError
+        destinations.extend(restoration.destinations)
     server_id = UUID(entry.server_id)
     if caller.tool_surface is not None:
         action, _, _ = await asyncio.to_thread(
-            caller.tool_surface.decision, server_id, entry.upstream, arguments
+            caller.tool_surface.decision, server_id, entry.upstream, checked
         )
         if action != "allow":
             raise PermissionError
@@ -103,7 +123,11 @@ async def _check(
     grant = await dispatch._evaluate_snapshot_grant(snapshot, force=True)
     if grant is not None and grant.deny_reason:
         raise PermissionError
-    bindings = await _sensitive_bindings(caller, entry, arguments)
+    bindings = await _sensitive_bindings(caller, entry, arguments, config, detectors)
+    if restoration:
+        bindings = await _sensitive_bindings(
+            caller, entry, checked, config, detectors, restoration.types
+        )
     if grant is not None:
         bindings["grant"] = grant.binding
 
@@ -114,6 +138,7 @@ async def _check(
             record_denials=False,
             tool_name=entry.name,
             tool_args=arguments,
+            condition_arguments=checked if restoration else None,
             account_id=UUID(caller.account_id),
             user_id=UUID(caller.user_id) if caller.user_id else None,
             server_name=snapshot.server_name,
@@ -141,7 +166,7 @@ async def _check(
         lambda: dispatch._shared_tool_ceiling(
             caller.account_id,
             entry.name,
-            arguments,
+            checked,
             caller.managed_agent_id,
             is_proxied=True,
         )
@@ -152,12 +177,14 @@ async def _check(
 
 
 async def _sensitive_bindings(
-    caller: UserContext, entry: CodeEntry, arguments: dict[str, Any]
+    caller: UserContext,
+    entry: CodeEntry,
+    arguments: dict[str, Any],
+    config: Any,
+    detectors: Any,
+    restored: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Never put policy-redacted arguments into a plaintext review."""
-    config, detectors = await asyncio.to_thread(
-        dispatch._load_sensitive_data_policy, caller.account_id
-    )
     if config is None:
         return {}
     outcome = await asyncio.to_thread(
@@ -173,7 +200,13 @@ async def _sensitive_bindings(
         account_id=caller.account_id,
         user_id=caller.user_id,
         record=False,
+        presence_types=restored,
     )
-    if outcome.action not in {"allow", "notify"} or outcome.redactions:
+    if restored:
+        if outcome.action in {"deny", "require_approval"} or (
+            outcome.scan and outcome.scan.timed_out
+        ):
+            raise PermissionError
+    elif outcome.action not in {"allow", "notify"} or outcome.redactions:
         raise PermissionError
     return outcome.bindings() if outcome.scan is not None else {}
