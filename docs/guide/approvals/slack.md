@@ -160,6 +160,9 @@ time they act. Channel membership alone does not grant a vote.
    number or your answer. Use **Open in Preloop** for forms, full details, or
    requests that require additional authentication.
 
+If an approver [changes the arguments](correct-a-call.md) in the console, a
+button of an older post decides nothing and says so.
+
 The post updates as votes arrive. A quorum route can show **1 of 2 approved**.
 An unanswered request shows its deadline in the post. When the request closes,
 the post shows the outcome and removes the decision buttons.

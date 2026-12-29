@@ -41,6 +41,7 @@ import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
+import '../../components/argument-changes';
 import '../../components/attribution-line.ts';
 import '../../components/budget-limits-dialog.ts';
 import '../../components/spend-outlier-settings-dialog.ts';
@@ -1241,17 +1242,24 @@ export class AttentionView extends AuthedElement {
     // A waiting approval is a decision, not a link. Questions still open the
     // detail page: they need an answer typed, not a yes or a no.
     if (item.approval && !item.approval.isQuestion) {
+      const changed = !!item.approval.changes?.length;
       return html`
-        <sl-button
-          class="row-approve"
-          size="small"
-          variant="success"
-          ?loading=${this.busyItemId === item.id}
-          ?disabled=${this.busyItemId === item.id || !this.permissionsReady}
-          @click=${() => this.approveFromRow(item)}
-        >
-          Approve
-        </sl-button>
+        ${
+          changed
+            ? nothing
+            : html`<sl-button
+                class="row-approve"
+                size="small"
+                variant="success"
+                ?loading=${this.busyItemId === item.id}
+                ?disabled=${
+                  this.busyItemId === item.id || !this.permissionsReady
+                }
+                @click=${() => this.approveFromRow(item)}
+              >
+                Approve
+              </sl-button>`
+        }
         <sl-button
           class="row-deny"
           size="small"
@@ -1263,7 +1271,7 @@ export class AttentionView extends AuthedElement {
           Deny
         </sl-button>
         <sl-button class="row-action" size="small" href=${item.href}>
-          Details
+          ${changed ? 'Review changes' : 'Details'}
         </sl-button>
       `;
     }
@@ -1846,7 +1854,10 @@ export class AttentionView extends AuthedElement {
     if (!approval || !this.permissionsReady) return;
     this.busyItemId = item.id;
     try {
-      await approveRequest(approval.id);
+      await approveRequest(approval.id, {
+        arguments_version: this.approvals.find(({ id }) => id === approval.id)
+          ?.arguments_version,
+      });
       this.resolvedApprovalIds.add(approval.id);
       this.approvals = this.approvals.filter(
         (request) => request.id !== approval.id
@@ -2675,6 +2686,14 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
               title=${item.at ? formatLocalDateTime(item.at) : nothing}
               >${visibleLine(item.detail)}${firstSeen ? html` · First seen <time datetime=${firstSeen} title=${firstSeen}>${formatRelativeTime(firstSeen)}</time>` : nothing}${this.renderExpiry(item)}</span
             >
+            ${
+              item.approval?.changes?.length
+                ? html`<argument-changes
+                    .changes=${item.approval.changes}
+                    .history=${item.approval.history ?? []}
+                  ></argument-changes>`
+                : nothing
+            }
             ${
               // Deciding here means deciding without opening the request, so
               // the row names the agent, the key, the session and the run.

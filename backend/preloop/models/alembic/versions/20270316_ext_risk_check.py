@@ -5,7 +5,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 
 revision = "20270316_ext_risk_check"
-down_revision = "20270314_ext_changed_at"
+down_revision = "20270316_argument_edits"
 branch_labels = None
 depends_on = None
 

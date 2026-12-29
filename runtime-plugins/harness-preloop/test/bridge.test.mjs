@@ -181,3 +181,25 @@ test("new-session requests cannot be redirected into an active conversation", as
   );
   assert.equal(called, false);
 });
+
+test("a host that cannot replace input never runs a changed call", async () => {
+  let asked;
+  const bridge = new Bridge(config, {
+    fetchImpl: async (_url, init) => {
+      asked = JSON.parse(init.body);
+      return {
+        ok: true,
+        json: async () => ({
+          decision: "allow",
+          can_replace_input: true,
+          updated_input: { command: "ls" },
+        }),
+      };
+    },
+  });
+  const input = { command: "make deploy" };
+  const result = await bridge.check("bash", input, "session-a");
+  assert.equal(result.decision, "deny");
+  assert.equal("accepts_updated_input" in asked, false);
+  assert.deepEqual(input, { command: "make deploy" });
+});

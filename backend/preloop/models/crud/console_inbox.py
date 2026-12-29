@@ -752,6 +752,9 @@ def request_revision(row: models.ApprovalRequest) -> str:
     if row.awaiting_poll and row.status == "approved":
         # The row reads differently once the call has run.
         revision += ":poll"
+    if row.argument_edits:
+        # Other arguments than the ones a person saw.
+        revision += f":edit{len(row.argument_edits)}"
     return revision
 
 
@@ -1117,6 +1120,19 @@ def _approval_entry(
         "tool_source": tool_source,
         "server": row.server_name,
         "arguments": arguments,
+        # Which arguments these are, and how they differ from the agent's.
+        "arguments_version": row.arguments_version,
+        "argument_changes": row.argument_changes,
+        "argument_history": [
+            {
+                **edit,
+                "by": edit["by"] if voters is not None else None,
+                "by_name": edit["by_name"] if voters is not None else None,
+            }
+            for edit in row.argument_history
+        ],
+        "can_edit": can_approve and not for_others and row.can_edit_arguments,
+        "edit_refusal": row.edit_refusal,
         "can_approve": can_approve and not for_others,
         "for_others": for_others,
         "high_risk": destructive or names_danger(row.tool_name, arguments),

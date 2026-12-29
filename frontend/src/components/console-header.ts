@@ -51,6 +51,7 @@ import {
   approvalDetailUrl,
   hasExternalDecision,
   isApprovalQuestion,
+  hasChangedArguments,
   requestNeedsForm,
 } from '../actions/approval-actions';
 import type { ApprovalRequest } from '../types';
@@ -1312,13 +1313,14 @@ export class ConsoleHeader extends LitElement {
   ) {
     event.stopPropagation();
     this._processingApproval = approvalId;
+    const seen = this._pendingApprovals.find(({ id }) => id === approvalId);
     try {
-      const response =
-        selectedOption === undefined
-          ? await api.approveRequest(approvalId)
-          : await api.approveRequest(approvalId, {
-              selected_option: selectedOption,
-            });
+      const response = await api.approveRequest(approvalId, {
+        arguments_version: seen?.arguments_version,
+        ...(selectedOption !== undefined && {
+          selected_option: selectedOption,
+        }),
+      });
       if (response?.status !== 'pending') this.markApprovalResolved(approvalId);
       else this.refreshPendingApprovals();
     } catch (error) {
@@ -2129,6 +2131,8 @@ export class ConsoleHeader extends LitElement {
         }
       `;
     }
+    if (hasChangedArguments(approval))
+      return html`<a href=${approvalDetailUrl(approval)}>Review changes</a>`;
     return html`
       <sl-button
         size="small"

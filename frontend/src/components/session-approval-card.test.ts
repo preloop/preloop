@@ -50,6 +50,47 @@ describe('inline session decisions', () => {
       ></session-approval-card>`
     );
   }
+  it('shows what an approver changed before it approves that version', async () => {
+    const el = await mount(
+      request({
+        tool_args: { amount: 80 },
+        arguments_version: 1,
+        argument_changes: [
+          {
+            name: 'amount',
+            before: 120,
+            after: 80,
+            added: false,
+            removed: false,
+          },
+        ],
+        argument_history: [
+          {
+            version: 1,
+            at: '2026-10-02T10:01:00Z',
+            by: 'user-1',
+            by_name: 'Jane Doe',
+            channel: 'console',
+            sent_to_other_approvers: false,
+            changes: [],
+          },
+        ],
+      })
+    );
+    const changes = el.shadowRoot!.querySelector('argument-changes')!;
+    const text = changes.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('Jane Doe changed amount');
+    expect(text).to.contain('The agent sent120');
+    expect(text).to.contain('Changed to80');
+    fetchStub.resolves(json(request({ status: 'approved' })));
+    el.shadowRoot!.querySelector<HTMLElement>(
+      'sl-button[variant="success"]'
+    )!.click();
+    await waitUntil(() => fetchStub.called);
+    expect(
+      JSON.parse(fetchStub.firstCall.args[1].body).arguments_version
+    ).to.equal(1);
+  });
   it('says that the agent has gone instead of showing a live countdown', async () => {
     const el = await mount(
       request({

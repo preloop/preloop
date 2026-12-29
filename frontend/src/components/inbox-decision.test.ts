@@ -31,6 +31,7 @@ import {
   type ApprovalEvidence,
 } from './inbox-decision';
 import './inbox-decision';
+import { dropDraft, hasDraft } from './argument-editor';
 import {
   keepRefusal,
   putAwayRefusal,
@@ -2086,6 +2087,281 @@ describe('inbox-decision', () => {
           await setViewport({ width: 1280, height: 900 });
         }
       });
+  });
+
+  describe('correcting a call before approving it', () => {
+    const changedForm = {
+      request_id: 'req-1',
+      arguments_version: 2,
+      arguments: { to: 'all@example.com', amount: 240 },
+      schema: {
+        type: 'object',
+        properties: { to: { type: 'string' }, amount: { type: 'number' } },
+        required: ['to', 'amount'],
+      },
+    };
+    const editable = (extra: Record<string, unknown> = {}) =>
+      row({
+        can_edit: true,
+        arguments_version: 2,
+        arguments: { to: 'all@example.com', amount: 240 },
+        ...extra,
+      });
+    let form = changedForm;
+
+    beforeEach(() => {
+      form = changedForm;
+      fetchStub.callsFake(async (input, init) => {
+        const url = String(input);
+        if (url.includes('/console/inbox/count'))
+          return json({ waiting: 2, decided: 0, mine: 0, by_kind: {} });
+        if (url.endsWith('/edit-form')) return json(form);
+        if (init?.method === 'POST') {
+          posts.push({ url, body: JSON.parse(String(init.body)) });
+          return answer();
+        }
+        return json({});
+      });
+    });
+    afterEach(() => dropDraft('req-1'));
+
+    const editor = (el: InboxDecision) =>
+      el.shadowRoot!.querySelector('argument-editor')!;
+    const field = (el: InboxDecision, name: string) =>
+      editor(el).shadowRoot!.querySelector<HTMLInputElement>(
+        `[data-argument="${name}"]`
+      )!;
+    const edit = async (value: InboxRow = editable()) => {
+      const el = await mount(value);
+      button(el, 'Edit').click();
+      await waitUntil(() => editor(el) && field(el, 'to'));
+      return el;
+    };
+    const type = async (el: InboxDecision, name: string, text: string) => {
+      field(el, name).value = text;
+      field(el, name).dispatchEvent(new Event('input'));
+      await el.updateComplete;
+    };
+
+    it('sends the changes with the version on screen, and says so', async () => {
+      const el = await edit();
+      await waitUntil(
+        () => editor(el).shadowRoot!.activeElement === field(el, 'to'),
+        'the first field has no focus'
+      );
+      expect(button(el, 'Approve')).to.exist;
+      await type(el, 'to', 'jane@example.com');
+      expect(button(el, 'Approve')).to.equal(undefined);
+      let said = '';
+      el.addEventListener('inbox-decided', (event) => {
+        said = (event as CustomEvent).detail.text;
+      });
+      button(el, 'Approve with changes').click();
+      await waitUntil(() => said);
+      expect(posts).to.have.length(1);
+      expect(posts[0].url).to.contain('/req-1/approve');
+      expect(posts[0].body).to.deep.include({
+        arguments_version: 2,
+        edited_arguments: { to: 'jane@example.com' },
+      });
+      expect(said).to.contain('with changes');
+      expect(hasDraft('req-1')).to.equal(false);
+    });
+
+    it('sends the version with a plain approval and never with a denial', async () => {
+      const el = await mount(editable());
+      button(el, 'Approve').click();
+      await waitUntil(() => posts.length);
+      expect(posts[0].body.arguments_version).to.equal(2);
+      expect(posts[0].body).not.to.have.property('edited_arguments');
+      const second = await mount(editable());
+      button(second, 'Deny').click();
+      await waitUntil(() => posts.length > 1);
+      expect(posts[1].body).not.to.have.property('arguments_version');
+    });
+
+    it('can be undone, and then still has what was typed', async () => {
+      setUndoWindowForTest(5000);
+      const el = await edit();
+      await type(el, 'to', 'jane@example.com');
+      button(el, 'Approve with changes').click();
+      await waitUntil(() => button(el, 'Undo'));
+      expect(field(el, 'to').disabled).to.equal(true);
+      button(el, 'Undo').click();
+      await waitUntil(() => button(el, 'Approve with changes'));
+      expect(posts).to.have.length(0);
+      expect(field(el, 'to').disabled).to.equal(false);
+      expect(field(el, 'to').value).to.equal('jane@example.com');
+    });
+
+    it('sends nothing with a value that cannot be read', async () => {
+      const el = await edit();
+      await type(el, 'amount', 'a lot');
+      button(el, 'Approve with changes').click();
+      await waitUntil(() => el.shadowRoot!.querySelector('[role="alert"]'));
+      expect(posts).to.have.length(0);
+      expect(button(el, 'Approve with changes')).to.exist;
+      // The block with the buttons stays in view over a long form.
+      const alert = el.shadowRoot!.querySelector('[role="alert"]')!;
+      expect(alert.parentElement!.className).to.equal('decision');
+      expect(el.shadowRoot!.querySelectorAll('[role="alert"]')).to.have.length(
+        1
+      );
+    });
+
+    it('names the changes over the button, not the values of the agent', async () => {
+      const el = await edit();
+      await type(el, 'to', 'jane@example.com');
+      await waitUntil(() => button(el, 'Approve with changes'));
+      expect(
+        el
+          .shadowRoot!.querySelector('.decision .call')!
+          .textContent!.replace(/\s+/g, ' ')
+          .trim()
+      ).to.match(/, with your changes to to$/);
+    });
+
+    it('keeps the text after a rule or another person refuses the change', async () => {
+      putAwayRefusal('approval:req-1');
+      const el = await edit();
+      await type(el, 'to', 'jane@example.com');
+      answer = async () =>
+        json(
+          {
+            detail: 'The rules deny the changed call: No outside mail.',
+            code: 'denied_by_rule',
+          },
+          422
+        );
+      button(el, 'Approve with changes').click();
+      const alert = () =>
+        el.shadowRoot!.querySelector('[role="alert"]')?.textContent ?? '';
+      await waitUntil(() => alert().includes('No outside mail'));
+      expect(field(el, 'to').value).to.equal('jane@example.com');
+
+      form = {
+        ...changedForm,
+        arguments_version: 3,
+        arguments: { to: 'max@example.com', amount: 240 },
+      };
+      answer = async () =>
+        json(
+          {
+            detail: 'Max Doe changed the arguments of this request (to).',
+            code: 'arguments_changed',
+          },
+          409
+        );
+      button(el, 'Approve with changes').click();
+      await waitUntil(() =>
+        editor(el).shadowRoot!.textContent!.includes('Your text is kept')
+      );
+      expect(refusedDecisions()).to.have.length(0);
+      expect(field(el, 'to').value).to.equal('jane@example.com');
+      answer = async () => json({ id: 'req-1', status: 'approved' });
+      button(el, 'Approve with changes').click();
+      await waitUntil(() => posts.length === 3);
+      expect(posts[2].body.arguments_version).to.equal(3);
+    });
+
+    it('keeps an unsent change in view once somebody else decided', async () => {
+      const el = await edit();
+      await type(el, 'to', 'jane@example.com');
+      el.row = {
+        ...editable({ status: 'declined' }),
+        state: 'decided',
+        decided_at: new Date().toISOString(),
+      };
+      await el.updateComplete;
+      expect(field(el, 'to').readOnly).to.equal(true);
+      expect(editor(el).shadowRoot!.textContent).to.contain(
+        'They were not sent'
+      );
+    });
+
+    it('never approves the original from a closed row while a change waits', async () => {
+      const open = await edit();
+      await type(open, 'to', 'jane@example.com');
+      open.remove();
+      const bar = await fixture<InboxDecision>(
+        html`<inbox-decision bar .row=${editable()}></inbox-decision>`
+      );
+      expect(button(bar, 'Approve')).to.equal(undefined);
+      let asked = 0;
+      bar.addEventListener('inbox-review', () => asked++);
+      await bar.decide(true);
+      expect(asked).to.equal(1);
+      expect(posts).to.have.length(0);
+      const again = await mount(editable());
+      await waitUntil(() => editor(again) && field(again, 'to'));
+      expect(field(again, 'to').value).to.equal('jane@example.com');
+      await waitUntil(() => button(again, 'Approve with changes'));
+    });
+
+    it('says why a call cannot be edited', async () => {
+      const el = await mount(
+        row({
+          can_edit: false,
+          edit_refusal: 'Some arguments are redacted.',
+        })
+      );
+      expect(button(el, 'Edit')).to.equal(undefined);
+      expect(
+        el.shadowRoot!.querySelector('[data-no-edit]')!.textContent
+      ).to.contain('Some arguments are redacted.');
+    });
+
+    it('shows other approvers what somebody changed, before they approve', async () => {
+      const value = editable({
+        argument_changes: [{ name: 'amount', before: 24000, after: 240 }],
+        argument_history: [
+          {
+            version: 1,
+            by_name: 'Jane Doe',
+            at: new Date().toISOString(),
+            changes: [{ name: 'amount', before: 24000, after: 240 }],
+          },
+        ],
+      });
+      expect(requestLine(value)).to.contain('Jane Doe changed amount');
+      expect(
+        mustReview(value.evidence as unknown as ApprovalEvidence)
+      ).to.equal(true);
+      const el = await mount(value);
+      const changes = el.shadowRoot!.querySelector('argument-changes')!;
+      await changes.updateComplete;
+      expect(changes.shadowRoot!.textContent).to.contain('24000');
+    });
+
+    it('says who decides next when the change needs others', async () => {
+      answer = async () =>
+        json({
+          id: 'req-1',
+          status: 'pending',
+          argument_history: [
+            { version: 3, sent_to_other_approvers: true, changes: [] },
+          ],
+        });
+      const el = await edit();
+      await type(el, 'to', 'jane@example.com');
+      button(el, 'Approve with changes').click();
+      await waitUntil(() =>
+        el.shadowRoot!.textContent!.includes('other approvers')
+      );
+    });
+
+    it('fits the actions on a phone', async () => {
+      await setViewport({ width: 390, height: 844 });
+      try {
+        const el = await edit();
+        await type(el, 'to', 'jane@example.com');
+        expect(document.documentElement.scrollWidth).to.be.at.most(390);
+        for (const target of buttons(el))
+          expect(target.getBoundingClientRect().height).to.be.at.least(44);
+      } finally {
+        await setViewport({ width: 1280, height: 900 });
+      }
+    });
   });
 
   describe('compact touch targets', () => {

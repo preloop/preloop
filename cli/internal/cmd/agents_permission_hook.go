@@ -129,6 +129,9 @@ type permissionCheckRequest struct {
 	// AcceptsLocalPrompt says a person sits at the agent and this CLI can put
 	// an unanswered call to the agent's own prompt (acceptsLocalPrompt).
 	AcceptsLocalPrompt bool `json:"accepts_local_prompt,omitempty"`
+	// AcceptsUpdatedInput says this answer can replace the input of this call,
+	// so a person may correct it before approving (acceptsUpdatedInput).
+	AcceptsUpdatedInput bool `json:"accepts_updated_input,omitempty"`
 	// ExtensionContentHash is the inventory hash of the skill, command or
 	// subagent a Claude Code call invokes, resolved on this device. With
 	// runtime denial on, Preloop denies an approved definition whose hash was
@@ -170,6 +173,10 @@ type permissionCheckResponse struct {
 	// PromptAnsweredBy says what the account's setting let answer Claude Code's
 	// own prompt instead of a person; empty for every other decision.
 	PromptAnsweredBy string `json:"prompt_answered_by,omitempty"`
+	// UpdatedInput is the complete input to run instead of the reported one,
+	// kept as text so that no number is rounded.
+	UpdatedInput        json.RawMessage `json:"updated_input,omitempty"`
+	ArgumentChangesNote string          `json:"argument_changes_note,omitempty"`
 }
 
 // approvalOutcome is the Preloop decision, separate from the native tool result.
@@ -183,6 +190,17 @@ type approvalOutcome struct {
 	WaitedSeconds      *int   `json:"waited_seconds,omitempty"`
 	Comment            string `json:"comment,omitempty"`
 	Reason             string `json:"reason,omitempty"`
+	// ChangedArguments is set when a person corrected the call: these values
+	// were approved, and the call the agent sent was not.
+	ChangedArguments   []changedArgument `json:"changed_arguments,omitempty"`
+	ArgumentsChangedBy string            `json:"arguments_changed_by,omitempty"`
+}
+
+// changedArgument is one corrected argument of an approved call.
+type changedArgument struct {
+	Name    string          `json:"name"`
+	Value   json.RawMessage `json:"value,omitempty"`
+	Removed bool            `json:"removed,omitempty"`
 }
 
 // hookDecision is the normalized outcome the adapter maps into each agent's
@@ -192,6 +210,9 @@ type approvalOutcome struct {
 // nobody answered on an account that never chose what that means.
 type hookDecision struct {
 	UpdatedInput map[string]interface{}
+	// InputChanged says a person corrected the call. UpdatedInput is then what
+	// was approved, and the answer must never allow without it.
+	InputChanged bool
 	Behavior     string // "allow", "deny", or "ask"
 	Reason       string
 	// OperatorNote is the rendered operator-note block this response carries
@@ -351,7 +372,7 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 		if subscriptionNotice != "" {
 			decision.SystemMessage = strings.TrimSpace(decision.SystemMessage + " " + subscriptionNotice)
 		}
-		if decision.Behavior == "allow" || decision.Behavior == hookBehaviorPass {
+		if !decision.InputChanged && (decision.Behavior == "allow" || decision.Behavior == hookBehaviorPass) {
 			decision.UpdatedInput = callerLineageInput(eventRaw)
 		}
 		event := hookEventNameForOperatorNotes(source, hookEvent, eventRaw)
@@ -420,8 +441,13 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 			return writeDecision(failureDecision(source, false, "hook event does not match installed handler"))
 		}
 		// The installed handler fixes the phase even if an event omits its name.
-		event["hook_event_name"] = expected
-		raw, err = json.Marshal(event)
+		// Everything else keeps its exact text: decoding would round long numbers.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return writeDecision(failureDecision(source, false, "invalid hook event JSON"))
+		}
+		fields["hook_event_name"] = json.RawMessage(strconv.Quote(expected))
+		raw, err = json.Marshal(fields)
 		if err != nil {
 			return writeDecision(failureDecision(source, false, "invalid hook event"))
 		}
@@ -561,9 +587,10 @@ func (route permissionRoute) resolvePermissionDecision(source string, raw []byte
 		attachClaudeDefinitionHash(&req)
 	}
 	req.ApprovalRequestID = newApprovalRequestID()
-	if route.pinned == nil {
-		var event map[string]interface{}
-		if json.Unmarshal(raw, &event) == nil {
+	var event map[string]interface{}
+	if json.Unmarshal(raw, &event) == nil {
+		req.AcceptsUpdatedInput = acceptsUpdatedInput(source, event, req)
+		if route.pinned == nil {
 			req.AcceptsLocalPrompt = acceptsLocalPrompt(source, event)
 		}
 	}
@@ -577,7 +604,7 @@ func (route permissionRoute) resolvePermissionDecision(source string, raw []byte
 	}
 	resp, err := callPermissionCheckWithTLS(baseURL, cred.Token, req, deadline, route.tlsTimeout)
 	if err != nil && errors.Is(err, errPermissionWaitExpired) && req.ApprovalRequestID != "" {
-		decision, askLocally := hookDeadlineDecision(baseURL, cred.Token, req.ApprovalRequestID, deadline)
+		decision, askLocally := hookDeadlineDecision(baseURL, cred.Token, req, raw, deadline)
 		if askLocally && req.AcceptsLocalPrompt {
 			return handedBackDecision(source, raw)
 		}
@@ -628,7 +655,7 @@ func (route permissionRoute) resolvePermissionDecision(source string, raw []byte
 	if resp.OperatorNote != nil {
 		note = strings.TrimSpace(*resp.OperatorNote)
 	}
-	return hookDecision{
+	return withChangedInput(hookDecision{
 		Behavior:        behavior,
 		Reason:          reason,
 		OperatorNote:    note,
@@ -636,7 +663,7 @@ func (route permissionRoute) resolvePermissionDecision(source string, raw []byte
 		ApprovalOutcome: resp.ApprovalOutcome,
 		Parked:          resp.Parked,
 		ReviewURL:       strings.TrimSpace(resp.ReviewURL),
-	}
+	}, raw, req.AcceptsUpdatedInput, resp.UpdatedInput, resp.ArgumentChangesNote)
 }
 
 // approvalWaitNoticeDelay is how long a permission check may take before the
@@ -727,7 +754,8 @@ var approvalExpireTimeout = 5 * time.Second
 // timeout. A decision that landed just before the expire still wins. The
 // second result is true when the server leaves the expired call to the agent's
 // own prompt.
-func hookDeadlineDecision(baseURL, token, approvalID string, deadline time.Duration) (hookDecision, bool) {
+func hookDeadlineDecision(baseURL, token string, req permissionCheckRequest, raw []byte, deadline time.Duration) (hookDecision, bool) {
+	approvalID := req.ApprovalRequestID
 	base := strings.TrimRight(baseURL, "/")
 	waited := int((deadline - permissionCheckHTTPHeadroom) / time.Second)
 	if waited < 0 {
@@ -736,7 +764,7 @@ func hookDeadlineDecision(baseURL, token, approvalID string, deadline time.Durat
 	if waited > maxApprovalWorkflowTimeoutSeconds {
 		waited = maxApprovalWorkflowTimeoutSeconds
 	}
-	expired := expireApprovalOnServer(base, token, approvalID, waited, "")
+	expired := expireApprovalOnServer(base, token, approvalID, waited, "", req.AcceptsUpdatedInput)
 	switch expired.Status {
 	case "approved", "declined":
 		// Answered just before the expiry: the decision wins.
@@ -747,7 +775,10 @@ func hookDeadlineDecision(baseURL, token, approvalID string, deadline time.Durat
 			reason = firstNonEmptyString(strings.TrimSpace(expired.Comment), "Approved via Preloop.")
 		}
 		resp := permissionCheckResponse{Decision: behavior, Reason: strings.TrimSpace(expired.Comment), DecidedBy: expired.DecidedBy}
-		return hookDecision{Behavior: behavior, Reason: reason, SystemMessage: approvalDecidedMessage(behavior, resp), ApprovalOutcome: expired.ApprovalOutcome}, false
+		return withChangedInput(
+			hookDecision{Behavior: behavior, Reason: reason, SystemMessage: approvalDecidedMessage(behavior, resp), ApprovalOutcome: expired.ApprovalOutcome},
+			raw, req.AcceptsUpdatedInput, expired.UpdatedInput, expired.ArgumentChangesNote,
+		), false
 	}
 	short := approvalID
 	if len(short) > 8 {
@@ -774,13 +805,19 @@ type approvalExpireResult struct {
 	DecidedBy       string           `json:"decided_by"`
 	AskLocally      bool             `json:"ask_locally,omitempty"`
 	ApprovalOutcome *approvalOutcome `json:"approval_outcome,omitempty"`
+	// UpdatedInput is set when the decision that landed first corrected the call.
+	UpdatedInput        json.RawMessage `json:"updated_input,omitempty"`
+	ArgumentChangesNote string          `json:"argument_changes_note,omitempty"`
 }
 
 // expireApprovalOnServer posts the expiry and returns the approval afterwards
 // (status "expired", or the decision that landed first). Errors return a
 // zero result.
-func expireApprovalOnServer(baseURL, token, approvalID string, waitedSeconds int, toolUseID string) approvalExpireResult {
+func expireApprovalOnServer(baseURL, token, approvalID string, waitedSeconds int, toolUseID string, acceptsUpdatedInput bool) approvalExpireResult {
 	fields := map[string]interface{}{"reason": "hook_deadline", "waited_seconds": waitedSeconds}
+	if acceptsUpdatedInput {
+		fields["accepts_updated_input"] = true
+	}
 	if toolUseID != "" && len(toolUseID) <= 200 {
 		fields["tool_use_id"] = toolUseID // ignored by older servers
 	}
@@ -802,7 +839,8 @@ func expireApprovalOnServer(baseURL, token, approvalID string, waitedSeconds int
 		return approvalExpireResult{}
 	}
 	var decoded approvalExpireResult
-	if json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&decoded) != nil {
+	// A corrected call carries its complete input, for example a whole file.
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<26)).Decode(&decoded) != nil {
 		return approvalExpireResult{}
 	}
 	return decoded
@@ -1332,6 +1370,8 @@ func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckReques
 		"approval_outcome":     &decoded.ApprovalOutcome,
 		"reason_code":          &decoded.ReasonCode,
 		"prompt_answered_by":   &decoded.PromptAnsweredBy,
+
+		"updated_input": &decoded.UpdatedInput, "argument_changes_note": &decoded.ArgumentChangesNote,
 	}
 	for name, destination := range destinations {
 		raw, present := fields[name]
@@ -1381,6 +1421,10 @@ func writeCodexPreToolUseDecision(out io.Writer, decision hookDecision) error {
 		if decision.UpdatedInput != nil {
 			specific["updatedInput"] = decision.UpdatedInput
 		}
+		if decision.InputChanged {
+			// Codex takes a new input only together with an allow.
+			specific["permissionDecision"] = "allow"
+		}
 	}
 	if decision.SystemMessage != "" {
 		payload["systemMessage"] = decision.SystemMessage
@@ -1405,8 +1449,14 @@ func writeHookDecision(out io.Writer, source string, decision hookDecision) erro
 				payload["hookSpecificOutput"] = specific
 			}
 			specific["updatedInput"] = decision.UpdatedInput
+		} else if source == permissionSourceCursor && decision.InputChanged {
+			payload["updated_input"] = decision.UpdatedInput
 		} else if source == permissionSourceCursor {
 			payload["updatedInput"] = decision.UpdatedInput
+		} else if source == permissionSourceDevinCLI && decision.InputChanged {
+			payload["hookSpecificOutput"] = map[string]interface{}{
+				"hookEventName": "PreToolUse", "updatedInput": decision.UpdatedInput,
+			}
 		}
 	}
 	data, err := json.Marshal(payload)

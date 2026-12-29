@@ -61,6 +61,8 @@ def audit_rows_batch(
         or_(
             table.details.has_key("tool_args"),  # type: ignore[attr-defined]
             table.details.has_key("result_preview"),  # type: ignore[attr-defined]
+            table.details.has_key("argument_edits"),  # type: ignore[attr-defined]
+            table.details.has_key("argument_edit"),  # type: ignore[attr-defined]
         ),
     )
     if exclude_actions:

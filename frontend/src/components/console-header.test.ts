@@ -1,3 +1,4 @@
+import { render } from 'lit';
 /**
  * Accessibility contract for the console header's user menu trigger.
  *
@@ -535,6 +536,32 @@ describe('console-header in the new frame', () => {
     } finally {
       setConsoleSession(null);
     }
+  });
+
+  it('links a changed call to the page that shows both versions', async () => {
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header new-frame .canDecide=${true}></console-header>`
+    );
+    const actions = (extra: object) => {
+      const box = document.createElement('div');
+      render(
+        (el as any).renderApprovalActions({
+          id: 'one',
+          tool_name: 'create_refund',
+          status: 'pending',
+          ...extra,
+        }),
+        box
+      );
+      return box;
+    };
+    expect(actions({}).querySelector('sl-button')).to.exist;
+    const changed = actions({ argument_changes: [{ name: 'amount' }] });
+    expect(changed.querySelector('sl-button')).to.not.exist;
+    expect(changed.querySelector('a')!.getAttribute('href')).to.contain(
+      '/console/approval/one'
+    );
+    expect(changed.textContent!.trim()).to.equal('Review changes');
   });
 
   it('reviews waiting decisions on demand in place and refreshes the total after a vote', async () => {

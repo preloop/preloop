@@ -56,6 +56,7 @@ import {
   getAgentGovernance,
   createRunnerFlowGrant,
   revokeRunnerFlowGrant,
+  getApprovalRequest,
   getUserProfile,
   hasPermission,
   permissionErrorFromResponse,
@@ -123,6 +124,17 @@ import '../../components/runner-flow-approval-context';
 import '../../components/attribution-line';
 import '../../components/repository-chip';
 import '../../components/args-diff';
+import '../../components/argument-changes';
+import '../../components/argument-editor';
+import {
+  dropDraft,
+  hasDraft,
+  isEditRefusal,
+  type ArgumentCorrection,
+  type ArgumentEditDetail,
+  type ArgumentEditor,
+} from '../../components/argument-editor';
+import { namesInWords } from '../../utils/argument-edit';
 import '../../components/bounded-content';
 import {
   hiddenLinesText,
@@ -184,6 +196,13 @@ export class ApprovalView extends AuthedElement {
   }
 
   private stopHeld?: () => void;
+
+  /** The arguments are open as fields. */
+  @state() private editing = false;
+  /** How many of them this person changed. */
+  @state() private changedArguments = 0;
+  /** Why a correction was not accepted. The request still waits. */
+  @state() private editError = '';
 
   /** An approval of the shown request that was not sent yet. */
   private get undoable(): boolean {
@@ -1140,6 +1159,9 @@ export class ApprovalView extends AuthedElement {
     this.reconciliationRequired = false;
     this.reconciling = false;
     this.comment = '';
+    this.editing = hasDraft(this.requestId);
+    this.changedArguments = 0;
+    this.editError = '';
     this.readinessIssues = 0;
     this.submitting = false;
     this.requesterCredentialError = false;
@@ -1414,6 +1436,17 @@ export class ApprovalView extends AuthedElement {
     if (options.answer) {
       body.answer = options.answer;
     }
+    const corrected = options.edited_arguments ? options : null;
+    if (action === 'approve') {
+      const version =
+        corrected?.arguments_version ?? this.approvalRequest.arguments_version;
+      if (version != null) body.arguments_version = version;
+      if (corrected) {
+        body.edited_arguments = corrected.edited_arguments;
+        body.removed_arguments = corrected.removed_arguments;
+      }
+    }
+    this.editError = '';
 
     // Public-token rendering (viewer outside the account): the decision goes
     // through the token endpoint, which authorizes exactly this request.
@@ -1431,6 +1464,9 @@ export class ApprovalView extends AuthedElement {
               action: action === 'approve' ? 'approve' : 'decline',
               comment: options.comment || null,
               ...(options.answer ? { answer: options.answer } : {}),
+              ...(body.arguments_version != null
+                ? { arguments_version: body.arguments_version }
+                : {}),
             }),
           }
         );
@@ -1544,6 +1580,20 @@ export class ApprovalView extends AuthedElement {
             );
           return;
         }
+        if (isEditRefusal(error)) {
+          // Nothing was decided, and what this person typed stays.
+          const message = this.decisionErrorMessage(error, action);
+          this.editError = message;
+          if (!this.editing) showToast(message, 'warning');
+          this.editor?.refused({ ...error, message });
+          await this.rereadRequest();
+          await this.updateComplete;
+          // Approve is in the header, and a long form hides the end of itself.
+          this.renderRoot
+            .querySelector('.decision-error')
+            ?.scrollIntoView({ block: 'nearest' });
+          return;
+        }
         if (
           this.canDecide &&
           response.status === 403 &&
@@ -1574,6 +1624,9 @@ export class ApprovalView extends AuthedElement {
       if (generation !== this.requestGeneration || requestId !== this.requestId)
         return;
       const decided = this.approvalRequest;
+      if (corrected) dropDraft(requestId);
+      this.editing = false;
+      this.changedArguments = 0;
       this.approvalRequest = updated;
       if (!this.isLive) this.heldContent = null;
       this.comment = '';
@@ -1581,9 +1634,16 @@ export class ApprovalView extends AuthedElement {
       showToast(
         action === 'decline' && updated.status === 'pending'
           ? pendingDeclineMessage(updated)
-          : this.decidedMessage(updated, successMessage),
+          : corrected && updated.status === 'pending'
+            ? updated.argument_history?.slice(-1)[0]?.sent_to_other_approvers
+              ? 'Your changes are saved. The rules ask other approvers about the changed call, so it waits for them.'
+              : 'Your changes and your approval are recorded. Waiting on others.'
+            : this.decidedMessage(updated, successMessage),
         action === 'approve' ? 'success' : 'neutral'
       );
+      // A changed call never becomes a standing rule.
+      if (corrected || decided.argument_changes?.length)
+        this.alwaysAllow = this.alwaysAllowFlow = false;
       // The standing rule is written only after the decision landed: a
       // failed approve must not leave a rule behind.
       if (action === 'approve' && this.alwaysAllow && decided) {
@@ -1757,7 +1817,103 @@ export class ApprovalView extends AuthedElement {
     return this.decisionForm ?? inQuestion ?? null;
   }
 
+  private get editor(): ArgumentEditor | null {
+    return this.renderRoot.querySelector('argument-editor');
+  }
+
+  /** Whether the call on this page is not, or will not be, the agent's own. */
+  private get isCorrected(): boolean {
+    return (
+      (this.editing && this.changedArguments > 0) ||
+      !!this.approvalRequest?.argument_changes?.length
+    );
+  }
+
+  private async editArguments(): Promise<void> {
+    this.editing = true;
+    this.editError = '';
+    await this.updateComplete;
+    await this.editor?.focusFirst();
+  }
+
+  /** Edit, beside Approve, on a call this person can correct. */
+  private renderEditButton(slot?: string, size?: 'small') {
+    return this.approvalRequest?.can_edit_arguments &&
+      !this.publicOnly &&
+      !this.editing
+      ? html`<sl-button
+          slot=${slot ?? nothing}
+          size=${size ?? 'medium'}
+          class="edit"
+          aria-label="Edit the arguments"
+          ?disabled=${this.submitting}
+          @click=${() => void this.editArguments()}
+          >Edit</sl-button
+        >`
+      : nothing;
+  }
+
+  private get approveLabel(): string {
+    return this.editing && this.changedArguments
+      ? 'Approve with changes'
+      : 'Approve';
+  }
+
+  /** The fields, or why there are none. */
+  private renderEditor(request: ApprovalRequest) {
+    if (this.publicOnly || this.isQuestion) return nothing;
+    const late = !isUnexpiredPendingRequest(request, this.nowMs);
+    if (late ? !hasDraft(request.id) : !this.editing)
+      return late || request.can_edit_arguments || !request.edit_refusal
+        ? nothing
+        : html`<p class="case-note" data-testid="no-edit">
+            ${request.edit_refusal}
+          </p>`;
+    return html`<argument-editor
+        request-id=${request.id}
+        .version=${request.arguments_version ?? 0}
+        ?disabled=${this.submitting || this.undoable}
+        ?late=${late}
+        @argument-edit=${(event: CustomEvent<ArgumentEditDetail>) => {
+          this.changedArguments = event.detail.changed;
+          this.editError = '';
+        }}
+        @argument-edit-close=${() => {
+          this.editing = false;
+          this.changedArguments = 0;
+          void this.updateComplete.then(() =>
+            this.renderRoot
+              .querySelector<HTMLElement>('sl-button.edit')
+              ?.focus()
+          );
+        }}
+      ></argument-editor>
+      ${this.editError ? html`<p class="decision-error" role="alert">${this.editError}</p>` : nothing}`;
+  }
+
+  /** Read the request again after a refusal, and keep the page as it is. */
+  private async rereadRequest(): Promise<void> {
+    const generation = this.requestGeneration;
+    const requestId = this.requestId;
+    try {
+      const data = await getApprovalRequest(requestId);
+      if (generation === this.requestGeneration && requestId === this.requestId)
+        this.approvalRequest = normalizeApprovalRequest(data);
+    } catch {
+      // The refusal said what happened. The editor reads the values itself.
+    }
+  }
+
   private async handleApprove() {
+    let correction: ArgumentCorrection | null = null;
+    if (this.editing) {
+      const answer = this.editor?.correction() ?? null;
+      if (answer === false) {
+        this.editError = 'Check the marked argument, then approve.';
+        return;
+      }
+      correction = answer;
+    }
     const form = this.decisionForm;
     if (form && !form.validate()) {
       // Approving with an empty required field would record a decision the
@@ -1768,8 +1924,12 @@ export class ApprovalView extends AuthedElement {
     }
     await this.submitDecision(
       'approve',
-      { comment: this.comment, answer: form ? form.answer : null },
-      'Request approved.'
+      {
+        comment: this.comment,
+        answer: form ? form.answer : null,
+        ...correction,
+      },
+      correction ? 'Approved with changes.' : 'Request approved.'
     );
   }
 
@@ -2043,6 +2203,8 @@ export class ApprovalView extends AuthedElement {
 
   /** Classic can reuse a stored call after expiry. The case editor cannot. */
   private caseRuleStatusReason(request: ApprovalRequest): string | null {
+    if (request.arguments_version)
+      return 'An approver changed this call, so no rule can be made from it.';
     if (request.status !== 'expired' && request.status !== 'cancelled')
       return null;
     const status = request.status === 'expired' ? 'expired' : 'been cancelled';
@@ -2260,7 +2422,22 @@ export class ApprovalView extends AuthedElement {
                   </p>`
         }
       </div>
+      ${
+        request.argument_changes?.length
+          ? html`<div class="content-section">
+              <h2>Changed before approval</h2>
+              <argument-changes
+                .changes=${request.argument_changes}
+                .history=${request.argument_history ?? []}
+              ></argument-changes>
+            </div>`
+          : nothing
+      }
     `;
+    // The public page has no argument values, so it only names what changed.
+    const changedNames = this.publicOnly
+      ? ((request as { changed_arguments?: string[] }).changed_arguments ?? [])
+      : [];
     const runnerFlow = request.rule_context?.runner_flow ?? null;
     // A runner owner decides on the device, flow and harness; the ids the
     // decision binds to are for support, so they sit collapsed.
@@ -2308,12 +2485,21 @@ export class ApprovalView extends AuthedElement {
       !this.publicOnly &&
       agentWords(request.tool_args) !== null &&
       isGeneratedSummary(request.summary, calledTool(request));
+    const summaryText = visibleText(request.summary ?? '');
     const requestSummary =
-      request.summary && !isQuestion && !listed
+      (request.summary && !isQuestion && !listed) || changedNames.length
         ? html`
             <div class="content-section">
               <h2>Request</h2>
-              <div class="reasoning-text">${visibleText(request.summary)}</div>
+              <div class="reasoning-text">${summaryText}</div>
+              ${
+                changedNames.length
+                  ? html`<p data-testid="changed-names">
+                      An approver changed ${namesInWords(changedNames)} after
+                      the agent asked. Sign in to see both values.
+                    </p>`
+                  : nothing
+              }
             </div>
           `
         : '';
@@ -2661,6 +2847,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
       }
       <sl-card>${cardBody}</sl-card>
 
+      ${this.canDecide || hasDraft(request.id) ? this.renderEditor(request) : ''}
       ${this.decisionTaken ? this.renderPostDecision() : ''}
       ${
         this.reconciliationRequired
@@ -3007,7 +3194,9 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
         ?disabled=${this.submitting}
       ></sl-input>
       ${
-        this.canWriteAgentRules(request) && !askedByArgumentRule(request)
+        this.canWriteAgentRules(request) &&
+        !askedByArgumentRule(request) &&
+        !this.isCorrected
           ? html`<sl-checkbox
               class="always-allow"
               size="small"
@@ -3021,7 +3210,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
           : nothing
       }
       ${
-        this.runnerFlowGrantTarget(request)
+        this.runnerFlowGrantTarget(request) && !this.isCorrected
           ? html`<sl-checkbox
               class="always-allow always-allow-flow"
               size="small"
@@ -3166,7 +3355,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
                   ?disabled=${this.submitting}
                   @click=${this.handleDeny}
                   >Deny</sl-button
-                ><sl-button
+                >${this.renderEditButton('actions', 'small')}<sl-button
                   slot="actions"
                   size="small"
                   variant="primary"
@@ -3174,7 +3363,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
                   ?loading=${this.submitting}
                   ?disabled=${this.submitting || data?.can_approve === false}
                   @click=${this.handleApprove}
-                  >Approve</sl-button
+                  >${this.approveLabel}</sl-button
                 >`
         }`
       : data?.own_refusal && !requested && editRule
@@ -3264,9 +3453,11 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
         decidable
           ? html`<div slot="decision" class="case-decision">
               ${parts.form ? html`<div class="case-form">${parts.form}</div>` : nothing}
-              ${this.renderCaseDecision(request)}
+              ${this.renderEditor(request)}${this.renderCaseDecision(request)}
             </div>`
-          : nothing
+          : hasDraft(request.id)
+            ? html`<div slot="decision">${this.renderEditor(request)}</div>`
+            : nothing
       }
       ${
         voted && parts.isPending
@@ -3800,7 +3991,9 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
           ?disabled=${this.submitting}
         ></sl-input>
         ${
-          this.canWriteAgentRules(request) && !askedByArgumentRule(request)
+          this.canWriteAgentRules(request) &&
+          !askedByArgumentRule(request) &&
+          !this.isCorrected
             ? html`<sl-checkbox
                 class="always-allow"
                 ?checked=${this.alwaysAllow}
@@ -3813,7 +4006,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
             : ''
         }
         ${
-          this.runnerFlowGrantTarget(request)
+          this.runnerFlowGrantTarget(request) && !this.isCorrected
             ? html`<sl-checkbox
                 class="always-allow always-allow-flow"
                 ?checked=${this.alwaysAllowFlow}
@@ -3840,8 +4033,9 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
                     ?disabled=${this.submitting}
                   >
                     <sl-icon slot="prefix" name="check-circle"></sl-icon>
-                    Approve
+                    ${this.approveLabel}
                   </sl-button>
+                  ${this.renderEditButton()}
                   <sl-button
                     class="deny"
                     variant="danger"

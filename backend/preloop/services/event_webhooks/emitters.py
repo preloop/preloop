@@ -71,6 +71,7 @@ def _approval_common(request: Any) -> dict[str, Any]:
 
     Tool arguments are deliberately absent: they routinely carry the payload
     the approval exists to guard, and a webhook target is not the audit log.
+    The one exception is an argument that a person changed.
     """
     from preloop.services.approval_attribution import shared_caller
 
@@ -172,6 +173,13 @@ def approval_decided_data(request: Any) -> dict[str, Any]:
             "comment": getattr(request, "approver_comment", None),
         }
     )
+    from preloop.services.approval_edit import shown_history
+
+    if history := shown_history(request):
+        # A corrected call: what the agent sent and what was approved, with
+        # the redaction of the console. Unchanged arguments stay out.
+        data["arguments_version"] = len(history)
+        data["argument_edits"] = history
     return data
 
 

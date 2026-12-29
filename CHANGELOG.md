@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Correct a call, then approve it.** **Edit** beside Approve and Deny opens
+  the arguments of a waiting call as fields. The changed call is checked against
+  the tool's definition and against your rules again, then runs once in place of
+  the original. A stricter approval route takes the request over, and with
+  several approvers an edit starts the votes again. The agent is told which
+  arguments a person changed. The request, the audit log and the
+  `approval.decided` webhook keep both versions. It works for MCP calls and for
+  the built-in tools of Claude Code, Codex CLI, Cursor, Devin CLI, OpenCode, Pi
+  and Nanobot where their hooks can replace the input. Elsewhere the request
+  says why it cannot be edited. Also in the API and as
+  `preloop approvals approve --set name=value`. Apply the
+  `approval_argument_edits` migration.
+  See [Correct a call](docs/guide/approvals/correct-a-call.md).
+
 - **Pinned dependency file checks** let account owners approve a separate
   paid comparison of a GitHub pull request patch with selected files at exact
   dependency commits. Dedicated hosted reviews retain their primary checkout

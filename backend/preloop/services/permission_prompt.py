@@ -67,10 +67,12 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
 from preloop.models import models
 from preloop.models.db.session import get_async_db_session
+from preloop.services import approval_edit
 from preloop.services.agent_permission_service import (
     apply_native_access_rules,
     native_tool_approvals_disabled,
@@ -154,6 +156,8 @@ def dedupe_stmt(account_id: str, fingerprint: str):
                 ["pending", "approved", "declined", "cancelled"]
             ),
         )
+        # Read when the decision is delivered, where nothing can be loaded.
+        .options(selectinload(models.ApprovalRequest.approval_workflow))
         .order_by(models.ApprovalRequest.requested_at.desc())
         .limit(10)
     )
@@ -161,8 +165,8 @@ def dedupe_stmt(account_id: str, fingerprint: str):
 
 def _allow(tool_input: dict) -> Dict[str, Any]:
     # updatedInput keeps the input (Claude Code v2.1.86-v2.1.206 required
-    # it; later versions accept it as optional). We pass the input through
-    # unmodified (Preloop approves/denies, it does not rewrite arguments).
+    # it; later versions accept it as optional). It is the input Claude sent,
+    # unless a person corrected it before approving.
     return {"behavior": "allow", "updatedInput": dict(tool_input or {})}
 
 
@@ -201,6 +205,29 @@ def _map_terminal(
     return _deny(f"Unexpected approval status: {status}")
 
 
+async def _deliver(
+    db: Any, request: models.ApprovalRequest, tool_input: dict
+) -> Dict[str, Any]:
+    """Answer the prompt with this decision, and never again.
+
+    A corrected call is answered with the corrected input, after the rules
+    looked at it once more.
+    """
+    status = request.status
+    comment = agent_visible_comment(request)
+    if status == "approved" and approval_edit.is_edited(request):
+        refusal, changed = await approval_edit.hook_answer(
+            db, request, tool_input, accepts_updated_input=True
+        )
+        await _mark_consumed(db, request)
+        if refusal is not None or changed is None:
+            return _deny(refusal or "Access denied: the changed call is not usable")
+        return _allow(changed)
+    request_id = str(request.id)
+    await _mark_consumed(db, request)
+    return _map_terminal(status, comment, tool_input, request_id)
+
+
 async def _mark_consumed(db: Any, request: models.ApprovalRequest) -> None:
     """Flag a resolved request as delivered so it is never matched again."""
     args = dict(request.tool_args or {})
@@ -227,8 +254,7 @@ async def _poll_for_decision(
             status = request.status
             comment = agent_visible_comment(request)
             if status in _TERMINAL_STATUSES:
-                await _mark_consumed(db, request)
-                return _map_terminal(status, comment, tool_input, request_id)
+                return await _deliver(db, request, tool_input)
             if request.expires_at and datetime.utcnow() > request.expires_at:
                 # Nobody expired the row yet, but its window has passed.
                 # Report expiry; the next identical call skips dead pending
@@ -289,18 +315,14 @@ async def evaluate_permission_prompt(
                 <= CONSUMABLE_RESOLUTION_TTL_SECONDS
             ):
                 # A human decided between Claude's retries: deliver it once.
-                status = request.status
-                comment = agent_visible_comment(request)
-                request_id = str(request.id)
-                await _mark_consumed(db, request)
                 logger.info(
                     "permission_prompt: delivering %s decision for re-attached "
                     "request %s (tool %s)",
-                    status,
-                    request_id,
+                    request.status,
+                    request.id,
                     tool_name,
                 )
-                return _map_terminal(status, comment, tool_input, request_id)
+                return await _deliver(db, request, tool_input)
 
     if pending_request_id is not None:
         logger.info(
@@ -384,6 +406,15 @@ async def evaluate_permission_prompt(
             runtime_session_id=runtime_session_id,
             managed_agent_name=managed_agent_name,
             api_key_id=api_key_id,
+            edit_binding=(
+                approval_edit.not_offered(approval_edit.FIXED_TOOL)
+                if tool_name in approval_edit.FIXED_NATIVE_TOOLS
+                else {
+                    "via": approval_edit.VIA_PROMPT,
+                    "unmatched": "route",
+                    "user_id": str(user_id) if user_id else None,
+                }
+            ),
             standing_bypass_reason=(
                 models.AutoApprovedReason.NATIVE_TOOL_APPROVALS_OFF
                 if approvals_off and rule_outcome is None

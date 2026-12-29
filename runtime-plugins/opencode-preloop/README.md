@@ -80,6 +80,11 @@ used to authenticate the control WebSocket with an `Authorization` header.
    (deny, the default) or fail open (approve) via
    `tool_approval_fail_open`. There is no local "ask" fallback for the gate:
    a timed-out approval denies the call.
+6. The approver can
+   [correct the arguments](https://docs.preloop.ai/guide/approvals/correct-a-call/)
+   first. The plugin then runs the tool with the changed values and puts a line
+   above the result that says what changed. This is not offered for `edit`,
+   `write`, `read`, `task` and the MCP resource tools.
 
 Operator `send_message` commands arriving over the control WebSocket are
 deduped by `message_id` (the backend replays undelivered commands on

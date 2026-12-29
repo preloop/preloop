@@ -2755,6 +2755,17 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     if isinstance(outcome, ApprovalOutcome):
                         response["approval_outcome"] = outcome.model_dump()
 
+                from preloop.services.approval_edit import is_edited, told_agent
+
+                edited = is_edited(approval_request)
+                if edited and approval_request.status == "approved":
+                    outcome_name = (response.get("approval_outcome") or {}).get(
+                        "arguments_changed_by"
+                    )
+                    response["argument_changes_note"] = told_agent(
+                        approval_request, outcome_name
+                    )
+
                 if external_reference and not restricted:
                     response["external_reference"] = external_reference
 
@@ -2945,11 +2956,18 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                                 else None
                             )
                             try:
-                                tool_result = await replay_server.call_registered_tool_without_policy(
-                                    internal_name,
-                                    tool_args,
-                                    account_id=str(approval_request.account_id),
-                                )
+                                if edited:
+                                    # Not the call that was checked when it was
+                                    # made: it is sent as a new call instead.
+                                    tool_result = await replay_server.run_changed_call(
+                                        req_id
+                                    )
+                                else:
+                                    tool_result = await replay_server.call_registered_tool_without_policy(
+                                        internal_name,
+                                        tool_args,
+                                        account_id=str(approval_request.account_id),
+                                    )
                             finally:
                                 scope_replay.reset(scope_token)
                                 _correlation_id_var.reset(replay_correlation)

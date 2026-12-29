@@ -127,7 +127,7 @@ class GovernedTools:
     def __getattr__(self, name: str) -> Any:
         return getattr(self.registry, name)
 
-    async def execute(self, name: str, params: dict[str, Any]) -> str:
+    async def execute(self, name: str, params: dict[str, Any]) -> Any:
         """Execute only after a well-formed, explicit allow decision."""
         if name in {"spawn", "cron", "message"}:
             return "Error: background agents, scheduling and outbound messaging are disabled"
@@ -149,6 +149,7 @@ class GovernedTools:
                         "tool_input": params,
                         "session_id": _session.get(),
                         "client_decision": "ask",
+                        "accepts_updated_input": True,
                     },
                 ) as response:
                     response.raise_for_status()
@@ -162,7 +163,21 @@ class GovernedTools:
             or ("reason" in decision and not isinstance(decision["reason"], str))
         ):
             return "Error: tool permission denied or malformed"
-        return await self.registry.execute(name, params)
+        updated = decision.get("updated_input")
+        outcome = decision.get("approval_outcome")
+        changed = isinstance(outcome, dict) and outcome.get("changed_arguments")
+        if updated is None and not changed:
+            return await self.registry.execute(name, params)
+        # A person changed the arguments. Nobody approved the original ones.
+        if not isinstance(updated, dict) or updated.keys() != params.keys():
+            return "Error: Preloop changed this call and the change is not usable"
+        note = decision.get("argument_changes_note")
+        if not isinstance(note, str) or not note.strip():
+            note = "A person changed the arguments of this call before approving it."
+        result = await self.registry.execute(name, updated)
+        if isinstance(result, list):  # content blocks, for example an image
+            return [{"type": "text", "text": note.strip()}, *result]
+        return f"{note.strip()}\n\n{result}"
 
 
 class NanobotRuntime:

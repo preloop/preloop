@@ -22,6 +22,7 @@ from preloop.models.crud import (
     crud_approval_request,
     crud_chat,
 )
+from preloop.services.approval_edit import edits_of
 from preloop.services.approval_outcome import approval_user_label
 from preloop.services.approval_review import (
     Excerpt,
@@ -31,6 +32,7 @@ from preloop.services.approval_review import (
     policy_review,
 )
 from preloop.services.chat_approval_context import (
+    CHANGED_LABEL,
     approval_context_for_request,
     recorded_member,
     shorten,
@@ -115,6 +117,24 @@ def slack_requester(
     return visible_requester(db, request, actor)
 
 
+def _shown_ref(receipt: UUID | str, request: models.ApprovalRequest) -> str:
+    """The delivery, and which version of the arguments it shows."""
+    version = len(edits_of(request))
+    return f"{receipt}.{version}" if version else str(receipt)
+
+
+def _read_ref(value: str) -> tuple[UUID, int]:
+    """Split a reference of :func:`_shown_ref`.
+
+    Raises:
+        ValueError: It is not one.
+    """
+    receipt, separator, version = value.partition(".")
+    if separator and not (version.isascii() and version.isdigit()):
+        raise ValueError("Invalid reference")
+    return UUID(receipt), int(version or 0)
+
+
 def call_blocks(
     request: models.ApprovalRequest,
     api_key_name: str | None,
@@ -153,6 +173,8 @@ def call_blocks(
     if shorten(headline, 150) != headline:
         section(headline)
     section(who + "\nTool " + " · ".join(filter(None, [tool, facts.get("Server")])))
+    if facts.get(CHANGED_LABEL):
+        section(f"{CHANGED_LABEL}\n{facts[CHANGED_LABEL]}")
     args = approval_arguments(request)
     review = len(args) > 8 or any(a.withheld or a.shortened for a in args)
     for arg in args if full else args[:8]:
@@ -393,7 +415,7 @@ def approval_message(
             "type": "button",
             "action_id": action,
             "text": plain(label),
-            "value": str(receipt),
+            "value": _shown_ref(receipt, request),
             "style": "danger" if action == "decline" else "primary",
         }
         for action, label in actions
@@ -821,7 +843,7 @@ def handle_interaction(
         if submission:
             view = interaction["view"]
             action = view["callback_id"]
-            receipt = UUID(view["private_metadata"])
+            receipt, version = _read_ref(view["private_metadata"])
             values = view.get("state", {}).get("values", {})
             if action == "approve":
                 reason = ""
@@ -842,7 +864,7 @@ def handle_interaction(
                 return {}
             if action not in {"approve", "review", "decline", "answer"}:
                 raise ValueError()
-            receipt = UUID(button["value"])
+            receipt, version = _read_ref(button["value"])
             event = interaction["trigger_id"]
             reason = ""
         if not all(isinstance(v, str) and 0 < len(v) <= 512 for v in (event, user_id)):
@@ -944,7 +966,9 @@ def handle_interaction(
                 config,
                 "views.open",
                 trigger_id=event,
-                view=review_modal(request, str(receipt), name, requester),
+                view=review_modal(
+                    request, _shown_ref(receipt, request), name, requester
+                ),
             )
             return {}
         if submission and "submit" not in review_modal(
@@ -984,6 +1008,7 @@ def handle_interaction(
                 "receipt_id": str(receipt),
                 "slack_decision": str(request_id),
                 "approved": action == "approve",
+                "arguments_version": version,
                 "comment": reason,
                 "answer": answer,
                 "actor_id": str(actor.id),
@@ -1051,6 +1076,11 @@ async def decide(
                 {
                     "approved": row.payload["approved"],
                     "comment": row.payload["comment"],
+                    **(
+                        {"arguments_version": row.payload["arguments_version"]}
+                        if row.payload.get("arguments_version") is not None
+                        else {}
+                    ),
                 },
             )
     except HTTPException as exc:
@@ -1062,7 +1092,10 @@ async def decide(
             user=row.external_user_id,
             channel=row.payload["channel_id"],
             text=(
-                exc.detail
+                "An approver changed the arguments after you opened this. "
+                "Nothing was decided. Read the new values and decide again."
+                if exc.status_code == 409 and row.payload["approved"]
+                else exc.detail
                 if row.payload.get("answer") is not None
                 and exc.status_code == 422
                 and isinstance(exc.detail, str)

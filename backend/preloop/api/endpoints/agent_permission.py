@@ -41,6 +41,7 @@ from preloop.models.crud import (
 from preloop.models.db.session import get_session_factory
 from preloop.services import operator_notes
 from preloop.services.agent_current_session import current_agent_session_id
+from preloop.services import approval_edit
 from preloop.services.agent_permission_service import (
     CLAUDE_CODE_PROMPTS_OLD_CLI_REASON,
     CLAUDE_CODE_PROMPTS_RELEASE_REASON,
@@ -883,6 +884,14 @@ class AgentPermissionCheckRequest(BaseModel):
         ),
     )
 
+    accepts_updated_input: bool = Field(
+        False,
+        description=(
+            "The hook reads updated_input and can make the agent run this very "
+            "call with it. Without it nobody can correct the call in Preloop."
+        ),
+    )
+
     evaluation_phase: Literal["permission_request", "pre_tool_use"] = Field(
         "permission_request",
         description=(
@@ -939,6 +948,21 @@ class AgentPermissionCheckResponse(BaseModel):
             "'ai_review' (the approval route's AI approved) or 'auto_approve'. "
             "The hook passes on such an allow only when this is set."
         ),
+    )
+    updated_input: Optional[Dict[str, Any]] = Field(
+        default=None,
+        exclude_if=lambda changed: changed is None,
+        description=(
+            "The complete tool input to run instead of the reported one: a "
+            "person corrected the call before approving it. Only sent on an "
+            "'allow' to a hook with accepts_updated_input. The reported input "
+            "was not approved."
+        ),
+    )
+    argument_changes_note: Optional[str] = Field(
+        default=None,
+        exclude_if=lambda note: note is None,
+        description="What the person changed, in words for the agent.",
     )
     timed_out: bool = Field(
         default=False,
@@ -1535,8 +1559,34 @@ async def _agent_permission_check(
         runs_in_flow=bool(payload.flow_execution_id),
         # A runner-hosted session has nobody at its prompt.
         accepts_local_prompt=payload.accepts_local_prompt and not hosted_origin,
+        edit_binding=approval_edit.hook_binding(
+            tool_name=payload.tool_name,
+            tool_input=payload.tool_input or {},
+            stored=tool_input,
+            cwd=payload.cwd,
+            accepts_updated_input=payload.accepts_updated_input,
+            pre_tool_use=payload.evaluation_phase == "pre_tool_use",
+            flow_id=identity.flow_id,
+            flow_execution_id=identity.flow_execution_id,
+            user_id=identity.user_id,
+        ),
     )
     decision, reason, request_id, timed_out = verdict
+    updated_input, changes_note = None, None
+    if decision == "allow" and request_id:
+        # Every approval passes here: a waiting hook, a repeat after the wait
+        # and the repeat of a paused run. None may allow the original.
+        refusal, updated_input, changes_note = await _changed_call(
+            identity,
+            request_id,
+            payload.tool_input or {},
+            accepts_updated_input=payload.accepts_updated_input,
+        )
+        if refusal is not None:
+            decision, reason = "deny", refusal
+        elif updated_input is not None:
+            reason = changes_note or reason
+            payload = payload.model_copy(update={"tool_input": updated_input})
     parked = decision == "park"
     if parked:
         decision = "deny"
@@ -1653,7 +1703,62 @@ async def _agent_permission_check(
         approval_outcome=outcome,
         prompt_answered_by=getattr(verdict, "prompt_answered_by", None),
         parked=parked,
+        updated_input=updated_input,
+        argument_changes_note=changes_note,
     )
+
+
+async def _changed_call(
+    identity: PermissionIdentity,
+    request_id: str,
+    tool_input: Optional[Dict[str, Any]],
+    *,
+    accepts_updated_input: bool,
+) -> tuple[Optional[str], Optional[Dict[str, Any]], Optional[str]]:
+    """What an approved call runs with, when a person corrected it.
+
+    Args:
+        identity: The authenticated agent.
+        request_id: The approved request.
+        tool_input: The input the hook reported, or None for the held call.
+        accepts_updated_input: The hook can replace the input.
+
+    Returns:
+        A reason to deny, the changed input and the words for the agent. All
+        None when nobody changed the call. A request that cannot be read is a
+        denial: it could hold a correction.
+    """
+    from preloop.models.crud.approval_request import get_approval_request_async
+    from preloop.models.db.session import get_async_db_session
+
+    try:
+        row_id = UUID(request_id)
+    except ValueError:
+        # Not the id of a stored request, so there is nothing to correct.
+        return None, None, None
+    try:
+        if not await run_db_off_loop(lambda: _was_changed(identity, row_id)):
+            return None, None, None
+        async with get_async_db_session() as db:
+            row = await get_approval_request_async(db, request_id=row_id)
+            refusal, changed = await approval_edit.hook_answer(
+                db, row, tool_input, accepts_updated_input=accepts_updated_input
+            )
+            return refusal, changed, approval_edit.told_agent(row, None) or None
+    except Exception as exc:  # noqa: BLE001 - never run what could not be read
+        logger.error("A decided call could not be read: %s", type(exc).__name__)
+        return "Access denied: the approval could not be read", None, None
+
+
+def _was_changed(identity: PermissionIdentity, request_id: UUID) -> bool:
+    """Whether a person corrected this request of the caller's account."""
+    from preloop.models.crud import crud_approval_request
+
+    with get_session_factory()() as db:
+        row = crud_approval_request.get(
+            db, id=request_id, account_id=identity.account_id
+        )
+        return row is not None and approval_edit.is_edited(row)
 
 
 def _native_approval_details(
@@ -1720,6 +1825,9 @@ class ApprovalExpireRequest(BaseModel):
             "asks itself, a recorded end of this call shows that it ran."
         ),
     )
+    accepts_updated_input: bool = Field(
+        False, description="The hook can run the held call with updated_input"
+    )
 
 
 class ApprovalExpireResponse(BaseModel):
@@ -1735,6 +1843,19 @@ class ApprovalExpireResponse(BaseModel):
         default=False,
         exclude_if=lambda asked: not asked,
         description="The expired call goes to the agent's own permission prompt",
+    )
+    updated_input: Optional[Dict[str, Any]] = Field(
+        default=None,
+        exclude_if=lambda changed: changed is None,
+        description=(
+            "The input to run instead: a person corrected the call and approved "
+            "it before the expiry. The held input was not approved."
+        ),
+    )
+    argument_changes_note: Optional[str] = Field(
+        default=None,
+        exclude_if=lambda note: note is None,
+        description="What the person changed, in words for the agent.",
     )
     approval_outcome: ApprovalOutcome | None = Field(
         None, exclude_if=lambda outcome: outcome is None
@@ -1797,18 +1918,34 @@ async def expire_approval_by_hook(
         updated = await service.expire_request(
             approval_id, reason=payload.reason, detail=detail
         )
+        # Read while the session is open: a decision that landed first leaves
+        # the row expired, and nothing can load it afterwards.
         comment = agent_visible_comment(updated) if updated is not None else None
-    if updated is None:
+        final_status = updated.status if updated is not None else None
+    if final_status is None:
         raise HTTPException(status_code=404, detail="Approval request not found")
     if payload.tool_use_id:
         tool_use_id = payload.tool_use_id
         await run_db_off_loop(lambda: _link_local_call(approval_id, tool_use_id))
     outcome, decided_by = await run_db_off_loop(
-        lambda: _native_approval_details(identity, str(updated.id))
+        lambda: _native_approval_details(identity, str(approval_id))
     )
+    updated_input, changes_note = None, None
+    if final_status == "approved":
+        refusal, updated_input, changes_note = await _changed_call(
+            identity,
+            str(approval_id),
+            None,
+            accepts_updated_input=payload.accepts_updated_input,
+        )
+        if refusal is not None:
+            # The hook reads this status as its decision on the held call.
+            final_status, comment, outcome = "declined", refusal, None
     return ApprovalExpireResponse(
-        approval_request_id=str(updated.id),
-        status=updated.status,
+        approval_request_id=str(approval_id),
+        status=final_status,
+        updated_input=updated_input,
+        argument_changes_note=changes_note,
         approver_comment=comment,
         decided_by=decided_by,
         ask_locally=await run_db_off_loop(

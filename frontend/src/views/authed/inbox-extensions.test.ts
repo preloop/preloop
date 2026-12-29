@@ -2,7 +2,11 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { setUndoWindowForTest } from '../../approval-hold';
-import { selectable, selectedByAll } from '../../console-inbox-bulk';
+import {
+  bulkChoices,
+  selectable,
+  selectedByAll,
+} from '../../console-inbox-bulk';
 import type { InboxRow } from '../../console-inbox-item';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
@@ -536,6 +540,20 @@ describe('extensions in the Inbox', () => {
       expect(selectable(row)).to.equal(true);
       expect(selectedByAll(row)).to.equal(false);
     }
+  });
+
+  it('keeps a corrected call out of every batch', () => {
+    expect(bulkChoices([approval, extensionRow(1)])).to.contain('approve');
+    const corrected = {
+      ...approval,
+      evidence: {
+        ...approval.evidence,
+        arguments_version: 1,
+        argument_changes: [{ name: 'amount', before: 50, after: 5 }],
+      },
+    };
+    expect(selectedByAll(corrected)).to.equal(false);
+    expect(bulkChoices([corrected, extensionRow(1)])).to.not.contain('approve');
   });
 
   it('approves in a group only what needs no look, and can deny the rest', async () => {
