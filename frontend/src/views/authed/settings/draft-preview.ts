@@ -12,7 +12,6 @@ import { REST_API_PREFIX } from '../../../api-path';
 import { currentConsoleSession } from '../../../console-session';
 import {
   callPhrase,
-  decidingPhrase,
   outcomeSentence,
   OUTCOME_WORD,
   type DraftCall,
@@ -22,26 +21,13 @@ import {
 } from '../../../components/effective-access-preview';
 import { settingsBadge } from './settings-sections';
 
-type Draft =
-  | {
-      path: '/auth/oauth-consent/preview';
-      body: Record<string, unknown>;
-      review: string;
-      revision: number;
-    }
-  | {
-      path: '/account/kill-switch/preview';
-      body: Record<string, unknown>;
-      review?: never;
-    };
+interface Draft {
+  path: '/account/kill-switch/preview';
+  body: Record<string, unknown>;
+}
 
 function draftKey(draft: Draft | null): string {
-  if (!draft) return '';
-  // Consent inputs are immutable for the lifetime of a review. Keep the
-  // handle and PKCE request out of the key and the console read cache.
-  return draft.path === '/auth/oauth-consent/preview'
-    ? String(draft.revision)
-    : JSON.stringify(draft.body);
+  return draft ? JSON.stringify(draft.body) : '';
 }
 
 interface Example {
@@ -158,7 +144,6 @@ export class DraftPreview implements ReactiveController {
       cache: 'no-store',
       headers: {
         'Content-Type': 'application/json',
-        ...(draft.review ? { 'X-Console-Review': draft.review } : {}),
       },
       body: JSON.stringify({ ...draft.body, call }),
     });
@@ -192,7 +177,7 @@ export class DraftPreview implements ReactiveController {
         (row: Example) =>
           row.preview?.scope === 'proposed' &&
           Object.keys(OUTCOME_WORD).includes(row.preview.outcome) &&
-          (draft.review || Object.keys(OUTCOME_WORD).includes(row.before ?? ''))
+          Object.keys(OUTCOME_WORD).includes(row.before ?? '')
       )
     )
       throw new Error();
@@ -234,11 +219,7 @@ export class DraftPreview implements ReactiveController {
           ? 'warning'
           : 'neutral';
     const title = toolExamples.has(reason) ? callPhrase(label) : label;
-    const outside =
-      preview.controlling?.key === 'requested_scope' && outcome === 'blocked';
     const rule = outcome === 'allowed' && preview.rule?.description;
-    const detail =
-      reason === 'scope' ? decidingPhrase(preview) : outcomeSentence(preview);
     return html`<div class="example">
       <span
         ><strong>${title}</strong>
@@ -246,10 +227,10 @@ export class DraftPreview implements ReactiveController {
       >
       <span class="example-outcome">
         ${before ? html`Now ${OUTCOME_WORD[before]} →` : nothing}
-        ${settingsBadge(outside ? 'Outside request' : OUTCOME_WORD[outcome], tone)}
+        ${settingsBadge(OUTCOME_WORD[outcome], tone)}
       </span>
       <small
-        >${rule ? html`${rule} · ` : nothing}${outside ? 'This call goes beyond the access requested by the app.' : detail}</small
+        >${rule ? html`${rule} · ` : nothing}${outcomeSentence(preview)}</small
       >
     </div>`;
   }
@@ -258,9 +239,7 @@ export class DraftPreview implements ReactiveController {
     return html`<section class="examples" aria-label="What this allows">
       <header>
         <strong>What this allows</strong>
-        <small
-          >${this.draft()?.review ? 'Requested access' : 'Now → After recovery'}</small
-        >
+        <small>Now → After recovery</small>
       </header>
       ${
         this.failed
