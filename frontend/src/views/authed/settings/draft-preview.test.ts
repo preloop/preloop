@@ -188,7 +188,8 @@ describe('Reviewed request examples', () => {
       const button = root.querySelector<HTMLElement & { disabled: boolean }>(
         'sl-button[variant="primary"]'
       )!;
-      expect(button.textContent!.trim()).to.equal('Sign in');
+      // The CLI prints this word, also in versions already installed.
+      expect(button.textContent!.trim()).to.equal('Allow');
       await waitUntil(() => !button.disabled);
       expect(previews.length).to.equal(0);
       button.click();

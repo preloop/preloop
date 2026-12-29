@@ -531,7 +531,9 @@ export class OAuthConsentView extends LitElement {
     }
 
     if (isNewConsole()) {
-      const title = isCli ? 'Sign in to the Preloop CLI?' : 'Review access';
+      const title = isCli
+        ? 'Allow the Preloop CLI to sign in?'
+        : 'Review access';
       return html` <div
         class="container modern"
         role="region"
@@ -579,7 +581,7 @@ export class OAuthConsentView extends LitElement {
             ?loading=${this.loading}
             ?disabled=${!this.review || this.loading || (!isCli && !this.examples.ready)}
             @click=${this.handleAuthorize}
-            >${isCli ? 'Sign in' : 'Allow'}</sl-button
+            >Allow</sl-button
           >
           <sl-button @click=${this.handleCancel} ?disabled=${this.loading}
             >Cancel</sl-button
