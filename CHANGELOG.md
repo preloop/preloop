@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Tools > Note for agents** holds a short plain-text note that every MCP
+  client gets when it connects to the account, for example which services hold
+  meeting notes. It is sent as the MCP server `instructions` on the main, tool
+  set and discovery endpoints. Discovery endpoints repeat it in the
+  `search_tools` description for clients that ignore instructions. Editing needs
+  permission to manage tools and is audited. Without a note nothing changes.
+  Apply the `connection_note` migration.
+  See [Write a note for agents](docs/guide/tools/external-mcp.md#write-a-note-for-agents).
+
 - **Correct a call, then approve it.** **Edit** beside Approve and Deny opens
   the arguments of a waiting call as fields. The changed call is checked against
   the tool's definition and against your rules again, then runs once in place of
