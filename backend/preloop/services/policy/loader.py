@@ -16,7 +16,10 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar, Union
 from uuid import UUID, uuid4
 
-from preloop.models.schemas.webhook_urls import workflow_urls
+from preloop.models.schemas.route_credentials import (
+    merge_channel_configs,
+    public_channel_configs,
+)
 
 import yaml
 from pydantic import BaseModel, ValidationError
@@ -892,13 +895,19 @@ class PolicyApplier:
         db: Session,
         account_id: Union[str, UUID],
         actor_id: Optional[Union[str, UUID]] = None,
+        restoring: bool = False,
     ):
         """Initialize the policy applier.
 
         Args:
             db: SQLAlchemy database session.
             account_id: The account ID to apply the policy to.
+            actor_id: The person applying it.
+            restoring: The document is a stored snapshot with its credentials,
+                so a channel is restored exactly instead of keeping values the
+                document leaves out.
         """
+        self.restoring = restoring
         self.db = db
         self.account_id = str(account_id)
         self.actor_id = str(actor_id) if actor_id is not None else None
@@ -1745,11 +1754,10 @@ class PolicyApplier:
             data["approval_mode"] = item.approval_type
             data["async_approval_enabled"] = item.async_approval
             if item.channel_configs is not None:
-                data["channel_configs"] = workflow_urls(
+                data["channel_configs"] = merge_channel_configs(
                     item.channel_configs,
-                    channels=True,
-                    writing=True,
-                    stored=existing.channel_configs if existing else None,
+                    existing.channel_configs if existing else None,
+                    keep_omitted=not self.restoring,
                 )
             data.update(
                 crud_approval_workflow.resolve_import_recipients(
@@ -2404,7 +2412,7 @@ def export_current_policy(
             channel_configs=(
                 policy.channel_configs
                 if include_credentials
-                else workflow_urls(policy.channel_configs, channels=True)
+                else public_channel_configs(policy.channel_configs)
             ),
             **{
                 key: (policy.approval_config or {}).get(key)

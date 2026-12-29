@@ -15,7 +15,7 @@ from pydantic import (
 )
 
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
-from preloop.models.schemas.webhook_urls import workflow_urls
+from preloop.models.schemas.route_credentials import public_channel_configs
 from preloop.route_fields import RouteFields
 from preloop.utils.redaction import REDACTED_STRING, _is_sensitive_key
 
@@ -83,7 +83,7 @@ def redact_auth_config(auth_config: Any) -> Any:
 
 
 def redact_snapshot_credentials(snapshot_data: Any) -> Any:
-    """Mask MCP credentials and Slack webhook destinations in a policy snapshot copy.
+    """Mask MCP and approval route credentials in a policy snapshot copy.
 
     Snapshots store credentials so rollback can restore them. Anything that
     leaves the API (version detail, rollback diff) must use this copy.
@@ -105,9 +105,7 @@ def redact_snapshot_credentials(snapshot_data: Any) -> Any:
         redacted["approval_workflows"] = [
             {
                 **workflow,
-                "channel_configs": workflow_urls(
-                    workflow["channel_configs"], channels=True
-                ),
+                "channel_configs": public_channel_configs(workflow["channel_configs"]),
             }
             if isinstance(workflow, dict)
             and isinstance(workflow.get("channel_configs"), dict)

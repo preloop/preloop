@@ -1591,7 +1591,10 @@ def check_routing(
     db: Session, user: models.User, change: RoutingChange
 ) -> tuple[models.Account, dict[str, Any]]:
     """Check recipients, destination and dependency drift before invoking CRUD."""
-    from preloop.api.endpoints.tools import _empty_human_approver_default
+    from preloop.api.endpoints.tools import (
+        _empty_human_approver_default,
+        _restore_route_credentials,
+    )
     from preloop.services.approval_window import (
         validate_timeout_decision,
         PROTECTED_TIMEOUT_TOOLS,
@@ -1609,6 +1612,8 @@ def check_routing(
         raise HTTPException(422, "Enter a positive timeout.")
     if not (data.get("name") or "").strip():
         raise HTTPException(422, "Enter a route name.")
+    # Review the destination the save will store, not its placeholder.
+    _restore_route_credentials(data, old)
     try:
         validate_timeout_decision(
             data,

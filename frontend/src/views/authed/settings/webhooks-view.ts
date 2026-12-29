@@ -64,6 +64,8 @@ export function maskWebhookUrl(raw: string): string {
   }
   const rest = `${url.pathname}${url.search}`;
   if (rest === '/' || rest === '') return url.origin;
+  // The API already hid the address of an approval route.
+  if (raw.endsWith('/••••••••')) return `${url.origin}/…`;
   // Any path or query may carry the credential; keep only the host and
   // the last four characters.
   return `${url.origin}/…${tail(rest)}`;

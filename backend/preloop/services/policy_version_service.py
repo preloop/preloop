@@ -235,7 +235,10 @@ class PolicyVersionService:
 
             # Apply using PolicyApplier
             applier = PolicyApplier(
-                self.db, account_id=self.account_id, actor_id=actor_id
+                self.db,
+                account_id=self.account_id,
+                actor_id=actor_id,
+                restoring=True,
             )
             result = applier.apply(snapshot_policy, dry_run=False, resolve_env=False)
 

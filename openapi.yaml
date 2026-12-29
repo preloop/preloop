@@ -67633,7 +67633,10 @@ components:
             type: object
           - type: 'null'
           title: Approval Config
-          description: Generic configuration for approval mechanism
+          description: 'Generic configuration for approval mechanism. Credentials
+            are write-only: reads return a placeholder for a stored value, and an
+            update that omits it or sends the placeholder keeps it. Send null to remove
+            it.'
         close_on_decline:
           type: boolean
           title: Close On Decline
@@ -67747,8 +67750,12 @@ components:
             type: object
           - type: 'null'
           title: Channel Configs
-          description: Configuration for notification channels (Slack/Mattermost/webhook
-            settings)
+          description: 'Configuration for notification channels (Slack/Mattermost/webhook
+            settings). Webhook URLs, tokens and other credentials are write-only:
+            reads return a placeholder, and an update that omits a credential of a
+            channel or sends the placeholder keeps it. Other settings of a channel
+            are replaced as sent. Send null to remove a credential; leave the channel
+            out to remove the channel.'
         approval_mode:
           anyOf:
           - type: string
@@ -67849,7 +67856,10 @@ components:
             type: object
           - type: 'null'
           title: Approval Config
-          description: Generic configuration for approval mechanism
+          description: 'Generic configuration for approval mechanism. Credentials
+            are write-only: reads return a placeholder for a stored value, and an
+            update that omits it or sends the placeholder keeps it. Send null to remove
+            it.'
         close_on_decline:
           type: boolean
           title: Close On Decline
@@ -67951,8 +67961,12 @@ components:
             type: object
           - type: 'null'
           title: Channel Configs
-          description: Configuration for notification channels (Slack/Mattermost/webhook
-            settings)
+          description: 'Configuration for notification channels (Slack/Mattermost/webhook
+            settings). Webhook URLs, tokens and other credentials are write-only:
+            reads return a placeholder, and an update that omits a credential of a
+            channel or sends the placeholder keeps it. Other settings of a channel
+            are replaced as sent. Send null to remove a credential; leave the channel
+            out to remove the channel.'
         approval_mode:
           type: string
           title: Approval Mode
@@ -68095,7 +68109,10 @@ components:
             type: object
           - type: 'null'
           title: Approval Config
-          description: Generic configuration for approval mechanism
+          description: 'Generic configuration for approval mechanism. Credentials
+            are write-only: reads return a placeholder for a stored value, and an
+            update that omits it or sends the placeholder keeps it. Send null to remove
+            it.'
         close_on_decline:
           type: boolean
           title: Close On Decline
@@ -68209,8 +68226,12 @@ components:
             type: object
           - type: 'null'
           title: Channel Configs
-          description: Configuration for notification channels (Slack/Mattermost/webhook
-            settings)
+          description: 'Configuration for notification channels (Slack/Mattermost/webhook
+            settings). Webhook URLs, tokens and other credentials are write-only:
+            reads return a placeholder, and an update that omits a credential of a
+            channel or sends the placeholder keeps it. Other settings of a channel
+            are replaced as sent. Send null to remove a credential; leave the channel
+            out to remove the channel.'
         approval_mode:
           anyOf:
           - type: string
