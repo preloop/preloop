@@ -5,6 +5,8 @@ types cover personal, payment and health identifiers with checksums where a
 public one exists (Luhn, IBAN mod-97, DE tax id, FR NIR, NL BSN). Account
 configuration adds custom regexes and keyword lists. Overlapping matches are
 resolved longest-first so a card number is never also reported as a phone.
+Percent-encoded text is scanned as written and decoded; matches always point
+at the text as written.
 
 Nothing here does network I/O or loads a model. A third-party recogniser is
 registered with :func:`register_detector` and selected by name like a
@@ -17,10 +19,21 @@ from __future__ import annotations
 import ipaddress
 import re
 import time
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
 import regex as timeout_regex
+
+from preloop.services.sensitive_data.percent_encoding import (
+    MAX_DECODE_DEPTH,
+    TextView,
+    decoded_view,
+    escape_across,
+    form_view,
+    has_escape,
+    widen_to_escapes,
+)
 
 #: Longest regex an account may register. Long patterns are hard to review
 #: and are the usual vehicle for pathological backtracking.
@@ -424,6 +437,13 @@ def compile_keyword_pattern(
 # ---------------------------------------------------------------------------
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+# The detector finds what ``_EMAIL_RE`` finds, but searches the domain first
+# and reads the local part backwards from its ``@``. The single pattern retries
+# from every word boundary of a long run without an ``@``, which is quadratic
+# on percent-encoded text.
+_EMAIL_DOMAIN_RE = re.compile(r"@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+_EMAIL_LOCAL_REVERSED_RE = re.compile(r"[A-Za-z0-9._%+\-]+")
+_EMAIL_LOCAL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@")
 
 # US national shape, kept byte-for-byte from the original detector so the
 # existing model I/O rules keep matching what they matched before.
@@ -437,7 +457,7 @@ _PHONE_E164_RE = re.compile(
 # EU national trunk-prefixed numbers: 030 1234567, 06 12 34 56 78, 020 7946 0958.
 _PHONE_EU_RE = re.compile(r"(?<![\w+])0\d(?:[\s.\-/]?\d){7,12}(?!\w)")
 
-_CARD_RE = re.compile(r"(?<!\d)(?:\d[ \-]?){13,19}(?!\d)")
+_CARD_RE = re.compile(r"(?<!\d)\d(?:[ \-]?\d){12,18}(?!\d)")
 
 _IBAN_RE = re.compile(r"(?<![A-Z0-9])[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,30}(?![A-Z0-9])")
 
@@ -593,8 +613,18 @@ def _digits(text: str) -> str:
 
 
 def _detect_email(text: str, _config: DetectorConfig) -> Iterable[Match]:
-    for found in _EMAIL_RE.finditer(text):
-        yield Match("email", found.start(), found.end(), 0.95)
+    previous = 0
+    for domain in _EMAIL_DOMAIN_RE.finditer(text):
+        at = domain.start()
+        run = _EMAIL_LOCAL_REVERSED_RE.match(text[previous:at][::-1])
+        previous = at
+        if run is None:
+            continue
+        local = _EMAIL_LOCAL_RE.search(text, at - run.end(), at + 1)
+        if local is None:
+            continue
+        previous = domain.end()
+        yield Match("email", local.start(), domain.end(), 0.95)
 
 
 def _detect_phone(text: str, _config: DetectorConfig) -> Iterable[Match]:
@@ -930,8 +960,156 @@ def _selected_types(config: DetectorConfig) -> List[str]:
     return list(dict.fromkeys(config.types))
 
 
+class _PatternBudget:
+    """Time left for account patterns in one ``detect`` call.
+
+    One budget for every account pattern and every reading of the text, on
+    top of the per-pattern timeout: hundreds of slow patterns cannot add up.
+    The clock starts at the first account pattern, so built-in and registered
+    detectors are not charged against it.
+    """
+
+    def __init__(self) -> None:
+        self._deadline: Optional[float] = None
+
+    def take(self) -> float:
+        """Seconds the next pattern may run.
+
+        Raises:
+            DetectorTimeoutError: The budget is used up.
+        """
+        if self._deadline is None:
+            self._deadline = time.monotonic() + CUSTOM_PATTERNS_TOTAL_BUDGET_SECONDS
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise DetectorTimeoutError(
+                "account patterns exceeded the total budget of "
+                f"{CUSTOM_PATTERNS_TOTAL_BUDGET_SECONDS:.2f}s on one text"
+            )
+        return min(CUSTOM_PATTERN_TIMEOUT_SECONDS, remaining)
+
+
+def _scan(text: str, config: DetectorConfig, budget: _PatternBudget) -> List[Match]:
+    """Run every selected detector once over ``text``; matches may overlap."""
+    custom_by_name = {item.name: item for item in config.custom_patterns}
+    keywords_by_name = {item.name: item for item in config.keywords}
+    found: List[Match] = []
+    for type_id in _selected_types(config):
+        detector = _BUILTIN_DETECTORS.get(type_id)
+        if detector is not None:
+            found.extend(detector(text, config))
+            continue
+        registered = _REGISTERED.get(type_id)
+        if registered is not None:
+            found.extend(
+                Match(type_id, m.start, m.end, m.confidence)
+                for m in registered[0](text, config)
+            )
+            continue
+        custom = custom_by_name.get(type_id)
+        if custom is not None:
+            timeout = budget.take()
+            found.extend(
+                Match(type_id, m.start(), m.end(), 0.8)
+                for m in finditer_with_timeout(custom.compiled(), text, timeout)
+                if m.end() > m.start()
+            )
+            continue
+        keyword_list = keywords_by_name.get(type_id)
+        if keyword_list is not None:
+            compiled = keyword_list.compiled()
+            found.extend(
+                Match(type_id, m.start(), m.end(), 0.8) for m in compiled.finditer(text)
+            )
+    return found
+
+
+def _from_view(view: TextView, matches: Iterable[Match]) -> List[Match]:
+    """Matches of a decoded view at their positions in the original text."""
+    mapped: List[Match] = []
+    for match in matches:
+        span = view.to_original(match.start, match.end)
+        if span is not None and view.is_whole(*span):
+            mapped.append(Match(match.type, *span, match.confidence))
+    return mapped
+
+
+def _spans_by_type(matches: Iterable[Match]) -> Dict[str, tuple[List[int], List[int]]]:
+    """Merged, sorted start and end positions for each type."""
+    merged: Dict[str, tuple[List[int], List[int]]] = {}
+    for match in sorted(matches, key=lambda m: m.start):
+        starts, ends = merged.setdefault(match.type, ([], []))
+        if ends and match.start < ends[-1]:
+            ends[-1] = max(ends[-1], match.end)
+        else:
+            starts.append(match.start)
+            ends.append(match.end)
+    return merged
+
+
+def _settle(
+    text: str, written: Iterable[Match], decoded: Sequence[Match]
+) -> List[Match]:
+    """Matches in the text as written that hold up against its decoded form.
+
+    ``%20`` before a number reads as two more digits, and ``%3D`` before an
+    address as part of its name. The decoded reading wins there, so the
+    replacement keeps the rest of the URL. A match that starts inside an
+    escaped letter or digit is kept and widened: encoders do not escape
+    those, so the percent sign is probably literal.
+    """
+    spans = _spans_by_type(decoded)
+
+    def is_decoded(match: Match) -> bool:
+        starts, ends = spans.get(match.type, ([], []))
+        index = bisect_right(starts, match.end - 1) - 1
+        return index >= 0 and ends[index] > match.start
+
+    kept: List[Match] = []
+    for match in written:
+        split = [
+            char
+            for char in (
+                escape_across(text, match.start),
+                escape_across(text, match.end),
+            )
+            if char is not None
+        ]
+        if split:
+            if is_decoded(match) or not any(c.isascii() and c.isalnum() for c in split):
+                continue
+            start, end = widen_to_escapes(text, match.start, match.end)
+            match = Match(match.type, start, end, match.confidence)
+        elif (
+            match.type == "email"
+            and has_escape(text, match.start, match.end)
+            and is_decoded(match)
+        ):
+            continue
+        kept.append(match)
+    return kept
+
+
+def _scan_layers(
+    text: str, config: DetectorConfig, budget: _PatternBudget, depth: int
+) -> List[Match]:
+    """Scan ``text`` as written, then up to ``depth`` decoded layers of it."""
+    found = _scan(text, config, budget)
+    form = form_view(text)
+    if form is not None:
+        found += _from_view(form, _scan(form.text, config, budget))
+    view = decoded_view(text) if depth else None
+    if view is None:
+        return found
+    decoded = _from_view(view, _scan_layers(view.text, config, budget, depth - 1))
+    return _settle(text, found, decoded) + decoded
+
+
 def detect(text: str, config: Optional[DetectorConfig] = None) -> List[Match]:
     """Scan ``text`` and return non-overlapping typed spans.
+
+    Percent-encoded parts are scanned as written and decoded. Spans always
+    index ``text`` itself and never split an escape.
 
     Args:
         text: Any string. ``None`` or empty returns no matches.
@@ -948,53 +1126,11 @@ def detect(text: str, config: Optional[DetectorConfig] = None) -> List[Match]:
     """
     if not text:
         return []
-    config = config or DetectorConfig()
-    custom_by_name = {item.name: item for item in config.custom_patterns}
-    keywords_by_name = {item.name: item for item in config.keywords}
-    found: List[Match] = []
-    # One budget for every account pattern in this call, on top of the
-    # per-pattern timeout: hundreds of slow patterns cannot add up. The
-    # clock starts at the first account pattern, so built-in and registered
-    # detectors are not charged against it.
-    deadline: Optional[float] = None
-    for type_id in _selected_types(config):
-        detector = _BUILTIN_DETECTORS.get(type_id)
-        if detector is not None:
-            found.extend(detector(text, config))
-            continue
-        registered = _REGISTERED.get(type_id)
-        if registered is not None:
-            found.extend(
-                Match(type_id, m.start, m.end, m.confidence)
-                for m in registered[0](text, config)
-            )
-            continue
-        custom = custom_by_name.get(type_id)
-        if custom is not None:
-            if deadline is None:
-                deadline = time.monotonic() + CUSTOM_PATTERNS_TOTAL_BUDGET_SECONDS
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise DetectorTimeoutError(
-                    "account patterns exceeded the total budget of "
-                    f"{CUSTOM_PATTERNS_TOTAL_BUDGET_SECONDS:.2f}s on one text"
-                )
-            compiled = custom.compiled()
-            found.extend(
-                Match(type_id, m.start(), m.end(), 0.8)
-                for m in finditer_with_timeout(
-                    compiled, text, min(CUSTOM_PATTERN_TIMEOUT_SECONDS, remaining)
-                )
-                if m.end() > m.start()
-            )
-            continue
-        keyword_list = keywords_by_name.get(type_id)
-        if keyword_list is not None:
-            compiled = keyword_list.compiled()
-            found.extend(
-                Match(type_id, m.start(), m.end(), 0.8) for m in compiled.finditer(text)
-            )
-    return resolve_overlaps(found)
+    return resolve_overlaps(
+        _scan_layers(
+            text, config or DetectorConfig(), _PatternBudget(), MAX_DECODE_DEPTH
+        )
+    )
 
 
 def types_found(matches: Sequence[Match]) -> List[str]:

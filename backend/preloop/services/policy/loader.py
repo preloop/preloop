@@ -50,6 +50,7 @@ from preloop.services.policy.schema import (
     ToolDefinition,
     is_known_tool_source,
 )
+from preloop.services.policy.yaml_loader import load_policy_yaml
 
 # CEL functions that indicate a complex expression requiring CEL evaluator
 CEL_FUNCTIONS = [
@@ -291,7 +292,7 @@ def load_policy_from_string(
         if format.lower() == "json":
             data = json.loads(content)
         else:
-            data = yaml.safe_load(content)
+            data = load_policy_yaml(content)
     except json.JSONDecodeError as e:
         errors.append(
             PolicyValidationError(

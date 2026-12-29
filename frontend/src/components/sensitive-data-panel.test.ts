@@ -121,6 +121,55 @@ describe('sensitive-data-panel', () => {
     );
   });
 
+  it('offers to hide values in live calls and says what can break', async () => {
+    const el = await mount();
+    const choice = () =>
+      el.shadowRoot!.querySelector('[data-testid="redaction-reach"]');
+    const target = (value: string) =>
+      $<HTMLInputElement>(el, `input[name="target"][value="${value}"]`);
+    $<HTMLInputElement>(el, '#type-email').click();
+    await el.updateComplete;
+    expect(choice(), 'detect only has nothing to hide').to.equal(null);
+    $<HTMLInputElement>(
+      el,
+      'input[name="action-email"][value="redact"]'
+    ).click();
+    await el.updateComplete;
+    const records = $<HTMLInputElement>(
+      el,
+      'input[name="redaction-reach"][value="records"]'
+    );
+    const live = $<HTMLInputElement>(
+      el,
+      'input[name="redaction-reach"][value="live"]'
+    );
+    expect(records.checked).to.equal(true);
+    const text = () => choice()!.textContent!.replace(/\s+/g, ' ');
+    expect(text()).to.contain('the tool (inputs)');
+    expect(text()).to.contain('the agent (results)');
+    expect(text()).to.contain('A tool that needs the value will break.');
+    expect(text()).to.contain('email tool');
+    expect(text()).to.contain('Model replies are hidden in records only.');
+    expect(live.getAttribute('aria-describedby')).to.be.ok;
+    live.click();
+    await el.updateComplete;
+    expect(generated(el).sensitive_data.rules[0].redact_upstream).to.equal(
+      true
+    );
+    // The text follows the directions in scope.
+    target('tool.args').click();
+    await el.updateComplete;
+    expect(text()).not.to.contain('the tool (inputs)');
+    expect(text()).not.to.contain('email tool');
+    target('tool.result').click();
+    target('model.request').click();
+    await el.updateComplete;
+    expect(choice(), 'not available for model replies').to.equal(null);
+    expect(generated(el).sensitive_data.rules[0]).not.to.have.property(
+      'redact_upstream'
+    );
+  });
+
   // #2824: a type a hand-written rule covers reads as covered, and the form
   // cannot add a second rule for it.
   const HAND_WRITTEN = `version: "1.0"
@@ -139,7 +188,7 @@ sensitive_data:
     expect(email.disabled).to.equal(true);
     const note = $(el, '#type-email-rule');
     expect(note.textContent).to.contain('mask-mail');
-    expect(note.textContent).to.contain('Redact in logs');
+    expect(note.textContent).to.contain('Redact, set');
     expect(email.getAttribute('aria-describedby')).to.equal('type-email-rule');
     // Clicking a disabled box does nothing; the YAML keeps one rule.
     email.click();

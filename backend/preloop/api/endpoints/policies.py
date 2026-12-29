@@ -42,7 +42,12 @@ from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.user import User
 from preloop.models.schemas.mcp_server import redact_snapshot_credentials
-from preloop.route_fields import LEGACY_DEFAULT, RouteFields, policy_output
+from preloop.route_fields import (
+    LEGACY_DEFAULT,
+    ROUTE_FIELDS,
+    RouteFields,
+    policy_output,
+)
 from preloop.services.policy import (
     ModelIORule,
     ModelIOTarget,
@@ -71,6 +76,7 @@ from preloop.services.policy.schema import (
     SensitiveDataDetectorsConfig,
     SensitiveDataScope,
 )
+from preloop.services.policy.yaml_loader import load_policy_yaml
 from preloop.services.policy_evaluator import is_simple_expression
 from preloop.services.policy_simulation import (
     PolicyEvaluationRequest,
@@ -2074,11 +2080,14 @@ async def _review_draft(
                 422, f"Check {where}. Correct the syntax, field types and references."
             )
         try:
-            data = await run_db_off_loop(lambda: yaml.safe_load(raw))
+            data = await run_db_off_loop(lambda: load_policy_yaml(raw))
             draft = PolicyDocument.model_validate(data)
         except (ValueError, yaml.YAMLError) as exc:
             raise HTTPException(422, "Check the file syntax and fields.") from exc
-        if not isinstance(data, dict) or set(data) - PolicyDocument.model_fields.keys():
+        sections = set(PolicyDocument.model_fields)
+        # A section may use its published name, for example approval_routes.
+        sections |= {ROUTE_FIELDS[name] for name in sections & ROUTE_FIELDS.keys()}
+        if not isinstance(data, dict) or set(data) - sections:
             # Point to unsupported keys without echoing any user-provided text.
             root = await run_db_off_loop(
                 lambda: yaml.compose(raw, Loader=yaml.SafeLoader)
@@ -2087,7 +2096,7 @@ async def _review_draft(
                 [
                     str(key.start_mark.line + 1)
                     for key, _ in root.value
-                    if key.value not in PolicyDocument.model_fields
+                    if key.value not in sections
                 ]
                 if isinstance(root, yaml.MappingNode)
                 else []

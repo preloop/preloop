@@ -62,8 +62,9 @@ Free text has no field names, so it is scanned for credential shapes:
 
 A `sensitive_data` rule with `action: redact` runs the same detectors as a
 deny rule, then replaces each match in the stored copy with
-`[REDACTED:<type>]`. Keys are left as written. With no matching redact rule,
-free-text personal data is stored as it is. The rule's `on` list and scope
+`[REDACTED:<type>]`. Keys are left as written. A value in percent-encoded text,
+such as an address in a link, is replaced too and the rest of the link is kept.
+With no matching redact rule, free-text personal data is stored as it is. The rule's `on` list and scope
 (tools, servers, agents) decide which writes are covered.
 
 `redact_upstream` defaults to false: the model provider, the MCP server and
