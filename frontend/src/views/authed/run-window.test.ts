@@ -7,11 +7,13 @@ import {
   waitUntil,
 } from '@open-wc/testing';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
+import { render } from 'lit';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { disclosureScrollDelta } from './grouped-runs';
+import { RunWindow } from './run-window';
 
 describe('Grouped Runs member table', () => {
   const memberCount = 50;
@@ -225,5 +227,66 @@ describe('Grouped Runs member table', () => {
     outlet.style.height = '844px';
     await setViewport({ width: 1440, height: 900 });
     await check('.detail-toggle');
+  });
+});
+
+describe('RunWindow options', () => {
+  const keys = Array.from({ length: 200 }, (_, i) => 'row-' + i);
+  let box: HTMLElement;
+
+  beforeEach(async () => {
+    box = await fixture(html`<div></div>`);
+  });
+
+  /** Draws, measures what was drawn, and draws again, as a view does. */
+  function draw(rows: RunWindow): HTMLElement[] {
+    for (let i = 0; i < 2; i++) {
+      render(
+        rows.render(
+          keys,
+          (key) => key,
+          40,
+          [],
+          (key) => html`<div data-window=${key} style="height: 40px"></div>`
+        ),
+        box
+      );
+      rows.measure(box, keys, 40);
+    }
+    return [...box.querySelectorAll<HTMLElement>('[data-window]')];
+  }
+  const height = () => box.getBoundingClientRect().height;
+
+  it('draws as many rows beyond the screen as asked', () => {
+    const few = draw(new RunWindow(1)).length;
+    render(html``, box);
+    expect(draw(new RunWindow(11)).length).to.equal(few + 10);
+  });
+
+  it('draws every row when whole', () => {
+    const rows = new RunWindow();
+    rows.whole = true;
+    expect(draw(rows)).to.have.length(200);
+  });
+
+  it('counts the gap a container puts between rows', () => {
+    box.style.cssText = 'display: grid; gap: 10px';
+    const rows = new RunWindow(5);
+    rows.gap = 10;
+    expect(draw(rows).length).to.be.lessThan(100);
+    expect(height()).to.equal(200 * 50 - 10);
+  });
+
+  it('uses the spacer it is given', () => {
+    const drawn = draw(
+      new RunWindow(
+        5,
+        (px) => html`<hr style="all: unset; display: block; height: ${px}px" />`
+      )
+    );
+    expect(box.querySelectorAll('hr')).to.have.length(1);
+    expect(box.querySelector('hr')!.getBoundingClientRect().height).to.equal(
+      (200 - drawn.length) * 40
+    );
   });
 });

@@ -12,6 +12,7 @@ import {
 } from '../../utils/console-preferences';
 import './flow-execution-view';
 import './flow-executions-view';
+import { reachMenu } from '../../test-helpers/reach-menu';
 
 const paths = {
   list: '/console/flows/executions',
@@ -238,7 +239,10 @@ describe('Stopped repair', () => {
     reason = 'repair_runtime_failed'
   ): Promise<ShadowRoot> {
     const root = await mount(entry, status, reason);
-    await waitUntil(() => retry(root, entry), 'manual retry not offered');
+    await waitUntil(async () => {
+      await reachMenu(root.querySelector('resource-actions'));
+      return retry(root, entry);
+    }, 'manual retry not offered');
     expect(root.textContent).not.to.include('Fix and run again');
     expect(root.querySelector('run-repair[open]')).to.equal(null);
     if (entry === 'case') {
@@ -267,6 +271,7 @@ describe('Stopped repair', () => {
       const root = await mount(entry, 'FAILED', 'turn_budget_exhausted');
       await waitUntil(() => root.querySelector('resource-actions'));
       await nextFrame();
+      await reachMenu(root.querySelector('resource-actions'));
       expect(retry(root, entry)).to.equal(null);
       expect(root.querySelector('run-repair[open]')).to.equal(null);
       expect(writes).to.deep.equal([]);

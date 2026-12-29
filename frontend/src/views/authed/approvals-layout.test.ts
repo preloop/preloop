@@ -4,6 +4,7 @@ import { adoptStyles, render } from 'lit';
 import { ListSelection } from '../../components/list-selection';
 import type { ApprovalRequest } from '../../types';
 import { ApprovalsView } from './approvals-view';
+import { reachMenu } from '../../test-helpers/reach-menu';
 
 const request: ApprovalRequest = {
   id: 'one',
@@ -105,6 +106,7 @@ describe('Classic approval rows', () => {
     await nextFrame();
     fits(resources);
     fits(resources.shadowRoot!.querySelector('.actions-container')!);
+    await reachMenu(resources);
     expect(resources.shadowRoot!.querySelector('[data-action="deny"]')).to
       .exist;
   });

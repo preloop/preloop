@@ -19,6 +19,7 @@ import { unifiedWebSocketManager } from '../../services/unified-websocket-manage
 import { FLOW_EXECUTION_FILTERS_KEY } from '../../utils/list-filters';
 import './flow-executions-view';
 import type { FlowExecutionsView } from './flow-executions-view';
+import { reachMenu } from '../../test-helpers/reach-menu';
 
 const flowId = '00000000-0000-4000-8000-000000000001';
 const runId = '00000000-0000-4000-8000-000000000002';
@@ -288,7 +289,7 @@ describe('execution list refresh', () => {
     await mount();
     await waitUntil(() => !!root.querySelector('.flow-filter sl-option'));
     const menu = root.querySelector<ResourceActions>('resource-actions')!;
-    await menu.updateComplete;
+    await reachMenu(menu);
     expect(menuItem('retry')?.hasAttribute('disabled')).to.equal(true);
     const retry = menu.actions.find((item) => item.id === 'retry')!;
     expect(retry.tooltip).to.include('You need Execute Flows to do this.');
@@ -305,10 +306,10 @@ describe('execution list refresh', () => {
       page = () => rows(name, action === 'cancel' ? 'RUNNING' : 'FAILED');
       await mount();
       // The page can render before the flow details needed for retry.
-      await waitUntil(
-        () => menuItem(action)?.hasAttribute('disabled') === false,
-        `enabled ${action} action`
-      );
+      await waitUntil(async () => {
+        await reachMenu(root.querySelector('resource-actions'));
+        return menuItem(action)?.hasAttribute('disabled') === false;
+      }, `enabled ${action} action`);
       const menu = root.querySelector<ResourceActions>('resource-actions')!;
       const offer = menu.actions.find((item) => item.id === action)!;
       menuItem(action)!.click();

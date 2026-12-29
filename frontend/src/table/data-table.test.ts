@@ -1,4 +1,11 @@
-import { aTimeout, expect, fixture, html } from '@open-wc/testing';
+import {
+  aTimeout,
+  expect,
+  fixture,
+  html,
+  nextFrame,
+  waitUntil,
+} from '@open-wc/testing';
 import { LitElement } from 'lit';
 import { customElement } from 'lit/decorators.js';
 
@@ -704,5 +711,73 @@ describe('data-table: truncate and minWidth', () => {
     const table = twoColumnTable();
     table.resizeBy('name', -500);
     expect(table.widthOfColumn('name')).to.equal(120);
+  });
+
+  describe('windowed', () => {
+    const MANY: Key[] = Array.from({ length: 300 }, (_, index) => ({
+      id: `k${index}`,
+      name: `key-${index}`,
+      scope: 'read',
+      uses: index,
+    }));
+
+    async function mountMany(windowed: boolean, rows = MANY) {
+      const port = await fixture<HTMLElement>(
+        html`<div style="height: 400px; overflow-y: auto">
+          <data-table .stickyHeader=${false} ?windowed=${windowed}></data-table>
+        </div>`
+      );
+      const table = port.querySelector('data-table')!;
+      const list = new ListTable<Key>(table, {
+        listId: `dt-${++counter}`,
+        columns: COLUMNS,
+        getRowId: (row) => row.id,
+      });
+      list.data = rows;
+      table.table = list as never;
+      table.rows = rows;
+      await settle(table);
+      return { port, table };
+    }
+    async function settle(table: LitElement) {
+      for (let i = 0; i < 3; i++) {
+        await table.updateComplete;
+        await nextFrame();
+      }
+    }
+    const drawn = (table: Element) => [
+      ...table.querySelectorAll<HTMLElement>('tbody tr[data-row]'),
+    ];
+
+    it('is off unless a list asks for it', async () => {
+      const { table } = await mountMany(false);
+      expect(drawn(table)).to.have.length(300);
+      expect(table.rowWindow).to.equal(undefined);
+      expect(drawn(table)[0].hasAttribute('aria-rowindex')).to.equal(false);
+    });
+
+    it('draws a short list whole', async () => {
+      const { table } = await mountMany(true, MANY.slice(0, 50));
+      expect(drawn(table)).to.have.length(50);
+      expect(table.querySelector('tbody > [aria-hidden]')).to.equal(null);
+    });
+
+    it('draws the rows near the screen and says which ones they are', async () => {
+      const { port, table } = await mountMany(true);
+      expect(drawn(table).length).to.be.lessThan(60);
+      expect(
+        table.querySelector('table')!.getAttribute('aria-rowcount')
+      ).to.equal('301');
+      port.scrollTop = port.scrollHeight;
+      await waitUntil(() =>
+        drawn(table).at(-1)!.textContent!.includes('key-299')
+      );
+      await settle(table);
+      expect(drawn(table).length).to.be.lessThan(60);
+      // The header is the first row.
+      expect(drawn(table).at(-1)!.getAttribute('aria-rowindex')).to.equal(
+        '301'
+      );
+    });
   });
 });
