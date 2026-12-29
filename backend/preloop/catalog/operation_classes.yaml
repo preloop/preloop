@@ -2011,6 +2011,10 @@
   deactivate_user_api_v1_users__user_id__deactivate_post
 - R GET /api/v1/users/{user_id}/machine-credentials
   list_user_machine_credentials_api_v1_users__user_id__machine_credentials_get closed
+- R GET /api/v1/users/{user_id}/own-asks
+  get_own_asks_api_v1_users__user_id__own_asks_get closed
+- H PUT /api/v1/users/{user_id}/own-asks
+  update_own_asks_api_v1_users__user_id__own_asks_put
 - P POST /api/v1/users/{user_id}/sessions/revoke-all
   revoke_member_sessions_api_v1_users__user_id__sessions_revoke_all_post
 - P POST /api/v1/users/bulk-delete

@@ -1102,6 +1102,9 @@ def _approval_entry(
     if workflow is not None and workflow.account_id != user.account_id:
         workflow = None
     rule_context = row.rule_context or {}
+    label = workflow_label(workflow) if workflow is not None else None
+    if rule_context.get("member_decision"):
+        label = "Member decides their own call"
     priority = PRIORITY["mine"] if own else PRIORITY[kind]
     if row.urgency in URGENCY_PRIORITY and not own:
         priority += URGENCY_PRIORITY[row.urgency]
@@ -1142,7 +1145,7 @@ def _approval_entry(
         "why": rule_context.get("explanation"),
         "compared": rule_context.get("matched_conditions")
         or rule_context.get("conditions"),
-        "workflow": workflow_label(workflow) if workflow is not None else None,
+        "workflow": label,
         "timeout_decision": row.timeout_decision,
         "require_reason": bool(getattr(workflow, "require_reason", False)),
         "approvals_required": getattr(workflow, "approvals_required", None),
@@ -1227,8 +1230,7 @@ def _approval_entry(
         title=_line(evidence["question"]) or summary if question else summary,
         detail=" · ".join(part for part in (agent, _project(row)) if part)
         if question
-        else evidence["rule"]
-        or (workflow_label(workflow) if workflow is not None else ""),
+        else evidence["rule"] or label or "",
         evidence=evidence,
         case_id=str(row.id),
         decided_at=_aware(row.resolved_at)

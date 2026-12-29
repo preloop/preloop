@@ -57324,6 +57324,86 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/users/{user_id}/own-asks:
+    get:
+      tags:
+      - Users
+      summary: Get Own Asks
+      description: Show a member or owner who will receive the member's Ask calls.
+      operationId: get_own_asks_api_v1_users__user_id__own_asks_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: User Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnAsksState'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Users
+      summary: Update Own Asks
+      description: Change one owner-only switch under the account governance write
+        lock.
+      operationId: update_own_asks_api_v1_users__user_id__own_asks_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: User Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnAsks'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnAsksState'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/teams:
     post:
       tags:
@@ -100500,6 +100580,36 @@ components:
       - governance
       title: OverviewPulseResponse
       description: Fleet activity, delivery and policy figures for one window.
+    OwnAsks:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+      additionalProperties: false
+      type: object
+      required:
+      - enabled
+      title: OwnAsks
+      description: Whether an owner wants a member to review their own calls.
+    OwnAsksState:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+        can_edit:
+          type: boolean
+          title: Can Edit
+        eligible:
+          type: boolean
+          title: Eligible
+      additionalProperties: false
+      type: object
+      required:
+      - enabled
+      - can_edit
+      - eligible
+      title: OwnAsksState
+      description: Expose the saved preference separately from current eligibility.
     OwnerConsentStatusResponse:
       properties:
         status:

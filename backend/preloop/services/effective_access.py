@@ -30,6 +30,8 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import (
+    crud_account,
+    crud_approval_workflow,
     crud_managed_agent,
     agent_access,
     crud_mcp_tool,
@@ -39,6 +41,7 @@ from preloop.models.crud import (
 )
 from preloop.models.crud import upstream_connections as connections
 from preloop.models.crud.tool_configuration import get_tool_config_for_route
+from preloop.services import member_asks
 from preloop.services.policy_reads import PolicyReads, read_once
 
 if TYPE_CHECKING:
@@ -1028,7 +1031,6 @@ def preview_access(
     if subject_kind == "flow" and server is None and not scoped:
         # Unscoped flow executions opt into their explicit built-ins. The
         # gateway still intersects subject overrides with the flow list.
-        from preloop.models.crud import crud_account
         from preloop.services.subject_governance import is_tool_enabled_for_subject
 
         account = crud_account.get(db, id=account_id)
@@ -1304,6 +1306,7 @@ def preview_access(
         if (
             decision.action == "allow"
             and not policy_holds
+            and sensitive.action != "require_approval"
             and set_action == "require_approval"
         ):
             workflows = (
@@ -1312,11 +1315,60 @@ def preview_access(
                 else (surface.write_workflows if surface else {})
             )
             workflow_id = workflows.get((server_id, tool_name))
-        route = read_once(
-            reads,
-            ("route", str(workflow_id) if workflow_id else None),
-            lambda: _workflow_route(db, account_id, workflow_id),
+        missing_route = False
+        if (
+            decision.action == "allow"
+            and not policy_holds
+            and sensitive.action == "require_approval"
+            and sensitive.approval_workflow
+        ):
+            named = crud_approval_workflow.preview_reference(
+                db, account_id, name=sensitive.approval_workflow
+            )
+            missing_route = named is None
+            workflow_id = named.id if named else None
+        route = (
+            None
+            if missing_route
+            else read_once(
+                reads,
+                ("route", str(workflow_id) if workflow_id else None),
+                lambda: _workflow_route(db, account_id, workflow_id),
+            )
         )
+        # Tool sets, sensitive-data checks and conditional previews can
+        # select a route after the evaluator returned.
+        marker = (getattr(decision, "rule_context", None) or {}).get("member_decision")
+        if marker and str(workflow_id) == str(approval_workflow):
+            route = {
+                **(route or {}),
+                "workflow_name": member_asks.LABEL,
+                "timeout_seconds": marker["timeout_seconds"],
+            }
+        elif (
+            route
+            and route.get("workflow_id")
+            and user_id
+            and getattr(decision, "source", None) != "registry"
+            and (open_policy or decision.action == "allow" or not caller.user_id)
+        ):
+            account = read_once(
+                reads, ("account",), lambda: crud_account.get(db, id=account_id)
+            )
+            meta = account.meta_data if account else {}
+            if member_asks.enabled(meta, user_id):
+                original = UUID(str(route["workflow_id"]))
+                personal = read_once(
+                    reads,
+                    ("member_route", user_id, original),
+                    lambda: member_asks.destination(db, account_id, user_id, original),
+                )
+                if personal:
+                    route = {
+                        "workflow_id": str(personal.id),
+                        "workflow_name": personal.name,
+                        "timeout_seconds": personal.timeout_seconds,
+                    }
         # A proposed personal destination is only materialized on apply.
         if (
             workflow_id

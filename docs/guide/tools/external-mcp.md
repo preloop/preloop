@@ -395,6 +395,20 @@ rule applies to**. The member needs permission to view and decide requests.
 Their Inbox and personal notification settings handle those requests.
 They can decide their own calls but cannot approve their own rule proposal.
 
+To cover a member's calls without listing each tool, sign in as an account
+owner. Open the member under **People → Access** or **Settings → Users** in
+Classic and turn on **Let this member decide their own Ask calls**. It starts
+off. This removes the second reviewer for the member's calls and calls by
+their agents, including tool and account defaults and rules that name another
+reviewer. **Test as** shows who would decide.
+
+Allow, Deny and the approval behaviors below stay in force. Account-wide
+new tool reviews, external consent, escalation routes and routes requiring
+multiple approvals or stages keep their usual reviewers. If the member
+cannot sign in, view requests or decide them, the usual route applies.
+See [approval delivery](../approvals/notifications.md#per-user-preferences)
+for timeouts and history.
+
 Choose an **Approval behavior**.
 
 - **Use route defaults** keeps the existing approval settings.

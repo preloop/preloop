@@ -760,6 +760,15 @@ class DynamicMCPServer:
                     f"approvals_required={policy.approvals_required}"
                 )
 
+                from preloop.services.member_asks import delivery
+
+                policy, rule_context = await delivery(
+                    db,
+                    policy,
+                    getattr(user_context, "user_id", None),
+                    rule_context,
+                    getattr(user_context, "managed_agent_id", None),
+                )
                 # Create approval service
                 approval_service = ApprovalService(db, base_url)
 

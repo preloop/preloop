@@ -163,6 +163,14 @@ Preloop includes comprehensive infrastructure for managing tool configurations a
   - Optional webhook integration for external approval systems
   - Supports route-specific settings (for example `timeout_seconds`, `approver_user_ids`, `approver_team_ids`, `approvals_required`, `close_on_decline`)
 
+For individual Ask calls, an owner can set `decide_own_asks` on a membership
+in account subject governance. Evaluation changes only the destination after
+resolving the action. Delivery checks eligibility again and uses the existing
+private member route with the original window. The request keeps the original
+route reference in `rule_context.member_decision`. See
+[approval delivery](../guide/approvals/notifications.md#per-user-preferences)
+for the exceptions.
+
 ### Push notifications
 
 `notification_preferences` holds one row per person. `enable_mobile_push` applies

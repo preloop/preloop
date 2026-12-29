@@ -16,6 +16,7 @@ from preloop.models import models
 from preloop.models.crud import (
     agent_access,
     crud_account,
+    crud_audit_log,
     crud_person,
     crud_user,
     crud_user_invitation,
@@ -1255,3 +1256,129 @@ def search_users_by_username(
         UserSummary.model_validate(response.model_dump())
         for response in _build_member_page(db, users)
     ]
+
+
+class OwnAsks(BaseModel, extra="forbid"):
+    """Whether an owner wants a member to review their own calls."""
+
+    enabled: bool
+
+
+class OwnAsksState(OwnAsks):
+    """Expose the saved preference separately from current eligibility."""
+
+    can_edit: bool
+    eligible: bool
+
+
+def _owns_asks_setting(db: Session, account: models.Account, actor: User) -> bool:
+    """Require a signed-in owner even when role enforcement is disabled."""
+    from preloop.models.crud import crud_user_role
+
+    flags = vars(actor)
+    if (
+        not flags.get("_auth_session_digest")
+        or flags.get("_auth_api_key") is not None
+        or any(
+            flags.get(key)
+            for key in (
+                "_auth_cli_session",
+                "_auth_bound_channel_action",
+                "_auth_impersonated",
+                "_auth_oauth_client_id",
+                "_auth_managed_agent_id",
+            )
+        )
+    ):
+        return False
+    return account.primary_user_id == actor.id or any(
+        role.is_system_role
+        and role.name == "owner"
+        and role.account_id in (None, account.id)
+        for role in crud_user_role.get_user_roles(db, user_id=actor.id)
+    )
+
+
+def _own_asks_state(
+    db: Session,
+    account: models.Account,
+    actor: User,
+    user_id: UUID,
+    *,
+    write: bool,
+) -> OwnAsksState:
+    """Scope access to this membership and the account that owns it."""
+    from preloop.services import member_asks
+
+    owner = _owns_asks_setting(db, account, actor)
+    if not owner and (write or actor.id != user_id):
+        raise HTTPException(403, "Sign in as an account owner to manage this setting.")
+    member = crud_user.get(db, id=user_id)
+    if not member or member.account_id != account.id:
+        raise HTTPException(404, "Member not found")
+    return OwnAsksState(
+        enabled=member_asks.enabled(account.meta_data, user_id),
+        eligible=member_asks.eligible(db, account.id, user_id),
+        can_edit=owner,
+    )
+
+
+@router.get("/users/{user_id}/own-asks")
+def get_own_asks(
+    user_id: UUID,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> OwnAsksState:
+    """Show a member or owner who will receive the member's Ask calls."""
+    account = crud_account.get(db, id=current_user.account_id)
+    if account is None:
+        raise HTTPException(404, "Account not found")
+    return _own_asks_state(db, account, current_user, user_id, write=False)
+
+
+@router.put("/users/{user_id}/own-asks")
+def update_own_asks(
+    user_id: UUID,
+    payload: OwnAsks,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> OwnAsksState:
+    """Change one owner-only switch under the account governance write lock."""
+    from copy import deepcopy
+
+    from preloop.models.crud.approval_workflow import stage_member_route
+    from preloop.services.account_governance_cache import (
+        invalidate_account_governance_cache,
+    )
+    from preloop.services.member_asks import SETTING
+
+    account = crud_account.lock_for_update(db, account_id=current_user.account_id)
+    state = _own_asks_state(db, account, current_user, user_id, write=True)
+    if state.enabled == payload.enabled:
+        return state
+    meta = deepcopy(account.meta_data or {})
+    members = meta.setdefault("subject_governance", {}).setdefault("members", {})
+    key = str(user_id)
+    if payload.enabled:
+        stage_member_route(db, account.id, user_id)
+        members.setdefault(key, {})[SETTING] = True
+    else:
+        members[key].pop(SETTING)
+        if not members[key]:
+            del members[key]
+    crud_account.save_metadata(db, account=account, meta_data=meta)
+    crud_audit_log.log_action(
+        db,
+        account_id=account.id,
+        user_id=current_user.id,
+        action="member_approval_updated",
+        resource_type="user",
+        resource_id=key,
+        status="success",
+        details={SETTING: {"from": state.enabled, "to": payload.enabled}},
+        commit=False,
+    )
+    db.commit()
+    invalidate_account_governance_cache(str(account.id))
+    state.enabled = payload.enabled
+    return state
