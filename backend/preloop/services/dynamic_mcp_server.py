@@ -187,6 +187,8 @@ class UserContext:
         self.tool_set_slug: str | None = None
         self.tool_set_unavailable = False
         self.prefix_builtin_tools = False
+        # The note of this caller's account, sent as MCP server instructions.
+        self.connection_note: str | None = None
         self.discovery_mode = False
         self.code_mode = False
         self.user_id = user_id

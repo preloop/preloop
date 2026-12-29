@@ -1061,6 +1061,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270316_argument_edits",
         # One new, empty table for risk checks of extension text.
         "20270316_ext_risk_check",
+        # One nullable column on the account for the note agents receive.
+        "20270317_connection_note",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

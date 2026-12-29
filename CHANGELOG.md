@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Tools > Note for agents** holds a short plain-text note that every MCP
+  client gets when it connects to the account, for example which services hold
+  meeting notes. It is sent as the MCP server `instructions` on the main, tool
+  set and discovery endpoints. Discovery endpoints repeat it in the
+  `search_tools` description for clients that ignore instructions. Editing needs
+  permission to manage tools and is audited. Without a note nothing changes.
+  Apply the `connection_note` migration.
+  See [Write a note for agents](docs/guide/tools/external-mcp.md#write-a-note-for-agents).
+
 - **Hide sensitive values in live calls from the console.** When a data type is
   redacted, the Sensitive data page and the data rule form of the new console
   now ask where: in records only, or in records and live calls. The second
@@ -793,7 +802,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Flow lifecycle stream: no silent gaps after a burst.** When a burst of large
+  updates fills the buffer of `/api/v1/ws/flows/{flow_id}/lifecycle`, the viewer
+  is told to read the run again (`resync_required`). Output of other flows no
+  longer waits in that buffer. A recovered overflow is logged as a warning.
+
+- **MCP tool refusals no longer open incidents.** A tool that answers its caller
+  with a 4xx status is logged as a warning. The caller gets the same text, and a
+  5xx or an unexpected exception is still reported as an error.
+
 - Connecting an app shows example calls and Test a call only when a tool set applies.
+
 - Sensitive data in percent-encoded text is found. An address in a link, such as
   `jane.doe%40example.com`, used to reach the agent when the same address in
   plain text was redacted. The match is replaced and the rest of the link is

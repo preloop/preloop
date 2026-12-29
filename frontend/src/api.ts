@@ -78,6 +78,7 @@ import type {
   ManagedAgentUpdateRequest,
   AccountGovernanceDefaults,
   AccountGovernanceDefaultsResponse,
+  ConnectionNoteResponse,
   SubjectGovernanceConfig,
   SubjectGovernanceResponse,
   FlowGovernanceResponse,
@@ -4248,6 +4249,31 @@ export async function updateAccountGovernanceDefaults(
     setBuiltinPrefix(defaults.prefix_builtin_tools);
   }
   return result;
+}
+
+async function connectionNote(
+  init?: RequestInit
+): Promise<ConnectionNoteResponse> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/account/connection-note',
+    init
+  );
+  if (!response.ok) throw new Error('The connection note is unavailable');
+  return response.json();
+}
+
+export function getConnectionNote(): Promise<ConnectionNoteResponse> {
+  return connectionNote();
+}
+
+export function updateConnectionNote(
+  note: string
+): Promise<ConnectionNoteResponse> {
+  return connectionNote({
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note }),
+  });
 }
 
 export async function getAgentGovernance(
