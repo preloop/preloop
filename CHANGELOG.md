@@ -413,6 +413,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The classic Agents page loads more agents as you scroll.** The list and
+  cards fetch the next 50 agents near the end of the page, in place of the
+  **Load more agents** button, and say so if you get there first. If that
+  fails, **Try again** asks once more. The canvas is unchanged.
+
 - Signing in the CLI shows a short page: who it will act as, in which account,
   and to continue only if you started the sign-in. Sample tool verdicts, scope
   and callback are gone there, and no longer hold the button back. Other apps
@@ -819,6 +824,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, in every list that has one. The page looks and scrolls as before. The
   browser's own find only sees agents near the screen; the search on the page
   covers every agent.
+
+- **A live update no longer cuts the classic Agents page back to 100 agents
+  (#3750).** It now reads every loaded agent again, so the list keeps its
+  length and the reader their place.
 
 - **Flow lifecycle stream: no silent gaps after a burst.** When a burst of large
   updates fills the buffer of `/api/v1/ws/flows/{flow_id}/lifecycle`, the viewer

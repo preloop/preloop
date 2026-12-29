@@ -146,11 +146,17 @@ export class WindowedRows implements ReactiveController {
     return null;
   }
 
-  /** Scrolls so that an item sits where `anchor` found it. */
-  async restore(anchor: { id: string; offset: number }): Promise<void> {
+  /**
+   * Scrolls so that an item sits where `anchor` found it. Rows drawn on the
+   * way can differ from their estimate, so by default it looks again. Pass
+   * one try where the reader may be scrolling, or it would pull them back.
+   */
+  async restore(
+    anchor: { id: string; offset: number },
+    tries = 3
+  ): Promise<void> {
     const scroller = this.scroller;
-    // Rows drawn on the way can differ from their estimate, so look again.
-    for (let i = 0; scroller && i < 3; i++) {
+    for (let i = 0; scroller && i < tries; i++) {
       const item = await this.reveal(anchor.id);
       if (!item) return;
       const off =
@@ -238,10 +244,7 @@ export class WindowedRows implements ReactiveController {
   }
 
   private viewTop(): number {
-    const scroller = this.scroller;
-    return !scroller || scroller === document.scrollingElement
-      ? 0
-      : scroller.getBoundingClientRect().top;
+    return this.scroller ? viewOf(this.scroller).top : 0;
   }
 
   private active(): Element | null {
@@ -267,7 +270,7 @@ export class WindowedRows implements ReactiveController {
 }
 
 /** The element that scrolls the page a view is in. */
-function scrollPort(element: Element): HTMLElement {
+export function scrollPort(element: Element): HTMLElement {
   for (let node: Node | null = element; node;) {
     if (
       node instanceof HTMLElement &&
@@ -281,4 +284,12 @@ function scrollPort(element: Element): HTMLElement {
         : node.parentNode);
   }
   return document.scrollingElement as HTMLElement;
+}
+
+/** Where the part of the page that a scroll port shows starts and ends. */
+export function viewOf(port: HTMLElement): { top: number; bottom: number } {
+  if (port === document.scrollingElement)
+    return { top: 0, bottom: window.innerHeight };
+  const { top, bottom } = port.getBoundingClientRect();
+  return { top, bottom };
 }

@@ -56,6 +56,7 @@ import {
 } from '../../utils/subscription-estimate';
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
+import { NearEnd } from '../../controllers/near-end';
 import { WindowedRows } from '../../controllers/windowed-rows';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { flowPrice } from './flow-price';
@@ -199,6 +200,8 @@ const DEFAULT_AGENT_KINDS = AGENT_KIND_VALUES.filter((k) => k !== 'flows');
 
 /** The agents list endpoint's largest page (`limit` is capped at 100). */
 const AGENT_PAGE_CAP = 100;
+/** Pages a live refresh reads at once: each costs the server a full query. */
+const AGENT_REFRESH_READS = 3;
 
 // Filter selections persist as a *hidden* list so agent kinds added in later
 // releases stay visible by default — a kind absent from storage means
@@ -503,13 +506,18 @@ export class AgentsView extends LitElement {
   // Tracks if the onboarding dialog was automatically opened at least once upon page load
   private hasAutoOpenedOnboarding = false;
 
-  /** The query the current page of agents was fetched with, for Load more. */
+  /** The query behind the loaded agents, to fetch the next page with. */
   private lastAgentListParams: ManagedAgentListParams | null = null;
 
   /** The filters behind the current list, to tell a refresh from a new query. */
   private lastAgentQueryKey: string | null = null;
 
   @state() private loadingMoreAgents = false;
+  /** The last page asked for failed, so the reader decides when to retry. */
+  @state() private moreAgentsFailed = false;
+  /** The last page held no new agent, whatever the total says. */
+  @state() private moreAgentsEnded = false;
+  private moreAgentsRead: Promise<void> | null = null;
 
   // Switcher state
   @state() private currentView: AgentsViewMode = loadViewMode(
@@ -1178,8 +1186,14 @@ export class AgentsView extends LitElement {
         }
         .load-more {
           display: flex;
+          align-items: center;
           justify-content: center;
+          gap: var(--sl-spacing-x-small);
+          box-sizing: content-box;
+          min-height: var(--sl-input-height-small);
           padding: var(--sl-spacing-medium) 0;
+          color: var(--sl-color-neutral-600);
+          font-size: var(--sl-font-size-small);
         }
 
         .agent-speech-bubble {
@@ -1959,6 +1973,16 @@ export class AgentsView extends LitElement {
         style="grid-column: 1 / -1; overflow-anchor: none; height: ${height}px"
       ></div>`,
   });
+  /** Loads the next agents as the reader nears the last one. */
+  protected readonly nearEnd = new NearEnd(this, {
+    marker: () => this.renderRoot.querySelector('.load-more'),
+    ready: () =>
+      !this.loadingMoreAgents &&
+      !this.moreAgentsFailed &&
+      !this.restoreListPosition &&
+      !this.restoringListPosition,
+    load: () => void this.loadMoreAgents(),
+  });
   /** Cards the reader opened, as a card that leaves the screen is dropped. */
   private readonly openCardDetails = new Set<string>();
 
@@ -2196,6 +2220,47 @@ export class AgentsView extends LitElement {
     return this.activity.run(() => this.readAgents(passive));
   }
 
+  /** Reads the first page, or as many agents again as are loaded. */
+  private async readLoadedAgents(
+    params: ManagedAgentListParams,
+    loaded: number
+  ): Promise<AccountManagedAgentListResponse> {
+    const count = Math.max(params.limit ?? 50, loaded);
+    const read = (offset: number) =>
+      getAccountAgents({
+        ...params,
+        limit: Math.min(AGENT_PAGE_CAP, count - offset),
+        ...(offset ? { offset } : {}),
+      });
+    const pages: AccountManagedAgentListResponse[] = [];
+    let next = 0;
+    const work = async (): Promise<void> => {
+      while (next < count) {
+        const offset = next;
+        next += AGENT_PAGE_CAP;
+        pages[offset / AGENT_PAGE_CAP] = await read(offset);
+      }
+    };
+    await Promise.all(Array.from({ length: AGENT_REFRESH_READS }, work));
+    // An older server can answer without items.
+    if (!Array.isArray(pages[0]?.items)) return pages[0];
+
+    const rows = new Map<string, ManagedAgentSummary>();
+    let received = 0;
+    for (const page of pages)
+      for (const row of page.items) {
+        received++;
+        rows.set(row.id, row);
+      }
+    // Agents loaded while these reads were under way follow the others.
+    const now = (loaded && this.agents?.items) || [];
+    // Agents that became active between two reads move up the list. One that
+    // is in two pages has pushed another out of both, which is not removed.
+    const kept = received > rows.size ? now : now.slice(loaded);
+    for (const row of kept) if (!rows.has(row.id)) rows.set(row.id, row);
+    return { ...pages[0], items: [...rows.values()] };
+  }
+
   private async readAgents(passive: boolean): Promise<void> {
     if (this.inventorySession) {
       const inventory =
@@ -2280,21 +2345,16 @@ export class AgentsView extends LitElement {
       if (owner) params.owner = owner;
     }
 
-    // A live refresh of the same query keeps the pages "Load more" already
-    // added (up to the API's page cap), so rows do not vanish on an update.
     const queryKey = JSON.stringify({
       ...params,
       lastSeenAfter: this.lastSeenAfter,
       skipAgentsFetch,
     });
-    if (
-      queryKey === this.lastAgentQueryKey &&
-      this.agents &&
-      this.agents.items.length > (params.limit ?? 50)
-    ) {
-      params.limit = Math.min(AGENT_PAGE_CAP, this.agents.items.length);
-    }
     const sameQuery = queryKey === this.lastAgentQueryKey;
+    // A live refresh reads every page the reader has loaded again, so rows
+    // do not vanish on an update.
+    const loaded = (sameQuery && this.agents?.items.length) || 0;
+    this.settleMoreAgents();
     this.lastAgentQueryKey = queryKey;
     if (!sameQuery) {
       this.agents = null;
@@ -2387,7 +2447,7 @@ export class AgentsView extends LitElement {
       this.lastAgentListParams = skipAgentsFetch ? null : { ...params };
       const firstPage = skipAgentsFetch
         ? Promise.resolve(emptyAgentsData)
-        : getAccountAgents(params);
+        : this.readLoadedAgents(params, loaded);
       void getAIModels()
         .then((models) => {
           if (generation === this.agentsLoadGeneration) this.aiModels = models;
@@ -2434,6 +2494,7 @@ export class AgentsView extends LitElement {
             }
             this.rememberSubscriptionEstimates(data.items);
             this.agents = data;
+            this.moreAgentsFailed = this.moreAgentsEnded = false;
             this.loading = false;
             this.initializeNodePositions(false);
           }
@@ -4538,66 +4599,107 @@ export class AgentsView extends LitElement {
   }
 
   /** Fetches the next page of agents with the same filters and appends it. */
-  private loadMoreAgents = async (): Promise<void> => {
+  private loadMoreAgents = (): Promise<void> => {
     if (
       this.showingAgentSnapshot ||
       !this.agents ||
-      !this.lastAgentListParams ||
-      this.loadingMoreAgents
+      !this.lastAgentListParams
     ) {
-      return;
+      return Promise.resolve();
     }
+    // Restoring the reader's place and reaching the end can both ask.
+    return (this.moreAgentsRead ??= this.readMoreAgents(
+      this.agents,
+      this.lastAgentListParams
+    ));
+  };
+
+  private async readMoreAgents(
+    loaded: AccountManagedAgentListResponse,
+    params: ManagedAgentListParams
+  ): Promise<void> {
     const generation = this.agentsLoadGeneration;
     this.loadingMoreAgents = true;
+    this.moreAgentsFailed = false;
     const access = this.checkAccess(generation);
     try {
       const page = await getAccountAgents({
-        ...this.lastAgentListParams,
-        offset: this.agents.items.length,
+        ...params,
+        offset: loaded.items.length,
       });
       const { scope, canSpend } = await access;
       if (generation !== this.agentsLoadGeneration || !this.agents) return;
       page.items = this.withheldPage(page).items;
       const rows = new Map(this.agents.items.map((item) => [item.id, item]));
+      const before = rows.size;
       const items = page.items.map((item) => visibleAgent(item, canSpend));
       for (const item of items) rows.set(item.id, item);
+      // Asking again from the same place would bring the same page.
+      this.moreAgentsEnded = rows.size === before;
       if (page.items.some((agent) => agent.cost_withheld))
         forgetAgentSnapshots(scope);
       this.rememberSubscriptionEstimates(items);
+      // The table sorts new agents in, also above what is on the screen.
+      const place = this.rowWindow?.anchor();
       this.agents = {
         ...this.agents,
         total: page.total,
         items: [...rows.values()],
       };
       this.initializeNodePositions(false);
+      await this.updateComplete;
+      if (place) await this.rowWindow?.restore(place, 1);
     } catch (error) {
       if (generation !== this.agentsLoadGeneration) return;
       if (error instanceof ApiError && [401, 403].includes(error.status)) {
         await access;
         if (generation !== this.agentsLoadGeneration) return;
         this.discardDeniedPage();
+        // The list is gone, and the place to say so with it.
+        showToast(`Could not load more agents: ${error.message}`, 'danger');
+      } else {
+        console.error('Failed to load more agents:', error);
+        this.moreAgentsFailed = true;
       }
-      showToast(
-        error instanceof Error && error.message
-          ? `Could not load more agents: ${error.message}`
-          : 'Could not load more agents. Try again.',
-        'danger'
-      );
     } finally {
-      this.loadingMoreAgents = false;
+      if (generation === this.agentsLoadGeneration) this.settleMoreAgents();
     }
-  };
+  }
 
+  private settleMoreAgents(): void {
+    this.moreAgentsRead = null;
+    this.loadingMoreAgents = false;
+  }
+
+  /**
+   * What follows the last agent while the server has more. It keeps its
+   * height, so the page does not jump as loading starts and ends.
+   */
   private renderLoadMore() {
-    if (this.showingAgentSnapshot || !this.hasMoreAgents || !this.agents)
+    if (
+      this.showingAgentSnapshot ||
+      !this.hasMoreAgents ||
+      this.moreAgentsEnded
+    )
       return nothing;
     return html`<div class="load-more">
-      <sl-button
-        size="small"
-        ?loading=${this.loadingMoreAgents}
-        @click=${this.loadMoreAgents}
-        >Load more agents</sl-button
+      ${this.loadingMoreAgents ? html`<sl-spinner aria-hidden="true"></sl-spinner>` : nothing}
+      <span role="status"
+        >${
+          this.moreAgentsFailed
+            ? 'Could not load more agents.'
+            : this.loadingMoreAgents
+              ? 'Loading more agents…'
+              : nothing
+        }</span
       >
+      ${
+        this.moreAgentsFailed
+          ? html`<sl-button size="small" @click=${this.loadMoreAgents}
+              >Try again</sl-button
+            >`
+          : nothing
+      }
     </div>`;
   }
 

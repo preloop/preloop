@@ -1,32 +1,12 @@
-import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { exampleAgent, settleAgents } from '../../test-helpers/agents-page';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import type { AgentsView } from './agents-view';
 import './agents-view';
 
 const TOTAL = 400;
-
-function agent(index: number) {
-  return {
-    id: `agent-${index}`,
-    // Every seventh name and tag set is long, so rows differ in height.
-    display_name:
-      index % 7 === 3
-        ? `Example agent ${index} with a much longer name than the others have`
-        : `Example agent ${index}`,
-    agent_kind: 'claude_code',
-    session_source_type: 'claude_code',
-    session_source_id: `source-${index}`,
-    lifecycle_state: 'active',
-    tags: index % 7 === 3 ? { team: 'platform', region: 'europe-west' } : {},
-    total_requests: index,
-    estimated_cost: 0,
-    last_seen_at: new Date(Date.UTC(2026, 0, 2) - index * 60_000).toISOString(),
-    mcp_proxy_configured: true,
-    model_gateway_configured: true,
-  };
-}
 
 describe('Agents page with hundreds of agents (#3749)', () => {
   let fetchStub: sinon.SinonStub;
@@ -34,10 +14,12 @@ describe('Agents page with hundreds of agents (#3749)', () => {
   let page: HTMLElement;
   let el: AgentsView;
   let root: ShadowRoot;
+  let total: number;
 
   before(loadShoelaceTokens);
 
   beforeEach(async () => {
+    total = TOTAL;
     localStorage.setItem('accessToken', 'test-access-token');
     viewport = { width: innerWidth, height: innerHeight };
     await setViewport({ width: 1440, height: 900 });
@@ -48,12 +30,12 @@ describe('Agents page with hundreds of agents (#3749)', () => {
       const body =
         url.pathname === '/api/v1/agents'
           ? {
-              total: TOTAL,
+              total,
               limit,
               offset,
               items: Array.from(
-                { length: Math.min(limit, TOTAL - offset) },
-                (_, i) => agent(offset + i)
+                { length: Math.min(limit, total - offset) },
+                (_, i) => exampleAgent(offset + i)
               ),
             }
           : url.pathname.endsWith('/discovery-candidates')
@@ -75,10 +57,14 @@ describe('Agents page with hundreds of agents (#3749)', () => {
   });
 
   /** Mounts the page in a scrolling outlet, as the console shell does. */
-  async function mount(view: 'list' | 'cards', count = TOTAL): Promise<void> {
+  async function mount(
+    view: 'list' | 'cards',
+    count = total,
+    width = 1400
+  ): Promise<void> {
     localStorage.setItem('preloop.agents.view_mode', view);
     page = await fixture(
-      html`<div style="height: 900px; width: 1400px; overflow-y: auto">
+      html`<div style="height: 900px; width: ${width}px; overflow-y: auto">
         <agents-view></agents-view>
       </div>`
     );
@@ -89,13 +75,7 @@ describe('Agents page with hundreds of agents (#3749)', () => {
     await settle();
   }
 
-  async function settle(): Promise<void> {
-    for (let i = 0; i < 3; i++) {
-      await el.updateComplete;
-      await root.querySelector('data-table')?.updateComplete;
-      await nextFrame();
-    }
-  }
+  const settle = () => settleAgents(el);
 
   async function scrollTo(top: number): Promise<void> {
     page.scrollTop = top;
@@ -219,6 +199,43 @@ describe('Agents page with hundreds of agents (#3749)', () => {
       });
     });
   }
+
+  // A narrow table lays its rows out as grids; a phone gets cards.
+  for (const [device, width] of [
+    ['tablet', 1000],
+    ['phone', 390],
+  ] as const)
+    it(`draws only what is near the screen on a ${device}`, async () => {
+      await setViewport({ width, height: 900 });
+      await mount('list', 200, width);
+      expect(!!root.querySelector('.cards')).to.equal(device === 'phone');
+      for (const part of [0.5, 1, 0.2, 0]) {
+        await scrollTo(page.scrollHeight * part);
+        expect(covered(), `at ${part}`).to.equal(true);
+        expect(items().length).to.be.lessThan(60);
+      }
+    });
+
+  for (const view of ['list', 'cards'] as const)
+    it(`keeps the page as small with 1,000 agents as with 100 (${view})`, async () => {
+      const elements = () => {
+        let count = 0;
+        const walk = (node: Element | ShadowRoot) => {
+          for (const child of node.querySelectorAll('*')) {
+            count++;
+            if (child.shadowRoot) walk(child.shadowRoot);
+          }
+        };
+        walk(root);
+        return count;
+      };
+      total = 1000;
+      await mount(view, 100);
+      const few = elements();
+      await mount(view, 1000);
+      expect(el['agents']!.items).to.have.length(1000);
+      expect(elements()).to.be.lessThan(few * 1.2);
+    });
 
   it('moves through every loaded row with the keyboard', async () => {
     await mount('list');

@@ -2271,15 +2271,7 @@ describe('AgentsView', () => {
       return defaultFetch(input);
     });
 
-    // Observe the real reads before connection and Lit's click binding.
-    const el = document.createElement('agents-view') as AgentsView;
-    const firstPage = sinon.spy(el['loadAgents']);
-    const nextPage = sinon.spy(el['loadMoreAgents']);
-    el['loadAgents'] = firstPage;
-    el['loadMoreAgents'] = nextPage;
-    await fixture(html`${el}`);
-    expect(firstPage.calledOnce).to.equal(true);
-    await firstPage.firstCall.returnValue;
+    const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
     await waitForAgents(el);
     const count = () =>
       el.shadowRoot
@@ -2288,15 +2280,11 @@ describe('AgentsView', () => {
     expect(count()).to.equal('50 of 60 agents');
     expect(requested).to.have.length(1);
 
-    const more = el.shadowRoot!.querySelector(
-      '.load-more sl-button'
-    ) as HTMLElement;
-    expect(more.textContent?.trim()).to.equal('Load more agents');
-    more.click();
-    expect(nextPage.calledOnce).to.equal(true);
-    await nextPage.firstCall.returnValue;
-    await el.updateComplete;
-    expect(count()).to.equal('60 agents');
+    // No button: the end of the list loads the rest when it is reached.
+    const end = el.shadowRoot!.querySelector('.load-more')!;
+    expect(end.querySelector('sl-button')).to.equal(null);
+    end.scrollIntoView();
+    await waitUntil(() => count() === '60 agents');
     expect(requested).to.deep.equal([
       { limit: 50, offset: 0 },
       { limit: 50, offset: 50 },
@@ -2850,9 +2838,11 @@ describe('AgentsView', () => {
         ]);
       return new Response('{}', { status: 403 });
     });
-    const element = await fixture<AgentsView>(
-      html`<agents-view></agents-view>`
+    const wrapper = await fixture<HTMLElement>(
+      // Hidden, so that only this test asks for pages.
+      html`<div hidden><agents-view></agents-view></div>`
     );
+    const element = wrapper.querySelector('agents-view')!;
     await waitForAgents(element);
     const view = element as any;
     const scope = await getConsoleSnapshotScope();
