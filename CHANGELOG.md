@@ -811,6 +811,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a 4xx status is logged as a warning. The caller gets the same text, and a
   5xx or an unexpected exception is still reported as an error.
 
+- Connecting an app shows example calls and Test a call only when a tool set applies.
+
 - Sensitive data in percent-encoded text is found. An address in a link, such as
   `jane.doe%40example.com`, used to reach the agent when the same address in
   plain text was redacted. The match is replaced and the rest of the link is
