@@ -79,7 +79,18 @@ def describe_readiness(
     fallback_user_id: UUID | None = None,
 ) -> ApprovalReadiness:
     """Describe configured destinations, not a guarantee that delivery succeeds."""
+    from preloop.services import member_asks
+
     result = ApprovalReadiness()
+    if (
+        workflow
+        and not pending
+        and owner_id
+        and member_asks.enabled(account.meta_data, owner_id)
+    ):
+        workflow = (
+            member_asks.destination(db, account.id, owner_id, workflow.id) or workflow
+        )
     if workflow is None:
         result.report(
             "approval_unavailable" if pending else "approval_route_missing",
@@ -93,7 +104,11 @@ def describe_readiness(
     # A preview of a route that does not exist yet has no name either: a client
     # that sees one would report the route as set up.
     if workflow.id:
-        result.workflow_name = workflow_label(workflow)
+        result.workflow_name = (
+            member_asks.LABEL
+            if workflow.name == member_asks.LABEL
+            else workflow_label(workflow)
+        )
         result.workflow_id = str(workflow.id)
     # create_and_notify passes the workflow timeout as requested_seconds.
     result.timeout_seconds = resolve_approval_window(

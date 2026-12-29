@@ -160,7 +160,7 @@ def promote(
         servers[key] = child.server_id
         effects[key] = effect
     return CodeFlowSnapshot(
-        source=source,
+        source=CodeExecute.prepare_source(source),
         source_digest=row.source_digest,
         limits=row.limits,
         mode=row.mode,

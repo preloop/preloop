@@ -9,10 +9,12 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from preloop.api.auth import get_current_active_user
 from preloop.models.crud import execution_realtime as crud_realtime
+from preloop.models.crud import realtime_visibility
 from preloop.plugins import account_hooks
 from preloop.services import work_selection
 from preloop.services.execution_realtime import (
     lifecycle_event,
+    LifecycleBacklog,
     MAX_LIFECYCLE_BYTES,
     LIFECYCLE_TYPES,
 )
@@ -20,6 +22,7 @@ from preloop.services.execution_visibility import without_live_usage
 from sqlalchemy.orm import Session
 from starlette.websockets import WebSocketState
 from nats.aio.msg import Msg
+from nats.errors import SlowConsumerError
 
 from preloop.api.auth.jwt import get_user_from_token_if_valid_sync
 from preloop.api.auth.key_scopes import api_key_allowed_on_channel
@@ -696,14 +699,20 @@ async def flow_lifecycle_websocket(websocket: WebSocket, flow_id: uuid.UUID) -> 
         return
     bus = EventBus()
     subscription = None
-    ready = asyncio.Event()
     recipient = ExecutionRecipient.from_user(user)
     stopped = asyncio.Event()
     send_lock = asyncio.Lock()
     revocation_id = _watch_user(websocket, user)
+    backlog = LifecycleBacklog()
+    wanted_flow = str(flow_id).encode()
 
-    async def forward(msg: Msg) -> None:
-        if stopped.is_set():
+    async def collect(msg: Msg) -> None:
+        """Take one message off the shared subject without waiting.
+
+        The subject carries every account's updates, logs included. Anything
+        awaited here would leave that bulk in the subscription's buffer.
+        """
+        if stopped.is_set() or wanted_flow not in msg.data:
             return
         try:
             data = json.loads(msg.data.decode())
@@ -714,9 +723,57 @@ async def flow_lifecycle_websocket(websocket: WebSocket, flow_id: uuid.UUID) -> 
             subject = f"flow-updates.{data.get('execution_id')}"
             if getattr(msg, "subject", None) != subject:
                 return
+            if data.get("type") not in LIFECYCLE_TYPES:
+                return
+            backlog.add(uuid.UUID(str(data["execution_id"])), data, len(msg.data))
+        except (ValueError, TypeError):
+            logger.warning("Invalid lifecycle update dropped")
+
+    def recover_overflow(error: SlowConsumerError) -> bool:
+        """Arrange a resync for the run whose message the client dropped."""
+        if getattr(error.sub, "subject", None) != "flow-updates.*":
+            return False
+        try:
+            execution_id = uuid.UUID(error.subject.removeprefix("flow-updates."))
+        except ValueError:
+            return False
+        backlog.lose(execution_id)
+        return True
+
+    async def owned_run(execution_id: uuid.UUID) -> EventScope | None:
+        """Resolve a run to resync, or return None if it is another flow's.
+
+        The dropped message is gone, so ownership comes from the stored run. A
+        failed read raises and ends the socket: the viewer reads on reconnect.
+        """
+        owner = await run_db_async(
+            lambda db: realtime_visibility.execution_scope(db, execution_id)
+        )
+        if owner != (user.account_id, flow_id):
+            return None
+        return EventScope(execution_id, flow_id)
+
+    async def deliver() -> None:
+        """Authorize and send queued events until this viewer may not read."""
+        while True:
+            item = await backlog.next()
+            scope: EventScope | None
+            if isinstance(item, uuid.UUID):
+                scope = await owned_run(item)
+                data = {
+                    "type": "status_update",
+                    "execution_id": str(item),
+                    "flow_id": str(flow_id),
+                    "resync_required": True,
+                }
+            else:
+                scope = await delivery_scope(item, str(user.account_id))
+                data = item
+            if scope is None or scope.flow_id != flow_id or scope.execution_id is None:
+                continue
             event = lifecycle_event(data)
             if event is None:
-                return
+                continue
             encoded = json.dumps(event)
             if len(encoded.encode("utf-8")) > MAX_LIFECYCLE_BYTES:
                 # An explicit invalidation preserves recovery without leaking
@@ -724,34 +781,25 @@ async def flow_lifecycle_websocket(websocket: WebSocket, flow_id: uuid.UUID) -> 
                 event["payload"] = {}
                 event["resync_required"] = True
                 encoded = json.dumps(event)
-            await ready.wait()
+            # Recheck after the handshake and any slow earlier delivery.
+            if await recipient.delivery(scope) is not Delivery.FULL or (
+                revocation_id is not None
+                and revocation_id not in manager.revocable_connections
+            ):
+                stopped.set()
+                return
             async with send_lock:
-                if stopped.is_set():
-                    return
-                scope = await delivery_scope(data, str(user.account_id))
-                if (
-                    scope is None
-                    or scope.flow_id != flow_id
-                    or scope.execution_id is None
-                ):
-                    return
-                # Recheck after the handshake and any slow earlier delivery.
-                if await recipient.delivery(scope) is not Delivery.FULL or (
-                    revocation_id is not None
-                    and revocation_id not in manager.revocable_connections
-                ):
-                    stopped.set()
-                    return
-                if not stopped.is_set():
+                with _unified_socket_io(websocket):
                     await websocket.send_text(encoded)
-        except (ValueError, TypeError):
-            logger.warning("Invalid lifecycle update dropped")
 
+    bus.recover_overflow = recover_overflow
+    deliver_task: asyncio.Task[None] | None = None
+    failed = False
     try:
         await bus.connect()
         subscription = await bus.nc.subscribe(
             "flow-updates.*",
-            cb=forward,
+            cb=collect,
             pending_msgs_limit=256,
             pending_bytes_limit=1024 * 1024,
         )
@@ -765,34 +813,43 @@ async def flow_lifecycle_websocket(websocket: WebSocket, flow_id: uuid.UUID) -> 
                 "max_message_bytes": MAX_LIFECYCLE_BYTES,
             }
         )
-        ready.set()
+        deliver_task = asyncio.create_task(deliver())
         while not stopped.is_set():
             receive_task = asyncio.create_task(websocket.receive_text())
-            stop_task = asyncio.create_task(stopped.wait())
             try:
                 done, _ = await asyncio.wait(
-                    {receive_task, stop_task},
+                    {receive_task, deliver_task},
                     timeout=60,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
-                if not done or stopped.is_set():
+                if deliver_task in done:
+                    # Returns after a revocation, raises if delivery failed.
+                    deliver_task.result()
+                    break
+                if not done:
                     break
                 text = receive_task.result()
                 if text == "ping":
                     async with send_lock:
                         await websocket.send_json({"type": "pong"})
             finally:
-                for task in (receive_task, stop_task):
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(receive_task, stop_task, return_exceptions=True)
+                if not receive_task.done():
+                    receive_task.cancel()
+                await asyncio.gather(receive_task, return_exceptions=True)
     except (WebSocketDisconnect, asyncio.TimeoutError):
         pass
+    except Exception as exc:
+        # Close rather than stay open with an update missing: the viewer
+        # reads the current state when it connects again.
+        failed = True
+        logger.error("Lifecycle stream failed: error_type=%s", type(exc).__name__)
     finally:
-        close_code = 1008 if stopped.is_set() else 1000
+        close_code = 1008 if stopped.is_set() else 1011 if failed else 1000
         stopped.set()
+        if deliver_task is not None:
+            deliver_task.cancel()
+            await asyncio.gather(deliver_task, return_exceptions=True)
         await manager.unwatch_user_connection(revocation_id)
-        ready.set()
         if subscription is not None:
             await subscription.unsubscribe()
         await bus.close()

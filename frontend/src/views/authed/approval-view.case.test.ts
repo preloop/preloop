@@ -151,6 +151,83 @@ describe('ApprovalView in the new console', () => {
       });
   }
 
+  for (const field of ['chip', 'answer', 'time', 'crumb', 'heading'])
+    it('renders a decided question with stable ' + field, async () => {
+      stubFetch(
+        request({
+          is_question: true,
+          question: 'Which branch?',
+          status: 'approved',
+          approver_comment: 'Release branch',
+          resolved_at: new Date().toISOString(),
+        }),
+        caseOf()
+      );
+      const { view, frame } = await mount();
+      if (field === 'chip') expect(frame.chip).to.equal('Answered');
+      if (field === 'answer')
+        expect(text(view.shadowRoot!.querySelector('.case-form')))
+          .to.include('Which branch?')
+          .and.include('Release branch');
+      if (field === 'time') expect(frame.facts.join(' ')).to.match(/asked /i);
+      if (field === 'crumb') expect(frame.crumbHref).to.equal('/console/inbox');
+      if (field === 'heading')
+        expect(frame.heading).to.include('asked a question');
+    });
+
+  it('waits for attribution before displaying the case heading', async () => {
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      if (url.includes('/cases/approval/')) {
+        await slow;
+        return json(caseOf({ agent_name: 'Example reviewer' }));
+      }
+      return json(
+        url.endsWith('/req-1')
+          ? request({ is_question: true, managed_agent_name: null })
+          : []
+      );
+    });
+    const view = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() => view['caseLoading']);
+    await view.updateComplete;
+    const frame = view.shadowRoot!.querySelector('work-case')!;
+    try {
+      expect(frame.heading).not.to.include('An agent asked');
+    } finally {
+      release();
+    }
+    await waitUntil(
+      () =>
+        !!view
+          .shadowRoot!.querySelector('work-case')
+          ?.heading.includes('Example reviewer')
+    );
+  });
+  it('does not present a request timestamp as execution before approval', async () => {
+    stubFetch(
+      request({ status: 'approved', resolved_at: new Date().toISOString() }),
+      caseOf({
+        receipt: {
+          state: 'received',
+          status: 'executed',
+          ran_at: new Date(Date.now() - 86400000).toISOString(),
+          summary: null,
+        },
+      })
+    );
+    const { frame } = await mount();
+    expect(text(frame.shadowRoot))
+      .to.include('The call ran.')
+      .and.not.to.include('1d ago');
+  });
+
   async function mount(): Promise<{ view: ApprovalView; frame: WorkCase }> {
     const view = await fixture<ApprovalView>(
       html`<approval-view requestId="req-1"></approval-view>`

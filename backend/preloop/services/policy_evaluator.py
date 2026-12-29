@@ -37,6 +37,7 @@ from preloop.models.db.session import (
     permission_check_db_scope,
     permission_pool_is_reserved,
 )
+from preloop.services import member_asks
 from preloop.services.approval_rule_context import (
     SOURCE_RULE_EVALUATION_ERROR,
     SOURCE_SUBJECT_SCOPED_RULE,
@@ -250,6 +251,9 @@ class PolicyDecision(tuple):
         matched_expression: Condition of the rule that decided, None when it
             covers every call or no rule decided.
     """
+
+    source: str
+    rule_context: dict[str, Any] | None
 
     # No __slots__: CPython rejects a nonempty __slots__ on a tuple subclass,
     # so rule_context lives in the instance dict.
@@ -1396,6 +1400,33 @@ async def _account_authorizer_denial_off_loop(
         return await run_db_off_loop(lambda: _account_authorizer_denial(db, **call))
 
 
+def _member_ask(
+    db: Session,
+    decision: PolicyDecision,
+    account_id: uuid.UUID,
+    meta: dict[str, Any],
+    user_id: uuid.UUID | str | None,
+    agent_id: Any,
+) -> PolicyDecision:
+    """Replace only the final recipient, retaining the complete policy trace."""
+    if (
+        decision.action != "require_approval"
+        or not decision.approval_workflow_id
+        or decision.source == "registry"
+    ):
+        return decision
+    original = uuid.UUID(str(decision.approval_workflow_id))
+    route = member_asks.resolve(
+        db, uuid.UUID(str(account_id)), meta, user_id, agent_id, original
+    )
+    if route is None:
+        return decision
+    result = PolicyDecision(decision.action, route.id, decision.rule_description)
+    vars(result).update(vars(decision))
+    result.rule_context = member_asks.snapshot(decision.rule_context, original, route)
+    return result
+
+
 def evaluate_policy(
     db: Session,
     tool_name: str,
@@ -1495,6 +1526,20 @@ def evaluate_policy(
             reads, ("account",), lambda: crud_account.get(db, id=account_id)
         )
         account_meta = (account.meta_data or {}) if account else {}
+
+        # Replay carries the authenticated member in the original subject context.
+        actor = user_id or (subject_context or {}).get("user_id")
+        agent_id = (subject_context or {}).get("managed_agent_id")
+
+        def finish(result: PolicyDecision) -> PolicyDecision:
+            """Apply member routing only after all policy gates have run."""
+            if result.action == "require_approval" and member_asks.candidate(
+                account_meta, actor, agent_id
+            ):
+                return _member_ask(
+                    db, result, account_id, account_meta, actor, agent_id
+                )
+            return result
 
         if not is_tool_enabled_for_subject(
             account_meta, tool_name=tool_name, subject_context=subject_context or {}
@@ -1633,7 +1678,7 @@ def evaluate_policy(
         if scoped_decision is not None and (
             scoped_decision.action == "deny" or tool_config is None
         ):
-            return scoped_decision
+            return finish(scoped_decision)
 
         # Additive agent restrictions leave account checks in force on a miss.
         # Legacy replacement lists retain their own default.
@@ -1688,7 +1733,7 @@ def evaluate_policy(
             )
 
         if decision.matched:
-            return decision
+            return finish(decision)
         effective_source = tool_source or (subject_context or {}).get("tool_source")
         if effective_source is None and tool_config is not None:
             effective_source = getattr(tool_config, "tool_source", None)
@@ -1753,7 +1798,7 @@ def evaluate_policy(
                 execution_id=execution_id,
                 extra_details={"source": decision.audit_source},
             )
-        return decision
+        return finish(decision)
 
     finally:
         _policy_storage_scope.reset(scope_token)
@@ -2325,6 +2370,26 @@ async def evaluate_policy_async(
 
         account_meta_data = await get_meta_data_async(db, account_id=str(account_id))
 
+        # Replay carries the authenticated member in the original subject context.
+        actor = user_id or (subject_context or {}).get("user_id")
+        agent_id = (subject_context or {}).get("managed_agent_id")
+
+        async def finish(result: PolicyDecision) -> PolicyDecision:
+            """Apply member routing only after all policy gates have run."""
+            if result.action == "require_approval" and member_asks.candidate(
+                account_meta_data, actor, agent_id
+            ):
+                routed: PolicyDecision = await db.run_sync(
+                    _member_ask,
+                    result,
+                    account_id,
+                    account_meta_data,
+                    actor,
+                    agent_id,
+                )
+                return routed
+            return result
+
         if not is_tool_enabled_for_subject(
             account_meta_data,
             tool_name=tool_name,
@@ -2459,7 +2524,7 @@ async def evaluate_policy_async(
         if scoped_decision is not None and (
             scoped_decision.action == "deny" or tool_config is None
         ):
-            return scoped_decision
+            return await finish(scoped_decision)
 
         # Additive agent restrictions leave account checks in force on a miss.
         # Legacy replacement lists retain their own default.
@@ -2509,7 +2574,7 @@ async def evaluate_policy_async(
             )
 
         if decision.matched:
-            return decision
+            return await finish(decision)
         effective_source = tool_source or (subject_context or {}).get("tool_source")
         if effective_source is None and tool_config is not None:
             effective_source = getattr(tool_config, "tool_source", None)
@@ -2575,7 +2640,7 @@ async def evaluate_policy_async(
                     "source": decision.audit_source,
                 },
             )
-        return decision
+        return await finish(decision)
 
     finally:
         _policy_storage_scope.reset(scope_token)

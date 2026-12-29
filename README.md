@@ -147,7 +147,7 @@ Each step in it is a loop: something starts an agent, its work is checked, and i
 
 1. An issue or pull request event arrives from GitHub, GitLab, Bitbucket, Jira or Azure DevOps. A webhook, a schedule or a CI job works too.
 2. A flow starts an agent on your own runner, or in a container the server starts.
-3. Every tool call passes the same firewall and approvals as your own agents. Every model call counts against the flow's budget.
+3. Every tool call passes the same firewall and approvals as your own agents. Every model call counts against the flow's budget. A flow can [try another model](docs/guide/flows/model-routing.md#fallback-models) when a provider is unavailable.
 4. The agent opens a pull request. The reviewer flow reviews it, and review or CI feedback resumes the work on the same branch.
 5. You review and merge. You can steer a running agent with a note from the console or your phone at any point.
 

@@ -695,6 +695,23 @@ export class PreloopFlowForm extends LitElement {
         gap: var(--sl-spacing-small);
       }
 
+      [data-fallback-editor] {
+        margin-bottom: var(--sl-spacing-medium);
+      }
+
+      .fallback-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        margin-bottom: var(--sl-spacing-small);
+      }
+
+      .fallback-row sl-select {
+        flex: 1 1 12rem;
+        min-width: 0;
+      }
+
       .routing-rule-header {
         display: flex;
         align-items: center;
@@ -3866,6 +3883,12 @@ export class PreloopFlowForm extends LitElement {
     if (config.feedback !== undefined && this.opensPullRequest) {
       config.feedback = this.validatedFeedback();
     }
+    const fallbacks = this.fallbackModels();
+    if (fallbacks.some((id) => !id)) {
+      throw new Error(
+        'Choose a model for each fallback or remove the empty row.'
+      );
+    }
     const rules = this.normalizedRoutingRules();
     if (rules.length > 0) {
       config.model_routing = { version: 1, rules };
@@ -3917,6 +3940,124 @@ export class PreloopFlowForm extends LitElement {
     this.routingRules = this.routingRules.map((rule, i) =>
       i === index ? { ...rule, [field]: value } : rule
     );
+  }
+
+  private fallbackModels(): string[] {
+    const saved = this.harnessRoutingConfig().model_fallbacks as
+      { models?: string[] } | undefined;
+    return Array.isArray(saved?.models) ? saved.models : [];
+  }
+
+  private renderFallbackModels(
+    models: Array<{
+      id: string;
+      name: string;
+      is_built_in?: boolean;
+      meta_data?: { gateway?: { enabled?: boolean } };
+    }>
+  ) {
+    const ids = this.fallbackModels();
+    const config = this.harnessRoutingConfig();
+    const pinned =
+      this.flowExecutionPath === 'persistent' ||
+      config.require_zdr ||
+      this.hostExecProfileName();
+    if (!ids.length && (pinned || !this.flow.ai_model_id)) return nothing;
+    const available = models.filter(
+      (model) =>
+        !model.is_built_in &&
+        model.meta_data?.gateway?.enabled !== false &&
+        model.id !== this.flow.ai_model_id &&
+        !this.routingRules.some((rule) => rule.ai_model_id === model.id) &&
+        !this.labelRules.some((rule) => rule.ai_model_id === model.id)
+    );
+    const save = (next: string[]) =>
+      this.setHarnessRoutingKey(
+        'model_fallbacks',
+        next.length ? { version: 1, models: next } : undefined
+      );
+    const move = (from: number, to: number) => {
+      const next = [...ids];
+      [next[from], next[to]] = [next[to], next[from]];
+      save(next);
+    };
+    return html`
+      <div data-fallback-editor>
+        <strong>Fallback models</strong>
+        <p class="routing-help">
+          Try up to three account models in order if the provider fails or runs
+          out of quota. The run stays on the model that answers.
+        </p>
+        ${ids.map(
+          (id, i) =>
+            html` <div class="fallback-row">
+              <span>${i + 1}</span>
+              <sl-select
+                data-fallback-picker
+                size="small"
+                aria-label=${`Fallback model ${i + 1}`}
+                placeholder="Select an AI model"
+                .value=${id}
+                @sl-change=${(event: Event) =>
+                  save(
+                    ids.map((value, j) =>
+                      i === j
+                        ? (event.target as HTMLSelectElement).value
+                        : value
+                    )
+                  )}
+              >
+                ${
+                  id && !available.some((model) => model.id === id)
+                    ? html`<sl-option .value=${id} disabled
+                        >Unavailable model</sl-option
+                      >`
+                    : nothing
+                }
+                ${available
+                  .filter((model) => model.id === id || !ids.includes(model.id))
+                  .map(
+                    (model) =>
+                      html`<sl-option .value=${model.id}
+                        >${model.name}</sl-option
+                      >`
+                  )}
+              </sl-select>
+              <div class="routing-rule-actions">
+                <sl-button
+                  size="small"
+                  variant="text"
+                  ?disabled=${i === 0}
+                  @click=${() => move(i, i - 1)}
+                  >Up</sl-button
+                >
+                <sl-button
+                  size="small"
+                  variant="text"
+                  data-fallback-down
+                  ?disabled=${i === ids.length - 1}
+                  @click=${() => move(i, i + 1)}
+                  >Down</sl-button
+                >
+                <sl-button
+                  size="small"
+                  variant="text"
+                  data-fallback-remove
+                  @click=${() => save(ids.filter((_, j) => i !== j))}
+                  >Remove</sl-button
+                >
+              </div>
+            </div>`
+        )}
+        <sl-button
+          size="small"
+          data-fallback-add
+          ?disabled=${pinned || ids.length >= 3 || ids.includes('') || !available.some((m) => !ids.includes(m.id))}
+          @click=${() => save([...ids, ''])}
+          >Add fallback model</sl-button
+        >
+      </div>
+    `;
   }
 
   private renderModelRoutingEditor(
@@ -4186,10 +4327,7 @@ export class PreloopFlowForm extends LitElement {
   }
 
   private setHarnessRoutingKey(key: string, value: unknown) {
-    const next = { ...(this.flow.agent_config || {}) } as Record<
-      string,
-      unknown
-    >;
+    const next = this.harnessRoutingConfig();
     if (value === undefined || value === null || value === '') {
       delete next[key];
     } else {
@@ -7706,6 +7844,7 @@ export class PreloopFlowForm extends LitElement {
                                   .value=${this.flow.ai_model_id || ''}
                                   @sl-change=${(e: any) => {
                                     this.flow.ai_model_id = e.target.value;
+                                    this.requestUpdate();
                                   }}
                                   style="margin-bottom: 0;"
                                 >
@@ -7728,6 +7867,7 @@ export class PreloopFlowForm extends LitElement {
                             AI model
                           </sl-button>
                         </div>
+                        ${this.renderFallbackModels(selectableModels)}
                         ${this.renderFlowReasoningEffortField()}
                         <sl-details
                           data-advanced="routing"

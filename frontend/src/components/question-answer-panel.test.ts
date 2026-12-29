@@ -14,6 +14,27 @@ import type { QuestionSchema } from '../types';
  * panel it always was, because presets still use that.
  */
 describe('QuestionAnswerPanel', () => {
+  it('keeps free text during submission and after a refusal', async () => {
+    const el = await fixture<QuestionAnswerPanel>(
+      html`<question-answer-panel
+        question="Which branch?"
+        .allowFreeText=${true}
+      ></question-answer-panel>`
+    );
+    const field = el.shadowRoot!.querySelector('sl-textarea')!;
+    field.value = 'Release';
+    field.dispatchEvent(new CustomEvent('sl-input'));
+    await el.updateComplete;
+    const send = el.shadowRoot!.querySelector<HTMLElement>('.send-answer')!;
+    send.click();
+    el.submitting = true;
+    await el.updateComplete;
+    expect(field.value).to.equal('Release');
+    expect(send.textContent).to.contain('Sending…');
+    el.submitting = false;
+    await el.updateComplete;
+    expect(field.value).to.equal('Release');
+  });
   const schema: QuestionSchema = {
     type: 'object',
     properties: {

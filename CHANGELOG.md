@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Tools > Note for agents** holds a short plain-text note that every MCP
+  client gets when it connects to the account, for example which services hold
+  meeting notes. It is sent as the MCP server `instructions` on the main, tool
+  set and discovery endpoints. Discovery endpoints repeat it in the
+  `search_tools` description for clients that ignore instructions. Editing needs
+  permission to manage tools and is audited. Without a note nothing changes.
+  Apply the `connection_note` migration.
+  See [Write a note for agents](docs/guide/tools/external-mcp.md#write-a-note-for-agents).
+
 - **Hide sensitive values in live calls from the console.** When a data type is
   redacted, the Sensitive data page and the data rule form of the new console
   now ask where: in records only, or in records and live calls. The second
@@ -176,6 +185,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on Start, not on Send. An unused one stops after two minutes, makes no model
   request and is not a conversation. Operators can limit how many may wait with
   `AGENT_WARM_WORKSPACES_MAX` (default 2, 0 turns this off).
+- MCP Code Mode accepts JavaScript expressions, statements and invoked
+  functions. Both Code Mode and discovery suggest visible server names when
+  a search uses an unknown server filter.
 - MCP Code Mode runs scripts in a fresh sandbox in the standard Linux image.
   Operators can turn the runtime off or configure access to external tools
   and reviewed writes. Native MCP remains the default presentation.
@@ -388,6 +400,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allowance for built-in models cannot hold the reading and the request that
   would answer it, so a turn that would be refused costs nothing. This needs a
   metering plugin that answers `has_room`; without one nothing changes.
+
+- **Fallback models for flows.** Choose up to three account models in order
+  for provider outages, quota limits and rejected credentials. Execution detail
+  shows which model answered and why the gateway skipped earlier choices.
 
 ### Changed
 
@@ -789,6 +805,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the next upgrade. Rendering is unchanged while it is unset.
 
 ### Fixed
+
+- **Flow lifecycle stream: no silent gaps after a burst.** When a burst of large
+  updates fills the buffer of `/api/v1/ws/flows/{flow_id}/lifecycle`, the viewer
+  is told to read the run again (`resync_required`). Output of other flows no
+  longer waits in that buffer. A recovered overflow is logged as a warning.
+
+- **MCP tool refusals no longer open incidents.** A tool that answers its caller
+  with a 4xx status is logged as a warning. The caller gets the same text, and a
+  5xx or an unexpected exception is still reported as an error.
+
+- Connecting an app shows example calls and Test a call only when a tool set applies.
 
 - Sensitive data in percent-encoded text is found. An address in a link, such as
   `jane.doe%40example.com`, used to reach the agent when the same address in

@@ -179,6 +179,15 @@ def with_approval(tool_func: Callable) -> Callable:
                     # Who is asking, from the authenticated request context.
                     caller = attribution_from_user_context(user_context)
 
+                    from preloop.services.member_asks import delivery
+
+                    workflow, rule_context = await delivery(
+                        db,
+                        workflow,
+                        getattr(user_context, "user_id", None),
+                        getattr(policy_decision, "rule_context", None),
+                        getattr(user_context, "managed_agent_id", None),
+                    )
                     try:
                         approval_request = await approval_service.create_and_notify(
                             account_id=user_context.account_id,
@@ -196,9 +205,7 @@ def with_approval(tool_func: Callable) -> Callable:
                             # tuple, and a missing snapshot must read as
                             # "not recorded" rather than raise here.
                             rule_context={
-                                **(
-                                    getattr(policy_decision, "rule_context", None) or {}
-                                ),
+                                **(rule_context or {}),
                                 "tool_source": "builtin",
                             },
                         )

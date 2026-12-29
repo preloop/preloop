@@ -1962,16 +1962,27 @@ def get_pending_approval_route(
     """Read the request's current workflow, including a completed escalation."""
     row = _visible_request(db, request_id, current_user)
     account = crud_account.get(db, id=current_user.account_id)
+    if account is None:
+        raise HTTPException(404, "Account not found")
     workflow = crud_approval_workflow.get(
         db,
         id=row.approval_workflow_id,
         account_id=str(current_user.account_id),
         include_member=True,
     )
-    return describe_readiness(
+    result = describe_readiness(
         db,
         account=account,
         workflow=workflow,
         agent_id=row.managed_agent_id,
         pending=True,
     )
+    if (row.rule_context or {}).get("member_decision"):
+        from preloop.services.member_asks import LABEL
+
+        result.workflow_name = LABEL
+        if row.expires_at and row.requested_at:
+            result.timeout_seconds = round(
+                (row.expires_at - row.requested_at).total_seconds()
+            )
+    return result

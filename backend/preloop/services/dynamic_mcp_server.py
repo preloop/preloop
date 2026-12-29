@@ -187,6 +187,8 @@ class UserContext:
         self.tool_set_slug: str | None = None
         self.tool_set_unavailable = False
         self.prefix_builtin_tools = False
+        # The note of this caller's account, sent as MCP server instructions.
+        self.connection_note: str | None = None
         self.discovery_mode = False
         self.code_mode = False
         self.user_id = user_id
@@ -760,6 +762,15 @@ class DynamicMCPServer:
                     f"approvals_required={policy.approvals_required}"
                 )
 
+                from preloop.services.member_asks import delivery
+
+                policy, rule_context = await delivery(
+                    db,
+                    policy,
+                    getattr(user_context, "user_id", None),
+                    rule_context,
+                    getattr(user_context, "managed_agent_id", None),
+                )
                 # Create approval service
                 approval_service = ApprovalService(db, base_url)
 

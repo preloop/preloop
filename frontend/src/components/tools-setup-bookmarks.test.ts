@@ -30,6 +30,7 @@ import {
   toolsRoute,
   useToolsDirectory,
 } from './tools-route';
+import { invalidateUserProfileCache } from '../api';
 import '../views/authed/tools-view';
 import type { ToolsView } from '../views/authed/tools-view';
 
@@ -1001,6 +1002,29 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
       '/console/tools'
     );
     expect(writes).to.deep.equal([]);
+  });
+
+  it('offers the note for agents only to people who manage tools', async () => {
+    const note = (): Element | null | undefined =>
+      inner('server-inventory')!.querySelector('header connection-note');
+    session.permissions = ['view_tools', 'view_mcp_servers'];
+    await start('');
+    expect(note()).to.be.null;
+    session.permissions.push('manage_tools');
+    await start('');
+    expect(note()).to.exist;
+    for (const [permissions, shown] of [
+      [['view_tools', 'view_mcp_servers'], false],
+      [['view_tools', 'view_mcp_servers', 'manage_tools'], true],
+    ] as const) {
+      session.permissions = [...permissions];
+      invalidateUserProfileCache();
+      await start('', false);
+      // The server card shows that the member and their tools have loaded.
+      await waitUntil(() => root().querySelector('tools-editor-component'));
+      await view.updateComplete;
+      expect(!!root().querySelector('connection-note')).to.equal(shown);
+    }
   });
 
   for (const permission of ['view_tools', 'view_mcp_servers']) {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import unicodedata
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -209,8 +210,16 @@ def _enforced_permissions(roots: list[Path]) -> set[str]:
             if any(part.startswith(".") for part in path.relative_to(root).parts):
                 continue
 
+            source = path.read_text()
+            # Python normalizes identifiers before the AST sees them. Keep
+            # unusual spellings eligible even without a literal name match.
+            if "@" not in source or (
+                "require_permission" not in source
+                and unicodedata.is_normalized("NFKC", source)
+            ):
+                continue
             try:
-                tree = ast.parse(path.read_text())
+                tree = ast.parse(source)
             except SyntaxError:
                 continue
             for node in ast.walk(tree):
@@ -263,6 +272,18 @@ def test_plugin_permission_aliases(tmp_path: Path) -> None:
     assert _permission_names() & {LEGACY_ROUTE_PERMISSION, ROUTE_PERMISSION} == {
         ROUTE_PERMISSION
     }
+
+
+def test_permission_scan_preserves_normalized_decorators(tmp_path: Path) -> None:
+    """A plugin may use an attribute or a Unicode spelling of the decorator."""
+    (tmp_path / "plugin.py").write_text(
+        '@access.\uff52equire_permission("plugin_read")\n'
+        "async def read() -> None: ...\n"
+        '@\uff52equire_permission("plugin_write")\n'
+        "def write() -> None: ...\n",
+        encoding="utf-8",
+    )
+    assert _enforced_permissions([tmp_path]) == {"plugin_read", "plugin_write"}
 
 
 def test_fleet_permissions_are_admin_only() -> None:

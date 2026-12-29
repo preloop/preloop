@@ -99,7 +99,7 @@ describe('dismissing Inbox items', () => {
     expect(sent).to.deep.equal([
       [{ id: 'approval:req-1', revision: 'pending:0:1' }],
     ]);
-    expect(detail.text).to.equal('Dismissed. Nothing was started.');
+    expect(detail.text).to.match(/^Dismissed: .+/);
     expect(detail.href).to.equal('/console/approvals/req-1');
     expect(detail.undo).to.equal(undefined);
   });

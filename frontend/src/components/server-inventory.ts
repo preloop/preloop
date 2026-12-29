@@ -88,6 +88,7 @@ import { type Tool } from './tool-card';
 import type { McpDefault } from '../types';
 import { statusBadge, type StatusTone } from '../utils/status-badge';
 import './connect-server';
+import './connection-note';
 import './code-protection-preview';
 import './ask-for-server';
 import './server-asks';
@@ -2059,7 +2060,8 @@ export class ServerInventory extends LitElement {
               ${this.more()}
               ${
                 this.list
-                  ? html`<sl-button
+                  ? html`${this.can('view_tools') && this.can('manage_tools') ? html`<connection-note></connection-note>` : nothing}
+                      <sl-button
                         size="small"
                         data-connection-setup
                         href=${root + '?setup=mcp'}

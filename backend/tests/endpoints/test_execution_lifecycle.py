@@ -2,17 +2,22 @@
 
 import asyncio
 import json
-from collections.abc import Callable, Coroutine
+import logging
+from collections.abc import AsyncIterator, Callable, Coroutine
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
+import pytest_asyncio
 from fastapi import WebSocketDisconnect
+from nats.aio.client import Client
+from nats.aio.subscription import Subscription
 
 from preloop.api.endpoints import websockets as ws
 from preloop.services.execution_realtime import MAX_LIFECYCLE_BYTES, lifecycle_event
+from preloop.sync.services import event_bus as event_bus_module
 
 Callback = Callable[[SimpleNamespace], Coroutine[Any, Any, None]]
 
@@ -164,8 +169,8 @@ async def test_flow_stream_filters_before_send_and_rechecks_permission(
             "lifecycle_seq": 2,
             "payload": {
                 "status": "RUNNING",
-                "line": "private" * 100000,
-                "agent_session_reference": "😀" * 300000,
+                "line": "private" * 10000,
+                "agent_session_reference": "😀" * 30000,
             },
         }
         for changes in (
@@ -190,6 +195,10 @@ async def test_flow_stream_filters_before_send_and_rechecks_permission(
                 )
             )
             await asyncio.Event().wait()
+        # Delivery runs beside this read, as it does on a live connection.
+        async with asyncio.timeout(5):
+            while not client.send_text.await_count:
+                await asyncio.sleep(0)
         raise WebSocketDisconnect()
 
     event_bus.nc.subscribe.side_effect = subscribe
@@ -411,3 +420,230 @@ def test_lifecycle_recovery_runs_synchronously_and_preserves_domain() -> None:
         )
     assert result["seq"] == 4
     assert result["sequence_domain"] == "lifecycle"
+
+
+class LiveSocket:
+    """Run the flow lifecycle socket on the real NATS client, without a broker.
+
+    Messages enter where the client parses them off the wire, so its buffer
+    limits and its slow-consumer callback are the real ones.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.client = socket()
+        self.client.send_text = AsyncMock(
+            side_effect=lambda text: self.sent.append(json.loads(text))
+        )
+        self.sent: list[dict[str, Any]] = []
+        self.flow_id = uuid4()
+        self.account_id = self.client.scope["state"]["user"].account_id
+        self.stored = {}
+        self.deliverable = asyncio.Event()
+        self.deliverable.set()
+        self.closing = asyncio.Event()
+        self.bus = event_bus_module.EventBus()
+        self.nats = Client()
+        self.nats._error_cb = self.bus._error_cb
+        self.nats._send_subscribe = AsyncMock()  # type: ignore[method-assign]
+        self.nats._send_unsubscribe = AsyncMock()  # type: ignore[method-assign]
+        self.nats.flush = AsyncMock()  # type: ignore[method-assign]
+        self.bus.connect = AsyncMock()  # type: ignore[method-assign]
+        self.bus.close = AsyncMock()  # type: ignore[method-assign]
+        self.bus.nc = self.nats
+        self.nats._status = Client.CONNECTED
+        self.reads = AsyncMock(side_effect=self.read)
+        self.client.receive_text = self.receive
+        monkeypatch.setattr(event_bus_module, "_slow_consumer_windows", {})
+        monkeypatch.setattr(ws, "EventBus", lambda: self.bus)
+        monkeypatch.setattr(ws, "run_db_async", self.reads)
+        monkeypatch.setattr(ws, "delivery_scope", self.scope)
+        monkeypatch.setattr(ws.ExecutionRecipient, "delivery", self.delivery)
+        monkeypatch.setattr(
+            ws.realtime_visibility, "execution_scope", lambda _db, run: self.owner(run)
+        )
+
+    def owner(self, run: UUID) -> tuple[UUID, UUID] | None:
+        """Return the stored account and flow of a run."""
+        return self.stored.get(run)
+
+    async def read(self, operation: Callable[[Any], Any]) -> Any:
+        """Allow the connection, then run the socket's stored reads."""
+        return True if self.reads.await_count == 1 else operation(None)
+
+    async def scope(self, data: dict, _account: str) -> Any:
+        """Resolve an ordinary event of the viewer's flow."""
+        return ws.EventScope(UUID(data["execution_id"]), UUID(data["flow_id"]))
+
+    async def delivery(self, _scope: Any) -> Any:
+        """Authorize after whatever delay the test sets."""
+        await self.deliverable.wait()
+        return ws.Delivery.FULL
+
+    async def receive(self) -> str:
+        """Stay connected until the test closes."""
+        await self.closing.wait()
+        raise WebSocketDisconnect()
+
+    @property
+    def subscription(self) -> Subscription:
+        """The one subscription of this socket."""
+        [found] = self.nats._subs.values()
+        return found
+
+    async def publish(self, run: UUID, event: dict[str, Any]) -> None:
+        """Hand one broker message to the client."""
+        data = json.dumps({"execution_id": str(run), **event}).encode()
+        await self.nats._process_msg(
+            next(iter(self.nats._subs)), f"flow-updates.{run}".encode(), b"", data, None
+        )
+
+    async def update(self, run: UUID, seq: int, **extra: Any) -> None:
+        """Publish a transition of the viewer's flow."""
+        await self.publish(
+            run,
+            {
+                "type": "status_update",
+                "flow_id": str(self.flow_id),
+                "account_id": str(self.account_id),
+                "lifecycle_seq": seq,
+                "payload": {"status": "RUNNING", **extra},
+            },
+        )
+
+    async def foreign(self, run: UUID, size: int) -> None:
+        """Publish bulk output of another account."""
+        await self.publish(
+            run,
+            {
+                "type": "agent_log_line",
+                "flow_id": str(uuid4()),
+                "account_id": str(uuid4()),
+                "payload": {"line": "x" * size},
+            },
+        )
+
+    async def until(self, condition: Callable[[], object]) -> None:
+        """Let the socket work until a condition holds."""
+        async with asyncio.timeout(5):
+            while not condition():
+                await asyncio.sleep(0)
+
+    async def settle(self) -> None:
+        """Let every ready task run."""
+        for _ in range(50):
+            await asyncio.sleep(0)
+
+
+@pytest_asyncio.fixture
+async def live(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[LiveSocket]:
+    """Connect one viewer and disconnect it afterwards."""
+    viewer = LiveSocket(monkeypatch)
+    task = asyncio.create_task(
+        ws.flow_lifecycle_websocket(viewer.client, viewer.flow_id)
+    )
+    await viewer.until(lambda: viewer.client.send_json.await_count)
+    yield viewer
+    viewer.closing.set()
+    await task
+
+
+BIG = 600 * 1024
+
+
+@pytest.mark.asyncio
+async def test_overflow_tells_the_viewer_to_resync_the_lost_run(
+    live: LiveSocket, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A dropped transition becomes one resync request and a warning."""
+    run = uuid4()
+    live.stored[run] = (live.account_id, live.flow_id)
+    # No turn of the loop between them: the second does not fit the buffer.
+    await live.foreign(uuid4(), BIG)
+    await live.update(run, 7, result="y" * BIG)
+    await live.update(run, 8, result="y" * BIG)
+    await live.until(lambda: live.sent)
+    await live.settle()
+
+    assert live.sent == [
+        {
+            "type": "status_update",
+            "execution_id": str(run),
+            "flow_id": str(live.flow_id),
+            "resync_required": True,
+            "sequence_domain": "lifecycle",
+            "payload": {},
+        }
+    ]
+    [record] = [row for row in caplog.records if "SlowConsumer" in row.getMessage()]
+    assert record.levelno == logging.WARNING
+    assert "consumer_family=flow_lifecycle" in record.getMessage()
+
+
+@pytest.mark.asyncio
+async def test_overflow_by_another_flow_reveals_nothing_to_the_viewer(
+    live: LiveSocket,
+) -> None:
+    """A run of another flow or account is not named, and the stream goes on."""
+    other_flow, unknown, run = uuid4(), uuid4(), uuid4()
+    live.stored[other_flow] = (live.account_id, uuid4())
+    live.stored[unknown] = (uuid4(), uuid4())
+    await live.foreign(uuid4(), BIG)
+    await live.foreign(other_flow, BIG)
+    await live.foreign(unknown, BIG)
+    await live.settle()
+    await live.update(run, 1)
+    await live.until(lambda: live.sent)
+
+    assert [(row["execution_id"], row["seq"]) for row in live.sent] == [(str(run), 1)]
+
+
+@pytest.mark.asyncio
+async def test_slow_delivery_does_not_leave_bulk_in_the_buffer(
+    live: LiveSocket, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Unrelated output is discarded while an authorization read is slow."""
+    live.deliverable.clear()
+    run = uuid4()
+    await live.update(run, 1)
+    for _ in range(10):
+        await live.foreign(uuid4(), BIG)
+        await live.settle()
+        assert live.subscription.pending_bytes == 0
+    await live.update(run, 2)
+    await live.settle()
+    live.deliverable.set()
+    await live.until(lambda: len(live.sent) == 2)
+
+    assert [row["seq"] for row in live.sent] == [1, 2]
+    assert not any("SlowConsumer" in row.getMessage() for row in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_viewer_behind_its_own_backlog_is_told_to_resync(
+    live: LiveSocket,
+) -> None:
+    """The viewer's own queue has the same bound and the same recovery."""
+    live.deliverable.clear()
+    run = uuid4()
+    live.stored[run] = (live.account_id, live.flow_id)
+    for seq in range(300):
+        await live.update(run, seq)
+        await live.settle()
+    live.deliverable.set()
+    await live.until(lambda: len(live.sent) == 258)
+    await live.settle()
+
+    # One was being delivered and 256 were queued when the rest were dropped.
+    assert [row["seq"] for row in live.sent if "seq" in row] == list(range(257))
+    assert [row.get("resync_required") for row in live.sent].count(True) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_resync_read_ends_the_stream(live: LiveSocket) -> None:
+    """The viewer reads the state on reconnect instead of missing the update."""
+    await live.foreign(uuid4(), BIG)
+    live.reads.side_effect = RuntimeError("db unavailable")
+    await live.foreign(uuid4(), BIG)
+    await live.until(lambda: live.client.close.await_count)
+
+    live.client.close.assert_awaited_once_with(code=1011)

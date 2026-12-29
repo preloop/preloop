@@ -20,7 +20,7 @@ from preloop.services.mcp_code_catalog import (
     CodeSearch,
     normalize_code_result,
 )
-from preloop.services.mcp_code_contract import CodeExecute
+from preloop.services.mcp_code_contract import EXAMPLE, CodeExecute
 from preloop.services.mcp_code_policy import CodePolicy
 
 if TYPE_CHECKING:
@@ -112,14 +112,55 @@ def routes(account: str) -> dict[tuple[str | None, str], str]:
 
 def wrappers() -> list[Tool]:
     """Expose just the v1 protocol, without registering aliases globally."""
+    usage = (
+        f"Example execute source: {EXAMPLE}. Replace ID with tools[].id from search "
+        "and match inputSchema. Each call returns structured data directly, "
+        "a string for single text, or an array of content blocks. Aggregate "
+        "inside the script and return a small JSON value in the result field. "
+        f"Read limits: {_LIMITS['calls']} serial calls in {_LIMITS['wall_seconds']} "
+        "seconds per script, two active scripts per account per process. "
+        "16 KiB normalized source, 64 KiB worker frames including the result, "
+        "256 KiB gateway frames. Split larger tasks into batches."
+    )
     return [
-        Tool(name=name, description=model.__doc__, parameters=model.model_json_schema())
+        Tool(
+            name=name,
+            description=f"{model.__doc__}\n{usage}",
+            parameters=model.model_json_schema(),
+        )
         for name, model in (("search", CodeSearch), ("execute", CodeExecute))
     ]
 
 
 def _error(code: str) -> ToolResult:
     return ToolResult(content=code, is_error=True)
+
+
+def _input_error(name: str, exc: ValidationError) -> ToolResult:
+    """Explain the first invalid field without reflecting client keys or values."""
+    issue = exc.errors(include_input=False, include_context=False)[0]
+    field = issue["loc"][:1]
+    if name == "search":
+        hint = (
+            'Use {"query":"issue"} with up to 512 characters, optional server '
+            "(up to 256 characters), cursor from next_cursor and limit 1 to 10."
+        )
+    else:
+        if issue["type"] == "extra_forbidden":
+            reason = "Unexpected field. Supply only source, mode and request_id."
+        elif field == ("source",):
+            reason = "Supply JavaScript source (1 to 16384 UTF-8 bytes after wrapping)."
+        elif field == ("mode",):
+            reason = "Unknown mode. Use read, plan or interactive."
+        elif field == ("request_id",):
+            reason = "Use 1 to 128 letters, digits or ._:- for request_id."
+        else:
+            reason = "Plan and interactive require a fresh canonical UUIDv4 request_id."
+        hint = f"{reason} Example source: {EXAMPLE}"
+    payload = {"error": "invalid_input", "hint": hint}
+    return ToolResult(
+        content=json.dumps(payload), structured_content=payload, is_error=True
+    )
 
 
 async def handle(
@@ -142,9 +183,9 @@ async def handle(
             return await asyncio.to_thread(catalog.search, search)
         if name != "execute":
             return _error("invalid_input")
-        request = CodeExecute.model_validate(arguments)
-    except ValidationError:
-        return _error("invalid_input")
+        request = await asyncio.to_thread(CodeExecute.model_validate, arguments)
+    except ValidationError as exc:
+        return _input_error(name, exc)
     except Exception:
         return _error("unavailable")
     if request.mode == "read":
@@ -215,6 +256,7 @@ async def execute(
         return ToolResult(content=json.dumps(receipt), structured_content=receipt)
     usage = {"calls": 0}
     error = None
+    hint = None
     result = None
 
     async def call(tool_id: str, args: dict[str, Any]) -> object:
@@ -385,6 +427,20 @@ async def execute(
             "script_error": "invalid_input",
             "invalid_call": "invalid_input",
         }.get(exc.code, "tool_failed")
+        hint = {
+            "invalid_source": f"Use up to 16 KiB of JavaScript. Example: {EXAMPLE}",
+            "script_error": (
+                "Script failed or returned no JSON value. Check syntax, field "
+                f"access and return a JSON value. Example: {EXAMPLE}"
+            ),
+            "invalid_call": (
+                "Use the exact search ID and an argument object matching "
+                f"inputSchema. Example: {EXAMPLE}"
+            ),
+            "call_limit": f"Split work into batches of at most {limits['calls']} calls.",
+            "result_limit": "Frame too large. Aggregate in the script and return less data.",
+            "worker_timeout": f"Reduce work to fit within {limits['wall_seconds']} seconds.",
+        }.get(exc.code)
     except asyncio.CancelledError:
         if policy.strict or policy.reason:
             usage.update(policy.usage)
@@ -418,6 +474,7 @@ async def execute(
         return withheld(trace.execution_id)
     if state in {"cancelled", "expired", "unknown"}:
         error = state
+        hint = None
     path = f"/api/v1/mcp/executions/{trace.execution_id}"
     payload = {
         "execution_id": trace.execution_id,
@@ -430,6 +487,7 @@ async def execute(
             "cancel": path + "/cancel",
             "console": f"/console/code-executions/{trace.execution_id}",
         },
+        **({"hint": hint} if hint else {}),
         **({"error": error} if error else {"result": result}),
     }
     return ToolResult(

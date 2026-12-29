@@ -1731,6 +1731,10 @@ class PolicyDocument(RouteFields):
     def reject_scoped_defaults(cls, data: Any) -> Any:
         """Reject defaults attached to a scope instead of the account."""
         if isinstance(data, dict):
+            if "decide_own_asks" in data or "subject_governance" in data:
+                raise ValueError(
+                    "Only a signed-in owner can change decide_own_asks in People."
+                )
             metadata = data.get("metadata") or {}
             scoped = data.get("scope") or (
                 metadata.get("scope") if isinstance(metadata, dict) else None

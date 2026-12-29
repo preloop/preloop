@@ -547,7 +547,7 @@ describe('Needs you and the Inbox badge', () => {
     await waitUntil(() => root.querySelector('.settled'));
     const settled = root.querySelector('.settled')!;
     expect(settled.textContent).to.contain(
-      'Answer sent to its parent, session parent-s.'
+      'Answer sent to the session that started this work.'
     );
     expect(settled.querySelector('a')!.textContent).to.equal('Open session');
   });
@@ -667,6 +667,7 @@ describe('Needs you and the Inbox badge', () => {
   it('names the flow that fails most, wherever the page ended', async () => {
     const failing = (i: number, count: number) => ({
       ...row(i),
+      detail: 'Tool error. Check the run.',
       evidence: { flow_id: `flow-${i}`, flow: `Nightly sync ${i}`, count },
     });
     (window.fetch as sinon.SinonStub).callsFake(async (input) => {
@@ -730,13 +731,13 @@ describe('Needs you and the Inbox badge', () => {
       html`<inbox-needs-you></inbox-needs-you>`
     );
     await waitUntil(() => label(el).length > 0);
-    expect(label(el)).to.equal('1 request needs your decision. 3 notices.');
+    expect(label(el)).to.equal('1 request needs your decision. 3 problems.');
     const settle = pendingDecision();
     await el.updateComplete;
-    expect(label(el)).to.equal('No requests need your decision. 3 notices.');
+    expect(label(el)).to.equal('No requests need your decision. 3 problems.');
     settle(true);
     await el.updateComplete;
-    expect(label(el)).to.equal('1 request needs your decision. 3 notices.');
+    expect(label(el)).to.equal('1 request needs your decision. 3 problems.');
   });
 
   it('names handed steps and discoveries instead of claiming nothing waits', async () => {
@@ -768,7 +769,7 @@ describe('Needs you and the Inbox badge', () => {
     );
     await waitUntil(() => label(el).length > 0);
     expect(label(el)).to.equal(
-      '1 plan step was handed to you. 1 new or changed extension to review. 2 notices.'
+      '1 plan step was handed to you. 1 new or changed extension to review. 2 problems.'
     );
     // A person waits for the step, so it stands before the notice.
     expect(
@@ -806,7 +807,7 @@ describe('Needs you and the Inbox badge', () => {
       ></inbox-needs-you>`
     );
     await waitUntil(
-      () => label(el) === '2 requests need your decision. 3 notices.'
+      () => label(el) === '2 requests need your decision. 3 problems.'
     );
     const root = el.shadowRoot!;
     const count = root.querySelector<HTMLElement>('.count')!;
@@ -1846,6 +1847,43 @@ describe('Needs you: hide and dismiss on Home', () => {
     return el;
   };
 
+  it('aligns More with Dismiss on the title line and preserves every Undo', async () => {
+    session(['manage_agents']);
+    await loadShoelaceTokens();
+    items = items.map((item, i) => ({
+      ...item,
+      fingerprint: 'test-' + i,
+      can_dismiss: true,
+    }));
+    const el = await ready();
+    const dismiss = root(el).querySelector('inbox-dismiss')!;
+    await dismiss.updateComplete;
+    const center = (node: Element) => {
+      const box = node.getBoundingClientRect();
+      return box.top + box.height / 2;
+    };
+    expect(center(root(el).querySelector('.own')!)).to.be.closeTo(
+      center(dismiss.shadowRoot!.querySelector('sl-button')!),
+      1
+    );
+    for (const item of items.slice(0, 4)) {
+      const article = root(el).querySelector(`article[data-id="${item.id}"]`)!;
+      article.dispatchEvent(
+        new CustomEvent('inbox-decided', {
+          bubbles: true,
+          detail: {
+            id: item.id,
+            text: 'Dismissed: ' + item.title,
+            undo: async () => {},
+          },
+        })
+      );
+      await el.updateComplete;
+    }
+    expect(root(el).querySelectorAll('[data-settled] button')).to.have.length(
+      4
+    );
+  });
   it('hides a routed item for this person only, keeps the count and backfills', async () => {
     const el = await ready();
     const first = items[0].id;
@@ -3355,6 +3393,14 @@ describe('Needs you: Home in one request', () => {
     localStorage.clear();
   });
 
+  it('prioritises the shared Home read', async () => {
+    const el = await mount();
+    await waitUntil(() => shown(el) === 2);
+    const call = (window.fetch as sinon.SinonStub)
+      .getCalls()
+      .find((c) => String(c.args[0]).endsWith('/inbox/home'));
+    expect(call?.args[1]?.priority).to.equal('high');
+  });
   it('takes the rows and the count from one answer', async () => {
     const el = await mount();
     await waitUntil(() => shown(el) === 2);

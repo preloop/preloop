@@ -184,11 +184,6 @@ export function unreadPart(row: InboxRow): string {
   );
 }
 
-const dayFormat = new Intl.DateTimeFormat(undefined, {
-  day: 'numeric',
-  month: 'short',
-});
-
 /** When it happened: short for the row, whole for its tooltip. */
 export function happened(row: InboxRow): {
   at: string;
@@ -200,7 +195,7 @@ export function happened(row: InboxRow): {
     const at = e.decided_at ?? row.requested_at ?? '';
     return {
       at,
-      text: at ? `after ${dayFormat.format(new Date(at))}` : 'date unknown',
+      text: at ? `since ${formatRelativeTime(at)}` : 'date unknown',
       title: at
         ? `The exact date was not recorded. It changed after the last decision on ${formatLocalDateTime(at)}.`
         : 'The date was not recorded.',

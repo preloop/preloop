@@ -48,6 +48,34 @@ Each user can configure delivery in **Settings → Notifications**.
 
 Each linked chat connection has its own approval switch, delivery history, and test button.
 
+**Who decides a member's Ask calls?** An account owner can open a member's
+**Access** tab in **People** (in Classic, **Settings → Users**), then turn on
+**Let this member decide their own Ask calls**. Only a signed-in owner can
+change it. Policy imports, proposals, API keys and CLI sessions cannot.
+The switch is off by default.
+
+When on, the member receives individual Ask requests in their Inbox and
+through their personal channels. They can approve their own calls and their
+agents' calls without a second reviewer. This includes named single-reviewer
+rules, tool sets, native tools, tool defaults, unlisted tools that ask on
+each call, sensitive data checks and model prompts and responses.
+A new tool review that grants access for the entire account stays with its
+usual reviewers. So do external consent, escalation routes and routes
+requiring multiple approvals or stages. Separate requests such as desktop
+control, rule proposals and questions addressed to a person keep their
+own recipients.
+
+The member must be active, able to sign in and have **View approvals** and
+**Decide approvals**. Otherwise Preloop uses the usual route. The credential
+that made the call cannot decide it. Use a separate sign-in. Members cannot
+approve their own rule proposals.
+
+The original decision window still applies, including any tool or flow
+override and the account limit. The personal route declines on expiry.
+Changing the switch affects future requests. The audit log records changes
+and the request details show when the owner let a member decide their own
+call.
+
 ---
 
 ## Email

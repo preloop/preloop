@@ -193,7 +193,10 @@ from preloop.services.hosted_spend_guard import hosted_model_selectable
 from preloop.services.model_api_protocol import codex_model_configuration_error
 from preloop.services import review_checks
 from preloop.services.flow_review_privacy import approve_review_route
-from preloop.services.model_routing import validate_stored_model_routing
+from preloop.services.model_routing import (
+    validate_stored_model_routing,
+    validate_model_fallbacks,
+)
 from preloop.services.product_provenance import (
     ProductProvenanceError,
     extract_product_provenance_payload,
@@ -846,6 +849,14 @@ def _prepare_flow_create(
 
     try:
         validate_stored_model_routing(db, flow_in.agent_config, current_user.account_id)
+        validate_model_fallbacks(
+            db,
+            flow_in.agent_config,
+            account_id=current_user.account_id,
+            creator_id=getattr(current_user, "id", None),
+            agent_type=flow_in.agent_type,
+            ai_model_id=flow_in.ai_model_id,
+        )
     except (ModelRoutingError, RunnerCapabilityError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -7472,6 +7483,14 @@ def prepare_flow_update(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     try:
+        validate_model_fallbacks(
+            db,
+            _after_save("agent_config"),
+            account_id=current_user.account_id,
+            creator_id=getattr(flow, "created_by_user_id", None),
+            agent_type=_after_save("agent_type"),
+            ai_model_id=_after_save("ai_model_id"),
+        )
         approve_review_route(db, flow_in, current_user.account_id, existing=flow)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
