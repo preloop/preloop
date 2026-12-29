@@ -236,7 +236,11 @@ describe('Rule review links', () => {
     await waitUntil(
       () => card.querySelectorAll('sl-card > details > summary').length === 51
     );
-    expect(reads()).to.eql(['?offset=0', '?offset=0', '?offset=50']);
+    expect(reads()).to.eql([
+      '?offset=0&decidable=true',
+      '?offset=0',
+      '?offset=50',
+    ]);
     expect(policyPreview(cache)).to.include({ count: 50, partial: true });
     expect(policyPreview(cache)?.first?.id).to.equal(first);
   });
@@ -443,8 +447,8 @@ describe('Rule review links', () => {
         expect(writes).to.eql([endpoint + '/' + first + '/' + action]);
         expect(reads()).to.eql([
           '?proposal=' + first,
-          '?offset=0',
-          '?offset=0',
+          '?offset=0&decidable=true',
+          '?offset=0&decidable=true',
         ]);
       }
     );
