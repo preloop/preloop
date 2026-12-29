@@ -20,6 +20,8 @@ export interface RiskCounts {
   failed: number;
   /** No text is stored, so nothing can be checked. */
   unreadable: number;
+  /** An agent type, or several open versions: no single version to check. */
+  no_version: number;
 }
 
 export interface RiskOverview {

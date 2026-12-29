@@ -193,6 +193,29 @@ def test_nothing_runs_before_a_person_starts_it(
     assert upstream.prompts == []
 
 
+@pytest.mark.parametrize("ruled", [False, True])
+def test_the_counts_add_up_to_what_waits(
+    client: TestClient, db_session: Session, test_user: models.User, ruled: bool
+) -> None:
+    """An item with two open versions is counted apart, not left out.
+
+    With an account rule each version waits as its own row.
+    """
+    changed(db_session, test_user, "one", CALM + "\nMore.\n")
+    report(db_session, test_user, "no-text", content="sha256:" + "9" * 64)
+    for digit in "78":
+        report(db_session, test_user, "two-versions", content="sha256:" + digit * 64)
+    if ruled:
+        route(db_session, test_user)
+    counts = client.get(OVERVIEW).json()["counts"]
+    assert {name: n for name, n in counts.items() if n} == (
+        {"unchecked": 1, "unreadable": 3}
+        if ruled
+        else {"unchecked": 1, "unreadable": 1, "no_version": 1}
+    )
+    assert sum(counts.values()) == len(rows(db_session, test_user))
+
+
 def test_a_check_is_metered_and_never_decides(
     client: TestClient,
     db_session: Session,

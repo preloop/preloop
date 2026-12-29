@@ -158,7 +158,7 @@ def overview(db: Session, account: models.Account) -> dict[str, Any]:
         Counts over waiting items, the model, and the estimate for the items
         that have text and no result.
     """
-    targets = crud_extension_risk_check.targets(db, account_id=account.id)
+    targets, others = crud_extension_risk_check.waiting(db, account_id=account.id)
     texts = crud_extension_risk_check.readable(
         db, account_id=account.id, targets=targets
     )
@@ -178,6 +178,7 @@ def overview(db: Session, account: models.Account) -> dict[str, Any]:
         ),
         0,
     )
+    counts["no_version"] = others
     left: dict[Any, int] = {}
     reasons: dict[str, int] = {}
     for target in targets:

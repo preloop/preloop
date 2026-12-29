@@ -165,14 +165,20 @@ class CRUDExtensionRiskCheck:
         }
 
     def targets(self, db: Session, *, account_id: UUID) -> list[Target]:
-        """Every waiting item with one exact version, as the Inbox lists them.
+        """Every waiting item with one exact version. See ``waiting``."""
+        return self.waiting(db, account_id=account_id)[0]
+
+    def waiting(self, db: Session, *, account_id: UUID) -> tuple[list[Target], int]:
+        """Every waiting item, as the Inbox lists them.
 
         Args:
             db: Active session.
             account_id: Account to read.
 
         Returns:
-            One target per waiting row. Alike rows share a key.
+            One target per row with one exact version, where alike rows share
+            a key, and the number of rows without one: agent types and items
+            with several open versions.
         """
         from . import discovery_facts, discovery_rule
         from .console_inbox import GROUP_LIMIT
@@ -182,6 +188,7 @@ class CRUDExtensionRiskCheck:
         if rule is not None:
             review = models.DiscoveryReview
             found = []
+            others = 0
             for kind, facts in db.execute(
                 select(review.kind, review.facts).where(
                     review.account_id == account_id,
@@ -190,11 +197,13 @@ class CRUDExtensionRiskCheck:
                 )
             ):
                 key = key_of({**facts, "extension_kind": kind})
-                if key:
-                    found.append(
-                        Target(key, facts.get("name") or facts.get("extension_id", ""))
-                    )
-            return found
+                if key is None:
+                    others += 1
+                    continue
+                found.append(
+                    Target(key, facts.get("name") or facts.get("extension_id", ""))
+                )
+            return found, others
         items, _ = crud_discovered_extension.list_for_account(
             db,
             account_id=account_id,
@@ -219,7 +228,7 @@ class CRUDExtensionRiskCheck:
                         (item.get("details") or {}).get("name") or item["extension_id"],
                     )
                 )
-        return result
+        return result, len(items) - len(result)
 
     def readable(
         self, db: Session, *, account_id: UUID, targets: Sequence[Target]

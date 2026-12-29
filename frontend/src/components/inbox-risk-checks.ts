@@ -14,6 +14,7 @@ import {
 } from '../extension-risk-api';
 import { checkOf, costWords } from '../utils/extension-risk';
 import { stepOf } from '../utils/extension-step';
+import { extensionDetailHref } from './inbox-discovery';
 
 const POLL_MS = 3000;
 /** Rows one page of the Inbox returns at most. */
@@ -270,12 +271,16 @@ export class InboxRiskChecks extends LitElement {
   }
 
   private renderClear(overview: RiskOverview): unknown {
-    const { clear, look, high, partial, unreadable } = overview.counts;
+    const { clear, look, high, partial, unreadable, no_version } =
+      overview.counts;
     if (!clear) return nothing;
     const apart = [
-      look + high && `${(look + high).toLocaleString()} to look at closer`,
+      high && `${high.toLocaleString()} high risk`,
+      look && `${look.toLocaleString()} to look at closer`,
       partial + unreadable &&
-        `${(partial + unreadable).toLocaleString()} that could not be read in full`,
+        `${(partial + unreadable).toLocaleString()} not read in full`,
+      no_version &&
+        `${no_version.toLocaleString()} without a single version to check`,
     ].filter(Boolean);
     return html`<div class="line" data-clear>
         <div>
@@ -283,7 +288,7 @@ export class InboxRiskChecks extends LitElement {
             <strong>${count(clear, 'change')}, no risk found.</strong>
           </p>
           <p class="meta">
-            ${apart.length ? `Not in it: ${apart.join(' and ')}. ` : ''}A model
+            ${apart.length ? `Not included: ${apart.join(', ')}. ` : ''}A model
             can miss a risk.
           </p>
         </div>
@@ -303,7 +308,7 @@ export class InboxRiskChecks extends LitElement {
             data-approve-all
             ?disabled=${this.busy}
             @click=${(event: Event) => void this.approveAll(event)}
-            >Approve all</sl-button
+            >${clear > 1 ? `Approve all ${clear.toLocaleString()}` : 'Approve'}</sl-button
           >
         </div>
       </div>
@@ -312,7 +317,14 @@ export class InboxRiskChecks extends LitElement {
           ? html`<ul id="clear" aria-label="Changes without a risk found">
               ${(this.rows ?? []).map(
                 (row) =>
-                  html`<li>${row.title} <small>${row.detail}</small></li>`
+                  html`<li>
+                    <a
+                      @pointerdown=${pressConsoleLink}
+                      href=${extensionDetailHref(row)}
+                      >${row.title}</a
+                    >
+                    <small>${row.detail}</small>
+                  </li>`
               )}
               ${this.rows ? nothing : html`<li role="status">Loading…</li>`}
             </ul>`
@@ -321,7 +333,8 @@ export class InboxRiskChecks extends LitElement {
   }
 
   private renderOpen(overview: RiskOverview): unknown {
-    const { checking, failed } = overview.counts;
+    const { checking, failed, unreadable, no_version } = overview.counts;
+    const others = unreadable + no_version;
     if (checking)
       return html`<div class="line" role="status" data-checking>
         <div>
@@ -358,7 +371,9 @@ export class InboxRiskChecks extends LitElement {
           }
         </p>
         <p class="meta">
-          ${costWords(overview)}. It only advises, you decide. ${settings}
+          Their stored text goes to this model. ${costWords(overview)}. It only
+          advises, you decide.
+          ${others ? `${count(others, 'other')} cannot be checked. ` : ''}${settings}
         </p>
         ${
           overview.can_change_auto && !overview.auto_check
@@ -375,7 +390,6 @@ export class InboxRiskChecks extends LitElement {
       <div class="acts" style="flex: none">
         <sl-button
           size="small"
-          variant=${overview.counts.clear ? 'default' : 'primary'}
           data-start
           ?loading=${this.busy}
           ?disabled=${this.busy}

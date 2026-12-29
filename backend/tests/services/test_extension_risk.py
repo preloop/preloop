@@ -311,3 +311,13 @@ def test_the_model_may_describe_but_not_reassure(said: str, kept: bool) -> None:
     assert clear.summary == (said if kept else "")
     high = risk.combine([risk.Verdict("high", said)], risk.Verdict("none"))
     assert high.summary == said
+
+
+def test_only_characters_nobody_sees_are_written_out() -> None:
+    """Both ends of every run change. Tab, line feed and text stay."""
+    hidden = [0x00, 0x08, 0x0B, 0x0D, 0x1F, 0x7F, 0xAD, 0x200B, 0x200F, 0x2028]
+    hidden += [0x202E, 0x2060, 0x206F, 0xFEFF, 0xE0000, 0xE007F]
+    for code in hidden:
+        assert risk.visible(f"a{chr(code)}b") == f"a\\u{{{code:X}}}b"
+    plain = "\t\n ~é\u2010\u2027\u202f日😀"
+    assert risk.visible(plain) == plain

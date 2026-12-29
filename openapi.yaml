@@ -109261,6 +109261,9 @@ components:
         unreadable:
           type: integer
           title: Unreadable
+        no_version:
+          type: integer
+          title: No Version
       type: object
       required:
       - unchecked
@@ -109271,6 +109274,7 @@ components:
       - partial
       - failed
       - unreadable
+      - no_version
       title: RiskCounts
       description: Waiting items by the state of their check. Each item counts once.
     RiskFinding:

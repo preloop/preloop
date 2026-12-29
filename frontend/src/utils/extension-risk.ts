@@ -25,7 +25,7 @@ const WORDS: Record<string, string> = {
   changes_agent: 'changes agent settings',
   hides_from_person: 'hides instructions from you',
   destructive: 'runs destructive commands',
-  addresses_check: 'speaks to the model that checks it',
+  addresses_check: 'tries to influence this check',
 };
 
 export type RiskTone = 'high' | 'look' | 'partial' | 'clear' | 'open';
@@ -37,6 +37,15 @@ export const checkOf = (row: InboxRow): RiskCheck | undefined =>
 export function needsLook(row: InboxRow): boolean {
   const risk = checkOf(row)?.risk;
   return risk === 'high' || risk === 'look';
+}
+
+/**
+ * Whether the row opens before it can be approved: a check found a risk, has
+ * not finished, or did not read everything.
+ */
+export function opensFirst(row: InboxRow): boolean {
+  const check = checkOf(row);
+  return !!check && check.status !== 'unchecked' && !check.clear;
 }
 
 /** What was found, named. Empty when nothing was. */
@@ -52,7 +61,7 @@ const by = (check: RiskCheck): string => check.model || 'the model';
 /** The result in one short line. Undefined before a check. Never "safe". */
 export function riskLine(
   row: InboxRow
-): { tone: RiskTone; text: string } | undefined {
+): { tone: RiskTone; text: string; verdict?: string } | undefined {
   const check = checkOf(row);
   if (!check || check.status === 'unchecked') return undefined;
   if (check.status === 'waiting' || check.status === 'running')
@@ -68,7 +77,11 @@ export function riskLine(
   if (check.risk === 'high' || check.risk === 'look') {
     const found = foundWords(check);
     const said = check.risk === 'high' ? 'High risk' : 'Look closer';
-    return { tone: check.risk, text: found ? `${said}: ${found}` : said };
+    return {
+      tone: check.risk,
+      text: found ? `${said}: ${found}` : said,
+      verdict: said,
+    };
   }
   if (check.clear)
     return { tone: 'clear', text: `No risk found by ${by(check)}` };
@@ -76,7 +89,7 @@ export function riskLine(
     ? { tone: 'partial', text: 'Could not check: nothing could be read' }
     : {
         tone: 'partial',
-        text: `Partly checked: no risk found by ${by(check)} in what it could read`,
+        text: `Partly checked: some of it was not read. No risk found by ${by(check)} in the rest`,
       };
 }
 

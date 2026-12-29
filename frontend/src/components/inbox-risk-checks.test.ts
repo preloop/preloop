@@ -184,6 +184,39 @@ describe('inbox-risk-checks', () => {
     ).to.deep.equal(['Changed skill: example-1']);
   });
 
+  it('accounts for every waiting item', async () => {
+    const done = await mount(
+      riskOverview({
+        clear: 51,
+        high: 8,
+        look: 1,
+        partial: 2,
+        unreadable: 9,
+        no_version: 2,
+      })
+    );
+    expect(words(done)).to.contain(
+      'Not included: 8 high risk, 1 to look at closer, 11 not read in full, 2 without a single version to check.'
+    );
+    expect(
+      done.shadowRoot!.querySelector('[data-approve-all]')!.textContent!.trim()
+    ).to.equal('Approve all 51');
+    const before = await mount(
+      riskOverview({ unchecked: 64, unreadable: 7, no_version: 2 })
+    );
+    expect(words(before)).to.contain('9 others cannot be checked.');
+    expect(words(before)).to.contain('Their stored text goes to this model.');
+  });
+
+  it('links each listed change to its page', async () => {
+    const element = await mount(riskOverview({ clear: 1 }));
+    press(element, 'list');
+    await waitUntil(() => element.shadowRoot!.querySelector('li a'));
+    expect(
+      element.shadowRoot!.querySelector('li a')!.getAttribute('href')
+    ).to.contain('example-1');
+  });
+
   it('shows nothing on a server without checks', async () => {
     answer = () => json({}, 404);
     const element = await fixture<InboxRiskChecks>(

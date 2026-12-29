@@ -409,6 +409,10 @@ text for a hash drops its result, and deleting the text deletes it.
   **Approve all** takes the rows of `GET /console/inbox?clear=true`: fully read,
   no risk, one open version. It asks once, can be undone, and the server
   compares every version again, as for any other bulk decision.
+  A row whose check found a risk, has not finished or did not read everything
+  offers **Review** in place of **Approve this version**. The counts of the
+  overview add up to the waiting items: agent types and items with several open
+  versions are `no_version`.
 - **Consent and cost.** Nothing is sent until a person starts it. The first
   press names the model, the number of items and the estimate, and can turn on
   checks of new changes (`Account.meta_data["extension_risk"]`, permission

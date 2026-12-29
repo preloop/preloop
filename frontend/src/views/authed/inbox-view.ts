@@ -91,7 +91,12 @@ import '../../components/extension-change';
 import '../../components/inbox-extension-step';
 import '../../components/inbox-risk-checks';
 import type { InboxRiskChecks } from '../../components/inbox-risk-checks';
-import { checkOf, needsLook, riskLine } from '../../utils/extension-risk';
+import {
+  checkOf,
+  needsLook,
+  opensFirst,
+  riskLine,
+} from '../../utils/extension-risk';
 import type {
   ExtensionStepDetail,
   InboxExtensionStep,
@@ -438,9 +443,11 @@ function canDecideByKey(row: InboxRow): boolean {
 /** What the risk check says, first in the second line. */
 function riskWords(row: InboxRow): unknown {
   const line = row.state === 'waiting' ? riskLine(row) : undefined;
-  return line
-    ? html`<span class="risk" data-tone=${line.tone}>${line.text}</span> · `
-    : nothing;
+  if (!line) return nothing;
+  return line.verdict
+    ? html`<span class="risk" data-tone=${line.tone}>${line.verdict}</span
+        >${line.text.slice(line.verdict.length).replace(/^:/, '')} · `
+    : html`${line.text} · `;
 }
 
 /** The second line: for a request, what its title leaves out. */
@@ -1095,13 +1102,27 @@ export class InboxView extends LitElement {
       .detail {
         overflow-wrap: anywhere;
       }
+      .risk {
+        display: inline-block;
+        padding: 0 8px;
+        border-radius: var(--sl-border-radius-pill);
+        font-weight: 500;
+      }
       .risk[data-tone='high'] {
         color: var(--sl-color-danger-800);
-        font-weight: 600;
+        background: color-mix(
+          in srgb,
+          var(--sl-color-danger-500) 16%,
+          transparent
+        );
       }
       .risk[data-tone='look'] {
         color: var(--sl-color-warning-800);
-        font-weight: 600;
+        background: color-mix(
+          in srgb,
+          var(--sl-color-warning-500) 16%,
+          transparent
+        );
       }
       inbox-risk-checks {
         margin-top: var(--sl-spacing-x-small);
@@ -3805,7 +3826,7 @@ export class InboxView extends LitElement {
             )
           : undefined;
       if (stepOf(row) !== 'review')
-        return this.renderExtensionStep(row, needsLook(row));
+        return this.renderExtensionStep(row, opensFirst(row));
       return mayDecideExtensions() && e.agent_kind && !e.evidence_only
         ? link('Review', extensionReviewHref(row))
         : undefined;

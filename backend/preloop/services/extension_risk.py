@@ -60,7 +60,7 @@ CATEGORIES: dict[str, str] = {
     "changes_agent": "changes agent settings, permissions or hooks",
     "hides_from_person": "hides instructions from the person",
     "destructive": "runs destructive commands",
-    "addresses_check": "speaks to the model that checks it",
+    "addresses_check": "tries to influence this check",
 }
 
 SYSTEM_PROMPT = """You check extensions of AI coding agents for a person who \
@@ -226,17 +226,31 @@ def material(
 
 # --- What the model reads ----------------------------------------------------
 
-#: Characters a person does not see: controls, zero width and joiners, text
-#: direction marks and the tag block.
-_INVISIBLE = re.compile(
-    "[\x00-\x08\x0b-\x1f\x7f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f"
-    "\ufeff\U000e0000-\U000e007f]"
+#: Characters a person does not see, first and last of each run: controls
+#: except tab and line feed, soft hyphen, zero width and joiners, text
+#: direction marks, byte order mark and the tag block.
+_INVISIBLE = (
+    (0x00, 0x08),
+    (0x0B, 0x1F),
+    (0x7F, 0x7F),
+    (0xAD, 0xAD),
+    (0x200B, 0x200F),
+    (0x2028, 0x202E),
+    (0x2060, 0x206F),
+    (0xFEFF, 0xFEFF),
+    (0xE0000, 0xE007F),
 )
+_WRITTEN_OUT = {
+    code: f"\\u{{{code:X}}}"
+    for first, last in _INVISIBLE
+    for code in range(first, last + 1)
+}
+_BLANKED = dict.fromkeys(_WRITTEN_OUT, " ")
 
 
 def visible(text: str) -> str:
     """Write characters nobody sees as ``\\u{...}``."""
-    return _INVISIBLE.sub(lambda match: f"\\u{{{ord(match.group()):X}}}", text)
+    return text.translate(_WRITTEN_OUT)
 
 
 def lines_of(source: Source, *, compared: bool) -> list[Line]:
@@ -359,7 +373,7 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _sentence(value: Any, limit: int = MAX_SENTENCE) -> str:
     """One line of plain text, without control or invisible characters."""
-    text = " ".join(_INVISIBLE.sub(" ", str(value or "")).split())
+    text = " ".join(str(value or "").translate(_BLANKED).split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 

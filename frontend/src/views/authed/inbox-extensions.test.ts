@@ -499,7 +499,7 @@ describe('extensions in the Inbox', () => {
     await waitUntil(() => checks(view)?.querySelector('[data-clear]'));
     const words = checks(view)!.textContent!.replace(/\s+/g, ' ');
     expect(words).to.contain('2 changes, no risk found.');
-    expect(words).to.contain('1 to look at closer');
+    expect(words).to.contain('1 high risk, 1 not read in full');
     expect(words).to.not.match(/safe/i);
     checks(view)!.querySelector<HTMLElement>('[data-list]')!.click();
     await waitUntil(() => checks(view)!.querySelectorAll('li small').length);
@@ -539,7 +539,7 @@ describe('extensions in the Inbox', () => {
     ];
     const view = await mount();
     expect(article(view, 1)!.querySelector('.detail')!.textContent).to.contain(
-      'High risk: sends data out'
+      'High risk sends data out'
     );
     article(view, 1)!.querySelector<HTMLElement>('.row')!.click();
     const result = () =>
@@ -571,6 +571,44 @@ describe('extensions in the Inbox', () => {
     await waitUntil(() => dialog());
     expect(dialog()!.textContent).to.contain('High risk: sends data out');
     expect(writes).to.deep.equal([]);
+  });
+
+  it('opens what a check did not finish instead of approving it', async () => {
+    rows = [
+      extensionRow(1, { check: riskCheck({ status: 'waiting', risk: null }) }),
+      extensionRow(2, { check: riskCheck({ status: 'running', risk: null }) }),
+      extensionRow(3, { check: riskCheck({ status: 'failed', risk: null }) }),
+      extensionRow(4, { check: riskCheck({ coverage: 'partial' }) }),
+      extensionRow(5, { check: riskCheck() }),
+      extensionRow(6),
+    ];
+    const view = await mount();
+    for (const n of [1, 2, 3, 4]) {
+      expect(button(article(view, n), 'approve'), `row ${n}`).to.equal(null);
+      expect(button(article(view, n), 'look'), `row ${n}`).to.exist;
+    }
+    for (const n of [5, 6])
+      expect(
+        button(article(view, n), 'approve')!.getAttribute('variant')
+      ).to.equal('success');
+  });
+
+  it('does not recommend approving what nobody can read', async () => {
+    rows = [
+      extensionRow(1, {
+        text: {
+          state: 'none',
+          stored: 0,
+          entries: 0,
+          withheld: 0,
+          reason: null,
+        },
+      }),
+    ];
+    const view = await mount();
+    expect(
+      button(article(view, 1), 'approve')!.getAttribute('variant')
+    ).to.equal('default');
   });
 
   it('offers no decision to people who may only read', async () => {

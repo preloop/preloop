@@ -10,7 +10,8 @@ import {
 } from '../approval-hold';
 import type { InboxRow } from '../console-inbox-item';
 import { deliberatePressesOnly } from '../utils/deliberate-press';
-import { needsLook } from '../utils/extension-risk';
+import { opensFirst } from '../utils/extension-risk';
+import { stepOf } from '../utils/extension-step';
 import './hold-countdown';
 
 /** A press this soon after rows moved was aimed at what stood there before. */
@@ -34,7 +35,7 @@ export class InboxExtensionStep extends LitElement {
   /** Why the last try did not count. */
   @property() problem = '';
   @property({ type: Boolean }) busy = false;
-  /** Offer to open the row in place of Approve: a check found a risk. */
+  /** Offer to open the row in place of Approve. */
   @property({ type: Boolean }) look = false;
   /** When rows last moved, so a press aimed at another row is not one here. */
   @property({ attribute: false }) movedAt = -Infinity;
@@ -152,7 +153,7 @@ export class InboxExtensionStep extends LitElement {
     const { about } = this;
     return html`<sl-button
       size="small"
-      variant=${this.rows.some(needsLook) ? 'default' : 'success'}
+      variant=${this.rows.some((row) => opensFirst(row) || stepOf(row) === 'confirm') ? 'default' : 'success'}
       data-approve
       aria-label=${`${many ? `Approve${many}` : 'Approve this version'}: ${about}`}
       ?loading=${this.busy}

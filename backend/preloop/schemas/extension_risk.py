@@ -23,6 +23,8 @@ class RiskCounts(BaseModel):
     failed: int
     #: No text is stored, so nothing can be checked.
     unreadable: int
+    #: An agent type, or several open versions: no single version to check.
+    no_version: int
 
 
 class RiskOverview(BaseModel):

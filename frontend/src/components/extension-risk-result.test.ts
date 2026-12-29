@@ -51,7 +51,7 @@ describe('extension-risk-result', () => {
     ].map((check) => riskLine(extensionRow(1, { check }))?.text);
     expect(lines).to.deep.equal([
       'No risk found by Example model',
-      'Partly checked: no risk found by Example model in what it could read',
+      'Partly checked: some of it was not read. No risk found by Example model in the rest',
       'Could not check: nothing could be read',
       'Look closer: changes agent settings',
       'High risk: sends data out, reads secrets or other files',

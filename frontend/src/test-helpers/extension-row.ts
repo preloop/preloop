@@ -159,6 +159,7 @@ export function riskOverview(
     partial: 0,
     failed: 0,
     unreadable: 0,
+    no_version: 0,
     ...counts,
   };
   return {

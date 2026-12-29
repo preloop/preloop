@@ -55,7 +55,7 @@ export function extensionReviewHref(row: InboxRow): string {
   return extensionPath(e) + '?review=1' + (query.size ? '&' + query : '');
 }
 
-function extensionDetailHref(row: InboxRow): string {
+export function extensionDetailHref(row: InboxRow): string {
   const e = evidenceOf(row);
   return extensionPath(e) + (e.review_id ? '?' + reviewQuery(e) : '');
 }
