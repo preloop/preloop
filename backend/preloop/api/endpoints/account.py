@@ -192,7 +192,11 @@ from preloop.services.gateway_event_history import elide_replayed_history
 from preloop.services.account_governance_cache import (
     invalidate_account_governance_cache,
 )
-from preloop.services import delivery_report_views, operator_notes
+from preloop.services import (
+    delivery_report_views,
+    operator_notes,
+    question_defaults,
+)
 from preloop.services.event_webhooks.emitters import emit_session_ended
 from preloop.services.spend_outliers import (
     record_dismissal as record_spend_outlier_dismissal,
@@ -3022,6 +3026,20 @@ async def update_account_governance_defaults_endpoint(
             before=before,
             after=get_account_governance_defaults(saved.meta_data),
         )
+        allowed = get_account_governance_defaults(saved.meta_data).get(
+            question_defaults.SETTING
+        )
+        if before.get(question_defaults.SETTING) != allowed:
+            log_config_change(
+                db,
+                user=current_user,
+                config_type="account_settings",
+                action="question_defaults_changed",
+                old_value={
+                    question_defaults.SETTING: before.get(question_defaults.SETTING)
+                },
+                new_value={question_defaults.SETTING: allowed},
+            )
         return saved
 
     account = await run_db_off_loop(save_defaults)

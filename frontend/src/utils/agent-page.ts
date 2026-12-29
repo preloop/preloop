@@ -12,6 +12,7 @@ import type { AgentRangeWindow, AgentRecentCase } from '../agent-page-api';
 import {
   approvedCallLabel,
   automaticApproval,
+  DEFAULT_APPLIED_LABEL,
   LOCAL_PROMPT_LABELS,
 } from './approvals';
 import {
@@ -242,7 +243,13 @@ export function caseDecision(
     case 'approved':
       // Nobody looked at it, so it does not get the green of a decision.
       return row.auto_approved_reason
-        ? { label: 'Auto-approved', tone: '' }
+        ? {
+            label:
+              row.auto_approved_reason === 'question_default'
+                ? DEFAULT_APPLIED_LABEL
+                : 'Auto-approved',
+            tone: '',
+          }
         : { label: 'Approved', tone: 'ok' };
     case 'declined':
       return { label: 'Denied', tone: 'bad' };

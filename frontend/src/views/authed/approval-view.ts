@@ -106,6 +106,9 @@ import {
   isUnexpiredPendingRequest,
   millisUntilExpiry,
   normalizeApprovalRequest,
+  canOverruleDefault,
+  defaultApplied,
+  timeoutNotice,
 } from '../../utils/approvals';
 import { isDecidableRequest } from '../../actions/approval-actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
@@ -1146,9 +1149,11 @@ export class ApprovalView extends AuthedElement {
         awaiting_poll: message.awaiting_poll,
         timeout_decision: message.timeout_decision,
         timeout_approval_notice: message.timeout_approval_notice,
+        // Null after a person replaced an applied default.
         auto_approved_reason:
-          message.auto_approved_reason ??
-          this.approvalRequest.auto_approved_reason,
+          'auto_approved_reason' in message
+            ? message.auto_approved_reason
+            : this.approvalRequest.auto_approved_reason,
         rule_context: message.rule_context ?? this.approvalRequest.rule_context,
         resolved_at: message.resolved_at || this.approvalRequest.resolved_at,
       };
@@ -1409,10 +1414,21 @@ export class ApprovalView extends AuthedElement {
     );
   }
 
+  /** Nobody answered, the default was applied, and it can be replaced. */
+  private get canOverrule(): boolean {
+    return (
+      this.isQuestion &&
+      !this.publicOnly &&
+      !!this.approvalRequest &&
+      canOverruleDefault(this.approvalRequest, this.nowMs)
+    );
+  }
+
   private isPendingQuestionOrCall(): boolean {
     return this.isQuestion
       ? !!this.approvalRequest &&
-          isUnexpiredPendingRequest(this.approvalRequest, this.nowMs)
+          (isUnexpiredPendingRequest(this.approvalRequest, this.nowMs) ||
+            this.canOverrule)
       : this.canDecide;
   }
 
@@ -2042,7 +2058,9 @@ export class ApprovalView extends AuthedElement {
     const prefix = asks
       ? `${asks} in`
       : request.timeout_decision === 'approve'
-        ? 'auto-approves in'
+        ? request.is_question
+          ? 'default applies in'
+          : 'auto-approves in'
         : 'expires in';
     if (totalSeconds < 60) return `${prefix} ${totalSeconds}s`;
     const minutes = Math.floor(totalSeconds / 60);
@@ -2341,7 +2359,9 @@ export class ApprovalView extends AuthedElement {
       : request.status === 'approved' &&
           request.auto_approved_reason === 'timeout'
         ? 'Approved at timeout'
-        : request.status === 'approved' && request.auto_approved_reason
+        : request.status === 'approved' &&
+            request.auto_approved_reason &&
+            !defaultApplied(request)
           ? 'Auto-approved'
           : isNewConsole() && approvedButDidNotRun(request)
             ? 'Approved, did not run'
@@ -2495,14 +2515,32 @@ export class ApprovalView extends AuthedElement {
               </div>
             `
           : argsSection;
+    const overruling = this.canOverrule;
+    const deadlineNotice = request.timeout_approval_notice
+      ? html`<p role="status" data-testid="timeout-notice">
+          ${timeoutNotice(request.timeout_approval_notice, request.expires_at, this.nowMs)}
+        </p>`
+      : nothing;
     const questionPanel = html`
       ${
         isQuestion &&
-        isPending &&
+        (isPending || overruling) &&
         this.caseAllowsDecision &&
         !hasExternalDecision(request)
           ? html`
               <div class="content-section">
+                ${
+                  overruling
+                    ? html`<p data-testid="overrule-default">
+                        Nobody answered in time, so the agent went ahead with:
+                        <strong
+                          >${visibleLine(request.approver_comment ?? '')}</strong
+                        >. You can still give another answer. It reaches the
+                        agent, but what the agent already did stays done.
+                      </p>`
+                    : nothing
+                }
+                ${isPending ? deadlineNotice : nothing}
                 <question-answer-panel
                   .question=${this.questionText}
                   .options=${request.question_options ?? []}
@@ -2577,7 +2615,7 @@ export class ApprovalView extends AuthedElement {
     const inCase = isNewConsole() && !this.publicOnly;
     const callOpen = inCase && !isQuestion;
     const answeredQuestion =
-      !inCase && isQuestion && !isPending
+      !inCase && isQuestion && !isPending && !overruling
         ? html`
             <div class="content-section">
               <h2>Question</h2>
@@ -2588,11 +2626,7 @@ export class ApprovalView extends AuthedElement {
         : nothing;
     const cardBody = html`
       ${inCase ? nothing : questionPanel}
-      ${
-        isPending && request.timeout_approval_notice
-          ? html`<p role="status">${request.timeout_approval_notice}</p>`
-          : ''
-      }
+      ${isPending && !isQuestion ? deadlineNotice : ''}
       ${
         request.execution_notice && !isPending
           ? html`<p role="status">${request.execution_notice}</p>`
@@ -2778,7 +2812,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
           : html`${requestSummary}${runnerContext}${this.renderPublicationDestinations(request)}${argsBlock}`,
         question: !isQuestion
           ? nothing
-          : isPending
+          : isPending || overruling
             ? questionPanel
             : html` <h2>Question</h2>
                 <div class="reasoning-text">${this.questionText}</div>
@@ -2839,7 +2873,9 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
             request.status === 'pending' && request.my_decision === 'declined'
               ? pendingDeclineMessage(request)
               : isQuestion
-                ? `${requester} is waiting on your answer before it continues`
+                ? defaultApplied(request)
+                  ? `Nobody answered in time, so ${requester} went ahead with its default`
+                  : `${requester} is waiting on your answer before it continues`
                 : runnerFlow
                   ? isPending
                     ? 'Decide whether this flow may run on your runner'
@@ -3120,7 +3156,9 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     const timeout =
       asksNext(request) ??
       (request.timeout_decision === 'approve'
-        ? 'it is approved on timeout'
+        ? request.is_question
+          ? 'the agent goes ahead with its default'
+          : 'it is approved on timeout'
         : 'the request expires');
     const approval =
       request.status === 'pending'
@@ -4032,7 +4070,8 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
   private renderResolvedHeader(request: ApprovalRequest) {
     const label = approvalOutcomeLabel(request);
     // Nobody decided a closed request. The label names who put it away.
-    const decider = request.closed_reason ? null : this.decider();
+    const decider =
+      request.closed_reason || defaultApplied(request) ? null : this.decider();
     const elapsed = this.decisionElapsed(request);
     const parts: string[] = [
       decider ? `${label} by ${decider}` : label,
@@ -4047,7 +4086,11 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
         ${
           request.approver_comment
             ? html`
-                <p><strong>Comment</strong></p>
+                <p>
+                  <strong
+                    >${defaultApplied(request) ? 'Default' : 'Comment'}</strong
+                  >
+                </p>
                 <div class="code-block">${request.approver_comment}</div>
               `
             : ''

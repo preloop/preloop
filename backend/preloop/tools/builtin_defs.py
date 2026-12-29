@@ -414,11 +414,27 @@ ASK_USER_TOOL: Dict[str, Any] = {
             "timeout_seconds": {
                 "type": "integer",
                 "description": (
-                    "Optional decision window in seconds. Bounded by the "
-                    "flow's approval_window_seconds and the account cap. A "
-                    "window longer than the short in-process wait parks the "
-                    "execution: the run is suspended, holds no runtime, and "
-                    "resumes when the human decides or the window closes."
+                    "Optional: how long this call waits for the answer, in "
+                    "seconds. Without default_option the question itself stays "
+                    "open for seven days, and a later answer is delivered to "
+                    "this session. In a flow run the question ends with the "
+                    "window; a window longer than the short in-process wait "
+                    "suspends the run until the human decides or the window "
+                    "closes. Bounded by the flow's approval_window_seconds and "
+                    "the account cap."
+                ),
+            },
+            "default_option": {
+                "type": "string",
+                "description": (
+                    "Optional: the option to go ahead with when nobody answers "
+                    "within timeout_seconds (at least 120). Name one of options, "
+                    "and only a choice that is safe without a person. The human "
+                    "sees it with the deadline. The result then says that "
+                    "nobody answered. It applies only when a person allowed "
+                    "defaults for the approval route or the account; otherwise "
+                    "the question is still asked and the result says why the "
+                    "default was not applied."
                 ),
             },
         },

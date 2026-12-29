@@ -175,6 +175,8 @@ async def _personal_approval_due(
         final = (
             "automatically approved at timeout"
             if getattr(request, "auto_approved_reason", None) == "timeout"
+            else "no answer, default applied"
+            if getattr(request, "auto_approved_reason", None) == "question_default"
             else status
         )
         from preloop.services.approval_outcome import read_approval_outcome
@@ -311,6 +313,13 @@ def _approval_prompt(
         lines, can_answer = question_lines(data)
         if connection.provider == "mattermost":
             lines = [line.replace("@", "@\u200b") for line in lines]
+        if default_notice := data.get("timeout_approval_notice"):
+            # It repeats an option the agent wrote.
+            if connection.provider in {"mattermost", "discord", "teams"}:
+                default_notice = escape_chat_markdown(default_notice).replace(
+                    "@", "@\u200b"
+                )
+            lines.append(default_notice)
         if can_answer:
             lines.append(f"Reply with: {command('answer', ' ANSWER')}")
         prompt = prefix + "\n".join(["Preloop question", *lines, link])

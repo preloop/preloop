@@ -83,6 +83,10 @@ class AutoApprovedReason(str):
     #: ApprovalBypass row authorizes it.
     CLAUDE_CODE_PROMPTS_AUTO = "claude_code_prompts_auto"
 
+    #: Nobody answered a question in time and the option its agent named as the
+    #: default was applied. A person's later answer replaces it and clears this.
+    QUESTION_DEFAULT = "question_default"
+
 
 class ApprovalRequest(Base):
     """Approval request for tool execution.

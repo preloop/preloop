@@ -937,7 +937,15 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                 self.model.item_kind.is_not(None),
                 self.model.picked_up_at.is_(None),
                 or_(
-                    self.model.defaulted_at.is_not(None),
+                    and_(
+                        self.model.defaulted_at.is_not(None),
+                        # A default applied when the window of a waiting call
+                        # closed went back to that call.
+                        or_(
+                            self.model.answered_via.is_distinct_from("default"),
+                            self.model.timeout_decision != "approve",
+                        ),
+                    ),
                     mode == "resume",
                     and_(
                         func.coalesce(func.nullif(mode, ""), "waiting") == "waiting",
@@ -2516,7 +2524,10 @@ async def ask_again(
     request.rule_context = context
     if runtime_session_id is not None:
         request.runtime_session_id = runtime_session_id
-    if request.expires_at is None or request.expires_at < until:
+    # The deadline of an announced default does not move with a repeat.
+    if request.timeout_decision != "approve" and (
+        request.expires_at is None or request.expires_at < until
+    ):
         request.expires_at = until
     await db.commit()
     await db.refresh(request)

@@ -273,6 +273,10 @@ def sanitize_account_governance_defaults(defaults: dict[str, Any]) -> dict[str, 
             sanitized["native_tool_approvals"] = normalized_value
     follow = defaults.get("follow_new_releases")
     sanitized["follow_new_releases"] = follow if isinstance(follow, bool) else None
+    question_defaults = defaults.get("question_defaults_on_timeout")
+    sanitized["question_defaults_on_timeout"] = (
+        question_defaults if isinstance(question_defaults, bool) else None
+    )
     approval_workflow_id = defaults.get("approval_workflow_id")
     if approval_workflow_id is not None and str(approval_workflow_id).strip():
         sanitized["approval_workflow_id"] = str(approval_workflow_id).strip()

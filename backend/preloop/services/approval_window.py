@@ -308,6 +308,10 @@ def timeout_approval_notice(request: Any) -> str:
         or context.get("caller_left_at")
     ):
         return ""
+    from preloop.services.question_defaults import has_timeout_default, person_notice
+
+    if has_timeout_default(request):
+        return person_notice(request)
     deadline = f"{request.expires_at:%Y-%m-%d %H:%M:%S} UTC"
     if context.get("mcp_execution") == "poll":
         return f"Will be approved automatically at {deadline} unless declined. The call then runs when the agent asks again."

@@ -348,8 +348,15 @@ def approval_message(
     votes = request.responses or []
     required = workflow.approvals_required or 1
     progress = sum(v.get("decision") == "approved" for v in votes)
-    timed_out = getattr(request, "auto_approved_reason", None) == "timeout"
-    final = ["Automatically approved at timeout" if timed_out else status.capitalize()]
+    automatic = getattr(request, "auto_approved_reason", None)
+    timed_out = automatic in ("timeout", "question_default")
+    final = [
+        "Automatically approved at timeout"
+        if automatic == "timeout"
+        else "No answer, default applied"
+        if automatic == "question_default"
+        else status.capitalize()
+    ]
     if is_dismissed(request):
         final = ["Dismissed"]
     elif closed_reason(request) == SESSION_ENDED:

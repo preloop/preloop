@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An unanswered question can end with a default.** An agent can pass
+  `default_option` to `ask_user`: the option it goes ahead with when nobody
+  answers within `timeout_seconds`. The console, email, push and chat messages
+  show it with the deadline, the history says "No answer, default applied", and
+  a person can still give another answer for 7 days. It is off until a person
+  allows it for the approval route or the account
+  (`question_defaults_on_timeout`); a route that already approves on timeout
+  allows it. Quorum, AI and external routes and answer forms still need a person.
+  See [Questions with a default answer](docs/guide/approvals/timeout-decisions.md#questions-with-a-default-answer).
+
 - **Choose which tools Code Mode can read.** Tool managers can select reads
   from Tools in either console. Account reads start off, including built-ins.
   Operator lists take precedence. Read scripts can make up to 80 calls in

@@ -1701,6 +1701,10 @@ _approved_answer_var: ContextVar[Optional[dict]] = ContextVar(
 _approved_id_var: ContextVar[Optional[str]] = ContextVar(
     "_approved_id_var", default=None
 )
+# When nobody answered a replayed question: the time its default was applied.
+_approved_defaulted_at_var: ContextVar[Optional[datetime]] = ContextVar(
+    "_approved_defaulted_at_var", default=None
+)
 
 # Context variable to ensure internal proxied tool names are only called via proxy translation
 _is_proxy_translation_var: ContextVar[bool] = ContextVar(
@@ -4253,10 +4257,13 @@ async def proxied_tool_wrapper({params_str}):
         lifted_item_args: dict[str, Any] = {}
         if name == "ask_user" and not is_proxied:
             # The builtin reads these from context instead of its signature.
-            from preloop.services.human_items import ITEM_PARAMETERS, ask_user_item_args
+            from preloop.services.human_items import (
+                ask_user_item_args,
+                lifted_parameters,
+            )
 
             lifted_item_args = {
-                key: arguments.pop(key) for key in ITEM_PARAMETERS if key in arguments
+                key: arguments.pop(key) for key in lifted_parameters(arguments)
             }
             ask_user_item_args.set(lifted_item_args or None)
 
@@ -7525,6 +7532,7 @@ _CONTEXT_VAR_EXPORTS = (
     _bypass_approval_var,
     _approved_comment_var,
     _approved_answer_var,
+    _approved_defaulted_at_var,
     _approved_id_var,
     _builtin_approval_var,
     _is_proxy_translation_var,

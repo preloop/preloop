@@ -951,6 +951,94 @@ describe('ApprovalView in the new console', () => {
   });
 
   /** The open confirmation, and a press of one of its buttons. */
+  const question = (overrides: Record<string, unknown>) =>
+    request({
+      tool_name: 'ask_user',
+      is_question: true,
+      question: 'Which region?',
+      question_options: ['eu-west-1', 'us-east-1'],
+      timeout_decision: 'approve',
+      ...overrides,
+    });
+
+  it('says before the deadline what the agent does without an answer', async () => {
+    const deadline = new Date(Date.now() + 170_000);
+    stubFetch(
+      question({
+        expires_at: deadline.toISOString(),
+        timeout_approval_notice:
+          'If you do not answer by 03:14 UTC, the agent goes ahead with: eu-west-1',
+      }),
+      caseOf()
+    );
+    const { view } = await mount();
+    const at = deadline.toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const notices = [
+      ...view.shadowRoot!.querySelectorAll('[data-testid=timeout-notice]'),
+    ];
+    expect(notices.length).to.equal(1);
+    expect(notices[0].closest('details')).to.equal(null);
+    expect(notices[0].textContent).to.contain('goes ahead with: eu-west-1');
+    expect(notices[0].textContent).to.contain(at);
+    const shown = view.shadowRoot!.textContent!;
+    expect(shown).to.contain('default applies in');
+    expect(shown).not.to.contain('auto-approves');
+    expect(shown).not.to.contain('approved on timeout');
+  });
+
+  it('lets a person replace a default that was applied', async () => {
+    const applied = question({
+      status: 'approved',
+      auto_approved_reason: 'question_default',
+      answered_via: 'default',
+      approver_comment: 'eu-west-1',
+      defaulted_at: new Date(Date.now() - 60_000).toISOString(),
+      resolved_at: new Date(Date.now() - 60_000).toISOString(),
+    });
+    stubFetch(applied, caseOf({ status: 'approved' }));
+    const { view } = await mount();
+    const shown = view.shadowRoot!.textContent!;
+    expect(shown).to.contain('No answer, default applied');
+    expect(shown).to.contain('what the agent already did stays done');
+    const panel = view.shadowRoot!.querySelector('question-answer-panel')!;
+    panel.dispatchEvent(
+      new CustomEvent('question-answer', {
+        detail: { selectedOption: 'us-east-1' },
+      })
+    );
+    await waitUntil(() => decisions.length);
+    expect(decisions).to.deep.equal(['approve']);
+  });
+
+  it('offers no other answer after a week or to a reader', async () => {
+    const at = (days: number) =>
+      new Date(Date.now() - days * 86_400_000).toISOString();
+    for (const [days, can_decide] of [
+      [8, true],
+      [1, false],
+    ] as const) {
+      fetchStub?.restore();
+      stubFetch(
+        question({
+          status: 'approved',
+          auto_approved_reason: 'question_default',
+          approver_comment: 'eu-west-1',
+          defaulted_at: at(days),
+          resolved_at: at(days),
+        }),
+        caseOf({ status: 'approved', can_decide })
+      );
+      invalidateApiCaches();
+      const { view } = await mount();
+      expect(view.shadowRoot!.querySelector('question-answer-panel')).to.equal(
+        null
+      );
+    }
+  });
+
   async function confirmation(press: 'confirm' | 'cancel'): Promise<string> {
     const root = () => document.querySelector('confirm-dialog')?.shadowRoot;
     await waitUntil(

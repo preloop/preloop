@@ -19,6 +19,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from preloop.tools.builtin_defs import ASK_USER_TOOL
 from preloop.api.endpoints import approval_requests
 from preloop.models import models
 from preloop.models.crud import crud_api_key
@@ -470,6 +471,17 @@ async def test_unflagged_tools_list_carries_todays_ask_user(
     props = legacy["inputSchema"]["properties"]
     props["approval_route"] = props["approval_workflow"].copy()
     props["approval_workflow"]["deprecated"] = True
+    # Every account can name a default for the end of the window, and the
+    # window is explained. Everything else is as it was.
+    described = ASK_USER_TOOL["schema"]["properties"]
+    props["timeout_seconds"]["description"] = described["timeout_seconds"][
+        "description"
+    ]
+    props["default_option"] = {
+        "anyOf": [{"type": "string"}, {"type": "null"}],
+        "default": None,
+        "description": described["default_option"]["description"],
+    }
     # ToolResult carries structured answers alongside the original text.
     legacy.pop("outputSchema")
     assert actual == legacy

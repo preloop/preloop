@@ -57,7 +57,7 @@ class ApprovalOutcome(BaseModel):
     waited_seconds: int | None = None
     comment: str | None = None
     reason: str | None = None
-    auto_approved_reason: Literal["timeout"] | None = Field(
+    auto_approved_reason: Literal["timeout", "question_default"] | None = Field(
         None, exclude_if=lambda reason: reason is None
     )
     #: Set only when a person corrected the call: it ran with these arguments,
@@ -162,13 +162,17 @@ def read_approval_outcome(
     if status not in ("approved", "declined", "expired", "cancelled"):
         return None
     automatic = getattr(request, "auto_approved_reason", None)
-    if isinstance(automatic, str) and automatic and automatic != "timeout":
+    if not isinstance(automatic, str) or not automatic:
+        automatic = None
+    if automatic not in (None, "timeout", "question_default"):
         return None
 
     decided_by = None
     if status in ("approved", "declined"):
         if automatic == "timeout":
             decided_by = "Preloop (approval timeout)"
+        elif automatic == "question_default":
+            decided_by = "Preloop (nobody answered, default applied)"
         elif getattr(request, "decided_by_ai", False) is True:
             decided_by = "AI review"
         else:
@@ -234,7 +238,7 @@ def read_approval_outcome(
         waited_seconds=waited_seconds,
         comment=comment,
         reason=(comment or "Approval declined") if status == "declined" else None,
-        auto_approved_reason="timeout" if automatic == "timeout" else None,
+        auto_approved_reason=automatic,
         **_changes_told(request, status),
     )
 

@@ -1646,6 +1646,7 @@ def check_routing(
     )
     props.update(data)
     props.pop("close_on_decline", None)
+    props.pop("question_defaults_on_timeout", None)
     if not props.get("approval_type"):
         props["approval_type"] = "standard"
     default = _empty_human_approver_default(

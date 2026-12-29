@@ -164,6 +164,30 @@ ask_user_item_args: ContextVar[Optional[dict[str, Any]]] = ContextVar(
     "ask_user_item_args", default=None
 )
 
+
+def lifted_parameters(arguments: dict[str, Any]) -> list[str]:
+    """Names of the item parameters to take out of one ``ask_user`` call.
+
+    ``default_option`` belongs to the item only with a due date. Alone it is
+    an ordinary parameter of the tool, for every account: the option to take
+    when the window of the call closes (services/question_defaults.py).
+
+    Args:
+        arguments: The arguments as the agent sent them.
+
+    Returns:
+        The keys present in ``arguments`` that the item parameters take.
+    """
+    at_due = arguments.get("due") is not None or bool(
+        arguments.get("apply_default_at_due")
+    )
+    return [
+        name
+        for name in ITEM_PARAMETERS
+        if name in arguments and (name != "default_option" or at_due)
+    ]
+
+
 AUTO_DEFAULTS_OFF_WARNING = (
     "Warning: auto-defaults are switched off for this account, so the default "
     "will not be applied at the due date unless a person switches them on."
@@ -737,20 +761,31 @@ def continuation_of(row: Any) -> dict[str, Any]:
     return continuation if isinstance(continuation, dict) else {"mode": "waiting"}
 
 
+def _has_timeout_default(row: Any) -> bool:
+    from preloop.services.question_defaults import has_timeout_default
+
+    return has_timeout_default(row)
+
+
 def answer_is_owed(row: Any) -> bool:
     """Whether an answered item must be delivered to a later session.
 
     ``picked_up_at`` is the single truth for "picked up". An answer is owed
     for a ``resume`` item, for a ``waiting`` item whose caller is gone (the
     MCP waiter stopped, or the item came from the CLI bridge, which may exit
-    before the answer) and for every applied default and correction to one.
+    before the answer), for every default applied at a due date and for every
+    correction to a default. A default applied when the window of the call
+    closed follows the caller, like any other answer.
     A ``record`` item is only recorded.
     """
     if getattr(row, "item_kind", None) is None:
         return False
     if getattr(row, "status", None) not in ("approved", "declined"):
         return False
-    if getattr(row, "defaulted_at", None) is not None:
+    if getattr(row, "defaulted_at", None) is not None and not (
+        # Its caller was still there and read the default itself.
+        getattr(row, "answered_via", None) == "default" and _has_timeout_default(row)
+    ):
         return True
     mode = continuation_of(row).get("mode") or "waiting"
     if mode == "resume":
@@ -1002,7 +1037,11 @@ HUMAN_ITEM_PROPERTIES: dict[str, Any] = {
     "due": {**_NULLABLE_STRING, "description": "ISO 8601 date-time"},
     "default_option": {
         **_NULLABLE_STRING,
-        "description": "decide only; one of options",
+        "description": (
+            "decide only; one of options. Without due it is applied when "
+            "timeout_seconds ends, if a person allowed that for the route or "
+            "the account; with due and apply_default_at_due, at due"
+        ),
     },
     "apply_default_at_due": {
         "anyOf": [{"type": "boolean"}, {"type": "null"}],

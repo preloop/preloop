@@ -72,7 +72,7 @@ from preloop.services.retention_policy import (
     CLASS_EVIDENCE,
     resolve_retention,
 )
-from preloop.services import work_selection
+from preloop.services import human_items, work_selection
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
@@ -492,12 +492,14 @@ def _cannot_decide(db: Session, user: User, row: Any) -> Optional[str]:
 
     if is_managed_execution_credential(user):
         return "Agents cannot decide approvals."
-    if row.status != "pending":
+    # Nobody answered and the default was applied: a person may still answer.
+    overrulable = human_items.is_overrulable_default(row)
+    if row.status != "pending" and not overrulable:
         return "This request is already decided."
     if row.decided_by_ai:
         return "This request was decided automatically."
     expiry = _aware(row.expires_at)
-    if expiry is not None and expiry <= datetime.now(timezone.utc):
+    if expiry is not None and expiry <= datetime.now(timezone.utc) and not overrulable:
         return "This request has expired."
     key = vars(user).get("_auth_api_key")
     if key is not None and not key_has_decision_scope(key):
