@@ -768,6 +768,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MCP clients that sign in through the browser can use the built-in issue,
+  comment, pull request and compliance tools. The tools were listed, but every
+  call answered "401: Not authenticated" unless the client used an API key. A
+  sign-in that was revoked or has expired is refused as before.
+  ([#3727](https://github.com/preloop/preloop/issues/3727))
 - A run stopped because it ran out of memory says so in plain words, with the
   limit that applied and what to change. It used to read "Runner error", or
   "exit status 137" on a private runner. The execution page, runs list, inbox,
