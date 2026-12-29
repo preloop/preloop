@@ -8,6 +8,7 @@ import { sessionReporter } from './scripts/ci-browser-tests.mjs';
 import { describeFailedValues } from './scripts/failed-check-values.mjs';
 import { reportFlake } from './scripts/ci-flake-report.mjs';
 import { testConcurrency } from './scripts/test-concurrency.mjs';
+import { testWaitLimitPlugin } from './scripts/test-wait-limit.mjs';
 import { desktopMockServerPlugin } from './scripts/desktop-mock-server.mjs';
 import { createModuleRequestDiagnostics } from './scripts/module-request-diagnostics.mjs';
 import { MODULE_RELAY_ENV, relayOrigin, relayTestModules } from './scripts/module-relay.mjs';
@@ -102,6 +103,7 @@ export default {
   reporters: [defaultReporter(), ...reports],
   plugins: [
     ...(dynamicPort ? [dynamicPortPlugin] : []),
+    testWaitLimitPlugin(),
     cssInlinePlugin,
     // Vite bundles CommonJS dependencies. Serve that same browser entry to
     // tests so they exercise the real grammars and string decoder.

@@ -302,6 +302,9 @@ describe('Connect an agent', () => {
       };
       preview('', true);
       select(root, 'Tool set', 'active');
+      // Until this render the button still looks enabled. Without it a slow
+      // tool preview is still loading at the click below, which is then lost.
+      await wizard.updateComplete;
       await waitUntil(
         () =>
           !root.querySelector<HTMLButtonElement>('[data-create-set]')!.disabled
