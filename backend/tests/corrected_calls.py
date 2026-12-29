@@ -20,7 +20,7 @@ from preloop.models import models
 from preloop.models.db.session import get_async_db_session
 from preloop.services import dynamic_fastmcp
 from preloop.services.approval_service import ApprovalService
-from preloop.services.audit import async_writer
+from preloop.services.audit import async_writer, get_audit_service
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.initialize_mcp import initialize_mcp_with_tools
 from preloop.services.mcp_client_pool import UpstreamToolContent
@@ -255,7 +255,9 @@ async def shop_fixture(
     async def pending(_: ApprovalService, request: models.ApprovalRequest) -> None:
         shop.opened.put_nowait(request.id)
 
-    # An app that another test stopped has closed the shared writer for good.
+    # An app that another test stopped has switched the audit log off, and
+    # closed the shared writer for good.
+    monkeypatch.setattr(get_audit_service(), "enabled", True)
     writer = async_writer.BoundedAuditWriter()
     monkeypatch.setattr(async_writer, "writer", writer)
     monkeypatch.setattr(ApprovalService, "send_notifications", AsyncMock())

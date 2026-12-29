@@ -110,6 +110,43 @@ func TestCorrectedInputReachesEachAgent(t *testing.T) {
 	}
 }
 
+// A person who changes only the last digits of a long number gets that number.
+func TestCorrectedLongNumberIsNotTheOriginal(t *testing.T) {
+	const sent, corrected = "9007199254740992", "9007199254740993"
+	event := `{"hook_event_name":"PreToolUse","tool_name":"mcp__shop__refund","tool_input":{"order":` + sent + `,"note":"x"}}`
+	answer := func(changed string) string {
+		return `{"decision":"allow","reason":"ok","request_id":"r","approval_outcome":{"required":true,"request_id":"r",` +
+			`"status":"approved"` + changed + `},"argument_changes_note":"changed","updated_input":{"order":` + corrected + `,"note":"x"}}`
+	}
+	for name, body := range map[string]string{
+		"named":        answer(`,"changed_arguments":[{"name":"order","value":` + corrected + `}]`),
+		"other name":   answer(`,"changed_arguments":[{"name":"order_shown","value":` + corrected + `}]`),
+		"no name told": answer(``),
+	} {
+		for _, source := range []string{permissionSourceClaudeCode, permissionSourceCodexCLI, permissionSourceDevinCLI} {
+			raw, _ := changedHook(t, source, map[bool]string{true: "PreToolUse"}[source == permissionSourceCodexCLI], event, body)
+			if !strings.Contains(raw, `"order":`+corrected) || strings.Contains(raw, sent) {
+				t.Errorf("%s, %s: %s", name, source, raw)
+			}
+		}
+	}
+}
+
+// Codex sends a patch as tool_input.command and takes a new one only there.
+func TestCorrectedCodexPatch(t *testing.T) {
+	event := func(field string) string {
+		return `{"hook_event_name":"PreToolUse","tool_name":"apply_patch","tool_input":{"` + field + `":"*** Begin Patch"}}`
+	}
+	raw, asked := changedHook(t, permissionSourceCodexCLI, "PreToolUse", event("command"), changedAnswer(`{"command":"*** Other"}`))
+	if asked["accepts_updated_input"] != true || !strings.Contains(raw, `"updatedInput":{"command":"*** Other"}`) {
+		t.Errorf("asked %v, answered %s", asked, raw)
+	}
+	raw, asked = changedHook(t, permissionSourceCodexCLI, "PreToolUse", event("input"), changedAnswer(`{"input":"*** Other"}`))
+	if _, claimed := asked["accepts_updated_input"]; claimed || !strings.Contains(raw, `"deny"`) {
+		t.Errorf("Codex refuses such an input: asked %v, answered %s", asked, raw)
+	}
+}
+
 // An event that cannot carry a new input says nothing, so nobody can edit.
 func TestHooksThatCannotReplaceInputDoNotClaimIt(t *testing.T) {
 	for _, tc := range []struct{ name, source, flag, event string }{

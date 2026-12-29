@@ -1705,6 +1705,34 @@ describe('ApprovalsView', () => {
       expect(element.shadowRoot?.textContent).to.contain('Details');
     });
   });
+  it('leads a changed call to its page, alone and in bulk', async () => {
+    const element = await renderList([
+      baseRequest({
+        id: 'changed',
+        tool_name: 'create_refund',
+        expires_at: inMinutes(10),
+        arguments_version: 1,
+        argument_changes: [
+          {
+            name: 'amount',
+            before: 120,
+            after: 80,
+            added: false,
+            removed: false,
+          },
+        ],
+        argument_history: [{ version: 1, by_name: 'Jane Doe', changes: [] }],
+      }),
+    ]);
+    const root = element.shadowRoot!;
+    expect(root.querySelector('.row-approve')).to.not.exist;
+    expect(root.querySelector('list-select-checkbox')).to.not.exist;
+    expect((element as any).selectableRequests).to.be.empty;
+    expect(root.querySelector('.changed-line')!.textContent).to.equal(
+      'Jane Doe changed amount'
+    );
+    expect(root.textContent).to.contain('Review changes');
+  });
   describe('a request that carries an answer form', () => {
     const formRequest = (overrides: Record<string, unknown> = {}) =>
       questionRequest({

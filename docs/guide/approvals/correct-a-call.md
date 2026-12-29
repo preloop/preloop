@@ -152,7 +152,11 @@ refused once, with the change in `detail`.
 These show a corrected request and approve it, but cannot change it. A button
 approves the version in its message. If the call changed after the message was
 sent, the button decides nothing and says so. The link page names the changed
-arguments, without their old values.
+arguments, without their old values, and approves only the version it shows.
+
+In the console, **Needs attention**, the list of requests and the menu in the
+header do not approve a corrected request directly. They lead to the page that
+shows both versions.
 
 ## History
 

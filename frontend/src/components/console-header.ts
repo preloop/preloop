@@ -51,6 +51,7 @@ import {
   approvalDetailUrl,
   hasExternalDecision,
   isApprovalQuestion,
+  hasChangedArguments,
   requestNeedsForm,
 } from '../actions/approval-actions';
 import type { ApprovalRequest } from '../types';
@@ -2130,6 +2131,8 @@ export class ConsoleHeader extends LitElement {
         }
       `;
     }
+    if (hasChangedArguments(approval))
+      return html`<a href=${approvalDetailUrl(approval)}>Review changes</a>`;
     return html`
       <sl-button
         size="small"

@@ -57,14 +57,27 @@ func objectInput(value interface{}) bool {
 	return ok
 }
 
-// changedInput builds the input the agent runs. Values nobody changed keep the
-// exact text the agent sent: a long number would lose digits when decoded.
-// Nil means the answer is not about this call, so it must not be allowed.
-func changedInput(raw []byte, updated json.RawMessage) map[string]interface{} {
+// changedInput builds the input the agent runs. Values the server says nobody
+// changed keep the exact text the agent sent: a long number loses digits when
+// it is decoded. A changed value is always the server's, also when it differs
+// only in such digits. Nil means the answer is not about this call, so it must
+// not be allowed.
+func changedInput(raw []byte, updated json.RawMessage, outcome *approvalOutcome) map[string]interface{} {
 	var event, sentInput, changed map[string]json.RawMessage
 	if json.Unmarshal(raw, &event) != nil || json.Unmarshal(event["tool_input"], &sentInput) != nil ||
 		json.Unmarshal(updated, &changed) != nil || changed == nil || len(changed) != len(sentInput) {
 		return nil
+	}
+	edited := map[string]bool{}
+	told := outcome != nil && len(outcome.ChangedArguments) > 0
+	if told {
+		for _, argument := range outcome.ChangedArguments {
+			edited[argument.Name] = true
+			// A name the agent did not use: which value changed is unknown.
+			if _, known := sentInput[argument.Name]; !known {
+				told = false
+			}
+		}
 	}
 	result := make(map[string]interface{}, len(changed))
 	for name, value := range changed {
@@ -72,7 +85,7 @@ func changedInput(raw []byte, updated json.RawMessage) map[string]interface{} {
 		if !known {
 			return nil
 		}
-		if sameJSON(sent, value) {
+		if told && !edited[name] && roundedAlike(sent, value) {
 			value = sent
 		}
 		result[name] = value
@@ -80,8 +93,9 @@ func changedInput(raw []byte, updated json.RawMessage) map[string]interface{} {
 	return result
 }
 
-// sameJSON compares two values the way the server received them.
-func sameJSON(left, right json.RawMessage) bool {
+// roundedAlike compares two values the way the server received them, so with
+// long numbers rounded. It cannot tell whether a person changed the value.
+func roundedAlike(left, right json.RawMessage) bool {
 	var a, b interface{}
 	return json.Unmarshal(left, &a) == nil && json.Unmarshal(right, &b) == nil && reflect.DeepEqual(a, b)
 }
@@ -98,7 +112,7 @@ func withChangedInput(
 		return decision
 	}
 	if hasInput && accepted {
-		if input := changedInput(raw, updated); input != nil {
+		if input := changedInput(raw, updated, decision.ApprovalOutcome); input != nil {
 			decision.UpdatedInput = input
 			decision.InputChanged = true
 			if text := strings.TrimSpace(note); text != "" {

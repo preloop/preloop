@@ -19,6 +19,7 @@ import {
   approvalStateVariant,
   isAbandoned,
 } from '../utils/approvals';
+import './argument-changes';
 import './approval-request-content';
 import { visibleApprovalArguments } from '../utils/approval-identity';
 import { requestNeedsForm } from '../actions/approval-actions';
@@ -372,6 +373,14 @@ export class SessionApprovalCard extends LitElement {
               data-testid="approval-command"
             ><code>${visibleText(command)}</code></pre>`
           : html`<p>${visibleText(r.summary || '')}</p>`
+      }
+      ${
+        r.argument_changes?.length
+          ? html`<argument-changes
+              .changes=${r.argument_changes}
+              .history=${r.argument_history ?? []}
+            ></argument-changes>`
+          : nothing
       }
       ${isAbandoned(r) && r.execution_notice ? html`<p>${r.execution_notice}</p>` : nothing}
       ${r.status === 'pending' && r.timeout_approval_notice ? html`<p>${r.timeout_approval_notice}</p>` : nothing}

@@ -53,6 +53,26 @@ describe('isApprovalQuestion', () => {
 });
 
 describe('approvalActions', () => {
+  it('sends a changed call to its page instead of approving it from a row', () => {
+    const changed = makeRequest({
+      argument_changes: [
+        {
+          name: 'amount',
+          before: 120,
+          after: 80,
+          added: false,
+          removed: false,
+        },
+      ],
+    });
+    const row = approvalActions(changed, ctx);
+    expect(actionIds(row)).to.deep.equal(['deny', 'details']);
+    expect(row[1].label).to.equal('Review changes');
+    // The page shows both versions, so it can approve.
+    expect(
+      actionIds(approvalActions(changed, { ...ctx, includeDetails: false }))
+    ).to.deep.equal(['approve', 'deny']);
+  });
   it('carries an external URL unchanged and offers no local decision', () => {
     const url = 'https://consent.example.com/path?request=a%2Fb&state=x%2By';
     const request = makeRequest({ external_url: url });

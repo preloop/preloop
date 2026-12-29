@@ -115,6 +115,8 @@ export const OWNER_CONSENT_RULE_REASON =
 /** Explain the first constraint that prevents reusing a stored call. */
 function draftIssue(request: ApprovalRequest): string | null {
   const context = request.rule_context;
+  if (request.argument_changes?.length)
+    return 'An approver changed this call, so it can’t be used to create a rule.';
   if (context?.source === 'subject_scoped_rule')
     return 'Edit the existing agent or API key rule that required this approval.';
   if (context?.source === 'registry')

@@ -88,6 +88,16 @@ export function requestNeedsForm(request: ApprovalRequest): boolean {
   return Object.keys(request.question_schema?.properties ?? {}).length > 0;
 }
 
+/**
+ * True when an approver changed the call. A row has no room for both versions,
+ * so it leads to the page that shows them instead of offering Approve.
+ */
+export function hasChangedArguments(request: {
+  argument_changes?: readonly unknown[] | null;
+}): boolean {
+  return !!request.argument_changes?.length;
+}
+
 /** Pending, unexpired and not a question: the requests a person can decide. */
 export function hasExternalDecision(request: ApprovalRequest): boolean {
   return (
@@ -128,7 +138,9 @@ export function approvalActions(
         loading: busy,
         disabled: busy,
         available: (item) =>
-          isDecidableRequest(item, now) && !requestNeedsForm(item),
+          isDecidableRequest(item, now) &&
+          !requestNeedsForm(item) &&
+          !(ctx.includeDetails && hasChangedArguments(item)),
         onClick: ctx.onApprove ? () => ctx.onApprove!(request) : undefined,
       },
       // Denying stops the agent, so it confirms first (DESIGN.md).
@@ -158,7 +170,9 @@ export function approvalActions(
               ? 'View'
               : requestNeedsForm(request)
                 ? 'Open to answer'
-                : 'Details',
+                : hasChangedArguments(request)
+                  ? 'Review changes'
+                  : 'Details',
             href: approvalDetailUrl(request),
           }
         : null,
