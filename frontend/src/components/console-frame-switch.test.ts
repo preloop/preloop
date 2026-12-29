@@ -101,7 +101,7 @@ describe('console-frame-switch', () => {
     await setConsoleFramesAvailable(true);
     await item.updateComplete;
     expect(item.hidden).to.be.false;
-    expect(item.shadowRoot!.textContent).to.contain('Only your view changes.');
+    expect(item.shadowRoot!.textContent).to.contain('across accounts');
     expect(menu.getAllItems()).to.include(item);
     await dropdown.show();
     const last = menu.getAllItems().at(-1)!;
@@ -206,7 +206,30 @@ describe('console-frame-switch', () => {
     expect(isNewConsole()).to.be.true;
   });
 
-  it('switches without a question when nothing is running', async () => {
+  it('can visit Classic and return without saving or ending any work', async () => {
+    const item = await fixture<ConsoleFrameSwitch>(
+      html`<console-frame-switch></console-frame-switch>`
+    );
+    await turnOn(item);
+    const before = writes;
+    item.click();
+    await waitUntil(() => dialog()?.open);
+    const alternate = document
+      .querySelector('confirm-dialog')!
+      .shadowRoot!.querySelector<HTMLElement>(
+        '[data-testid="confirm-dialog-alternative"]'
+      );
+    expect(alternate).to.exist;
+    alternate!.click();
+    await waitUntil(() => !isNewConsole());
+    await item.updateComplete;
+    expect(item.shadowRoot!.textContent).to.contain('Return to New');
+    item.click();
+    await waitUntil(isNewConsole);
+    expect(writes).to.equal(before);
+  });
+
+  it('offers a temporary visit even when nothing is running', async () => {
     work = { conversations: 0, changes: 0 };
     const item = await fixture<ConsoleFrameSwitch>(
       html`<console-frame-switch></console-frame-switch>`
@@ -215,6 +238,7 @@ describe('console-frame-switch', () => {
     const before = writes;
     item.click();
     item.click();
+    await answer(true);
     await waitUntil(() => !isNewConsole());
     expect(dialog()?.open ?? false).to.be.false;
     expect(checks).to.equal(1);

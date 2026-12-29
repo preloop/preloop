@@ -291,6 +291,29 @@ describe('Reviewed console rules', () => {
     );
     return node.shadowRoot!;
   }
+  for (const kind of ['member', 'agent', 'client']) {
+    it('names the ' + kind + ' and opens the scoped rule', async () => {
+      rows = [
+        {
+          ...items[0],
+          id: 'specific',
+          caller: { kind, id: 'one', label: 'Selected caller' },
+        },
+      ];
+      const root = await mount();
+      const list = root.querySelector<ToolDirectoryList>(
+        'tool-directory-list'
+      )!;
+      await waitUntil(() => list.rows.length === 1);
+      expect(list.shadowRoot!.textContent).to.contain('Selected caller');
+      expect(
+        list.shadowRoot!.querySelector<HTMLAnchorElement>('.name a')!.href
+      ).to.contain('rule=specific');
+      expect(
+        list.shadowRoot!.querySelector<HTMLAnchorElement>('.name a')!.href
+      ).to.contain('editor=advanced');
+    });
+  }
   it('opens the exact rule review in Rules and drops it on scope loss', async () => {
     history.replaceState(null, '', '/console/policies?proposal=example');
     const page = await fixture(html`<policies-view></policies-view>`);
@@ -1359,6 +1382,20 @@ describe('Reviewed console rules', () => {
     );
     return root;
   }
+
+  it('distinguishes a partial gateway block from an Allow on every copy', async () => {
+    const root = await openShared({
+      ...shared,
+      action: 'allow',
+      gateway_block: 'Server Read-only blocks POST requests.',
+      gateway_blocked_copies: 1,
+    });
+    const row = root
+      .querySelector('tool-directory-list')!
+      .shadowRoot!.querySelector('tr.data')!;
+    expect(row.textContent).to.contain('Blocked on 1 of 40');
+    expect(row.textContent).to.contain('Read-only');
+  });
 
   it('shows one rule on many tools as one row that opens to its tools', async () => {
     const root = await openShared(shared);

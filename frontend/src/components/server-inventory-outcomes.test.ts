@@ -216,6 +216,22 @@ describe('Tool outcomes on a server page', () => {
     history.replaceState(null, '', original);
   });
 
+  it('links a caller rule even when the account outcome is identical', async () => {
+    const scoped = {
+      id: 'mine',
+      caller: { kind: 'member', label: 'Me' },
+      action: 'allow',
+      is_enabled: true,
+    };
+    Object.assign(tool, { caller_rules: [scoped] });
+    try {
+      await open('/console/tools?server=shop&section=rules');
+      expect(deep(host())).to.include('Only Me');
+      expect(find('a[href*="rule=mine"]')).to.have.length(1);
+    } finally {
+      Reflect.deleteProperty(tool, 'caller_rules');
+    }
+  });
   it('says what a call does, by group, and opens a conditional rule', async () => {
     await open('/console/tools?server=shop');
     await waitUntil(() => find('.group[data-kind]').length);

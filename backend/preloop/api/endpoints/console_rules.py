@@ -188,7 +188,7 @@ def rule_index(
     require(db, current_user, "view_tools")
     try:
         approvals = may(db, current_user, "view_approvals")
-        return store.rule_index(
+        result = store.rule_index(
             db,
             current_user,
             count=count,
@@ -201,12 +201,50 @@ def rule_index(
             sort=sort,
             cursor=cursor,
             limit=limit,
+            callers=caller_rules(db, current_user, account_for(db, current_user))
+            if not defaults and not copies_of
+            else {},
             cases=approvals,
             routing=approvals,
             grouped=grouped,
             copies_of=copies_of,
             defaults=defaults,
         )
+        if result.get("items"):
+            from preloop.models.crud import crud_rest_api
+            from preloop.services.effective_access import rest_restriction
+            from preloop.services.kill_switch import tools_halted
+
+            items = result["items"]
+            halted = tools_halted(db, current_user.account_id)
+            server_ids: set[UUID] = set()
+            for row in items:
+                upstream = row.pop("upstream_name", None) or row["tool_name"]
+                if row["mcp_server_id"] and row.get("copies", 1) == 1:
+                    row["_routes"] = [(row["mcp_server_id"], upstream)]
+                server_ids.update(server for server, _ in row.get("_routes", []))
+            methods = crud_rest_api.published_methods(db, server_ids=list(server_ids))
+            for row in items:
+                routes = row.pop("_routes", [])
+                copies = row.get("copies", 1)
+                if halted:
+                    blocked = copies
+                    reason = "Emergency stop blocks tool calls."
+                else:
+                    refusals = [
+                        refusal
+                        for server, name in routes
+                        if (refusal := rest_restriction(methods.get(server), name))
+                    ]
+                    blocked = len(refusals)
+                    reason = " ".join(sorted(set(refusals)))
+                if blocked:
+                    row["gateway_block"] = reason
+                    if copies > 1:
+                        row["gateway_blocked_copies"] = blocked
+                    if blocked == copies:
+                        row.update(effect="refused", effect_reason=None)
+        return result
     except ValueError as exc:
         raise HTTPException(422, "Check the rule order and page.") from exc
 

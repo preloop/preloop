@@ -21,7 +21,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import agent_access, crud_account
+from preloop.models.crud import agent_access, crud_account, crud_rest_api
 from preloop.services.effective_access import (
     Preview,
     Stage,
@@ -30,6 +30,7 @@ from preloop.services.effective_access import (
     every_call,
     open_policy_stage,
     preview_access,
+    rest_restriction,
 )
 from preloop.services.policy_evaluator import evaluate_policy
 from preloop.services.policy_reads import PolicyReads
@@ -293,11 +294,24 @@ def account_outcomes(
     Returns:
         One outcome per row id.
     """
+    from preloop.services.kill_switch import tools_halted
+
     reads = reads or reads_for(db, account_id, rows)
+    halted = reads.once(("halt",), lambda: tools_halted(db, account_id))
+    methods = crud_rest_api.published_methods(
+        db, server_ids=list({row["source_id"] for row in rows if not row["shared"]})
+    )
     account = reads.once(("account",), lambda: crud_account.get(db, id=account_id))
     own = _own_rules(account)
     found: dict[UUID, ToolOutcome] = {}
     for row in rows:
+        refusal = rest_restriction(methods.get(row["source_id"]), row["upstream_name"])
+        if halted or refusal:
+            found[row["id"]] = ToolOutcome(
+                "blocked",
+                "Emergency stop blocks tool calls." if halted else str(refusal),
+            )
+            continue
         gone = _unavailable(row)
         if gone:
             found[row["id"]] = gone

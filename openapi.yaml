@@ -124091,6 +124091,11 @@ components:
       description: Safe projection of the decision on a single sample call.
     ToolSummaryResponse:
       properties:
+        gateway_block:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Gateway Block
         code_inspection:
           type: boolean
           title: Code Inspection

@@ -508,6 +508,10 @@ export class ToolListItem extends LitElement {
   }
 
   private _renderRuleSummaryBadges() {
+    if (this.tool.gateway_block)
+      return html`<span class="no-rules"
+        >Blocked · ${this.tool.gateway_block}</span
+      >`;
     const summary = this._getRuleSummary();
 
     if (summary.total === 0) {
