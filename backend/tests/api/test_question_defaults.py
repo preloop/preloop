@@ -29,6 +29,7 @@ from preloop.models.crud import (
     crud_user,
     tool_sets,
 )
+from preloop.models.schemas.approval_request import ApprovalRequestResponse
 from preloop.models.db.session import get_async_db_session, get_session_factory
 from preloop.services import (
     approval_helper,
@@ -219,6 +220,26 @@ async def world(
         with Session(approval_db_engine) as db:
             crud_account.delete_where_in(db, column="id", values=[account_id])
             db.commit()
+
+
+@pytest.mark.parametrize("decision", ["approve", "decline"])
+async def test_a_default_is_no_bypass_and_no_human_decision(
+    world: World, decision: str
+) -> None:
+    """API clients read neither from it, at a window's end or at a due date."""
+    world.route(async_approval_enabled=True)
+    await world.ask()
+    with Session(world.engine) as db:
+        row = db.get(models.ApprovalRequest, world.row.id)
+        assert row is not None
+        row.timeout_decision = decision
+        db.commit()
+    async with get_async_db_session() as db:
+        done = await ApprovalService(db, "").apply_item_default(world.row.id)
+        assert done is not None
+        read = ApprovalRequestResponse.model_validate(done)
+    assert read.auto_approved_reason == "question_default"
+    assert not read.was_bypassed and not read.decided_by_human
 
 
 def assert_default_applied(row: models.ApprovalRequest) -> None:
