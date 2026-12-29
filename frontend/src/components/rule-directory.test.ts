@@ -1383,6 +1383,20 @@ describe('Reviewed console rules', () => {
     return root;
   }
 
+  it('distinguishes a partial gateway block from an Allow on every copy', async () => {
+    const root = await openShared({
+      ...shared,
+      action: 'allow',
+      gateway_block: 'Server Read-only blocks POST requests.',
+      gateway_blocked_copies: 1,
+    });
+    const row = root
+      .querySelector('tool-directory-list')!
+      .shadowRoot!.querySelector('tr.data')!;
+    expect(row.textContent).to.contain('Blocked on 1 of 40');
+    expect(row.textContent).to.contain('Read-only');
+  });
+
   it('shows one rule on many tools as one row that opens to its tools', async () => {
     const root = await openShared(shared);
     const list = root.querySelector('tool-directory-list')!.shadowRoot!;

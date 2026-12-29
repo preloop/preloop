@@ -670,3 +670,38 @@ def test_rest_outcomes_follow_published_method(
             [indexed] = admin.get(root + "/index", params={"q": name}).json()["items"]
             assert indexed["effect"] == "refused"
             assert indexed["gateway_block"] == row["outcome_reason"]
+
+
+def test_mixed_rest_copies(
+    admin: TestClient, upstream: Upstream, test_user: models.User, db_session: Session
+) -> None:
+    """A grouped Allow cannot hide a refused operation when filtered to a read."""
+    from preloop.models.crud import console_preference
+
+    console_preference.update(
+        db_session,
+        test_user,
+        revision=console_preference.get(db_session, test_user).revision,
+        changes={"new_console": True},
+    )
+    server = create(
+        admin, upstream, operations=[READS[0], "POST /v1/profiles"], read_only=True
+    )["server"]["id"]
+    root = "/api/v1/console/rules"
+    for name in ("list_profiles", "create_profile"):
+        draft = dict(
+            ids=[f"{server}/{name}"],
+            action="allow",
+            description="Profile access",
+            samples=[{}],
+        )
+        check = admin.post(root + "/review", json=draft).json()
+        saved = admin.post(
+            root + "/apply", json=dict(draft, revision=check["revision"])
+        )
+        assert saved.status_code == 200, saved.text
+    [group] = admin.get(root + "/index?grouped=true&q=list_profiles").json()["items"]
+    assert group["copies"] == 2
+    assert group["gateway_blocked_copies"] == 1
+    assert "Read-only" in group["gateway_block"]
+    assert "POST" in group["gateway_block"]

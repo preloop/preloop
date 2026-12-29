@@ -104,6 +104,7 @@ interface Entry extends Tool, Destination {
   /** What a call really meets because of this row. Absent for several tools. */
   effect?: Effect;
   gateway_block?: string;
+  gateway_blocked_copies?: number;
   effect_reason?:
     'tool_off' | 'tool_route' | 'native_route' | 'earlier_rule' | null;
   mode: string;
@@ -172,8 +173,14 @@ const reasons = {
 };
 /** The outcome a call gets, not only the one that was written down. */
 const outcome = (row: Entry): unknown => {
-  if (row.gateway_block)
-    return html`<span>Blocked<small>${row.gateway_block}</small></span>`;
+  if (row.gateway_block) {
+    const blocked = row.gateway_blocked_copies;
+    const label =
+      blocked && row.copies && blocked < row.copies
+        ? `Blocked on ${blocked} of ${row.copies}`
+        : 'Blocked';
+    return html`<span>${label}<small>${row.gateway_block}</small></span>`;
+  }
   const wanted = result(row.action);
   if (!row.effect) return wanted;
   const text = effects[row.effect];
@@ -1175,11 +1182,13 @@ export class RuleDirectory extends LitElement {
         source: row.tool_source ?? row.source,
       }),
       facts: [
-        row.effect_reason
-          ? html`${one.facts[0]}<small title=${reasons[row.effect_reason][1]}
-                >${reasons[row.effect_reason][0]}</small
-              >`
-          : one.facts[0],
+        row.gateway_block
+          ? html`${one.facts[0]}<small>${row.gateway_block}</small>`
+          : row.effect_reason
+            ? html`${one.facts[0]}<small title=${reasons[row.effect_reason][1]}
+                  >${reasons[row.effect_reason][0]}</small
+                >`
+            : one.facts[0],
         row.source,
         one.facts[4],
         one.facts[5],
@@ -1214,12 +1223,12 @@ export class RuleDirectory extends LitElement {
           on === n ? 'success' : on ? 'warning' : 'neutral'
         ),
         n + ' tools',
-        one.facts[2],
+        outcome(row),
         one.facts[3],
         'See tools',
         one.facts[5],
       ],
-      compactSummary: ' · ' + result(row.action),
+      compactSummary: html` · ${outcome(row)}`,
       actions: html`<section>
         ${
           all
