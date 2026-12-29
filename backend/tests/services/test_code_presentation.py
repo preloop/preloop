@@ -119,3 +119,36 @@ def test_source_boundaries() -> None:
     )
     with pytest.raises(ValidationError):
         CodeExecute(source="'" + "é" * 8191 + "'")
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("async t => t.call('id', {})", "async t => t.call('id', {})"),
+        (
+            "t => t.call('id', {})",
+            "async (tools, inputs) => {\nreturn (\n(\n"
+            "t => t.call('id', {})\n)(tools, inputs)\n)\n}",
+        ),
+        (
+            "(async () => 42)();",
+            "async (tools, inputs) => {\nreturn (\n(async () => 42)()\n)\n}",
+        ),
+        (
+            "await tools.call('id', {})",
+            "async (tools, inputs) => {\nreturn (\nawait tools.call('id', {})\n)\n}",
+        ),
+        (
+            "const n = 1; return n",
+            "async (tools, inputs) => {\nconst n = 1; return n\n}",
+        ),
+        (
+            "const n = 1; n + 2; // value",
+            "async (tools, inputs) => {\nconst n = 1; return n + 2; // value\n}",
+        ),
+    ],
+)
+def test_normalized_source(source: str, expected: str) -> None:
+    """Pin the reviewed worker input even when the sandbox is unavailable."""
+    assert CodeExecute(source=source).source == expected
+    assert CodeExecute(source=expected).source == expected
