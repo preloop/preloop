@@ -6746,19 +6746,26 @@ async function pageFlows<T extends { id?: unknown }>(
 
 /**
  * Every flow in the account as summaries (id, name, agent, model, preset
- * flag), paging past one request's limit of 500.
+ * flag), paging past one request's limit of 500. `includeStats` adds the run
+ * counts and spend since `statsSince`, for a list that shows them.
  *
  * Pickers that only name flows use this instead of `getAllFlows`: the full
  * `/flows` rows carry every configuration plus execution statistics, which
  * made Flows > New wait 5.9 s on prod for a list of names (#1662).
  */
 export async function getAllFlowSummaries(
-  options: { pageSize?: number; signal?: AbortSignal } = {}
+  options: {
+    includeStats?: boolean;
+    statsSince?: string;
+    pageSize?: number;
+    signal?: AbortSignal;
+  } = {}
 ): Promise<{ flows: FlowSummary[]; truncated: boolean }> {
   return pageFlows(
     (skip, limit) =>
       getFlowSummaries({
-        includeStats: false,
+        includeStats: options.includeStats ?? false,
+        statsSince: options.statsSince,
         skip,
         limit,
         signal: options.signal,

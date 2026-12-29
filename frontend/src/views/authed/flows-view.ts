@@ -110,7 +110,7 @@ import {
   hasConsoleIdentity,
   onUserProfileRead,
   type UserProfile,
-  getFlowSummaries,
+  getAllFlowSummaries,
   onApiCachesInvalidated,
   type FlowSummary,
   getFlowPresetSummaries,
@@ -224,6 +224,8 @@ interface FlowSnapshot {
   rows: FlowListItem[];
   total: number;
 }
+
+type AllFlows = Awaited<ReturnType<typeof getAllFlowSummaries>>;
 
 function savedFlowList(snapshot: FlowSnapshot): FlowSnapshot | null {
   if (
@@ -1242,6 +1244,8 @@ export class FlowsView extends LitElement {
   @state() private trackerNames: Record<string, string> = {};
   @state() private isLoading = true;
   @state() private flowSnapshotTotal: number | null = null;
+  /** The account holds more flows than the reader pages through. */
+  @state() private flowsTruncated = false;
 
   private get showingFlowSnapshot(): boolean {
     return this.flowSnapshotTotal !== null;
@@ -1708,13 +1712,23 @@ export class FlowsView extends LitElement {
     });
   }
 
+  /** Every flow, as search, filters, sort and the count work on these rows. */
+  private readFlows(): Promise<AllFlows> {
+    return getAllFlowSummaries({
+      includeStats: true,
+      statsSince: this.rangeStartDate(),
+      signal: this.summaryReads.signal,
+    });
+  }
+
   private acceptFlowRows(
-    summaries: FlowSummary[],
+    { flows: summaries, truncated }: AllFlows,
     scope: Promise<ConsoleSnapshotScope | null>,
     range: FlowRange,
     isCurrent: () => boolean
   ): void {
     this.flows = summaries.map(flowSummaryRow);
+    this.flowsTruncated = truncated;
     if (!this.canViewCost) withholdFlowUsage(this.flows);
     this.flowRowsRange = range;
     this.flowSnapshotTotal = null;
@@ -1798,11 +1812,7 @@ export class FlowsView extends LitElement {
       // trip behind the slowest read on the page.
       void this.loadTrackerNames();
       let failure = '';
-      const flows = await getFlowSummaries({
-        includeStats: true,
-        statsSince: this.rangeStartDate(),
-        signal: this.summaryReads.signal,
-      }).catch((error) => {
+      const flows = await this.readFlows().catch((error) => {
         if (isCurrent()) refused = this.clearRefusedFlowSnapshot(error, scope);
         console.error('Failed to load flows:', error);
         const reason =
@@ -1876,19 +1886,14 @@ export class FlowsView extends LitElement {
     let refused = false;
     this.restoreFlowSnapshot(scope, range, () => !refused && isCurrent());
     try {
-      const flows = await getFlowSummaries({
-        includeStats: true,
-        statsSince: this.rangeStartDate(),
-        signal: this.summaryReads.signal,
-      });
+      const flows = await this.readFlows();
       if (
         generation !== this.statsLoadGeneration ||
         lifecycle !== this.flowsLoadGeneration ||
         range !== this.range
       )
         return;
-      if (Array.isArray(flows))
-        this.acceptFlowRows(flows, scope, range, isCurrent);
+      this.acceptFlowRows(flows, scope, range, isCurrent);
     } catch (error) {
       // Keep the numbers already on screen; they name their own window.
       if (isCurrent()) {
@@ -1988,13 +1993,8 @@ export class FlowsView extends LitElement {
       lifecycle === this.flowsLoadGeneration &&
       range === this.range;
     try {
-      const flows = await getFlowSummaries({
-        includeStats: true,
-        statsSince: this.rangeStartDate(),
-        signal: this.summaryReads.signal,
-      });
-      if (isCurrent() && Array.isArray(flows))
-        this.acceptFlowRows(flows, scope, range, isCurrent);
+      const flows = await this.readFlows();
+      if (isCurrent()) this.acceptFlowRows(flows, scope, range, isCurrent);
     } catch (error) {
       if (!isCurrent()) return;
       if (this.clearRefusedFlowSnapshot(error, scope)) {
@@ -2332,10 +2332,11 @@ export class FlowsView extends LitElement {
     if (this.hasPartialFlowSnapshot)
       return `${shown} shown · ${this.flows.length} saved of ${this.flowSnapshotTotal} flows`;
     const total = this.rows.length;
-    const noun = shown === 1 ? 'flow' : 'flows';
+    const more = this.flowsTruncated ? '+' : '';
+    const noun = total === 1 && !more ? 'flow' : 'flows';
     return shown === total
-      ? `${shown} ${noun}`
-      : `${shown} of ${total} ${total === 1 ? 'flow' : 'flows'}`;
+      ? `${shown}${more} ${noun}`
+      : `${shown} of ${total}${more} ${noun}`;
   }
 
   /**
