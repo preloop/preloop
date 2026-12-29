@@ -94,3 +94,22 @@ runpy.run_path({str(_CHILD)!r})["_confine"]()
         timeout=10,
     )
     assert result.returncode == -signal.SIGSYS
+
+
+def test_promise_batches() -> None:
+    """A four-wide window returns ordered values and drains the tail."""
+    source = "async t => Promise.all([1,2,3,4,5].map(i=>t.call('get', {i})))"
+    assert _run(
+        {"source": source, "width": 4, "handle": "a"},
+        {"value": [10, 20, 30, 40], "batch": True, "width": 4, "handle": "b"},
+        {"value": 50, "handle": "c"},
+    ) == [
+        {
+            "v": 1,
+            "type": "batch",
+            "handle": "a",
+            "calls": [{"id": "get", "args": {"i": i}} for i in range(1, 5)],
+        },
+        {"v": 1, "type": "call", "id": "get", "args": {"i": 5}, "handle": "b"},
+        {"v": 1, "type": "done", "value": [10, 20, 30, 40, 50], "handle": "c"},
+    ]

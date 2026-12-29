@@ -24,11 +24,13 @@ API and flow-worker image as its service user, run
 python -c 'from preloop.services.mcp_code_worker import worker_available; raise SystemExit(int(not worker_available()))'
 ```
 
-With neither `PRELOOP_CODE_READS` nor `PRELOOP_CODE_WRITES` set, only the
-built-in `get_issue` and `get_pull_request` reads are eligible. The caller
-must already have access. Setting either variable replaces these defaults
-for **all accounts**. An empty JSON object grants nothing. Configure external
-reads and reviewed writes explicitly. Saved flows require separate activation.
+Read access starts **off** for every account, including built-ins. With
+neither `PRELOOP_CODE_READS` nor `PRELOOP_CODE_WRITES` set, the account's
+[read selection](#enable-reviewed-reads) applies. Setting either variable
+replaces that selection on **all accounts** and locks the editor. An empty
+JSON object grants nothing for that map. Unsetting both restores saved
+selections. The runtime switch takes precedence over both mechanisms.
+Reviewed writes and saved flows require separate activation.
 
 ## Local isolation
 
@@ -128,13 +130,16 @@ digest. The review shows the resulting function.
 
 Standard input and output carry newline-delimited UTF-8 JSON. Version 1
 uses a new random 128-bit handle for every turn on invocation-private pipes.
-The gateway sends `{v, handle, source}`, then `{v, handle, value}` after each
-broker call. Each reply echoes the version and handle and adds either
-`{type:"call", id, args}`, `{type:"done", value}` or `{type:"error"}`.
+The gateway sends source and inputs, then a value after each broker turn.
+Each frame carries the version, handle and remaining width. Worker replies
+echo the version and handle with `{type:"call", id, args}`,
+`{type:"batch", calls:[{id, args}, ...]}`, `{type:"done", value}` or
+`{type:"error"}`. Batch replies carry `batch: true` and an ordered array of
+values. The frame bounds apply to the entire batch in each direction.
 Handles correlate messages only. The broker must reauthorise each call.
 A malformed frame, wrong handle, broker exception or worker death terminates
 the invocation. Cancelling the gateway task cancels the awaited broker and
-forces container removal. No call is retried.
+reaps the worker. The broker never replays a failed batch.
 
 Defaults are hard ceilings. Admission rejects excess work immediately.
 
@@ -144,11 +149,37 @@ Defaults are hard ceilings. Admission rejects excess work immediately.
 | Source | 16 KiB UTF-8 |
 | Worker frame including arguments or final result | 64 KiB |
 | Gateway frame including broker result | 256 KiB |
-| Calls | 16, one outstanding broker request, queued promises execute serially |
-| Wall clock | 15 seconds including worker startup and broker waits, after health check |
+| Read calls | 80 per script, up to 4 at once, serial under an explicit transfer policy |
+| Read wall clock | 45 seconds including worker startup and broker waits, after health check |
 | CPU | 3 seconds soft and 4 seconds hard per process |
 | Memory | Local worker has 32 MiB QuickJS heap and 128 MiB address space. Docker has 32 MiB V8 old space and 128 MiB container memory |
 | Docker tasks and open files | 20 tasks, 64 descriptors per process |
+
+Use `Promise.all` for independent reads. Sequential awaits stay sequential.
+For example, after replacing `ID` with a search result that accepts a numeric
+`id` and returns a structured record, count open items inside the script.
+
+```js
+async tools => {
+  const rows = await Promise.all([1, 2, 3, 4].map(id => tools.call("ID", {id})));
+  return rows.filter(row => row.status === "open").length;
+}
+```
+
+The gateway reserves each child in order and rechecks the caller, route,
+tool set, assignments, credentials and policy. A read that needs approval
+or fails a rule stops the script. Already dispatched siblings may finish.
+The worker receives no partial batch on failure. Each child has its own
+receipt. Reviewed modes retain 32 serial calls and 100 seconds. A saved
+read flow pinned to earlier limits needs a new reviewed version before use.
+
+A local synthetic test made 400 reads across five 80-call scripts on Linux
+QuickJS. With 100 to 400 ms upstream latency the same aggregate took 135.79 s
+serially, 84.17 s at width two and 52.75 s at width four. Four was the
+fastest width tested. The longest serial block took 29.69 s. A 45 s deadline
+allows about 50% headroom for slower reads and startup. With 16 calls the
+same work needs at least 25 scripts, and 15 s would cut off each serial
+80-call block. Results depend on upstream latency and gateway load.
 
 Hard CPU kills can produce the same generic worker failure as an OOM kill.
 A broker must honour asyncio cancellation. Cleanup and the health check may
@@ -158,8 +189,25 @@ the deployment boundary if a fleet-wide cap is required.
 
 ## Enable reviewed reads
 
-After verifying the worker and applying migrations, set `PRELOOP_CODE_READS`
-on the gateway and restart. The JSON maps each account UUID to server UUIDs
+A person with **Manage tools** can open **Tools > More > Code Mode reads**
+or **Tools > Code Mode reads** in Classic. Select only independently verified
+reads and save. **Clear all** and save to turn account reads off. Changes
+are audited. Reload after a conflicting edit.
+
+The choices include the built-in `get_issue` and `get_pull_request` plus
+active, unshadowed tools from the account's own HTTP or SSE MCP servers.
+External tools must advertise `readOnlyHint: true`, have a recognizable
+read operation and have no destructive hint or conflicting write verb.
+Unclassified tools and writes are excluded. Review each server yourself.
+An annotation is a claim by the upstream. A script can pass results to
+other selected tools and to the model. The selection grants no new caller
+permissions. A changed schema or server grant revision requires reviewing
+the selection again. Save to remove unavailable choices permanently. An exact
+match can become eligible again until then. The gateway also checks the
+live schema and read hints before sending the call.
+
+For an operator-managed list, set `PRELOOP_CODE_READS` on all gateways
+and workers and restart. The JSON maps each account UUID to server UUIDs
 and exact upstream operation names. The reserved server `builtin` supports
 `get_issue` and `get_pull_request`. For example, using synthetic IDs,
 
@@ -174,8 +222,8 @@ and exact upstream operation names. The reserved server `builtin` supports
 
 Include only independently reviewed, non-interactive reads whose results may
 flow freely to every other listed route and the model. Never include generic
-execution, payment, nested orchestration or sensitive reads. Upstream hints
-do not establish eligibility. Reassess the list on integration changes.
+execution, payment, nested orchestration or sensitive reads. Reassess the
+list on integration changes.
 Choose Code Mode in connection setup or append `/code` to the native set
 URL. See the [v1 protocol](architecture/mcp.md#mcp-presentation-contract-v1).
 
@@ -194,6 +242,24 @@ may complete. The timeline stores a digest and ordered operation metadata for
 30 days. Read receipts omit source, arguments and results. Individual
 tool audits still follow the installation's ordinary retention and redaction
 policy. See [measurements and limitations](mcp-presentation-benchmark.md).
+
+## Connect a client
+
+In Claude Code, substitute your gateway URL and register the HTTP endpoint.
+Use `/mcp` to authenticate and confirm that `search` and `execute` appear.
+Reconnect after changing eligibility. For a tool set, use
+`/mcp/v1/sets/<slug>/code`. A scoped key needs both `mcp:read` and
+`mcp:write` for dispatch. Store credentials in the client's secret store.
+
+```sh
+claude mcp add --transport http preloop https://example.com/mcp/v1/code
+```
+
+[Capy's public MCP documentation](https://docs.capy.ai/integrations/mcp)
+describes Streamable HTTP, OAuth sign-in and an `Authorization` header
+with `Bearer <token>` for API keys. Use the same URL with a personal
+connection or per-member sign-in to preserve caller identity. This is a
+transport compatibility assessment. We have not tested a live session there.
 
 ## Enable reviewed changes
 

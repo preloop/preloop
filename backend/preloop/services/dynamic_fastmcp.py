@@ -2568,7 +2568,9 @@ class DynamicFastMCP(FastMCP):
             if called is None and getattr(user_context, "code_mode", False) is True:
                 if not self._api_key_scope_allowed("mcp:write"):
                     return []
-                effects = mcp_code_gateway.routes(user_context.account_id)
+                effects = await mcp_code_gateway.effective_routes(
+                    user_context.account_id
+                )
                 catalog = CodeCatalog.build(
                     user_context,
                     visible,

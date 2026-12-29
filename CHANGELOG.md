@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Choose which tools Code Mode can read.** Tool managers can select reads
+  from Tools in either console. Account reads start off, including built-ins.
+  Operator lists take precedence. Read scripts can make up to 80 calls in
+  45 seconds, with up to four independent reads in flight. Saved read flows
+  with old limits need a new review. See [Code Mode](docs/mcp-code-worker.md).
+
 - **Hide sensitive values in live calls from the console.** When a data type is
   redacted, the Sensitive data page and the data rule form of the new console
   now ask where: in records only, or in records and live calls. The second

@@ -88,7 +88,7 @@ async def test_calls_and_isolation() -> None:
             "worker_failed|script_error",
         ),
         ("async()=> 'x'.repeat(65536)", "result_limit"),
-        ("async t=>{for(let i=0;i<17;i++)await t.call('list',{})}", "call_limit"),
+        ("async t=>{for(let i=0;i<81;i++)await t.call('list',{})}", "call_limit"),
         ("async()=>{throw new Error('private')}", "script_error"),
     ],
 )
@@ -96,7 +96,7 @@ async def test_limits(source: str, code: str) -> None:
     broker = AsyncMock(return_value={})
     with pytest.raises(worker.CodeWorkerError, match=code):
         await worker.run_code(source, broker, tenant="a")
-    assert broker.await_count == (16 if code == "call_limit" else 0)
+    assert broker.await_count == (80 if code == "call_limit" else 0)
 
 
 @integration
@@ -145,7 +145,7 @@ async def test_wall_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
         await asyncio.Event().wait()
 
     monkeypatch.setattr(worker, "worker_available", lambda: True)
-    monkeypatch.setattr(worker, "_WALL_SECONDS", 0.01)
+    monkeypatch.setattr(worker, "READ_SECONDS", 0.01)
     monkeypatch.setattr(worker, "_run", stalled)
     with pytest.raises(worker.CodeWorkerError, match="worker_timeout"):
         await worker.run_code("async()=>1", AsyncMock(), tenant="a")
@@ -204,3 +204,96 @@ async def test_accepted_sources(source: str) -> None:
     assert CodeExecute(source=normalized).source == normalized
     assert await worker.run_code(normalized, broker, tenant="a") == 2
     broker.assert_awaited_once_with("list", {})
+
+
+@integration
+@pytest.mark.asyncio
+async def test_bounded_reads_and_serial_reviews() -> None:
+    """Measure live broker overlap and verify results retain request order."""
+    active = peak = 0
+
+    async def read(tool: str, args: dict[str, int]) -> int:
+        nonlocal active, peak
+        active += 1
+        peak = max(active, peak)
+        await asyncio.sleep(0.02 if args["i"] % 2 else 0.01)
+        active -= 1
+        return args["i"]
+
+    source = (
+        """async t => Promise.all(Array.from({length:9}, (_,i)=>t.call('read',{i})))"""
+    )
+    assert await worker.run_code(source, read, tenant="a") == list(range(9))
+    assert peak == 4
+    peak = 0
+    assert await worker.run_code(source, read, tenant="a", apply=AsyncMock()) == list(
+        range(9)
+    )
+    assert peak == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("count", "remaining", "width", "error"),
+    [
+        (5, 80, 4, "invalid_call"),
+        (2, 1, 4, "call_limit"),
+        (2, 32, 1, "call_limit"),
+        (2, 80, 4, "invalid_call"),
+    ],
+)
+async def test_guest_batch_limits(
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    remaining: int,
+    width: int,
+    error: str,
+) -> None:
+    """Reject malformed or over-budget batches before the first child runs."""
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(worker.secrets, "token_hex", lambda size: "frame")
+    process = AsyncMock()
+    process.stdin.write = Mock()
+    calls = [{"id": "read", "args": {}} for _ in range(count)]
+    if count == 2 and error == "invalid_call":
+        calls[-1]["args"] = []
+    process.stdout.readline.return_value = worker._encode(
+        {"v": 1, "handle": "frame", "type": "batch", "calls": calls}, 65536
+    )
+    dispatch = AsyncMock()
+    with pytest.raises(worker.CodeWorkerError, match=error):
+        await worker._exchange(process, "async t=>1", dispatch, remaining, width)
+    dispatch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_joins_siblings_on_denial(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do not close the execution or release results while a sibling is running."""
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(worker.secrets, "token_hex", lambda size: "frame")
+    process = AsyncMock()
+    process.stdin.write = Mock()
+    process.stdout.readline.return_value = worker._encode(
+        {
+            "v": 1,
+            "handle": "frame",
+            "type": "batch",
+            "calls": [{"id": "blocked", "args": {}}, {"id": "ok", "args": {}}],
+        },
+        65536,
+    )
+    completed = asyncio.Event()
+
+    async def dispatch(tool: str, args: dict[str, object]) -> str:
+        if tool == "blocked":
+            raise PermissionError
+        await asyncio.sleep(0)
+        completed.set()
+        return "value"
+
+    with pytest.raises(PermissionError):
+        await worker._exchange(process, "async t=>1", dispatch)
+    assert completed.is_set()
+    process.stdin.write.assert_called_once()

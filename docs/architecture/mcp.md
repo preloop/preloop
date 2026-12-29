@@ -684,7 +684,9 @@ individual permissions and approvals at the gateway before using wrappers.
 
 ### Code Mode protocol
 
-The console checks runtime and account availability before offering Code Mode.
+Tool managers opt in to [account reads](../mcp-code-worker.md#enable-reviewed-reads)
+in Tools. Either operator map overrides saved choices. The console checks
+runtime and account availability before offering Code Mode.
 Use keys with both MCP read and write scopes, as for discovery. The write
 scope permits dispatch, while the read allowlist limits script operations.
 
@@ -708,7 +710,10 @@ scope permits dispatch, while the read allowlist limits script operations.
 3. Use `await tools.call(id, arguments)` with a JSON object and return a small
    JSON value. For example, given an eligible ID and an output schema
    with an items array, use `async tools => (await tools.call("ID", {})).items.length`.
-   A denied call, unknown effect or required approval stops read-only execution.
+   Read scripts can request up to 80 calls in 45 seconds. Independent calls
+   in `Promise.all` can overlap up to four at a time. Explicit transfer
+   policies keep reads serial. A denied call, unknown effect or required
+   approval stops read-only execution. In-flight siblings may finish.
 4. Execution results carry an `execution_id`, `state`, `usage`,
    `truncated` and either `result` or a safe `error`. Treat invalid input,
    unavailable workers, denied calls, timeouts and exceeded limits as failures.
