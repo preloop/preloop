@@ -89,6 +89,9 @@ def public_event_detail(event_type: str, detail: str) -> str:
             count = _recipient_count(recipients)
             noun = "recipient" if count == 1 else "recipients"
             return f"{prefix} to {count} {noun} ({status})"
+    if event_type == "arguments_edited":
+        _who, separator, names = text.partition(": ")
+        text = "Arguments changed by an approver" + (f": {names}" if separator else "")
     if event_type == "vote_received":
         match = _VOTE_DETAIL.match(text)
         if match:
@@ -431,6 +434,57 @@ class ContinuationReceipt(BaseModel):
     )
 
 
+class ArgumentChange(BaseModel):
+    """One argument a person changed, with the redaction of the arguments."""
+
+    name: str
+    before: Any = Field(None, description="Value before; null when it was added")
+    after: Any = Field(None, description="Value now; null when it was removed")
+    added: bool = False
+    removed: bool = False
+
+
+class ArgumentEdit(BaseModel):
+    """One correction of a held call."""
+
+    version: int = Field(..., description="Version of the arguments it made")
+    at: Optional[str] = Field(None, description="When, in UTC")
+    by: Optional[str] = Field(None, description="Id of the person")
+    by_name: Optional[str] = None
+    channel: Optional[str] = None
+    sent_to_other_approvers: bool = Field(
+        False,
+        description="The rules ask other people about the changed call",
+    )
+    changes: list[ArgumentChange] = Field(default_factory=list)
+
+
+class ApprovalEditForm(BaseModel):
+    """The arguments of a waiting call, as a person can change them."""
+
+    request_id: str
+    arguments_version: int = Field(
+        ..., description="Send it back with the changes; another version is refused"
+    )
+    arguments: Dict[str, Any] = Field(..., description="Current values, unredacted")
+    schema_: Dict[str, Any] = Field(
+        ...,
+        alias="schema",
+        description=(
+            "JSON schema of the arguments: the tool's own, or for a call the "
+            "agent runs itself, the types of the values it sent"
+        ),
+    )
+    fixed: Dict[str, str] = Field(
+        default_factory=dict, description="Arguments that stay, with the reason"
+    )
+    changes: list[ArgumentChange] = Field(
+        default_factory=list, description="What differs from the agent's call"
+    )
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 class ApprovalRequestResponse(ApprovalRequestBase):
     """Schema for approval request response."""
 
@@ -558,6 +612,29 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     dismissed_by: Optional[str] = Field(
         None,
         description="Only on the single request: who dismissed it, if known.",
+    )
+    arguments_version: int = Field(
+        0,
+        description=(
+            "How often a person changed the arguments. Send it with an approval, "
+            "so that a change you have not seen is never approved."
+        ),
+    )
+    argument_changes: list[ArgumentChange] = Field(
+        default_factory=list,
+        description=(
+            "How tool_args differs from the call the agent sent. The rest is as sent."
+        ),
+    )
+    argument_history: list[ArgumentEdit] = Field(
+        default_factory=list, description="Every change of the arguments, oldest first"
+    )
+    can_edit_arguments: bool = Field(
+        False,
+        description="An approver can change the arguments: see the edit-form route",
+    )
+    edit_refusal: Optional[str] = Field(
+        None, description="Why the arguments cannot be changed"
     )
     # Read from the row to derive ``delivery_stale``; never serialized.
     delivery_stale_at: Optional[datetime] = Field(None, exclude=True)
@@ -821,6 +898,27 @@ class ApprovalDecision(BaseModel):
             "('always'). Default 'once' approves this call only."
         ),
     )
+    arguments_version: Optional[int] = Field(
+        None,
+        ge=0,
+        description=(
+            "On an approval: the version of the arguments you saw. When somebody "
+            "changed them since, nothing is decided and the answer is 409. An "
+            "approval without it is refused once when the arguments were changed."
+        ),
+    )
+    edited_arguments: Optional[Dict[str, Any]] = Field(
+        None,
+        description=(
+            "Approve with changes: new values for some of the arguments. The "
+            "others stay as they are. Needs arguments_version. The changed call "
+            "is checked against the tool's definition and the rules, and is the "
+            "only one that runs."
+        ),
+    )
+    removed_arguments: Optional[list[str]] = Field(
+        None, description="Approve with changes: arguments to leave out of the call"
+    )
     continue_with: Optional[ContinueWith] = Field(
         None,
         description=(
@@ -836,6 +934,11 @@ class ApprovalDecision(BaseModel):
         if self.comment is None and self.reason:
             self.comment = self.reason
         return self
+
+    @property
+    def changes_arguments(self) -> bool:
+        """Whether the person changed the arguments before approving."""
+        return bool(self.edited_arguments or self.removed_arguments)
 
     @property
     def effective_comment(self) -> Optional[str]:
@@ -868,6 +971,14 @@ class ApprovalBatchDecision(BaseModel):
     )
     comment: Optional[str] = Field(
         None, description="Comment recorded on every request in the batch"
+    )
+    arguments_versions: Dict[UUID, int] = Field(
+        default_factory=dict,
+        max_length=MAX_BATCH_DECISION_IDS,
+        description=(
+            "By request id: the arguments_version you saw. A request whose "
+            "arguments somebody changed since is not approved."
+        ),
     )
 
     @property

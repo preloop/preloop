@@ -3,7 +3,8 @@
  *
  * Every row this person may dismiss is selectable. Only rows a person can
  * decide from the row itself can also be decided together: a plain approval
- * (no required reason, no answer form, not a question, not their own request)
+ * (no required reason, no answer form, not a question, not their own request,
+ * not corrected by an approver)
  * and an extension with one exact version that can be read here. Anything that
  * needs a reason, an answer or a version choice is decided one at a time.
  */
@@ -13,12 +14,15 @@ import { mustReview, type ApprovalEvidence } from './components/inbox-decision';
 import { isHeld } from './approval-hold';
 import { decideApprovalsBatch } from './api';
 import { hasDecisionFacts, type InboxRow } from './console-inbox-item';
+import { opensFirst } from './utils/extension-risk';
 import { mayDecideExtensions, nameOf, stepOf } from './utils/extension-step';
 
 export type BulkChoice = 'approve' | 'deny' | 'dismiss';
 
 interface ApprovalLike {
   request_id?: string;
+  arguments_version?: number;
+  argument_changes?: readonly unknown[] | null;
   own?: boolean;
   can_approve?: boolean;
   require_reason?: boolean;
@@ -39,12 +43,14 @@ export function selectable(row: InboxRow): boolean {
 
 /**
  * Whether Select all takes a row. An approval whose own row offers Review, not
- * Approve, has to be read first, so only its own checkbox selects it. That is
- * also true when the selection can only be dismissed.
+ * Approve, has to be read first, so only its own checkbox selects it. So does
+ * an extension with a risk or an unfinished check. That is also true when the
+ * selection can only be dismissed.
  */
 export function selectedByAll(row: InboxRow): boolean {
   return (
     selectable(row) &&
+    !opensFirst(row) &&
     !(
       row.kind === 'approvals' &&
       mustReview(row.evidence as unknown as ApprovalEvidence)
@@ -130,6 +136,8 @@ export function bulkKind(row: InboxRow): 'approval' | 'extension' | null {
     const e = row.evidence as ApprovalLike;
     if (!hasDecisionFacts(row) || e.own || e.can_approve !== true) return null;
     if (e.require_reason || e.has_answer_form) return null;
+    // What an approver changed is read on its own before anybody approves it.
+    if (e.argument_changes?.length) return null;
     if (e.question || (e.item_kind && e.item_kind !== 'approval')) return null;
     return 'approval';
   }
@@ -182,7 +190,14 @@ export async function runBulk(
     try {
       const response = await decideApprovalsBatch(
         [...byRequest.keys()],
-        choice === 'approve'
+        choice === 'approve',
+        undefined,
+        Object.fromEntries(
+          [...byRequest].map(([id, row]) => [
+            id,
+            (row.evidence as ApprovalLike).arguments_version,
+          ])
+        )
       );
       const results = new Map(
         (response?.results ?? []).map((result) => [String(result.id), result])

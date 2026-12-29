@@ -683,6 +683,7 @@ preloop tools exec <tool-name> --args '{"key": "value"}' [--timeout 60s]
 preloop approval-routes list                 # approval routes
 preloop approvals pending [-l 20]
 preloop approvals approve <request-id> [-r "reason"]
+preloop approvals approve <request-id> --set amount=80 --remove note   # correct the call first
 preloop approvals deny <request-id> [-r "reason"]
 ```
 

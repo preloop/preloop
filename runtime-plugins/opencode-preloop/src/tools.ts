@@ -8,6 +8,7 @@
  * `Read`, ... with `file_path`, `old_string`), so one set of rules governs
  * every runtime. These helpers translate between the two.
  */
+import { isDeepStrictEqual } from "node:util";
 
 /** OpenCode built-in tool id -> Preloop native tool name. */
 export const OPENCODE_TOOL_NAMES: Readonly<Record<string, string>> = {
@@ -208,4 +209,75 @@ function isSafeReadGitArgs(args: string[]): boolean {
     default:
       return false;
   }
+}
+
+/**
+ * Tools whose arguments the hook cannot replace: OpenCode 1.18 reads the
+ * arguments of the resource tools, and the agent of a task, before it calls
+ * `tool.execute.before`.
+ */
+const FIXED_ARGUMENT_TOOLS = new Set([
+  "task",
+  "list_mcp_resources",
+  "list_mcp_resource_templates",
+  "read_mcp_resource",
+]);
+
+/** The value as Preloop received it: JSON has no undefined and no dates. */
+function asSent(value: unknown): unknown {
+  return JSON.parse(JSON.stringify(value ?? null));
+}
+
+/**
+ * Whether a person may correct this call before approving it. Preloop then
+ * answers with the arguments it was sent, so they must be the tool's own:
+ * complete, and without the aliases `normalizeToolArgs` adds.
+ */
+export function canReplaceArgs(
+  tool: string,
+  args: Record<string, unknown>,
+): boolean {
+  if (FIXED_ARGUMENT_TOOLS.has((tool ?? "").trim().toLowerCase())) return false;
+  return isDeepStrictEqual(asSent(args), asSent(normalizeToolArgs(args)));
+}
+
+export type ChangedCall = {
+  updated_input?: Record<string, unknown> | null;
+  approval_outcome?: { changed_arguments?: unknown[] | null } | null;
+};
+
+/**
+ * Write a person's correction into `args`, which OpenCode then runs.
+ *
+ * Returns whether the call was changed. Throws when it was changed and the
+ * change cannot be applied: nobody approved the arguments the agent sent.
+ */
+export function applyChangedArgs(
+  args: Record<string, unknown>,
+  decision: ChangedCall,
+  accepted: boolean,
+): boolean {
+  const updated = decision.updated_input;
+  const outcome = decision.approval_outcome?.changed_arguments;
+  if (updated == null && !(Array.isArray(outcome) && outcome.length > 0)) {
+    return false;
+  }
+  const sent = asSent(args) as Record<string, unknown>;
+  if (
+    !accepted ||
+    !updated ||
+    typeof updated !== "object" ||
+    Array.isArray(updated) ||
+    !isDeepStrictEqual(Object.keys(sent).sort(), Object.keys(updated).sort())
+  ) {
+    throw new Error(
+      "A person changed the arguments of this call in Preloop before " +
+        "approving it, and this plugin could not apply the change. The " +
+        "original call was not approved.",
+    );
+  }
+  for (const [name, value] of Object.entries(updated)) {
+    if (!isDeepStrictEqual(sent[name], value)) args[name] = value;
+  }
+  return true;
 }

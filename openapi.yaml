@@ -5913,6 +5913,194 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/agents/extension-risk:
+    get:
+      tags:
+      - Agent discovery
+      summary: Read Risk Overview
+      description: 'Count waiting items by result, with the model and the estimated
+        cost.
+
+
+        A queue that a restart left behind continues from here.'
+      operationId: read_risk_overview_api_v1_agents_extension_risk_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskOverview'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/agents/extension-risk/checks:
+    post:
+      tags:
+      - Agent discovery
+      summary: Start Risk Checks
+      description: "Check waiting items that have text and no result.\n\nThe calls\
+        \ run as this person, under the account's budgets. An item that\nhas a result\
+        \ is never checked again.\n\nRaises:\n    HTTPException: 409 when another\
+        \ model than the one shown would answer,\n        403 when this person may\
+        \ not turn automatic checks on."
+      operationId: start_risk_checks_api_v1_agents_extension_risk_checks_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RiskStart'
+        required: true
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskOverview'
+        '403':
+          description: Automatic checks need another permission
+        '409':
+          description: 'model_changed or no_model: read the overview again'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/agents/extension-content/{extension_kind}/{content_hash}/risk:
+    get:
+      tags:
+      - Agent discovery
+      summary: Read Risk Check
+      description: Read what a check found, with the quoted lines. Every read is audited.
+      operationId: read_risk_check_api_v1_agents_extension_content__extension_kind___content_hash__risk_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: extension_kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - plugin
+          - skill
+          - hook
+          - command
+          - subagent
+          type: string
+          title: Extension Kind
+      - name: content_hash
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^sha256:[0-9a-f]{64}$
+          title: Content Hash
+      - name: baseline_hash
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^sha256:[0-9a-f]{64}$
+          - type: 'null'
+          title: Baseline Hash
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskRead'
+        '404':
+          description: This version was not checked
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/extension-risk/settings:
+    get:
+      tags:
+      - Agent discovery
+      summary: Get Risk Settings
+      description: Return whether new changes are checked, and by which model.
+      operationId: get_risk_settings_api_v1_account_extension_risk_settings_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskSettingsResponse'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Agent discovery
+      summary: Update Risk Settings
+      description: 'Turn automatic checks on or off, or choose the model.
+
+
+        Turning them on checks what waits now as well. Results already stored
+
+        stay. Automatic checks run and are metered as the person who turned them
+
+        on.'
+      operationId: update_risk_settings_api_v1_account_extension_risk_settings_put
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RiskSettingsUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskSettingsResponse'
+        '403':
+          description: Automatic checks run as a person who may review
+        '422':
+          description: model_not_usable for this account
+        '401':
+          description: Invalid or expired credential
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/runners/{runner_id}/discovery-policy:
     get:
       tags:
@@ -21163,6 +21351,50 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/approval-requests/{request_id}/edit-form:
+    get:
+      tags:
+      - Approval Requests
+      - approval_requests
+      summary: Get Approval Edit Form
+      description: 'Return the arguments of a waiting call as an approver can change
+        them.
+
+
+        Approve with ``edited_arguments`` and ``arguments_version`` afterwards. A
+
+        request that cannot be changed answers 409, and ``detail`` says why.'
+      operationId: get_approval_edit_form_api_v1_approval_requests__request_id__edit_form_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalEditForm'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/approval-requests/{request_id}/history:
     get:
       tags:
@@ -28096,7 +28328,11 @@ paths:
 
         in no other group. A search for its exact id finds it in any group.
 
-        ``q`` also matches the exact id of a request (``approval:<id>``).'
+        ``q`` also matches the exact id of a request (``approval:<id>``).
+
+        ``clear`` keeps only waiting skills and extensions whose whole text was
+
+        checked without finding a risk.'
       operationId: read_inbox_api_v1_console_inbox_get
       security:
       - bearerAuth: []
@@ -28215,6 +28451,13 @@ paths:
             type: string
           - type: 'null'
           title: Group
+      - name: clear
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Clear
       responses:
         '200':
           description: Successful Response
@@ -63247,6 +63490,12 @@ components:
             it can put a call nobody answered in Preloop to the agent''s own permission
             prompt. Never sent by a headless or flow run.'
           default: false
+        accepts_updated_input:
+          type: boolean
+          title: Accepts Updated Input
+          description: The hook reads updated_input and can make the agent run this
+            very call with it. Without it nobody can correct the call in Preloop.
+          default: false
         evaluation_phase:
           type: string
           enum:
@@ -63325,6 +63574,21 @@ components:
             own prompt without a person: ''rule'' (an allow rule a person wrote),
             ''ai_review'' (the approval route''s AI approved) or ''auto_approve''.
             The hook passes on such an allow only when this is set.'
+        updated_input:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Updated Input
+          description: 'The complete tool input to run instead of the reported one:
+            a person corrected the call before approving it. Only sent on an ''allow''
+            to a hook with accepts_updated_input. The reported input was not approved.'
+        argument_changes_note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Argument Changes Note
+          description: What the person changed, in words for the agent.
         timed_out:
           type: boolean
           title: Timed Out
@@ -65494,6 +65758,16 @@ components:
           - type: 'null'
           title: Comment
           description: Comment recorded on every request in the batch
+        arguments_versions:
+          additionalProperties:
+            type: integer
+          propertyNames:
+            format: uuid
+          type: object
+          maxProperties: 100
+          title: Arguments Versions
+          description: 'By request id: the arguments_version you saw. A request whose
+            arguments somebody changed since is not approved.'
       type: object
       required:
       - ids
@@ -65903,6 +66177,33 @@ components:
             agent, for the rest of this session (''session'') or until revoked (''always'').
             Default ''once'' approves this call only.'
           default: once
+        arguments_version:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Arguments Version
+          description: 'On an approval: the version of the arguments you saw. When
+            somebody changed them since, nothing is decided and the answer is 409.
+            An approval without it is refused once when the arguments were changed.'
+        edited_arguments:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Edited Arguments
+          description: 'Approve with changes: new values for some of the arguments.
+            The others stay as they are. Needs arguments_version. The changed call
+            is checked against the tool''s definition and the rules, and is the only
+            one that runs.'
+        removed_arguments:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Removed Arguments
+          description: 'Approve with changes: arguments to leave out of the call'
         continue_with:
           anyOf:
           - $ref: '#/components/schemas/ContinueWith'
@@ -65926,6 +66227,46 @@ components:
       - reason
       title: ApprovalDecisionRequest
       description: Human decision. Agent-asserted approval in result JSON is ignored.
+    ApprovalEditForm:
+      properties:
+        request_id:
+          type: string
+          title: Request Id
+        arguments_version:
+          type: integer
+          title: Arguments Version
+          description: Send it back with the changes; another version is refused
+        arguments:
+          additionalProperties: true
+          type: object
+          title: Arguments
+          description: Current values, unredacted
+        schema:
+          additionalProperties: true
+          type: object
+          title: Schema
+          description: 'JSON schema of the arguments: the tool''s own, or for a call
+            the agent runs itself, the types of the values it sent'
+        fixed:
+          additionalProperties:
+            type: string
+          type: object
+          title: Fixed
+          description: Arguments that stay, with the reason
+        changes:
+          items:
+            $ref: '#/components/schemas/ArgumentChange'
+          type: array
+          title: Changes
+          description: What differs from the agent's call
+      type: object
+      required:
+      - request_id
+      - arguments_version
+      - arguments
+      - schema
+      title: ApprovalEditForm
+      description: The arguments of a waiting call, as a person can change them.
     ApprovalEventResponse:
       properties:
         id:
@@ -65997,6 +66338,11 @@ components:
           title: Tool Use Id
           description: The harness's id of the held call. For a prompt the harness
             also asks itself, a recorded end of this call shows that it ran.
+        accepts_updated_input:
+          type: boolean
+          title: Accepts Updated Input
+          description: The hook can run the held call with updated_input
+          default: false
       type: object
       title: ApprovalExpireRequest
       description: Why the waiter gave up on an approval.
@@ -66024,6 +66370,20 @@ components:
           title: Ask Locally
           description: The expired call goes to the agent's own permission prompt
           default: false
+        updated_input:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Updated Input
+          description: 'The input to run instead: a person corrected the call and
+            approved it before the expiry. The held input was not approved.'
+        argument_changes_note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Argument Changes Note
+          description: What the person changed, in words for the agent.
         approval_outcome:
           anyOf:
           - $ref: '#/components/schemas/ApprovalOutcome'
@@ -66104,6 +66464,18 @@ components:
             const: timeout
           - type: 'null'
           title: Auto Approved Reason
+        changed_arguments:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ChangedArgument'
+            type: array
+          - type: 'null'
+          title: Changed Arguments
+        arguments_changed_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Arguments Changed By
       type: object
       required:
       - request_id
@@ -66614,6 +66986,36 @@ components:
           - type: 'null'
           title: Dismissed By
           description: 'Only on the single request: who dismissed it, if known.'
+        arguments_version:
+          type: integer
+          title: Arguments Version
+          description: How often a person changed the arguments. Send it with an approval,
+            so that a change you have not seen is never approved.
+          default: 0
+        argument_changes:
+          items:
+            $ref: '#/components/schemas/ArgumentChange'
+          type: array
+          title: Argument Changes
+          description: How tool_args differs from the call the agent sent. The rest
+            is as sent.
+        argument_history:
+          items:
+            $ref: '#/components/schemas/ArgumentEdit'
+          type: array
+          title: Argument History
+          description: Every change of the arguments, oldest first
+        can_edit_arguments:
+          type: boolean
+          title: Can Edit Arguments
+          description: 'An approver can change the arguments: see the edit-form route'
+          default: false
+        edit_refusal:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Edit Refusal
+          description: Why the arguments cannot be changed
         delivery_stale:
           type: boolean
           title: Delivery Stale
@@ -67652,6 +68054,73 @@ components:
       - original_until_decided
       title: ApproverView
       description: What an approver can see while a request is pending.
+    ArgumentChange:
+      properties:
+        name:
+          type: string
+          title: Name
+        before:
+          title: Before
+          description: Value before; null when it was added
+        after:
+          title: After
+          description: Value now; null when it was removed
+        added:
+          type: boolean
+          title: Added
+          default: false
+        removed:
+          type: boolean
+          title: Removed
+          default: false
+      type: object
+      required:
+      - name
+      title: ArgumentChange
+      description: One argument a person changed, with the redaction of the arguments.
+    ArgumentEdit:
+      properties:
+        version:
+          type: integer
+          title: Version
+          description: Version of the arguments it made
+        at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: At
+          description: When, in UTC
+        by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: By
+          description: Id of the person
+        by_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: By Name
+        channel:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Channel
+        sent_to_other_approvers:
+          type: boolean
+          title: Sent To Other Approvers
+          description: The rules ask other people about the changed call
+          default: false
+        changes:
+          items:
+            $ref: '#/components/schemas/ArgumentChange'
+          type: array
+          title: Changes
+      type: object
+      required:
+      - version
+      title: ArgumentEdit
+      description: One correction of a held call.
     ArtifactExcerpt:
       properties:
         text:
@@ -72050,6 +72519,23 @@ components:
       - checkpoints_verified
       title: ChainVerifyRead
       description: Verdict of a server side walk over a range of the chain.
+    ChangedArgument:
+      properties:
+        name:
+          type: string
+          title: Name
+        value:
+          title: Value
+        removed:
+          type: boolean
+          title: Removed
+          default: false
+      type: object
+      required:
+      - name
+      title: ChangedArgument
+      description: One argument of the call that a person changed before approving
+        it.
     ChatDeliveryFailure:
       properties:
         provider:
@@ -109036,6 +109522,368 @@ components:
       required:
       - revision
       title: Revision
+    RiskCounts:
+      properties:
+        unchecked:
+          type: integer
+          title: Unchecked
+        checking:
+          type: integer
+          title: Checking
+        clear:
+          type: integer
+          title: Clear
+        look:
+          type: integer
+          title: Look
+        high:
+          type: integer
+          title: High
+        partial:
+          type: integer
+          title: Partial
+        failed:
+          type: integer
+          title: Failed
+        unreadable:
+          type: integer
+          title: Unreadable
+        no_version:
+          type: integer
+          title: No Version
+      type: object
+      required:
+      - unchecked
+      - checking
+      - clear
+      - look
+      - high
+      - partial
+      - failed
+      - unreadable
+      - no_version
+      title: RiskCounts
+      description: Waiting items by the state of their check. Each item counts once.
+    RiskFinding:
+      properties:
+        category:
+          type: string
+          title: Category
+        label:
+          type: string
+          title: Label
+        file:
+          type: string
+          title: File
+        line:
+          type: integer
+          title: Line
+        quote:
+          type: string
+          title: Quote
+        why:
+          type: string
+          title: Why
+          default: ''
+        by:
+          type: string
+          enum:
+          - model
+          - code
+          title: By
+      type: object
+      required:
+      - category
+      - label
+      - file
+      - line
+      - quote
+      - by
+      title: RiskFinding
+      description: One quoted line and what it does.
+    RiskKey:
+      properties:
+        extension_kind:
+          type: string
+          enum:
+          - plugin
+          - skill
+          - hook
+          - command
+          - subagent
+          title: Extension Kind
+        content_hash:
+          type: string
+          pattern: ^sha256:[0-9a-f]{64}$
+          title: Content Hash
+        baseline_hash:
+          anyOf:
+          - type: string
+            pattern: ^sha256:[0-9a-f]{64}$
+          - type: 'null'
+          title: Baseline Hash
+      additionalProperties: false
+      type: object
+      required:
+      - extension_kind
+      - content_hash
+      title: RiskKey
+      description: One version, compared with the approved one.
+    RiskModelOption:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        provider_name:
+          type: string
+          title: Provider Name
+      type: object
+      required:
+      - id
+      - name
+      - provider_name
+      title: RiskModelOption
+      description: A model that can check for this account.
+    RiskOverview:
+      properties:
+        auto_check:
+          type: boolean
+          title: Auto Check
+        can_change_auto:
+          type: boolean
+          title: Can Change Auto
+        model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Model Id
+        model_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Name
+        included_model:
+          type: boolean
+          title: Included Model
+          default: false
+        counts:
+          $ref: '#/components/schemas/RiskCounts'
+        to_check:
+          type: integer
+          title: To Check
+        input_tokens:
+          type: integer
+          title: Input Tokens
+        output_tokens:
+          type: integer
+          title: Output Tokens
+        cost_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Cost Usd
+        problem:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Problem
+        last_failure:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Failure
+      type: object
+      required:
+      - auto_check
+      - can_change_auto
+      - counts
+      - to_check
+      - input_tokens
+      - output_tokens
+      title: RiskOverview
+      description: What a person sees before starting a check, and how it goes on.
+    RiskRead:
+      properties:
+        status:
+          type: string
+          enum:
+          - waiting
+          - running
+          - done
+          - failed
+          title: Status
+        risk:
+          anyOf:
+          - type: string
+            enum:
+            - none
+            - look
+            - high
+          - type: 'null'
+          title: Risk
+        coverage:
+          anyOf:
+          - type: string
+            enum:
+            - full
+            - partial
+            - none
+          - type: 'null'
+          title: Coverage
+        model_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Name
+        checked_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Checked At
+        failure:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure
+        summary:
+          type: string
+          title: Summary
+          default: ''
+        findings:
+          items:
+            $ref: '#/components/schemas/RiskFinding'
+          type: array
+          title: Findings
+        unread:
+          items:
+            $ref: '#/components/schemas/RiskUnread'
+          type: array
+          title: Unread
+        redacted:
+          type: boolean
+          title: Redacted
+          default: false
+        baseline_missing:
+          type: boolean
+          title: Baseline Missing
+          default: false
+      type: object
+      required:
+      - status
+      title: RiskRead
+      description: A result with quoted text. Reading it is audited like the text.
+    RiskSettingsResponse:
+      properties:
+        auto_check:
+          type: boolean
+          title: Auto Check
+        ai_model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Ai Model Id
+        model_state:
+          type: string
+          enum:
+          - default
+          - chosen
+          - unavailable
+          title: Model State
+        chosen_model_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Chosen Model Name
+        effective_model_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Effective Model Name
+        default_model_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Default Model Name
+        can_edit:
+          type: boolean
+          title: Can Edit
+        can_turn_on:
+          type: boolean
+          title: Can Turn On
+        models:
+          items:
+            $ref: '#/components/schemas/RiskModelOption'
+          type: array
+          title: Models
+      type: object
+      required:
+      - auto_check
+      - model_state
+      - can_edit
+      - can_turn_on
+      title: RiskSettingsResponse
+      description: The account's choice of model and automatic checks.
+    RiskSettingsUpdate:
+      properties:
+        auto_check:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Auto Check
+        ai_model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Ai Model Id
+      additionalProperties: false
+      type: object
+      title: RiskSettingsUpdate
+      description: 'Change what is sent. ``ai_model_id: null`` returns to the default.'
+    RiskStart:
+      properties:
+        model_id:
+          type: string
+          format: uuid
+          title: Model Id
+        auto_check:
+          type: boolean
+          title: Auto Check
+          default: false
+        items:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/RiskKey'
+            type: array
+            maxItems: 100
+          - type: 'null'
+          title: Items
+      additionalProperties: false
+      type: object
+      required:
+      - model_id
+      title: RiskStart
+      description: Start checks. ``model_id`` is the model the person was shown.
+    RiskUnread:
+      properties:
+        name:
+          type: string
+          title: Name
+        reason:
+          type: string
+          title: Reason
+      type: object
+      required:
+      - name
+      - reason
+      title: RiskUnread
+      description: Something the model did not receive.
     RollbackRequest:
       properties:
         preview_only:

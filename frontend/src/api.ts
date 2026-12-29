@@ -10103,6 +10103,15 @@ export function buildApprovalDecisionBody(
   if (options.answer != null) {
     body.answer = options.answer;
   }
+  if (approved && options.arguments_version != null) {
+    body.arguments_version = options.arguments_version;
+  }
+  if (approved && options.edited_arguments) {
+    body.edited_arguments = options.edited_arguments;
+  }
+  if (approved && options.removed_arguments?.length) {
+    body.removed_arguments = options.removed_arguments;
+  }
   // Only a way the person picked. The default is the server's to choose.
   if (options.continue_with) {
     body.continue_with = {
@@ -10144,10 +10153,30 @@ export async function approveRequest(
         detail: errorData.detail,
         // A repeat reads what the first decision did next.
         continuation: errorData.continuation ?? null,
+        // Why a change was refused, and which argument it is about.
+        code: errorData.code,
+        argument: errorData.argument,
       }
     );
   }
   window.dispatchEvent(new Event(APPROVAL_DECIDED));
+  return response.json();
+}
+
+/** The arguments of a waiting call and their types, for an approver. */
+export async function getApprovalEditForm(
+  requestId: string
+): Promise<import('./types').ApprovalEditForm> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/approval-requests/${encodeURIComponent(requestId)}/edit-form`
+  );
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new ApiError(
+      extractErrorMessage(errorData, 'Could not load the arguments.'),
+      response.status
+    );
+  }
   return response.json();
 }
 
@@ -10202,14 +10231,23 @@ export interface ApprovalBatchResponse {
 export async function decideApprovalsBatch(
   ids: string[],
   approved: boolean,
-  comment?: string
+  comment?: string,
+  /** By id: the version of the arguments on screen, where it is known. */
+  versions: Record<string, number | undefined> = {}
 ): Promise<ApprovalBatchResponse> {
+  const seen = Object.entries(versions).filter(([, v]) => v !== undefined);
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/approval-requests/decide-batch',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids, approved, comment: comment ?? null }),
+      body: JSON.stringify({
+        ids,
+        approved,
+        comment: comment ?? null,
+        ...(approved &&
+          seen.length && { arguments_versions: Object.fromEntries(seen) }),
+      }),
       keepalive: ids.length <= 500,
     }
   );

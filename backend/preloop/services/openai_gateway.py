@@ -1615,6 +1615,9 @@ class OpenAIGatewayService:
     # session optimization) on a service they own. Never derived from a
     # request body; see ``_client_usage_purpose``.
     trusted_usage_purpose: Optional[str] = None
+    # Name of Preloop's own work on the usage row, for a call that belongs to
+    # no agent: ``type``, ``id`` and ``name``. Set like the purpose above.
+    trusted_usage_principal: Optional[Dict[str, str]] = None
     # Client ``anthropic-*`` request headers other than version/beta, relayed
     # verbatim on the Anthropic passthrough (no allowlist).
     extra_anthropic_headers: Optional[Dict[str, str]] = None
@@ -13531,7 +13534,11 @@ class OpenAIGatewayService:
             if self.auth_context.api_key
             else {}
         )
-        runtime_principal = runtime_context.get("runtime_principal") or {}
+        runtime_principal = (
+            runtime_context.get("runtime_principal")
+            or self.trusted_usage_principal
+            or {}
+        )
         runtime_session_id = self._resolve_runtime_session()
 
         input_estimate = getattr(self, "_context_input_estimate", None)
@@ -14487,11 +14494,6 @@ class OpenAIGatewayService:
                 for payload in (recent_interactions or [])
             ],
         }
-        summary_provider: GatewayProvider = (
-            "anthropic"
-            if (summary_model.provider_name or "").strip().lower() == "anthropic"
-            else "openai"
-        )
         # Auxiliary work must not replace the primary request's retry count,
         # rate-limit snapshot, credential/context metadata or client identity.
         summary_gateway = OpenAIGatewayService(
@@ -14501,10 +14503,6 @@ class OpenAIGatewayService:
             budget_enforcer=self.budget_enforcer,
             skip_runtime_session_resolution=True,
             owns_db_session=self._owns_db_session,
-        )
-        summary_gateway._begin_request_accounting()
-        summary_gateway._call_deadline = (
-            time.monotonic() + settings.session_summary_timeout_seconds
         )
         # Same caller attribution (gateway source, IdP subject) as the request
         # that triggered the summary, so its usage row is attributed alike.
@@ -14530,18 +14528,69 @@ class OpenAIGatewayService:
             # The child works on its own Sessions; holding the primary's
             # connection meanwhile would need two per request.
             self.release_db_for_wait()
-        messages = [
-            {"role": "system", "content": summary_job.SUMMARY_SYSTEM_PROMPT},
-            {"role": "user", "content": summary_job.bounded_context_json(context)},
-        ]
-        payload: Dict[str, Any] = {
-            "temperature": 0.1,
-            "max_tokens": summary_job.SUMMARY_OUTPUT_TOKEN_BUDGET,
-        }
+        response = summary_gateway.complete_internal(
+            summary_model,
+            messages=[
+                {"role": "system", "content": summary_job.SUMMARY_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": summary_job.bounded_context_json(context),
+                },
+            ],
+            payload={
+                "temperature": 0.1,
+                "max_tokens": summary_job.SUMMARY_OUTPUT_TOKEN_BUDGET,
+            },
+            usage_purpose=summary_job.USAGE_PURPOSE,
+            usage_endpoint=summary_job.USAGE_ENDPOINT,
+            call_purpose="runtime_session_summary",
+            timeout_seconds=settings.session_summary_timeout_seconds,
+        )
+        return summary_job.summary_text_from_response(response)
+
+    def complete_internal(
+        self,
+        model: GatewayModel,
+        *,
+        messages: list[dict[str, Any]],
+        payload: Dict[str, Any],
+        usage_purpose: str,
+        usage_endpoint: str,
+        call_purpose: str,
+        timeout_seconds: float,
+    ) -> Any:
+        """Make one of Preloop's own model calls, admitted and metered.
+
+        The account's budgets and plan are checked first, and every attempt
+        (refused, failed or successful) writes one usage row with the purpose.
+        The prompt and the answer are never stored or indexed. The service
+        must be the caller's own: its accounting state is reset here.
+
+        Args:
+            model: Model to ask.
+            messages: Chat messages.
+            payload: Other request parameters, such as ``max_tokens``.
+            usage_purpose: One of ``GATEWAY_USAGE_PURPOSES``.
+            usage_endpoint: Endpoint name on the usage row.
+            call_purpose: Name of the call in retry log lines.
+            timeout_seconds: Longest wait for the answer, retries included.
+
+        Returns:
+            The chat completion response.
+
+        Raises:
+            SummaryUnavailableError: The plan or a budget refused the call.
+            ModelGatewayAPIError: The upstream call failed.
+        """
+        self._begin_request_accounting()
+        self._call_deadline = time.monotonic() + timeout_seconds
+        provider: GatewayProvider = (
+            "anthropic"
+            if (model.provider_name or "").strip().lower() == "anthropic"
+            else "openai"
+        )
         started_at = time.perf_counter()
-        requested_model = resolve_ai_model_runtime(
-            summary_model
-        ).model_gateway_model_alias
+        requested_model = resolve_ai_model_runtime(model).model_gateway_model_alias
 
         def _record(
             status_code: int,
@@ -14551,13 +14600,13 @@ class OpenAIGatewayService:
             error: Optional[ModelGatewayAPIError] = None,
         ) -> None:
             # The prompt is internal: only the counted shape is recorded, so
-            # the summary context never lands in the session's search corpus.
-            summary_gateway._record_gateway_request(
-                endpoint=summary_job.USAGE_ENDPOINT,
+            # its text never lands in the session's search corpus.
+            self._record_gateway_request(
+                endpoint=usage_endpoint,
                 method="POST",
                 status_code=status_code,
                 duration=time.perf_counter() - started_at,
-                ai_model=summary_model,
+                ai_model=model,
                 requested_model=requested_model,
                 response_payload=None,
                 upstream_response=response_dict,
@@ -14566,56 +14615,54 @@ class OpenAIGatewayService:
                 error_detail=error.recorded_message if error is not None else None,
                 error_class=error.error_class if error is not None else None,
                 request_payload={"messages": messages, **payload},
-                internal_purpose=summary_job.USAGE_PURPOSE,
+                internal_purpose=usage_purpose,
             )
 
         try:
             try:
-                budget_result = summary_gateway._check_budget(
-                    summary_model,
+                budget_result = self._check_budget(
+                    model,
                     {**payload, "messages": messages},
-                    gateway_provider=summary_provider,
-                    internal_purpose=summary_job.USAGE_PURPOSE,
+                    gateway_provider=provider,
+                    internal_purpose=usage_purpose,
                 )
             except ModelGatewayAPIError as exc:
                 # The plan or an extension enforcer refused the call. Record
-                # the refusal once; the next attempt waits for the cadence.
+                # the refusal once; the next attempt waits for its own turn.
                 _record(exc.status_code, error=exc)
                 raise summary_job.SummaryUnavailableError(
                     summary_job.refusal_reason(exc.status_code, budget=False)
                 ) from exc
             if budget_result and budget_result.hard_limit_exceeded:
                 detail = self._budget_denial_detail(budget_result)
-                denial = self._preflight_denial_error(
-                    budget_result, summary_provider, detail
-                )
+                denial = self._preflight_denial_error(budget_result, provider, detail)
                 _record(denial.status_code, budget_result=budget_result, error=denial)
                 raise summary_job.SummaryUnavailableError(
                     summary_job.refusal_reason(denial.status_code, budget=True)
                 )
             # No connection is held across provider I/O.
-            summary_gateway.release_db_for_wait()
+            self.release_db_for_wait()
             try:
-                response = summary_gateway._call_litellm(
-                    summary_model,
+                response = self._call_litellm(
+                    model,
                     messages=messages,
                     payload=payload,
-                    provider=summary_provider,
-                    purpose="runtime_session_summary",
+                    provider=provider,
+                    purpose=call_purpose,
                 )
             except ModelGatewayAPIError as exc:
                 _record(exc.status_code, budget_result=budget_result, error=exc)
                 raise
             try:
-                response_dict: Optional[Dict[str, Any]] = (
-                    summary_gateway._response_to_dict(response)
+                response_dict: Optional[Dict[str, Any]] = self._response_to_dict(
+                    response
                 )
             except Exception:  # noqa: BLE001 - a row without usage still counts
                 response_dict = None
             _record(200, response_dict=response_dict, budget_result=budget_result)
         finally:
-            summary_gateway._close_owned_db()
-        return summary_job.summary_text_from_response(response)
+            self._close_owned_db()
+        return response
 
     @classmethod
     def _compact_gateway_event_payload(cls, payload: Dict[str, Any]) -> Dict[str, Any]:

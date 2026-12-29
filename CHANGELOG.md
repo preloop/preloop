@@ -9,13 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- A gateway model can be renamed without breaking what uses it. List its old
-  names in `meta_data.gateway.previous_aliases`: requests, budgets, model
-  access rules, price overrides and agent configurations that hold an old name
-  keep working, usage before and after the rename is shown as one model, and
-  only the current name is displayed. `preloop agents refresh` moves a
-  configuration to the new name. See
-  [renaming a model](docs/guide/providers/local-models.md#rename-a-gateway-model).
+- **Correct a call, then approve it.** **Edit** beside Approve and Deny opens
+  the arguments of a waiting call as fields. The changed call is checked against
+  the tool's definition and against your rules again, then runs once in place of
+  the original. A stricter approval route takes the request over, and with
+  several approvers an edit starts the votes again. The agent is told which
+  arguments a person changed. The request, the audit log and the
+  `approval.decided` webhook keep both versions. It works for MCP calls and for
+  the built-in tools of Claude Code, Codex CLI, Cursor, Devin CLI, OpenCode, Pi
+  and Nanobot where their hooks can replace the input. Elsewhere the request
+  says why it cannot be edited. Also in the API and as
+  `preloop approvals approve --set name=value`. Apply the
+  `approval_argument_edits` migration.
+  See [Correct a call](docs/guide/approvals/correct-a-call.md).
+
 - **Pinned dependency file checks** let account owners approve a separate
   paid comparison of a GitHub pull request patch with selected files at exact
   dependency commits. Dedicated hosted reviews retain their primary checkout
@@ -38,6 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `preloop mcp-servers add-rest`, `operations` and `select-operations`.
   Private addresses are refused unless the operator lists their ranges in
   `REST_API_ALLOWED_CIDRS`.
+- Inbox: a model can read new and changed skills, plugins, hooks, commands and
+  subagents before you decide. It says which of them send data out, read
+  secrets, run downloaded code, change agent settings, hide instructions or
+  delete things, and quotes the line. These come first. What it read in full
+  without finding a risk can be approved together with **Approve all**. The
+  check only advises and says what it could not read. Nothing is sent until
+  you start it: the first press names the model, the number of items and the
+  estimated cost. **Settings > Account > Risk check of extensions** chooses the
+  model and turns on checks of new changes. Apply the `ext_risk_check`
+  migration.
 - Preloop agent: publish an issue or a pull request to Preloop under your own
   GitHub name. When something you need is missing, the agent drafts a public
   issue in the conversation. You review the exact title and text, enter a short
@@ -58,6 +75,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   approved, the console links it with a warning. An operator can set
   `PRELOOP_CONTRIBUTIONS_READ_TOKEN`, a read-only token for public data, for
   the reads that follow a publication.
+- A gateway model can be renamed without breaking what uses it. List its old
+  names in `meta_data.gateway.previous_aliases`: requests, budgets, model
+  access rules, price overrides and agent configurations that hold an old name
+  keep working, usage before and after the rename is shown as one model, and
+  only the current name is displayed. `preloop agents refresh` moves a
+  configuration to the new name. See
+  [renaming a model](docs/guide/providers/local-models.md#rename-a-gateway-model).
 - **Spend > Built-in allowance** shows what is used of the allowance for
   built-in models, where it went by source, kind, flow, person, model and day,
   and how to continue with credit or your own model. Home, Spend, Models and the

@@ -133,6 +133,10 @@
   get_content_settings_api_v1_account_extension_content_settings_get plain
 - P PUT /api/v1/account/extension-content/settings
   update_content_settings_api_v1_account_extension_content_settings_put
+- R GET /api/v1/account/extension-risk/settings
+  get_risk_settings_api_v1_account_extension_risk_settings_get plain
+- P PUT /api/v1/account/extension-risk/settings
+  update_risk_settings_api_v1_account_extension_risk_settings_put
 - R GET /api/v1/account/extension-inventory/settings
   get_extension_inventory_settings_api_v1_account_extension_inventory_settings_get plain
 - P PUT /api/v1/account/extension-inventory/settings
@@ -433,8 +437,14 @@
   upload_content_api_v1_agents_extension_content_post
 - R GET /api/v1/agents/extension-content/{extension_kind}/{content_hash}
   read_content_api_v1_agents_extension_content__extension_kind___content_hash__get closed
+- R GET /api/v1/agents/extension-content/{extension_kind}/{content_hash}/risk
+  read_risk_check_api_v1_agents_extension_content__extension_kind___content_hash__risk_get closed
 - P POST /api/v1/agents/extension-content/missing
   query_missing_content_api_v1_agents_extension_content_missing_post
+- R GET /api/v1/agents/extension-risk
+  read_risk_overview_api_v1_agents_extension_risk_get plain
+- P POST /api/v1/agents/extension-risk/checks
+  start_risk_checks_api_v1_agents_extension_risk_checks_post
 - R GET /api/v1/agents/extension-decisions
   list_extension_decisions_api_v1_agents_extension_decisions_get plain
 - R GET /api/v1/agents/extension-policy/{agent_kind}
@@ -581,6 +591,8 @@
   decide_request_api_v1_approval_requests__request_id__decide_post
 - H POST /api/v1/approval-requests/{request_id}/decline
   decline_request_api_v1_approval_requests__request_id__decline_post
+- R GET /api/v1/approval-requests/{request_id}/edit-form
+  get_approval_edit_form_api_v1_approval_requests__request_id__edit_form_get closed
 - R GET /api/v1/approval-requests/{request_id}/history
   get_approval_request_history_api_v1_approval_requests__request_id__history_get content
 - R GET /api/v1/approval-requests/{request_id}/original-args

@@ -1395,3 +1395,26 @@ as Markdown through an allowlist: headings, paragraphs, lists, code, tables and
 links to `http`, `https` and `mailto` only. Images, raw HTML, scripts, styles,
 forms and frames are removed, so opening a document cannot run code, load a
 remote resource or draw over the console.
+
+### Risk check
+
+A model of your account can read this stored text and point out risks in the
+Inbox: data sent to another host, secrets read, downloaded or hidden code,
+changed agent settings, instructions hidden from you and destructive commands.
+It is off until a person starts it.
+
+- **What is sent.** The stored text, after the redaction above, of new
+  extensions and of changed ones with the lines that changed. It goes to the
+  account's default model, or to the one chosen in **Settings > Account > Risk
+  check of extensions**, and to nobody else.
+- **When.** Once per version, when a person presses **Check** in the Inbox.
+  The Inbox names the model, the number of items and the estimated
+  cost. People who can manage
+  both policies and agents can also turn on checks of new changes.
+- **What it means.** The check advises. A person approves or denies. "No risk
+  found" names the model and says nothing more: a model can miss a risk. Text
+  that was withheld, redacted, too long or not verified is shown as partly
+  checked or not checked and is never part of **Approve all**.
+- **Records.** Each item that is sent and each read of a result is in the audit
+  log. The calls count toward your budgets and show in Spend as Extension risk
+  checks.

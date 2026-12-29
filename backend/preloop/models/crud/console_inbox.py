@@ -73,7 +73,11 @@ from preloop.models.crud.console_inbox_usage import (
 )
 from preloop.models.crud import discovery_facts
 from preloop.models.crud.discovered_extension import crud_discovered_extension
-from preloop.models.crud.discovery_facts import order_id
+from preloop.models.crud.discovery_facts import order_id, ranked_group
+from preloop.models.crud.extension_risk_check import (
+    crud_extension_risk_check,
+    rank_of,
+)
 from preloop.models.models.access_values import BUDGET_BASIS_ESTIMATE
 from preloop.models.models.budget import BudgetPeriod
 from preloop.models.schemas.approval_request import (
@@ -190,6 +194,8 @@ class InboxEntry:
     # Alike discoveries stay together, at the place of the newest of them.
     group: str | None = None
     group_since: datetime | None = None
+    # A checked risk places a discovery before its date does: negative first.
+    rank: int = 0
 
     @property
     def live(self) -> bool:
@@ -216,7 +222,7 @@ class InboxEntry:
         elif self.group:
             return (
                 self.priority,
-                _epoch(deadline),
+                _epoch(deadline) + self.rank,
                 -_epoch(self.group_since or self.requested),
                 order_id(self.group, since, self.id),
             )
@@ -746,6 +752,9 @@ def request_revision(row: models.ApprovalRequest) -> str:
     if row.awaiting_poll and row.status == "approved":
         # The row reads differently once the call has run.
         revision += ":poll"
+    if row.argument_edits:
+        # Other arguments than the ones a person saw.
+        revision += f":edit{len(row.argument_edits)}"
     return revision
 
 
@@ -1111,6 +1120,19 @@ def _approval_entry(
         "tool_source": tool_source,
         "server": row.server_name,
         "arguments": arguments,
+        # Which arguments these are, and how they differ from the agent's.
+        "arguments_version": row.arguments_version,
+        "argument_changes": row.argument_changes,
+        "argument_history": [
+            {
+                **edit,
+                "by": edit["by"] if voters is not None else None,
+                "by_name": edit["by_name"] if voters is not None else None,
+            }
+            for edit in row.argument_history
+        ],
+        "can_edit": can_approve and not for_others and row.can_edit_arguments,
+        "edit_refusal": row.edit_refusal,
         "can_approve": can_approve and not for_others,
         "for_others": for_others,
         "high_risk": destructive or names_danger(row.tool_name, arguments),
@@ -1386,6 +1408,11 @@ def _discovery_entries(
             )
         )
     discovery_facts.add_text(db, user.account_id, [e.evidence for e in entries])
+    crud_extension_risk_check.add_checks(
+        db, user.account_id, [e.evidence for e in entries]
+    )
+    for entry in entries:
+        entry.rank = rank_of(entry.evidence["check"])
     _set_groups(entries)
     for decision in _pending_agent_kinds(db, user, coverage):
         entries.append(decision)
@@ -1393,17 +1420,26 @@ def _discovery_entries(
 
 
 def _set_groups(entries: Sequence[InboxEntry]) -> None:
-    """Place each group at its newest item and count its members."""
+    """Place each group at its newest item and count its members.
+
+    Items of one source with another risk are another group: they are not
+    decided together.
+    """
     newest: dict[str, datetime] = {}
     count: dict[str, int] = {}
     for entry in entries:
-        group = entry.group or ""
+        entry.group = ranked_group(entry.group or "", entry.rank)
+        group = entry.group
         count[group] = count.get(group, 0) + 1
         newest[group] = max(newest.get(group, entry.requested), entry.requested)
     for entry in entries:
         group = entry.group or ""
         entry.group_since = newest[group]
-        entry.evidence["group"] = {**entry.evidence["group"], "count": count[group]}
+        entry.evidence["group"] = {
+            **entry.evidence["group"],
+            "key": group,
+            "count": count[group],
+        }
 
 
 def _agent_label(kind: str) -> str:
@@ -2784,6 +2820,7 @@ def read_page(
     for_others: bool = False,
     grouped: Sequence[InboxEntry] | None = None,
     workers: Sequence[InboxEntry] | None = None,
+    clear: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Return one page of the routed queue in tab order and the next cursor.
 
@@ -2811,6 +2848,8 @@ def read_page(
         grouped: Notices already read for this caller, search and moment, so
             that several answers of one request share one evaluation.
         workers: The waiting worker rows, read in the same way.
+        clear: Only waiting discoveries whose whole text was checked without
+            finding a risk.
 
     Returns:
         Serialized rows and the cursor of the next page, or ``None``.
@@ -2827,6 +2866,9 @@ def read_page(
     kinds = tuple(
         name for name in GROUPS.get(group or "", KINDS) if kind is None or kind == name
     )
+    if clear:
+        kinds = ("discoveries",)
+        kind = "discoveries"
     moment = now or datetime.now(UTC)
     binding = hashlib.sha256(
         json.dumps(
@@ -2844,6 +2886,7 @@ def read_page(
                 routed_to_me,
                 *([group] if group else []),
                 *(["others"] if for_others else []),
+                *(["clear"] if clear else []),
             ],
             sort_keys=True,
         ).encode()
@@ -2946,7 +2989,12 @@ def read_page(
     ):
         if grouped is None:
             grouped = _grouped(db, user, access, kind=kind, search=search, now=moment)
-        candidates.extend(entry for entry in grouped if entry.kind in kinds)
+        candidates.extend(
+            entry
+            for entry in grouped
+            if entry.kind in kinds
+            and (not clear or entry.evidence.get("check", {}).get("clear"))
+        )
     if not routed_to_me and not history_filter and "discoveries" in kinds:
         from . import discovery_review
 
@@ -2960,6 +3008,7 @@ def read_page(
                 since=since,
                 after=after,
                 limit=limit + 1,
+                clear=clear,
             )
         )
     candidates.sort(key=lambda entry: entry.key(state))

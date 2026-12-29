@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import WebSocket from "ws";
 
 export function loadConfig(runtime, path = process.env.PRELOOP_HARNESS_CONFIG) {
@@ -38,6 +39,39 @@ export function canonicalToolName(name) {
   );
 }
 
+/** The value as Preloop received it: JSON has no undefined and no dates. */
+const asSent = (value) => JSON.parse(JSON.stringify(value ?? null));
+
+/**
+ * Write a person's correction into `input`, which the host then runs.
+ *
+ * Returns what to tell the agent, or undefined when nobody changed the call.
+ * Throws when the change cannot be applied: nobody approved the original.
+ */
+export function applyChangedInput(input, decision) {
+  const updated = decision.updated_input;
+  const changed = decision.approval_outcome?.changed_arguments;
+  if (updated == null && !(Array.isArray(changed) && changed.length > 0))
+    return undefined;
+  const sent = asSent(input);
+  if (
+    !decision.can_replace_input ||
+    !updated ||
+    typeof updated !== "object" ||
+    Array.isArray(updated) ||
+    !isDeepStrictEqual(Object.keys(sent).sort(), Object.keys(updated).sort())
+  )
+    throw new Error(
+      "A person changed the arguments of this call in Preloop before approving it, and this plugin could not apply the change. The original call was not approved.",
+    );
+  for (const [name, value] of Object.entries(updated))
+    if (!isDeepStrictEqual(sent[name], value)) input[name] = value;
+  return (
+    decision.argument_changes_note?.trim() ||
+    "A person changed the arguments of this call before approving it."
+  );
+}
+
 /** Shared authenticated transport. Only a positive server decision permits a tool. */
 export class Bridge {
   constructor(document, { fetchImpl = fetch } = {}) {
@@ -49,7 +83,8 @@ export class Bridge {
     this.attempts = 0;
   }
 
-  async check(name, input, sessionId, signal) {
+  /** `replacesInput`: the host runs what applyChangedInput writes to `input`. */
+  async check(name, input, sessionId, signal, { replacesInput = false } = {}) {
     if (
       this.config.native_tool_approvals !== "on" ||
       name.startsWith("mcp__preloop__") ||
@@ -57,6 +92,14 @@ export class Bridge {
     ) {
       return { decision: "allow" };
     }
+    // A correction answers with the reported input, so it must be the tool's own.
+    const aliased = Boolean(input?.path && !input.file_path);
+    const canReplaceInput =
+      replacesInput &&
+      !aliased &&
+      input !== null &&
+      typeof input === "object" &&
+      !Array.isArray(input);
     try {
       const url = new URL(this.config.control_ws_url);
       url.protocol = url.protocol === "wss:" ? "https:" : "http:";
@@ -79,20 +122,21 @@ export class Bridge {
           tool_name: canonicalToolName(name),
           tool_input: {
             ...input,
-            ...(input?.path && !input.file_path
-              ? { file_path: input.path }
-              : {}),
+            ...(aliased ? { file_path: input.path } : {}),
           },
           session_id: sessionId,
           cwd: process.cwd(),
           evaluation_phase: "permission_request",
+          ...(canReplaceInput ? { accepts_updated_input: true } : {}),
         }),
       });
       if (!response.ok) throw new Error("Permission service unavailable");
       const result = await response.json();
       if (!["allow", "deny"].includes(result.decision))
         throw new Error("Invalid permission decision");
-      return result;
+      if (result.decision === "allow" && !replacesInput)
+        applyChangedInput(input, { ...result, can_replace_input: false });
+      return { ...result, can_replace_input: canReplaceInput };
     } catch {
       return {
         decision: "deny",

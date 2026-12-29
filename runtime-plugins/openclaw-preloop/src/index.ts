@@ -69,6 +69,8 @@ type PermissionDecision = {
   decision: "allow" | "deny";
   reason?: string;
   request_id?: string;
+  updated_input?: Record<string, unknown> | null;
+  approval_outcome?: { changed_arguments?: unknown[] | null } | null;
 };
 
 type FetchLike = (
@@ -709,6 +711,18 @@ export class PreloopOpenClawPlugin {
           block: true,
           blockReason:
             decision.reason ?? "Tool call denied by Preloop approval.",
+        };
+      }
+      if (
+        decision.updated_input != null ||
+        decision.approval_outcome?.changed_arguments?.length
+      ) {
+        // This plugin never offers a correction: the params of a later handler
+        // replace ours, and the result cannot tell the agent what ran.
+        return {
+          block: true,
+          blockReason:
+            "A person changed the arguments of this call in Preloop before approving it, and OpenClaw cannot apply the change. The original call was not approved.",
         };
       }
       // Only an explicit allow lets the tool run.

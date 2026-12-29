@@ -1,9 +1,7 @@
 """Governance review jobs are cron-only and absent when the setting is off."""
 
-import asyncio
 from datetime import datetime, timezone
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 from pytest_mock import MockerFixture
@@ -14,6 +12,7 @@ from preloop.sync.cli.scheduler_commands import (
     governance_session_digest_sweep_trigger,
     governance_weekly_review_trigger,
 )
+from tests.sync.scheduler_jobs import registered_jobs
 
 
 def test_setting_defaults_to_enabled() -> None:
@@ -48,26 +47,8 @@ def test_weekly_trigger_skips_a_monday_that_already_passed() -> None:
 
 
 async def _registered_jobs(mocker: MockerFixture, enabled: bool) -> dict[str, Any]:
-    from preloop.sync.cli import scheduler_commands
-
     mocker.patch.object(settings, "governance_review_enabled", enabled)
-    mocker.patch.object(
-        scheduler_commands.event_bus_service, "connect", mocker.AsyncMock()
-    )
-    scheduler = MagicMock()
-    run = asyncio.create_task(
-        scheduler_commands.run_scheduler_async(scheduler, 60, MagicMock(), 1)
-    )
-    await asyncio.sleep(0.05)
-    run.cancel()
-    try:
-        await run
-    except asyncio.CancelledError:
-        pass
-    jobs = {}
-    for call in scheduler.add_job.call_args_list:
-        jobs[call.kwargs.get("id")] = call
-    return jobs
+    return await registered_jobs(mocker)
 
 
 @pytest.mark.asyncio

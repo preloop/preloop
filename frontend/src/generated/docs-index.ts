@@ -831,6 +831,25 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Reference-only approvals have different replay and original-argument rules. See Sensitive-data handling before enabling asynchronous replay for sensitive tool calls.',
   },
   {
+    title: 'Correct a call before approving',
+    section: 'Governance and approvals',
+    url: 'https://docs.preloop.ai/guide/approvals/correct-a-call/',
+    headings: [
+      'Correct a call in the console',
+      'What Preloop checks',
+      'When several people approve',
+      'What the agent reads',
+      'When Edit is not offered',
+      'Calls that the agent runs itself',
+      'From the command line',
+      'From the API',
+      'Phones, Slack, Mattermost and the link page',
+      'History',
+    ],
+    excerpt:
+      "An agent drafts a refund of 120 and you want 80. You do not have to deny the call and explain. Change the amount and approve. The agent's call runs with your value, once, and the agent is told what you changed.",
+  },
+  {
     title: 'Approval timeout decisions',
     section: 'Governance and approvals',
     url: 'https://docs.preloop.ai/guide/approvals/timeout-decisions/',

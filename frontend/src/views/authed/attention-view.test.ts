@@ -1026,6 +1026,53 @@ describe('AttentionView', () => {
     );
   });
 
+  it('leads a changed approval to its page instead of approving it', async () => {
+    approvalsResponse = [
+      {
+        id: 'approval-1',
+        tool_name: 'create_refund',
+        status: 'pending',
+        requested_at: new Date(Date.now() - 60_000).toISOString(),
+        arguments_version: 1,
+        argument_changes: [
+          {
+            name: 'amount',
+            before: 120,
+            after: 80,
+            added: false,
+            removed: false,
+          },
+        ],
+        argument_history: [
+          {
+            version: 1,
+            at: '2026-10-02T10:01:00Z',
+            by: 'user-1',
+            by_name: 'Jane Doe',
+            channel: 'console',
+            sent_to_other_approvers: false,
+            changes: [],
+          },
+        ],
+      },
+    ];
+    const el = await mount();
+    const row = el.shadowRoot!.querySelector('#approvals .attention-row')!;
+    expect(row.querySelector('.row-approve')).to.not.exist;
+    expect(row.querySelector('.row-deny')).to.exist;
+    const review = row.querySelector('.row-action')!;
+    expect(review.textContent!.trim()).to.equal('Review changes');
+    expect(review.getAttribute('href')).to.equal(
+      '/console/approval/approval-1'
+    );
+    const changes = row.querySelector('argument-changes')!;
+    await (changes as unknown as { updateComplete: Promise<boolean> })
+      .updateComplete;
+    expect(changes.shadowRoot!.textContent).to.contain(
+      'Jane Doe changed amount'
+    );
+  });
+
   it('confirms before it denies from the row', async () => {
     const el = await mount();
 

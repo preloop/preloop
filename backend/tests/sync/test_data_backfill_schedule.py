@@ -1,6 +1,5 @@
 """Post-deploy data backfills run from the sync role, not the migration hook."""
 
-import asyncio
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
@@ -9,6 +8,7 @@ from pytest_mock import MockerFixture
 
 from preloop.models.backfills import BackfillResult
 from preloop.sync import tasks
+from tests.sync.scheduler_jobs import registered_jobs
 
 
 def test_task_is_dispatchable() -> None:
@@ -39,20 +39,7 @@ async def test_scheduler_registers_an_early_bounded_job(
 ) -> None:
     from preloop.sync.cli import scheduler_commands
 
-    mocker.patch.object(
-        scheduler_commands.event_bus_service, "connect", mocker.AsyncMock()
-    )
-    scheduler = MagicMock()
-    run = asyncio.create_task(
-        scheduler_commands.run_scheduler_async(scheduler, 60, MagicMock(), 1)
-    )
-    await asyncio.sleep(0.05)
-    run.cancel()
-    try:
-        await run
-    except asyncio.CancelledError:
-        pass
-    jobs = {c.kwargs.get("id"): c for c in scheduler.add_job.call_args_list}
+    jobs = await registered_jobs(mocker)
 
     job = jobs["data_backfill_job"]
     assert scheduler_commands.DATA_BACKFILL_INTERVAL_MINUTES == 15

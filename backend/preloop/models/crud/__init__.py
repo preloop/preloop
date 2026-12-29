@@ -185,6 +185,7 @@ from .extension_decision_event import crud_extension_decision_event
 from .agent_approval import crud_agent_approval
 from .discovery_device import crud_discovery_device
 from .extension_content import crud_extension_content
+from .extension_risk_check import crud_extension_risk_check
 from .embedding import CRUDEmbeddingModel, CRUDIssueEmbedding
 from .event import CRUDEvent, crud_event
 from .identity_directory import identity_directory
@@ -699,6 +700,7 @@ __all__ = [
     "crud_agent_approval",
     "crud_discovery_device",
     "crud_extension_content",
+    "crud_extension_risk_check",
     "CRUDToolOutputFilter",
     "crud_tool_output_filter",
 ]

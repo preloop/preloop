@@ -95,6 +95,87 @@ describe('ApprovalView', () => {
     );
   });
 
+  it('names what was changed on the public page, and sends the version', async () => {
+    const posts: Record<string, unknown>[] = [];
+    window.history.replaceState({}, '', '?token=link');
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/approval/req-1/data'))
+        return json(
+          pendingRequest({ arguments_version: 1, changed_arguments: ['to'] })
+        );
+      if (url.includes('/approval/req-1/decide')) {
+        posts.push(JSON.parse(String(init!.body)));
+        return json(pendingRequest({ status: 'approved' }));
+      }
+      return json({ detail: 'no' }, 401);
+    });
+    try {
+      const el = await fixture<ApprovalView>(
+        html`<approval-view requestId="req-1"></approval-view>`
+      );
+      await waitUntil(() =>
+        el.shadowRoot!.textContent!.includes('An approver changed to')
+      );
+      expect(el.shadowRoot!.querySelector('sl-button.edit')).to.equal(null);
+      el.shadowRoot!.querySelector<HTMLElement>('sl-button.approve')!.click();
+      await waitUntil(() => posts.length);
+      expect(posts[0].arguments_version).to.equal(1);
+    } finally {
+      window.history.replaceState({}, '', location.pathname);
+    }
+  });
+
+  it('offers Edit in the classic page and approves with changes', async () => {
+    const posts: Record<string, unknown>[] = [];
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/edit-form'))
+        return json({
+          request_id: 'req-1',
+          arguments_version: 0,
+          arguments: { command: 'ls -la' },
+          schema: {
+            properties: { command: { type: 'string' } },
+            required: ['command'],
+          },
+        });
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        return json(pendingRequest({ status: 'approved' }));
+      }
+      if (url.endsWith('/approval-requests/req-1'))
+        return json(
+          pendingRequest({ can_edit_arguments: true, arguments_version: 0 })
+        );
+      if (url.includes('/auth/users/me'))
+        return json({ email: 'jane@example.com', permissions: null });
+      return json([]);
+    });
+    const el = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    const find = <T extends HTMLElement>(selector: string) =>
+      el.shadowRoot!.querySelector<T>(selector);
+    await waitUntil(() => find('.decision-bar sl-button.edit'));
+    find('sl-button.edit')!.click();
+    const field = () =>
+      find('argument-editor')?.shadowRoot!.querySelector<HTMLInputElement>(
+        '[data-argument="command"]'
+      );
+    await waitUntil(field);
+    field()!.value = 'ls';
+    field()!.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    expect(find('sl-button.approve')!.textContent).to.contain('with changes');
+    find('sl-button.approve')!.click();
+    await waitUntil(() => posts.length);
+    expect(posts[0]).to.deep.include({
+      arguments_version: 0,
+      edited_arguments: { command: 'ls' },
+    });
+  });
+
   it('leads with the stated intent and treats it as text', async () => {
     const reason = '<img src=x onerror=alert(1)>';
     fetchStub = createFetchStub({

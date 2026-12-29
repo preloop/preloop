@@ -111,6 +111,29 @@ def _hide_content(value: Any) -> Any:
     return value
 
 
+#: Label of what an approver changed in the arguments.
+CHANGED_LABEL = "Changed by an approver"
+
+
+def _changed_text(changes: list[dict[str, Any]] | None) -> str:
+    """Name each changed argument with the value the agent had sent."""
+    parts = []
+    for change in changes or ():
+        name = str(change.get("name"))
+        shown = _display(name, 60)
+        if change.get("added"):
+            parts.append(f"{shown} (added)")
+            continue
+        before = _hide_content(redact_agent_config({name: change.get("before")}))
+        value = next(iter(before.values()), None)
+        text = value if isinstance(value, str) else json.dumps(value, default=str)
+        was = _display(text or "empty", 120)
+        parts.append(
+            f"{shown} ({'removed, ' if change.get('removed') else ''}was {was})"
+        )
+    return shorten("; ".join(parts), 900)
+
+
 def _argument_rows(tool: str, args: dict[str, Any]) -> list[tuple[str, str]]:
     """Put catalog amounts and target identifiers ahead of optional details."""
     safe = _hide_content(redact_dict(redact_agent_config(args)))
@@ -161,6 +184,7 @@ def approval_context(
     server_name: str | None = None,
     agent_name: str | None = None,
     api_key_name: str | None = None,
+    argument_changes: list[dict[str, Any]] | None = None,
 ) -> tuple[str, list[tuple[str, str]]]:
     """Build the headline and labeled facts for an already authorized approval.
 
@@ -173,6 +197,7 @@ def approval_context(
         server_name: Display name of the tool server.
         agent_name: Display name of the requesting agent.
         api_key_name: Display name of its credential when no agent is known.
+        argument_changes: What an approver changed, with the display redaction.
 
     Returns:
         A headline and bounded rows in display order.
@@ -208,6 +233,7 @@ def approval_context(
         caller,
         ("Tool", tool),
         ("Server", _display(server_name or "")),
+        (CHANGED_LABEL, _changed_text(argument_changes)),
         ("Rule", _display(rule_name)),
         ("Explanation", _display(context.get("explanation") or "")),
     ]
@@ -262,6 +288,7 @@ def approval_context_for_request(
 ) -> tuple[str, list[tuple[str, str]]]:
     """Adapt a stored approval to the same builder used for API responses."""
     from preloop.services.approval_attribution import notification_caller
+    from preloop.services.approval_edit import shown_changes
     from preloop.services.approval_review import policy_review
 
     caller = notification_caller(
@@ -293,6 +320,7 @@ def approval_context_for_request(
         server_name=getattr(request, "server_name", None),
         agent_name=caller,
         api_key_name=api_key_name,
+        argument_changes=shown_changes(request),
     )
     # Runner summaries put the caller in a separate row. Slack also sends
     # the headline on its own in notifications and decision forms.

@@ -450,3 +450,79 @@ test("PreloopPlugin registers the tool.execute.before hook next to the event hoo
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// A person changed the arguments before approving the call
+
+const changed = (updated_input) => ({
+  decision: "allow",
+  updated_input,
+  argument_changes_note: 'Jane Doe changed the arguments: command is now "ls".',
+  approval_outcome: { changed_arguments: [{ name: "command", value: "ls" }] },
+});
+
+test("a corrected call runs with the new arguments and the agent is told", async () => {
+  const gate = countingFetch(changed({ command: "ls", description: "run it" }));
+  const plugin = makePlugin(gate.fetch);
+  const [input, output] = bashCall("call_1", "rm -rf build");
+  const args = output.args;
+  await plugin.handleToolExecuteBefore(input, output);
+  assert.equal(JSON.parse(gate.calls[0].init.body).accepts_updated_input, true);
+  // OpenCode keeps its own reference, so the same object has to change.
+  assert.equal(output.args, args);
+  assert.deepEqual(args, { command: "ls", description: "run it" });
+
+  const result = { title: "ls", output: "README.md" };
+  plugin.handleToolExecuteAfter(input, result);
+  assert.equal(
+    result.output,
+    'Jane Doe changed the arguments: command is now "ls".\n\nREADME.md',
+  );
+  const again = { output: "README.md" };
+  plugin.handleToolExecuteAfter(input, again);
+  assert.equal(again.output, "README.md");
+});
+
+test("an MCP result carries the note as its first text", async () => {
+  const plugin = makePlugin(countingFetch(changed({ to: "jane@example.com" })).fetch);
+  const input = { tool: "mail_send", sessionID: "ses_1", callID: "call_mcp" };
+  await plugin.handleToolExecuteBefore(input, { args: { to: "all@example.com" } });
+  const result = { content: [{ type: "text", text: "sent" }] };
+  plugin.handleToolExecuteAfter(input, result);
+  assert.match(result.content[0].text, /Jane Doe changed/);
+  assert.equal(result.content[1].text, "sent");
+});
+
+test("a correction that cannot be applied stops the call", async () => {
+  for (const updated of [
+    undefined, null, "ls", ["ls"], {},
+    { command: "ls" },
+    { command: "ls", description: "run it", cwd: "/" },
+  ]) {
+    const plugin = makePlugin(countingFetch(changed(updated)).fetch);
+    const [input, output] = bashCall("call_1", "rm -rf build");
+    await assert.rejects(
+      plugin.handleToolExecuteBefore(input, output),
+      /original call was not approved/,
+    );
+    assert.equal(output.args.command, "rm -rf build");
+  }
+});
+
+test("a correction is only offered for arguments OpenCode takes back whole", async () => {
+  for (const [tool, args] of [
+    ["edit", { filePath: "/tmp/a", oldString: "a", newString: "b" }],
+    ["bash", { command: "x".repeat(MAX_TOOL_ARG_CHARS + 1) }],
+    ["task", { prompt: "look" }],
+    ["read_mcp_resource", { server: "docs", uri: "docs://a" }],
+  ]) {
+    const gate = countingFetch(changed(args));
+    const plugin = makePlugin(gate.fetch);
+    await assert.rejects(
+      plugin.handleToolExecuteBefore({ tool, sessionID: "s", callID: "c" }, { args }),
+      /could not apply the change/,
+    );
+    const body = JSON.parse(gate.calls[0].init.body);
+    assert.equal("accepts_updated_input" in body, false, tool);
+  }
+});

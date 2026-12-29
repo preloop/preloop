@@ -18,7 +18,7 @@ import logging
 import threading
 import unicodedata
 import uuid
-from collections.abc import Hashable
+from collections.abc import Hashable, Sequence
 from contextvars import ContextVar
 from typing import (
     TYPE_CHECKING,
@@ -35,7 +35,7 @@ from typing import (
 import httpx
 import httpx2
 import anyio
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
@@ -48,6 +48,7 @@ from mcp.server.context import ServerRequestContext
 from mcp.shared.inbound import MCP_METHOD_HEADER, MCP_NAME_HEADER, decode_header_value
 from mcp.types import (
     AudioContent,
+    ContentBlock,
     EmbeddedResource,
     ImageContent,
     ListToolsResult,
@@ -117,6 +118,7 @@ from preloop.tools.builtin_defs import (
     CODE_MODE,
 )
 from preloop.api.loop_safety import run_db_off_loop
+from preloop.services import approval_edit
 from preloop.services import kill_switch as kill_switch_service
 from preloop.services.approval_intent import (
     justification_modes as resolve_justification_modes,
@@ -144,6 +146,8 @@ if TYPE_CHECKING:
     from preloop.services.management_tools import ManagementBridge
 
 logger = logging.getLogger(__name__)
+
+_CONTENT_BLOCKS: TypeAdapter[list[ContentBlock]] = TypeAdapter(list[ContentBlock])
 
 # Invocation uses the same account/tool catalogue as discovery, but does not
 # grant the caller discovery authority. Keep this internal lookup local to the
@@ -607,6 +611,13 @@ class BuiltinApproval:
 _builtin_approval_var: ContextVar[BuiltinApproval | None] = ContextVar(
     "builtin_approval", default=None
 )
+
+
+def _declared_arguments(tools: Sequence[Tool], name: str) -> dict[str, Any]:
+    """Properties of a tool's definition, as the caller sees it."""
+    tool = next((tool for tool in tools if tool.name == name), None)
+    properties = (getattr(tool, "parameters", None) or {}).get("properties")
+    return properties if isinstance(properties, dict) else {}
 
 
 def _with_approval_outcomes(
@@ -4334,6 +4345,16 @@ async def proxied_tool_wrapper({params_str}):
             from preloop.models.db.session import get_async_db_session
             from preloop.services.policy_evaluator import evaluate_policy_async
 
+            subject_context = {
+                **({"upstream_identity": snapshot.identity} if snapshot else {}),
+                "api_key_id": user_context.api_key_id,
+                "flow_id": getattr(user_context, "flow_id", None),
+                "managed_agent_id": getattr(user_context, "managed_agent_id", None),
+                "runtime_session_id": user_context.runtime_session_id,
+                "runtime_principal_type": user_context.runtime_principal_type,
+                "runtime_principal_id": user_context.runtime_principal_id,
+                "runtime_principal_name": user_context.runtime_principal_name,
+            }
             set_details = {}
             set_action = "allow"
             if user_context.tool_surface is not None:
@@ -4374,20 +4395,7 @@ async def proxied_tool_wrapper({params_str}):
                         if grant_binding is not None
                         else sensitive_bindings
                     ),
-                    subject_context={
-                        **(
-                            {"upstream_identity": snapshot.identity} if snapshot else {}
-                        ),
-                        "api_key_id": user_context.api_key_id,
-                        "flow_id": getattr(user_context, "flow_id", None),
-                        "managed_agent_id": getattr(
-                            user_context, "managed_agent_id", None
-                        ),
-                        "runtime_session_id": user_context.runtime_session_id,
-                        "runtime_principal_type": user_context.runtime_principal_type,
-                        "runtime_principal_id": user_context.runtime_principal_id,
-                        "runtime_principal_name": user_context.runtime_principal_name,
-                    },
+                    subject_context=subject_context,
                     correlation_id=correlation_id,
                     extra_details={
                         **set_details,
@@ -4654,6 +4662,38 @@ async def proxied_tool_wrapper({params_str}):
             # Builtin tool - call with original name
             logger.info(f"Calling builtin tool: {name}")
 
+        # A person can correct this call while it is held. Say who made it, so
+        # that a corrected one can be judged and sent as this caller's call.
+        held = (
+            approval_edit.HeldCall(
+                tool_name=client_tool_name,
+                tool_source="mcp" if is_proxied else "builtin",
+                arguments=dict(arguments),
+                declared=_declared_arguments(available_tools, client_tool_name),
+                binding={
+                    "via": approval_edit.VIA_MCP,
+                    "tool_source": "mcp" if is_proxied else "builtin",
+                    "server_id": str(snapshot.client_config["server_id"])
+                    if snapshot
+                    else None,
+                    "server_name": scope_server_name,
+                    "upstream_name": snapshot.upstream_name if snapshot else None,
+                    "user_id": user_context.user_id,
+                    "subject": subject_context,
+                    **({"grant": grant_binding} if grant_binding is not None else {}),
+                },
+            )
+            if _code_child is None
+            and getattr(caller, "code_mode", False) is not True
+            and user_context.tool_surface is None
+            and upstream_arguments is None
+            and not lifted_item_args
+            and approval_edit.changed_run.get() is None
+            and not _bypass_approval_var.get(False)
+            else None
+        )
+        held_token = approval_edit.held_call.set(held)
+
         # Call parent
         import time
 
@@ -4673,7 +4713,11 @@ async def proxied_tool_wrapper({params_str}):
                 )
             finally:
                 _builtin_approval_var.reset(builtin_token)
-            if sensitive_config is not None:
+            if held is not None and held.approved_request_id:
+                # Nothing ran. The corrected call follows below, with the
+                # checks, the audit row and the activity row of its own.
+                pass
+            elif sensitive_config is not None:
                 result = await self._enforce_sensitive_result_policy(
                     user_context,
                     config=sensitive_config,
@@ -4687,7 +4731,7 @@ async def proxied_tool_wrapper({params_str}):
                 )
             # Intermediate results need mandatory policy evaluation above, but
             # never speculative classification for a later model request.
-            if _code_child is None:
+            if _code_child is None and not (held and held.approved_request_id):
                 await _preclassify_tool_result(user_context.account_id, result)
         except asyncio.CancelledError:
             exec_status = "cancelled"
@@ -4699,6 +4743,8 @@ async def proxied_tool_wrapper({params_str}):
             raise
         finally:
             mcp_approval_outcomes.reset(approval_token)
+            approval_edit.held_call.reset(held_token)
+            replaced = bool(held and held.approved_request_id)
             if translation_token is not None:
                 _is_proxy_translation_var.reset(translation_token)
             elapsed_ms = int((time.monotonic() - start_time) * 1000)
@@ -4738,7 +4784,7 @@ async def proxied_tool_wrapper({params_str}):
                     audit_service = get_audit_service()
                 else:
                     audit_service = plugin_manager.get_service("audit_service")
-                if audit_service:
+                if audit_service and not replaced:
                     audit_scope = StorageScope(
                         target="tool.args",
                         tool_name=client_tool_name,
@@ -4822,7 +4868,7 @@ async def proxied_tool_wrapper({params_str}):
             # An un-stamped error result means the handler ran and failed
             # (FastMCP turning a raise into is_error); that is failed, not
             # refused. Refused is only the stamped and _refuse paths.
-            if user_context is not None:
+            if user_context is not None and not replaced:
                 result_error_text = _tool_result_error_text(result)
                 if exec_status == "cancelled":
                     activity_status = "cancelled"
@@ -4890,17 +4936,20 @@ async def proxied_tool_wrapper({params_str}):
             try:
                 from preloop.services.otel_export import emit_tool_call
 
-                emit_tool_call(
-                    tool_name=client_tool_name,
-                    runtime_session_id=await otlp_tool_session_id(user_context),
-                    account_id=user_context.account_id,
-                    status=exec_status,
-                    duration_ms=elapsed_ms,
-                    server_name=scope_server_name,
-                )
+                if not replaced:
+                    emit_tool_call(
+                        tool_name=client_tool_name,
+                        runtime_session_id=await otlp_tool_session_id(user_context),
+                        account_id=user_context.account_id,
+                        status=exec_status,
+                        duration_ms=elapsed_ms,
+                        server_name=scope_server_name,
+                    )
             except Exception:
                 logger.debug("OTLP tool export failed", exc_info=True)
 
+        if held is not None and held.approved_request_id:
+            result = await self._answer_with_changed_call(held.approved_request_id)
         return _with_approval_outcomes(
             result, outcomes, set_builtin=builtin_approval is not None
         )
@@ -4936,6 +4985,9 @@ async def proxied_tool_wrapper({params_str}):
         """
         execution_id = getattr(user_context, "flow_execution_id", None)
         if not execution_id or name == "get_approval_status":
+            return None
+        if approval_edit.changed_run.get() is not None:
+            # This is the approved call itself, on its way.
             return None
         from preloop.services import chain_replay
 
@@ -4991,36 +5043,38 @@ async def proxied_tool_wrapper({params_str}):
                 for call in work.approvals
                 if call.request_id == decision.request_id
             )
-            try:
-                audit_fields = await asyncio.to_thread(
-                    self._audit_refused_tool_call,
-                    user_context,
-                    client_tool_name=name,
-                    arguments=approved.arguments,
-                    reason=decision.message,
-                    correlation_id=correlation_id,
-                    audit_result=AUDIT_TOOL_CALL_EXECUTED,
-                    error_code=None,
-                    server_name=server_name,
-                )
-                await asyncio.to_thread(
-                    self._persist_tool_call_activity,
-                    user_context,
-                    tool_name=name,
-                    client_tool_name=name,
-                    server_name=server_name,
-                    status=TOOL_CALL_STATUS_SUCCEEDED,
-                    summary=None,
-                    audit_fields=audit_fields,
-                    arguments=approved.arguments,
-                    correlation_id=correlation_id,
-                )
-            except Exception as exc:
-                # The call ran. A missing timeline row must not report it as
-                # denied, or the agent would try again.
-                logger.error(
-                    "Could not record the approved call: %s", type(exc).__name__
-                )
+            # A corrected call was sent as a new call, with rows of its own.
+            if not approved.changed:
+                try:
+                    audit_fields = await asyncio.to_thread(
+                        self._audit_refused_tool_call,
+                        user_context,
+                        client_tool_name=name,
+                        arguments=approved.arguments,
+                        reason=decision.message,
+                        correlation_id=correlation_id,
+                        audit_result=AUDIT_TOOL_CALL_EXECUTED,
+                        error_code=None,
+                        server_name=server_name,
+                    )
+                    await asyncio.to_thread(
+                        self._persist_tool_call_activity,
+                        user_context,
+                        tool_name=name,
+                        client_tool_name=name,
+                        server_name=server_name,
+                        status=TOOL_CALL_STATUS_SUCCEEDED,
+                        summary=None,
+                        audit_fields=audit_fields,
+                        arguments=approved.arguments,
+                        correlation_id=correlation_id,
+                    )
+                except Exception as exc:
+                    # The call ran. A missing timeline row must not report it as
+                    # denied, or the agent would try again.
+                    logger.error(
+                        "Could not record the approved call: %s", type(exc).__name__
+                    )
         else:
             await refuse(decision.message)
         text = f"{decision.message}\n\nResult: {json.dumps(stored, default=str)}"
@@ -5031,6 +5085,136 @@ async def proxied_tool_wrapper({params_str}):
                 {"result": text} if getattr(tool, "output_schema", None) else None
             ),
         )
+
+    async def _answer_with_changed_call(self, request_id: str) -> ToolResult:
+        """Run the corrected version of a held call and return its result.
+
+        Args:
+            request_id: The approved request with the corrected arguments.
+
+        Returns:
+            The result of the corrected call, after a sentence that says what
+            a person changed.
+        """
+        response = await self._run_approved_call(request_id)
+        note = str(response.get("argument_changes_note") or "")
+        stored = response.get("tool_result")
+        if isinstance(stored, dict) and isinstance(stored.get("content"), list):
+            # Read as blocks first: ToolResult writes plain dicts out as JSON text.
+            blocks = _CONTENT_BLOCKS.validate_python(stored["content"])
+            return ToolResult(
+                content=[
+                    *([TextContent(type="text", text=note)] if note else []),
+                    *blocks,
+                ],
+                structured_content=stored.get("structured_content"),
+                meta=stored.get("meta"),
+                is_error=bool(stored.get("is_error")),
+            )
+        if stored is not None:
+            text = json.dumps(stored, default=str)
+            return ToolResult(
+                content=[TextContent(type="text", text=f"{note}\n{text}")]
+            )
+        reason = (
+            response.get("tool_execution_error")
+            or response.get("message")
+            or response.get("error")
+        )
+        if response.get("status") == "executing":
+            reason = (
+                "The changed call is running. Call get_approval_status with "
+                f"request_id {request_id} for its result."
+            )
+        return _tool_error_result(
+            f"{note}\n{reason or 'The changed call did not run.'}".strip()
+        )
+
+    async def run_changed_call(self, request_id: uuid.UUID) -> ToolResult:
+        """Send a corrected call as a new call by the present caller.
+
+        The caller of the status tool has claimed the request, so this happens
+        once. Nothing is skipped: the emergency stop, the credential, the tool
+        list, sensitive data and access rules all see the corrected arguments.
+        The approval only answers the gate of its own route, and only for the
+        server and the upstream identity it was given for.
+
+        Args:
+            request_id: The approved and claimed request.
+
+        Returns:
+            The result, or an error result when a check refuses the call.
+        """
+        from preloop.models.crud.approval_request import get_approval_request_async
+        from preloop.models.db.session import get_async_db_session
+
+        async with get_async_db_session() as db:
+            request = await get_approval_request_async(db, request_id=request_id)
+            if request is None:
+                return _tool_error_result("Access denied: the approval is gone")
+            refusal = await approval_edit.run_refusal(db, request)
+            binding = dict(request.edit_binding or {})
+            name = str(request.tool_name)
+            arguments = {
+                key: value
+                for key, value in approval_edit.current_arguments(request).items()
+                if value is not None
+            }
+            identity = (request.rule_context or {}).get("upstream_identity")
+            reasoning = request.agent_reasoning
+        caller = self._get_current_user_context()
+        if refusal is None and binding.get("via") != approval_edit.VIA_MCP:
+            refusal = "Access denied: the agent runs this call itself"
+        if refusal is None and getattr(caller, "code_mode", False) is True:
+            refusal = "Access denied: Code Mode cannot run a changed call"
+        if refusal is not None:
+            await asyncio.to_thread(
+                self._record_attributed_refusal,
+                name,
+                arguments,
+                refusal,
+                server_name=binding.get("server_name"),
+            )
+            return _tool_error_result(refusal)
+        source = str(binding.get("tool_source"))
+
+        async def send() -> ToolResult:
+            for var in (
+                _approved_answer_var,
+                _approved_comment_var,
+                _approved_id_var,
+                _builtin_approval_var,
+                _rule_workflow_id_var,
+                _rule_context_var,
+                _grant_dispatch_var,
+                _grant_binding_var,
+                approval_edit.held_call,
+                mcp_approval_outcomes,
+            ):
+                var.set(None)
+            _bypass_approval_var.set(False)
+            _is_proxy_translation_var.set(False)
+            _approved_identity.set(identity)
+            _approved_mcp_route.set(
+                (str(binding["server_id"]), binding.get("upstream_name"))
+                if source == "mcp"
+                else None
+            )
+            approval_edit.changed_run.set(
+                approval_edit.ChangedRun(request_id, name, source, dict(arguments))
+            )
+            call = {
+                **arguments,
+                **({"justification": reasoning} if reasoning else {}),
+            }
+            if getattr(caller, "discovery_mode", False) is True:
+                return await self.call_tool(
+                    "call_tool", {"name": name, "arguments": call}
+                )
+            return await self.call_tool(name, call)
+
+        # A task has a context of its own, so none of the above leaks back.
+        return await asyncio.create_task(send())
 
     async def _run_approved_call(self, request_id: str) -> dict[str, Any]:
         """Run an approved call through the one path that runs it only once.

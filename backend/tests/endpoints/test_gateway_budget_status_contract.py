@@ -476,9 +476,7 @@ def test_every_status_of_a_meter_refusal_is_in_the_shape_of_the_route(
     monkeypatch.setattr(
         manager,
         "get_service",
-        lambda name: (
-            _UnbookableRequest() if name == "hosted_spend" else original(name)
-        ),
+        lambda name: _UnbookableRequest() if name == "hosted_spend" else original(name),
     )
     with patch(COMPLETION) as upstream:
         response = ROUTERS[router](app, client, db_session, test_user, stream=False)

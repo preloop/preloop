@@ -10,6 +10,8 @@ import {
 } from '../approval-hold';
 import type { InboxRow } from '../console-inbox-item';
 import { deliberatePressesOnly } from '../utils/deliberate-press';
+import { opensFirst } from '../utils/extension-risk';
+import { stepOf } from '../utils/extension-step';
 import './hold-countdown';
 
 /** A press this soon after rows moved was aimed at what stood there before. */
@@ -33,6 +35,10 @@ export class InboxExtensionStep extends LitElement {
   /** Why the last try did not count. */
   @property() problem = '';
   @property({ type: Boolean }) busy = false;
+  /** Offer to open the row in place of Approve. */
+  @property({ type: Boolean }) look = false;
+  /** Only Deny: these are opened one by one before they are approved. */
+  @property({ type: Boolean }) denyOnly = false;
   /** When rows last moved, so a press aimed at another row is not one here. */
   @property({ attribute: false }) movedAt = -Infinity;
   private moved = false;
@@ -132,16 +138,31 @@ export class InboxExtensionStep extends LitElement {
         ?disabled=${this.busy}
         @click=${() => this.decide(false)}
         >Deny${many}</sl-button
-      ><sl-button
-        size="small"
-        variant="success"
-        data-approve
-        aria-label=${`${many ? `Approve${many}` : 'Approve this version'}: ${about}`}
-        ?loading=${this.busy}
-        ?disabled=${this.busy}
-        @click=${() => this.decide(true)}
-        >${many ? `Approve${many}` : 'Approve this version'}</sl-button
-      >${problem ? html`<div role="alert">${problem}</div>` : nothing}`;
+      >${this.denyOnly ? nothing : this.look ? this.renderLook() : this.renderApprove(many)}${problem ? html`<div role="alert">${problem}</div>` : nothing}`;
+  }
+
+  private renderLook(): unknown {
+    return html`<sl-button
+      size="small"
+      data-look
+      aria-label=${`Review: ${this.about}`}
+      @click=${() => this.dispatchEvent(new CustomEvent('inbox-extension-look', { bubbles: true, composed: true }))}
+      >Review</sl-button
+    >`;
+  }
+
+  private renderApprove(many: string): unknown {
+    const { about } = this;
+    return html`<sl-button
+      size="small"
+      variant=${this.rows.some((row) => opensFirst(row) || stepOf(row) === 'confirm') ? 'default' : 'success'}
+      data-approve
+      aria-label=${`${many ? `Approve${many}` : 'Approve this version'}: ${about}`}
+      ?loading=${this.busy}
+      ?disabled=${this.busy}
+      @click=${() => this.decide(true)}
+      >${many ? `Approve${many}` : 'Approve this version'}</sl-button
+    >`;
   }
 }
 

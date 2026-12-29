@@ -1,5 +1,6 @@
 import { visibleLine, visibleText } from '../../utils/visible-text';
 import { calledTool, callLabel } from '../../utils/tool-label';
+import { changedLine } from '../../components/argument-changes';
 import '../../components/conversation-activity';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { consoleHref } from '../../console-route-aliases';
@@ -70,6 +71,7 @@ import {
   denyConfirmation,
   isApprovalQuestion,
   isDecidableRequest,
+  hasChangedArguments,
   requestNeedsForm,
 } from '../../actions/approval-actions';
 import { intersectActions, offersAction } from '../../actions/registry';
@@ -846,14 +848,17 @@ export class ApprovalsView extends AuthedElement {
    * `request_approval` is the same: the decision is the filled-in form, and
    * the per-row checkbox already refuses it. Selecting it here would only
    * strip Approve from the bulk bar and let bulk Deny deny the form as a
-   * side effect. Anything already resolved or timed out has nothing left to
+   * side effect. A call that an approver changed is read on its own page first.
+   * Anything already resolved or timed out has nothing left to
    * decide. Handing only these to the controller means a row that expires
    * while the page is open drops out of the selection by itself.
    */
   private get selectableRequests(): ApprovalRequest[] {
     return this.waitingRequests.filter(
       (request) =>
-        isDecidableRequest(request, this.nowMs) && !requestNeedsForm(request)
+        isDecidableRequest(request, this.nowMs) &&
+        !requestNeedsForm(request) &&
+        !hasChangedArguments(request)
     );
   }
 
@@ -1683,7 +1688,9 @@ export class ApprovalsView extends AuthedElement {
     if (!this.ensureStillWaiting(request)) return;
     this.decidingId = request.id;
     try {
-      const updated = await approveRequest(request.id);
+      const updated = await approveRequest(request.id, {
+        arguments_version: request.arguments_version,
+      });
       const outcome = decisionOutcome('approved', updated);
       this.applyResolution(request.id, outcome);
       showToast(
@@ -1818,7 +1825,13 @@ export class ApprovalsView extends AuthedElement {
   ): Promise<BulkResult<T>> {
     const response = await decideApprovalsBatch(
       items.map((item) => item.id),
-      approved
+      approved,
+      undefined,
+      Object.fromEntries(
+        this.approvalRequests
+          .filter(({ id }) => items.some((item) => item.id === id))
+          .map((request) => [request.id, request.arguments_version])
+      )
     );
     const byId = new Map(
       (response?.results ?? []).map((result) => [result.id, result])
@@ -2524,6 +2537,13 @@ export class ApprovalsView extends AuthedElement {
                   : ''
               }
             </div>
+            ${
+              hasChangedArguments(request)
+                ? html`<small class="changed-line"
+                    >${changedLine(request.argument_changes, request.argument_history)}</small
+                  >`
+                : nothing
+            }
             ${ruleAction?.reason ? html`<small>${ruleAction.reason}</small>` : nothing}
             ${
               request.execution_notice

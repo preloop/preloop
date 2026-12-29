@@ -3158,7 +3158,11 @@ export interface AnswerFieldError {
  * The question fields are optional so older backends that omit them degrade to
  * the plain approve/decline UI.
  */
-export interface ApprovalRequest {
+export interface ApprovalRequest extends ChangedArguments {
+  /** An approver can change the arguments before approving. */
+  can_edit_arguments?: boolean;
+  /** Why the arguments cannot be changed. */
+  edit_refusal?: string | null;
   chat_delivery_status?: 'sent' | 'failed' | 'late' | null;
   /** The signed-in user's own vote, when they cast one. With several
       approvers a Deny or a dismissed question can be one vote of many, so
@@ -3464,6 +3468,50 @@ export interface ApprovalDecisionOptions {
    * which is also what a server without continuation plans expects.
    */
   continue_with?: { action: string; session_id?: string | null } | null;
+  /** The version of the arguments on screen, so no unseen change is approved. */
+  arguments_version?: number | null;
+  /** Approve with changes: the new values, and the arguments to leave out. */
+  edited_arguments?: Record<string, unknown> | null;
+  removed_arguments?: string[] | null;
+}
+
+/** One argument a person changed before approving a call. */
+export interface ArgumentChange {
+  name: string;
+  before?: unknown;
+  after?: unknown;
+  added?: boolean;
+  removed?: boolean;
+}
+
+/** One correction of a held call. */
+export interface ArgumentEdit {
+  version: number;
+  at?: string | null;
+  by?: string | null;
+  by_name?: string | null;
+  channel?: string | null;
+  /** The rules ask other people about the changed call. */
+  sent_to_other_approvers?: boolean;
+  changes: ArgumentChange[];
+}
+
+/** How a call differs from the one its agent sent. */
+export interface ChangedArguments {
+  arguments_version?: number;
+  argument_changes?: ArgumentChange[];
+  argument_history?: ArgumentEdit[];
+}
+
+/** The arguments of a waiting call, as an approver can change them. */
+export interface ApprovalEditForm {
+  request_id: string;
+  arguments_version: number;
+  arguments: Record<string, unknown>;
+  schema: Record<string, unknown>;
+  /** Arguments that stay as they are, with the reason. */
+  fixed?: Record<string, string>;
+  changes?: ArgumentChange[];
 }
 
 /**
