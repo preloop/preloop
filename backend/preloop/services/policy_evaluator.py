@@ -910,7 +910,11 @@ def _evaluate_rule_candidates(
                         "error": str(e),
                     }
                 )
-            error_desc = f"Rule evaluation error: {e} (failing closed)"
+            error_desc = (
+                "Rule evaluation error: private arguments withheld (failing closed)"
+                if "_condition_arguments" in context
+                else f"Rule evaluation error: {e} (failing closed)"
+            )
             if record and not (defer_scoped_audit and action != "deny"):
                 _log_policy_decision_async(
                     account_id=account_id,
@@ -1190,7 +1194,11 @@ def _evaluate_loaded_access_rules(
                 and action != "deny"
             ):
                 return keep_scoped(scoped_decision, behavior)
-            error_desc = f"Rule evaluation error: {e} (failing closed)"
+            error_desc = (
+                "Rule evaluation error: private arguments withheld (failing closed)"
+                if "_condition_arguments" in context
+                else f"Rule evaluation error: {e} (failing closed)"
+            )
             if record:
                 _log_policy_decision_async(
                     account_id=account_id,
@@ -1821,6 +1829,7 @@ def _evaluate_rule_condition(
     Returns:
         True if condition matches, False otherwise.
     """
+    tool_args = context.get("_condition_arguments", tool_args)
     if not expression:
         # No expression means always match (catch-all rule)
         return True
@@ -2314,6 +2323,7 @@ async def evaluate_policy_async(
     server_label: Optional[str] = None,
     native_check_tool_source: Optional[str] = None,
     server_args: Optional[Dict[str, Any]] = None,
+    condition_arguments: Optional[Dict[str, Any]] = None,
 ) -> PolicyDecision:
     """Async version of evaluate_policy.
 
@@ -2327,6 +2337,9 @@ async def evaluate_policy_async(
     rules) is then recorded as allow, with the evaluated result in
     details. Callers that still create an approval leave it unset, so
     that row stays require_approval. The returned decision is unchanged.
+
+    ``condition_arguments`` is a transient view for conditions only. Audit and
+    registry requests always receive the original tool arguments.
 
     ``server_args`` repeats the fields of ``tool_args`` the server stamped, so
     an approval the tool registry raises here keeps them apart from what the
@@ -2478,10 +2491,14 @@ async def evaluate_policy_async(
                 "runtime_principal_name"
             ),
         }
+        if condition_arguments is not None:
+            context["_condition_arguments"] = condition_arguments
         route = inspection_input(tool_config, mcp_server_id, upstream_name)
         profile = await db.run_sync(route_profile, account_id, route) if route else None
         binding = (
-            await asyncio.to_thread(inspect_arguments, profile, tool_args)
+            await asyncio.to_thread(
+                inspect_arguments, profile, condition_arguments or tool_args
+            )
             if profile
             else None
         )

@@ -375,6 +375,19 @@ describe('live redaction', () => {
     }
   });
 
+  it('keeps destinations only for live result redaction', () => {
+    const block = stored(['tool.result'], true);
+    const routes = [{ server: 'records', tool: 'send', arguments: ['email'] }];
+    redactRule(block).restore_to = routes;
+    const form = blockToForm(block);
+    expect(form.restoreTo).to.deep.equal(routes);
+    expect(formToBlock(form, block)).to.deep.equal(block);
+    form.redactLive = false;
+    expect(redactRule(formToBlock(form, block))).not.to.have.property(
+      'restore_to'
+    );
+  });
+
   it('turns off without touching the hand-written rule', () => {
     const block = stored(['tool.args'], true);
     const form = blockToForm(block);

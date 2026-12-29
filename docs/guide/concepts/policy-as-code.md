@@ -194,6 +194,13 @@ Tool conditions do not accept `redact`. A `sensitive_data` rule does:
 `notify`, `deny`, `require_approval` or `redact`, with optional
 `redact_upstream`. See [Redaction](../../security/redaction.md).
 
+Live email and phone result redaction can opt into `restore_to` with exact
+server, tool and argument paths. The optional account setting
+`sensitive_data.placeholder_ttl_seconds` accepts 1 through 86400 seconds
+and defaults to 3600. The lifetime starts at first issue. A pending approval
+reserves the value for that call only, up to its own deadline.
+See [sending mail with a hidden address](../sensitive-data.md#actions-and-upstream-behavior).
+
 ### `defaults`
 
 | Field | Type | Default | Description |

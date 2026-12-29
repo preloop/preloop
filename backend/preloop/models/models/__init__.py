@@ -16,6 +16,7 @@ from .agent_hold import AgentHold
 from .agent_settings import AgentSettings
 from .agent_reservation import AgentReservation
 from .api_key import ApiKey
+from .tool_placeholder import ToolPlaceholder
 from .refused_credential import RefusedCredential
 from .gateway_subject import GatewaySubject
 from .telemetry_ingest import TelemetryIngestDedup, TelemetryMetricSeries
@@ -608,6 +609,7 @@ __all__ = [
     "ToolSet",
     "ToolSetMember",
     "ToolSetRule",
+    "ToolPlaceholder",
     "OAuthMCPAccessToken",
     "OAuthMCPRefreshToken",
     "ReadinessCursor",

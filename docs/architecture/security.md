@@ -372,6 +372,34 @@ rather than erase machine markers and turn a CI key into an owner key.
 
 ## Redaction Policy
 
+[Reversible tool placeholders](../guide/sensitive-data.md#actions-and-upstream-behavior)
+use the credential store's Fernet encryption in PostgreSQL. All replicas
+must share its key. A purpose-specific HMAC key protects lookup fingerprints.
+A mapping binds a random 128-bit handle to the account, caller, credential
+and any authenticated session or flow. OAuth access and refresh tokens
+inherit the authorization code's identifier. Rotation preserves that family.
+A legacy token with no recorded family is isolated by its own token id.
+Its first rotation starts a new family and requires another lookup.
+
+The gateway compares the issuing tool's applicable rules and detector
+settings with their saved digest. Replaying a historical result under new
+controls would require retaining the entire result, so a mismatch fails
+closed. Delivery checks the original allowed destinations, current argument
+rules, schema and approval binding. Unrelated policy edits can leave a handle
+usable. Reuse never extends the one-hour default. After that lifetime only
+the original approved call can use its reservation until its deadline.
+
+The approval sweep deletes expired ciphertext. Deleting a member, account
+or key cascades to its mappings. Credential revocation also removes mappings.
+They are excluded from exports and search. Legal hold and retention apply
+to the redacted records. Database backups may retain ciphertext until
+backup expiry. Restoring a backup does not reset absolute deadlines.
+
+Apply the additive migration before upgrading the gateway. Keep the option
+off until all replicas recognize the handle syntax. A replica using the
+previous local store refuses unfamiliar handles, as does a new replica
+receiving a worker-local handle. Repeat the lookup after the rollout.
+
 Preloop redacts sensitive data before logging, persisting to audit surfaces, or sending notifications. The centralized redaction module (`preloop.utils.redaction`) provides:
 
 - **`redact_dict(data)`**: Recursively replaces values for sensitive field names (e.g. `password`, `api_key`, `token`, `secret`, `credential`) with `***REDACTED***`.

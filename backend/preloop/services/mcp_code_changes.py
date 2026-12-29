@@ -43,6 +43,7 @@ class FrozenCall(BaseModel, frozen=True, extra="forbid"):
     version_field: str
     schema_digest: str
     identity_revision: str | None = None
+    restorations: tuple[str, ...] = ()
 
     @classmethod
     def from_entry(
@@ -73,6 +74,7 @@ class FrozenCall(BaseModel, frozen=True, extra="forbid"):
             server_id=entry.server_id,
             upstream=entry.upstream,
             identity_revision=entry.identity_revision,
+            restorations=entry.restorations,
             arguments=json.loads(encoded),
             version_field=version_field,
             schema_digest=sha256(_canonical(schema).encode()).hexdigest(),
@@ -80,9 +82,12 @@ class FrozenCall(BaseModel, frozen=True, extra="forbid"):
 
     def preview(self) -> dict[str, Any]:
         """Return the reviewable inputs without internal routing metadata."""
-        return self.model_dump(
-            exclude={"schema_digest", "upstream", "identity_revision"}
+        preview = self.model_dump(
+            exclude={"schema_digest", "upstream", "identity_revision", "restorations"}
         ) | {"arguments": redact_dict(self.arguments)}
+        if self.restorations:
+            preview["restore_before_sending"] = list(self.restorations)
+        return preview
 
 
 class Changes:
@@ -189,6 +194,17 @@ class Changes:
             raise CodeWorkerError("expired")
         if decision != "approved":
             raise PermissionError
+
+        from preloop.services.sensitive_data.placeholders import approved_code_review
+
+        token = approved_code_review.set("code:" + digest)
+        try:
+            return await self._apply_review(calls, digest)
+        finally:
+            approved_code_review.reset(token)
+
+    async def _apply_review(self, calls: list[FrozenCall], digest: str) -> object:
+        from preloop.services import mcp_code_trace as traces
 
         # A known denial anywhere blocks the whole batch. Never reuse
         # preflight results for dispatch because permissions can still change.

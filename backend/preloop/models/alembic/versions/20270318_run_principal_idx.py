@@ -6,7 +6,7 @@ from alembic import op
 from preloop.models.concurrent_index_ddl import concurrent_index_ddl
 
 revision = "20270318_run_principal_idx"
-down_revision = "20270317_connection_note"
+down_revision = "20270318_tool_placeholder"
 branch_labels = None
 depends_on = None
 

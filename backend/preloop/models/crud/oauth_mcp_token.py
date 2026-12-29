@@ -6,6 +6,7 @@ import time
 from typing import Any, Optional
 from uuid import UUID
 
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -13,6 +14,42 @@ from preloop.models import models
 OAuthMCPAccessToken = models.OAuthMCPAccessToken
 OAuthMCPAuthorizationCode = models.OAuthMCPAuthorizationCode
 OAuthMCPRefreshToken = models.OAuthMCPRefreshToken
+
+
+def _revoke_family(
+    db: Session,
+    grant: OAuthMCPAccessToken | OAuthMCPRefreshToken,
+    *,
+    commit: bool = True,
+) -> None:
+    """Serialize explicit revocation with rotation, including earlier access tokens."""
+    db.execute(
+        select(models.Person.id)
+        .join(models.User, models.User.person_id == models.Person.id)
+        .where(
+            models.User.id == grant.user_id, models.User.account_id == grant.account_id
+        )
+        .with_for_update(of=models.Person)
+    ).all()
+    for model in (OAuthMCPRefreshToken, OAuthMCPAccessToken):
+        db.execute(
+            update(model)
+            .where(
+                model.client_id == grant.client_id,
+                model.user_id == grant.user_id,
+                model.account_id == grant.account_id,
+                model.family_id == grant.family_id,
+                model.is_revoked.is_(False),
+            )
+            .values(is_revoked=True)
+        )
+    db.execute(
+        delete(models.ToolPlaceholder).where(
+            models.ToolPlaceholder.family_id == grant.family_id
+        )
+    )
+    if commit:
+        db.commit()
 
 
 def _hash_token(token: str) -> str:
@@ -146,6 +183,7 @@ class CRUDOAuthMCPAccessToken:
         db: Session,
         *,
         token: str,
+        family_id: UUID | None = None,
         client_id: str,
         user_id: UUID,
         account_id: UUID,
@@ -159,6 +197,7 @@ class CRUDOAuthMCPAccessToken:
         """Store an access token (hashed)."""
         obj = OAuthMCPAccessToken(
             token_hash=_hash_token(token),
+            family_id=family_id,
             client_id=client_id,
             user_id=user_id,
             account_id=account_id,
@@ -185,7 +224,10 @@ class CRUDOAuthMCPAccessToken:
         )
 
     def revoke(self, db: Session, *, obj: OAuthMCPAccessToken) -> None:
-        """Revoke an access token."""
+        """Revoke the sign-in or a legacy token without a family."""
+        if isinstance(obj.family_id, UUID):
+            _revoke_family(db, obj)
+            return
         obj.is_revoked = True
         db.add(obj)
         db.commit()
@@ -243,6 +285,7 @@ class CRUDOAuthMCPRefreshToken:
         db: Session,
         *,
         token: str,
+        family_id: UUID | None = None,
         client_id: str,
         user_id: UUID,
         account_id: UUID,
@@ -255,6 +298,7 @@ class CRUDOAuthMCPRefreshToken:
         """Store a refresh token (hashed)."""
         obj = OAuthMCPRefreshToken(
             token_hash=_hash_token(token),
+            family_id=family_id,
             client_id=client_id,
             user_id=user_id,
             account_id=account_id,
@@ -283,9 +327,17 @@ class CRUDOAuthMCPRefreshToken:
         return query.first()
 
     def revoke(
-        self, db: Session, *, obj: OAuthMCPRefreshToken, commit: bool = True
+        self,
+        db: Session,
+        *,
+        obj: OAuthMCPRefreshToken,
+        commit: bool = True,
+        rotating: bool = False,
     ) -> None:
-        """Revoke a refresh token."""
+        """Rotation retires one token. Explicit revocation ends the sign-in."""
+        if not rotating and isinstance(obj.family_id, UUID):
+            _revoke_family(db, obj, commit=commit)
+            return
         obj.is_revoked = True
         db.add(obj)
         db.flush()
