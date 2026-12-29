@@ -149,6 +149,55 @@ describe('Reviewed request examples', () => {
     expect(unexpected.join(',')).to.equal('');
   });
 
+  for (const [way, redirect] of [
+    ['a local return', 'http://127.0.0.1:57666/callback'],
+    ['a pasted code', 'urn:ietf:wg:oauth:2.0:oob'],
+  ])
+    it(`signs the CLI in with ${way} without tool examples`, async () => {
+      history.replaceState(
+        {},
+        '',
+        `/console/authorize?client_id=cli&redirect_uri=${encodeURIComponent(redirect)}`
+      );
+      const fallback = window.fetch;
+      let allowed: RequestInit | undefined;
+      sinon.restore();
+      sinon.stub(window, 'fetch').callsFake(async (input, init = {}) => {
+        const path = String(input);
+        if (path.endsWith('/account/details'))
+          return json({ id: 'account', organization_name: 'Example Inc.' });
+        if (path.endsWith('.svg')) return new Response('<svg></svg>');
+        if (path.endsWith('/oauth-consent/review'))
+          return json({ client_name: 'Preloop CLI', handle: 'review' });
+        if (path.endsWith('/oauth-consent/allow')) {
+          allowed = init;
+          return json({ action: 'manual', code: 'SYNTHETIC-CODE' });
+        }
+        return fallback(input, init);
+      });
+      const el = await fixture(html`<oauth-consent-view></oauth-consent-view>`);
+      const root = el.shadowRoot!;
+      await waitUntil(() => root.textContent!.includes('will act as'));
+      const text = root.textContent!.replace(/\s+/g, ' ');
+      expect(text).to.contain('Member in Example Inc., with the same access');
+      expect(text).to.contain('just started this sign-in in your terminal');
+      expect(text.includes('one-time code')).to.equal(
+        redirect.startsWith('urn')
+      );
+      expect(text).not.to.match(/scope|callback|Test a call|tool set|\.\./i);
+      const button = root.querySelector<HTMLElement & { disabled: boolean }>(
+        'sl-button[variant="primary"]'
+      )!;
+      expect(button.textContent!.trim()).to.equal('Sign in');
+      await waitUntil(() => !button.disabled);
+      expect(previews.length).to.equal(0);
+      button.click();
+      await waitUntil(() => !!allowed);
+      expect(new Headers(allowed!.headers).get('X-Console-Review')).to.equal(
+        'review'
+      );
+    });
+
   for (const consent of [true, false]) {
     const page = consent ? 'consent' : 'recovery';
     async function mount(): Promise<ShadowRoot> {
