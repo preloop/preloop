@@ -4,7 +4,6 @@ import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -71,7 +70,7 @@ def test_a_route_says_yes_no_or_follows_the_account(client: TestClient) -> None:
     "method,path",
     [
         ("PUT", ACCOUNT),
-        ("PUT", f"{ROUTES}/{uuid4()}"),
+        ("PUT", f"{ROUTES}/route-id"),
         ("POST", ROUTES),
         ("POST", "/api/v1/policies/upload"),
     ],

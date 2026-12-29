@@ -9,6 +9,7 @@ import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -677,3 +678,78 @@ async def test_notices_name_the_deadline_and_the_default(world: World) -> None:
         f"If you do not answer by {row.expires_at:%H:%M} UTC, "
         "the agent goes ahead with: eu-west-1"
     ) or f"{row.expires_at:%Y-%m-%d %H:%M} UTC" in str(notice)
+
+
+@pytest.mark.parametrize("channel", ["slack", "mattermost", "teams", "webhook"])
+async def test_chat_messages_say_it_before_it_happens(
+    world: World, monkeypatch: pytest.MonkeyPatch, channel: str
+) -> None:
+    """The deadline and the option, and no markup from the agent's option."""
+    from preloop.services.event_webhooks import approval_shim, outbox
+
+    world.route(async_approval_enabled=True)
+    option = "*eu* [west](https://example.com)"
+    await world.ask(options=[option, "us-east-1"], default_option=option)
+    monkeypatch.setattr(
+        approval_shim,
+        "resolve_webhook_target",
+        lambda _: (channel, "https://chat.example.com/hook"),
+    )
+    monkeypatch.setattr(
+        approval_shim, "sync_shim_endpoint_async", AsyncMock(return_value=object())
+    )
+    queue = AsyncMock(return_value=SimpleNamespace(skipped_queue_full=False))
+    monkeypatch.setattr(outbox, "enqueue_raw_delivery_async", queue)
+    async with get_async_db_session() as db:
+        service = ApprovalService(db, "https://preloop.example.com")
+        row = await service.get_approval_request(world.row.id)
+        assert row is not None
+        assert await service.post_webhook_notification(row, row.approval_workflow)
+    message = queue.await_args.kwargs["payload"]
+    if channel == "webhook":
+        assert message["tool_args"]["default_option"] == option
+        return
+    said = json.dumps(message, ensure_ascii=False)
+    assert "If you do not answer by" in said and "the agent goes ahead with:" in said
+    after = said.split("goes ahead with:")[1][:60]
+    if channel == "slack":
+        assert "mrkdwn_in" not in said and f"{option}" in after
+    else:
+        assert "[west](" not in after
+
+
+async def test_email_and_push_say_it_before_it_happens(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same sentence in the mail, its HTML and the notification."""
+    from preloop.services.push_notifications.notification_payloads import (
+        NotificationPayloadBuilder,
+    )
+    from preloop.utils import email
+
+    world.route(async_approval_enabled=True)
+    await world.ask(options=["<b>eu</b>", "us"], default_option="<b>eu</b>")
+    notice = world.row.timeout_approval_notice
+    assert notice and notice.endswith("the agent goes ahead with: <b>eu</b>")
+    sent: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(email, "send_email", lambda *parts: sent.append(parts))
+    monkeypatch.setattr(email, "is_email_configured", lambda: True, raising=False)
+    await email.send_approval_request_email(
+        user_email="member@example.com",
+        tool_name="ask_user",
+        tool_args=world.row.tool_args,
+        approval_url="https://preloop.example.com/console/approval/1",
+        summary=ASK["question"],
+        timeout_notice=notice,
+    )
+    [(_, _, text, body)] = sent
+    assert notice in text
+    assert "goes ahead with: &lt;b&gt;eu&lt;/b&gt;" in body
+    payload = NotificationPayloadBuilder.new_approval_request(
+        request_id=str(world.row.id),
+        tool_name="ask_user",
+        tool_args=world.row.tool_args,
+        summary=ASK["question"],
+        timeout_notice=notice,
+    )
+    assert notice in json.dumps(payload, ensure_ascii=False)
