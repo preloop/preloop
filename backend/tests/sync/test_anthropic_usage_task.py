@@ -8,6 +8,7 @@ from pytest_mock import MockerFixture
 from preloop.config import settings
 from preloop.services import anthropic_usage_import
 from preloop.sync import tasks
+from tests.sync.scheduler_jobs import registered_jobs
 
 
 @pytest.fixture
@@ -75,25 +76,8 @@ async def test_unexpected_error_is_logged_not_raised(
 
 
 async def _registered_job_ids(mocker: MockerFixture, enabled: bool) -> list:
-    import asyncio
-
-    from preloop.sync.cli import scheduler_commands
-
     mocker.patch.object(settings, "anthropic_usage_sync_enabled", enabled)
-    mocker.patch.object(
-        scheduler_commands.event_bus_service, "connect", mocker.AsyncMock()
-    )
-    scheduler = MagicMock()
-    run = asyncio.create_task(
-        scheduler_commands.run_scheduler_async(scheduler, 60, MagicMock(), 1)
-    )
-    await asyncio.sleep(0.05)
-    run.cancel()
-    try:
-        await run
-    except asyncio.CancelledError:
-        pass
-    return [call.kwargs.get("id") for call in scheduler.add_job.call_args_list]
+    return list(await registered_jobs(mocker))
 
 
 @pytest.mark.asyncio

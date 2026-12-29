@@ -71,6 +71,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: cli/go.mod
+          # Our own runners keep the module directory between jobs, and tar
+          # cannot unpack the cache over the read-only files already in it.
+          cache: ${{ runner.environment == 'github-hosted' }}
           cache-dependency-path: cli/go.sum
       - name: Install browser dependencies and build the CLI
         run: |
