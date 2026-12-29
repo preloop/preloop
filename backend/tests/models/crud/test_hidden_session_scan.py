@@ -341,6 +341,9 @@ def test_the_list_does_not_read_the_receipts_of_a_large_account(
     )
     db.flush()
     db.execute(text("ANALYZE api_usage, runtime_session, flow, flow_execution"))
+    # A few thousand rows with one common flow are cheap to scan. Make the test
+    # table cost like a large one, so that the plan does not depend on its size.
+    db.execute(text("SET LOCAL enable_seqscan = off"))
 
     captured: list[tuple[str, Any]] = []
 
