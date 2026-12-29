@@ -21,6 +21,8 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
+    update,
     and_,
     cast,
     case,
@@ -787,6 +789,50 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             .on_conflict_do_nothing(
                 index_elements=["execution_id", "stage", "snapshot_id"]
             )
+        )
+
+    def gateway_routing(
+        self, db: Session, *, execution_id: str, flow_id: str, account_id: Any
+    ) -> tuple[str, dict[str, Any]] | None:
+        """Read the controller's route and cancellation state by execution id."""
+        run = models.FlowExecution
+        row = (
+            db.query(run.status, run.trigger_event_details[ROUTING_RECORD_KEY])
+            .join(models.Flow)
+            .filter(
+                run.id == execution_id,
+                run.flow_id == flow_id,
+                models.Flow.account_id == account_id,
+                ordinary_execution(),
+            )
+            .first()
+        )
+        return (row[0], row[1] or {}) if row else None
+
+    def record_gateway_fallback(
+        self, db: Session, *, execution_id: str, flow_id: str, record: dict[str, Any]
+    ) -> None:
+        """Stage a forward-only routing update with the corresponding usage row."""
+        run = models.FlowExecution
+        path = [ROUTING_RECORD_KEY, "fallback"]
+        details = run.trigger_event_details
+        # A concurrent, slower turn cannot move the conversation backwards.
+        # Patch just this key so approval and runtime metadata survive.
+        depth = func.jsonb_array_length(details[path + ["skipped"]])
+        db.execute(
+            update(run)
+            .where(
+                run.id == execution_id,
+                run.flow_id == flow_id,
+                func.coalesce(depth, 0) <= len(record["skipped"]),
+                details[path].is_distinct_from(cast(record, JSONB)),
+            )
+            .values(
+                trigger_event_details=func.jsonb_set(
+                    details, cast(path, ARRAY(Text)), cast(record, JSONB), True
+                )
+            )
+            .execution_options(synchronize_session="fetch")
         )
 
     def record_runtime_selection(

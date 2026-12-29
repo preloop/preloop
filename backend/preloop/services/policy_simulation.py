@@ -295,6 +295,37 @@ async def simulate_policy(
         if reason:
             return PolicyEvaluationResponse(decision="deny", description=reason)
 
+    if live_order and request.model_text is None:
+        from preloop.services.kill_switch import tools_halted
+
+        if await run_in_threadpool(tools_halted, db, account_id):
+            return PolicyEvaluationResponse(
+                decision="deny", description="Emergency stop blocks tool calls."
+            )
+        if server is not None:
+            from preloop.models.crud import crud_mcp_tool, crud_rest_api
+            from preloop.services.effective_access import rest_restriction
+            from preloop.services.mcp_tool_collisions import upstream_tool_name
+
+            if server.status != "active":
+                return PolicyEvaluationResponse(
+                    decision="deny", description=f"Server is {server.status}"
+                )
+            upstream = upstream_tool_name(server.tool_prefix, request.name)
+            discovered = await run_in_threadpool(
+                crud_mcp_tool.get_by_server_and_name, db, server.id, upstream
+            )
+            if discovered and discovered.shadowed:
+                return PolicyEvaluationResponse(
+                    decision="deny", description="Another tool shadows this name."
+                )
+            if server.transport == "rest-api":
+                methods = await run_in_threadpool(
+                    crud_rest_api.published_methods, db, server_ids=[server.id]
+                )
+                reason = rest_restriction(methods.get(server.id, {}), upstream)
+                if reason:
+                    return PolicyEvaluationResponse(decision="deny", description=reason)
     source = "mcp" if server is not None else request.context.get("tool_source")
     if live_order:
         if request.tool_configuration_id is not None:

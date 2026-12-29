@@ -1228,7 +1228,10 @@ class ApprovalService:
         caller = get_current_user_context()
         if (
             caller is not None
-            and getattr(caller, "runtime_principal_type", None) == "mcp_oauth"
+            and getattr(caller, "runtime_principal_type", None)
+            in (None, "user", "mcp_oauth", "api_key")
+            and not getattr(caller, "managed_agent_id", None)
+            and not getattr(caller, "flow_execution_id", None)
             and str(getattr(caller, "account_id", None)) == str(account_id)
             and getattr(caller, "user_id", None)
         ):

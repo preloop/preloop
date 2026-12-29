@@ -103,7 +103,7 @@ describe('inbox-worker', () => {
       'Which branch?\nmain or release?'
     );
     expect(reader(el)).to.equal(
-      'This worker has ended. Your answer goes to its parent, Example agent, session parent-s, which can start it again.'
+      'This worker has ended. Your answer goes to the session that started this work (Example agent), which can start it again.'
     );
     const send = $<HTMLElement & { disabled: boolean }>(el, '[data-send]')!;
     expect(send.disabled).to.equal(true);
@@ -114,7 +114,7 @@ describe('inbox-worker', () => {
     send.click();
     const { detail } = (await decided) as CustomEvent<InboxDecidedDetail>;
     expect(detail.text).to.equal(
-      'Answer sent to its parent, Example agent, session parent-s. It is a note, read at the next step of that session.'
+      'Answer sent to the session that started this work (Example agent). It is a note, read at the next step of that session.'
     );
     expect(detail.linkLabel).to.equal('Open session');
     expect(detail.href).to.contain('/parent-session');
@@ -189,7 +189,7 @@ describe('inbox-worker', () => {
     );
     const link = $<HTMLAnchorElement>(el, '[data-link=reader]')!;
     expect(link.textContent!.trim()).to.equal(
-      'its parent, conductor, Example agent, session 1a2b3c4d'
+      'the session that started this work (conductor)'
     );
     expect(link.getAttribute('href')).to.contain('/1a2b3c4d-0000');
     expect(reader(el)).not.to.contain('START.md');
@@ -201,7 +201,7 @@ describe('inbox-worker', () => {
 
   it('says how the answer will be read', async () => {
     const lead =
-      'This worker has ended. Your answer goes to its parent, Example agent, session parent-s, which can start it again.';
+      'This worker has ended. Your answer goes to the session that started this work (Example agent), which can start it again.';
     for (const [mode, queued, words] of [
       ['prompt', false, 'It starts a turn there.'],
       ['prompt', true, 'It is queued there as the next prompt.'],
@@ -242,7 +242,7 @@ describe('inbox-worker', () => {
     expect($(el, 'sl-textarea')).to.equal(null);
     expect($(el, '[data-send]')).to.equal(null);
     expect($(el, '[data-blocked]')!.textContent!.trim()).to.equal(
-      'No answer can reach its parent, Example agent, session parent-s: The session has ended.'
+      'No answer can reach the session that started this work (Example agent): The session has ended.'
     );
     expect($(el, 'code')!.textContent).to.equal('opencode --session example');
     // It can still be put away.
@@ -433,7 +433,9 @@ describe('inbox-worker', () => {
       expect(label(el)).to.equal('Send answer');
       expect($(el, '[data-ways]')).to.equal(null);
       expect(next(el)).to.equal(undefined);
-      expect(reader(el)).to.contain('Your answer goes to its parent');
+      expect(reader(el)).to.contain(
+        'Your answer goes to the session that started this work'
+      );
     });
 
     for (const [action, words] of [
@@ -728,7 +730,7 @@ describe('inbox-worker', () => {
     expect(text).to.contain('Jane Doe answered');
     expect(text).to.contain('Use main');
     expect(text).to.contain(
-      'Sent to its parent, Example agent, session parent-s'
+      'Sent to the session that started this work (Example agent)'
     );
     expect($(el, 'sl-textarea, sl-button')).to.equal(null);
   });

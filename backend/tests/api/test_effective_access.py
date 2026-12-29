@@ -1021,3 +1021,21 @@ def test_agent_governance_says_an_inherited_limit_is_hidden(
     assert admin_client.get(url).json()["tool_limit"]["sets"] == ["Lookup only"]
     assert hidden()["tool_limit"] is None
     assert hidden()["tool_limit_unknown"] is True
+
+
+def test_saved_member_preview_checks_emergency_stop(
+    admin_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """A saved caller is subject to the same emergency stop as a draft key."""
+    server = _server(db_session, test_user.account_id)
+    with patch("preloop.services.kill_switch.tools_halted", return_value=True):
+        result = _preview(
+            admin_client,
+            subject={"kind": "member", "id": str(test_user.id)},
+            tool_id=f"{server.id}/lookup",
+            arguments={},
+        )
+    assert result["outcome"] == "blocked"
+    assert "Emergency stop" in str(result["stages"])

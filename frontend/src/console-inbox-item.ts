@@ -311,7 +311,7 @@ export function decisionSentence(
     if (!notices) return 'Nothing is waiting for you.';
     parts.push('No requests need your decision.');
   }
-  return [...parts, ...say(notices, 'notice.', 'notices.')].join(' ');
+  return [...parts, ...say(notices, 'problem.', 'problems.')].join(' ');
 }
 
 /** Kinds that someone asked for and this person decides. */
@@ -457,7 +457,11 @@ function query(
 
 async function readJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const cache = currentConsoleSession()?.cache;
-  const response = await fetchWithAuth(url, { signal, passive: true });
+  const response = await fetchWithAuth(url, {
+    signal,
+    passive: true,
+    priority: url.endsWith('/inbox/home') ? 'high' : 'auto',
+  });
   if (!response.ok)
     throw Object.assign(new Error('Could not load the Inbox.'), {
       status: response.status,
@@ -525,9 +529,9 @@ export function setHomeInboxForTest(known: boolean): void {
  *
  * @returns A reader that answers null when the parts must be read apart.
  */
-export function homeInboxReader(): (
-  signal?: AbortSignal
-) => Promise<HomeInbox | null> {
+export function homeInboxReader(
+  cache?: ConsoleReadCache
+): (signal?: AbortSignal) => Promise<HomeInbox | null> {
   let controller: AbortController | undefined;
   let answer: Promise<HomeInbox | null> | undefined;
   let readers = 0;
@@ -541,7 +545,9 @@ export function homeInboxReader(): (
     if (!answer || controller?.signal.aborted) {
       controller = new AbortController();
       readers = 0;
-      answer = readHomeInbox(controller.signal);
+      answer = cache
+        ? cache.read(homeQuery, readHomeInbox, controller.signal).refresh
+        : readHomeInbox(controller.signal);
     }
     const shared = controller!;
     readers++;
@@ -554,6 +560,23 @@ export function homeInboxReader(): (
     );
     return answer;
   };
+}
+
+const homeQuery = {
+  resource: 'console.home.inbox',
+  filters: { part: 'whole' },
+};
+
+/** Start the same scoped request the strip will consume when it connects. */
+export function beginHomeInbox(
+  cache: ConsoleReadCache,
+  signal: AbortSignal
+): void {
+  if (
+    homeMissingAt === undefined ||
+    Date.now() - homeMissingAt >= HOME_RETRY_MS
+  )
+    cache.begin(homeQuery, readHomeInbox, signal);
 }
 
 async function readHomeInbox(signal: AbortSignal): Promise<HomeInbox | null> {
@@ -912,8 +935,28 @@ export async function refreshInboxCount(): Promise<number | undefined> {
  * Lower the badge and Home at once while a decision is in flight. Call the
  * returned function to settle: with `refused` the count is restored.
  */
-export function pendingDecision(): (refused: boolean) => void {
+export function pendingDecision(
+  source?: HTMLElement,
+  row?: InboxRow,
+  refresh = true
+): (refused: boolean) => void {
+  const change = (pending: boolean) =>
+    source &&
+    row &&
+    source.dispatchEvent(
+      new CustomEvent('inbox-sending', {
+        detail: { row, pending },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  change(true);
   const scope = bindCount();
+  const decision = !row || DECISION_KINDS.has(row.kind);
+  if (!decision)
+    return () => {
+      change(false);
+    };
   pendingDelta -= 1;
   if (published !== undefined) publish(published);
   let settled = false;
@@ -921,6 +964,7 @@ export function pendingDecision(): (refused: boolean) => void {
     if (settled || scope !== generation) return;
     settled = true;
     pendingDelta += 1;
+    change(false);
     if (refused) {
       if (published !== undefined) publish(published);
     } else {
@@ -934,6 +978,10 @@ export function pendingDecision(): (refused: boolean) => void {
               ? undefined
               : Math.max(0, published.decisions - 1),
         };
+      if (!refresh) {
+        if (published) publish(published);
+        return;
+      }
       boundCache?.invalidate(
         'console.inbox',
         'console.inbox.count',
@@ -1002,4 +1050,23 @@ export async function unifiedInboxChosen(
     Boolean(session?.enabled) &&
     new URLSearchParams(search).get('classic') !== '1'
   );
+}
+
+/** Return information is memory-only and scoped to the current membership. */
+export interface InboxReturn {
+  href: string;
+  id: string;
+  marker: string;
+  link: string;
+  top: number;
+  start: number;
+  expanded: string[];
+  filtersOpen: boolean;
+}
+
+export const inboxOrigins = new WeakMap<ConsoleReadCache, InboxReturn>();
+export function inboxOrigin(): string {
+  const cache = currentConsoleSession()?.cache;
+  const saved = cache && !cache.disposed ? inboxOrigins.get(cache) : undefined;
+  return saved?.link === location.href ? saved.href : '/console/inbox';
 }

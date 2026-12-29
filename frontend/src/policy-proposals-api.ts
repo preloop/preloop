@@ -92,12 +92,15 @@ export async function policyProposalPage(
     identity === getConsoleReaderIdentity() &&
     options.isCurrent?.() !== false;
   if (!isCurrent()) throw new SectionRefused();
-  const response = await fetchWithAuth(policyProposalsEndpoint + '?offset=0', {
-    passive: true,
-    cache: 'no-store',
-    ...options,
-    isCurrent,
-  });
+  const response = await fetchWithAuth(
+    policyProposalsEndpoint + '?offset=0&decidable=true',
+    {
+      passive: true,
+      cache: 'no-store',
+      ...options,
+      isCurrent,
+    }
+  );
   if ([401, 403, 404].includes(response.status)) throw new SectionRefused();
   if (!response.ok) throw new Error('Could not check rule reviews.');
   const page: unknown = await response.json();
@@ -108,6 +111,7 @@ export async function policyProposalPage(
   const pending = page.filter((row) => {
     if (
       row?.kind !== 'policy_change' ||
+      row.own_proposal ||
       !['pending', 'conflict'].includes(row.status) ||
       typeof row.id !== 'string' ||
       !row.id.trim() ||

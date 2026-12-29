@@ -418,10 +418,11 @@ describe('Rollout plan · Controls · Rules preset', () => {
     return root.querySelector('server-rule-suggestions')!.shadowRoot!;
   }
 
-  it('offers the same-mode server fallback and optional drafts without hints', async () => {
+  it('offers Ask for all, advanced rules and optional drafts without hints', async () => {
     tools.forEach((tool) => (tool.read_only_hint = null));
     await pick();
-    expect(!!button(root, 'Apply preset')).to.equal(false);
+    expect(root.textContent).to.contain('Ask for all');
+    expect(button(root, 'Apply preset')).to.exist;
     expect(root.querySelector('.rule-review a')?.getAttribute('href')).to.equal(
       '/console/tools?editor=advanced&server=records'
     );

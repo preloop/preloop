@@ -1062,6 +1062,8 @@ def _with_outcomes(
     decided = decided or decide(result["items"])
     for row in result["items"]:
         row.update(decided[row["id"]].view())
+        if not row["shared"] and not row["shadowed"] and row["name"] in caller_rules:
+            row["caller_rules"] = caller_rules[row["name"]]
     return result
 
 

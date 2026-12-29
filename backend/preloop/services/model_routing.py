@@ -31,6 +31,7 @@ from preloop.models.models.flow_execution import (
 from preloop.models.schemas.flow import (
     ModelByLabelConfig,
     ModelByLabelRule,
+    ModelFallbacks,
     ModelRoutingConfig,
     ModelRoutingRule,
 )
@@ -158,6 +159,11 @@ def validate_execution_model_credentials(
 
     result = probe_rejected_model_credentials(db, model=model)
     if result.auth_rejected:
+        record = details.get(ROUTING_RECORD_KEY) or {}
+        if record.get("fallback_ids"):
+            # Never resend the key just rejected by the admission probe.
+            record["primary_rejected"] = str(model_id)
+            return
         raise ModelCredentialsRejectedError(
             scrub_secrets(model.name) or "Model",
             result.message,
@@ -540,6 +546,127 @@ def validate_default_selection(
         raise ModelRoutingError(f"ai_model_id '{ai_model_id}' not found")
     if getattr(model, "model_kind", "llm") != "llm":
         raise ModelRoutingError("Private host profile defaults require an LLM model")
+
+
+def fallback_ids(config: Any) -> list[str]:
+    """Read the bounded list from a saved policy, never from trigger input."""
+    if not isinstance(config, dict) or "model_fallbacks" not in config:
+        return []
+    try:
+        return [
+            str(i)
+            for i in ModelFallbacks.model_validate(config["model_fallbacks"]).models
+        ]
+    except ValidationError as exc:
+        raise ModelRoutingError(f"Invalid model_fallbacks: {exc}") from exc
+
+
+def fallback_compatible(model: models.AIModel) -> bool:
+    """Require a language model with an adapter for gateway tool conversations."""
+    from preloop.services.litellm_routing import (
+        LITELLM_PROXY_PROVIDERS,
+        OPENAI_COMPATIBLE_PROVIDERS,
+        PROVIDER_PREFIX,
+    )
+    from preloop.services.model_runtime_resolver import effective_gateway_alias
+
+    provider = (model.provider_name or "").lower().strip()
+    return bool(
+        effective_gateway_alias(model)
+        and model.model_kind == "llm"
+        and (
+            model.has_api_key
+            or model.account_id is None
+            or model.endpoint_type == "runner"
+        )
+        and (
+            provider in PROVIDER_PREFIX
+            or provider in LITELLM_PROXY_PROVIDERS
+            or (provider in OPENAI_COMPATIBLE_PROVIDERS and model.api_endpoint)
+        )
+    )
+
+
+def validate_model_fallbacks(
+    db: Session,
+    config: Any,
+    *,
+    account_id: Any,
+    creator_id: Any,
+    agent_type: str | None,
+    ai_model_id: Any,
+) -> None:
+    """Validate every possible primary and fallback at create and update."""
+    ids = fallback_ids(config)
+    if not ids:
+        return
+    from preloop.services.no_progress_guard import parse_retry_config
+    from preloop.services.subscription_flow_use import flow_may_use_subscription
+
+    if (
+        config.get("execution_path") == "persistent"
+        or config.get("host_exec_profile")
+        or config.get("require_zdr")
+    ):
+        raise ModelRoutingError(
+            "Fallback models require an ephemeral flow without a pinned private route."
+        )
+    harness = _require_hosted_routing_harness(agent_type or "openhands")
+
+    def require_gateway_model(model_id: Any, agent: str) -> models.AIModel:
+        """Hosted harnesses use Chat, Responses or Gemini via Responses."""
+        from preloop.services.secret_service import (
+            ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
+        )
+
+        model = load_usable_model(
+            db, ai_model_id=model_id, agent_type=agent, account_id=account_id
+        )
+        if model.credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE:
+            raise ModelRoutingError(
+                "A Claude subscription requires Claude Code. Choose an Anthropic "
+                f"API key model for {agent}."
+            )
+        if not fallback_compatible(model):
+            raise ModelRoutingError(
+                f"Fallback models require a supported gateway model for "
+                f"{agent} ({model.provider_name})."
+            )
+        return model
+
+    selections = [(ai_model_id, harness)]
+    routing = parse_model_routing(config)
+    if routing:
+        selections.extend((rule.ai_model_id, rule.agent_type) for rule in routing.rules)
+    labels = parse_model_by_label(config)
+    if labels:
+        selections.extend(
+            (entry.ai_model_id, harness) for entry in labels.root if entry.ai_model_id
+        )
+    retry = parse_retry_config(config)
+    if retry.ai_model_id:
+        selections.append((retry.ai_model_id, harness))
+    for primary, agent in selections:
+        if not primary:
+            raise ModelRoutingError(
+                "Choose a primary AI model before adding fallback models."
+            )
+        if _model_uuid(primary) in ids:
+            raise ModelRoutingError(
+                "A fallback model cannot also be a primary, label or retry model."
+            )
+        require_gateway_model(primary, agent)
+    owner = models.Flow(account_id=account_id, created_by_user_id=creator_id)
+    for model_id in ids:
+        model = require_gateway_model(model_id, harness)
+        if model.account_id is None:
+            raise ModelRoutingError("Choose an account model as a fallback.")
+        if model.is_principal_bound_oauth and not flow_may_use_subscription(
+            db, owner, model
+        ):
+            raise ModelRoutingError(
+                "The flow owner must enable Use from my flows on the fallback subscription."
+            )
 
 
 def validate_stored_model_routing(
@@ -959,6 +1086,23 @@ def prepare_execution_routing(
     # Controller-authorized continuations keep doing already-admitted work.
     # Retry creates new work and must still test a previously rejected key.
     continuation = source_execution is not None and pin_kind == "continuation"
+    record = details.get(ROUTING_RECORD_KEY)
+    if record and MATRIX_OVERRIDES_KEY not in details and not continuation:
+        ids = fallback_ids(getattr(flow, "agent_config", None))
+        if ids:
+            record["fallback_ids"] = ids
+            prior = (
+                _persisted_routing_record(source_execution)
+                if source_execution
+                else None
+            )
+            if (
+                prior
+                and prior.get("ai_model_id") == record.get("ai_model_id")
+                and prior.get("fallback_ids") == ids
+                and prior.get("fallback", {}).get("answered")
+            ):
+                record["fallback"] = deepcopy(prior["fallback"])
     if check_credentials and not continuation:
         validate_execution_model_credentials(db, flow, details)
     validate_execution_model_principal(db, flow, details)
@@ -1224,6 +1368,8 @@ def apply_no_progress_escalation(
             agent_type=agent_type,
             account_id=getattr(flow, "account_id", None),
         )
+        record.pop("fallback", None)
+        record.pop("primary_rejected", None)
         record["ai_model_id"] = _model_uuid(ai_model_id)
         reason += " Escalated onto another model."
         if matrix is not None:

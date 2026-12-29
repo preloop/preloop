@@ -1862,7 +1862,7 @@ describe('AttentionView', () => {
           changes: [{ path: 'example', old_value: 'deny', new_value: 'allow' }],
         },
       };
-      const list = fetchStub.withArgs(url + '?offset=0');
+      const list = fetchStub.withArgs(url + '?offset=0&decidable=true');
       list.onFirstCall().resolves(json([review]));
       let release!: (response: Response) => void;
       list

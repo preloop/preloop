@@ -22,7 +22,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import aggregate_order_by, array_agg
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session, aliased, joinedload
 
 from preloop.models.crud.member_display import member_directory
 from preloop.models import models
@@ -860,6 +860,13 @@ def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, .
         vote = _decisions(account_id)
         for approval, decider, consent in db.execute(
             select(Approval, vote.c.decider, models.OwnerConsent)
+            .options(
+                joinedload(
+                    Approval.approval_workflow.and_(
+                        models.ApprovalWorkflow.account_id == account_id
+                    )
+                )
+            )
             .outerjoin(
                 models.OwnerConsent,
                 models.OwnerConsent.approval_request_id == Approval.id,

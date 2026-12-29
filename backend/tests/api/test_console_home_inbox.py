@@ -231,3 +231,10 @@ def test_home_requires_a_person(client: TestClient) -> None:
         assert client.get(HOME).status_code == client.get(INBOX).status_code == 401
     finally:
         app.dependency_overrides.update(saved)
+
+
+def test_extension_review_precedes_advisory_failures() -> None:
+    """The first Home page must include outstanding reviews before notices."""
+    from preloop.models.crud.console_inbox import PRIORITY
+
+    assert PRIORITY["limits"] < PRIORITY["discoveries"] < PRIORITY["failures"]

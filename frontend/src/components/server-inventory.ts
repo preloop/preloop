@@ -989,6 +989,8 @@ export class ServerInventory extends LitElement {
 
   private canScan(row: ServerSummary): boolean {
     return (
+      row.rest_source !== 'manual' &&
+      row.rest_source !== 'upload' &&
       row.status !== 'disabled' &&
       !signInIssue(row) &&
       this.canChange(row, 'manage_mcp_servers')
@@ -1408,7 +1410,7 @@ export class ServerInventory extends LitElement {
                 : root + '?editor=advanced' + (row ? '&server=' + row.id : '')
             );
           else if (action.startsWith('/')) Router.go(action);
-          else if (['import', 'export', 'agent'].includes(action))
+          else if (['import', 'export', 'agent', 'code-reads'].includes(action))
             this.toolsAction(action);
           else if (row) void this.act(row, action);
         }}
@@ -1418,7 +1420,9 @@ export class ServerInventory extends LitElement {
             ? html` ${this.canScan(row) ? html`<sl-menu-item value="scan">Scan tools</sl-menu-item>` : nothing}
               ${
                 this.canChange(row, 'edit_mcp_servers')
-                  ? html`<sl-menu-item value="edit">Edit server</sl-menu-item>
+                  ? html`<sl-menu-item value="edit"
+                        >${row.rest_source === 'manual' ? 'Edit operations' : row.rest_source === 'upload' ? 'Upload a newer document' : 'Edit server'}</sl-menu-item
+                      >
                       <sl-menu-item value="toggle"
                         >${row.status === 'disabled' ? 'Enable' : 'Disable'}
                         server</sl-menu-item
@@ -1441,6 +1445,7 @@ export class ServerInventory extends LitElement {
         }
         ${this.list ? nothing : html`<sl-menu-item value="agent">Connect an agent</sl-menu-item>`}
         ${this.list ? nothing : html`<sl-menu-item value="setup">Connection setup</sl-menu-item>`}
+        ${this.can('manage_tools') ? html`<sl-menu-item data-code-reads value="code-reads">Code Mode reads</sl-menu-item>` : nothing}
         <sl-menu-item value="advanced"
           >What you can call, bulk actions and usage</sl-menu-item
         >

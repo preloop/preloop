@@ -148,7 +148,7 @@ describe('Pending rule reviews in the new Inbox', () => {
     const view = await inbox();
     // The review may be on show before the count reply is in.
     await waitUntil(() => link(view) && view['counts']);
-    expect(reads).to.eql(['?offset=0']);
+    expect(reads).to.eql(['?offset=0&decidable=true']);
     expect(link(view)!.getAttribute('href')).to.equal(
       '/console/rules?proposal=change%20%26%20one'
     );
@@ -226,7 +226,7 @@ describe('Pending rule reviews in the new Inbox', () => {
         view.shadowRoot!.querySelector('article') &&
         host.shadowRoot!.querySelector('article')
     );
-    expect(reads).to.eql(['?offset=0']);
+    expect(reads).to.eql(['?offset=0&decidable=true']);
     release(
       Response.json(Array.from({ length: 50 }, (_, i) => review('change-' + i)))
     );
@@ -352,7 +352,10 @@ describe('Pending rule reviews in the new Inbox', () => {
       answer = () => Response.json([]);
       await clock.tickAsync(3600000);
       expect(link(host)).to.be.null;
-      expect(reads).to.eql(['?offset=0', '?offset=0']);
+      expect(reads).to.eql([
+        '?offset=0&decidable=true',
+        '?offset=0&decidable=true',
+      ]);
     } finally {
       clock.restore();
     }

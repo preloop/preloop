@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allows it. Quorum, AI and external routes and answer forms still need a person.
   See [Questions with a default answer](docs/guide/approvals/timeout-decisions.md#questions-with-a-default-answer).
 
+- **Choose which tools Code Mode can read.** Tool managers can select reads
+  from Tools in either console. Account reads start off, including built-ins.
+  Operator lists take precedence. Read scripts can make up to 80 calls in
+  45 seconds, with up to four independent reads in flight. Saved read flows
+  with old limits need a new review. See [Code Mode](docs/mcp-code-worker.md).
+
 - **Tools > Note for agents** holds a short plain-text note that every MCP
   client gets when it connects to the account, for example which services hold
   meeting notes. It is sent as the MCP server `instructions` on the main, tool
@@ -410,6 +416,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allowance for built-in models cannot hold the reading and the request that
   would answer it, so a turn that would be refused costs nothing. This needs a
   metering plugin that answers `has_room`; without one nothing changes.
+
+- **Fallback models for flows.** Choose up to three account models in order
+  for provider outages, quota limits and rejected credentials. Execution detail
+  shows which model answered and why the gateway skipped earlier choices.
 
 ### Changed
 
@@ -825,6 +835,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **MCP tool refusals no longer open incidents.** A tool that answers its caller
   with a 4xx status is logged as a warning. The caller gets the same text, and a
   5xx or an unexpected exception is still reported as an error.
+
+- Connecting an app shows example calls and Test a call only when a tool set applies.
 
 - Sensitive data in percent-encoded text is found. An address in a link, such as
   `jane.doe%40example.com`, used to reach the agent when the same address in

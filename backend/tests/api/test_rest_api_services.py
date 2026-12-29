@@ -200,6 +200,8 @@ def test_uploads_and_manual_operations(admin: TestClient, upstream: Upstream) ->
         },
     )
     assert manual.status_code == 201, manual.text
+    inventory = admin.get(ROOT + "/inventory").json()["items"]
+    assert {row["rest_source"] for row in inventory} == {"manual", "upload"}
     (row,) = manual.json()["rest_api"]["operations"]
     assert (row["origin"], row["selected"]) == ("manual", True)
     assert row["arguments"] == ["id", "fields"]
@@ -597,3 +599,111 @@ def test_policy_checks_the_base_url_of_a_new_service(
     )
     assert not result.success
     assert crud_mcp_server.get_all_by_account(db_session, account_id) == []
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_rest_outcomes_follow_published_method(
+    admin: TestClient,
+    upstream: Upstream,
+    test_user: models.User,
+    db_session: Session,
+    read_only: bool,
+) -> None:
+    """Check GET and POST in inventory, Test a call and a proposed Allow."""
+    from preloop.models.crud import console_preference
+    from tests.api.test_effective_access import _preview
+
+    console_preference.update(
+        db_session,
+        test_user,
+        revision=console_preference.get(db_session, test_user).revision,
+        changes={"new_console": True},
+    )
+    server = create(
+        admin, upstream, operations=[READS[0], "POST /v1/profiles"], read_only=read_only
+    )["server"]["id"]
+    page = admin.get(
+        f"{ROOT}/inventory", params=dict(tools=True, outcomes=True, server_id=server)
+    ).json()
+    assert len(page["items"]) == 2
+    for row in page["items"]:
+        name = row["upstream_name"]
+        expected = "blocked" if name == "create_profile" and read_only else "allowed"
+        tool = f"{server}/{name}"
+        preview = _preview(
+            admin,
+            subject={"kind": "member", "id": str(test_user.id)},
+            tool_id=tool,
+            arguments={},
+        )
+        review = admin.post(
+            "/api/v1/console/rules/review",
+            json=dict(ids=[tool], action="allow", samples=[{}]),
+        ).json()["comparison"][0]
+        assert [row["outcome"], preview["outcome"], review["proposed"]["outcome"]] == [
+            expected
+        ] * 3
+        replay = admin.post(
+            "/api/v1/policies/evaluate",
+            json={
+                "name": row["name"],
+                "server": "Example CRM",
+                "draft_rule": {"action": "allow", "condition_expression": "true"},
+                "draft_with_stored_rules": True,
+            },
+        )
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["decision"] == (
+            "deny" if expected == "blocked" else "allow"
+        )
+        if expected == "blocked":
+            assert "Read-only" in replay.json()["description"]
+            classic = admin.get("/api/v1/tools/summary", params={"q": name}).json()
+            assert classic[0]["gateway_block"] == row["outcome_reason"]
+            assert "Read-only" in row["outcome_reason"]
+            assert "POST" in review["proposed"]["reason"]
+            draft = dict(ids=[tool], action="allow", samples=[{}])
+            root = "/api/v1/console/rules"
+            checked = admin.post(root + "/review", json=draft).json()
+            saved = admin.post(
+                root + "/apply", json={**draft, "revision": checked["revision"]}
+            )
+            assert saved.status_code == 200
+            [indexed] = admin.get(root + "/index", params={"q": name}).json()["items"]
+            assert indexed["effect"] == "refused"
+            assert indexed["gateway_block"] == row["outcome_reason"]
+
+
+def test_mixed_rest_copies(
+    admin: TestClient, upstream: Upstream, test_user: models.User, db_session: Session
+) -> None:
+    """A grouped Allow cannot hide a refused operation when filtered to a read."""
+    from preloop.models.crud import console_preference
+
+    console_preference.update(
+        db_session,
+        test_user,
+        revision=console_preference.get(db_session, test_user).revision,
+        changes={"new_console": True},
+    )
+    server = create(
+        admin, upstream, operations=[READS[0], "POST /v1/profiles"], read_only=True
+    )["server"]["id"]
+    root = "/api/v1/console/rules"
+    for name in ("list_profiles", "create_profile"):
+        draft = dict(
+            ids=[f"{server}/{name}"],
+            action="allow",
+            description="Profile access",
+            samples=[{}],
+        )
+        check = admin.post(root + "/review", json=draft).json()
+        saved = admin.post(
+            root + "/apply", json=dict(draft, revision=check["revision"])
+        )
+        assert saved.status_code == 200, saved.text
+    [group] = admin.get(root + "/index?grouped=true&q=list_profiles").json()["items"]
+    assert group["copies"] == 2
+    assert group["gateway_blocked_copies"] == 1
+    assert "Read-only" in group["gateway_block"]
+    assert "POST" in group["gateway_block"]

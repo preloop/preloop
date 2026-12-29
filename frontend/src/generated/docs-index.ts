@@ -1938,6 +1938,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Model by label',
       'Reasoning effort for the whole flow',
       'Check what reached the provider',
+      'Fallback models',
       'What is recorded',
       'Limitations',
       'Use Cursor on a private runner',
@@ -1947,7 +1948,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Admission and errors',
     ],
     excerpt:
-      "A flow can choose a model and harness (the agent runtime, such as Codex or OpenCode) per execution from the issue's current labels. The flow's selected model and harness remain the default. This is not an automatic swap…",
+      "A flow can choose a model and harness (the agent runtime, such as Codex or OpenCode) per execution from the issue's current labels. The flow's selected model and harness remain the default. Label rules run at admission.…",
   },
   {
     title: 'Creating flows',

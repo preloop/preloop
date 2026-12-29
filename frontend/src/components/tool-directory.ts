@@ -57,6 +57,7 @@ export interface ToolRoute {
   description?: string;
 }
 export interface ServerSummary {
+  rest_source?: 'manual' | 'url' | 'upload' | null;
   id: string;
   name: string;
   shared: boolean;

@@ -342,6 +342,9 @@ describe('inbox-decision', () => {
   });
 
   it('names a signed-in client and its requester once', () => {
+    expect(
+      askedBy({ agent: 'An agent', requester: 'Jane Doe' } as ApprovalEvidence)
+    ).to.equal('Jane Doe');
     const agent = 'Example client, signed in as Jane Doe';
     expect(
       askedBy({ agent, requester: 'Jane Doe' } as ApprovalEvidence)

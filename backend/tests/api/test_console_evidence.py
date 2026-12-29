@@ -623,6 +623,7 @@ def test_decider_and_caller(
         linked = console.post(EVENTS + "/page", json={**WINDOW, key: str(value)}).json()
         assert [r["id"] for r in linked["items"]] == [str(call.id)]
     assert row["decider"] == "Jane Doe" and row["actor"] == test_user.full_name
+    assert row["approval"]["workflow_name"] == "Review"
     assert row["approval"]["requested_at"] and row["approval"]["resolved_at"]
     assert row["approval"]["did_not_run"] is row["approval"]["awaiting_poll"] is False
     assert (

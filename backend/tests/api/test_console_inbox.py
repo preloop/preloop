@@ -929,6 +929,12 @@ def test_routed_to_me_keeps_only_requests_that_name_me(
     assert set(ids(mine)) == {str(named.id), str(teamed.id), str(escalated.id)}
     assert str(waiting_escalation.id) not in everything
     counts = crud.read_counts(db_session, test_user, EVERYTHING)
+    marked = [
+        item
+        for item in page(db_session, test_user)
+        if item["evidence"].get("routed_to_me")
+    ]
+    assert set(ids(marked)) == set(ids(mine))
     assert counts["routed_to_me"] == 3
     # Narrowing never widens: without the right to decide nothing is routed.
     readonly = crud.InboxAccess(view_approvals=True)
@@ -986,6 +992,17 @@ def test_a_request_names_the_person_who_asked(
             "explanation": "amount 24000 exceeds 10000",
         },
     )
+    signed_in = request(
+        db_session,
+        test_user,
+        flow,
+        managed_agent_name=None,
+        rule_context={"requester_user_id": str(asker.id)},
+    )
+    visible = page(db_session, test_user, access=replace(EVERYTHING, name_people=True))
+    item = next(i for i in visible if i["evidence"]["request_id"] == str(signed_in.id))
+    assert item["evidence"]["requester"] == "Jane Doe"
+    assert item["title"].startswith("Jane Doe")
     anonymous = request(db_session, test_user, flow)
     rows = {i["evidence"]["request_id"]: i for i in page(db_session, test_user)}
     evidence = rows[str(held.id)]["evidence"]
@@ -993,6 +1010,7 @@ def test_a_request_names_the_person_who_asked(
     assert evidence["rule_name"] == "Large refunds"
     assert evidence["why"] == "amount 24000 exceeds 10000"
     assert rows[str(anonymous.id)]["evidence"]["requester"] is None
+    assert rows[str(signed_in.id)]["evidence"]["requester"] is None
 
 
 def test_api_routed_to_me_filter(

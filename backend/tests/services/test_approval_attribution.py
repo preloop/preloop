@@ -175,6 +175,43 @@ async def test_a_provided_name_is_never_overwritten():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind", [None, "user", "api_key", "mcp_oauth", "managed_agent"]
+)
+async def test_hold_keeps_authenticated_member(kind: str | None) -> None:
+    """A signed-in member remains identifiable independently of a key."""
+    from types import SimpleNamespace
+
+    account, member = uuid.uuid4(), uuid.uuid4()
+    caller = SimpleNamespace(
+        account_id=str(account), user_id=str(member), runtime_principal_type=kind
+    )
+    db = AsyncMock()
+    db.add = MagicMock()
+    service = ApprovalService(db, "https://example.com")
+    with (
+        patch(
+            "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+            return_value=caller,
+        ),
+        patch.object(service, "_record_event", AsyncMock()),
+        patch.object(service, "_broadcast_approval_update", AsyncMock()),
+        patch("preloop.services.approval_service._log_approval_lifecycle_async"),
+    ):
+        row = await service.create_approval_request(
+            account_id=str(account),
+            tool_configuration_id=uuid.uuid4(),
+            approval_workflow_id=uuid.uuid4(),
+            tool_name="refund",
+            tool_args={},
+            api_key_id=uuid.uuid4() if kind == "api_key" else None,
+        )
+    assert (row.rule_context or {}).get("requester_user_id") == (
+        None if kind == "managed_agent" else str(member)
+    )
+
+
+@pytest.mark.asyncio
 async def test_create_approval_request_records_the_api_key():
     """The credential the call authenticated with lands on the row."""
     key_id = uuid.uuid4()

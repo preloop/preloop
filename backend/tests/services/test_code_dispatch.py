@@ -3,8 +3,8 @@
 import asyncio
 import json
 import os
-from unittest.mock import AsyncMock
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -342,12 +342,10 @@ async def test_promoted_dispatch(
 ) -> None:
     """Promote a completed workflow, activate and run with a fresh execution key."""
     from preloop.api.endpoints import mcp_code_flows as api
-    from preloop.services import (
-        flow_execution_dispatcher as dispatcher,
-        flow_trigger_service as triggers,
-    )
-    from preloop.services.flow_execution_runner import claim_and_run_execution
+    from preloop.services import flow_execution_dispatcher as dispatcher
+    from preloop.services import flow_trigger_service as triggers
     from preloop.services import mcp_code_flow_runtime as runtime
+    from preloop.services.flow_execution_runner import claim_and_run_execution
 
     monkeypatch.setenv("PRELOOP_CODE_FLOWS", "1")
     gateway, caller, upstream, allowed = two_servers
@@ -498,17 +496,14 @@ def test_write_only_routes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not routes(account)
 
 
-def test_default_builtin_reads_and_explicit_restrictions(
+def test_default_off_and_explicit_restrictions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from preloop.services.mcp_code_gateway import routes
 
     for suffix in ("READS", "WRITES", "RUNTIME"):
         monkeypatch.delenv("PRELOOP_CODE_" + suffix, raising=False)
-    assert routes("tenant") == {
-        (None, "get_issue"): "read",
-        (None, "get_pull_request"): "read",
-    }
+    assert not routes("tenant")
     monkeypatch.setenv("PRELOOP_CODE_READS", "{}")
     assert not routes("tenant")
     monkeypatch.setenv("PRELOOP_CODE_READS", '{"tenant":{"builtin":["get_issue"]}}')
@@ -523,3 +518,107 @@ def test_runtime_off_overrides_saved_flow_flag(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("PRELOOP_CODE_FLOWS", "1")
     monkeypatch.setenv("PRELOOP_CODE_RUNTIME", "off")
     assert not enabled()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "deny",
+        "require_approval",
+        "sensitive",
+        "tool_set",
+        "assignment",
+        "credential",
+        "revoked",
+        "max_calls",
+        "max_bytes",
+        "allow",
+    ],
+)
+async def test_batch_checks(
+    two_servers: tuple[Any, UserContext, AsyncMock, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+) -> None:
+    """Check policy for each child, including siblings queued behind a budget."""
+    from unittest.mock import Mock
+
+    from preloop.services import mcp_code_worker, policy_evaluator
+
+    gateway, caller, upstream, servers = two_servers
+    monkeypatch.setattr(mcp_code_worker, "worker_available", lambda: True)
+    upstream.call_tool.return_value = UpstreamToolContent(
+        [], structured_content={"items": [12345]}
+    )
+    if reason in {"max_bytes", "max_calls"}:
+        sinks = dict(logs="allow", errors="allow", internal="allow", model="allow")
+        policy = {
+            "routes": {
+                servers[1]: {"linked": {"source": "records", "destination": "internal"}}
+            },
+            "rules": {"input": sinks, "records": sinks},
+            reason: 1 if reason == "max_calls" else 23,
+        }
+        monkeypatch.setenv(
+            "PRELOOP_CODE_POLICY", json.dumps({caller.account_id: policy})
+        )
+    if reason in {"deny", "require_approval"}:
+        monkeypatch.setattr(
+            policy_evaluator,
+            "evaluate_policy_async",
+            AsyncMock(return_value=(reason, uuid4(), "rule")),
+        )
+    if reason == "sensitive":
+        monkeypatch.setattr(
+            dynamic_fastmcp, "_load_sensitive_data_policy", lambda account: ({}, {})
+        )
+        monkeypatch.setattr(
+            dynamic_fastmcp,
+            "_evaluate_sensitive_tool_target",
+            Mock(return_value=Mock(action="deny")),
+        )
+        monkeypatch.setattr(
+            dynamic_fastmcp, "_sensitive_denial_text", Mock(return_value="denied")
+        )
+    if reason == "tool_set":
+        monkeypatch.setattr(
+            gateway, "_tool_set_refusal", AsyncMock(return_value="outside tool set")
+        )
+    if reason == "assignment":
+        monkeypatch.setattr(
+            gateway,
+            "_restricted_runtime_denial",
+            AsyncMock(return_value="assignment removed"),
+        )
+
+    if reason == "credential":
+        pool = dynamic_fastmcp.get_mcp_client_pool()
+        pool.get_client.side_effect = PermissionError("credential revoked")
+
+    async def replay(source: str, call: Any, *, tenant: str) -> object:
+        if reason == "revoked":
+            monkeypatch.setenv("PRELOOP_CODE_READS", "{}")
+        results = await asyncio.gather(
+            *(call(tool_id, {"issue": i}) for i in range(2)), return_exceptions=True
+        )
+        for value in results:
+            if isinstance(value, BaseException):
+                raise value
+        return results
+
+    monkeypatch.setattr(mcp_code_worker, "run_code", replay)
+    async with Client(gateway) as client:
+        found = await client.call_tool_mcp("search", {"query": "linked"})
+        tool_id = json.loads(found.content[0].text)["tools"][0]["id"]
+        result = await client.call_tool_mcp("execute", {"source": "async t => 1"})
+        envelope = json.loads(result.content[0].text)
+        assert bool(envelope.get("error")) == (reason != "allow")
+        assert upstream.call_tool.await_count == (
+            2 if reason == "allow" else int(reason.startswith("max_"))
+        )
+        trace = await mcp_code_trace.status(caller, UUID(envelope["execution_id"]))
+        assert trace
+        if reason == "allow":
+            assert len({c.audit_id for c in trace.children}) == 2
+            assert all(c.audit_id == c.id for c in trace.children)

@@ -17,6 +17,12 @@ export type RuleAccess = 'write' | 'propose' | null;
 export interface ToolOutcomeFields {
   outcome?: OutcomeKey;
   outcome_reason?: string;
+  caller_rules?: {
+    id: string;
+    caller: { label: string; kind: string };
+    action: string;
+    is_enabled: boolean;
+  }[];
   control?: 'choose' | 'rule' | 'none';
   rule_id?: string | null;
   kind?: ToolKind;
@@ -639,7 +645,27 @@ export class ToolOutcome extends LitElement {
     const { tool } = this;
     return html`<div class="row">
         <span>${outcomeChip(tool.outcome)}</span>
-        <span class="reason meta">${tool.outcome_reason}</span>
+        <span class="reason meta"
+          >${tool.outcome_reason}
+          ${
+            this.rules
+              ? tool.caller_rules?.map((rule) => {
+                  const summary = `Only ${rule.caller.label} · ${rule.caller.kind} · ${rule.action === 'allow' ? 'Allow' : rule.action === 'deny' ? 'Block' : 'Ask'}${rule.is_enabled ? '' : ' (off)'}`;
+                  const params = new URLSearchParams({
+                    tool: tool.name,
+                    source: tool.source_id,
+                    rule: rule.id,
+                    editor: 'advanced',
+                  });
+                  if (this.access === 'propose')
+                    params.set('intent', 'propose');
+                  return html`<div>
+                    ${this.access ? html`<a href=${'/console/rules/edit?' + params}>${summary}</a>` : summary}
+                  </div>`;
+                })
+              : nothing
+          }
+        </span>
         <span class="side">
           ${
             this.test
