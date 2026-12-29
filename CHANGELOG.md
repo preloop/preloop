@@ -827,6 +827,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The classic Flows page lists every flow (#3761).** It stopped at the 100
+  oldest and counted them as all, so newer flows were missing and search,
+  filters and sorting never saw them. It now reads every flow and draws the
+  ones near the screen. The browser's own find only sees flows near the screen;
+  the search on the page covers every flow.
+
 - **The classic Agents page stays fast with hundreds of agents (#3749).** Each
   **Load more agents** click froze the list and cards for longer than the last,
   about 6 seconds at 1,000 agents. The list and cards now draw only the agents

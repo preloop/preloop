@@ -67,6 +67,7 @@ import {
   type ConsoleSnapshotScope,
 } from '../../utils/console-snapshot';
 import { ConsoleStatus } from '../../controllers/console-status';
+import { WindowedRows } from '../../controllers/windowed-rows';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { flowAmount, flowPrice } from './flow-price';
 import {
@@ -3783,6 +3784,7 @@ export class FlowsView extends LitElement {
           .rowLabel=${(row: FlowListRow) => row.name}
           .rowClass=${() => 'flow-row'}
           .stickyHeader=${false}
+          windowed
           table-class="flows-table"
           label="Flows"
           noun="flows"
@@ -4011,6 +4013,19 @@ export class FlowsView extends LitElement {
       : 'No flows yet.';
   }
 
+  /** Draws only the cards near the screen; the table does its own rows. */
+  private readonly cardWindow = new WindowedRows(this, {
+    container: () => this.renderRoot.querySelector('.flows-grid'),
+    overscan: 3,
+    estimate: 260,
+    grid: true,
+    spacer: (height) =>
+      html`<div
+        aria-hidden="true"
+        style="grid-column: 1 / -1; overflow-anchor: none; height: ${height}px"
+      ></div>`,
+  });
+
   private renderCardsView() {
     const rows = this.visibleRows;
     if (rows.length === 0) {
@@ -4018,16 +4033,23 @@ export class FlowsView extends LitElement {
     }
     return html`
       <div class="flows-grid">
-        ${repeat(
+        ${this.cardWindow.render(
           rows,
           (row) => row.id,
-          (row) => this.renderFlowCard(row)
+          (line, key) =>
+            repeat(
+              line,
+              (row) => row.id,
+              (row) =>
+                this.renderFlowCard(row, row.id === key ? key : undefined)
+            )
         )}
       </div>
     `;
   }
 
-  renderFlowCard(row: FlowListRow) {
+  /** `windowKey` marks the first card of a drawn row of cards. */
+  renderFlowCard(row: FlowListRow, windowKey?: string) {
     const running = Number(row.source.execution_stats?.running_execs || 0);
     // The overflow menu assigns href to window.location. Its items are
     // commands, so route Open and Edit like the paged list's menu.
@@ -4043,6 +4065,7 @@ export class FlowsView extends LitElement {
       <sl-card
         class="flow-card"
         data-selection-id=${row.id}
+        data-window=${windowKey ?? nothing}
         @click=${(event: MouseEvent) => {
           if (event.altKey || window.getSelection()?.toString()) return;
           this.handleRowClick(event, row);
