@@ -37,6 +37,8 @@ export class InboxExtensionStep extends LitElement {
   @property({ type: Boolean }) busy = false;
   /** Offer to open the row in place of Approve. */
   @property({ type: Boolean }) look = false;
+  /** Only Deny: these are opened one by one before they are approved. */
+  @property({ type: Boolean }) denyOnly = false;
   /** When rows last moved, so a press aimed at another row is not one here. */
   @property({ attribute: false }) movedAt = -Infinity;
   private moved = false;
@@ -136,7 +138,7 @@ export class InboxExtensionStep extends LitElement {
         ?disabled=${this.busy}
         @click=${() => this.decide(false)}
         >Deny${many}</sl-button
-      >${this.look ? this.renderLook() : this.renderApprove(many)}${problem ? html`<div role="alert">${problem}</div>` : nothing}`;
+      >${this.denyOnly ? nothing : this.look ? this.renderLook() : this.renderApprove(many)}${problem ? html`<div role="alert">${problem}</div>` : nothing}`;
   }
 
   private renderLook(): unknown {

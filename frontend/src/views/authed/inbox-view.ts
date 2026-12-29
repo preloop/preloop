@@ -3924,9 +3924,12 @@ export class InboxView extends LitElement {
         ? html`<div class="alike"><h3>Others</h3></div>`
         : nothing;
     // A held row already has its decision: the group takes only the others.
-    const open = alike.every((row) => isHeld(row.id))
-      ? alike
-      : alike.filter(selectable);
+    const held = alike.every((row) => isHeld(row.id));
+    const free = alike.filter(selectable);
+    // What opens first is approved one by one. Denying needs no look.
+    const plain = free.filter((row) => !opensFirst(row));
+    const denyOnly = !held && plain.length < 2;
+    const open = held ? alike : denyOnly ? free : plain;
     const total = Math.max(group.count ?? 0, alike.length);
     const title = alikeTitle(group);
     const facts = [
@@ -3943,6 +3946,7 @@ export class InboxView extends LitElement {
         open.length > 1
           ? html`<inbox-extension-step
               .rows=${open}
+              .denyOnly=${denyOnly}
               .about=${title}
               .busy=${open.some((row) => this.deciding.has(row.id))}
               .movedAt=${this.movedAt}

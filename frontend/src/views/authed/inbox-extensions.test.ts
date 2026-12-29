@@ -521,14 +521,38 @@ describe('extensions in the Inbox', () => {
     });
   });
 
-  it('leaves a risk out of Select all, and lets its own checkbox take it', () => {
+  it('leaves what opens first out of Select all, not out of its own checkbox', () => {
     const plain = extensionRow(1, { check: riskCheck() });
     expect(selectedByAll(plain)).to.equal(true);
-    for (const risk of ['high', 'look'] as const) {
-      const row = extensionRow(2, { check: riskCheck({ risk }) });
+    for (const change of [
+      { risk: 'high' },
+      { risk: 'look' },
+      { coverage: 'partial' },
+      { status: 'waiting', risk: null },
+      { status: 'running', risk: null },
+      { status: 'failed', risk: null },
+    ] as const) {
+      const row = extensionRow(2, { check: riskCheck(change) });
       expect(selectable(row)).to.equal(true);
       expect(selectedByAll(row)).to.equal(false);
     }
+  });
+
+  it('approves in a group only what needs no look, and can deny the rest', async () => {
+    const partial = { check: riskCheck({ coverage: 'partial' }) };
+    const step = (view: InboxView) => root(view).querySelector('.alike');
+    rows = [alike(1), alike(2), alike(3, partial), alike(4, partial)];
+    const mixed = await mount();
+    expect(button(step(mixed), 'approve')!.textContent).to.contain('Approve 2');
+    expect(root(mixed).querySelector('.alike')!.textContent).to.contain(
+      '2 to decide one by one'
+    );
+    mixed.remove();
+    rows = rows.slice(2);
+    const unread = await mount();
+    // The cached list shows until the new one is read.
+    await waitUntil(() => !button(step(unread), 'approve'));
+    expect(button(step(unread), 'deny')!.textContent).to.contain('Deny 2');
   });
 
   it('says the risk in the row and shows the quoted line in it', async () => {

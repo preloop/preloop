@@ -13,7 +13,7 @@ import { mustReview, type ApprovalEvidence } from './components/inbox-decision';
 import { isHeld } from './approval-hold';
 import { decideApprovalsBatch } from './api';
 import { hasDecisionFacts, type InboxRow } from './console-inbox-item';
-import { needsLook } from './utils/extension-risk';
+import { opensFirst } from './utils/extension-risk';
 import { mayDecideExtensions, nameOf, stepOf } from './utils/extension-step';
 
 export type BulkChoice = 'approve' | 'deny' | 'dismiss';
@@ -41,13 +41,13 @@ export function selectable(row: InboxRow): boolean {
 /**
  * Whether Select all takes a row. An approval whose own row offers Review, not
  * Approve, has to be read first, so only its own checkbox selects it. So does
- * an extension with a risk. That is also true when the selection can only be
+ * an extension with a risk or an unfinished check. That is also true when the selection can only be
  * dismissed.
  */
 export function selectedByAll(row: InboxRow): boolean {
   return (
     selectable(row) &&
-    !needsLook(row) &&
+    !opensFirst(row) &&
     !(
       row.kind === 'approvals' &&
       mustReview(row.evidence as unknown as ApprovalEvidence)

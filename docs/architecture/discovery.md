@@ -410,7 +410,8 @@ text for a hash drops its result, and deleting the text deletes it.
   no risk, one open version. It asks once, can be undone, and the server
   compares every version again, as for any other bulk decision.
   A row whose check found a risk, has not finished or did not read everything
-  offers **Review** in place of **Approve this version**. The counts of the
+  offers **Review** in place of **Approve this version**. Select all and
+  group actions leave it out too; a group of such rows can only be denied. The counts of the
   overview add up to the waiting items: agent types and items with several open
   versions are `no_version`.
 - **Consent and cost.** Nothing is sent until a person starts it. The first
