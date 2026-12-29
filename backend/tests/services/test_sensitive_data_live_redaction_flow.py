@@ -14,13 +14,14 @@ import socket
 import threading
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Annotated, Any
 
 import fastapi
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
 from fastmcp import FastMCP
+from pydantic import Field
 
 from preloop.api.app import create_app
 from preloop.api.auth import get_current_active_user
@@ -52,10 +53,13 @@ NOTE = f"anna.test@example.com paid with 4111 1111 1111 1111 today, see {LINK}"
 SAFE_NOTE = f"[REDACTED:email] paid with [REDACTED:credit_card] today, see {SAFE_LINK}"
 
 
+Recipient = Annotated[str, Field(min_length=1)]
+
+
 @pytest.fixture
-def source() -> Iterator[tuple[list[dict[str, str]], str]]:
-    """Serve one tool that records its arguments and returns ``NOTE``."""
-    calls: list[dict[str, str]] = []
+def source() -> Iterator[tuple[list[dict[str, Any]], str]]:
+    """Serve synthetic lookup, delivery and note tools over loopback HTTP."""
+    calls: list[dict[str, Any]] = []
     mcp = FastMCP("records")
 
     @mcp.tool
@@ -66,14 +70,32 @@ def source() -> Iterator[tuple[list[dict[str, str]], str]]:
 
     @mcp.tool
     def lookup() -> dict[str, str]:
-        """Return the same address twice, once encoded."""
-        return {"email": "jane@example.com", "link": "jane%40example.com"}
+        """Return two addresses and an encoded copy of the first."""
+        return {
+            "email": "jane@example.com",
+            "link": "jane%40example.com",
+            "other": "other@example.com",
+        }
 
     @mcp.tool
     def send(email: str, body: str) -> str:
         """Record a delivery and echo its address."""
         calls.append({"email": email, "body": body})
         return f"Delivered to {email}"
+
+    @mcp.tool(name="send-email")
+    def send_email(
+        to: list[Recipient],
+        cc: list[Recipient],
+        bcc: list[Recipient],
+        replyTo: list[Recipient],  # noqa: N803 - upstream schema spelling
+        subject: str,
+    ) -> str:
+        """Record the exact arguments sent to the mail provider."""
+        calls.append(
+            {"to": to, "cc": cc, "bcc": bcc, "replyTo": replyTo, "subject": subject}
+        )
+        return "Sent"
 
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
@@ -195,7 +217,7 @@ sensitive_data:
 
 
 def test_the_tool_receives_redacted_arguments(
-    client: TestClient, source: tuple[list[dict[str, str]], str]
+    client: TestClient, source: tuple[list[dict[str, Any]], str]
 ) -> None:
     calls, url = source
     result = _call(client, url, "tool.args", upstream=True)
@@ -205,7 +227,7 @@ def test_the_tool_receives_redacted_arguments(
 
 
 def test_the_agent_receives_a_redacted_result(
-    client: TestClient, source: tuple[list[dict[str, str]], str]
+    client: TestClient, source: tuple[list[dict[str, Any]], str]
 ) -> None:
     calls, url = source
     result = _call(client, url, "tool.result", upstream=True)
@@ -217,7 +239,7 @@ def test_the_agent_receives_a_redacted_result(
 
 
 def test_records_only_changes_neither_side(
-    client: TestClient, source: tuple[list[dict[str, str]], str]
+    client: TestClient, source: tuple[list[dict[str, Any]], str]
 ) -> None:
     calls, url = source
     result = _call(client, url, "tool.args, tool.result", upstream=False)
@@ -227,7 +249,7 @@ def test_records_only_changes_neither_side(
 
 def test_scoped_delivery(
     client: TestClient,
-    source: tuple[list[dict[str, str]], str],
+    source: tuple[list[dict[str, Any]], str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Only the intended recipient argument can consume a live handle."""
@@ -243,7 +265,7 @@ def test_scoped_delivery(
         json={"name": "sender", "scopes": ["mcp:read", "mcp:write"]},
     )
 
-    def call(name: str, **args: str) -> dict[str, Any]:
+    def call(name: str, **args: Any) -> dict[str, Any]:
         response = client.post(
             "/mcp/v1",
             headers={
@@ -285,6 +307,28 @@ def test_scoped_delivery(
     assert calls == [{"email": "jane@example.com", "body": token}]
     assert not call("save_note", note=token, link="link")["isError"]
     assert calls[-1]["note"] == token
+    second = result["structuredContent"]["other"]
+    assert second.startswith("[email_") and second != token
+    mail = {
+        "to": [token, second, "literal@example.com"],
+        "cc": [second],
+        "bcc": [token],
+        "replyTo": [second],
+        "subject": token,
+    }
+    refused = call("send-email", **{**mail, "to": ["prefix " + token]})
+    assert refused["isError"] and "whole email placeholder" in json.dumps(refused)
+    assert token not in json.dumps(refused)
+    assert len(calls) == 2
+    delivered = call("send-email", **mail)
+    assert not delivered["isError"], delivered
+    assert calls[-1] == {
+        "to": ["jane@example.com", "other@example.com", "[REDACTED:email]"],
+        "cc": ["other@example.com"],
+        "bcc": ["jane@example.com"],
+        "replyTo": ["other@example.com"],
+        "subject": token,
+    }
     session = "two"
     assert call("send", email=token, body="test")["isError"]
     session = "one"
@@ -292,7 +336,7 @@ def test_scoped_delivery(
     monkeypatch.setattr(placeholders, "time", lambda: now + 3601)
     expired = call("send", email=token, body="test")
     assert expired["isError"] and "expired" in json.dumps(expired)
-    assert len(calls) == 2
+    assert len(calls) == 3
 
 
 def configure_delivery(client: TestClient, url: str, ttl: int = 3600) -> None:
@@ -307,6 +351,7 @@ mcp_servers:
     auth_type: none
 tools:
   - {{name: lookup, source: records}}
+  - {{name: send-email, source: records}}
   - {{name: send, source: records}}
   - {{name: save_note, source: records}}
 sensitive_data:
@@ -319,6 +364,9 @@ sensitive_data:
       redact_upstream: true
       restore_to:
         - {{server: records, tool: send, arguments: [email]}}
+        - server: records
+          tool: send-email
+          arguments: ["to[]", "cc[]", "bcc[]", "replyTo[]"]
     - id: block-delivery
       on: [tool.args]
       scope: {{tools: [send]}}
@@ -332,7 +380,12 @@ sensitive_data:
     rows = client.get("/api/v1/policies/sensitive-data/directory").json()["items"]
     private = next(row for row in rows if row["name"] == "private")
     assert private["restore_to"] == [
-        {"server": "records", "tool": "send", "arguments": ["email"]}
+        {"server": "records", "tool": "send", "arguments": ["email"]},
+        {
+            "server": "records",
+            "tool": "send-email",
+            "arguments": ["to[]", "cc[]", "bcc[]", "replyTo[]"],
+        },
     ]
     servers = client.get("/api/v1/mcp-servers").json()
     server = next(s for s in servers if s["name"] == "records")
@@ -346,3 +399,65 @@ def _serve(listener: socket.socket) -> None:
     uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level="error")).run(
         sockets=[listener]
     )
+
+
+def test_recipient_warnings(
+    client: TestClient, source: tuple[list[dict[str, Any]], str]
+) -> None:
+    """Preview and save diagnose the same paths without blocking a future scan."""
+    _, url = source
+    policy = """
+version: "1.0"
+metadata: {name: Delivery}
+sensitive_data:
+  rules:
+    - id: deliver
+      on: [tool.result]
+      types: [email]
+      action: redact
+      redact_upstream: true
+      restore_to:
+        - server: records
+          tool: send-email
+          arguments: ["to[]", subject, cc, missing]
+        - server: records
+          tool: unknown
+          arguments: ["to[]"]
+"""
+
+    def post(endpoint: str) -> list[str]:
+        response = client.post(
+            f"/api/v1/policies/{endpoint}", files={"file": ("policy.yaml", policy)}
+        )
+        assert response.status_code == 200
+        messages: list[str] = response.json()["warnings"]
+        return messages
+
+    unavailable = post("validate")
+    assert len(unavailable) == 5
+    assert all("tool list unavailable" in message for message in unavailable)
+    assert post("upload") == unavailable
+    configure_delivery(client, url)
+    warnings = post("validate")
+    assert len(warnings) == 4
+    for path, reason in (
+        ("subject", "free-text"),
+        ("cc", "array"),
+        ("missing", "unknown path"),
+    ):
+        message = next(w for w in warnings if f"'{path}'" in w)
+        assert reason in message.lower()
+        assert all(p in message for p in ("to[]", "cc[]", "bcc[]", "replyTo[]"))
+    assert any("unknown tool" in w.lower() and "send-email" in w for w in warnings)
+    for endpoint in ("review", "diff"):
+        assert post(endpoint) == warnings
+    files = {"file": ("policy.yaml", policy)}
+    revision = client.post("/api/v1/policies/review", files=files).json()["revision"]
+    saved = client.post(
+        "/api/v1/policies/apply-reviewed",
+        files=files,
+        data={"expected_revision": revision},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["warning_messages"] == warnings
+    assert post("upload") == warnings

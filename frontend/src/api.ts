@@ -9560,6 +9560,7 @@ export interface PolicyDiffChange {
 }
 
 export interface PolicyDiffResult {
+  warnings?: string[];
   summary: string;
   has_changes: boolean;
   changes: {
@@ -9755,6 +9756,11 @@ export function normalizePolicyDiff(payload: unknown): PolicyDiffResult | null {
     grouped.added.length + grouped.removed.length + grouped.modified.length;
   return {
     summary: typeof source.summary === 'string' ? source.summary : '',
+    warnings: Array.isArray(source.warnings)
+      ? source.warnings.filter(
+          (item): item is string => typeof item === 'string'
+        )
+      : [],
     // The server's own verdict wins: it knows about changes the console does
     // not render (defaults, metadata) and about an empty but valid diff.
     has_changes:

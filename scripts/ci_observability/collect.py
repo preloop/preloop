@@ -105,13 +105,11 @@ def pool(job: dict[str, Any], provider: str) -> str:
     name = (
         job.get("runner_name") or runner.get("name") or runner.get("description") or ""
     )
+    labels = job.get("labels") or []
     if (
         provider == "github"
-        and any(
-            tag.startswith(("ubuntu-", "windows-", "macos-"))
-            for tag in job.get("labels", [])
-        )
-        and "self-hosted" not in job.get("labels", [])
+        and any(tag.startswith(("ubuntu-", "windows-", "macos-")) for tag in labels)
+        and "self-hosted" not in labels
     ):
         return "hosted"
     if re.search(r"aws.*spot|spot.*aws|^ci-aws-", name, re.I):
@@ -122,6 +120,11 @@ def pool(job: dict[str, Any], provider: str) -> str:
         return "execution-aws"
     if name.startswith("preloop-execution-01") or name == "execution-host-test-pool":
         return "execution-01"
+    if provider == "github":
+        if name.startswith("preloop-uniform-"):
+            return "uniform"
+        if "self-hosted" in labels and "preloop-ci" in labels:
+            return "shared-private"
     return "unknown"
 
 
@@ -224,6 +227,7 @@ def summarize(
         "queue_p95_seconds": {
             name: percentile(waits, 0.95) for name, waits in sorted(queues.items())
         },
+        "queue_samples": {name: len(waits) for name, waits in sorted(queues.items())},
         "flake_ratio": {"all": flakes / eligible if eligible else None},
         "main_red_minutes": {"all": main_red(observations, start, end)},
     }
@@ -396,11 +400,19 @@ def publish(report: dict[str, Any], output: Path, prom: Path, queue: Path) -> No
         for metric, pools in metrics.items():
             for name, value in pools.items():
                 label = f'{{forge="{forge}",pool="{name}"}}'
+                if metric == "queue_samples":
+                    lines.append(f"ci_slo_queue_samples{label} {value}")
+                    continue
                 lines.append(f"ci_slo_{metric}_target{label} {TARGETS[metric]}")
                 if value is not None:
                     lines.append(f"ci_slo_{metric}{label} {value}")
                     if value > TARGETS[metric]:
-                        breaches.append(f"{forge}/{name} {metric}={value:.3g}")
+                        message = f"{forge}/{name} {metric}={value:.3g}"
+                        if metric == "queue_p95_seconds":
+                            count = metrics.get("queue_samples", {}).get(name)
+                            if count is not None:
+                                message += f" (n={count})"
+                        breaches.append(message)
     digest = output / f"ci-slo-{day.isoformat()}.json"
     write(digest, json.dumps(dict(report, breaches=breaches), indent=2) + "\n")
     write(prom, "\n".join(lines) + "\n")

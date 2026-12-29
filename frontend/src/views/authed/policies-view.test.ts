@@ -1519,6 +1519,7 @@ describe('PoliciesView', () => {
         if (url.endsWith('/api/v1/policies/diff') && method === 'POST') {
           previewed = true;
           return json({
+            warnings: ['Unknown path. Supported paths: to[], cc[].'],
             summary: '1 modified',
             has_changes: true,
             changes: { added: [], removed: [], modified: [] },
@@ -1590,6 +1591,7 @@ describe('PoliciesView', () => {
     const openDialog = element.shadowRoot!.querySelector('sl-dialog[open]');
     expect(openDialog).to.exist;
     expect(openDialog!.closest('sl-tab-panel')).to.equal(null);
+    expect(openDialog!.textContent).to.contain('Supported paths: to[], cc[]');
     await (element as any).applyPolicyFile();
     expect(uploadedYaml).to.contain('name: live');
     expect(uploadedYaml).to.contain('id: console-redact');

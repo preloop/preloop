@@ -148,8 +148,8 @@ reversible placeholders** and enter the server, tool and argument paths.
 The same option in a policy file or the policy API is `restore_to`. Omit it
 for ordinary, irreversible redaction.
 
-For an account with the `records` server and the `send` tool, this rule hides
-email addresses across tools and allows delivery only in `send.email`.
+For an account with the `records` server and the `send-email` tool, this rule hides
+email addresses across tools and allows delivery only in the `to` and `cc` lists.
 [Download the example](examples/sensitive-data/private-delivery.yaml).
 
 ```yaml
@@ -166,25 +166,37 @@ sensitive_data:
       redact_upstream: true
       restore_to:
         - server: records
-          tool: send
-          arguments: [email]
+          tool: send-email
+          arguments: ["to[]", "cc[]"]
 ```
 
 A lookup returns `{"email":"[email_…]"}` to the agent. The suffix is random.
-The agent copies the whole placeholder into `send`. After policy checks and
-any required approval, the tool gets the address in `email`. The same
+The agent copies the whole placeholder into `{"to":["[email_…]"]}`. After
+policy checks and any required approval, the tool gets the address. The same
 placeholder in `body` or a note stays visible as text. A literal address
 supplied by the agent still gets redacted. Model response redaction applies
 to stored copies only.
 
 - Use the exact server and exposed tool names and comma-separated paths in
-  the form. Use `recipients[].email` for an array of objects or `emails[]` for
-  strings. Each destination must be a declared string with an email or
-  telephone format (`email`, `phone`, `tel`) or a narrow name such as `email`,
-  `recipient_email` or `phone_number`. A generic `to` needs a format. REST
-  services support paths inside the request body, such as `body.email`
-  or `body[]` for an array of formatted strings. A nullable string also works.
-  Builtins, URL parameters and headers cannot receive originals.
+  the form. Grant `to` for one string, `to[]` for an array of strings and
+  `recipients[].email` for addresses inside an array of objects. Each
+  placeholder must occupy a whole string. The grant applies only to that path.
+- A declared `email`, `phone` or `tel` format identifies the value.
+  `cc`, `bcc`, `replyTo` and `reply_to` accept email only. `to`, `recipient`
+  and `recipients` accept email unless the schema specifies a phone format.
+  Range endpoints such as `dateRange.to` cannot receive a placeholder.
+  Whole words also work, as in `contactEmail`, `participant_emails[]`,
+  `email_ccs[]` or `primaryPhone`. Conflicting formats are refused.
+- Nullable strings and lists work. If the tool declares a recipient property
+  but omits its type, the exact grant supplies the shape. Only whole string
+  values can be restored. An undeclared key in a free-form object cannot
+  receive an original. Free text such as `emailBody` and `subject` stays masked.
+- Validate the policy or review it before saving to see unusable paths and
+  suggested alternatives. If the tool list is unavailable, scan the server
+  and validate again. The gateway checks the schema again on the call.
+  REST services support only request body paths such as `body.email` or
+  `body[]` for formatted strings. Builtins, URL parameters and headers
+  cannot receive originals.
 - Only `email` and `phone` have supported destination types. Other detectors
   keep irreversible redaction. Classifiers describe segments and cannot
   issue handles. Use an explicit type list. An error result or a
