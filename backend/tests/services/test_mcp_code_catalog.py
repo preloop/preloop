@@ -191,3 +191,38 @@ async def test_gateway_refreshes_visibility(monkeypatch: pytest.MonkeyPatch) -> 
     caller.code_mode = False
     with pytest.raises(PermissionError):
         await gateway._code_catalog(effects)
+
+
+def test_account_selection_requires_same_visible_definition() -> None:
+    """Reject changed hints, schemas and invisible routes after selection."""
+    caller = UserContext("member", "account", "member")
+    route = CatalogueTool(
+        SimpleNamespace(id="a", tool_prefix="archive"),
+        SimpleNamespace(
+            name="list_items",
+            description="read",
+            input_schema={},
+            annotations={"readOnlyHint": True},
+        ),
+    )
+    caller.mcp_proxy_server_names = {route.exposed_name: "Archive"}
+    caller.mcp_proxied_tools = {route.exposed_name: route}
+
+    def catalog(visible: list[Tool], digest: str) -> CodeCatalog:
+        return CodeCatalog.build(
+            caller,
+            visible,
+            builtin_server="Builtins",
+            effects={("a", "list_items"): "account:" + digest},
+        )
+
+    tools = [route.advertised()]
+    digest = route.fingerprint
+    granted = catalog(tools, digest)
+    entry = granted.resolve(_page(granted)["tools"][0]["id"])
+    assert entry and entry.effect == "read" and entry.read_schema == digest
+    assert not catalog([], digest).has_entries
+    assert not catalog(tools, "changed").has_entries
+    assert route.annotations
+    route.annotations["readOnlyHint"] = False
+    assert not catalog(tools, digest).has_entries

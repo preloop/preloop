@@ -983,7 +983,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     expect(primary[0].textContent?.trim()).to.equal('Connect a server');
     expect(
       Array.from(header.querySelectorAll('sl-menu-item'), (item) => item.value)
-    ).to.deep.equal(['advanced', 'import', 'export']);
+    ).to.deep.equal(['code-reads', 'advanced', 'import', 'export']);
     // Setup stands beside the other way in, not inside More.
     const setup = button.previousElementSibling!;
     expect(setup.textContent?.trim()).to.equal('Connection setup');
@@ -1002,6 +1002,23 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
       '/console/tools'
     );
     expect(writes).to.deep.equal([]);
+  });
+
+  it('offers Code Mode reads to tool managers in both consoles', async () => {
+    for (const shown of [false, true]) {
+      session.permissions = ['view_tools', 'view_mcp_servers'];
+      if (shown) session.permissions.push('manage_tools');
+      invalidateUserProfileCache();
+      await start('');
+      const inventory = inner('server-inventory')!;
+      expect(!!inventory.querySelector('header [data-code-reads]')).to.equal(
+        shown
+      );
+      await start('', false);
+      await waitUntil(() => root().querySelector('tools-editor-component'));
+      await view.updateComplete;
+      expect(!!root().querySelector('[data-code-reads]')).to.equal(shown);
+    }
   });
 
   it('offers the note for agents only to people who manage tools', async () => {

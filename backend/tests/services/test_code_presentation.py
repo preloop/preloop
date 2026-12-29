@@ -54,17 +54,16 @@ def test_read_contract() -> None:
             CodeExecute.model_validate({"source": source, **overrides})
 
 
-def test_code_instructions(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_code_instructions() -> None:
     """Descriptions include the current read budget and concrete wire examples."""
     from preloop.services import mcp_code_gateway as gateway
 
-    monkeypatch.setitem(gateway._LIMITS, "calls", 80)
-    monkeypatch.setitem(gateway._LIMITS, "wall_seconds", 45)
     search, execute = gateway.wrappers()
     for tool in (search, execute):
         assert "tools.call(" in tool.description
         assert "aggregate" in tool.description.lower()
         assert "80" in tool.description and "45" in tool.description
+        assert "Promise.all" in tool.description and "4 parallel" in tool.description
     assert '"query"' in search.description
     assert "async (tools)" in execute.description
 
@@ -80,6 +79,7 @@ async def test_safe_errors_and_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
 
     caller = UserContext("member", "tenant", "member")
     server = MagicMock(_halt_dispatch_denial=AsyncMock(return_value=None))
+    monkeypatch.setenv("PRELOOP_CODE_READS", '{"tenant":{"builtin":["get_issue"]}}')
     monkeypatch.setattr(gateway, "available", lambda: True)
     for name, args, expected in (
         ("search", {"query": 1, "private": "private"}, "query"),

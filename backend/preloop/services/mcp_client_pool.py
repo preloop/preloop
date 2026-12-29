@@ -865,6 +865,9 @@ class MCPClient:
         if not self._connected:
             raise RuntimeError("Client not connected. Call connect() first.")
 
+        from preloop.services.mcp_code_reads import live_read
+
+        binding = live_read.get()
         result = None
         for attempt in range(2):
             dispatched = False
@@ -877,7 +880,8 @@ class MCPClient:
                     # call. Prime them here so a lost listing cannot erase a result.
                     # Modern sessions also need x-mcp-header before dispatch.
                     if (
-                        session.protocol_version in MODERN_PROTOCOL_VERSIONS
+                        binding is not None
+                        or session.protocol_version in MODERN_PROTOCOL_VERSIONS
                         or self.connection_id is not None
                         or isinstance(
                             getattr(
@@ -890,6 +894,22 @@ class MCPClient:
                     ):
                         tool = await self._advertised_tool(session, tool_name)
                         hints = tool.annotations
+                        if binding is not None:
+                            from preloop.services.mcp_catalogue import (
+                                schema_fingerprint,
+                            )
+                            from preloop.services.mcp_code_reads import eligible
+
+                            if binding != (
+                                tool_name,
+                                schema_fingerprint(tool.input_schema),
+                            ) or not eligible(
+                                tool_name,
+                                hints.model_dump(by_alias=True) if hints else None,
+                            ):
+                                raise MCPConnectionChangedError(
+                                    "Code Mode read definition changed."
+                                )
                         safe = safe or bool(
                             not reviewed_write
                             and hints

@@ -1408,7 +1408,7 @@ export class ServerInventory extends LitElement {
                 : root + '?editor=advanced' + (row ? '&server=' + row.id : '')
             );
           else if (action.startsWith('/')) Router.go(action);
-          else if (['import', 'export', 'agent'].includes(action))
+          else if (['import', 'export', 'agent', 'code-reads'].includes(action))
             this.toolsAction(action);
           else if (row) void this.act(row, action);
         }}
@@ -1441,6 +1441,7 @@ export class ServerInventory extends LitElement {
         }
         ${this.list ? nothing : html`<sl-menu-item value="agent">Connect an agent</sl-menu-item>`}
         ${this.list ? nothing : html`<sl-menu-item value="setup">Connection setup</sl-menu-item>`}
+        ${this.can('manage_tools') ? html`<sl-menu-item data-code-reads value="code-reads">Code Mode reads</sl-menu-item>` : nothing}
         <sl-menu-item value="advanced"
           >What you can call, bulk actions and usage</sl-menu-item
         >

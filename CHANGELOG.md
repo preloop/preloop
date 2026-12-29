@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Choose which tools Code Mode can read.** Tool managers can select reads
+  from Tools in either console. Account reads start off, including built-ins.
+  Operator lists take precedence. Read scripts can make up to 80 calls in
+  45 seconds, with up to four independent reads in flight. Saved read flows
+  with old limits need a new review. See [Code Mode](docs/mcp-code-worker.md).
+
 - **Tools > Note for agents** holds a short plain-text note that every MCP
   client gets when it connects to the account, for example which services hold
   meeting notes. It is sent as the MCP server `instructions` on the main, tool
