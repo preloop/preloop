@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apply the `connection_note` migration.
   See [Write a note for agents](docs/guide/tools/external-mcp.md#write-a-note-for-agents).
 
+- **Hide sensitive values in live calls from the console.** When a data type is
+  redacted, the Sensitive data page and the data rule form of the new console
+  now ask where: in records only, or in records and live calls. The second
+  choice hides the value from the tool (inputs), the agent (results) and the
+  model provider (prompts), and warns that a tool that needs the value will
+  break. It writes `redact_upstream: true`, which used to need the policy file.
+  Model replies are still hidden in records only. Hand-written rules are kept.
+  See [Sensitive data](docs/guide/sensitive-data.md).
+
 - **Correct a call, then approve it.** **Edit** beside Approve and Deny opens
   the arguments of a waiting call as fields. The changed call is checked against
   the tool's definition and against your rules again, then runs once in place of
@@ -176,6 +185,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on Start, not on Send. An unused one stops after two minutes, makes no model
   request and is not a conversation. Operators can limit how many may wait with
   `AGENT_WARM_WORKSPACES_MAX` (default 2, 0 turns this off).
+- MCP Code Mode accepts JavaScript expressions, statements and invoked
+  functions. Both Code Mode and discovery suggest visible server names when
+  a search uses an unknown server filter.
 - MCP Code Mode runs scripts in a fresh sandbox in the standard Linux image.
   Operators can turn the runtime off or configure access to external tools
   and reviewed writes. Native MCP remains the default presentation.
@@ -390,6 +402,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   metering plugin that answers `has_room`; without one nothing changes.
 
 ### Changed
+
+- Signing in the CLI shows a short page: who it will act as, in which account,
+  and to continue only if you started the sign-in. Sample tool verdicts, scope
+  and callback are gone there, and no longer hold the button back. Other apps
+  get the same kind of page, with the address they return to and what they ask
+  for.
 
 - Inbox: new and changed skills, plugins, hooks, commands, subagents and MCP
   servers can be approved or denied in their row, with the difference from the
@@ -784,6 +802,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sensitive data in percent-encoded text is found. An address in a link, such as
+  `jane.doe%40example.com`, used to reach the agent when the same address in
+  plain text was redacted. The match is replaced and the rest of the link is
+  kept. A redacted card number no longer takes the following space with it.
+- A policy file with an unquoted `on:` in a `sensitive_data` rule is accepted.
+  YAML reads that key as `true`, so files copied from the docs were refused
+  with "Field required". Comparing a file that uses `approval_routes` in the
+  console works too.
 - MCP clients that sign in through the browser can use the built-in issue,
   comment, pull request and compliance tools. The tools were listed, but every
   call answered "401: Not authenticated" unless the client used an API key. A

@@ -149,128 +149,191 @@ describe('Reviewed request examples', () => {
     expect(unexpected.join(',')).to.equal('');
   });
 
-  for (const consent of [true, false]) {
-    const page = consent ? 'consent' : 'recovery';
-    async function mount(): Promise<ShadowRoot> {
-      const el = await fixture(
-        consent
-          ? html`<oauth-consent-view></oauth-consent-view>`
-          : html`<emergency-view></emergency-view>`
+  for (const [way, redirect] of [
+    ['a local return', 'http://127.0.0.1:57666/callback'],
+    ['a pasted code', 'urn:ietf:wg:oauth:2.0:oob'],
+  ])
+    it(`signs the CLI in with ${way} without tool examples`, async () => {
+      history.replaceState(
+        {},
+        '',
+        `/console/authorize?client_id=cli&redirect_uri=${encodeURIComponent(redirect)}`
       );
-      const root = el.shadowRoot!;
-      if (!consent) {
-        await waitUntil(() => !!root.querySelector('sl-checkbox'));
-        expect(previews.length).to.equal(0);
-        root
-          .querySelector('sl-checkbox')!
-          .dispatchEvent(new Event('sl-change'));
-      }
-      await waitUntil(() => previews.length > 0);
-      return root;
-    }
-
-    it(`locks ${page} examples and custom arguments to the reviewed scope`, async () => {
-      const root = await mount();
-      await waitUntil(() => root.textContent?.includes('Current example'));
-      expect(root.textContent).to.contain('Cannot tell yet');
-      expect(root.textContent).to.contain('Last 30 days');
-      const body = JSON.parse(String(previews[0].body));
-      expect(previews[0].cache).to.equal('no-store');
-      if (consent) {
-        expect(
-          new Headers(previews[0].headers).get('X-Console-Review')
-        ).to.equal('review');
-        expect(body.request).to.include({
-          client_id: 'sample',
-          redirect_uri: 'https://example.com/return',
-          scopes: 'mcp:read',
-        });
-      } else {
-        expect(body).to.eql({
-          scopes: ['gateway'],
-          expected_activation: { tools: activated_at, gateway: activated_at },
-          expected_user_id: 'member',
-          expected_account_id: 'account',
-        });
-        expect(root.textContent).to.contain('Now Refused');
-      }
-      const editor = root.querySelector(
-        'effective-access-preview'
-      )!.shadowRoot!;
-      editor.querySelector('sl-button')!.click();
-      await waitUntil(() => !!editor.querySelector('select'));
-      expect(editor.querySelector('[aria-label="Who"]')).to.equal(null);
-      const pick = editor.querySelector('select')!;
-      pick.value = 'sample/get';
-      pick.dispatchEvent(new Event('change'));
-      await waitUntil(() => !!editor.querySelector('input'));
-      const input = editor.querySelector('input')!;
-      input.value = '12';
-      input.dispatchEvent(new Event('input'));
-      editor.querySelector('form')!.requestSubmit();
-      await waitUntil(() => !!editor.querySelector('[data-outcome]'));
-      expect(JSON.parse(String(previews[1].body))).to.eql({
-        ...body,
-        call: {
-          tool_id: 'sample/get',
-          schema_revision: 'revision',
-          arguments: { amount: 12 },
-        },
+      const fallback = window.fetch;
+      let allowed: RequestInit | undefined;
+      sinon.restore();
+      sinon.stub(window, 'fetch').callsFake(async (input, init = {}) => {
+        const path = String(input);
+        if (path.endsWith('/account/details'))
+          return json({ id: 'account', organization_name: 'Example Inc.' });
+        if (path.endsWith('.svg')) return new Response('<svg></svg>');
+        if (path.endsWith('/oauth-consent/review'))
+          return json({ client_name: 'Preloop CLI', handle: 'review' });
+        if (path.endsWith('/oauth-consent/allow')) {
+          allowed = init;
+          return json({ action: 'manual', code: 'SYNTHETIC-CODE' });
+        }
+        return fallback(input, init);
       });
-      if (consent)
-        expect(
-          new Headers(previews[1].headers).get('X-Console-Review')
-        ).to.equal('review');
-      input.value = '13';
-      input.dispatchEvent(new Event('input'));
-      await waitUntil(() => !editor.querySelector('[data-outcome]'));
-      respond = () => json({ detail: { code: 'schema_changed' } }, 409);
-      editor.querySelector('form')!.requestSubmit();
-      await waitUntil(() =>
-        editor.textContent?.includes('Tool inputs changed')
+      const el = await fixture(html`<oauth-consent-view></oauth-consent-view>`);
+      const root = el.shadowRoot!;
+      await waitUntil(() => /will act\s+as/.test(root.textContent!));
+      const text = root.textContent!.replace(/\s+/g, ' ');
+      expect(text).to.contain('Member in Example Inc., with the same access');
+      expect(text).to.contain('just started this sign-in in your terminal');
+      expect(text.includes('one-time code')).to.equal(
+        redirect.startsWith('urn')
       );
-      expect(root.textContent).to.contain('Current example');
-      expect(editor.querySelector('[data-outcome]')).to.equal(null);
+      expect(text).not.to.match(/scope|callback|Test a call|tool set|\.\./i);
+      const button = root.querySelector<HTMLElement & { disabled: boolean }>(
+        'sl-button[variant="primary"]'
+      )!;
+      // The CLI prints this word, also in versions already installed.
+      expect(button.textContent!.trim()).to.equal('Allow');
+      await waitUntil(() => !button.disabled);
+      expect(previews.length).to.equal(0);
+      button.click();
+      await waitUntil(() => !!allowed);
+      expect(new Headers(allowed!.headers).get('X-Console-Review')).to.equal(
+        'review'
+      );
     });
 
-    it(`discards late ${page} results across accounts`, async () => {
-      let finish!: (value: Response) => void;
-      respond = () =>
-        new Promise((resolve) => {
-          finish = resolve;
-        });
-      const root = await mount();
-      session('other');
-      finish(rows('Previous account'));
-      await waitUntil(() => !root.querySelector('.examples'));
-      expect(root.textContent).not.to.contain('Previous account');
-      expect(root.textContent).not.to.contain('Example account');
-      expect(previews[0].signal?.aborted).to.equal(true);
-    });
+  const allow = (root: ShadowRoot) =>
+    root.querySelector<HTMLElement & { disabled: boolean }>(
+      'sl-button[variant="primary"]'
+    )!;
 
-    it(`retries a failed ${page} read and withholds the tool editor without permission`, async () => {
-      respond = () => json({}, 503);
-      const root = await mount();
-      await waitUntil(() => !!root.querySelector('.examples [role=alert]'));
-      expect(
-        root.querySelector('sl-button[variant=primary]:not([disabled])')
-      ).to.equal(null);
-      respond = () => rows('Limited example', false);
-      root.querySelector<HTMLElement>('.examples sl-button')!.click();
-      await waitUntil(() => root.textContent?.includes('Limited example'));
-      expect(root.querySelector('effective-access-preview')).to.equal(null);
-    });
+  it('says who an app acts as, where it returns and what it asks for', async () => {
+    const el = await fixture(html`<oauth-consent-view></oauth-consent-view>`);
+    const root = el.shadowRoot!;
+    await waitUntil(() => /will act\s+as/.test(root.textContent!));
+    const text = root.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('Allow Example app to use your account?');
+    expect(text).to.contain('Member in Example account');
+    expect(text).to.contain('Returns to https://example.com');
+    expect(text).to.contain('Asks for mcp:read');
+    expect(text).to.contain('just started this in the app');
+    expect(text).not.to.match(/What this allows|Test a call|Settings, under/);
+    await waitUntil(() => !allow(root).disabled);
+    expect(previews.length).to.equal(0);
+  });
 
-    it(`drops an expired ${page} review`, async () => {
-      respond = () => json({}, 409);
-      const root = await mount();
-      await waitUntil(() => !root.querySelector('.examples'));
-      expect(
-        root.querySelector('sl-button[variant=primary]:not([disabled])')
-      ).to.equal(null);
-      expect(root.textContent).to.contain('changed');
-    });
+  it('leaves the access line out when an app asks for none', async () => {
+    history.replaceState(
+      {},
+      '',
+      '/console/authorize?client_id=sample&redirect_uri=com.example.app%3A%2Freturn&state=s'
+    );
+    const el = await fixture(html`<oauth-consent-view></oauth-consent-view>`);
+    const root = el.shadowRoot!;
+    await waitUntil(() => /will act\s+as/.test(root.textContent!));
+    expect(root.textContent).to.contain('com.example.app:/return');
+    expect(root.textContent).not.to.contain('Asks for');
+  });
+
+  it('cannot allow an app after the account changed', async () => {
+    const el = await fixture(html`<oauth-consent-view></oauth-consent-view>`);
+    const root = el.shadowRoot!;
+    await waitUntil(() => /will act\s+as/.test(root.textContent!));
+    session('other');
+    await waitUntil(() => root.textContent!.includes('This sign-in changed'));
+    expect(root.textContent).not.to.contain('Example account');
+    expect(allow(root).disabled).to.equal(true);
+  });
+
+  async function mount(): Promise<ShadowRoot> {
+    const el = await fixture(html`<emergency-view></emergency-view>`);
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('sl-checkbox'));
+    expect(previews.length).to.equal(0);
+    root.querySelector('sl-checkbox')!.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() => previews.length > 0);
+    return root;
   }
+
+  it('locks recovery examples and custom arguments to the reviewed scope', async () => {
+    const root = await mount();
+    await waitUntil(() => root.textContent?.includes('Current example'));
+    expect(root.textContent).to.contain('Cannot tell yet');
+    expect(root.textContent).to.contain('Last 30 days');
+    const body = JSON.parse(String(previews[0].body));
+    expect(previews[0].cache).to.equal('no-store');
+    expect(body).to.eql({
+      scopes: ['gateway'],
+      expected_activation: { tools: activated_at, gateway: activated_at },
+      expected_user_id: 'member',
+      expected_account_id: 'account',
+    });
+    expect(root.textContent).to.contain('Now Refused');
+    const editor = root.querySelector('effective-access-preview')!.shadowRoot!;
+    editor.querySelector('sl-button')!.click();
+    await waitUntil(() => !!editor.querySelector('select'));
+    expect(editor.querySelector('[aria-label="Who"]')).to.equal(null);
+    const pick = editor.querySelector('select')!;
+    pick.value = 'sample/get';
+    pick.dispatchEvent(new Event('change'));
+    await waitUntil(() => !!editor.querySelector('input'));
+    const input = editor.querySelector('input')!;
+    input.value = '12';
+    input.dispatchEvent(new Event('input'));
+    editor.querySelector('form')!.requestSubmit();
+    await waitUntil(() => !!editor.querySelector('[data-outcome]'));
+    expect(JSON.parse(String(previews[1].body))).to.eql({
+      ...body,
+      call: {
+        tool_id: 'sample/get',
+        schema_revision: 'revision',
+        arguments: { amount: 12 },
+      },
+    });
+    input.value = '13';
+    input.dispatchEvent(new Event('input'));
+    await waitUntil(() => !editor.querySelector('[data-outcome]'));
+    respond = () => json({ detail: { code: 'schema_changed' } }, 409);
+    editor.querySelector('form')!.requestSubmit();
+    await waitUntil(() => editor.textContent?.includes('Tool inputs changed'));
+    expect(root.textContent).to.contain('Current example');
+    expect(editor.querySelector('[data-outcome]')).to.equal(null);
+  });
+
+  it('discards late recovery results across accounts', async () => {
+    let finish!: (value: Response) => void;
+    respond = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const root = await mount();
+    session('other');
+    finish(rows('Previous account'));
+    await waitUntil(() => !root.querySelector('.examples'));
+    expect(root.textContent).not.to.contain('Previous account');
+    expect(root.textContent).not.to.contain('Example account');
+    expect(previews[0].signal?.aborted).to.equal(true);
+  });
+
+  it('retries a failed recovery read and withholds the tool editor without permission', async () => {
+    respond = () => json({}, 503);
+    const root = await mount();
+    await waitUntil(() => !!root.querySelector('.examples [role=alert]'));
+    expect(
+      root.querySelector('sl-button[variant=primary]:not([disabled])')
+    ).to.equal(null);
+    respond = () => rows('Limited example', false);
+    root.querySelector<HTMLElement>('.examples sl-button')!.click();
+    await waitUntil(() => root.textContent?.includes('Limited example'));
+    expect(root.querySelector('effective-access-preview')).to.equal(null);
+  });
+
+  it('drops an expired recovery review', async () => {
+    respond = () => json({}, 409);
+    const root = await mount();
+    await waitUntil(() => !root.querySelector('.examples'));
+    expect(
+      root.querySelector('sl-button[variant=primary]:not([disabled])')
+    ).to.equal(null);
+    expect(root.textContent).to.contain('changed');
+  });
 
   it('discards an older selection, then clears a replaced stop', async () => {
     let finish!: (value: Response) => void;

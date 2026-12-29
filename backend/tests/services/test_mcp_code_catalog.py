@@ -68,7 +68,12 @@ def test_routes_and_eligibility() -> None:
     builtin = _page(catalog, server="builtins")["tools"][0]
     entry = catalog.resolve(builtin["id"])
     assert entry and entry.name == "class" and entry.server_id is None
-    assert _page(catalog, server="C") == {"tools": [], "next_cursor": None}
+    for query in ("", builtin["id"]):
+        miss = _page(catalog, query, server="C")
+        assert miss["tools"] == [] and miss["next_cursor"] is None
+        assert set(miss["available_servers"]) == {"Builtins", "a", "b"}
+        assert "omit" in miss["hint"].lower()
+    assert "hint" not in _page(catalog, builtin["id"], server="a")
     caller.prefix_builtin_tools = False
     assert _catalog(caller, tools).resolve(builtin["id"]) is not None
     caller.mcp_proxied_tools.clear()

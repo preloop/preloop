@@ -263,3 +263,21 @@ func TestPolicyDryRunValidationDiagnostics(t *testing.T) {
 		t.Fatalf("expected readable diagnostic, got %s", output)
 	}
 }
+
+// The server accepts the rule key `on` with and without quotes. Resolving
+// variables rewrites the file, and must not turn that key into a boolean.
+func TestPolicyVariablesKeepTheRuleKeyOn(t *testing.T) {
+	t.Setenv("PRELOOP_POLICY_TEST_VALUE", "crm")
+	for _, key := range []string{"on", `"on"`} {
+		content := "sensitive_data:\n  rules:\n    - id: a\n      " + key +
+			": [tool.args]\n      scope: {servers: [\"${PRELOOP_POLICY_TEST_VALUE}\"]}\n"
+		resolved, err := resolvePolicyVariables([]byte(content), "policy.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := key + ": [tool.args]"
+		if !strings.Contains(string(resolved), want) || !strings.Contains(string(resolved), "crm") {
+			t.Errorf("resolved policy lost %q:\n%s", want, resolved)
+		}
+	}
+}

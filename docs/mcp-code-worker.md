@@ -102,6 +102,30 @@ choosing capacity.
 
 ## Protocol and limits
 
+Search first with `{"query":"builds"}`. Use the returned tool ID and its
+input schema. For example, if the tool takes no arguments and returns a
+structured object with an `items` array, these sources return the same count.
+
+```js
+async (tools) => (await tools.call("ID", {})).items.length
+```
+
+```js
+const builds = await tools.call("ID", {})
+return builds.items.length
+```
+
+An expression or an immediately invoked function also works. Statements
+can end in an expression whose value is returned automatically. Use an
+explicit async function for syntax the bounded parser cannot classify.
+A single text reply is a string. Multiple content blocks are an array.
+Aggregate inside the script to keep the returned JSON small. Check the
+receipt before retrying a failed script, since earlier calls may have run.
+
+The gateway hashes the exact function sent to the worker. Saving a flow
+applies the same normalization to the submitted source and checks that
+digest. The review shows the resulting function.
+
 Standard input and output carry newline-delimited UTF-8 JSON. Version 1
 uses a new random 128-bit handle for every turn on invocation-private pipes.
 The gateway sends `{v, handle, source}`, then `{v, handle, value}` after each
