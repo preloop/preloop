@@ -2,6 +2,7 @@ import type { FormRequest } from '../../services/console-form';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { emulateMedia, setViewport, sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { parse } from 'yaml';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession, type ConsoleSession } from '../../console-session';
@@ -83,6 +84,7 @@ describe('Rules panels in the personal console', () => {
   let missingGrant: boolean;
   let denied: boolean;
   let pendingCount: number | undefined;
+  let policyText: string;
   const failures = new Set<string>();
   beforeEach(() => {
     session = {
@@ -109,6 +111,7 @@ describe('Rules panels in the personal console', () => {
     revision = 'first';
     hold = empty = readError = missingGrant = denied = false;
     pendingCount = 3;
+    policyText = "version: '1.0'\nmetadata: {name: Example}\n";
     localStorage.setItem('accessToken', 'test');
     gate = new Promise((resolve) => (release = resolve));
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
@@ -148,7 +151,10 @@ describe('Rules panels in the personal console', () => {
         return ok([]);
       if (key === '/policies/proposals') return ok([]);
       if (key === '/policies/sensitive-data/types')
-        return ok({ types: [], default_types: [] });
+        return ok({
+          types: [{ id: 'email', label: 'Email address', builtin: true }],
+          default_types: [],
+        });
       if (key.startsWith('/console/rules/'))
         return ok(
           p.has('count')
@@ -157,8 +163,9 @@ describe('Rules panels in the personal console', () => {
         );
       if (key === '/policies/current')
         return ok({
-          text: "version: '1.0'\nmetadata: {name: Example}\n",
+          text: policyText,
           baseline: 'base',
+          data_revisions: { 'rules:one': 'r1' },
           version: { version_number: version, created_at: route.first_seen_at },
         });
       if (key === '/policies/review')
@@ -685,6 +692,120 @@ describe('Rules panels in the personal console', () => {
     button(root, 'Test detector').click();
     await waitUntil(() => !!root.querySelector('sensitive-data-panel'));
     expect(writes).to.have.length(0);
+  });
+  describe('live redaction in a data rule', () => {
+    const stored = (rules: string) =>
+      "version: '1.0'\nmetadata: {name: Example}\nsensitive_data:\n  rules:\n" +
+      rules;
+    const HAND_WRITTEN =
+      '    - {id: by-hand, "on": [tool.result], types: [iban], action: redact, redact_upstream: true}\n';
+    async function open(label: string, item?: Partial<typeof row>) {
+      if (item) Object.assign(row, item);
+      const root = (
+        await mount(path + '/sensitive-data' + (item ? '?item=rules:one' : ''))
+      ).shadowRoot!;
+      if (item) {
+        const list = root.querySelector<ToolDirectoryList>(
+          'tool-directory-list'
+        )!;
+        const toggle = () =>
+          list.shadowRoot?.querySelector<HTMLElement>('button[aria-expanded]');
+        await waitUntil(() => !!toggle());
+        if (toggle()!.getAttribute('aria-expanded') === 'false')
+          toggle()!.click();
+        await waitUntil(() => !!list.shadowRoot!.querySelector('.details'));
+        button(list.shadowRoot!, label).click();
+      } else button(root, label).click();
+      await waitUntil(() => !!root.querySelector('form[data-rule]'));
+      const form = root.querySelector<HTMLFormElement>('form[data-rule]')!;
+      const set = async (name: string, value: string, on = true) => {
+        const field = form.elements.namedItem(name);
+        const options =
+          field instanceof RadioNodeList
+            ? Array.from(field as Iterable<Node>)
+            : [field];
+        for (const node of options) {
+          if (node instanceof HTMLSelectElement) {
+            for (const o of node.options)
+              if (o.value === value) o.selected = on;
+            node.dispatchEvent(new Event('change', { bubbles: true }));
+          } else if (node instanceof HTMLInputElement) {
+            if (node.type === 'text') {
+              node.value = value;
+            } else if (node.value === value && node.checked !== on)
+              node.click();
+          }
+        }
+        await (root.host as RulePanels).updateComplete;
+      };
+      const reach = () => form.querySelector('[data-testid="redaction-reach"]');
+      const submit = async () => {
+        const before = writes.length;
+        button(root, 'Review changes').click();
+        await waitUntil(() => writes.length > before);
+        const file = (writes[before].body as FormData).get('file') as File;
+        return parse(await file.text()).sensitive_data.rules;
+      };
+      return { root, form, set, reach, submit };
+    }
+    const original = { ...row };
+    afterEach(() => Object.assign(row, original));
+
+    it('writes the choice for a new rule and keeps hand-written rules', async () => {
+      policyText = stored(HAND_WRITTEN);
+      const { form, set, reach, submit } = await open('Add data rule');
+      expect(reach()!.textContent).to.contain('A tool that needs the value');
+      await set('action', 'deny');
+      expect(reach()).to.equal(null);
+      await set('action', 'redact');
+      await set('on', 'tool.args', false);
+      await set('on', 'model.response');
+      expect(reach(), 'model replies stay in records').to.equal(null);
+      await set('on', 'tool.args');
+      await set('id', 'hide-mail');
+      await set('type', 'email');
+      await set('redaction-reach', 'live');
+      expect(form.reportValidity()).to.equal(true);
+      const rules = await submit();
+      expect(rules[0]).to.deep.equal({
+        id: 'by-hand',
+        on: ['tool.result'],
+        types: ['iban'],
+        action: 'redact',
+        redact_upstream: true,
+      });
+      expect(rules[1]).to.deep.include({
+        id: 'hide-mail',
+        action: 'redact',
+        redact_upstream: true,
+      });
+    });
+
+    it('shows the stored choice and drops it with the action', async () => {
+      policyText = stored(
+        '    - {id: Contact details, "on": [tool.args], types: [email], action: redact, redact_upstream: true}\n'
+      );
+      const item = { upstream: true, group: 'rules', revision: 'r1' };
+      const { form, set, submit } = await open('Edit', item);
+      expect(
+        form.querySelector<HTMLInputElement>('input[value="live"]')!.checked
+      ).to.equal(true);
+      await set('action', 'deny');
+      const [rule] = await submit();
+      expect(rule.action).to.equal('deny');
+      expect(rule).not.to.have.property('redact_upstream');
+    });
+
+    it('says in the list that a rule also hides values in live calls', async () => {
+      Object.assign(row, { upstream: true });
+      const root = (await mount(path + '/sensitive-data')).shadowRoot!;
+      const list = root.querySelector<ToolDirectoryList>(
+        'tool-directory-list'
+      )!;
+      await waitUntil(() =>
+        list.shadowRoot?.textContent?.includes('Hide in live calls')
+      );
+    });
   });
   it('requires a dry count, scope and irreversible warning before a rewrite', async () => {
     const root = (await mount(path + '/sensitive-data')).shadowRoot!;

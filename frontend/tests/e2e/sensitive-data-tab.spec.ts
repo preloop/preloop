@@ -2,7 +2,7 @@
  * #1125 E2E: the Sensitive data tab on the Policies page.
  *
  * Synthetic data only. Logs in, opens Policies > Sensitive data, sets
- * Email addresses to Redact in logs, tests "mail a@example.com" against the
+ * Email addresses to Redact, tests "mail a@example.com" against the
  * real detector endpoint, saves through the policy diff and import path,
  * reloads and checks that the choice persisted (read back from the export).
  * Also adds a reference-only scope (#1124) with one kept field and checks
@@ -64,7 +64,10 @@ test('sensitive data tab: redact email, test, save, reload', async ({
   // Run on a fresh account: the email rule must not exist yet.
   await expect(email).not.toBeChecked();
   await email.check();
-  await panel.getByRole('radio', { name: 'Redact in logs' }).first().check();
+  await panel
+    .getByRole('radio', { name: 'Redact', exact: true })
+    .first()
+    .check();
   await expect(panel.getByTestId('sensitive-summary')).toContainText(
     '[REDACTED:email]'
   );

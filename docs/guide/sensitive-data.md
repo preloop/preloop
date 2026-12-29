@@ -27,6 +27,14 @@ value is real. A missing match does not prove that a payload is safe.
 | `medical_record_number` | Identifier following MRN, patient-ID or supported record keywords | Unlabelled identifiers are missed; configure `medical_record_number_pattern` for your format. |
 | `person_name` | Honorific- or label-anchored names | Low recall by design: arbitrary names in prose are not reliably detected. |
 
+Percent-encoded text, as in links and form bodies, is also checked decoded:
+`anna.test%40example.com` is an email address and
+`card=4111%201111%201111%201111` a card number. The match is replaced where it
+stands and the rest of the link is kept. Up to three layers of encoding are
+read, and a `+` counts as a space in the values of a query string. Other
+encodings, such as Base64, HTML entities or a `+` for a space outside a query
+string, are not decoded.
+
 Custom patterns and whole-word keyword lists belong in
 `sensitive_data.detectors`. Pattern and timeout limits are documented in
 [Model content policies](model-content-policies.md#sensitive-data-types).
@@ -120,9 +128,19 @@ classifier deny (approving the hold would let the content through).
 
 `redact_upstream: true` additionally rewrites arguments sent to a tool, a tool
 result returned to the agent, or a model request sent to the provider. It can
-break a tool that needs the original identifier. It is not supported for model
-responses; those can be redacted at rest. Blocking a result cannot undo effects
-of the tool that already ran.
+break a tool that needs the original identifier: an email tool cannot send a
+message without the address. It is not supported for model responses; those can
+be redacted at rest. Blocking a result cannot undo effects of the tool that
+already ran.
+
+In the console, choose **Redact** for a data type and then where values are
+hidden: **In records only**, or **In records and live calls**. The second choice
+writes `redact_upstream: true`. The rule form in the new console offers the same
+choice for the action **Hide values**. The choice covers every direction the rule
+checks. To hide values from the agent but not from the tool, use two rules with
+different directions.
+
+The rule key `on` works with and without quotes in policy YAML.
 
 Tool rules use `scope.tools` (client-visible names), `scope.servers` (MCP server
 names; builtins use `preloop-mcp`) and `scope.agents` (managed agent IDs). Model

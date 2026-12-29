@@ -25,6 +25,7 @@ import {
   unifiedYamlDiff,
   yamlDocumentsEqual,
 } from '../utils/yaml-unified-diff';
+import { redactionReach, redactionReachStyles } from '../utils/redaction-reach';
 import {
   ACTION_LABELS,
   ALL_TARGETS,
@@ -110,6 +111,7 @@ export class SensitiveDataPanel extends LitElement {
   @state() private _classifierResult: ClassifierTestResponse | null = null;
 
   static styles = css`
+    ${redactionReachStyles}
     :host {
       display: block;
       color: var(--sl-color-neutral-900);
@@ -360,6 +362,9 @@ export class SensitiveDataPanel extends LitElement {
     }
     dl.verdict dd {
       margin: 0;
+    }
+    .reach {
+      margin-top: 1rem;
     }
   `;
 
@@ -659,8 +664,8 @@ export class SensitiveDataPanel extends LitElement {
       <h3 id="sd-types">Data types</h3>
       <p class="hint">
         Pick what to look for and what happens when it is found. Detect only
-        reports a match, Redact in logs stores
-        <code>[REDACTED:type]</code> instead of the value, Block stops the call.
+        reports a match, Redact puts <code>[REDACTED:type]</code> in place of
+        the value, Block stops the call.
       </p>
       ${
         this._typesError
@@ -668,6 +673,15 @@ export class SensitiveDataPanel extends LitElement {
           : nothing
       }
       ${types.map((type) => this._renderTypeRow(type))}
+      ${
+        Object.values(this._form.types).includes('redact')
+          ? redactionReach(this._form.on, this._form.redactLive, (live) =>
+              this._update((form) => {
+                form.redactLive = live;
+              })
+            )
+          : nothing
+      }
       ${
         this._form.types['national_id']
           ? html`<fieldset class="inline" aria-describedby="sd-locale-hint">

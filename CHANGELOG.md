@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Hide sensitive values in live calls from the console.** When a data type is
+  redacted, the Sensitive data page and the data rule form of the new console
+  now ask where: in records only, or in records and live calls. The second
+  choice hides the value from the tool (inputs), the agent (results) and the
+  model provider (prompts), and warns that a tool that needs the value will
+  break. It writes `redact_upstream: true`, which used to need the policy file.
+  Model replies are still hidden in records only. Hand-written rules are kept.
+  See [Sensitive data](docs/guide/sensitive-data.md).
+
 - **Correct a call, then approve it.** **Edit** beside Approve and Deny opens
   the arguments of a waiting call as fields. The changed call is checked against
   the tool's definition and against your rules again, then runs once in place of
@@ -768,6 +777,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sensitive data in percent-encoded text is found. An address in a link, such as
+  `jane.doe%40example.com`, used to reach the agent when the same address in
+  plain text was redacted. The match is replaced and the rest of the link is
+  kept. A redacted card number no longer takes the following space with it.
+- A policy file with an unquoted `on:` in a `sensitive_data` rule is accepted.
+  YAML reads that key as `true`, so files copied from the docs were refused
+  with "Field required". Comparing a file that uses `approval_routes` in the
+  console works too.
 - A run stopped because it ran out of memory says so in plain words, with the
   limit that applied and what to change. It used to read "Runner error", or
   "exit status 137" on a private runner. The execution page, runs list, inbox,

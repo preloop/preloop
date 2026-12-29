@@ -28,11 +28,33 @@ export const TARGET_LABELS: Record<SensitiveTarget, string> = {
   'tool.result': 'Tool results',
 };
 
+/** Who gets the live copy of each direction. Model replies have no entry: the
+ * server can only redact their stored copy. */
+const RECEIVERS: [SensitiveTarget, string, string][] = [
+  ['tool.args', 'the tool', 'inputs'],
+  ['tool.result', 'the agent', 'results'],
+  ['model.request', 'the model provider', 'prompts'],
+];
+
+/** True when `redact_upstream` can apply to one of these directions. */
+export function canRedactLive(on: SensitiveTarget[]): boolean {
+  return RECEIVERS.some(([target]) => on.includes(target));
+}
+
+/** "the tool and the agent", optionally with the direction in brackets. */
+export function receivers(on: SensitiveTarget[], detailed = false): string {
+  return list(
+    RECEIVERS.filter(([target]) => on.includes(target)).map(
+      ([, who, what]) => who + (detailed ? ` (${what})` : '')
+    )
+  );
+}
+
 export const ACTION_ORDER: TypeAction[] = ['deny', 'redact', 'notify'];
 
 export const ACTION_LABELS: Record<TypeAction, string> = {
   notify: 'Detect only',
-  redact: 'Redact in logs',
+  redact: 'Redact',
   deny: 'Block',
 };
 
@@ -129,6 +151,8 @@ export interface SensitiveDataForm {
   scopeMode: ScopeMode;
   scope: Scope;
   on: SensitiveTarget[];
+  /** `redact_upstream` of the console's redact rule. */
+  redactLive: boolean;
   referenceOnly: ReferenceOnlyForm[];
   classifiers: ClassifierForm[];
 }
@@ -172,6 +196,7 @@ export function emptyForm(): SensitiveDataForm {
     scopeMode: 'all',
     scope: { agents: [], tools: [], servers: [] },
     on: [...ALL_TARGETS],
+    redactLive: false,
     referenceOnly: [],
     classifiers: [],
   };
@@ -234,6 +259,7 @@ export function blockToForm(block: unknown): SensitiveDataForm {
     );
     if (!rule || rule.enabled === false) continue;
     shared = shared ?? rule;
+    if (action === 'redact') form.redactLive = rule.redact_upstream === true;
     for (const type of strings(rule.types)) {
       if (!(type in form.types)) form.types[type] = action;
     }
@@ -434,7 +460,11 @@ export function formToBlock(
     rule.types = types;
     rule.action = action;
     writeScope(rule, scope);
-    if (action !== 'redact') delete rule.redact_upstream;
+    if (action === 'redact' && form.redactLive && canRedactLive(form.on)) {
+      rule.redact_upstream = true;
+    } else if (action !== 'redact' || rule.redact_upstream) {
+      delete rule.redact_upstream;
+    }
     consoleRules.push(rule);
   }
   const rules = [...consoleRules, ...kept];
@@ -734,6 +764,14 @@ export function summarize(
           types.map((type) => `[REDACTED:${type}]`)
         )}.`
       );
+      if (form.redactLive && canRedactLive(form.on)) {
+        const who = receivers(form.on);
+        sentences.push(
+          `${capitalize(who)} ${
+            who.includes(' and ') ? 'get' : 'gets'
+          } the placeholder instead of the value.`
+        );
+      }
     } else {
       sentences.push(`${capitalize(subject)} are reported but left as is.`);
     }
