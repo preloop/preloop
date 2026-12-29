@@ -234,6 +234,13 @@ def _usage_condition(rename: AliasRename, usage: Any) -> Any:
     )
 
 
+def _translated(renames: Iterable[AliasRename], usage: Any) -> Any:
+    whens = [
+        (_usage_condition(rename, usage), _text(rename.current)) for rename in renames
+    ]
+    return case(*whens, else_=usage.model_alias) if whens else usage.model_alias
+
+
 def usage_alias(
     db: Session,
     account_ids: AccountIds,
@@ -244,16 +251,7 @@ def usage_alias(
     The plain column without a renamed model, so grouping keeps its index.
     Label it when a caller reads ``row.model_alias``.
     """
-    renames = alias_renames(db, account_ids)
-    if not renames:
-        return usage.model_alias
-    return case(
-        *(
-            (_usage_condition(rename, usage), _text(rename.current))
-            for rename in renames
-        ),
-        else_=usage.model_alias,
-    )
+    return _translated(alias_renames(db, account_ids), usage)
 
 
 def usage_alias_sql(db: Session, account_id: AccountId) -> str:
@@ -271,19 +269,23 @@ def usage_alias_is(
     alias: str,
     usage: Any = models.ApiUsage,
 ) -> Any:
-    """Return the SQL filter for the usage of one model, by any of its names."""
-    plain = usage.model_alias == alias
-    for rename in alias_renames(db, account_ids):
-        if alias == rename.current:
-            return or_(plain, _usage_condition(rename, usage))
-        if alias in rename.open_names:
-            # An old link or saved filter: everything the model used since.
-            same = and_(
-                usage.ai_model_id == rename.model_id,
-                usage.model_alias == rename.current,
-            )
-            return or_(_usage_condition(rename, usage), same)
-    return plain
+    """Return the SQL filter for the usage of one model, by any of its names.
+
+    Selects exactly the rows :func:`usage_alias` shows under that model's name.
+    A row of a renamed model stays with it when another model uses its old name.
+    """
+    renames = alias_renames(db, account_ids)
+    if not renames:
+        return usage.model_alias == alias
+    current = current_alias(renames, alias)
+    stored = {current, alias}
+    for rename in renames:
+        if rename.current == current:
+            stored.update(rename.previous)
+    return and_(
+        usage.model_alias.in_(sorted(name for name in stored if name)),
+        _translated(renames, usage) == current,
+    )
 
 
 def named_alias(renames: Iterable[AliasRename], column: Any) -> Any:

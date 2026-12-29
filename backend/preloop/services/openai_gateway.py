@@ -5735,6 +5735,7 @@ class OpenAIGatewayService:
     ) -> bool:
         """Whether only system rows match a name that is the account's own model.
 
+        The name can be the one that model has now or one it had before a rename.
         The caller may not use that model, so the request is refused rather than
         sent to, and billed as, a different one that shares its bare name.
         """
@@ -5743,7 +5744,8 @@ class OpenAIGatewayService:
         if any(effective_gateway_alias(model) in spellings for model in candidates):
             return False
         return any(
-            alias in spellings and getattr(model, "account_id", None) is not None
+            getattr(model, "account_id", None) is not None
+            and not spellings.isdisjoint((alias, *previous_gateway_aliases(model)))
             for model, alias in unauthorized_models
         )
 

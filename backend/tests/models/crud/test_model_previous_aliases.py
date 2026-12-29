@@ -193,6 +193,13 @@ def test_an_unauthorized_own_model_is_not_replaced_by_the_built_in(
     assert refused([built_in], {"vendor/example-v4"}, rows)
     assert not refused([built_in], {NEW}, rows)
     assert not refused([own], {"vendor/example-v4"}, rows)
+    # Its earlier name is its own as well, unless the system row uses it now.
+    renamed = _model(
+        db_session, test_user.account_id, "vendor/renamed", ["vendor/example-v4", NEW]
+    )
+    rows = [(renamed, "vendor/renamed")]
+    assert refused([built_in], {"vendor/example-v4"}, rows)
+    assert not refused([built_in], {NEW}, rows)
 
 
 def test_malformed_previous_aliases_are_ignored(db_session: Session) -> None:
@@ -516,6 +523,24 @@ def test_weekly_latency_has_one_model_row(
     }
 
 
+def test_names_with_colons_and_percent_signs_survive_raw_sql(
+    db_session: Session, test_user: models.User
+) -> None:
+    old, new = "host/coder:7b-100%", "builtin/coder:7b"
+    row = _model(db_session, None, new, [old, "host/coder:latest:x"])
+    for name in (old, new, "host/coder:latest:x"):
+        _use(db_session, test_user, name, row.id)
+    rows = gateway_latency_signals(
+        db_session,
+        account_id=test_user.account_id,
+        start=NOW - timedelta(days=1),
+        end=NOW + timedelta(days=1),
+    )
+    assert [(r.bucket, r.request_count) for r in rows if r.section == "model"] == [
+        (new, 3)
+    ]
+
+
 def test_a_name_that_moved_between_built_ins_stays_with_the_renamed_one(
     db_session: Session, test_user: models.User, built_in: models.AIModel
 ) -> None:
@@ -539,6 +564,13 @@ def test_an_own_model_under_the_old_name_keeps_its_usage(
         models.ApiUsage.account_id == test_user.account_id
     )
     assert dict(rows.all()) == {own.id: OLD, built_in.id: NEW}
+    window: dict[str, Any] = {
+        "account_id": str(test_user.account_id),
+        "start": NOW - timedelta(days=1),
+        "end": NOW + timedelta(days=1),
+    }
+    for name in (OLD, NEW):
+        assert spend_groups.count_traffic(db_session, model_alias=name, **window) == 1
     # A budget says no model id. The name now means the account's own model.
     assert equivalent_aliases(db_session, test_user.account_id, OLD) == [OLD]
     assert equivalent_aliases(db_session, test_user.account_id, NEW) == [NEW]
