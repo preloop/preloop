@@ -24,6 +24,18 @@ the latest visible result for a run, so a rerun may supersede an earlier
 observed main failure. The collector uses a seven-day lookback for carry-in and
 long-running work.
 
+Read each pool’s `queue_p95_seconds` alongside `queue_samples` in the daily
+digest. The `ci_slo_queue_samples` gauge uses the same forge and pool labels.
+Queue alerts include the count of eligible attempts. Counts have no target.
+With fewer than 20 samples the nearest-rank p95 is the maximum.
+
+On GitHub, `uniform` identifies registrations named `preloop-uniform-<instance>`.
+Jobs requesting both `self-hosted` and `preloop-ci` that lack a recognized
+runner name fall under `shared-private`. Earlier digests grouped these jobs
+under `unknown`. Compare volumes when interpreting changes during migrations.
+Several pools can serve the same queue, so the runner that accepted a job
+cannot by itself explain how long that job waited.
+
 GitHub Free allows 20 concurrent standard GitHub-hosted jobs, with at most
 five macOS jobs. The picker defaults to 20 for its Linux routing cap. GitHub
 does not bill standard hosted minutes for public repositories.
