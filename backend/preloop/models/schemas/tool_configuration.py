@@ -193,8 +193,9 @@ class ApprovalWorkflowBase(RouteFields):
             "Configuration for notification channels (Slack/Mattermost/webhook "
             "settings). Webhook URLs, tokens and other credentials are "
             "write-only: reads return a placeholder, and an update that omits a "
-            "value of a channel or sends the placeholder keeps it. Send null to "
-            "remove a value; leave the channel out to remove the channel."
+            "credential of a channel or sends the placeholder keeps it. Other "
+            "settings of a channel are replaced as sent. Send null to remove a "
+            "credential; leave the channel out to remove the channel."
         ),
     )
     # AI-driven approval fields
