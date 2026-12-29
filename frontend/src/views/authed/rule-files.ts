@@ -88,6 +88,7 @@ interface DataBlock extends Record<string, unknown> {
   reference_only?: DraftRule[];
 }
 interface Review {
+  warnings?: string[];
   baseline: string;
   revision: string;
   requires: string[];
@@ -517,7 +518,10 @@ export class PolicyFiles {
         return;
       }
       if (validate) {
-        this.host.message = 'The file is valid. No changes were made.';
+        this.host.message = [
+          'The file is valid. No changes were made.',
+          ...(preview.warnings || []),
+        ].join(' ');
         return;
       }
       if (!this.dialog) this.open('Review changes');
@@ -546,6 +550,7 @@ export class PolicyFiles {
           version?: number;
           version_id?: string;
           warnings?: number;
+          warning_messages?: string[];
         }>(true);
         if (!result || this.signal.aborted) return;
         if (!this.version && !this.sensitive) {
@@ -567,9 +572,11 @@ export class PolicyFiles {
             ? 'Version ' +
               version.version_number +
               ' is active. ' +
-              (result.warnings
-                ? 'Check the applied settings for warnings. '
-                : '') +
+              (result.warning_messages?.length
+                ? result.warning_messages.join(' ') + ' '
+                : result.warnings
+                  ? 'Check the applied settings for warnings. '
+                  : '') +
               'Test a call to verify its outcome.'
             : 'The write returned. The active version still needs verification.';
       } catch (error) {
@@ -598,6 +605,16 @@ export class PolicyFiles {
         >
       </section>`;
     return html`<h2>What this allows</h2>
+      ${
+        review.warnings?.length
+          ? html`<sl-alert variant="warning" open>
+              <strong>Policy warnings</strong>
+              <ul>
+                ${review.warnings.map((message) => html`<li>${message}</li>`)}
+              </ul>
+            </sl-alert>`
+          : nothing
+      }
       ${this.defaults ? this.defaultImpact() : nothing}
       <p>
         ${this.version ? 'Restoring version ' + this.version.version_number : this.sensitive ? 'Saving these data controls' : this.defaults ? 'Applying this draft' : 'Applying this file'}

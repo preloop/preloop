@@ -1885,6 +1885,8 @@ class PolicyDiffItem(BaseModel):
 class PolicyDiffResult(BaseModel):
     """Result of comparing two policies."""
 
+    warnings: List[str] = Field(default_factory=list)
+
     has_changes: bool = Field(..., description="Whether there are any changes")
     changes: List[PolicyDiffItem] = Field(
         default_factory=list, description="List of changes"

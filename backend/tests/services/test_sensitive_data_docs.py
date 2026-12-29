@@ -33,7 +33,7 @@ def test_every_guide_yaml_snippet_is_a_complete_policy() -> None:
         assert policy.sensitive_data.rules
         if policy.metadata.name == "Private delivery":
             destinations = policy.sensitive_data.rules[0].restore_to
-            assert destinations and destinations[0].arguments == ["email"]
+            assert destinations and destinations[0].arguments == ["to[]", "cc[]"]
         else:
             assert policy.sensitive_data.reference_only
     assert examples == [

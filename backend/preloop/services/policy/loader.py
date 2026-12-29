@@ -1321,6 +1321,13 @@ class PolicyApplier:
                         f"which is not defined. {suggestion}"
                     )
 
+            from preloop.services.sensitive_data.restore_warnings import (
+                restore_warnings,
+            )
+
+            self._result.warnings.extend(
+                restore_warnings(self.db, self.account_id, policy.sensitive_data)
+            )
             # Missing servers are errors unless the caller skips them, as for
             # tools. Skipping keeps the entry: it matches once a server with
             # that name is configured.
@@ -1429,12 +1436,6 @@ class PolicyApplier:
             for server_name in scope.servers
             if server_name.lower() not in known
         ]
-        unknown.extend(
-            (f"sensitive_data rule '{rule.id}' restore_to", destination.server)
-            for rule in block.rules
-            for destination in rule.restore_to or []
-            if destination.server.lower() not in known
-        )
         if unknown:
             # Tool calls also reach the servers shared with this account.
             known |= {
