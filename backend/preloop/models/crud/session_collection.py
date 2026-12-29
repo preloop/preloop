@@ -24,6 +24,11 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql.elements import Grouping
 
+from preloop.models.crud.model_alias import (
+    alias_renames,
+    current_alias,
+    equivalent_aliases,
+)
 from preloop.models import models
 from preloop.schemas.session_reader import SessionQuery
 
@@ -613,6 +618,7 @@ def _metered(
 
 
 def _filtered_sessions(
+    db: Session,
     scope: ReaderScope,
     request: SessionQuery,
     snapshot: datetime,
@@ -649,7 +655,11 @@ def _filtered_sessions(
         metered = _metered(scope).c
         query = query.where(
             target.in_(
-                select(metered.target).where(metered.model_alias == filters.model)
+                select(metered.target).where(
+                    metered.model_alias.in_(
+                        equivalent_aliases(db, scope.account, filters.model)
+                    )
+                )
             )
         )
     if filters.can_continue:
@@ -727,7 +737,7 @@ def preview_target(
     Only the author's matches are candidates. The second scope orders them,
     without applying the author's search words to the member's work.
     """
-    query, sessions, target = _filtered_sessions(scope, request, now, now, None)
+    query, sessions, target = _filtered_sessions(db, scope, request, now, now, None)
     s = sessions.c
     message = models.FlowConversationMessage
     hosted = select(message.id).where(message.conversation_id == s.conversation_id)
@@ -739,7 +749,7 @@ def preview_target(
     order = [(s.activity >= now - timedelta(days=30)).desc()]
     if viewer.own_only or viewer.agent_ids is not None or viewer.flow_ids is not None:
         visible, _, identity = _filtered_sessions(
-            viewer, SessionQuery.model_validate({}), now, now, None
+            db, viewer, SessionQuery.model_validate({}), now, now, None
         )
         order.append(target.in_(visible.with_only_columns(identity)).asc())
     result = db.scalar(
@@ -759,19 +769,21 @@ def preview_target(
 def visible_target(db: Session, scope: ReaderScope, target: str, now: datetime) -> bool:
     """Resolve that exact turn route under a fresh reader's resource scope."""
     query, _, identity = _filtered_sessions(
-        scope, SessionQuery.model_validate({}), now, now, target
+        db, scope, SessionQuery.model_validate({}), now, now, target
     )
     return bool(db.scalar(select(query.where(identity == target).exists())))
 
 
-def agent_sessions(scope: ReaderScope, agent_id: UUID, snapshot: datetime) -> Any:
+def agent_sessions(
+    db: Session, scope: ReaderScope, agent_id: UUID, snapshot: datetime
+) -> Any:
     """Select the same visible identities as the agent's All sessions link.
 
     The caller applies the range separately to session activity and individual
     events. A session can have calls in a historical range and newer activity.
     """
     request = SessionQuery.model_validate({"filters": {"agent_id": agent_id}})
-    query, _, _ = _filtered_sessions(scope, request, snapshot, snapshot, None)
+    query, _, _ = _filtered_sessions(db, scope, request, snapshot, snapshot, None)
     return query.subquery()
 
 
@@ -791,7 +803,7 @@ def agent_range_cost(
     """Sum only visible receipts and leave missing or partial prices unknown."""
     if not scope.costs:
         return None
-    visible = agent_sessions(scope, agent_id, datetime.now(UTC))
+    visible = agent_sessions(db, scope, agent_id, datetime.now(UTC))
     sessions = db.execute(
         select(visible.c.target, visible.c.runtime_id, visible.c.conversation_id)
     ).all()
@@ -833,7 +845,9 @@ def collection(
     left out because their parent matches too.
     """
     filters = request.filters
-    query, sessions, target = _filtered_sessions(scope, request, snapshot, now, subject)
+    query, sessions, target = _filtered_sessions(
+        db, scope, request, snapshot, now, subject
+    )
     s = sessions.c
     if request.parent_id:
         query = query.where(s.parent == request.parent_id)
@@ -1133,12 +1147,13 @@ def page_facts(
         .order_by(receipts.target, receipts.timestamp.desc(), receipts.id.desc())
     )
     values = _covered_values(db, scope, rows) if scope.costs else {}
+    renames = alias_renames(db, scope.account)
     for key, model, requests, priced, failed, covered, low, high, cost in db.execute(
         latest
     ):
         facts[key].update(
             subscription=subscription_facts(covered, values.get(key)),
-            model=model,
+            model=current_alias(renames, model),
             requests=requests,
             priced=priced,
             failed=failed,

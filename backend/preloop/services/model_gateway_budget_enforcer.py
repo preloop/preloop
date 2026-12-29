@@ -44,6 +44,7 @@ from preloop.models.crud.budget import (
     get_period_start,
     spend_bucket_for_policy,
 )
+from preloop.models.crud.model_alias import equivalent_aliases
 from preloop.plugins.account_hooks import get_budget_extension
 from preloop.services.gateway_upstream_identity import (
     BUDGET_SUBJECT_GATEWAY_SUBJECT,
@@ -55,7 +56,10 @@ from preloop.services.model_gateway_denials import (
     BUDGET_LIMIT_EXCEEDED_CODE,
     budget_denial_error,
 )
-from preloop.services.model_runtime_resolver import resolve_ai_model_runtime
+from preloop.services.model_runtime_resolver import (
+    previous_gateway_aliases,
+    resolve_ai_model_runtime,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -355,6 +359,13 @@ class ModelGatewayBudgetEnforcer:
 
         provider = (ai_model.provider_name or "openai").lower()
 
+        # A budget may be stored under a name this model had before a rename.
+        model_names = (
+            equivalent_aliases(db, account_id, model_alias)
+            if model_alias and previous_gateway_aliases(ai_model)
+            else []
+        )
+
         # Read candidate policies before resolving optional attribution. Accounts
         # without policies pay one indexed policy query and no agent/owner reads.
         gateway_subject = getattr(auth_context, "gateway_subject", None)
@@ -363,6 +374,7 @@ class ModelGatewayBudgetEnforcer:
             account_id=account_id,
             ai_model_id=ai_model.id,
             model_alias=model_alias,
+            model_aliases=model_names,
             api_key_id=auth_context.api_key.id if auth_context.api_key else None,
             gateway_subject_id=(
                 gateway_subject.id if gateway_subject is not None else None
@@ -472,6 +484,7 @@ class ModelGatewayBudgetEnforcer:
             if (
                 policy.model_alias
                 and policy.model_alias != model_alias
+                and policy.model_alias not in model_names
                 and not (
                     policy.subject_type == "ai_model"
                     and ai_model.id is not None

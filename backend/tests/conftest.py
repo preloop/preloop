@@ -39,6 +39,19 @@ import preloop.services.dynamic_fastmcp  # noqa: E402,F401
 import preloop.services.management_auth  # noqa: E402,F401
 
 
+@pytest.fixture(autouse=True)
+def no_renamed_model_yet() -> None:
+    """Start each test knowing that no model was renamed.
+
+    The process asks the database at most once a minute, so the question would
+    otherwise land in an arbitrary test that counts statements. Writing a model
+    with previous aliases makes the process ask again.
+    """
+    from preloop.models.crud import model_alias
+
+    model_alias._rename_check = (float("inf"), False)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def session_getters_bound_before_tests() -> None:
     """Import the app's lazily loaded modules before a test patches a getter.

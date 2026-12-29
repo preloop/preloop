@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from sqlalchemy import String, and_, case, cast, func, or_, select, true, tuple_
 from sqlalchemy.orm import Session, defer
 
+from preloop.models.crud.model_alias import usage_alias_is
 from preloop.models.crud.report_visibility import ordinary_usage
 from preloop.models.crud.spend_visibility import ordinary_interaction
 from ..models.api_usage import ApiUsage
@@ -329,7 +330,7 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
         if provider_name:
             base_query = base_query.filter(ApiUsage.provider_name == provider_name)
         if model_alias:
-            base_query = base_query.filter(ApiUsage.model_alias == model_alias)
+            base_query = base_query.filter(usage_alias_is(db, account_id, model_alias))
         if flow_id:
             base_query = base_query.filter(ApiUsage.flow_id == flow_id)
         if runtime_principal_id:

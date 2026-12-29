@@ -46,7 +46,7 @@ def session_filter(
         {"filters": {} if kind == "session" else {key: value}}
     )
     query, _, _ = session_collection._filtered_sessions(
-        scope, request, now, now, value if kind == "session" else None
+        db, scope, request, now, now, value if kind == "session" else None
     )
     return bool(db.scalar(select(query.exists())))
 

@@ -8199,7 +8199,7 @@ func resolveAgentModelMatch(
 
 	// 2. If detail has LatestModelAlias, match by alias / identifier / name
 	if detail != nil && strings.TrimSpace(detail.Agent.LatestModelAlias) != "" {
-		alias := strings.TrimSpace(detail.Agent.LatestModelAlias)
+		alias := currentCatalogAlias(detail.Agent.LatestModelAlias, allModels)
 		var matched []aiModelResponse
 		for _, m := range allModels {
 			if strings.EqualFold(strings.TrimSpace(m.ModelIdentifier), alias) ||
@@ -8255,7 +8255,7 @@ func resolveAgentModelMatch(
 			}
 		}
 		for _, alias := range docAliases {
-			alias = strings.TrimSpace(alias)
+			alias = currentCatalogAlias(alias, allModels)
 			for _, m := range allModels {
 				if strings.EqualFold(strings.TrimSpace(m.ModelIdentifier), alias) ||
 					strings.EqualFold(strings.TrimSpace(m.Name), alias) ||

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A gateway model can be renamed without breaking what uses it. List its old
+  names in `meta_data.gateway.previous_aliases`: requests, budgets, model
+  access rules, price overrides and agent configurations that hold an old name
+  keep working, usage before and after the rename is shown as one model, and
+  only the current name is displayed. `preloop agents refresh` moves a
+  configuration to the new name. See
+  [renaming a model](docs/guide/providers/local-models.md#rename-a-gateway-model).
 - **Pinned dependency file checks** let account owners approve a separate
   paid comparison of a GitHub pull request patch with selected files at exact
   dependency commits. Dedicated hosted reviews retain their primary checkout

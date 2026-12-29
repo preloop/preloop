@@ -22,6 +22,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 
+from preloop.models.crud.model_alias import usage_alias
 from preloop.models import models
 from preloop.models.crud import budget
 from preloop.models.crud import overview_pulse as pulse
@@ -685,7 +686,11 @@ def _failures(read: Read) -> list[dict[str, Any]]:
     ).all()
     samples = [
         read.db.execute(
-            select(USAGE.id, USAGE.model_alias, USAGE.provider_name)
+            select(
+                USAGE.id,
+                usage_alias(read.db, read.account).label("model_alias"),
+                USAGE.provider_name,
+            )
             .where(
                 scope,
                 USAGE.status_code == row.status_code,

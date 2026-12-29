@@ -10,6 +10,7 @@ from typing import Any, Optional
 from sqlalchemy import String, cast, func, literal_column, select, tuple_
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.model_alias import usage_alias_is
 from preloop.models import models
 from preloop.utils.redaction import redact_agent_config
 
@@ -144,7 +145,7 @@ class CRUDManagedAgentEnrollment(CRUDBase[ManagedAgentEnrollment]):
                 key.is_active.is_(True),
                 key.expires_at.is_(None) | (key.expires_at > now),
                 usage.action_type == "model_gateway",
-                usage.model_alias == alias,
+                usage_alias_is(db, account_id, alias),
                 usage.runtime_principal_id == principal,
                 usage.timestamp >= now - timedelta(minutes=15),
                 usage.status_code >= 200,

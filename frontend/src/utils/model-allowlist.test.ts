@@ -4,6 +4,7 @@ import {
   allowlistEntryMatchesModel,
   findModelForAllowedEntry,
   gatewayAliasCandidates,
+  previousGatewayAliases,
   gatewayAliasForModel,
   normalizeAllowedModels,
   type AllowlistModel,
@@ -129,6 +130,56 @@ describe('model allowlist matching', () => {
     expect(
       normalizeAllowedModels([' a ', null, 3, '', 'a', 'b'])
     ).to.deep.equal(['a', 'b']);
+  });
+});
+
+describe('a renamed model', () => {
+  const renamed = {
+    id: 'model-renamed',
+    name: 'Example',
+    provider_name: 'deepseek',
+    model_identifier: 'example-flash',
+    meta_data: {
+      gateway: {
+        enabled: true,
+        model_alias: 'builtin/example-v4',
+        previous_aliases: [' oldhost/example-v4-hosted ', null, ''],
+      },
+    },
+  };
+
+  it('is named by entries stored under its old and new names', () => {
+    for (const entry of [
+      'builtin/example-v4',
+      'oldhost/example-v4-hosted',
+      'example-v4-hosted',
+    ]) {
+      expect(allowlistEntryMatchesModel(entry, renamed), entry).to.equal(true);
+      expect(findModelForAllowedEntry(entry, [OPUS, renamed])).to.equal(
+        renamed
+      );
+    }
+  });
+
+  it('gives way to a model that uses the old name now', () => {
+    const current = {
+      ...renamed,
+      id: 'model-current',
+      name: 'Current',
+      meta_data: {
+        gateway: { enabled: true, model_alias: 'oldhost/example-v4-hosted' },
+      },
+    };
+    expect(
+      findModelForAllowedEntry('oldhost/example-v4-hosted', [renamed, current])
+    ).to.equal(current);
+  });
+
+  it('does not answer to old names while its gateway is off', () => {
+    const gateway = { ...renamed.meta_data.gateway, enabled: false };
+    expect(
+      previousGatewayAliases({ ...renamed, meta_data: { gateway } })
+    ).to.deep.equal([]);
   });
 });
 

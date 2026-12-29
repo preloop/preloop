@@ -561,6 +561,7 @@ def build_fleet_map(
             _managed_agent_configured_model_alias,
             _normalize_gateway_model_alias,
         )
+        from preloop.services.model_runtime_resolver import renamed_from
 
         enrollments = crud.crud_managed_agent_enrollment.list_latest_for_fleet_map(
             db, account_id=account_id, agent_ids=legacy_ids, limit=BINDING_LIMIT + 1
@@ -578,6 +579,7 @@ def build_fleet_map(
             latest.setdefault(str(enrollment.managed_agent_id), enrollment)
         aliases: dict[str, list[Any]] = {}
         owned_aliases: dict[tuple[str, str], list[Any]] = {}
+        renamed: dict[str, list[Any]] = {}
         for row in source_rows["models"]:
             model_alias = _normalize_gateway_model_alias(
                 _ai_model_meta_lookup(row, "gateway", "model_alias")
@@ -588,6 +590,10 @@ def build_fleet_map(
             owner_id = _ai_model_meta_lookup(row, "managed_agent_id")
             if isinstance(owner_id, str):
                 owned_aliases.setdefault((model_alias, owner_id), []).append(row)
+            for name in renamed_from(row):
+                renamed.setdefault(name, []).append(row)
+        # A config written before a rename still names its model.
+        aliases = renamed | aliases
         for aid, enrollment in latest.items():
             alias = _managed_agent_configured_model_alias(
                 {"managed_config": enrollment.managed_config}

@@ -17,6 +17,12 @@ from preloop.models.crud.budget import (
     crud_budget_spend,
     get_period_start,
 )
+from preloop.models.crud.model_alias import (
+    alias_renames,
+    equivalent_aliases,
+    named_alias,
+    usage_alias_is,
+)
 from preloop.models.models.access_values import (
     BUDGET_SUBJECT_TEAM,
     BUDGET_SUBJECT_TEAM_ESTIMATE,
@@ -311,6 +317,7 @@ def policy_query(
     from sqlalchemy import and_, case, func, literal
 
     policy, spend = models.BudgetPolicy, models.BudgetSpendActivity
+    renames = alias_renames(db, account_id)
     kind: Any = policy.subject_type
     scope = case(
         (
@@ -331,7 +338,10 @@ def policy_query(
         (scope == "flow", models.Flow.name),
         (
             scope == "ai_model",
-            func.coalesce(func.nullif(policy.model_alias, ""), models.AIModel.name),
+            func.coalesce(
+                func.nullif(named_alias(renames, policy.model_alias), ""),
+                models.AIModel.name,
+            ),
         ),
         else_=kind,
     )
@@ -368,17 +378,37 @@ def policy_query(
             member.team_id == policy.subject_id,
             estimate.account_id == account_id,
             estimate.subject_type == BUDGET_SUBJECT_USER_ESTIMATE,
-            estimate.model_alias == func.coalesce(policy.model_alias, ""),
+            named_alias(renames, estimate.model_alias)
+            == func.coalesce(named_alias(renames, policy.model_alias), ""),
             estimate.period == policy.period,
             estimate.period_start.is_not_distinct_from(start),
         )
         .correlate(policy)
         .scalar_subquery()
     )
+    spent: Any = func.coalesce(spend.spend_usd, 0.0)
+    if renames:
+        # The same bucket under every name of the budget's model.
+        bucket = aliased(spend)
+        spent = (
+            select(func.coalesce(func.sum(bucket.spend_usd), 0.0))
+            .where(
+                bucket.account_id == account_id,
+                bucket.subject_type == case((account_bucket, "account"), else_=kind),
+                bucket.subject_id.is_not_distinct_from(
+                    case((account_bucket, None), else_=policy.subject_id)
+                ),
+                named_alias(renames, bucket.model_alias)
+                == func.coalesce(named_alias(renames, policy.model_alias), ""),
+                bucket.period == policy.period,
+                bucket.period_start.is_not_distinct_from(start),
+            )
+            .correlate(policy)
+            .scalar_subquery()
+        )
     amount: Any = case(
         (kind == BUDGET_SUBJECT_TEAM_ESTIMATE, team_estimate),
-        else_=func.coalesce(spend.spend_usd, 0.0)
-        + func.coalesce(legacy.spend_usd, 0.0),
+        else_=spent + func.coalesce(legacy.spend_usd, 0.0),
     )
     state = case(
         (kind == "flow", "Inactive"),
@@ -529,7 +559,12 @@ def list_policies(
         if filters.get(key):
             if key == "subject_id" and filters.get("alias"):
                 conditions.append(
-                    or_(col == filters[key], p.model_alias == filters["alias"])
+                    or_(
+                        col == filters[key],
+                        p.model_alias.in_(
+                            equivalent_aliases(db, account_id, filters["alias"])
+                        ),
+                    )
                 )
             else:
                 conditions.append(col == filters[key])
@@ -638,7 +673,7 @@ def recent_costs(
     elif kind != "account":
         return []
     if alias:
-        query = query.where(usage.model_alias == alias)
+        query = query.where(usage_alias_is(db, account_id, alias))
     return list(
         db.scalars(query.order_by(usage.timestamp.desc(), usage.id.desc()).limit(5))
     )

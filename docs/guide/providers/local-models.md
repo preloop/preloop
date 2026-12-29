@@ -110,6 +110,31 @@ hardware or electricity. Configure your own prices to meter internal usage.
 An unknown model without configured prices may be unpriced, which is
 different from a deliberate zero rate.
 
+## Rename a gateway model
+
+Clients, budgets and allowlists refer to a model by its gateway alias. To
+change the alias, set the new `model_alias` and list the old one:
+
+```json
+{
+  "gateway": {
+    "enabled": true,
+    "model_alias": "team/coder",
+    "previous_aliases": ["local-qwen-coder"]
+  }
+}
+```
+
+The gateway accepts every listed name, with or without the `preloop/` prefix.
+A model that uses a name now comes before a model that had it earlier. Budgets,
+model access rules, price overrides and usage history treat all names as one
+model, and only `model_alias` is shown. Stored records are not rewritten, so
+swapping the two values undoes the rename.
+
+Update the Preloop CLI before you run `preloop agents refresh`: an older
+version does not know the list and moves an agent that still uses the old name
+to the account's default model.
+
 ## Why Codex needs the gateway
 
 The pinned hosted Codex image uses the Responses API. Chat-only endpoints

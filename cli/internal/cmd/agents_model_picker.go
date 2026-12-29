@@ -421,6 +421,12 @@ func findGatewayModelChoice(choices []gatewayModelChoice, alias string) *gateway
 			return &choices[i]
 		}
 	}
+	// A renamed model still answers to its old names.
+	for i := range choices {
+		if choices[i].Model != nil && hasPreviousGatewayAlias(*choices[i].Model, needle) {
+			return &choices[i]
+		}
+	}
 	return nil
 }
 

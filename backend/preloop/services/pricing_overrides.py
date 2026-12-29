@@ -48,7 +48,8 @@ def alias_candidates(
     """Return the alias precedence used to match overrides, most specific first.
 
     Canonical order: the model's configured gateway alias, then the alias the
-    client requested, then the raw model identifier.
+    client requested, then the names it had before a rename, then the raw model
+    identifier.
 
     Args:
         ai_model: The resolved AI model row.
@@ -57,6 +58,8 @@ def alias_candidates(
     Returns:
         Stripped, de-duplicated alias candidates in precedence order.
     """
+    from preloop.services.model_runtime_resolver import renamed_from
+
     meta_data = ai_model.meta_data if isinstance(ai_model.meta_data, dict) else {}
     raw_gateway_config = meta_data.get("gateway")
     gateway_config: Dict[str, Any] = (
@@ -66,6 +69,7 @@ def alias_candidates(
     for alias in (
         gateway_config.get("model_alias"),
         requested_alias,
+        *renamed_from(ai_model),
         ai_model.model_identifier,
     ):
         if isinstance(alias, str):
