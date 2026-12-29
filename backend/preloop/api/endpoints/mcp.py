@@ -70,6 +70,7 @@ from preloop.schemas.mcp import (
 from preloop.tools.builtin_defs import GET_ISSUE_SCHEMA, PR_REFERENCE_FORMS
 
 from preloop.services.duplicate_detection import DuplicateDetector
+from preloop.services.mcp_oauth_grant import is_refused_machine_key, resolve_oauth_grant
 from preloop.config import get_settings
 from preloop.models import models
 from preloop.models.crud import (
@@ -344,21 +345,48 @@ class ProcessingResult:
         self.issue_identifier = issue_identifier
 
 
+async def _authenticate_bearer(db: Session, authorization: str | None) -> Any:
+    """Resolve a tool caller from any credential the MCP transport accepts.
+
+    The transport's own principal belongs to a session that has closed, so the
+    caller is loaded again on the tool's session. OAuth grants are resolved
+    here and not in ``get_user_from_token_if_valid``, which other surfaces
+    share and which must keep refusing them.
+
+    Args:
+        db: The tool invocation's database session.
+        authorization: The request's Authorization header.
+
+    Returns:
+        The signed-in member or managed agent.
+
+    Raises:
+        HTTPException: 401 when the header holds no live credential.
+    """
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() == "bearer" and token:
+        user = await get_user_from_token_if_valid(
+            token, db, allow_tool_set_key=True, allow_managed_agent=True
+        )
+        if user:
+            return user
+        grant = await run_db_off_loop(
+            lambda: (
+                None
+                if is_refused_machine_key(db, token)
+                else resolve_oauth_grant(db, token)
+            ),
+            session=db,
+        )
+        if grant is not None:
+            return grant[1]
+    raise HTTPException(status_code=401, detail="Not authenticated")
+
+
 async def _get_authenticated_user(request_headers):
     """Extract and authenticate user from request headers."""
     db = _get_tool_db()
-    authorization = request_headers.get("authorization")
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Not authenticated")
-
-    token = authorization.split("Bearer ")[1]
-    current_user = await get_user_from_token_if_valid(
-        token, db, allow_tool_set_key=True, allow_managed_agent=True
-    )
-    if not current_user:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-
-    return db, current_user
+    return db, await _authenticate_bearer(db, request_headers.get("authorization"))
 
 
 def _parse_pr_key_from_url(url: str) -> Optional[Dict[str, Any]]:
@@ -1173,15 +1201,9 @@ def _enrich_compliance_results(db_results):
 
 async def _tool_user(db: Session) -> Any:
     """Resolve the principal without accepting account IDs from tool arguments."""
-    authorization = get_http_request().headers.get("authorization", "")
-    user = None
-    if authorization.startswith("Bearer "):
-        user = await get_user_from_token_if_valid(
-            authorization[7:], db, allow_tool_set_key=True, allow_managed_agent=True
-        )
-    if user is None:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    return user
+    return await _authenticate_bearer(
+        db, get_http_request().headers.get("authorization")
+    )
 
 
 @require_permission("view_issues", agents_use_selection=True)
@@ -1714,15 +1736,7 @@ async def create_issue(
     Handles the 'create_issue' tool call.
     """
     db = _get_tool_db()
-    current_user = None
-    authorization = get_http_request().headers.get("authorization")
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization.split("Bearer ")[1]
-        current_user = await get_user_from_token_if_valid(
-            token, db, allow_tool_set_key=True, allow_managed_agent=True
-        )
-    if not current_user:
-        raise HTTPException(status_code=401, detail="Not authenticated")
+    current_user = await _tool_user(db)
     await _require_issue_create(db=db, current_user=current_user)
     project_obj = crud_project.get_by_slug_or_identifier(
         db, slug_or_identifier=project, account_id=str(current_user.account_id)
@@ -2163,15 +2177,7 @@ async def search_issues(
     Handles the 'search_issues' tool call.
     """
     db = _get_tool_db()
-    current_user = None
-    authorization = get_http_request().headers.get("authorization")
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization.split("Bearer ")[1]
-        current_user = await get_user_from_token_if_valid(
-            token, db, allow_tool_set_key=True, allow_managed_agent=True
-        )
-    if not current_user:
-        raise HTTPException(status_code=401, detail="Not authenticated")
+    current_user = await _tool_user(db)
     project_obj = await run_db_off_loop(
         lambda: crud_project.get_by_slug_or_identifier(
             db, slug_or_identifier=project, account_id=str(current_user.account_id)
@@ -2545,15 +2551,7 @@ async def add_comment(
     from preloop.schemas.mcp import AddCommentResponse
 
     db = _get_tool_db()
-    current_user = None
-    authorization = get_http_request().headers.get("authorization")
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization.split("Bearer ")[1]
-        current_user = await get_user_from_token_if_valid(
-            token, db, allow_tool_set_key=True, allow_managed_agent=True
-        )
-    if not current_user:
-        raise HTTPException(status_code=401, detail="Not authenticated")
+    current_user = await _tool_user(db)
     _guard_delivery_report_write(
         db, current_user, tool="add_comment", target=target.strip()
     )

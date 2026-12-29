@@ -238,19 +238,10 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
                 str(api_key_obj.id),
             )
 
-        if "." not in token:
-            from preloop.models.crud import crud_api_key
+        from preloop.services.mcp_oauth_grant import is_refused_machine_key
 
-            # Inspect markers only. A refused machine key cannot fall
-            # through to another credential namespace or owner identity.
-            refused_key = crud_api_key.get_by_key(
-                db, key=token, include_restricted=True
-            )
-            if (
-                refused_key is not None
-                and refused_key.requires_machine_authorization is True
-            ):
-                return None, None
+        if is_refused_machine_key(db, token):
+            return None, None
 
         # Fallback: check OAuth MCP opaque access tokens
         result = self._check_oauth_token(db, token)
@@ -268,32 +259,15 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
         self, db: Session, token: str
     ) -> tuple[AuthCredentials, AuthenticatedUser] | None:
         """Check the OAuth MCP access token table for an opaque token."""
-        import time
-
-        from preloop.api.auth.identity import require_session_membership
         from preloop.models.crud.oauth_mcp_client import crud_oauth_mcp_client
-        from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
-        from preloop.services.authentication_policy import authorize_session_record
+        from preloop.services.mcp_oauth_grant import resolve_oauth_grant
 
-        db_token = crud_oauth_mcp_access_token.get_by_token(db, token=token)
-        if not db_token:
+        # Check the grant before caching a principal for downstream MCP
+        # context construction.
+        resolved = resolve_oauth_grant(db, token)
+        if resolved is None:
             return None
-
-        if db_token.is_revoked:
-            logger.warning("OAuth MCP access token is revoked")
-            return None
-
-        if db_token.expires_at and db_token.expires_at < int(time.time()):
-            logger.warning("OAuth MCP access token is expired")
-            return None
-
-        # Apply the same human-session gates as the OAuth provider before
-        # caching a principal for downstream MCP context construction.
-        try:
-            user = require_session_membership(db, str(db_token.user_id))
-            authorize_session_record(db, user, db_token, purpose="access")
-        except HTTPException:
-            return None
+        db_token, user = resolved
 
         client = crud_oauth_mcp_client.get_by_client_id(
             db, client_id=db_token.client_id
