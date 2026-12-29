@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from mcp.types import ImageContent
@@ -18,6 +20,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.services import approval_edit
 from preloop.services.approval_edit import EditRefusedError
+from preloop.services.mcp_code_catalog import CodeEntry
 from preloop.services.mcp_client_pool import UpstreamToolContent
 from tests.corrected_calls import CALL, Shop, shop_fixture  # noqa: F401
 
@@ -393,3 +396,68 @@ async def test_every_other_path_is_closed(shop: Shop) -> None:
     assert closed.value.code == "edit_not_offered"
     waiting.cancel()
     await asyncio.gather(waiting, return_exceptions=True)
+
+
+async def test_a_call_of_a_code_mode_program_is_never_held(shop: Shop) -> None:
+    """It is refused instead, so no request of it can be corrected."""
+    tools = await shop.server.list_tools(run_middleware=False)
+    [tool] = [tool for tool in tools if tool.name == "create_refund"]
+    entry = CodeEntry(
+        "id",
+        tool.name,
+        tool.name,
+        "Shop",
+        str(shop.server_id),
+        tool,
+        "read",
+        tool.name,
+    )
+    shop.caller.code_mode = True
+    result = await asyncio.wait_for(
+        shop.server.call_tool(tool.name, dict(CALL), _code_child=(entry, str(uuid4()))),
+        15,
+    )
+    assert result.is_error is True and "approval" in said(result)
+    assert shop.opened.empty() and shop.sent == []
+
+
+@pytest.mark.parametrize(
+    "values, reason",
+    [
+        ({"status": "approved"}, approval_edit.NOT_PENDING),
+        ({"tool_name": "ask_user"}, approval_edit.OWN_FORM),
+        ({"tool_name": "owner_consent"}, approval_edit.OWN_FORM),
+        ({"item_kind": "question"}, approval_edit.OWN_FORM),
+        ({"rule_context": {"agent_plan": {"id": 1}}}, approval_edit.OWN_FORM),
+        ({"rule_context": {"tool_args_redacted": True}}, approval_edit.INCOMPLETE),
+        ({"rule_context": {"reference_only": True}}, approval_edit.INCOMPLETE),
+        ({"rule_context": {"has_held_content": True}}, approval_edit.INCOMPLETE),
+        ({"tool_args": None}, approval_edit.INCOMPLETE),
+        ({"rule_context": {"tool_set_caller": {"id": 1}}}, approval_edit.TOOL_SET),
+        ({"rule_context": {"caller_stopped_at": "now"}}, approval_edit.CALLER_GONE),
+        ({"rule_context": {"original_call_only": True}}, approval_edit.NO_PATH),
+        ({"external_url": "https://example.com"}, approval_edit.OTHER_SERVICE),
+        ({"tool_args": {"password": "example"}}, approval_edit.HIDDEN_VALUE),
+        ({"edit_binding": None}, approval_edit.NO_PATH),
+        ({"edit_binding": {"via": "elsewhere"}}, approval_edit.NO_PATH),
+        (
+            {"edit_binding": approval_edit.not_offered(approval_edit.HOOK_CANNOT)},
+            approval_edit.HOOK_CANNOT,
+        ),
+    ],
+)
+async def test_the_request_says_why_it_cannot_be_edited(
+    values: dict[str, Any], reason: str
+) -> None:
+    """One fact is enough to close editing, whatever the path allowed."""
+    request = {
+        "status": "pending",
+        "tool_name": "create_refund",
+        "tool_args": dict(CALL),
+        "rule_context": {},
+        "edit_binding": {"via": approval_edit.VIA_MCP},
+    }
+    assert approval_edit.edit_refusal(SimpleNamespace(**request)) is None
+    assert (
+        approval_edit.edit_refusal(SimpleNamespace(**{**request, **values})) == reason
+    )
