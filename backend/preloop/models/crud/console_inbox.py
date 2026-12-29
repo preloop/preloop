@@ -71,7 +71,9 @@ from preloop.models.crud.console_inbox_usage import (
     visible_agents,
     visible_flows,
 )
+from preloop.models.crud import discovery_facts
 from preloop.models.crud.discovered_extension import crud_discovered_extension
+from preloop.models.crud.discovery_facts import order_id
 from preloop.models.models.access_values import BUDGET_BASIS_ESTIMATE
 from preloop.models.models.budget import BudgetPeriod
 from preloop.models.schemas.approval_request import (
@@ -141,8 +143,8 @@ GROUPS = {
 # only guards a runaway account.
 GROUP_LIMIT = 5000
 FAILURE_WINDOW = timedelta(days=7)
-#: Notices about things that keep happening. A request waits, so the oldest
-#: comes first; a failure that stopped a week ago must not lead one that grows.
+#: Notices about things that keep happening: a failure that stopped a week ago
+#: must not lead one that grows.
 GROWING_KINDS = ("limits", "failures")
 COUNT_CAP = 10**6
 DECIDED_STATES = ("approved", "declined", "expired", "cancelled")
@@ -185,6 +187,9 @@ class InboxEntry:
     settled: dict[str, str] | None = None
     # Whether this caller may close it without deciding.
     can_dismiss: bool = False
+    # Alike discoveries stay together, at the place of the newest of them.
+    group: str | None = None
+    group_since: datetime | None = None
 
     @property
     def live(self) -> bool:
@@ -208,6 +213,16 @@ class InboxEntry:
             # order does not change with every new event.
             hours = _epoch(self.latest or self.requested) // 3_600_000_000
             since = -(hours * COUNT_CAP + min(self.count, COUNT_CAP - 1))
+        elif self.group:
+            return (
+                self.priority,
+                _epoch(deadline),
+                -_epoch(self.group_since or self.requested),
+                order_id(self.group, since, self.id),
+            )
+        else:
+            # Nobody waits for it right now, so the newest comes first.
+            since = -since
         return (
             self.priority,
             _epoch(deadline),
@@ -1310,48 +1325,59 @@ def _discovery_entries(
     )
     if cursor and coverage is not None:
         coverage.partial = True
+    found = discovery_facts.read(db, user.account_id) if items else {}
     entries = []
     for item in items:
-        identity = (
-            f"{item['agent_kind']}:{item['extension_kind']}:{item['extension_id']}"
-        )
+        key = (item["agent_kind"], item["extension_kind"], item["extension_id"])
+        identity = ":".join(key)
+        facts = found.get(key) or {
+            "open": [],
+            "changed_at": None,
+            "decided_at": None,
+            "revision": 0,
+            "baseline": None,
+        }
         hashes = item.get("content_hashes") or []
         revision = ",".join(
             sorted(str(h.get("content_hash")) for h in hashes if isinstance(h, dict))
         ) or str(item.get("effective_state"))
-        name = (item.get("details") or {}).get("name") or item["extension_id"]
-        changed = item.get("effective_state") == "content_changed"
-        verb = "changed" if changed else "loaded a new"
-        noun = item["extension_kind"]
+        details = item.get("details") or {}
+        name = details.get("name") or item["extension_id"]
+        change = discovery_facts.change_of(item.get("effective_state"))
         devices = int(item.get("device_count") or 0)
         seen = _aware(item.get("last_seen_at")) or now
+        first = _aware(item.get("first_seen_at")) or seen
+        # Only one open version can be approved in one step.
+        content = facts["open"][0] if len(facts["open"]) == 1 else None
+        group = discovery_facts.group_of(
+            item["extension_kind"], item["extension_id"], details, content, identity
+        )
         entries.append(
             InboxEntry(
                 id=f"discovery:{identity}",
                 kind="discoveries",
                 priority=PRIORITY["discoveries"],
                 deadline=None,
-                requested=_aware(item.get("first_seen_at")) or seen,
+                requested=discovery_facts.since_of(
+                    change, first, facts["changed_at"], facts["decided_at"]
+                )
+                or seen,
                 revision=revision,
                 eligible=True,
-                title=(
-                    f"{_agent_label(item['agent_kind'])} {verb} {noun}"
-                    if not changed
-                    else f"{name} changed outside its pin"
-                ),
+                group=group["key"],
+                title=discovery_facts.title_of(change, item["extension_kind"], name),
                 detail=" · ".join(
-                    part
-                    for part in (
-                        name,
+                    (
+                        _agent_label(item["agent_kind"]),
                         f"{devices} device{'s' if devices != 1 else ''}",
                     )
-                    if part
                 ),
                 evidence={
                     "agent_kind": item["agent_kind"],
                     "extension_kind": item["extension_kind"],
                     "extension_id": item["extension_id"],
                     "name": name,
+                    "description": details.get("description") or None,
                     "versions": item.get("versions") or [],
                     "sources": item.get("source_kinds") or [],
                     "devices": devices,
@@ -1363,16 +1389,42 @@ def _discovery_entries(
                     "content_hashes": hashes,
                     "capabilities": item.get("capabilities") or [],
                     "last_seen_at": _iso(seen),
+                    "change": change,
+                    "changed_at": _iso(facts["changed_at"]),
+                    "decided_at": _iso(facts["decided_at"]),
+                    "first_seen_at": _iso(first),
+                    "decision_revision": facts["revision"],
+                    "content_hash": content,
+                    "open_versions": len(facts["open"]),
+                    "baseline_hash": facts["baseline"],
+                    "group": group,
                 },
             )
         )
+    discovery_facts.add_text(db, user.account_id, [e.evidence for e in entries])
+    _set_groups(entries)
     for decision in _pending_agent_kinds(db, user, coverage):
         entries.append(decision)
     return entries
 
 
+def _set_groups(entries: Sequence[InboxEntry]) -> None:
+    """Place each group at its newest item and count its members."""
+    newest: dict[str, datetime] = {}
+    count: dict[str, int] = {}
+    for entry in entries:
+        group = entry.group or ""
+        count[group] = count.get(group, 0) + 1
+        newest[group] = max(newest.get(group, entry.requested), entry.requested)
+    for entry in entries:
+        group = entry.group or ""
+        entry.group_since = newest[group]
+        entry.evidence["group"] = {**entry.evidence["group"], "count": count[group]}
+
+
 def _agent_label(kind: str) -> str:
-    return kind.replace("_", " ").replace("-", " ").title()
+    label = kind.replace("_", " ").replace("-", " ").title()
+    return label.replace(" Cli", " CLI")
 
 
 def _pending_agent_kinds(
@@ -1411,7 +1463,7 @@ def _pending_agent_kinds(
                 requested=_aware(first) or datetime.now(UTC),
                 revision=f"agent:{kind}:{_epoch(last)}",
                 eligible=True,
-                title=f"{_agent_label(kind)} is waiting for a decision",
+                title=discovery_facts.title_of("new", "agent", _agent_label(kind)),
                 detail=f"{devices} device{'s' if devices != 1 else ''}",
                 evidence={
                     "agent_kind": kind,
@@ -1419,6 +1471,9 @@ def _pending_agent_kinds(
                     "devices": int(devices),
                     "last_seen_at": _iso(last),
                     "approval_state": "unknown",
+                    "change": "new",
+                    "first_seen_at": _iso(first),
+                    "decision_revision": row.revision if row is not None else 0,
                 },
             )
         )

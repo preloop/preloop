@@ -4,11 +4,12 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import Text, cast, func, literal, or_, select, tuple_
+from sqlalchemy import BigInteger, DateTime, Text, cast, func, literal, or_, select
+from sqlalchemy import tuple_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import discovery_rule
+from preloop.models.crud import discovery_facts, discovery_rule
 from preloop.models.crud.expected_device import crud_expected_device
 from preloop.models.crud.extension_approval import effective_state
 from preloop.schemas.discovery_rule import DiscoveryRuleDraft
@@ -52,10 +53,12 @@ def inventory(
         )
     query = query.execution_options(populate_existing=True)
     pins: dict[UUID, set[str]] = {}
+    baseline: dict[UUID, str] = {}
     pin_query = (
         select(p.approval_id, p.content_hash)
         .join(a, p.approval_id == a.id)
         .where(a.account_id == account)
+        .order_by(p.pinned_at, p.id)
     )
     if subjects is not None:
         pin_query = pin_query.where(
@@ -63,6 +66,7 @@ def inventory(
         )
     for ident, content in db.execute(pin_query):
         pins.setdefault(ident, set()).add(content)
+        baseline[ident] = content
     # A name denial still applies, but newly observed bytes need their own review.
     previous = select(Review).where(
         Review.account_id == account,
@@ -141,8 +145,37 @@ def inventory(
                 machines=set(),
                 first_seen_at=row.first_seen_at,
                 last_seen_at=row.last_seen_at,
+                change=discovery_facts.change_of(state),
+                changed_at=row.content_changed_at,
+                decided_at=decision.decided_at if decision else None,
+                baseline_hash=baseline.get(decision.id)
+                if decision and decision.approval_state == "approved"
+                else None,
+                name=row.extension_id,
+                description=None,
+                named_at=None,
             ),
         )
+        # The newest report names it, as in the inventory.
+        if item["named_at"] is None or row.last_seen_at > item["named_at"]:
+            details = row.details or {}
+            item.update(
+                named_at=row.last_seen_at,
+                name=(not redacted and details.get("name")) or row.extension_id,
+                description=details.get("description") or None,
+                group=discovery_facts.group_of(
+                    row.extension_kind,
+                    row.extension_id,
+                    details,
+                    row.content_hash,
+                    key,
+                ),
+            )
+        # One undated device had it first, so a later report is not the date.
+        if item["changed_at"]:
+            item["changed_at"] = row.content_changed_at and min(
+                item["changed_at"], row.content_changed_at
+            )
         if row.version:
             item["versions"].add(row.version)
         item["sources"].add(row.source_kind)
@@ -196,6 +229,7 @@ def inventory(
                     machines=set(),
                     first_seen_at=candidate.first_seen_at,
                     last_seen_at=candidate.last_seen_at,
+                    change="new",
                 ),
             )
             item["machines"].add(candidate.workstation_fingerprint)
@@ -203,10 +237,20 @@ def inventory(
             item["last_seen_at"] = max(item["last_seen_at"], candidate.last_seen_at)
     for key, item in found.items():
         item["identity"] = key
+        item.pop("named_at", None)
+        item["since"] = discovery_facts.since_of(
+            item["change"],
+            item["first_seen_at"],
+            item.get("changed_at"),
+            item.get("decided_at"),
+        )
         for field in ("versions", "sources", "machines"):
             item[field] = sorted(item[field])
-        for field in ("first_seen_at", "last_seen_at"):
+        for field in ("first_seen_at", "last_seen_at", "since"):
             item[field] = item[field].replace(tzinfo=UTC).isoformat()
+        for field in ("changed_at", "decided_at"):
+            if item.get(field):
+                item[field] = item[field].replace(tzinfo=UTC).isoformat()
         item["devices"] = len(item["machines"])
     return found
 
@@ -419,7 +463,14 @@ def inbox(
     count: bool = False,
 ) -> Any:
     """Use one authorized predicate for counts, Home and stable queue cursors."""
-    from .console_inbox import FAR_FUTURE, PRIORITY, InboxEntry, _epoch, _from_epoch
+    from .console_inbox import (
+        FAR_FUTURE,
+        PRIORITY,
+        InboxEntry,
+        _agent_label as agent_label,
+        _epoch,
+        _from_epoch,
+    )
 
     r, n = Review, models.DiscoveryNotice
     rule = discovery_rule.get(db, user.account_id)
@@ -465,37 +516,102 @@ def inbox(
     prefix = "review:"
     priority = PRIORITY["discoveries"]
     ident = func.concat(prefix, cast(r.id, Text))
+    placed: dict[UUID, tuple[str, datetime, datetime, int]] = {}
     if waiting:
+        # Reviews from before these facts were stored keep their own place.
+        since = func.coalesce(
+            cast(r.facts["since"].as_string(), DateTime(timezone=True)), r.opened_at
+        )
+        group = func.coalesce(
+            r.facts["group"]["key"].as_string(),
+            func.substr(func.md5(cast(r.id, Text)), 1, 16),
+        )
+        open_rows = q.with_only_columns(
+            r.id.label("id"),
+            ident.label("ident"),
+            group.label("grouped"),
+            since.label("since"),
+            func.max(since).over(partition_by=group).label("newest"),
+            func.count().over(partition_by=group).label("members"),
+        ).subquery()
+        c = open_rows.c
+        # The same text as ``discovery_facts.order_id``.
+        place = func.concat(
+            c.grouped,
+            ":",
+            func.lpad(
+                cast(
+                    literal(10**17, BigInteger)
+                    - cast(func.extract("epoch", c.since) * 1_000_000, BigInteger),
+                    Text,
+                ),
+                18,
+                "0",
+            ),
+            ":",
+            c.ident,
+        )
+        page = select(c.id, c.grouped, c.newest, c.since, c.members)
         if after:
             fixed = (priority, _epoch(FAR_FUTURE))
             if fixed < after[:2]:
                 return []
             if fixed == after[:2]:
-                q = q.where(
-                    tuple_(r.opened_at, ident)
-                    > tuple_(literal(_from_epoch(after[2])), literal(after[3]))
+                boundary = literal(_from_epoch(-int(after[2])))
+                page = page.where(
+                    or_(
+                        c.newest < boundary,
+                        (c.newest == boundary)
+                        & (place.collate("C") > literal(str(after[3])).collate("C")),
+                    )
                 )
-        q = q.order_by(r.opened_at, r.id)
+        page = page.order_by(c.newest.desc(), place.collate("C")).limit(limit)
+        placed = {
+            row.id: (row.grouped, row.newest, row.since, row.members)
+            for row in db.execute(page)
+        }
+        found = (
+            {row.id: row for row in db.scalars(select(r).where(r.id.in_(list(placed))))}
+            if placed
+            else {}
+        )
+        listed = [found[ident_] for ident_ in placed if ident_ in found]
     else:
         if after:
             stamp = _from_epoch(-after[0])
             q = q.where(
                 (r.closed_at < stamp) | ((r.closed_at == stamp) & (ident > after[1]))
             )
-        q = q.order_by(r.closed_at.desc(), r.id)
+        listed = list(db.scalars(q.order_by(r.closed_at.desc(), r.id).limit(limit)))
     entries = []
-    for row in db.scalars(q.limit(limit)):
+    for row in listed:
         facts = {
             k: v
             for k, v in row.facts.items()
             if k
-            not in ("identity", "machines", "declined_revision", "pins", "expected")
+            not in (
+                "identity",
+                "machines",
+                "declined_revision",
+                "pins",
+                "expected",
+                "since",
+            )
         }
-        title = row.subject or row.agent_kind
-        detail = (
-            "Changed content"
-            if facts.get("effective_state") == "content_changed"
-            else "Review discovery"
+        facts.setdefault(
+            "change", discovery_facts.change_of(facts.get("effective_state"))
+        )
+        facts.setdefault(
+            "open_versions", int(bool(facts.get("content_hash") and waiting))
+        )
+        title = discovery_facts.title_of(
+            facts["change"],
+            row.kind,
+            facts.get("name") or row.subject or agent_label(row.agent_kind),
+        )
+        devices = int(facts.get("devices") or 0)
+        detail = f"{agent_label(row.agent_kind)} · {devices} device" + (
+            "" if devices == 1 else "s"
         )
         if row.kind == "device":
             title = (
@@ -513,13 +629,20 @@ def inbox(
         elif facts.get("evidence_only"):
             title = "Unidentified extension"
             detail = "Request better evidence"
+        key, newest, since_at, members = placed.get(
+            row.id, (None, None, row.opened_at, 1)
+        )
+        if key and "group" in facts:
+            facts["group"] = {**facts["group"], "count": members}
         entries.append(
             InboxEntry(
                 id=prefix + str(row.id),
                 kind="discoveries",
                 priority=priority,
                 deadline=None,
-                requested=row.opened_at,
+                requested=since_at,
+                group=key,
+                group_since=newest,
                 decided_at=row.closed_at,
                 state=state,
                 revision=discovery_rule.digest(row.event_key, facts),
@@ -531,4 +654,13 @@ def inbox(
                 ),
             )
         )
+    discovery_facts.add_text(
+        db,
+        user.account_id,
+        [
+            entry.evidence
+            for entry in entries
+            if entry.evidence.get("extension_kind") not in (None, "agent", "device")
+        ],
+    )
     return entries

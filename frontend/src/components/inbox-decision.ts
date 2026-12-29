@@ -46,6 +46,7 @@ import {
 } from '../console-inbox-item';
 import { keepRefusal, refusedDecisions } from '../console-refusals';
 import {
+  heldChoice,
   heldUntil,
   holdApproval,
   isHeld,
@@ -1596,11 +1597,11 @@ export class InboxDecision extends LitElement {
     this.focusDecision({ preventScroll: true });
   }
 
-  /** In place of the controls while an approval was not sent yet. */
+  /** In place of the controls while a decision was not sent yet. */
   private renderUndo(): unknown {
     return html`<span class="undo" role="status"
         ><hold-countdown .until=${heldUntil(this.row!.id)}
-          >Approving</hold-countdown
+          >${heldChoice(this.row!.id) === false ? 'Denying' : 'Approving'}</hold-countdown
         >. Nothing has run yet.</span
       ><sl-button
         data-undo

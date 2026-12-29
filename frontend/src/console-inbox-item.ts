@@ -85,7 +85,7 @@ export const INBOX_KINDS: ReadonlyArray<readonly [InboxKind, string]> = [
   ['questions', 'Questions'],
   ['access', 'Access requests'],
   ['steps', 'Plan steps'],
-  ['discoveries', 'New discoveries'],
+  ['discoveries', 'Skills and extensions'],
   ['failures', 'Failures and setup'],
   ['limits', 'Limits and prices'],
   ['assignments', 'Assignments'],
@@ -229,7 +229,7 @@ const PROBLEM_KINDS: ReadonlySet<InboxKind> = new Set([
   'assignments',
 ]);
 
-/** Where a kind is listed. New discoveries are a choice, so with requests. */
+/** Where a kind is listed. New and changed extensions are a choice, so with requests. */
 export function groupOf(kind: InboxKind): InboxGroup {
   return PROBLEM_KINDS.has(kind) ? 'problems' : 'requests';
 }
@@ -250,7 +250,7 @@ export function groupOfItem(id: string | null): InboxGroup {
   return id?.includes(':') && !REQUEST_ID.test(id) ? 'problems' : 'requests';
 }
 
-/** How many wait in one place, apart from the new discoveries. */
+/** How many wait in one place, apart from the extensions to review. */
 export function groupCount(counts: InboxCounts, group: InboxGroup): number {
   const kinds: Iterable<InboxKind> =
     group === 'problems' ? PROBLEM_KINDS : REQUEST_KINDS;
@@ -301,8 +301,8 @@ export function decisionSentence(
     ),
     ...say(
       discoveries,
-      'new discovery to review.',
-      'new discoveries to review.'
+      'new or changed extension to review.',
+      'new or changed extensions to review.'
     ),
   ];
   if (!parts.length) {

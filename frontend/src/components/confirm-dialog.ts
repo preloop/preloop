@@ -127,6 +127,19 @@ export class ConfirmDialog extends LitElement {
         align-items: center;
         height: auto;
       }
+      [data-inbox-review] details[data-item] {
+        border-top: 1px solid var(--console-hairline);
+        padding-block: var(--sl-spacing-x-small);
+        line-height: 1.5;
+      }
+      [data-inbox-review] details[data-item] small {
+        display: block;
+        margin-inline-start: 1.1em;
+        color: var(--console-meta-color);
+      }
+      [data-inbox-review] summary {
+        cursor: pointer;
+      }
       .message {
         color: var(--sl-color-neutral-800);
         white-space: pre-line;

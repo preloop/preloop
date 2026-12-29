@@ -156,9 +156,12 @@ class CRUDDiscoveredExtension:
                             scope=extension.scope,
                             project_ref_hash=extension.project_ref_hash,
                             first_seen_at=received,
+                            content_changed_at=received,
                         )
                         db.add(row)
                         existing[key] = row
+                    elif row.content_hash != extension.content_hash:
+                        row.content_changed_at = received
                     for field in (
                         "version",
                         "source_kind",

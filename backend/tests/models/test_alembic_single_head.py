@@ -1055,6 +1055,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270313_mcp_code_flows",
         # One new, empty table that counts attempts with stopped keys.
         "20270311_refused_credential",
+        # One nullable column on the extension inventory.
+        "20270314_ext_changed_at",
         # Two nullable columns on the approval request for corrected calls.
         "20270316_argument_edits",
     ):
