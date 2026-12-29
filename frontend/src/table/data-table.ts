@@ -12,6 +12,7 @@ import '../components/list-selection';
 import '../components/resource-actions';
 import type { ListSelectionController } from '../components/list-selection';
 import type { ResourceAction } from '../components/resource-actions';
+import { WindowedRows } from '../controllers/windowed-rows';
 import type { ListTable } from './list-table';
 import {
   renderHeaderColumnPicker,
@@ -95,6 +96,44 @@ export class DataTable<TRow extends RowData = RowData> extends LitElement {
    * are not the reader's to choose, such as a fixed summary.
    */
   @property({ attribute: false }) columnPicker = true;
+  /**
+   * Draws only the rows near the screen of a long list. For a table that
+   * scrolls with its page and can hold hundreds of rows; it does not go with
+   * `sticky-header`, whose table scrolls in a box, or with `rowDetail`.
+   */
+  @property({ type: Boolean }) windowed = false;
+  /** For the page around the table, which keeps the reader's place. */
+  rowWindow?: WindowedRows;
+
+  protected willUpdate() {
+    if (this.windowed)
+      this.rowWindow ??= new WindowedRows(this, {
+        container: () => this.querySelector('tbody'),
+        overscan: 12,
+        estimate: 57,
+        spacer: (height) =>
+          // The row keeps its own hairline, which collapses into the next
+          // row: without it everything below would sit a pixel higher.
+          // Where a narrow table lays its rows out as grids nothing collapses,
+          // and the margin, which a table cell ignores, takes it back.
+          html`<tr
+            aria-hidden="true"
+            style="pointer-events: none; overflow-anchor: none"
+          >
+            <td
+              colspan=${this.columnCount}
+              style="grid-column: 1 / -1; box-sizing: border-box; padding: 0; margin-bottom: -1px; height: ${height}px"
+            ></td>
+          </tr>`,
+      });
+  }
+
+  /** The window, when it leaves rows out. */
+  private get partial(): WindowedRows | undefined {
+    return this.windowed && this.rowWindow?.windowed
+      ? this.rowWindow
+      : undefined;
+  }
 
   createRenderRoot() {
     return this;
@@ -192,10 +231,26 @@ export class DataTable<TRow extends RowData = RowData> extends LitElement {
       default:
         return;
     }
-    if (next) {
+    if (this.partial) {
+      // The row to go to may not be drawn.
+      event.preventDefault();
+      void this.focusRow(row, event.key);
+    } else if (next) {
       event.preventDefault();
       next.focus();
     }
+  }
+
+  private async focusRow(from: TRow, key: string): Promise<void> {
+    const index = this.rows.indexOf(from);
+    const to = {
+      ArrowDown: index + 1,
+      ArrowUp: index - 1,
+      Home: 0,
+      End: this.rows.length - 1,
+    }[key]!;
+    const row = this.rows[to];
+    if (row) (await this.partial?.reveal(this.table.idOf(row)))?.focus();
   }
 
   private isSelectable(row: TRow): boolean {
@@ -232,7 +287,7 @@ export class DataTable<TRow extends RowData = RowData> extends LitElement {
     </tr>`;
   }
 
-  private renderRow(row: TRow): TemplateResult {
+  private renderRow(row: TRow, index?: number): TemplateResult {
     const id = this.table.idOf(row);
     const selection = this.selection;
     const selected = selection?.isSelected(id) ?? false;
@@ -249,6 +304,8 @@ export class DataTable<TRow extends RowData = RowData> extends LitElement {
       class=${classes}
       data-row
       data-selection-id=${id}
+      data-window=${index === undefined ? nothing : id}
+      aria-rowindex=${index === undefined || !this.partial ? nothing : index + 2}
       tabindex="0"
       aria-selected=${selection ? String(selected) : nothing}
       @click=${(event: MouseEvent) => this.onRowClick(row, event)}
@@ -295,6 +352,15 @@ export class DataTable<TRow extends RowData = RowData> extends LitElement {
       <tr class="row-detail" data-detail-for=${this.table.idOf(row)}>
         <td colspan=${this.columnCount}>${detail}</td>
       </tr>`;
+  }
+
+  private renderRows(): unknown {
+    const idOf = (row: TRow) => this.table.idOf(row);
+    if (this.windowed && this.rowWindow)
+      return this.rowWindow.render(this.rows, idOf, ([row], _key, index) =>
+        this.renderRow(row, index)
+      );
+    return repeat(this.rows, idOf, (row) => this.renderRowWithDetail(row));
   }
 
   private renderSkeleton(): TemplateResult {
@@ -378,6 +444,7 @@ export class DataTable<TRow extends RowData = RowData> extends LitElement {
     const showSkeleton = this.loading && !this.rows.length && !this.error;
     const state = this.renderState();
     const hideTable = state !== nothing;
+    const rows = showSkeleton ? nothing : this.renderRows();
     return html`
       <div
         class="data-table ${this.table.density} ${
@@ -394,21 +461,17 @@ export class DataTable<TRow extends RowData = RowData> extends LitElement {
                   aria-multiselectable=${this.selection ? 'true' : nothing}
                   aria-label=${this.label || nothing}
                   aria-busy=${this.loading ? 'true' : 'false'}
-                  aria-rowcount=${this.table.totalRows ?? nothing}
+                  aria-rowcount=${
+                    this.partial
+                      ? this.rows.length + 1
+                      : (this.table.totalRows ?? nothing)
+                  }
                 >
                   <thead>
                     ${this.renderHeaderRow()}
                   </thead>
                   <tbody>
-                    ${
-                      showSkeleton
-                        ? this.renderSkeleton()
-                        : repeat(
-                            this.rows,
-                            (row) => this.table.idOf(row),
-                            (row) => this.renderRowWithDetail(row)
-                          )
-                    }
+                    ${showSkeleton ? this.renderSkeleton() : rows}
                   </tbody>
                 </table>
               </div>`

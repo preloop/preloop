@@ -104,3 +104,7 @@ Rows are drawn as given. A sort or filter change resets to page 1 before
 - Sticky headers need a bounded scroll box; set `--data-table-max-height`
   on the host if the default (`100dvh - 260px`) does not suit the page, or
   `sticky-header="false"` (property `.stickyHeader=${false}`) for short lists.
+- A list that scrolls with its page and can hold hundreds of rows sets
+  `windowed`: beyond 50 rows only those near the screen are drawn. It does not
+  go with a sticky header or `rowDetail`. Agent cards use the same
+  `WindowedRows` controller (`src/controllers/windowed-rows.ts`).

@@ -812,6 +812,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The classic Agents page stays fast with hundreds of agents (#3749).** Each
+  **Load more agents** click froze the list and cards for longer than the last,
+  about 6 seconds at 1,000 agents. The list and cards now draw only the agents
+  near the screen, and a row builds its actions menu when someone reaches for
+  it, in every list that has one. The page looks and scrolls as before. The
+  browser's own find only sees agents near the screen; the search on the page
+  covers every agent.
+
 - **Flow lifecycle stream: no silent gaps after a burst.** When a burst of large
   updates fills the buffer of `/api/v1/ws/flows/{flow_id}/lifecycle`, the viewer
   is told to read the run again (`resync_required`). Output of other flows no

@@ -56,6 +56,7 @@ import {
 } from '../../utils/subscription-estimate';
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
+import { WindowedRows } from '../../controllers/windowed-rows';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { flowPrice } from './flow-price';
 import { formatUsd, formatUsdExact } from '../../utils/money';
@@ -78,6 +79,7 @@ import {
   type TemplateResult,
 } from 'lit';
 import { Router } from '../../router';
+import { repeat } from 'lit/directives/repeat.js';
 import { styleMap } from 'lit/directives/style-map.js';
 import { customElement, state } from 'lit/decorators.js';
 
@@ -1945,7 +1947,32 @@ export class AgentsView extends LitElement {
     this.nodeAnimationTimers.clear();
   }
 
-  private restoreListPosition: { top: number; count: number } | null = null;
+  /** Draws only the cards near the screen; the table does its own rows. */
+  private readonly cardWindow = new WindowedRows(this, {
+    container: () => this.renderRoot.querySelector('.cards'),
+    overscan: 3,
+    estimate: 230,
+    grid: true,
+    spacer: (height) =>
+      html`<div
+        aria-hidden="true"
+        style="grid-column: 1 / -1; overflow-anchor: none; height: ${height}px"
+      ></div>`,
+  });
+  /** Cards the reader opened, as a card that leaves the screen is dropped. */
+  private readonly openCardDetails = new Set<string>();
+
+  private get rowWindow(): WindowedRows | undefined {
+    return this.effectiveView === 'cards'
+      ? this.cardWindow
+      : this.renderRoot.querySelector('data-table')?.rowWindow;
+  }
+
+  private restoreListPosition: {
+    top: number;
+    count: number;
+    anchor?: { id: string; offset: number } | null;
+  } | null = null;
   private restoringListPosition = false;
 
   private scrollPort(): HTMLElement | null {
@@ -1982,6 +2009,10 @@ export class AgentsView extends LitElement {
         const port = this.scrollPort();
         if (port) port.scrollTop = position.top;
         else window.scrollTo(0, position.top);
+        // Rows that have not been drawn yet only have an estimated height.
+        const rows = this.rowWindow;
+        if (position.anchor && rows?.windowed)
+          await rows.restore(position.anchor);
       }
     } finally {
       this.restoreListPosition = null;
@@ -2014,6 +2045,7 @@ export class AgentsView extends LitElement {
           agentsPosition: {
             top: this.scrollPort()?.scrollTop ?? window.scrollY,
             count: this.agents?.items.length || 0,
+            anchor: this.rowWindow?.windowed ? this.rowWindow.anchor() : null,
           },
         },
         '',
@@ -2077,11 +2109,14 @@ export class AgentsView extends LitElement {
   private unsubscribeCacheReset: (() => void) | null = null;
   private subscriptionEstimates = new Map<string, SubscriptionEstimate>();
 
-  private hasSubscriptionEstimate(agent: ManagedAgentSummary): boolean {
+  private hasSubscriptionEstimate(
+    agent: ManagedAgentSummary,
+    costVisible = this.costVisible()
+  ): boolean {
     // Explicit null means no subscription traffic. An omitted block means
     // unavailable, even if an older/partial response claims it was computed.
     return (
-      this.costVisible() &&
+      costVisible &&
       agentUsageRead(agent) &&
       !hasLegacyZero(agent) &&
       agent.cost_unpriced_requests !== null &&
@@ -2899,26 +2934,16 @@ export class AgentsView extends LitElement {
     const positions: Record<string, { x: number; y: number }> = {};
     if (items.length === 0) return positions;
 
-    const minDx = 2 * CANVAS_CARD_HALF_WIDTH + CANVAS_CARD_GAP;
-    const minDy = 2 * CANVAS_CARD_HALF_HEIGHT + CANVAS_CARD_GAP;
+    // Candidates never overlap each other, so each item takes the next one.
+    // Searching for it compared every pair again for every item, on every
+    // page of agents, in list and cards too.
     const candidates = this.getCompactCanvasCandidates(
       items.length + 16,
       items.length
     );
-
-    for (const item of items) {
-      const occupied = Object.values(positions);
-      const candidate =
-        candidates.find(
-          (pos) =>
-            !occupied.some(
-              (occupiedPos) =>
-                Math.abs(occupiedPos.x - pos.x) < minDx &&
-                Math.abs(occupiedPos.y - pos.y) < minDy
-            )
-        ) || this.findBestBlankCanvasPosition(positions);
-      positions[item.id] = candidate;
-    }
+    items.forEach((item, index) => {
+      positions[item.id] = candidates[index];
+    });
 
     return positions;
   }
@@ -4699,7 +4724,7 @@ export class AgentsView extends LitElement {
           !measured ||
           hasLegacyZero(agent)
             ? null
-            : this.hasSubscriptionEstimate(agent)
+            : this.hasSubscriptionEstimate(agent, costVisible)
               ? subscriptionEstimate(
                   agent.estimated_cost as number,
                   agent.subscription_usage
@@ -4979,6 +5004,7 @@ export class AgentsView extends LitElement {
             .rowClass=${() => 'agent-row'}
             .rowLabel=${(row: AgentListRow) => row.name}
             .stickyHeader=${false}
+            windowed
             table-class=${custom ? 'agents-table' : 'agents-table standard'}
             label="Agents and flows"
             noun="agents"
@@ -5005,7 +5031,7 @@ export class AgentsView extends LitElement {
     this.navigateToCardTarget(event.detail.row.detailUrl);
   };
 
-  private renderAgentCard(item: any) {
+  private renderAgentCard(item: any, windowKey?: string) {
     const isFlow =
       'flow_status' in item || ('name' in item && !('display_name' in item));
     const agent = isFlow ? null : (item as ManagedAgentSummary);
@@ -5058,6 +5084,7 @@ export class AgentsView extends LitElement {
           isGlowing ? 'glowing' : ''
         }"
         data-selection-id=${itemId}
+        data-window=${windowKey ?? nothing}
         role="link"
         tabindex="0"
         @click=${() => this.navigateToCardTarget(detailUrl)}
@@ -5174,6 +5201,12 @@ export class AgentsView extends LitElement {
 
           <details
             class="card-details"
+            ?open=${this.openCardDetails.has(itemId)}
+            @toggle=${(event: Event) => {
+              if ((event.currentTarget as HTMLDetailsElement).open)
+                this.openCardDetails.add(itemId);
+              else this.openCardDetails.delete(itemId);
+            }}
             @click=${(event: Event) => event.stopPropagation()}
             @keydown=${(event: Event) => event.stopPropagation()}
           >
@@ -5349,7 +5382,20 @@ export class AgentsView extends LitElement {
         ${
           rows.length === 0 && !this.loading
             ? this.renderEmptyState()
-            : rows.map((row) => this.renderAgentCard(row.source))
+            : this.cardWindow.render(
+                rows,
+                (row) => row.id,
+                (line, key) =>
+                  repeat(
+                    line,
+                    (row) => row.id,
+                    (row) =>
+                      this.renderAgentCard(
+                        row.source,
+                        row.id === key ? key : undefined
+                      )
+                  )
+              )
         }
       </div>
       ${rows.length > 0 ? this.renderLoadMore() : nothing}
