@@ -2790,13 +2790,21 @@ describe('api', () => {
     });
 
     it('answers with nothing when the body is not the contract', async () => {
-      for (const payload of ['a string', 42, null]) {
-        fetchStub.resolves(body(payload));
+      for (const response of [
+        body('a string'),
+        body(42),
+        body(null),
+        new Response('not json'),
+      ]) {
+        invalidateApiCaches();
+        fetchStub.callsFake(async (url) =>
+          String(url).endsWith('/features')
+            ? body({ features: { billing: true } })
+            : response
+        );
         expect(await getUsageNudges()).to.deep.equal(NO_USAGE_NUDGES);
       }
-
-      fetchStub.resolves(new Response('not json', { status: 200 }));
-      expect(await getUsageNudges()).to.deep.equal(NO_USAGE_NUDGES);
+      expect(nudgeCalls()).to.equal(4);
     });
 
     it('drops envelope fields that are the wrong shape', async () => {

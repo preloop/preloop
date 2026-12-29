@@ -31,6 +31,7 @@ from preloop.models.crud import (
     agent_settings,
     crud_ai_model,
     crud_api_key,
+    crud_api_usage,
     flow_conversation,
 )
 from preloop.plugins.base import get_plugin_manager
@@ -245,6 +246,7 @@ def chat(
         "preloop.services.built_in_models.built_in_models_enabled", lambda: True
     )
     db = live.db
+    account_id = live.user.account_id
     aside = [
         row.id
         for row in db.scalars(
@@ -302,6 +304,8 @@ def chat(
         yield Chat(live, model, provider)
     finally:
         db.rollback()
+        # Deleting the live account would leave committed receipts with no owner.
+        crud_api_usage.delete_where_in(db, column="account_id", values=[account_id])
         db.execute(
             update(models.Flow)
             .where(models.Flow.ai_model_id == identifier)

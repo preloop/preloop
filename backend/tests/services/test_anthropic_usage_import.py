@@ -25,6 +25,7 @@ from preloop.models.crud import (
     crud_anthropic_usage,
     crud_anthropic_user_mapping,
     crud_api_key,
+    crud_api_usage,
     crud_gateway_subject,
     crud_user,
 )
@@ -147,7 +148,9 @@ def _sync(db, connection, fake, **kwargs):
     )
 
 
-def test_pages_both_actor_types_and_models_into_rows(db_session, test_user):
+def test_pages_both_actor_types_and_models_into_rows(
+    db_session: Session, test_user: models.User
+) -> None:
     connection = _connect(db_session, test_user.account_id)
     fake = FakeAnthropic()
 
@@ -193,7 +196,9 @@ def test_pages_both_actor_types_and_models_into_rows(db_session, test_user):
         "metered_by_gateway",
         "gateway_match",
     }
-    assert db_session.query(models.ApiUsage).count() == 0
+    assert not crud_api_usage.get_multi(
+        db_session, account_id=str(test_user.account_id), limit=1
+    )
 
 
 def test_resync_of_the_same_day_is_idempotent(db_session, test_user):
