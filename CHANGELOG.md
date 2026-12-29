@@ -382,6 +382,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Signing in the CLI shows a short page: who it will act as, in which account,
+  and to continue only if you started the sign-in. Sample tool verdicts, scope
+  and callback are gone there, and no longer hold the button back.
+
 - Inbox: new and changed skills, plugins, hooks, commands, subagents and MCP
   servers can be approved or denied in their row, with the difference from the
   approved version readable in place. Alike items are grouped with one action for

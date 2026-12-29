@@ -248,10 +248,17 @@ export class OAuthConsentView extends LitElement {
   private release?: () => void;
   private generation = 0;
   private expiry?: number;
+  /** The CLI gets the person's own access: there is no limit to preview. */
+  private get isCli(): boolean {
+    return this.clientId === 'cli';
+  }
   private readonly examples = new DraftPreview(
     this,
     () =>
-      this.review && isNewConsole() && currentConsoleSession()?.enabled
+      this.review &&
+      !this.isCli &&
+      isNewConsole() &&
+      currentConsoleSession()?.enabled
         ? {
             path: '/auth/oauth-consent/preview',
             body: { request: this.payload() },
@@ -350,7 +357,7 @@ export class OAuthConsentView extends LitElement {
       (isNewConsole() &&
         (!this.review ||
           !currentConsoleSession()?.enabled ||
-          (!decline && !this.examples.ready)))
+          (!decline && !this.isCli && !this.examples.ready)))
     )
       return;
     const generation = this.generation;
@@ -447,8 +454,23 @@ export class OAuthConsentView extends LitElement {
     Router.go('/console');
   }
 
+  /** Who the CLI will be, what that means and what comes next. */
+  private renderCli(): TemplateResult {
+    const manual = this.redirectUri === 'urn:ietf:wg:oauth:2.0:oob';
+    return html`<p>
+        The CLI ${manual ? 'in your terminal' : 'on this computer'} will act as
+        <strong>${this.identity}</strong> in <strong>${this.account}</strong>,
+        with the same access you have. You can sign it out in Settings, under
+        Security.
+      </p>
+      <p>
+        Continue only if you just started this sign-in in your terminal.
+        ${manual ? 'Next, you get a one-time code to paste there.' : nothing}
+      </p>`;
+  }
+
   render(): TemplateResult {
-    const isCli = this.clientId === 'cli';
+    const isCli = this.isCli;
     if (this.manualCode) {
       return html`
         <div class="container">
@@ -508,39 +530,44 @@ export class OAuthConsentView extends LitElement {
       `;
     }
 
-    if (isNewConsole())
+    if (isNewConsole()) {
+      const title = isCli
+        ? 'Allow the Preloop CLI to sign in?'
+        : 'Review access';
       return html` <div
         class="container modern"
         role="region"
-        aria-label="Review access"
+        aria-label=${title}
       >
-        <h1>Review access</h1>
+        <h1>${title}</h1>
         ${
-          this.review
-            ? html` <p>
-                  <strong>${this.clientName}</strong> wants to act as
-                  ${this.identity} in ${this.account}.
-                </p>
-                <div class="review">
-                  <p class="fact">
-                    <strong>Verified callback</strong>
-                    ${this.redirectUri === 'urn:ietf:wg:oauth:2.0:oob' ? 'Manual return to the CLI' : new URL(this.redirectUri).origin === 'null' ? this.redirectUri : new URL(this.redirectUri).origin}
+          this.review && isCli
+            ? this.renderCli()
+            : this.review
+              ? html` <p>
+                    <strong>${this.clientName}</strong> wants to act as
+                    ${this.identity} in ${this.account.replace(/\.$/, '')}.
                   </p>
-                  <p class="fact">
-                    <strong>Requested scope</strong>
-                    ${this.scopes.trim() || 'No scope specified'}
-                  </p>
-                  <p>
-                    OAuth scopes describe the request. Your permissions, the
-                    app’s tool set and current rules limit calls.
-                  </p>
-                </div>
-                ${this.examples.render()}`
-            : this.loading
-              ? html`<div aria-busy="true">
-                  <sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton>
-                </div>`
-              : nothing
+                  <div class="review">
+                    <p class="fact">
+                      <strong>Verified callback</strong>
+                      ${this.redirectUri === 'urn:ietf:wg:oauth:2.0:oob' ? 'Manual return to the CLI' : new URL(this.redirectUri).origin === 'null' ? this.redirectUri : new URL(this.redirectUri).origin}
+                    </p>
+                    <p class="fact">
+                      <strong>Requested scope</strong>
+                      ${this.scopes.trim() || 'No scope specified'}
+                    </p>
+                    <p>
+                      OAuth scopes describe the request. Your permissions, the
+                      app’s tool set and current rules limit calls.
+                    </p>
+                  </div>
+                  ${this.examples.render()}`
+              : this.loading
+                ? html`<div aria-busy="true">
+                    <sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton>
+                  </div>`
+                : nothing
         }
         ${
           this.error
@@ -552,7 +579,7 @@ export class OAuthConsentView extends LitElement {
           <sl-button
             variant="primary"
             ?loading=${this.loading}
-            ?disabled=${!this.review || this.loading || !this.examples.ready}
+            ?disabled=${!this.review || this.loading || (!isCli && !this.examples.ready)}
             @click=${this.handleAuthorize}
             >Allow</sl-button
           >
@@ -561,6 +588,7 @@ export class OAuthConsentView extends LitElement {
           >
         </div>
       </div>`;
+    }
     return html`
       <div class="container">
         <sl-icon name="shield-lock" class="header-icon"></sl-icon>
