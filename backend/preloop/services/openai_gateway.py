@@ -1880,7 +1880,9 @@ class OpenAIGatewayService:
         # A fresh identity for every request, including one that never reaches
         # usage recording. Re-arming here (rather than minting at first use)
         # keeps it request-scoped under the same discipline as the retry count.
-        self._gateway_request_id = uuid.uuid4().hex
+        # A fallback after the live start belongs to the same client request.
+        if not self._fallback or self._live_request_id is None:
+            self._gateway_request_id = uuid.uuid4().hex
         self._agent_reservation: uuid.UUID | None = None
         self._agent_ended: uuid.UUID | None = None
         self._agent_bound = (0, 0)

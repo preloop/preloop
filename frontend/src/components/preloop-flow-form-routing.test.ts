@@ -105,6 +105,12 @@ describe('PreloopFlowForm model routing roundtrip', () => {
     return listener.firstCall.args[0].detail.flow;
   };
 
+  it('hides fallback choices for private host profiles', async () => {
+    const element = await mount({ host_exec_profile: 'example' });
+    expect(element.shadowRoot!.querySelector('[data-fallback-editor]')).to.be
+      .null;
+  });
+
   it('orders and removes fallback models without changing the primary', async () => {
     const element = await mount({
       model_fallbacks: { version: 1, models: [MODEL_A, 'reserve'] },

@@ -1068,3 +1068,31 @@ def test_label_primary_and_empty_list(
         assert failure.value.upstream_status == 402
         assert call.call_count == 1
         assert "model_fallbacks" not in (key.context_data or {})
+
+
+def test_switched_turn_keeps_one_live_request_id(
+    gateway: Any, db_session: Session
+) -> None:
+    """The live console pairs one start with the answer, including sticky turns."""
+    service, _, _, _ = gateway
+    service.upstream_backend.completion.side_effect = [
+        ProviderError(402),
+        answer(False),
+        answer(False),
+    ]
+    ids = []
+    for _turn in range(2):
+        with patch(
+            "preloop.services.openai_gateway._emit_account_event_nonblocking"
+        ) as emit:
+            invoke(service, "response", False)
+        starts = [
+            call.args[0]["payload"]["gateway_request_id"]
+            for call in emit.call_args_list
+            if call.args[0]["type"] == "model_gateway_request_started"
+        ]
+        usage = crud_api_usage.get(db_session, id=service.last_usage_id)
+        assert usage and usage.meta_data
+        assert starts == [usage.meta_data["gateway_request_id"]]
+        ids.extend(starts)
+    assert ids[0] != ids[1]

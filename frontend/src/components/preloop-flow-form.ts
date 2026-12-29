@@ -3959,8 +3959,10 @@ export class PreloopFlowForm extends LitElement {
     const ids = this.fallbackModels();
     const config = this.harnessRoutingConfig();
     const pinned =
-      this.flowExecutionPath === 'persistent' || config.require_zdr;
-    if (pinned && !ids.length) return nothing;
+      this.flowExecutionPath === 'persistent' ||
+      config.require_zdr ||
+      this.hostExecProfileName();
+    if (!ids.length && (pinned || !this.flow.ai_model_id)) return nothing;
     const available = models.filter(
       (model) =>
         !model.is_built_in &&
