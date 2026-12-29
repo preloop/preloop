@@ -425,6 +425,12 @@ GitHub can reuse those outputs when a retry skips a successful picker.
 3. On subsequent attempts, consume no cached private routes. Linux jobs use
    `ubuntu-24.04` even when GitHub skips a previously successful picker.
 
+The initial path check, backend shard planner and matrix runner picker run
+in sequence on hosted Ubuntu. The initial snapshot already counts the path
+check. Its successors can use the slot it releases, so the batch does not
+reserve two more slots for planning. GitHub does not guarantee a free slot
+when the next job starts. Test matrices still use the fresh picker snapshot.
+
 Some older PRs still request `preloop-ci-light`. Keep that legacy label
 until no open PR uses the old picker.
 
@@ -588,7 +594,10 @@ databases and write-ahead logs.
 The `backend-schema` job runs the migrations once and uploads a dump of the
 empty schema. It is cached by the content of everything `init_db.py` reads, so
 most runs only copy it. Each shard loads the dump into its own PostgreSQL
-service. A shard that finds no dump, or cannot load it, migrates as before.
+service. Backend Fast starts in parallel and checks for the same run's
+artifact after test selection and fixture setup. It never waits for the
+producer to finish. Both Fast and shards migrate locally if the dump is
+missing or cannot be restored.
 
 `install-ci-python-deps` installs the hashed dependency lock into a
 job-local environment with pinned uv and installs the checkout separately
