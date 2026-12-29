@@ -36,11 +36,26 @@ class CallTool(BaseModel, extra="forbid", strict=True):
     arguments: dict[str, Any]
 
 
-def discovery_tools() -> list[Tool]:
-    """Describe the two protocol operations without registering shared tools."""
+def discovery_tools(note: str | None = None) -> list[Tool]:
+    """Describe the two protocol operations without registering shared tools.
+
+    Args:
+        note: The account's connection note. ``search_tools`` repeats it for
+            clients that ignore server instructions: here the tool names that
+            would hint at a service are hidden until the agent searches.
+
+    Returns:
+        Tools built for this one listing.
+    """
+    search = SearchTools.__doc__ or ""
+    if note:
+        search = f"{search.rstrip()}\n\nNote from this account:\n{note}"
     return [
-        Tool(name=name, description=model.__doc__, parameters=model.model_json_schema())
-        for name, model in (("search_tools", SearchTools), ("call_tool", CallTool))
+        Tool(name=name, description=text, parameters=model.model_json_schema())
+        for name, model, text in (
+            ("search_tools", SearchTools, search),
+            ("call_tool", CallTool, CallTool.__doc__),
+        )
     ]
 
 

@@ -266,9 +266,6 @@ type Badge = Pick<InboxCounts, 'waiting' | 'partial' | 'decisions'> &
   Partial<Pick<InboxCounts, 'by_kind'>>;
 type Slot = InboxRow | { height: number } | { line: DecidedLine };
 
-/** Confirmations kept on Home at once; the oldest line leaves first. */
-const SETTLED_LIMIT = 3;
-
 /**
  * The same item, with the same thing to decide and the same rights to it.
  * A new deadline or another person's vote updates the row in place; other
@@ -413,6 +410,28 @@ export class InboxNeedsYou extends LitElement {
   private decided = new Set<string>();
   /** A decision made here is on its way; the row stays until it lands. */
   private deciding = false;
+  private movedAt = -Infinity;
+  private readonly dismissing = new Set<string>();
+  @state() private sending = new Set<string>();
+  private onSending(
+    event: CustomEvent<{ row: InboxRow; pending: boolean }>
+  ): void {
+    const { row, pending } = event.detail;
+    if (pending) {
+      this.sending.add(row.id);
+      if (
+        (event.composedPath()[0] as HTMLElement).localName === 'inbox-dismiss'
+      )
+        this.dismissing.add(row.id);
+    } else {
+      this.sending.delete(row.id);
+      this.dismissing.delete(row.id);
+    }
+    this.sending = new Set(this.sending);
+    this.deciding = this.sending.size > 0;
+    if (!this.deciding && this.missed) this.catchUp();
+  }
+  private readonly receipts = new Map<string, number>();
   /** Live updates were away while a decision was being sent. */
   private missed = false;
   /** The next read may fill the space a decision made here gave back. */
@@ -459,6 +478,7 @@ export class InboxNeedsYou extends LitElement {
     this.focusLatest = false;
     this.pending = undefined;
     this.decided.clear();
+    this.clearTimers();
     this.deciding = this.missed = this.fill = false;
     this.focusSettled = undefined;
     this.policyHeight = undefined;
@@ -653,9 +673,17 @@ export class InboxNeedsYou extends LitElement {
         overflow: auto;
       }
       /* What this person decided here: one line where the card was. */
+      article.settled span {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      article.settled a,
+      article.settled button {
+        flex: none;
+      }
       article.settled {
         display: flex;
-        flex-wrap: wrap;
         align-items: center;
         gap: 0 var(--sl-spacing-small);
         padding-block: var(--sl-spacing-x-small);
@@ -745,6 +773,16 @@ export class InboxNeedsYou extends LitElement {
         margin-inline-start: 0;
       }
       /* On a notice it is the last of the row's links, at the right edge. */
+      .mine,
+      .mine .dismiss,
+      .mine .own,
+      .title .dismiss,
+      .title .own {
+        display: inline-flex;
+        align-items: center;
+        vertical-align: middle;
+        line-height: 1;
+      }
       .mine {
         flex: none;
         font-size: var(--console-text-meta);
@@ -942,7 +980,7 @@ export class InboxNeedsYou extends LitElement {
       .title {
         display: flex;
         flex-wrap: wrap;
-        align-items: baseline;
+        align-items: center;
         column-gap: var(--sl-spacing-small);
         margin: 0 0 2px;
         overflow-wrap: anywhere;
@@ -1227,7 +1265,9 @@ export class InboxNeedsYou extends LitElement {
     this.place = undefined;
     this.overflowing = false;
     this.fits = undefined;
-    this.pending = undefined;
+    const undoable =
+      this.pending?.filter((slot) => 'line' in slot && slot.line.undo) ?? [];
+    this.pending = undoable.length ? [...this.rows, ...undoable] : undefined;
     this.policyHeight = undefined;
     this.policyId = undefined;
     this.requestUpdate();
@@ -1382,8 +1422,10 @@ export class InboxNeedsYou extends LitElement {
    * next may use the space it gives back.
    */
   private onDecided(event: CustomEvent<InboxDecidedDetail>): void {
-    this.deciding = false;
     const { id, text, href, linkLabel, undo, receipt } = event.detail;
+    this.sending.delete(id);
+    this.dismissing.delete(id);
+    this.deciding = this.sending.size > 0;
     const article = this.renderRoot.querySelector<HTMLElement>(
       `article[data-id="${CSS.escape(id)}"]`
     );
@@ -1392,11 +1434,46 @@ export class InboxNeedsYou extends LitElement {
     const slots: Slot[] = (this.pending ?? this.rows).map((slot) =>
       'id' in slot && slot.id === id ? line : slot
     );
-    let extra = slots.filter((slot) => 'line' in slot).length - SETTLED_LIMIT;
-    this.pending = slots.filter((slot) => !('line' in slot) || extra-- <= 0);
+
+    this.pending = slots;
+    const expire = (): void => {
+      if (!this.isConnected) return;
+      if (
+        inUse() ||
+        onControl() ||
+        this.renderRoot.querySelector(
+          'article:hover, article:focus-within:not(.settled), .settled button:focus'
+        )
+      ) {
+        this.receipts.set(id, window.setTimeout(expire, 250));
+        return;
+      }
+      this.receipts.delete(id);
+      this.pending = this.pending?.filter(
+        (slot) => !('line' in slot && slot.line.id === id)
+      );
+      this.movedAt = performance.now();
+      this.fill = true;
+      this.refilter();
+    };
+    clearTimeout(this.receipts.get(id));
+    this.receipts.set(id, window.setTimeout(expire, undo ? 10000 : 4000));
     this.decided.add(id);
     this.pool = this.pool.filter((row) => row.id !== id);
     this.rows = this.rows.filter((row) => row.id !== id);
+    this.movedAt = performance.now();
+    this.fill = true;
+    this.refilter();
+    // Keep every Undo below the open rows, including during rapid dismissals.
+    if (this.pending) {
+      const rest = this.pending.filter(
+        (slot) => !('line' in slot && slot.line.undo)
+      );
+      this.pending = [
+        ...rest,
+        ...this.pending.filter((slot) => 'line' in slot && slot.line.undo),
+      ];
+    }
     this.fill = true;
     // The kept height was for the card. It must not stay behind empty.
     this.place = undefined;
@@ -1448,6 +1525,13 @@ export class InboxNeedsYou extends LitElement {
       : 'agent';
   }
 
+  private clearTimers(): void {
+    for (const timer of this.receipts.values()) clearTimeout(timer);
+    this.receipts.clear();
+    this.sending.clear();
+    this.dismissing.clear();
+  }
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.unbind?.();
@@ -1475,7 +1559,7 @@ export class InboxNeedsYou extends LitElement {
     const { signal } = controller;
     const cache = this.cache;
     if (cache?.disposed) return;
-    const home = homeInboxReader();
+    const home = homeInboxReader(cache);
     try {
       const result = cache?.read(
         { resource: 'console.home.inbox' },
@@ -2258,7 +2342,13 @@ export class InboxNeedsYou extends LitElement {
   private controls(row: InboxRow): unknown {
     const own = this.own(row);
     if (!row.can_dismiss) return own;
-    return html`<inbox-dismiss .row=${row}></inbox-dismiss>${own}`;
+    if (this.sending.has(row.id) && !this.dismissing.has(row.id))
+      return nothing;
+    return html`<inbox-dismiss
+        .row=${row}
+        .movedAt=${this.movedAt}
+      ></inbox-dismiss
+      >${own}`;
   }
 
   /** The personal control on each row: Dismiss for notices, else Hide. */
@@ -2366,7 +2456,11 @@ export class InboxNeedsYou extends LitElement {
             : undefined,
           runs: 0,
         };
-        entry.causes.push(row.detail.toLowerCase());
+        const cause = row.detail
+          .trim()
+          .split(/[.!?](?:\s|$)/, 1)[0]
+          .toLowerCase();
+        if (cause && !entry.causes.includes(cause)) entry.causes.push(cause);
         entry.keys.push(String(row.evidence.cause ?? ''));
         entry.runs += Number(row.evidence.count) || 0;
         flows.set(id, entry);
@@ -2549,7 +2643,7 @@ export class InboxNeedsYou extends LitElement {
           </p>`
         : nothing;
     const settled = !this.failed && this.settled;
-    if (!routed && !this.policies.visible && !kept && !this.pending)
+    if (!routed && !this.policies.visible && !kept && !this.pending && !settled)
       return incomplete;
     const reviews = this.policies.preview;
     const waiting = (this.failed ? 0 : this.total) + (reviews?.count ?? 0);
@@ -2605,6 +2699,7 @@ export class InboxNeedsYou extends LitElement {
       ${error} ${incomplete}
       <div
         class="rows"
+        @inbox-sending=${this.onSending}
         @inbox-deciding=${this.onDeciding}
         @inbox-decided=${this.onDecided}
         @inbox-refused=${this.onNotDecided}
@@ -2680,7 +2775,10 @@ export class InboxNeedsYou extends LitElement {
                     >`
                   : row.kind === 'approvals' && hasMoreMenu(row)
                     ? this.body(row, title)
-                    : html`${title}${this.body(row)}`
+                    : html`${title}
+                        <div ?inert=${this.dismissing.has(row.id)}>
+                          ${this.body(row)}
+                        </div>`
               }
             </article>`;
           }

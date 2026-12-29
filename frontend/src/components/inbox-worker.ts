@@ -40,7 +40,7 @@ import {
   type Way,
 } from '../utils/continuation';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
-import { shortSessionId } from '../utils/note-session';
+
 import { pullRequestLink } from '../utils/pull-request-link';
 import type { InboxDecidedDetail } from './inbox-decision';
 import type { NoticeDismissDetail } from './inbox-notice';
@@ -123,7 +123,7 @@ function reading(mode: 'prompt' | 'note', queued: boolean): string {
 
 /**
  * The reader of an answer. The worker goes by its alias, as in the title of
- * the row. A parent goes by its alias or agent and a short session reference:
+ * the row. A parent goes by its alias or agent:
  * its title is often the first prompt, which reads as an instruction.
  */
 function readerName(
@@ -131,10 +131,11 @@ function readerName(
   target: WorkerEvidence['answer_to'] = evidence.answer_to
 ): string {
   if (target?.kind === 'worker') return `worker ${evidence.worker}`;
-  if (!target) return 'the session that started it';
-  const who = [target.alias, target.agent].filter(Boolean).join(', ');
-  const session = `session ${shortSessionId(target.session_id)}`;
-  return `its parent, ${who ? `${who}, ` : ''}${session}`;
+  if (!target) return 'the session that started this work';
+  const name = target.alias || target.agent;
+  return name
+    ? `the session that started this work (${name})`
+    : 'the session that started this work';
 }
 
 function refusal(error: unknown): string {
@@ -375,7 +376,7 @@ export class InboxWorker extends LitElement {
       return;
     this.busy = true;
     this.error = '';
-    const settle = pendingDecision();
+    const settle = pendingDecision(this, row);
     let receipt: WorkerAnswerReceipt;
     const picked = continueWith(this.chosen);
     try {
@@ -405,7 +406,6 @@ export class InboxWorker extends LitElement {
     } finally {
       this.busy = false;
     }
-    this.draft = '';
     this.dispatchEvent(
       new CustomEvent<InboxDecidedDetail>('inbox-decided', {
         detail: {
@@ -540,7 +540,7 @@ export class InboxWorker extends LitElement {
                 label="Answer"
                 maxlength=${ANSWER_LIMIT}
                 .value=${this.draft}
-                ?disabled=${this.busy}
+                ?readonly=${this.busy}
                 @sl-input=${(event: Event) => {
                   this.draft = (event.target as HTMLTextAreaElement).value;
                   if (this.outdated) this.error = '';
@@ -576,10 +576,10 @@ export class InboxWorker extends LitElement {
                   size="small"
                   variant="primary"
                   data-send
-                  ?loading=${this.busy}
+                  aria-busy=${this.busy}
                   ?disabled=${this.busy || this.outdated || this.stalePlan || !this.draft.trim()}
                   @click=${() => void this.send()}
-                  >${this.chosen ? effectLabel('Send', this.chosen, 'Send answer') : 'Send answer'}</sl-button
+                  >${this.busy ? 'Sending…' : this.chosen ? effectLabel('Send', this.chosen, 'Send answer') : 'Send answer'}</sl-button
                 >${this.renderWays()}`
             : nothing
         }

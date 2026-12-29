@@ -791,9 +791,8 @@ def compare(
         is_enabled=target["default_enabled"],
     )
     actor: UUID | None = change.member_id or user.id
-    if change.agent_id and target["source"] == "agent":
-        # MCP and built-in previews resolve the caller in preview_access.
-        # Native checks go straight to the evaluator and need the same owner.
+    if change.agent_id:
+        # Personal destinations, including tool-set gates, belong to the agent owner.
         agent = crud_managed_agent.get_for_account(
             db, account_id=str(account.id), agent_id=str(change.agent_id)
         )
@@ -844,6 +843,13 @@ def compare(
                 if decision.approval_workflow_id
                 else None
             )
+            marker = (decision.rule_context or {}).get("member_decision")
+            if marker and actor:
+                from preloop.services.member_asks import LABEL
+
+                flow = member_route(account.id, actor)
+                flow.name = LABEL
+                flow.timeout_seconds = marker["timeout_seconds"]
             open_policy = (
                 None
                 if args
@@ -887,6 +893,14 @@ def compare(
         if preview.approval_route:
             key = preview.approval_route.get("workflow_id")
             flow = routing.flows.get(UUID(key)) if key else None
+            if (
+                actor
+                and key == str(member_route_id(account.id, actor))
+                and "timeout_seconds" in preview.approval_route
+            ):
+                flow = member_route(account.id, actor)
+                flow.name = preview.approval_route["workflow_name"]
+                flow.timeout_seconds = preview.approval_route["timeout_seconds"]
             if flow:
                 route = routing.describe(flow, tool=target["name"])
             if outcome == "approval_required" and route and route["unnamed"]:

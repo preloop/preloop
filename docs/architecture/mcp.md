@@ -83,6 +83,14 @@ records and tool configurations retain canonical names. The signed-in
 profile carries the preference so both consoles can display the exposed
 spelling without granting access to account governance settings.
 
+The account column `mcp_connection_note` holds an optional note of up to
+2,000 characters. The caller's context carries it, and a FastMCP middleware
+adds it as `instructions` to that caller's own `initialize` or
+`server/discover` result. The server object is shared by all accounts and
+never holds a note. Discovery endpoints also append it to the `search_tools`
+description. `PUT /api/v1/account/connection-note` needs `manage_tools`,
+writes an audit entry and refuses agent and runtime credentials.
+
 ## What happens on a tool call
 
 1. **Authentication.** The client presents an API key or runtime credential.

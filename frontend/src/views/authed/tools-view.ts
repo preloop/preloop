@@ -26,6 +26,7 @@ import {
 } from '../../components/tools-route';
 import { resumeSetupAddress } from '../../components/connection-setup-page';
 import '../../components/builtin-tools';
+import '../../components/connection-note';
 import '../../components/rule-directory';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import {
@@ -5777,6 +5778,7 @@ export class ToolsView extends LitElement {
             Connect an agent
           </sl-button>
 
+          ${this.can('view_tools') && this.can('manage_tools') ? html`<connection-note></connection-note>` : nothing}
           ${
             this.can('manage_policies')
               ? html`<sl-tooltip

@@ -139,10 +139,19 @@ def set_subject_governance(
     normalized_meta = deepcopy(meta_data or {})
     store = normalize_subject_governance_store(normalized_meta)
     subject_bucket = store.setdefault(subject_type, {})
+    # Whole-config updates (including rule proposals and resets) have no
+    # authority to change the owner's separate approval decision.
+    keep_own_asks = (
+        subject_type == SUBJECT_TYPE_MEMBERS
+        and isinstance(saved := subject_bucket.get(str(subject_id)), dict)
+        and saved.get("decide_own_asks") is True
+    )
     if config:
         subject_bucket[str(subject_id)] = sanitize_subject_governance_config(config)
     else:
         subject_bucket.pop(str(subject_id), None)
+    if keep_own_asks:
+        subject_bucket.setdefault(str(subject_id), {})["decide_own_asks"] = True
     normalized_meta[SUBJECT_GOVERNANCE_KEY] = store
     return normalized_meta
 

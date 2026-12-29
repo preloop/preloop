@@ -75,7 +75,7 @@ describe('the next step of an extension', () => {
     expect(happened(extensionRow(1)).at).to.equal('2026-01-03T10:00:00Z');
     const unknown = happened(extensionRow(1, { changed_at: null }));
     expect(unknown.at).to.equal('2026-01-02T10:00:00Z');
-    expect(unknown.text).to.match(/^after /);
+    expect(unknown.text).to.match(/^since /);
     expect(unknown.title).to.contain('exact date was not recorded');
     expect(happened(extensionRow(1, { change: 'new' })).at).to.equal(
       '2026-01-01T10:00:00Z'

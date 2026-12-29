@@ -1,5 +1,6 @@
 import { memberName, chosenUsername } from '../../../utils/member-name';
 import '../../../components/person-access';
+import '../../../components/member-asks';
 import { isNewConsole } from '../../../utils/console-preferences';
 import { keyed } from 'lit/directives/keyed.js';
 import { SessionCostAccess } from '../../../controllers/session-cost-access';
@@ -1250,6 +1251,7 @@ export class UserDetailView extends LitElement {
             : html`<div class="facts">${this.skeletonRows(1)}</div>`
         }
         ${this.renderStrip()}
+        ${ready ? html`<member-asks .memberId=${ready.id}></member-asks>` : nothing}
         <div class="detail-grid">
           ${
             ready

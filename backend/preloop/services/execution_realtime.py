@@ -1,6 +1,8 @@
 """Sequenced execution updates and bounded lifecycle-only projections."""
 
+import asyncio
 import logging
+from collections import deque
 from uuid import UUID, uuid4
 
 from sqlalchemy.orm import Session
@@ -78,6 +80,71 @@ LIFECYCLE_FIELDS = (
     "stop_confirmed_at",
 )
 MAX_LIFECYCLE_BYTES = 8192
+
+
+class LifecycleBacklog:
+    """Hold one viewer's undelivered lifecycle events within fixed bounds.
+
+    An event that does not fit is replaced by a resync request for its run, so
+    a viewer that falls behind reads the state again instead of missing it.
+    """
+
+    def __init__(self, max_events: int = 256, max_bytes: int = 1024 * 1024) -> None:
+        """Set the bounds.
+
+        Args:
+            max_events: Most events held at once.
+            max_bytes: Most encoded bytes held at once.
+        """
+        self._max_events = max_events
+        self._max_bytes = max_bytes
+        self._bytes = 0
+        self._events: deque[tuple[dict, int]] = deque()
+        # Ordered and without repeats: one read repairs any number of losses.
+        self._lost: dict[UUID, None] = {}
+        self._wakeup = asyncio.Event()
+
+    def add(self, execution_id: UUID, event: dict, size: int) -> None:
+        """Queue one event, or request a resync of its run if it does not fit.
+
+        Args:
+            execution_id: Run the event belongs to.
+            event: Decoded broker message.
+            size: Encoded size of the message in bytes.
+        """
+        # A single event always fits; its projection is small when it is sent.
+        if self._events and (
+            len(self._events) >= self._max_events
+            or self._bytes + size > self._max_bytes
+        ):
+            self.lose(execution_id)
+            return
+        self._events.append((event, size))
+        self._bytes += size
+        self._wakeup.set()
+
+    def lose(self, execution_id: UUID) -> None:
+        """Request a resync of a run whose event was dropped."""
+        self._lost[execution_id] = None
+        self._wakeup.set()
+
+    async def next(self) -> dict | UUID:
+        """Wait for the next item.
+
+        Returns:
+            An event, or the ID of a run to resync. Resyncs come first: the
+            viewer already ignores events older than the state it then reads.
+        """
+        while not self._lost and not self._events:
+            self._wakeup.clear()
+            await self._wakeup.wait()
+        if self._lost:
+            execution_id = next(iter(self._lost))
+            del self._lost[execution_id]
+            return execution_id
+        event, size = self._events.popleft()
+        self._bytes -= size
+        return event
 
 
 def _stamp(

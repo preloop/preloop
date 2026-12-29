@@ -300,6 +300,22 @@ async def evaluate_permission_prompt(
         now = datetime.utcnow()
         pending_request_id: Optional[str] = None
         for request in rows:
+            if (request.rule_context or {}).get("member_decision"):
+                from preloop.models.crud.approval_workflow import member_route_id
+
+                # The input fingerprint is shared by the account. A personal
+                # decision can only answer a retry by its original caller.
+                if (
+                    managed_agent_id != request.managed_agent_id
+                    or api_key_id != request.api_key_id
+                    or (not user_id and not managed_agent_id)
+                    or (
+                        user_id
+                        and member_route_id(uuid.UUID(str(account_id)), user_id)
+                        != request.approval_workflow_id
+                    )
+                ):
+                    continue
             args = request.tool_args or {}
             if args.get(CONSUMED_KEY):
                 continue
@@ -391,6 +407,17 @@ async def evaluate_permission_prompt(
         if source and source.strip():
             server_args["_preloop_source"] = source.strip()
 
+        from preloop.services.member_asks import delivery
+
+        rule_ctx = rule_ctx or build_rule_context(
+            source=SOURCE_AGENT_PERMISSION_HOOK,
+            decision="require_approval",
+            rule_name="Agent permission prompt",
+        )
+        if rule_outcome is not None or not approvals_off:
+            workflow, rule_ctx = await delivery(
+                db, workflow, user_id, rule_ctx, managed_agent_id
+            )
         service = ApprovalService(db, base_url)
         approval = await service.create_and_notify(
             account_id=account_id,
@@ -420,17 +447,7 @@ async def evaluate_permission_prompt(
                 if approvals_off and rule_outcome is None
                 else None
             ),
-            # A matching require_approval rule carries its own context.
-            # Otherwise the permission prompt escalated and no rule decided.
-            rule_context=(
-                rule_ctx
-                if rule_outcome is not None and rule_ctx is not None
-                else build_rule_context(
-                    source=SOURCE_AGENT_PERMISSION_HOOK,
-                    decision="require_approval",
-                    rule_name="Agent permission prompt",
-                )
-            ),
+            rule_context=rule_ctx,
         )
         request_id = str(approval.id)
         status = approval.status

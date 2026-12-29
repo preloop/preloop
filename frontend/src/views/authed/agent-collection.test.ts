@@ -1880,6 +1880,8 @@ describe('Agents and connections directories', () => {
     }
     await waitUntil(() => !!button(root, 'Connect an agent'));
     expect(root.textContent).to.include('/mcp/v1');
+    expect(root.textContent).to.include('under shared rules');
+    expect(root.textContent).not.to.include('What this allows');
     expect(api.calls.some((c) => c.path.includes('models'))).to.equal(false);
     button(root, 'Connect an agent').click();
     await waitUntil(() => !!button(root, 'Check connection'));
@@ -2026,15 +2028,7 @@ describe('Agents and connections directories', () => {
         'checked',
         false
       );
-      const previews = api.calls.filter((c) => c.method !== 'GET');
-      expect(previews).to.not.be.empty;
-      for (const call of previews) {
-        expect(call.method).to.equal('POST');
-        expect(call.path).to.equal('/api/v1/effective-access/samples');
-        expect(call.body).to.deep.equal({
-          subject: { kind: 'agent', id: 'worker' },
-        });
-      }
+      expect(api.calls.filter((c) => c.method !== 'GET')).to.be.empty;
     });
 
     it('projects expiration and dedicated management without cross-grant Retry', async () => {
