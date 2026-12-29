@@ -188,7 +188,7 @@ def rule_index(
     require(db, current_user, "view_tools")
     try:
         approvals = may(db, current_user, "view_approvals")
-        return store.rule_index(
+        result = store.rule_index(
             db,
             current_user,
             count=count,
@@ -210,6 +210,35 @@ def rule_index(
             copies_of=copies_of,
             defaults=defaults,
         )
+        if result.get("items"):
+            from preloop.models.crud import crud_rest_api
+            from preloop.services.effective_access import rest_restriction
+            from preloop.services.kill_switch import tools_halted
+
+            items = result["items"]
+            methods = crud_rest_api.published_methods(
+                db,
+                server_ids=list(
+                    {row["mcp_server_id"] for row in items if row["mcp_server_id"]}
+                ),
+            )
+            halted = tools_halted(db, current_user.account_id)
+            for row in items:
+                upstream = row.pop("upstream_name", None)
+                if row["tool_source"] == "agent" or row.get("copies", 1) > 1:
+                    continue
+                blocked = (
+                    "Emergency stop blocks tool calls."
+                    if halted
+                    else rest_restriction(
+                        methods.get(row["mcp_server_id"]), upstream or row["tool_name"]
+                    )
+                )
+                if blocked:
+                    row.update(
+                        effect="refused", effect_reason=None, gateway_block=blocked
+                    )
+        return result
     except ValueError as exc:
         raise HTTPException(422, "Check the rule order and page.") from exc
 

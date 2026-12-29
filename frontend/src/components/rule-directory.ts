@@ -103,6 +103,7 @@ interface Entry extends Tool, Destination {
   copies_on?: number;
   /** What a call really meets because of this row. Absent for several tools. */
   effect?: Effect;
+  gateway_block?: string;
   effect_reason?:
     'tool_off' | 'tool_route' | 'native_route' | 'earlier_rule' | null;
   mode: string;
@@ -171,6 +172,8 @@ const reasons = {
 };
 /** The outcome a call gets, not only the one that was written down. */
 const outcome = (row: Entry): unknown => {
+  if (row.gateway_block)
+    return html`<span>Blocked<small>${row.gateway_block}</small></span>`;
   const wanted = result(row.action);
   if (!row.effect) return wanted;
   const text = effects[row.effect];

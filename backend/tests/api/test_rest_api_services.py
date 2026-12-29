@@ -646,3 +646,13 @@ def test_rest_outcomes_follow_published_method(
             assert classic[0]["gateway_block"] == row["outcome_reason"]
             assert "Read-only" in row["outcome_reason"]
             assert "POST" in review["proposed"]["reason"]
+            draft = dict(ids=[tool], action="allow", samples=[{}])
+            root = "/api/v1/console/rules"
+            checked = admin.post(root + "/review", json=draft).json()
+            saved = admin.post(
+                root + "/apply", json={**draft, "revision": checked["revision"]}
+            )
+            assert saved.status_code == 200
+            [indexed] = admin.get(root + "/index", params={"q": name}).json()["items"]
+            assert indexed["effect"] == "refused"
+            assert indexed["gateway_block"] == row["outcome_reason"]

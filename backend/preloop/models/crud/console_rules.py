@@ -230,7 +230,12 @@ def _include_callers(
             row.name: row
             for row in db.execute(
                 select(
-                    t.name, t.source_id, t.source_name, t.config_id, t.is_enabled
+                    t.name,
+                    t.upstream_name,
+                    t.source_id,
+                    t.source_name,
+                    t.config_id,
+                    t.is_enabled,
                 ).where(t.name.in_(names), ~t.shared, ~t.shadowed)
             )
         }
@@ -256,6 +261,7 @@ def _include_callers(
                     is_enabled=rule["is_enabled"],
                     tool_default=False,
                     tool_name=name,
+                    upstream_name=tool.upstream_name if tool else None,
                     tool_source=kind,
                     mcp_server_id=str(tool.source_id) if tool else None,
                     config_id=str(tool.config_id) if tool and tool.config_id else None,
@@ -316,6 +322,7 @@ def rule_index(
     """
     r = models.ToolAccessRule
     base = _visible_rules(db, user, routing=routing, include_pins=True).add_columns(
+        models.ToolConfiguration.upstream_name,
         r.condition_expression.label("condition"),
         literal(None, String).label("caller_label"),
     )

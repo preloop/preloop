@@ -856,7 +856,11 @@ def preview_access(
     from preloop.services.kill_switch import tools_halted
 
     stages = [membership]
-    if read_once(reads, ("halt",), lambda: tools_halted(db, account_id)):
+    # Recovery evaluates the stop that would remain after releasing the
+    # selected scopes, including inherited stops, in its own stage.
+    if draft_scope != "recovery" and read_once(
+        reads, ("halt",), lambda: tools_halted(db, account_id)
+    ):
         stages.append(
             Stage(
                 "halt", "Emergency stop", "block", "Emergency stop blocks tool calls."
