@@ -29,6 +29,7 @@ import {
 import { setConsoleSession } from '../../console-session';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
+import { reachMenu } from '../../test-helpers/reach-menu';
 
 /** Synthetic data only. */
 const FLOW = {
@@ -487,7 +488,10 @@ describe('Flow detail action lifetime', () => {
       q(el, 'resource-actions')?.shadowRoot?.querySelector<HTMLElement>(
         `[data-action="${id}"]`
       );
-    await waitUntil(() => !!button());
+    await waitUntil(async () => {
+      await reachMenu(q(el, 'resource-actions'));
+      return !!button();
+    });
     button()!.click();
     await waitUntil(() =>
       id === 'run-now' ? !!q(el, 'sl-dialog[open] sl-input') : !!question()
@@ -536,6 +540,7 @@ describe('Flow detail action lifetime', () => {
       await renew(grants.filter((p) => p !== 'delete_flows'));
       expect(!!question()).to.be.false;
       const menu = q(el, 'resource-actions')!;
+      await reachMenu(menu);
       expect(q(menu, '[data-action=delete]')).to.equal(null);
       expect(q(menu, '[data-action=run-now]')).to.exist;
     } finally {
@@ -547,6 +552,7 @@ describe('Flow detail action lifetime', () => {
     const el = await open('retire', true);
     await renew(grants.filter((p) => p !== 'edit_flows'));
     expect(!!question()).to.be.false;
+    await reachMenu(q(el, 'resource-actions'));
     expect(q(q(el, 'resource-actions')!, '[data-action=delete]')).to.exist;
   });
 

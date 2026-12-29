@@ -24,6 +24,7 @@ import {
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
 } from '../../../utils/console-preferences';
+import { reachMenu } from '../../../test-helpers/reach-menu';
 
 describe('AIModelsView', () => {
   let fetchStub: sinon.SinonStub;
@@ -679,6 +680,7 @@ describe('AIModelsView', () => {
           root.querySelector('.model-link')?.getAttribute('href')
         ).to.equal('/console/ai-models/model-1');
         const menu = root.querySelector('.model-row resource-actions');
+        await reachMenu(menu);
         expect(
           Array.from(
             menu!.shadowRoot!.querySelectorAll('sl-menu-item'),
@@ -1046,6 +1048,7 @@ describe('AIModelsView', () => {
     const menu = element.shadowRoot!.querySelector(
       '.model-row resource-actions'
     )!;
+    await reachMenu(menu);
     const item = [...menu.shadowRoot!.querySelectorAll('sl-menu-item')].find(
       (n) => n.textContent?.trim() === 'Remove default'
     )!;
@@ -1125,7 +1128,7 @@ describe('AIModelsView', () => {
     const kebab = kebabs?.[0] as HTMLElement & {
       updateComplete?: Promise<unknown>;
     };
-    await kebab.updateComplete;
+    await reachMenu(kebab);
     const items = kebab.shadowRoot?.querySelectorAll('sl-menu-item') ?? [];
     // The fixture model is already the default, so its menu offers to
     // remove that; Delete is last in either case.

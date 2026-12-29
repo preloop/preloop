@@ -1,8 +1,12 @@
-import { html, fixture, expect } from '@open-wc/testing';
+import { html, fixture, expect, oneEvent } from '@open-wc/testing';
+import { sendKeys } from '@web/test-runner-commands';
+import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
+import type SlDropdown from '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 
 import './resource-actions';
-import type { ResourceActions } from './resource-actions';
+import type { ResourceAction, ResourceActions } from './resource-actions';
 import { PHONE_WIDTH, renderInPhoneFrame } from '../test-helpers/phone-frame';
+import { reachMenu } from '../test-helpers/reach-menu';
 
 const ACTIONS = [
   { id: 'talk', label: 'Talk', icon: 'chat-dots' },
@@ -29,6 +33,8 @@ describe('ResourceActions', () => {
     `);
     const el = host.querySelector('resource-actions') as ResourceActions;
     await el.updateComplete;
+
+    await reachMenu(el);
 
     const menu = el.shadowRoot?.querySelector('sl-menu') as HTMLElement;
     expect(menu, 'overflow menu').to.exist;
@@ -68,6 +74,7 @@ describe('ResourceActions', () => {
         .querySelector('[data-testid="more-actions"]')
         ?.getAttribute('aria-label')
     ).to.equal('More actions');
+    await reachMenu(el);
     const items = Array.from(last.querySelectorAll('sl-menu-item')).map(
       (item) => item.textContent?.trim()
     );
@@ -107,6 +114,7 @@ describe('ResourceActions', () => {
       // Remove moved into the overflow menu rather than off the edge.
       const rowLabels = buttons.map((b) => b.textContent?.trim());
       expect(rowLabels).to.not.include('Remove');
+      await reachMenu(element);
       const menuLabels = Array.from(
         element.shadowRoot?.querySelectorAll('sl-menu-item') ?? []
       ).map((item) => item.textContent?.trim());
@@ -140,7 +148,7 @@ describe('ResourceActions', () => {
     el.actions = talkRenderActions();
     await el.updateComplete;
     await new Promise((resolve) => setTimeout(resolve, 50));
-    await el.updateComplete;
+    await reachMenu(el);
     return el;
   }
 
@@ -210,5 +218,77 @@ describe('ResourceActions', () => {
     } finally {
       cleanup();
     }
+  });
+
+  describe('menu items', () => {
+    const items = (el: ResourceActions) =>
+      Array.from(el.shadowRoot!.querySelectorAll('sl-menu-item'));
+
+    async function renderMenu(actions: ResourceAction[] = ACTIONS) {
+      const host = await fixture<HTMLElement>(html`
+        <div style="width: 400px;">
+          <resource-actions menu-only .actions=${actions}></resource-actions>
+        </div>
+      `);
+      const el = host.querySelector('resource-actions') as ResourceActions;
+      await el.updateComplete;
+      const trigger = el.shadowRoot!.querySelector(
+        'sl-button[slot="trigger"]'
+      ) as SlButton;
+      const dropdown = el.shadowRoot!.querySelector(
+        'sl-dropdown'
+      ) as SlDropdown;
+      return { el, trigger, dropdown };
+    }
+
+    it('are not built while the row is only drawn', async () => {
+      // A list row draws this once per row. Building every closed menu made
+      // one page of 50 agents freeze the browser for seconds (#3749).
+      const { el, trigger } = await renderMenu();
+      expect(items(el)).to.have.length(0);
+      expect(trigger.getAttribute('aria-label')).to.equal('Resource actions');
+    });
+
+    it('are built when the pointer reaches the button', async () => {
+      const { el, trigger } = await renderMenu();
+      trigger.dispatchEvent(new PointerEvent('pointerenter'));
+      await el.updateComplete;
+      expect(items(el).map((item) => item.dataset.action)).to.deep.equal(
+        ACTIONS.map((action) => action.id)
+      );
+    });
+
+    it('are there when a click opens the menu without a hover', async () => {
+      let renamed = 0;
+      const { el, trigger, dropdown } = await renderMenu([
+        { id: 'rename', label: 'Rename', onClick: () => renamed++ },
+        { id: 'remove', label: 'Remove' },
+      ]);
+      const shown = oneEvent(dropdown, 'sl-after-show');
+      trigger.click();
+      await shown;
+      expect(items(el)).to.have.length(2);
+      expect(items(el)[0].getBoundingClientRect().height).to.be.greaterThan(0);
+      items(el)[0].click();
+      expect(renamed).to.equal(1);
+    });
+
+    it('take focus on the first arrow key', async () => {
+      const { el, trigger, dropdown } = await renderMenu();
+      trigger.focus();
+      await el.updateComplete;
+      const shown = oneEvent(dropdown, 'sl-after-show');
+      await sendKeys({ press: 'ArrowDown' });
+      await shown;
+      expect(el.shadowRoot!.activeElement).to.equal(items(el)[0]);
+    });
+
+    it('leave a single action on the row when it fits', async () => {
+      const { el } = await renderMenu([{ id: 'rename', label: 'Rename' }]);
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('sl-dropdown')).to.not.exist;
+      expect(el.shadowRoot!.querySelector('sl-button[data-action="rename"]')).to
+        .exist;
+    });
   });
 });
