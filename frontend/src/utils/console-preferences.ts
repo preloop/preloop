@@ -204,6 +204,21 @@ function consumeClassicComparison(): { scope?: string } | undefined {
     return {};
 }
 
+/** Restore a consumed comparison flag only for failed route recovery. */
+export function consoleRecoveryUrl(): string {
+  const { pathname, search, hash } = location;
+  const flag =
+    comparison && pathname.startsWith('/console/')
+      ? (search ? '&' : '?') + 'ui=classic'
+      : '';
+  return pathname + search + flag + hash;
+}
+
+export function reloadConsoleRoute(): void {
+  if (comparison) history.replaceState(history.state, '', consoleRecoveryUrl());
+  location.reload();
+}
+
 export function getConsolePreferences(): Readonly<ConsolePreferences> {
   let snapshot = preferences;
   for (const change of optimistic) snapshot = merge(snapshot, change);

@@ -665,9 +665,12 @@ describe('Reviewed console rules', () => {
   });
   it('offers filter recovery on a missed search and focuses search from the keyboard', async () => {
     empty = true;
+    history.replaceState(null, '', '/console/rules?q=abcdef12');
     const root = await mount();
     await waitUntil(() => !!root.querySelector('.empty'));
     expect(root.textContent).to.contain('Clear filters');
+    expect(root.querySelector('.count')!.textContent).to.include('saved rules');
+    expect(root.textContent).to.contain('No saved rules match');
     await sendKeys({ press: '/' });
     expect(root.activeElement?.tagName).to.equal('SL-INPUT');
   });

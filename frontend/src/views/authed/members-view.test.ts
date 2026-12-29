@@ -359,6 +359,34 @@ describe('members-view', () => {
     expect(root.querySelector('.filters select')).to.equal(null);
     localStorage.removeItem('accessToken');
   });
+  it('distinguishes assigned roles from approval duty', async () => {
+    localStorage.setItem('accessToken', 't');
+    session();
+    const member = {
+      ...items[0],
+      name: 'Test member',
+      email: null,
+      role: {
+        ...role('approver'),
+        extra: ['developer'],
+        assigned: ['developer', 'executor'],
+        inherited: ['viewer'],
+        approver: true,
+      },
+    };
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => Response.json({ ...page(), items: [member] }));
+    const el = await mount();
+    await waitUntil(() => listText(el).includes('Test member'));
+    expect(listText(el))
+      .to.include('Developer, Executor')
+      .and.include('Inherited · Viewer')
+      .and.include('Approval duty')
+      .and.include('Approver');
+    localStorage.removeItem('accessToken');
+  });
+
   it('shows members and invitations in one table with one primary', async () => {
     localStorage.setItem('accessToken', 't');
     session();

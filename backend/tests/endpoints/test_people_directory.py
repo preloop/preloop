@@ -308,10 +308,17 @@ def test_role_labels_follow_roles_and_workflow_duty(
         items = {i["email"]: i["role"] for i in _get(client)["items"]}
         approvers = _get(client, role="approver")
 
+    assert items["avery.approver@example.com"]["assigned"] == ["executor"]
+    assert items["avery.approver@example.com"]["approver"] is True
+    assert items["morgan.member@example.com"]["assigned"] == ["executor"]
+    assert items["morgan.member@example.com"]["approver"] is False
     assert items["ada.admin@example.com"]["label"] == "admin"
     assert items["test@example.com"] == {
         "label": "admin",
         "owner": True,
+        "assigned": ["owner"],
+        "inherited": [],
+        "approver": False,
         "extra": [],
         "enforced": True,
     }
@@ -332,6 +339,7 @@ def test_without_role_controls_every_label_states_full_access(
         roles = [i["role"] for i in _get(client)["items"]]
 
     assert all(r["label"] == "admin" and r["enforced"] is False for r in roles)
+    assert all(r["assigned"] == ["Account default"] for r in roles)
 
 
 def test_role_label_lists_extra_grants_separately() -> None:
@@ -465,6 +473,9 @@ def test_people_role_origin_and_filter_use_scoped_ids(
         }
         admins = _get(client, role="admin")
         assert {r["id"] for r in admins["items"]} == {str(test_user.id), str(via.id)}
+        via_role = next(r["role"] for r in admins["items"] if r["id"] == str(via.id))
+        assert via_role["assigned"] == []
+        assert via_role["inherited"] == ["owner"]
         assert admins["counts"]["members"] == 2
         assert admins["counts"]["invitations"] == 0
         others = _get(client, role="member")["items"]
@@ -477,12 +488,15 @@ def test_people_role_origin_and_filter_use_scoped_ids(
             if row["id"] == str(malformed.id):
                 assert row["role"]["extra"] == []
                 continue
-            assert row["role"] == {
+            expected: dict[str, Any] = {
                 "label": "member",
                 "owner": False,
                 "extra": ["owner"],
                 "enforced": True,
             }
+            if row["kind"] == "member":
+                expected.update(assigned=["owner"], inherited=[], approver=False)
+            assert row["role"] == expected
     with patch(
         "preloop.api.endpoints.users.multiuser.access_control", return_value=None
     ):

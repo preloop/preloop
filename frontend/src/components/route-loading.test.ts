@@ -91,6 +91,21 @@ describe('route loading states', () => {
     stopAgain();
   });
 
+  it('identifies a missing asset without revealing its host or query', async () => {
+    routeLoadingRenderer.failed(
+      { parent, atOutlet: true },
+      new Error(
+        'Failed to fetch dynamically imported module: https://example.com/assets/tools-aBc12.js?key=private'
+      )
+    );
+    await waitUntil(() => parent.querySelector('route-load-error'));
+    const root = parent.querySelector('route-load-error')!.shadowRoot!;
+    expect(root.textContent)
+      .to.include('tools-aBc12.js')
+      .and.not.include('private')
+      .and.not.include('example.com');
+  });
+
   it('explains the failure and offers the reload that can fix it', async () => {
     routeLoadingRenderer.failed(
       { parent, atOutlet: true },

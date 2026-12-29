@@ -1147,6 +1147,82 @@ describe('ApprovalView in the new console', () => {
     expect(diff.getBoundingClientRect().height).to.be.greaterThan(0);
   });
 
+  for (const classic of [false, true]) {
+    for (const queue of ['priority', 'retail']) {
+      it(`exposes the nested ${queue} refund in ${classic ? 'Classic' : 'New'}`, async () => {
+        await setViewport({ width: 390, height: 844 });
+        setNewConsoleForTest(!classic);
+        const tool_name = 'billing_create_refund';
+        const items = Array.from({ length: 8 }, (_, i) => ({
+          order: 'uxr2-' + i,
+          action: i === 7 ? 'full refund' : 'credit',
+          amount: i === 7 ? 4200 : 45,
+        }));
+        const memo =
+          queue === 'priority'
+            ? 'uxr2 ' + 'Adjustment '.repeat(250)
+            : 'uxr2 adjustment '.repeat(30);
+        const tool_args = {
+          body: { memo, items },
+          queue,
+          region: 'north',
+          reference: queue === 'priority' ? 'uxr2-batch' : 'uxr2-r1',
+        };
+        stubFetch(request({ tool_name, tool_args }), caseOf({ tool_name }));
+        const view = classic
+          ? await fixture<ApprovalView>(
+              html`<approval-view requestId="req-1"></approval-view>`
+            )
+          : (await mount()).view;
+        const root = view.shadowRoot!;
+        await waitUntil(() =>
+          root.querySelector(
+            classic ? '.decision-buttons' : 'sl-button.approve'
+          )
+        );
+        view.parentElement!.style.cssText =
+          'padding:16px;box-sizing:border-box;overflow-y:auto;height:844px';
+        const summary = root.querySelector<HTMLElement>('[data-material]');
+        expect(text(summary))
+          .to.include('8 items')
+          .and.include('4200')
+          .and.include('7 × amount 45');
+        expect(text(summary)).not.to.match(/USD|EUR|\$/);
+        const item = summary!.querySelector<HTMLElement>('summary')!;
+        expect(text(item)).to.include('Item 8');
+        expect(item.getBoundingClientRect().right).to.be.at.most(390);
+        item.click();
+        await waitUntil(() => summary!.querySelector('details[open]'));
+        expect(text(summary)).to.include('uxr2-7').and.include('full refund');
+        expect(decisions).to.be.empty;
+        await setViewport({ width: 1440, height: 900 });
+      });
+    }
+  }
+
+  it('keeps supplied units with nested amounts', async () => {
+    stubFetch(
+      request({
+        tool_args: {
+          body: {
+            unit: 'points',
+            items: [
+              { amount: '45.00' },
+              { amount: 4200, currency: 'GBP' },
+              { amount_minor: 123, unit: 'cents' },
+            ],
+          },
+        },
+      }),
+      caseOf()
+    );
+    const { view } = await mount();
+    expect(text(view.shadowRoot!.querySelector('[data-material]')))
+      .to.include('45.00 points')
+      .and.include('4200 GBP')
+      .and.include('123 cents');
+  });
+
   it('keeps the tool and large amounts beside a one-tap decision', async () => {
     await setViewport({ width: 390, height: 844 });
     const tool_name =

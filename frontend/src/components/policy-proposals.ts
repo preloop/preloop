@@ -16,6 +16,7 @@ import {
   invalidateInboxPolicies,
   refreshInboxPolicies,
 } from '../console-inbox-item';
+import { policyPreview } from '../console-inbox-policy';
 import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { type ConsoleReadCache, SectionRefused } from '../console-read-cache';
@@ -780,7 +781,9 @@ export class PolicyProposals extends LitElement {
       this.error = '';
       if (this.cache) {
         invalidateInboxPolicies(this.cache);
-        void refreshInboxPolicies(this.cache);
+        void refreshInboxPolicies(this.cache).then(() => {
+          if (this.current(signal)) this.requestUpdate();
+        });
       } else if (!this.proposal) void this.refreshClassicBell(signal);
       if (this.proposal || this.prefix) {
         this.dispatchEvent(
@@ -1126,6 +1129,7 @@ ${JSON.stringify({ proposer: row.proposer, decided_by: row.decided_by }, null, 2
   }
   render(): unknown {
     if (this.lifetime.signal.aborted) return nothing;
+    const queue = this.result ? policyPreview(this.cache) : undefined;
     return html`${
       this.error
         ? html`<p role="alert">
@@ -1151,7 +1155,9 @@ ${JSON.stringify({ proposer: row.proposer, decided_by: row.decided_by }, null, 2
         ? receipt(
             this.result,
             !!currentConsoleSession()?.enabled,
-            this.rows.find((row) => !ownReview(row))?.id
+            queue && !queue.failed && !queue.partial && queue.count === 0
+              ? null
+              : this.rows.find((row) => !ownReview(row))?.id
           )
         : nothing
     }
@@ -1162,6 +1168,7 @@ ${JSON.stringify({ proposer: row.proposer, decided_by: row.decided_by }, null, 2
           : this.review(this.conflict ?? this.proposal)
         : this.rows.length
           ? html`<sl-card>
+              ${this.prefix ? html`<div role="status">${this.more ? 'At least ' : ''}${this.rows.length} ${this.rows.length === 1 ? 'proposal' : 'proposals'}</div>` : nothing}
               ${this.rows.some((r) => r.status === 'conflict') ? html`<strong>${this.rows.filter((r) => r.status === 'conflict').length} in conflict</strong>` : nothing}
               ${this.groups()}
               ${this.more && !this.retry ? html`<sl-button ?disabled=${this.disabled} @click=${() => this.load(true)}>Load more proposals</sl-button>` : nothing}</sl-card

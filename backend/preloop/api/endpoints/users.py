@@ -550,6 +550,9 @@ def _member_rows(db: Session, account_id: UUID, ids: list[UUID]) -> dict[UUID, A
     for member_id, user in users.items():
         profile = profiles[member_id]
         direct, inherited = roles[member_id]
+        assigned = [identities[r["id"]] for r in direct if r["id"] in identities]
+        via_team = [identities[r["id"]] for r in inherited if r["id"] in identities]
+        approver = details[member_id]["approver"]
         visible = profile.identity_status != "quarantined"
         rows[member_id] = PersonRow(
             key=f"m:{member_id}",
@@ -558,15 +561,18 @@ def _member_rows(db: Session, account_id: UUID, ids: list[UUID]) -> dict[UUID, A
             name=profile.display_name,
             email=profile.email,
             state="active" if user.is_active else "inactive",
-            role=people_directory.role_label(
-                [
-                    identities[r["id"]]
-                    for r in direct + inherited
-                    if r["id"] in identities
-                ],
-                approver=details[member_id]["approver"],
-                role_controls=controls,
-            ),
+            role={
+                **people_directory.role_label(
+                    assigned + via_team,
+                    approver=approver,
+                    role_controls=controls,
+                ),
+                "assigned": sorted(r.name for r in assigned)
+                if controls
+                else ["Account default"],
+                "inherited": sorted(r.name for r in via_team) if controls else [],
+                "approver": approver,
+            },
             teams=details[member_id]["teams"],
             tool_set_id=str(user.tool_set_id) if user.tool_set_id else None,
             tool_set_name=names.get(user.tool_set_id) if user.tool_set_id else None,
