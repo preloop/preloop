@@ -204,6 +204,16 @@ results, prompts, tool arguments and fleet context never enter an outgoing
 frame. Every outgoing lifecycle frame is at most 8,192 UTF-8 bytes; an unusually
 large scalar projection becomes an explicit `resync_required` invalidation.
 
+The broker subject carries every account's updates, logs included. The socket
+discards what its flow does not need as it arrives and authorizes and sends the
+rest separately, so a slow delivery does not keep unrelated output in memory. If
+the broker client still drops a message, or the viewer falls too far behind, the
+viewer gets a `status_update` with `resync_required`, the `execution_id` and no
+`seq`. A dropped message of another flow is not announced. If the socket cannot
+tell whose message was lost, it closes with code 1011; reconnect and refresh.
+Such a recovered overflow is logged as a warning (`consumer_family=flow_lifecycle`).
+An overflow of any other consumer is logged as an error.
+
 Wait for `connected` with `stream: lifecycle`, then trigger that flow. No trigger
 or inference occurs merely by connecting. Send text `ping` at least every 30
 seconds to keep the idle connection alive. The startup stream has no historical
