@@ -1578,6 +1578,29 @@ describe('ApprovalView', () => {
     ]);
   });
 
+  it('summarises only the live tool arguments returned to an approver', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        tool_name: 'billing_create_refund',
+        tool_args: { matches: [{ amount: 99 }] },
+        rule_context: {
+          source: 'sensitive_data_rule',
+          target: 'tool.args',
+          has_held_content: true,
+        },
+      }),
+      heldContent: { body: { items: [{ amount: 45 }, { amount: 4200 }] } },
+    });
+    const view = await fixture<ApprovalView>(
+      html`<approval-view .requestId=${'req-1'}></approval-view>`
+    );
+    const root = view.shadowRoot!;
+    await waitUntil(() => root.querySelector('approval-request-content'));
+    expect(root.querySelector('[data-material]')?.textContent)
+      .to.include('4200')
+      .and.not.include('99');
+  });
+
   it('does not let an argument named target turn a held call into a result', async () => {
     const args = {
       command: 'rm -rf ~',
@@ -2715,6 +2738,17 @@ describe('ApprovalView', () => {
       expect(
         root.querySelector('a[href*="from_approval"]')?.getAttribute('href')
       ).to.equal('/console/rule-editor?from_approval=req-1');
+    });
+
+    it('ignores batch arguments on older public token responses', async () => {
+      const element = await mountWithToken({
+        getStatus: 403,
+        publicData: pendingRequest({
+          tool_args: { body: { items: [{ amount: 4200 }] } },
+        }),
+      });
+      expect(element.shadowRoot!.querySelector('[data-material]')).to.be.null;
+      expect(element.shadowRoot!.textContent).not.to.include('4200');
     });
 
     it('does not infer eligibility from an empty public argument object', async () => {

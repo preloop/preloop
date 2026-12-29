@@ -647,19 +647,26 @@ describe('ApprovalView in the new console', () => {
       expect(said).not.to.include('stopped waiting');
     });
 
+    async function dismissConfirmation(): Promise<void> {
+      // Shoelace removes the toast itself after the hide animation.
+      const confirmation = () =>
+        [...document.querySelectorAll('sl-alert')].find(
+          (alert) => alert.open && alert.textContent!.includes(NOT_YET)
+        );
+      await waitUntil(confirmation);
+      await confirmation()!.hide();
+    }
+
     it('says so in the confirmation of the approval', async () => {
       stubFetch(request(), caseOf());
       const { view } = await mount();
-      fetchStub.callsFake(async () =>
-        json(request({ status: 'approved', awaiting_poll: true }))
-      );
+      fetchStub
+        .withArgs(sinon.match(/\/req-1\/approve$/))
+        .callsFake(async () =>
+          json(request({ status: 'approved', awaiting_poll: true }))
+        );
       await view['handleApprove']();
-      await waitUntil(() =>
-        [...document.querySelectorAll('sl-alert')].some((alert) =>
-          alert.textContent!.includes(NOT_YET)
-        )
-      );
-      document.querySelectorAll('sl-alert').forEach((alert) => alert.remove());
+      await dismissConfirmation();
     });
 
     it('says so when somebody else approves', async () => {
@@ -672,12 +679,7 @@ describe('ApprovalView in the new console', () => {
         awaiting_poll: true,
         rule_context: POLL,
       });
-      await waitUntil(() =>
-        [...document.querySelectorAll('sl-alert')].some((alert) =>
-          alert.textContent!.includes(NOT_YET)
-        )
-      );
-      document.querySelectorAll('sl-alert').forEach((alert) => alert.remove());
+      await dismissConfirmation();
     });
 
     it('changes by itself when the call starts and when it has run', async () => {
@@ -1147,47 +1149,71 @@ describe('ApprovalView in the new console', () => {
     expect(diff.getBoundingClientRect().height).to.be.greaterThan(0);
   });
 
+  async function refundBatch(
+    classic: boolean,
+    width: number,
+    queue: string,
+    hidden?: 'memo' | 'item' | 'amount' | 'placeholder'
+  ): Promise<HTMLElement | null> {
+    const height = width === 390 ? 844 : 900;
+    await setViewport({ width, height });
+    setNewConsoleForTest(!classic);
+    const tool_name = 'billing_create_refund';
+    const items = Array.from({ length: 8 }, (_, i) => ({
+      order: 'uxr2-' + i,
+      action: i === 7 ? 'full refund' : 'credit',
+      amount: i !== 7 ? 45 : hidden === 'amount' ? '[REDACTED:number]' : 4200,
+      ...(hidden === 'item' && i === 7 ? { email: '[REDACTED:email]' } : {}),
+    }));
+    const memo =
+      queue === 'priority'
+        ? 'uxr2 ' + 'Adjustment '.repeat(250)
+        : 'uxr2 adjustment '.repeat(30);
+    const tool_args = {
+      body: {
+        memo: hidden === 'memo' ? memo + '[REDACTED:email]' : memo,
+        items,
+      },
+      queue,
+      region: 'north',
+      reference: queue === 'priority' ? 'uxr2-batch' : 'uxr2-r1',
+      ...(hidden === 'placeholder'
+        ? { email: '[email_00000000000000000000000000000000]' }
+        : {}),
+    };
+    const rule_context =
+      hidden === 'placeholder'
+        ? { restorations: ['email'], approver_view: 'redacted' }
+        : hidden
+          ? { tool_args_redacted: true }
+          : undefined;
+    stubFetch(
+      request({ tool_name, tool_args, rule_context }),
+      caseOf({ tool_name })
+    );
+    const view = classic
+      ? await fixture<ApprovalView>(
+          html`<approval-view requestId="req-1"></approval-view>`
+        )
+      : (await mount()).view;
+    const root = view.shadowRoot!;
+    await waitUntil(() =>
+      root.querySelector(classic ? '.decision-buttons' : 'sl-button.approve')
+    );
+    view.parentElement!.style.cssText = `padding:16px;box-sizing:border-box;overflow-y:auto;height:${height}px`;
+    return root.querySelector<HTMLElement>('[data-material]');
+  }
+
   for (const classic of [false, true]) {
+    const mode = classic ? 'Classic' : 'New';
     for (const queue of ['priority', 'retail']) {
-      it(`exposes the nested ${queue} refund in ${classic ? 'Classic' : 'New'}`, async () => {
-        await setViewport({ width: 390, height: 844 });
-        setNewConsoleForTest(!classic);
-        const tool_name = 'billing_create_refund';
-        const items = Array.from({ length: 8 }, (_, i) => ({
-          order: 'uxr2-' + i,
-          action: i === 7 ? 'full refund' : 'credit',
-          amount: i === 7 ? 4200 : 45,
-        }));
-        const memo =
-          queue === 'priority'
-            ? 'uxr2 ' + 'Adjustment '.repeat(250)
-            : 'uxr2 adjustment '.repeat(30);
-        const tool_args = {
-          body: { memo, items },
-          queue,
-          region: 'north',
-          reference: queue === 'priority' ? 'uxr2-batch' : 'uxr2-r1',
-        };
-        stubFetch(request({ tool_name, tool_args }), caseOf({ tool_name }));
-        const view = classic
-          ? await fixture<ApprovalView>(
-              html`<approval-view requestId="req-1"></approval-view>`
-            )
-          : (await mount()).view;
-        const root = view.shadowRoot!;
-        await waitUntil(() =>
-          root.querySelector(
-            classic ? '.decision-buttons' : 'sl-button.approve'
-          )
-        );
-        view.parentElement!.style.cssText =
-          'padding:16px;box-sizing:border-box;overflow-y:auto;height:844px';
-        const summary = root.querySelector<HTMLElement>('[data-material]');
+      it(`exposes the nested ${queue} refund in ${mode}`, async () => {
+        const summary = await refundBatch(classic, 390, queue);
         expect(text(summary))
           .to.include('8 items')
           .and.include('4200')
           .and.include('7 × amount 45');
-        expect(text(summary)).not.to.match(/USD|EUR|\$/);
+        expect(text(summary)).not.to.match(/USD|EUR|\$|hidden|unreadable/);
         const item = summary!.querySelector<HTMLElement>('summary')!;
         expect(text(item)).to.include('Item 8');
         expect(item.getBoundingClientRect().right).to.be.at.most(390);
@@ -1198,7 +1224,65 @@ describe('ApprovalView in the new console', () => {
         await setViewport({ width: 1440, height: 900 });
       });
     }
+    for (const width of [390, 1440]) {
+      for (const hidden of ['memo', 'item', 'amount', 'placeholder'] as const) {
+        it(`summarises visible refunds with a hidden ${hidden} in ${mode} at ${width}px`, async () => {
+          const summary = await refundBatch(classic, width, 'priority', hidden);
+          const words = text(summary);
+          expect(words)
+            .to.include('8 items')
+            .and.include('7 × amount 45')
+            .and.include('Some values are hidden');
+          const item = summary!.querySelector('summary')!;
+          expect(item.getBoundingClientRect().right).to.be.at.most(width);
+          if (hidden === 'amount') {
+            expect(words)
+              .to.include('1 item has no readable amount')
+              .and.not.to.include('4200');
+            expect(text(item)).to.include('Item 1');
+          } else {
+            expect(words).not.to.include('no readable amount');
+            expect(text(item)).to.include('Item 8').and.include('4200');
+            if (hidden === 'item') expect(words).to.include('[REDACTED:email]');
+          }
+          await setViewport({ width: 1440, height: 900 });
+        });
+      }
+    }
   }
+
+  it('counts unreadable items once even when no amount is readable', async () => {
+    stubFetch(
+      request({
+        tool_args: {
+          body: {
+            items: [
+              { amount: '[REDACTED:number]', price: null },
+              {},
+              { amount: 'unknown' },
+            ],
+          },
+        },
+      }),
+      caseOf()
+    );
+    const { view } = await mount();
+    const summary = view.shadowRoot!.querySelector('[data-material]');
+    expect(text(summary)).to.include('3 items have no readable amount');
+    expect(summary!.querySelector('details')).to.be.null;
+  });
+
+  it('does not count reference metadata as a batch', async () => {
+    stubFetch(
+      request({
+        tool_args: { matches: [{ amount: 99 }] },
+        rule_context: { reference_only: true, tool_args_redacted: true },
+      }),
+      caseOf()
+    );
+    const { view } = await mount();
+    expect(view.shadowRoot!.querySelector('[data-material]')).to.be.null;
+  });
 
   it('keeps supplied units with nested amounts', async () => {
     stubFetch(

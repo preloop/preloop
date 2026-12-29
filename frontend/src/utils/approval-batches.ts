@@ -11,6 +11,7 @@ interface Batch {
   path: string;
   items: unknown[];
   amounts: Amount[];
+  unreadable: number;
 }
 
 type Fields = Record<string, unknown>;
@@ -33,18 +34,27 @@ const amountKeys = [
 ];
 
 /** Order by raw magnitude for display only. Never convert or add unlike units. */
-function amounts(items: unknown[], inherited: string): Amount[] {
+function batchAmounts(
+  items: unknown[],
+  inherited: string
+): Pick<Batch, 'amounts' | 'unreadable'> {
+  let hasAmountField = false;
+  let readable = 0;
   const groups = new Map<string, Amount>();
   items.forEach((row, index) => {
     if (!fields(row)) return;
     const suffix = unit(row, inherited);
+    let found = false;
     for (const key of amountKeys) {
+      if (!Object.prototype.hasOwnProperty.call(row, key)) continue;
+      hasAmountField = true;
       const value = row[key];
       if (
-        typeof value !== 'number' &&
+        !Number.isFinite(value) &&
         !(typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value))
       )
         continue;
+      found = true;
       const label = key + ' ' + value + (suffix ? ' ' + suffix : '');
       const group = groups.get(label);
       if (group) group.count++;
@@ -56,10 +66,14 @@ function amounts(items: unknown[], inherited: string): Amount[] {
           index,
         });
     }
+    if (found) readable++;
   });
-  return [...groups.values()].sort(
-    (a, b) => b.magnitude - a.magnitude || a.count - b.count
-  );
+  return {
+    amounts: [...groups.values()].sort(
+      (a, b) => b.magnitude - a.magnitude || a.count - b.count
+    ),
+    unreadable: hasAmountField ? items.length - readable : 0,
+  };
 }
 
 /** Find batches inside REST bodies and other wrappers, including lists of groups. */
@@ -73,7 +87,7 @@ export function approvalBatches(args: Fields): Batch[] {
         batches.push({
           path,
           items: value,
-          amounts: amounts(value, inherited),
+          ...batchAmounts(value, inherited),
         });
       value.forEach((item, index) => {
         if (item && typeof item === 'object')

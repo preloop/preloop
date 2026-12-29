@@ -2818,6 +2818,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     if (inCase)
       return this.renderCase(request, {
         cardBody,
+        argumentsToShow,
         call: isQuestion
           ? nothing
           : html`${requestSummary}${runnerContext}${this.renderPublicationDestinations(request)}${argsBlock}`,
@@ -2972,7 +2973,12 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
               >
             </div>`
           : this.canDecide
-            ? this.renderDecisionBar(request, countdown, expiringSoon)
+            ? this.renderDecisionBar(
+                request,
+                countdown,
+                expiringSoon,
+                argumentsToShow
+              )
             : ''
       }
     `;
@@ -3364,30 +3370,39 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     </div>`;
   }
 
-  /** Keep original units and show the largest amount even in a long batch. */
-  private batchSummary(request: ApprovalRequest, inCase: boolean): unknown {
+  /** Summarise only arguments the approver can already read on this page. */
+  private batchSummary(
+    request: ApprovalRequest,
+    args: Record<string, unknown> | undefined,
+    inCase: boolean
+  ): unknown {
+    const target = approvalTarget(request);
+    const context = request.rule_context;
     if (
+      !args ||
       this.publicOnly ||
       request.is_question ||
-      approvalTarget(request) ||
-      request.rule_context?.reference_only ||
-      request.rule_context?.runner_flow
+      (target && target !== 'tool.args') ||
+      context?.runner_flow
     )
       return nothing;
-    if (request.rule_context?.tool_args_redacted) return nothing;
-    const batches = approvalBatches(
-      visibleApprovalArguments(request.tool_args)
-    );
+    const hidden =
+      context?.tool_args_redacted ||
+      context?.restorations?.length ||
+      context?.approver_view === 'redacted';
+    const batches = approvalBatches(visibleApprovalArguments(args));
     if (!batches.length) return nothing;
     return html`<div data-material slot=${inCase ? 'actions' : nothing}>
       <strong>${callLabel(request)}</strong>
-      ${batches.map(({ path, items, amounts }) => {
+      ${hidden ? html`<strong> · Some values are hidden.</strong>` : nothing}
+      ${batches.map(({ path, items, amounts, unreadable }) => {
         const first = amounts[0];
         return html`<div>
           <strong
             >${items.length} ${items.length === 1 ? 'item' : 'items'}</strong
           >
           · ${path}
+          ${unreadable ? html`<strong> · ${unreadable} ${unreadable === 1 ? 'item has' : 'items have'} no readable amount</strong>${amounts.length ? ' · Visible amounts' : ''}` : nothing}
           ${amounts.slice(0, 3).map(({ label, count }) => ' · ' + (count > 1 ? count + ' × ' : '') + label)}
           ${amounts.length > 3 ? ' · More amounts in arguments' : ''}
           ${
@@ -3428,6 +3443,7 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
     request: ApprovalRequest,
     parts: {
       cardBody: unknown;
+      argumentsToShow: Record<string, unknown> | undefined;
       /** What the agent asked to run, open and bounded once. */
       call: unknown;
       question: unknown;
@@ -3497,7 +3513,7 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
             label: draft.blank ? RULE_FOR_TOOL : 'Create a rule from this call',
           };
     const primary = decidable
-      ? html`${this.batchSummary(request, true)}${
+      ? html`${this.batchSummary(request, parts.argumentsToShow, true)}${
           command || (this.hiddenCallLines && !isQuestion)
             ? html`<span
                 slot="actions"
@@ -4138,7 +4154,8 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
   private renderDecisionBar(
     request: ApprovalRequest,
     countdown: string | null,
-    expiringSoon: boolean
+    expiringSoon: boolean,
+    argumentsToShow: Record<string, unknown> | undefined
   ) {
     const requester = approvalRequesterName(
       request,
@@ -4146,7 +4163,7 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
     );
     return html`
       <div class="decision-bar">
-        ${this.batchSummary(request, false)}
+        ${this.batchSummary(request, argumentsToShow, false)}
         <div class="decision-summary">
           <div class="decision-title" title=${this.decisionSummary(request)}>
             ${
