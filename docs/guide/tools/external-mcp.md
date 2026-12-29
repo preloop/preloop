@@ -513,6 +513,37 @@ their names. Upstream prefixes are independent. If an upstream tool has
 the same public name as a visible built-in, change the upstream prefix to
 expose both. Turning the setting off removes the extra built-in aliases.
 
+## Write a note for agents
+
+Many agents see only tool names until they search for a tool. If a service
+sits behind another MCP server with generic tool names, the agent may not
+know to look there. A note for agents says it once for the whole account, so
+you do not have to repeat it in every agent's prompt.
+
+1. Open **Tools** and choose **Note for agents**. In Classic, the button is
+   on the same page, beside **Connect an agent**. You need permission to
+   manage tools.
+2. Write a short plain-text note, up to 2,000 characters. Put the most
+   important part first. For example: "For meeting notes, check both Recorder
+   and Archive. They are behind the Hub server, so search for its tools
+   first."
+3. Choose **Save note**. Agents pick up a change when they reconnect. Save an
+   empty note to remove it.
+
+Everyone who connects to the account can read the note, so do not put
+secrets in it. Changes are recorded in the audit log. The note is guidance
+for the agent. It does not enable tools or change rules.
+
+Preloop sends the note as the MCP server `instructions` on the main, tool set
+and discovery endpoints. The client decides what to do with it. Claude Code
+loads it when a session starts, but some clients ignore server instructions.
+[Discovery endpoints](#discovery-mode-for-agents) therefore repeat the note
+in the description of `search_tools`.
+
+To set the note through the API, send `{"note": "..."}` to
+`PUT /api/v1/account/connection-note`. Agent and runtime credentials cannot
+change it.
+
 ## Tool Discovery
 
 ### Discovery mode for agents

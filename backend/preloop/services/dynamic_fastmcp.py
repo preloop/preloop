@@ -41,7 +41,11 @@ from starlette.exceptions import HTTPException
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.server.middleware.dereference import DereferenceRefsMiddleware
-from fastmcp.server.middleware.middleware import CallNext, MiddlewareContext
+from fastmcp.server.middleware.middleware import (
+    CallNext,
+    Middleware,
+    MiddlewareContext,
+)
 from fastmcp.server.providers.local_provider import LocalProvider
 from fastmcp.tools import Tool
 from fastmcp.tools import ToolResult
@@ -50,8 +54,10 @@ from mcp.shared.inbound import MCP_METHOD_HEADER, MCP_NAME_HEADER, decode_header
 from mcp.types import (
     AudioContent,
     ContentBlock,
+    DiscoverResult,
     EmbeddedResource,
     ImageContent,
+    InitializeResult,
     ListToolsResult,
     PaginatedRequestParams,
     ResourceLink,
@@ -2240,6 +2246,38 @@ class _DereferenceBuiltins(DereferenceRefsMiddleware):
         ]
 
 
+class _ConnectionNote(Middleware):
+    """Send the caller's account note as the server instructions.
+
+    One server object answers every account at once, so the note is added to
+    the caller's own response and never stored on the server.
+    """
+
+    def __init__(self, caller: Callable[[], UserContext | None]) -> None:
+        self._caller = caller
+
+    def _with_note(self, result: Any) -> Any:
+        """Copy a handshake result with the note, or return it untouched."""
+        note = getattr(self._caller(), "connection_note", None)
+        if not isinstance(note, str) or not note:
+            return result
+        if not isinstance(result, (InitializeResult, DiscoverResult)):
+            return result
+        return result.model_copy(update={"instructions": note})
+
+    async def on_initialize(
+        self, context: MiddlewareContext[Any], call_next: CallNext[Any, Any]
+    ) -> Any:
+        """Answer the handshake of protocol versions up to 2025-11-25."""
+        return self._with_note(await call_next(context))
+
+    async def on_discover(
+        self, context: MiddlewareContext[Any], call_next: CallNext[Any, Any]
+    ) -> Any:
+        """Answer ``server/discover``, which replaces it in later versions."""
+        return self._with_note(await call_next(context))
+
+
 class _ProxiedToolProvider(LocalProvider):
     """Holds call wrappers of external tools; resolves them, never lists them.
 
@@ -2295,6 +2333,7 @@ class DynamicFastMCP(FastMCP):
         self._mcp_server.get_tool_input_schema = None
         if dereference:
             self.add_middleware(_DereferenceBuiltins())
+        self.add_middleware(_ConnectionNote(lambda: self._get_current_user_context()))
         self._proxied_provider = _ProxiedToolProvider(on_duplicate="replace")
         self.add_provider(self._proxied_provider)
         self._user_context_provider: Optional[Callable[[], Optional[UserContext]]] = (
@@ -2603,7 +2642,7 @@ class DynamicFastMCP(FastMCP):
                 )
                 return mcp_code_gateway.wrappers() if catalog.has_entries else []
             if discovery and called is None and visible:
-                return discovery_tools()
+                return discovery_tools(getattr(user_context, "connection_note", None))
             return (
                 visible if called is not None else _public_tools(user_context, visible)
             )
@@ -7113,6 +7152,7 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
         user_context.prefix_builtin_tools = (
             getattr(account, "prefix_builtin_tools", False) is True
         )
+        user_context.connection_note = getattr(account, "mcp_connection_note", None)
         user_context.github_reviewer = bool(
             flow_execution_id
             and api_key

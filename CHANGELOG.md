@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Tools > Note for agents** holds a short plain-text note that every MCP
+  client gets when it connects to the account, for example which services hold
+  meeting notes. It is sent as the MCP server `instructions` on the main, tool
+  set and discovery endpoints. Discovery endpoints repeat it in the
+  `search_tools` description for clients that ignore instructions. Editing needs
+  permission to manage tools and is audited. Without a note nothing changes.
+  Apply the `connection_note` migration.
+  See [Write a note for agents](docs/guide/tools/external-mcp.md#write-a-note-for-agents).
+
 - **Hide sensitive values in live calls from the console.** When a data type is
   redacted, the Sensitive data page and the data rule form of the new console
   now ask where: in records only, or in records and live calls. The second

@@ -1431,6 +1431,12 @@ export interface AccountGovernanceDefaults {
   approval_workflow_id?: string | null;
 }
 
+/** The account note every MCP client receives when it connects. */
+export interface ConnectionNoteResponse {
+  note: string;
+  max_length: number;
+}
+
 /**
  * Per-flow governance override (subject type "flows") plus the account
  * defaults it inherits. has_override is false when the flow stores none.

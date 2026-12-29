@@ -13,7 +13,7 @@ from uuid import UUID
 from typing import Annotated, Any, Literal, Optional
 
 from preloop.models.crud.member_display import member_name, names_for_ids
-from preloop.api.endpoints import agent_access
+from preloop.api.endpoints import agent_access, connection_note
 from preloop.services.agent_offboard_flows import offboard_flows
 from preloop.services.fleet_findings import evaluate_fleet_findings
 from preloop.schemas.ai_model import (
@@ -294,6 +294,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 router.include_router(agent_access.router)
+router.include_router(connection_note.router)
 public_router = APIRouter()  # Public endpoints (no auth required)
 
 AGENT_CONTROL_INPUT_MODES = ["text", "voice_transcript"]
