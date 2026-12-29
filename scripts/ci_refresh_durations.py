@@ -38,6 +38,9 @@ def read_durations(reports: list[Path], root: Path) -> dict[str, float]:
         for case in tree.iter("testcase"):
             if case.find("failure") is not None or case.find("error") is not None:
                 raise ValueError("Only successful shard reports can refresh weights")
+            # Anonymous pytest records carry timing but have no node ID.
+            if "classname" not in case.attrib and "name" not in case.attrib:
+                continue
             parts = case.attrib["classname"].split(".")
             for end in range(len(parts), 0, -1):
                 path = "/".join(parts[:end]) + ".py"

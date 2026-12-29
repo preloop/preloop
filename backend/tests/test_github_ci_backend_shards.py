@@ -449,6 +449,32 @@ def _run_refresh(
     module.main()
 
 
+def test_refresh_durations_ignores_an_anonymous_junit_entry(tmp_path: Path) -> None:
+    report = tmp_path / "test-results.1.xml"
+    report.write_text(
+        '<testsuites><testsuite name="pytest" tests="1" failures="0" errors="0">'
+        '<testcase time="0.000"/>'
+        '<testcase classname="backend.tests.test_github_ci_backend_shards" '
+        'name="test_pytest_plugins_are_dev_dependencies" time="0.5"/>'
+        "</testsuite></testsuites>"
+    )
+
+    assert _load_refresh_durations().read_durations([report], REPO_ROOT) == {
+        "backend/tests/test_github_ci_backend_shards.py"
+        "::test_pytest_plugins_are_dev_dependencies": 0.5
+    }
+
+
+def test_refresh_durations_rejects_an_anonymous_junit_error(tmp_path: Path) -> None:
+    report = tmp_path / "test-results.1.xml"
+    report.write_text(
+        '<testsuite><testcase time="0.000"><error/></testcase></testsuite>'
+    )
+
+    with pytest.raises(ValueError, match="Only successful shard reports"):
+        _load_refresh_durations().read_durations([report], REPO_ROOT)
+
+
 def test_refresh_durations_ignores_a_stale_report_from_an_earlier_attempt(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
