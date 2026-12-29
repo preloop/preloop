@@ -6,6 +6,8 @@
  * Asking again cannot help. A fresh document at the same address can.
  */
 
+import { reloadConsoleRoute } from './console-preferences';
+
 /** What became of a route module that failed to load. */
 export type StaleBuildOutcome =
   /** A fresh document is on its way. Leave the page as it is. */
@@ -29,7 +31,7 @@ export const staleBuildSeams = {
         'script[type="module"][src*="/assets/"]'
       )
       ?.getAttribute('src') ?? null,
-  reload: (): void => window.location.reload(),
+  reload: reloadConsoleRoute,
 };
 
 /** True when the browser could not get a module, rather than run it. */

@@ -28,6 +28,9 @@ describe('Code Mode reads', () => {
     const root = el.shadowRoot!;
     await waitUntil(() => !!root.querySelector('sl-checkbox'));
     const box = root.querySelector('sl-checkbox')!;
+    expect(root.textContent)
+      .to.include('REST services')
+      .and.include('read verb');
     expect(box.checked).to.equal(false);
     box.checked = true;
     box.dispatchEvent(new Event('sl-change'));

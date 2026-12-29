@@ -672,6 +672,7 @@ describe('Rule proposals', () => {
         const root = el.shadowRoot!;
         await waitUntil(() => root.querySelector('details[open]'));
         expect(String(request.firstCall.args[0])).to.include('prefix=abcdef12');
+        expect(root.textContent).to.include('1 proposal');
         const summary = root.querySelector('summary')!.textContent!;
         for (const label of [
           'Ask',

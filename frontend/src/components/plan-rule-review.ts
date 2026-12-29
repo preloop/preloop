@@ -4,6 +4,7 @@ import { html, nothing, type TemplateResult } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
 import {
   fetchWithAuth,
+  getAccountGovernanceDefaults,
   getApprovalWorkflows,
   getMCPServers,
   getToolsSummary,
@@ -29,6 +30,7 @@ import {
   isNewConsole,
   preparedConsoleFrame,
 } from '../utils/console-preferences';
+import { serverAccessText, toolHasRules } from '../utils/tools-organisation';
 import { canReviewToolRule } from '../utils/rule-authority';
 import type { MCPServer } from './mcp-server-card';
 import {
@@ -157,7 +159,11 @@ function canSaveDraft(
 /** A single selection. Closing or changing the control retires its review. */
 export class ServerRuleReview {
   private review?: Review;
-  private saved?: { results: SavedSuggestedRule[]; discovery?: string };
+  private saved?: {
+    before: string;
+    results: SavedSuggestedRule[];
+    discovery?: string;
+  };
   private saving = false;
   private submitting = false;
   private pending = false;
@@ -296,14 +302,16 @@ export class ServerRuleReview {
             this.saved.discovery === discoverySnapshot(review))
         )
           this.finish(true);
-        else
-          this.error = this.saved.discovery
-            ? 'The server accepted the preset. Reload tools to check the current rules and approval route.'
-            : 'Preset saved. Check the current rules before making another change.';
+        else if (review.snapshot === this.saved.before) {
+          this.error = await this.unchangedRules(review);
+        } else {
+          this.error =
+            'The server accepted the preset, but the rules or approval route changed. Calls follow the current rules and account defaults. Reload tools to check.';
+        }
       } else this.review = review;
     } catch {
-      this.error = this.saved?.discovery
-        ? 'The server accepted the preset. Could not verify the saved rules.'
+      this.error = this.saved
+        ? 'The server accepted the preset. Could not verify the saved rules. Calls follow the current rules and account defaults.'
         : unavailable;
     } finally {
       this.pending = false;
@@ -322,7 +330,10 @@ export class ServerRuleReview {
     if (fresh?.snapshot === review.snapshot) return true;
     this.authoring = false;
     this.review = fresh;
-    this.error = fresh ? changed : unavailable;
+    this.error =
+      'No rules saved. ' +
+      (fresh ? changed : unavailable) +
+      ' Current rules and account defaults still apply.';
     this.update();
     return false;
   }
@@ -347,6 +358,7 @@ export class ServerRuleReview {
       const results = await saveReadPreset(review.server, review.tools);
       if (!(await this.session.verified()) || !this.current()) return;
       this.saved = {
+        before: review.snapshot,
         results,
         discovery:
           this.target.source === 'server'
@@ -354,8 +366,7 @@ export class ServerRuleReview {
             : undefined,
       };
     } catch {
-      this.error =
-        'Could not confirm the save. Reload tools and review the current rules.';
+      await this.checkFailedSave(review);
     } finally {
       this.submitting = false;
       this.saving = false;
@@ -364,6 +375,37 @@ export class ServerRuleReview {
       this.update();
     }
     if (this.saved) await this.load();
+  }
+
+  /** A dropped response can follow a committed write. Check before claiming failure. */
+  private async checkFailedSave(review: Review): Promise<void> {
+    this.error =
+      'Could not confirm the save. Calls follow the current rules and account defaults. Reload tools before retrying.';
+    if (!this.current()) return;
+    const fresh = await this.read().catch(() => undefined);
+    if (!this.current() || !fresh || fresh.snapshot !== review.snapshot) return;
+    this.error = await this.unchangedRules(fresh);
+  }
+
+  private async unchangedRules(fresh: Review): Promise<string> {
+    const unruled = fresh.tools.filter((t) => !toolHasRules(t));
+    const defaults = unruled.length
+      ? await getAccountGovernanceDefaults().catch(() => undefined)
+      : undefined;
+    const existing = fresh.tools.length - unruled.length;
+    return [
+      'No rules saved.',
+      existing
+        ? 'Existing rules still apply to ' +
+          existing +
+          (existing === 1 ? ' tool.' : ' tools.')
+        : '',
+      unruled.length
+        ? serverAccessText(unruled.length, defaults?.mcp_default ?? null)
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
   }
 
   private async suggestions(review: Review): Promise<void> {

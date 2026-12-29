@@ -856,6 +856,39 @@ def test_disabled_rule_does_not_count_as_an_explicit_access_choice(
     assert client.post(route, json=payload).json()["results"][0]["status"] == "exists"
 
 
+def test_ask_for_all_without_hints(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """Read back all three unconditional Ask rules from discovery without hints."""
+    names = ["read_wiki_structure", "read_wiki_contents", "ask_question"]
+    tools = [
+        dict(tool, name=name) for tool, name in zip(BILLING_TOOLS, names, strict=False)
+    ]
+    server = _server(db_session, test_user, tools=tools, model=False)
+    route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    rules = [{"tool": name, "action": "require_approval"} for name in names]
+    payload = {
+        "read_only_preset": True,
+        "rules": rules,
+        "expected_rules": dict.fromkeys(names),
+    }
+    rules[0]["action"] = "allow"
+    assert client.post(route, json=payload).status_code == 400
+    rules[0]["action"] = "require_approval"
+    result = client.post(route, json=payload)
+    assert result.is_success, result.text
+    inventory = client.get("/api/v1/tools/summary")
+    assert inventory.is_success, inventory.text
+    saved = {
+        tool["name"]: [
+            rule["action"] for rule in tool["access_rules"] if rule["is_enabled"]
+        ]
+        for tool in inventory.json()
+        if tool["source_id"] == str(server.id)
+    }
+    assert saved == {name: ["require_approval"] for name in names}
+
+
 def test_read_only_preset_checks_current_hints_before_saving(
     client: TestClient, db_session: Session, test_user: Any
 ) -> None:
@@ -906,7 +939,7 @@ def test_reviewed_read_preset_rechecks_discovery(
     from preloop.models.schemas.tool_configuration import ToolConfigurationUpdate
 
     tools = copy.deepcopy(BILLING_TOOLS[:2])
-    tools[1]["annotations"] = {"readOnlyHint": False}
+    tools[1]["annotations"] = {"readOnlyHint": change == "lost_hint"}
     server = _server(db_session, test_user, tools=tools, model=False)
     route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
     name = tools[0]["name"]
@@ -942,6 +975,7 @@ def test_reviewed_read_preset_rechecks_discovery(
     elif change == "disconnected":
         crud_mcp_server.update(db_session, db_obj=server, obj_in={"auth_type": "oauth"})
     elif change == "lost_hint":
+        payload["rules"][1]["action"] = "allow"
         tool = crud_mcp_tool.get_by_server_and_name(
             db_session, server.id, tools[1]["name"]
         )

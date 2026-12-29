@@ -2,6 +2,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { LoadingRenderer, LoadingSlot } from '../router';
 import {
+  reloadConsoleRoute,
   isNewConsole,
   preparedConsoleFrame,
   isNewHomePage,
@@ -86,8 +87,9 @@ export class RouteLoadError extends LitElement {
    * How the page is fetched again. A seam for tests, which cannot let a real
    * reload tear the test runner's page down.
    */
-  @property({ attribute: false }) recover: () => void = () =>
-    window.location.reload();
+  @property({ attribute: false }) recover: () => void = reloadConsoleRoute;
+
+  @property({ attribute: false }) asset = '';
 
   static styles = css`
     :host {
@@ -196,6 +198,7 @@ export class RouteLoadError extends LitElement {
           dropped, or a new version of the console was deployed while this tab
           was open. Reloading picks up the current version.
         </p>
+        ${this.asset ? html`<p>Failed file · <code style="overflow-wrap:anywhere">${this.asset}</code></p>` : nothing}
         ${
           this.offerSettings
             ? html`<p>
@@ -268,11 +271,15 @@ export const plainRouteLoading: LoadingRenderer = {
     };
   },
 
-  failed({ parent, atOutlet, pathname }: LoadingSlot) {
+  failed({ parent, atOutlet, pathname }: LoadingSlot, error) {
     const element = document.createElement(
       'route-load-error'
     ) as RouteLoadError;
     element.standalone = atOutlet;
+    if (error instanceof Error && isMissingModule(error)) {
+      element.asset =
+        error.message.match(/\/assets\/([\w.-]+\.(?:js|css))\b/)?.[1] ?? '';
+    }
     // On direct entry the verified shell is still detached when a child
     // fails. Use its ordinary guarded settings route and single person menu.
     element.offerSettings =

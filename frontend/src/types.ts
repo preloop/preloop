@@ -3334,6 +3334,8 @@ export interface ApprovalRuleContext {
     requests: { method: string; path: string; resolved: boolean }[];
   };
   tool_args_redacted?: boolean;
+  restorations?: string[];
+  approver_view?: 'redacted' | 'original_until_decided';
   has_held_content?: boolean;
   reference_only?: boolean;
   held_spans?: Record<string, [number, number][]>;
