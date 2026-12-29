@@ -84,6 +84,7 @@ from preloop.services.rule_edit import (
     same_rule,
     tool_key,
 )
+from preloop.services.policy.yaml_loader import load_policy_yaml
 from preloop.services.policy_references import (
     ReferenceProblem,
     fill_missing_sources,
@@ -559,7 +560,7 @@ class PolicyGenerationService:
         if notices:
             result["deviations"] = notices
         if edits and not inspected:
-            document = PolicyDocument.model_validate(yaml.safe_load(result["yaml"]))
+            document = PolicyDocument.model_validate(load_policy_yaml(result["yaml"]))
             apply_decisions(document, edits, plan.inventory, plan.current)
             text = yaml.safe_dump(
                 document.model_dump(
@@ -610,7 +611,7 @@ class PolicyGenerationService:
             _evaluate_cel_condition_on_bindings,
         )
 
-        document = PolicyDocument.model_validate(yaml.safe_load(yaml_text))
+        document = PolicyDocument.model_validate(load_policy_yaml(yaml_text))
 
         before = tools_by_target(inventory, current)
         after = tools_by_target(inventory, document)
@@ -786,7 +787,7 @@ class PolicyGenerationService:
         if current is None:
             return False
         try:
-            document = PolicyDocument(**(yaml.safe_load(yaml_text) or {}))
+            document = PolicyDocument(**(load_policy_yaml(yaml_text) or {}))
         except Exception:
             return False
         described = {((c.get("server") or "").lower(), c.get("tool")) for c in changes}
@@ -997,7 +998,7 @@ class PolicyGenerationService:
 
         def _check(yaml_text: str) -> None:
             try:
-                document = PolicyDocument(**(yaml.safe_load(yaml_text) or {}))
+                document = PolicyDocument(**(load_policy_yaml(yaml_text) or {}))
             except Exception:
                 return
             problems = find_reference_problems(document, current, inventory)
@@ -1030,7 +1031,7 @@ class PolicyGenerationService:
     ) -> List[Dict[str, Any]]:
         """Plain-words description of what a proposal changes on MCP tools."""
         try:
-            document = PolicyDocument(**(yaml.safe_load(yaml_text) or {}))
+            document = PolicyDocument(**(load_policy_yaml(yaml_text) or {}))
         except Exception:
             return []
         return describe_changes(document, current, inventory)
@@ -1043,7 +1044,7 @@ class PolicyGenerationService:
     ) -> List[str]:
         """Warnings for conditions on keys the tool's schema does not list."""
         try:
-            document = PolicyDocument(**(yaml.safe_load(yaml_text) or {}))
+            document = PolicyDocument(**(load_policy_yaml(yaml_text) or {}))
         except Exception:
             return []
         return unlisted_argument_warnings(document, current, inventory)
@@ -1223,7 +1224,7 @@ class PolicyGenerationService:
         ``/policies/diff`` only reports the target server's changes.
         """
         try:
-            generated_data = yaml.safe_load(generated_yaml)
+            generated_data = load_policy_yaml(generated_yaml)
             if not isinstance(generated_data, dict):
                 return generated_yaml
         except yaml.YAMLError:
@@ -1763,7 +1764,7 @@ defaults:
         warnings: List[str] = []
 
         try:
-            data = yaml.safe_load(yaml_text)
+            data = load_policy_yaml(yaml_text)
         except yaml.YAMLError as exc:
             raise PolicyGenerationError(
                 f"Generated output is not valid YAML: {exc}"

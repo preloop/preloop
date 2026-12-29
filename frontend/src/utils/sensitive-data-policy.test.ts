@@ -328,6 +328,87 @@ describe('sensitive-data-policy', () => {
 });
 
 // #2824: hand-written rules are read, never duplicated by the console.
+describe('live redaction', () => {
+  const stored = (on: string[], live?: boolean) => ({
+    rules: [
+      {
+        id: 'console-redact',
+        on,
+        types: ['email'],
+        action: 'redact',
+        ...(live === undefined ? {} : { redact_upstream: live }),
+      },
+      {
+        id: 'by-hand',
+        on: ['tool.result'],
+        types: ['iban'],
+        action: 'redact',
+        redact_upstream: true,
+      },
+    ],
+  });
+  const redactRule = (block: any) =>
+    block.rules.find((rule: any) => rule.id === 'console-redact');
+
+  it('is off by default and written only when chosen', () => {
+    const form = emptyForm();
+    form.types.email = 'redact';
+    form.types.iban = 'deny';
+    expect(form.redactLive).to.equal(false);
+    expect(JSON.stringify(formToBlock(form, undefined))).not.to.contain(
+      'redact_upstream'
+    );
+    form.redactLive = true;
+    const block = formToBlock(form, undefined)!;
+    expect(redactRule(block).redact_upstream).to.equal(true);
+    expect(
+      block.rules.find((rule: any) => rule.id === 'console-deny')
+    ).not.to.have.property('redact_upstream');
+  });
+
+  it('reads the console rule, not a hand-written one, and keeps both', () => {
+    for (const live of [undefined, false, true]) {
+      const block = stored(['tool.args', 'tool.result'], live);
+      const form = blockToForm(block);
+      expect(form.redactLive).to.equal(live === true);
+      expect(formToBlock(form, block)).to.deep.equal(block);
+    }
+  });
+
+  it('turns off without touching the hand-written rule', () => {
+    const block = stored(['tool.args'], true);
+    const form = blockToForm(block);
+    form.redactLive = false;
+    const next = formToBlock(form, block)!;
+    expect(redactRule(next)).not.to.have.property('redact_upstream');
+    expect(next.rules[1]).to.deep.equal(block.rules[1]);
+  });
+
+  it('is never written for model replies alone, which the server refuses', () => {
+    const block = stored(['tool.args', 'model.response'], true);
+    const form = blockToForm(block);
+    form.on = ['model.response'];
+    expect(redactRule(formToBlock(form, block))).not.to.have.property(
+      'redact_upstream'
+    );
+  });
+
+  it('says in the summary who gets the placeholder', () => {
+    const form = emptyForm();
+    form.types.email = 'redact';
+    form.on = ['tool.args', 'tool.result', 'model.response'];
+    expect(summarize(form)).not.to.contain('placeholder');
+    form.redactLive = true;
+    expect(summarize(form)).to.contain(
+      'The tool and the agent get the placeholder instead of the value.'
+    );
+    form.on = ['tool.args'];
+    expect(summarize(form)).to.contain(
+      'The tool gets the placeholder instead of the value.'
+    );
+  });
+});
+
 describe('hand-written rule coverage', () => {
   const block = {
     rules: [

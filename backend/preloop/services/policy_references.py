@@ -45,6 +45,8 @@ from preloop.services.policy.schema import (
     is_known_tool_source,
 )
 
+from preloop.services.policy.yaml_loader import load_policy_yaml
+
 #: Longest tool description sent to the model, in characters.
 DESCRIPTION_LIMIT = 300
 
@@ -554,7 +556,7 @@ def fill_missing_sources(yaml_text: str, inventory: ToolInventory) -> str:
         The YAML with sources filled in, or the input unchanged.
     """
     try:
-        data = yaml.safe_load(yaml_text)
+        data = load_policy_yaml(yaml_text)
     except yaml.YAMLError:
         return yaml_text
     if not isinstance(data, dict) or not isinstance(data.get("tools"), list):

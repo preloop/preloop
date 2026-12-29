@@ -938,6 +938,11 @@ async def _judge_native(
     )
     if workflow is None:
         return Verdict("allow")
+    from preloop.services.member_asks import delivery
+
+    workflow, context = await delivery(
+        db, workflow, user_id, context, request.managed_agent_id
+    )
     return Verdict("require_approval", reason_text, _uuid(workflow.id), context)
 
 
@@ -1100,6 +1105,7 @@ async def prepare(
 
 #: ``rule_context`` keys that describe the rule, replaced when a call moves.
 _RULE_KEYS = (
+    "member_decision",
     "source",
     "rule_id",
     "rule_name",

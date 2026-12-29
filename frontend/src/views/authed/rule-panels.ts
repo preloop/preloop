@@ -1,3 +1,4 @@
+import { redactionReachStyles } from '../../utils/redaction-reach';
 import { pageCrumb } from '../../components/page-crumb';
 import { canReviewToolRule } from '../../utils/rule-authority';
 import { pinControl } from '../../components/pin-view';
@@ -82,6 +83,7 @@ export function when(value: string): unknown {
 export class RulePanels extends LitElement {
   static styles = [
     ...ruleStyles,
+    redactionReachStyles,
     css`
       nav a,
       sl-menu-item,

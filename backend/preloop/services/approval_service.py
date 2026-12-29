@@ -1347,6 +1347,11 @@ class ApprovalService:
             detail=(
                 f"Approval requested for tool '{tool_name}'"
                 + (f" from agent '{managed_agent_name}'" if managed_agent_name else "")
+                + (
+                    ". Routed to the member for their own call."
+                    if (rule_context or {}).get("member_decision")
+                    else ""
+                )
             ),
         )
         await self.db.commit()

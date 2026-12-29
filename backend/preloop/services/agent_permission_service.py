@@ -1340,6 +1340,35 @@ async def request_agent_permission(
                         False,
                     )
                 workflow = rule_workflow
+            rule_context = (
+                matched_require[2]
+                if matched_require and matched_require[2] is not None
+                else build_rule_context(
+                    source=SOURCE_AGENT_PERMISSION_HOOK,
+                    decision="require_approval",
+                    rule_name=(
+                        "Claude Code safety prompt"
+                        if claude_code_prompt
+                        else "Agent permission hook"
+                    ),
+                    explanation=(
+                        CLAUDE_CODE_PROMPT_RULE_EXPLANATION
+                        if claude_code_prompt and matched_require
+                        else CLAUDE_CODE_PROMPT_EXPLANATIONS[prompt_mode]
+                        if claude_code_prompt
+                        else None
+                    ),
+                )
+            )
+            if matched_require or not (
+                approvals_off or flow_policy_label or prompt_auto
+            ):
+                from preloop.services.member_asks import delivery
+
+                workflow, routed = await delivery(
+                    db, workflow, user_id, rule_context, managed_agent_id
+                )
+                rule_context = routed or rule_context
             timeout_seconds = workflow.timeout_seconds or 300
             park_window_seconds: Optional[int] = None
             # Server-set, never caller-set: get_approval_status reports the
@@ -1410,26 +1439,6 @@ async def request_agent_permission(
                 )
                 # A matching require_approval rule carries its own context.
                 # Otherwise the agent's hook escalated and no rule decided.
-                rule_context = (
-                    matched_require[2]
-                    if matched_require and matched_require[2] is not None
-                    else build_rule_context(
-                        source=SOURCE_AGENT_PERMISSION_HOOK,
-                        decision="require_approval",
-                        rule_name=(
-                            "Claude Code safety prompt"
-                            if claude_code_prompt
-                            else "Agent permission hook"
-                        ),
-                        explanation=(
-                            CLAUDE_CODE_PROMPT_RULE_EXPLANATION
-                            if claude_code_prompt and matched_require
-                            else CLAUDE_CODE_PROMPT_EXPLANATIONS[prompt_mode]
-                            if claude_code_prompt
-                            else None
-                        ),
-                    )
-                )
                 if claude_code_prompt:
                     # A remembered approval must not answer this question, and
                     # an expired one is asked by Claude Code itself.
@@ -1918,6 +1927,11 @@ async def decide_external_tool_call(
                 "approval_pending", EXTERNAL_APPROVAL_PENDING, rule_ctx, existing.id
             )
 
+        from preloop.services.member_asks import delivery
+
+        workflow, rule_ctx = await delivery(
+            db, workflow, None, rule_ctx, managed_agent_id
+        )
         approval = await ApprovalService(db, base_url).create_and_notify(
             account_id=account_id,
             tool_configuration_id=config_id,

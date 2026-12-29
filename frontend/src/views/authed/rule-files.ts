@@ -28,8 +28,11 @@ import {
   readSensitiveData,
   ALL_TARGETS,
   TARGET_LABELS,
+  canRedactLive,
+  receivers,
   type SensitiveTarget,
 } from '../../utils/sensitive-data-policy';
+import { redactionReach } from '../../utils/redaction-reach';
 import { type RulePanels, when } from './rule-panels';
 import { drafts } from './rule-file-draft';
 
@@ -75,6 +78,7 @@ interface DraftRule {
   types?: string[];
   action?: string;
   scope?: Record<string, string[]>;
+  redact_upstream?: boolean;
 }
 interface DataBlock extends Record<string, unknown> {
   rules?: DraftRule[];
@@ -196,6 +200,12 @@ export class PolicyFiles {
   private store = 'audit_log';
   private error = '';
   private editing?: DataRow;
+  /** What the open rule form has selected, for the choice that depends on it. */
+  private chosen: { action: string; on: SensitiveTarget[]; live: boolean } = {
+    action: 'redact',
+    on: ['tool.args'],
+    live: false,
+  };
   private typeOptions: SensitiveDataTypeInfo[] = [];
   private agents: { id: string; name: string }[] = [];
   private tools: string[] = [];
@@ -582,7 +592,7 @@ export class PolicyFiles {
                     ${c.targets ? html`<small>${targets(c.targets)} · ${describe(c.scope)}</small>` : nothing}
                     ${c.fields?.length ? html`<small>Changed · ${c.fields.map((k) => k.replace(/_/g, ' ')).join(', ')}</small>` : nothing}
                     ${c.enabled === false ? html`<small>Off · This rule will skip new calls.</small>` : nothing}
-                    ${c.upstream ? html`<small>This also hides matching values upstream.</small>` : nothing}
+                    ${c.upstream ? html`<small>This also hides matching values in live calls.${c.targets?.includes('tool.args') ? ' A tool that needs them will break.' : ''}</small>` : nothing}
                     ${c.conditional ? html`<small>Matching calls still depend on the rule condition.</small>` : nothing}
                     ${c.types?.length ? html`<small>Data types · ${c.types.join(', ')}</small>` : nothing}
                     ${
@@ -1094,6 +1104,11 @@ sensitive_data:
   private async dataEditor(title: string, row?: DataRow): Promise<void> {
     this.open(title);
     this.editing = row;
+    this.chosen = {
+      action: row?.state || 'redact',
+      on: row?.targets || ['tool.args'],
+      live: !!row?.upstream,
+    };
     this.typeOptions = [];
     await this.run(async () => {
       const ok = await this.load();
@@ -1197,7 +1212,11 @@ sensitive_data:
       href: this.host.href(row.id),
       facts: [
         statusBadge(
-          !row.enabled ? 'Off' : effects[row.state] || row.state,
+          !row.enabled
+            ? 'Off'
+            : row.state === 'redact' && row.upstream
+              ? 'Hide in live calls'
+              : effects[row.state] || row.state,
           row.enabled && row.state === 'deny' ? 'danger' : 'neutral'
         ),
         [...row.types, ...row.classifiers].join(', ') ||
@@ -1211,9 +1230,15 @@ sensitive_data:
       ],
       actions: html`<section>
         <div class="full">
-          ${targets(row.targets)} · ${describe(row.scope)} ·
-          ${row.upstream ? 'Also hides values upstream.' : 'Upstream content is unchanged by redaction.'}
-          ${row.classifiers.length ? 'Cannot tell yet until the classifier runs.' : ''}
+          ${targets(row.targets)} · ${describe(row.scope)}
+          ${
+            row.state === 'redact'
+              ? row.upstream
+                ? `· Also hidden from ${receivers(row.targets, true)}.`
+                : '· Live calls keep the original values.'
+              : nothing
+          }
+          ${row.classifiers.length ? '· Cannot tell yet until the classifier runs.' : ''}
           ${row.workflow ? html`<a href="/console/inbox/approval-routes">${row.workflow}</a>` : nothing}
         </div>
         ${actions('Test detector', () => this.dataEditor('Test detector'))}
@@ -1264,8 +1289,7 @@ sensitive_data:
         <p>
           Inputs are checked before the call and outputs on return. A refusal
           stops the call or withholds the result. Hiding values in records
-          leaves the upstream copy unchanged unless the rule also hides it
-          there.
+          leaves live calls unchanged unless the rule hides values there too.
         </p>
         <p>
           Tool and server filters only narrow tool traffic. Model checks apply
@@ -1306,9 +1330,17 @@ sensitive_data:
     else if (row && !original)
       this.error = 'The rule changed. Close and refresh.';
     else {
-      const next = { id, on, types, scope, action: String(data.get('action')) };
-      if (original) Object.assign(original, next);
-      else rules.push(next);
+      const action = String(data.get('action'));
+      const rule = original || { id };
+      Object.assign(rule, { id, on, types, scope, action });
+      if (
+        action === 'redact' &&
+        canRedactLive(on) &&
+        data.get('redaction-reach') === 'live'
+      )
+        rule.redact_upstream = true;
+      else delete rule.redact_upstream;
+      if (!original) rules.push(rule);
       void this.compare(undefined, this.dataText(block));
       return;
     }
@@ -1355,7 +1387,18 @@ sensitive_data:
         </select></label
       >`;
     };
-    return html`<form class="fields" data-rule>
+    const choose = (e: Event) => {
+      const form = (e.target as HTMLElement).closest('form');
+      if (!form) return;
+      const data = new FormData(form);
+      this.chosen = {
+        ...this.chosen,
+        action: String(data.get('action')),
+        on: data.getAll('on') as SensitiveTarget[],
+      };
+      this.host.requestUpdate();
+    };
+    return html`<form class="fields" data-rule @change=${choose}>
       ${this.optionsError ? html`<div role="alert">${this.optionsError} ${actions('Retry', () => this.dataEditor(this.dialog, row))}</div>` : nothing}
       <label
         >Rule name<input
@@ -1366,7 +1409,7 @@ sensitive_data:
       /></label>
       <label
         >Action<select name="action">
-          ${['redact', 'deny', 'notify'].map((k) => html`<option value=${k} ?selected=${row?.state === k}>${effects[k]}</option>`)}
+          ${['redact', 'deny', 'notify'].map((k) => html`<option value=${k} ?selected=${row?.state === k}>${k === 'redact' ? 'Hide values' : effects[k]}</option>`)}
         </select></label
       >
       <label
@@ -1377,6 +1420,14 @@ sensitive_data:
       <div>
         Direction${ALL_TARGETS.map((t) => html`<label class="check"><input name="on" type="checkbox" value=${t} ?checked=${row ? row.targets.includes(t) : t === 'tool.args'} />${TARGET_LABELS[t]}</label>`)}
       </div>
+      ${
+        this.chosen.action === 'redact'
+          ? redactionReach(this.chosen.on, this.chosen.live, (live) => {
+              this.chosen = { ...this.chosen, live };
+              this.host.requestUpdate();
+            })
+          : nothing
+      }
       <details ?open=${!!row?.source.length}>
         <summary>More options · Narrow scope</summary>
         <p>

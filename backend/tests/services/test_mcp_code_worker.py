@@ -178,3 +178,29 @@ def test_local_probe_failure_has_no_fallback(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(worker.subprocess, "check_output", unavailable)
     assert not worker._probe("local")
+
+
+@integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source",
+    [
+        "async (t) => (await t.call('list', {})).count",
+        "async function(t) { return (await t.call('list', {})).count };",
+        "t => t.call('list', {}).then(x => x.count)",
+        "(async () => (await tools.call('list', {})).count)();",
+        "(async t => (await t.call('list', {})).count)(tools)",
+        "const x = await tools.call('list', {}); return x.count",
+        "const x = await tools.call('list', {}); x.count; // final value",
+        "// read once\n(await tools.call('list', {})).count;",
+    ],
+)
+async def test_accepted_sources(source: str) -> None:
+    """Run each submitted form exactly once in the existing worker."""
+    from preloop.services.mcp_code_contract import CodeExecute
+
+    broker = AsyncMock(return_value={"count": 2})
+    normalized = CodeExecute(source=source).source
+    assert CodeExecute(source=normalized).source == normalized
+    assert await worker.run_code(normalized, broker, tenant="a") == 2
+    broker.assert_awaited_once_with("list", {})

@@ -807,9 +807,12 @@ async def require_approval(
                         account_id=account_id,
                         # Approval tracking must not turn a default into a tool rule.
                         approval_workflow_id=None
-                        if rule_context
-                        and rule_context.get("source")
-                        in {"tool_set", "unknown_tools_default"}
+                        if getattr(workflow, "workflow_type", None) == "member_rule"
+                        or (
+                            rule_context
+                            and rule_context.get("source")
+                            in {"tool_set", "unknown_tools_default"}
+                        )
                         else workflow_id,
                         mcp_server_id=mcp_server_id,
                         upstream_name=upstream_name,
@@ -970,6 +973,27 @@ async def require_approval(
             ordinary_gate = not workflow_id or workflow_id == _rule_workflow_id_var.get(
                 None
             )
+            from preloop.services.member_asks import delivery
+            from preloop.services.approval_rule_context import KNOWN_SOURCES
+
+            source = (rule_context or {}).get("source")
+            if source in KNOWN_SOURCES or source == "tool_set":
+                # Model holds have no MCP request. The gateway stamps their
+                # authenticated member separately from the held content.
+                identity = _session_context_for_in_band()
+                actor = (
+                    (rule_context or {}).get("requester_user_id")
+                    if source == "model_io_rule"
+                    else identity.user_id
+                )
+                agent_id = (
+                    caller_attribution.managed_agent_id
+                    if caller_attribution
+                    else identity.managed_agent_id
+                )
+                workflow, rule_context = await delivery(
+                    db, workflow, actor, rule_context, agent_id
+                )
             run = approval_edit.changed_run.get()
             if (
                 run is not None
