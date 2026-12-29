@@ -200,6 +200,8 @@ def test_uploads_and_manual_operations(admin: TestClient, upstream: Upstream) ->
         },
     )
     assert manual.status_code == 201, manual.text
+    inventory = admin.get(ROOT + "/inventory").json()["items"]
+    assert {row["rest_source"] for row in inventory} == {"manual", "upload"}
     (row,) = manual.json()["rest_api"]["operations"]
     assert (row["origin"], row["selected"]) == ("manual", True)
     assert row["arguments"] == ["id", "fields"]

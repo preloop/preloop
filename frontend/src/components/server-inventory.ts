@@ -989,6 +989,8 @@ export class ServerInventory extends LitElement {
 
   private canScan(row: ServerSummary): boolean {
     return (
+      row.rest_source !== 'manual' &&
+      row.rest_source !== 'upload' &&
       row.status !== 'disabled' &&
       !signInIssue(row) &&
       this.canChange(row, 'manage_mcp_servers')
@@ -1418,7 +1420,9 @@ export class ServerInventory extends LitElement {
             ? html` ${this.canScan(row) ? html`<sl-menu-item value="scan">Scan tools</sl-menu-item>` : nothing}
               ${
                 this.canChange(row, 'edit_mcp_servers')
-                  ? html`<sl-menu-item value="edit">Edit server</sl-menu-item>
+                  ? html`<sl-menu-item value="edit"
+                        >${row.rest_source === 'manual' ? 'Edit operations' : row.rest_source === 'upload' ? 'Upload a newer document' : 'Edit server'}</sl-menu-item
+                      >
                       <sl-menu-item value="toggle"
                         >${row.status === 'disabled' ? 'Enable' : 'Disable'}
                         server</sl-menu-item

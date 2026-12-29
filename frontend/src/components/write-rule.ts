@@ -1913,6 +1913,23 @@ export class WriteRule extends LitElement {
       }
     </footer>`;
   }
+  private recentCalls(): unknown {
+    if (
+      !this.savedId ||
+      this.data.remove ||
+      !this.selected ||
+      !hasPermission(this.session.permissions, 'view_audit_logs')
+    )
+      return nothing;
+    const params = new URLSearchParams({ tool_name: this.selected.name });
+    if (this.caller?.kind === 'member') params.set('user_id', this.caller.id);
+    if (this.caller?.kind === 'agent') params.set('agent', this.caller.label);
+    return html`<p>
+      <a href=${'/console/audit?' + params} target="_blank" rel="noopener"
+        >Check recent calls in Audit</a
+      >
+    </p>`;
+  }
   private body(): unknown {
     if (this.loading)
       return html`<div aria-busy="true" class="fields" data-skeleton-facts>
@@ -1926,7 +1943,7 @@ export class WriteRule extends LitElement {
       return nothing;
     if (this.receipt)
       return html`<div class="surface" role="status">
-        ${this.receipt}
+        ${this.receipt}${this.recentCalls()}
         ${this.readback.map((row, i) => html`<div class="line"><strong>${this.sampleLabel(i)}</strong>${effect(row)}</div>`)}
         ${this.detail?.case && !this.data.remove && !this.caller ? html`<p><a href=${'/console/approvals/' + this.detail.case.id}>Open first matching approval</a></p>` : nothing}
         ${this.source?.proposal_id && !this.params.has('proposal') ? html`<sl-button size="small" @click=${() => this.proposal(true)}>Withdraw pending proposal</sl-button>` : nothing}

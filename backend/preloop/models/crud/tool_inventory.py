@@ -448,8 +448,13 @@ def inventory(
         reliable = and_(
             s.status == "active", s.last_scan_at.is_not(None), ~s.shared, literal(rules)
         )
+        rest = models.RestApiService
         summary = select(
             sources,
+            select(rest.spec_source)
+            .where(rest.mcp_server_id == s.id, ~s.shared)
+            .scalar_subquery()
+            .label("rest_source"),
             func.coalesce(grouped.c.tools, 0).label("tools"),
             case((reliable, func.coalesce(grouped.c.no_rule, 0))).label("no_rule"),
             func.coalesce(grouped.c.unknown, 0).label("unknown"),

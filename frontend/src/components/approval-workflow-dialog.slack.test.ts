@@ -93,6 +93,28 @@ describe('approval-workflow-dialog Slack', () => {
     await waitUntil(() => posted !== null);
     expect(posted).to.deep.equal({ workflow_id: 'sample-id' });
   });
+  for (const type of ['mattermost', 'teams', 'webhook']) {
+    it(`says that the ${type} webhook is saved without showing it`, async () => {
+      const el: any = await fixture(
+        html`<approval-workflow-dialog
+          open
+          .policy=${{
+            id: 'sample-id',
+            name: 'Saved notices',
+            approval_type: type,
+            approval_config: { webhook_url: '••••••••' },
+          }}
+        ></approval-workflow-dialog>`
+      );
+      const input = el.shadowRoot.querySelector(
+        'sl-input[aria-label="Webhook URL"]'
+      );
+      expect(input.type).to.equal('password');
+      expect(input.parentElement.textContent).to.include(
+        'Saved webhook. Paste a new URL to replace it.'
+      );
+    });
+  }
   it('shows help for the selected type after switching from Slack to Standard', async () => {
     const el: any = await fixture(
       html`<approval-workflow-dialog open></approval-workflow-dialog>`

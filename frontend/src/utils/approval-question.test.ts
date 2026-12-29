@@ -1,6 +1,7 @@
 import { expect } from '@open-wc/testing';
 import {
   approvalRuleAction,
+  approvalQuestion,
   approvalRuleHref,
   approvalTarget,
   classifierTiming,
@@ -8,6 +9,16 @@ import {
 import type { ApprovalRequest } from '../types';
 
 describe('approval rule drafts', () => {
+  it('names the signed-in member when no agent was recorded', () => {
+    const request = {
+      requester_name: 'Jane Doe',
+      tool_name: 'lookup',
+      tool_args: {},
+    } as ApprovalRequest;
+    expect(approvalQuestion(request)).to.equal(
+      'Jane Doe wants to run lookup. Allow it?'
+    );
+  });
   it('links an ordinary tool call using only its encoded request id', () => {
     const request = {
       id: 'sample/call',

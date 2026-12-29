@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
+from preloop.models.crud.approval_workflow import workflow_label
 from preloop.models.crud import audit_events, crud_approval_request
 from preloop.services import record_expiry, retention_policy
 from preloop.schemas.gateway_usage import RuntimeSessionActivityItem
@@ -194,6 +195,11 @@ def describe_event(
             if approval.runtime_session_id
             else None,
             "workflow": str(approval.approval_workflow_id),
+            "workflow_name": workflow_label(approval.approval_workflow)
+            if show_payload
+            and approval.approval_workflow
+            and approval.approval_workflow.account_id == user.account_id
+            else None,
             "rule": redact(approval.rule_context) if show_payload else None,
             "decider": decider,
             "requested_at": record_expiry.utc(approval.requested_at).isoformat(),

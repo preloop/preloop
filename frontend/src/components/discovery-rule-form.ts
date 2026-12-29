@@ -229,7 +229,8 @@ export class DiscoveryRuleForm extends DiscoveryRead<Rule> {
   private gaps(rule: Rule): unknown {
     return html`<div class="options">
       <a @pointerdown=${pressConsoleLink} href="/console/inbox?kind=discoveries"
-        >${rule.waiting} open review${rule.waiting === 1 ? '' : 's'}</a
+        >${rule.waiting} open extension
+        review${rule.waiting === 1 ? '' : 's'}</a
       >
       ${deviceGaps(rule)}
     </div>`;

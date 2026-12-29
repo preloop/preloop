@@ -498,9 +498,7 @@ export class ServerRuleReview {
           Default approval route · ${approvalRouteLabel(workflow.name)}
         </p>`
       : approvalWarning([]);
-    const preset =
-      tools.length <= 5000 &&
-      tools.some((t) => typeof t.read_only_hint === 'boolean');
+    const preset = tools.length > 0 && tools.length <= 5000;
     const split = (): TemplateResult =>
       preset
         ? renderReadPreset(tools, {

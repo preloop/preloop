@@ -132,11 +132,18 @@ def _ci_operation(operation: Callable[[], _OperationResult]) -> _OperationResult
 
 def _to_read(endpoint: models.WebhookEndpoint) -> WebhookEndpointRead:
     """Render an endpoint row for the API, without its secret."""
-    from preloop.models.schemas.webhook_urls import public_webhook_url
+    from preloop.models.schemas.webhook_urls import (
+        public_route_webhook_url,
+        public_webhook_url,
+    )
 
     return WebhookEndpointRead(
         id=endpoint.id,
-        url=public_webhook_url(endpoint.url),
+        url=(
+            public_webhook_url(endpoint.url)
+            if endpoint.source == SOURCE_ACCOUNT
+            else public_route_webhook_url(endpoint.url)
+        ),
         description=endpoint.description,
         event_types=list(endpoint.event_types or []),
         active=bool(endpoint.active),

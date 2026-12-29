@@ -546,6 +546,11 @@ export class MCPServerForm extends LitElement {
     return true;
   }
 
+  /** New can keep the connection open to verify the published tools. */
+  protected restSaved(_server: MCPServer): boolean {
+    return false;
+  }
+
   /** The form of a REST API, which replaces the form of an MCP server. */
   protected restApiForm(): TemplateResult<1> | undefined {
     if (!this.addingRestApi && this.server?.transport !== REST_TRANSPORT)
@@ -571,7 +576,7 @@ export class MCPServerForm extends LitElement {
           })
         );
         this.dispatchEvent(new CustomEvent('inventory-change'));
-        this.closeModal(true);
+        if (!this.restSaved(event.detail.server)) this.closeModal(true);
       }}
       @close-form=${() => this.closeModal()}
     ></rest-api-form>`;

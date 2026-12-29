@@ -369,6 +369,7 @@ def pending(
     current_user: Human,
     offset: int = Query(0, ge=0),
     proposal: UUID | None = None,
+    decidable: bool = False,
     prefix: str = Query("", pattern=r"^[a-fA-F0-9]{0,32}$"),
 ) -> list[dict[str, Any]]:
     """List pending reviews or follow a notification to the exact decision."""
@@ -378,7 +379,13 @@ def pending(
         row = queue.fetch(db, current_user.account_id, proposal)
         rows = [row] if row else []
     else:
-        rows = queue.page(db, current_user.account_id, offset=offset, prefix=prefix)
+        rows = queue.page(
+            db,
+            current_user.account_id,
+            offset=offset,
+            prefix=prefix,
+            reviewer=current_user.id if decidable else None,
+        )
     if not rows:
         return []
     names = {

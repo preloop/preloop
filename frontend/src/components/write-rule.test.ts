@@ -1115,12 +1115,19 @@ describe('Write a rule · inspection and account settings', () => {
       ['scoped', 'Rule saved and verified.'],
     ] as const)
       it('says verified only when this rule decided · ' + decided, async () => {
+        session.permissions!.push('view_audit_logs');
         decidedBy = decided;
         const node = await reviewed();
         click(node, 'Save rule');
         await waitUntil(() => words(node).includes(text));
         await waitUntil(() => !(node as unknown as { saving: boolean }).saving);
         expect(words(node)).to.contain(text);
+        if (decided === 'scoped')
+          expect(
+            node.shadowRoot!.querySelector(
+              'a[href^="/console/audit?tool_name="]'
+            )
+          ).to.exist;
         expect(words(node).includes('verified')).to.equal(decided === 'scoped');
       });
   });

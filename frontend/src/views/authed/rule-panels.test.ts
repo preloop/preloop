@@ -717,6 +717,12 @@ describe('Rules panels in the personal console', () => {
         button(list.shadowRoot!, label).click();
       } else button(root, label).click();
       await waitUntil(() => !!root.querySelector('form[data-rule]'));
+      expect(
+        calls
+          .filter((u) => u.pathname.endsWith('/policies/current'))
+          .at(-1)
+          ?.searchParams.get('data_only')
+      ).to.equal('true');
       const form = root.querySelector<HTMLFormElement>('form[data-rule]')!;
       const set = async (name: string, value: string, on = true) => {
         const field = form.elements.namedItem(name);

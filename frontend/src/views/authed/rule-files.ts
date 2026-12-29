@@ -285,16 +285,24 @@ export class PolicyFiles {
       );
     }
   }
-  private async load(): Promise<boolean> {
+  private async load(dataOnly = false): Promise<boolean> {
     const generation = ++this.read;
     const saved = this.host.session.cache.read(
       {
         resource: current,
-        filters: this.defaults ? { defaults_only: 'true' } : {},
+        filters: dataOnly
+          ? { data_only: 'true' }
+          : this.defaults
+            ? { defaults_only: 'true' }
+            : {},
       },
       (signal) =>
         request<Export>(
-          this.defaults ? current + '?defaults_only=true' : current,
+          dataOnly
+            ? current + '?data_only=true'
+            : this.defaults
+              ? current + '?defaults_only=true'
+              : current,
           { signal }
         ),
       this.signal
@@ -1111,7 +1119,18 @@ sensitive_data:
     };
     this.typeOptions = [];
     await this.run(async () => {
-      const ok = await this.load();
+      const choices =
+        title === 'Test detector'
+          ? undefined
+          : Promise.allSettled([
+              getSensitiveDataTypes(),
+              this.host.can('view_agents')
+                ? getAccountAgents({ limit: 100 })
+                : undefined,
+              this.host.can('view_tools') ? getToolRules() : undefined,
+              this.host.can('view_tools') ? getMCPServers() : undefined,
+            ]);
+      const ok = await this.load(true);
       if (!ok || this.signal.aborted) return;
       if (row) {
         const original = this.block[row.group]?.find(
@@ -1126,15 +1145,8 @@ sensitive_data:
           return;
         }
       }
-      if (title === 'Test detector') return;
-      const [types, agents, tools, servers] = await Promise.allSettled([
-        getSensitiveDataTypes(),
-        this.host.can('view_agents')
-          ? getAccountAgents({ limit: 100 })
-          : undefined,
-        this.host.can('view_tools') ? getToolRules() : undefined,
-        this.host.can('view_tools') ? getMCPServers() : undefined,
-      ]);
+      if (!choices) return;
+      const [types, agents, tools, servers] = await choices;
       if (this.signal.aborted) return;
       this.typeOptions = types.status === 'fulfilled' ? types.value.types : [];
       this.agents =
@@ -1188,7 +1200,7 @@ sensitive_data:
       }))
     )
       return;
-    if (signal.aborted || !(await this.load())) return;
+    if (signal.aborted || !(await this.load(true))) return;
     const block = this.block;
     const items = block[row.group] || [];
     const index = items.findIndex((r) => r.id === row.name);

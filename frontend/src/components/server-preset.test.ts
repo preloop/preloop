@@ -510,6 +510,18 @@ describe('New Tools · server preset', () => {
     await review();
   }
 
+  it('allows Ask for all when discovery gives no hints', async () => {
+    tools = tools.map((t) => ({
+      ...t,
+      read_only_hint: null,
+      access_rules: [],
+    }));
+    await detail();
+    expect(root.textContent).to.include('Ask for all');
+    expect(button(root, 'Apply preset')).to.exist;
+    expect(posts).to.be.empty;
+  });
+
   it('restarts an interrupted check on the latest renewal without repeating Apply', async () => {
     await detail();
     const apply = button(root, 'Apply preset')!;

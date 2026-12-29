@@ -243,6 +243,12 @@ Send approval events to your own service. Configure the `webhook` key on the rou
 
 A route has one webhook destination: when several of `webhook`, `slack`, `mattermost` and `teams` are set, `webhook` wins, then `slack`, then `mattermost`. The URL key is `url`; `webhook_url` is accepted as a synonym. Custom request headers are not sent; authenticate deliveries by their signature instead.
 
+Webhook URLs, tokens and other credentials of a route are write-only. The API,
+the console, policy exports and the CLI show `••••••••` for a stored value and
+never the value. An update of `channel_configs` or `approval_config` that omits
+the value or sends `••••••••` back keeps it. Send `null` to remove it. A channel
+you leave out of `channel_configs` is removed with its credentials.
+
 Every delivery is signed with HMAC-SHA256. Check the `X-Preloop-Signature` header (`t=<timestamp>,v1=<hex>`, computed over `"<timestamp>.<raw body>"`) as described in [Verifying the signature](../webhooks.md#verifying-the-signature). The route's signing secret is returned once, in `webhook_secret`, when you create the route through the API; later reads show only `webhook_secret_hint`. For a route created from policy YAML, or if you lost the secret, rotate it with `POST /api/v1/approval-routes/{id}/webhook-secret/rotate`, which returns the new secret once.
 
 Preloop POSTs a JSON payload:

@@ -1,5 +1,6 @@
 import { setViewport } from '@web/test-runner-commands';
 import { html, fixture, expect, nextFrame, waitUntil } from '@open-wc/testing';
+import { policyProposalPage } from '../policy-proposals-api';
 import sinon from 'sinon';
 import { invalidateUserProfileCache } from '../api';
 import { ConsoleReadCache } from '../console-read-cache';
@@ -43,6 +44,23 @@ describe('Rule proposals', () => {
       ],
     },
   };
+
+  it('uses the independent reviewer queue for attention and keeps own proposals findable', async () => {
+    const row = { ...proposal, id: 'abcdef01', own_proposal: true };
+    const request = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => Response.json([row]));
+    const page = await policyProposalPage({});
+    expect(request.firstCall.args[0].toString()).to.include('decidable=true');
+    expect(page.pending).to.be.empty;
+    const view = await fixture<PolicyProposals>(
+      html`<policy-proposals prefix="abcdef"></policy-proposals>`
+    );
+    await waitUntil(() =>
+      view.shadowRoot!.textContent!.includes('Your proposals')
+    );
+    expect(view.shadowRoot!.textContent).to.include('Another reviewer');
+  });
 
   it('links changed edits to the proposal editor without one-click resubmission', async () => {
     const row = { ...proposal, status: 'conflict', rule_changed: true };
@@ -493,8 +511,9 @@ describe('Rule proposals', () => {
       const reads = request.withArgs(endpoint + '?offset=0');
       reads.onFirstCall().resolves(Response.json([proposal]));
       let release!: (response: Response) => void;
-      reads
-        .onSecondCall()
+      const refresh = request.withArgs(endpoint + '?offset=0&decidable=true');
+      refresh
+        .onFirstCall()
         .returns(new Promise<Response>((resolve) => (release = resolve)));
       const el = await fixture(html`<policy-proposals></policy-proposals>`);
       const root = el.shadowRoot!;
@@ -515,7 +534,7 @@ describe('Rule proposals', () => {
           .filter((call) => call.args[1]?.method === 'POST')
           .map((call) => call.args[0])
       ).to.eql([endpoint + '/sample/' + action]);
-      await waitUntil(() => reads.calledTwice);
+      await waitUntil(() => refresh.calledOnce);
       const next = { ...proposal, id: 'next' };
       release(
         Response.json([
