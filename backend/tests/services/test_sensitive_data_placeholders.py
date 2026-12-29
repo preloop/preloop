@@ -515,3 +515,20 @@ def test_independent_results_keep_both_grants(caller: UserContext) -> None:
     for tool in ("send", "draft"):
         assert resolve(caller, args, config=config, tool=tool)[0]["email"] == ADDRESS
     assert issue(caller, config=config) == "[REDACTED:email]"
+
+
+@pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+def test_nullable_note_keeps_multiple_handles(caller: UserContext, union: str) -> None:
+    """Every handle in prose is checked, but none are restored."""
+    schema = {
+        "properties": {
+            "note": {union: [{"type": "string"}, {"type": "null"}]},
+            "other": {"oneOf": [{"type": "string"}, {"type": "number"}]},
+        }
+    }
+    token = issue(caller)
+    for text in (f"{token} and {token}", "[email_address] and [phone_number]"):
+        args = {"note": text, "other": "plain"}
+        assert resolve(caller, args, schema=schema) == (args, None)
+    with pytest.raises(handles.PlaceholderError, match="expired"):
+        resolve(caller, {"note": token + " [email_" + "0" * 32 + "]"}, schema=schema)

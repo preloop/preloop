@@ -410,14 +410,17 @@ def resolve(
         if not isinstance(item, str):
             return item
         text = _decode(item)
+        if not _PREFIX.search(text):
+            return item
+        spec = _string_schema(spec)
         if rest and path == "body[]":
             name = ""
+        expected = _expected(name, spec)
         for start in _PREFIX.finditer(text):
             match = _HANDLE.match(text, start.start())
-            spec = _string_schema(spec)
             if not match:
                 # A template such as [email_address] in prose is literal text.
-                if _expected(name, spec) or _NUMERIC_SUFFIX.match(text, start.end()):
+                if expected or _NUMERIC_SUFFIX.match(text, start.end()):
                     raise PlaceholderError(_INVALID)
                 continue
             with _lock:
@@ -425,7 +428,6 @@ def resolve(
                 entry = _entries.get(match[0])
                 if not entry or entry.scope != scope or entry.revision != version:
                     raise PlaceholderError(_INVALID)
-                expected = _expected(name, spec)
                 if not expected:
                     continue
                 if (
