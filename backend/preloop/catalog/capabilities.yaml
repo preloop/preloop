@@ -539,8 +539,9 @@ capabilities:
   open: page.approvals
   actions: []
   destinations: [page.approvals]
-  docs: [guide/approvals/async-approvals, guide/approvals/timeout-decisions, guide/approvals/justification,
-    guide/approvals/cel-expressions, guide/approvals/notifications, guide/approvals/ai-approvals]
+  docs: [guide/approvals/async-approvals, guide/approvals/correct-a-call, guide/approvals/timeout-decisions,
+    guide/approvals/justification, guide/approvals/cel-expressions, guide/approvals/notifications,
+    guide/approvals/ai-approvals]
   areas: [approvals, approval-requests, approval-workflows, approval-bypasses]
   parts:
   - id: model-approvals
