@@ -128,6 +128,10 @@ import {
   INBOX_RANGES,
   INBOX_STATUSES,
   inboxFilters,
+  inboxCountKey,
+  inboxOrigins,
+  type InboxReturn,
+  pendingDecision,
   inboxHref,
   matchedCount,
   readDismissed,
@@ -225,19 +229,6 @@ const WORKER_EVENTS = new Set([
   'runtime_session_question_answered',
 ]);
 
-interface InboxReturn {
-  href: string;
-  id: string;
-  marker: string;
-  link: string;
-  top: number;
-  start: number;
-  expanded: string[];
-  filtersOpen: boolean;
-}
-
-const returnRows = new WeakMap<ConsoleReadCache, InboxReturn>();
-
 function inboxKey(filters: InboxFilters): ConsoleQuery {
   return {
     resource: 'console.inbox',
@@ -283,12 +274,9 @@ interface ResultLine extends Omit<DecidedLine, 'href'> {
   href?: string;
   undo?: () => Promise<void>;
   after: string | null;
-  /** The height of the row it replaces, so the rows below stay put. */
-  height?: number;
+  group: string;
 }
 
-/** Confirmations of the person's own decisions kept in the list at once. */
-const DECIDED_LINES = 20;
 /** The advisory rows somebody hid. None of them offers a decision. */
 const DISMISSED = { resource: 'console.inbox.dismissed' } as const;
 const DECISION_GROUP = 'Needs your decision';
@@ -522,9 +510,8 @@ function rowMeta(row: InboxRow): unknown {
   if (row.evidence.for_others === true) return nothing;
   const left = timeLeft(row.deadline);
   // The second line of a request says it already.
-  if (left && (row.kind === 'approvals' || row.kind === 'questions'))
-    return nothing;
-  if (left) return html`<span class="when">${left}</span>`;
+  if (left && row.kind !== 'approvals' && row.kind !== 'questions')
+    return html`<span class="when">${left}</span>`;
   if (row.kind === 'discoveries') {
     const { at, text, title } = happened(row);
     return at
@@ -650,16 +637,13 @@ export class InboxView extends LitElement {
   private transitioned = false;
   private markedFresh = false;
   private returning = false;
+  private returnTarget?: InboxReturn;
   private returnAbort?: AbortController;
   private dismissedRead?: AbortController;
-  @state() private firstVisible = 0;
-  @state() private lastVisible = 18;
   private frame = 0;
   private observer = new ResizeObserver(() => this.scheduleWindow());
-  private heights = new Map<string, number>();
   private scroller?: HTMLElement;
   private shellRoot?: ShadowRoot;
-  private estimate = 56;
 
   private scrolled = false;
   private onScroll = (): void => {
@@ -685,14 +669,18 @@ export class InboxView extends LitElement {
       return;
     const active = this.shadowRoot?.activeElement?.closest('article');
     const leaving = pager.rows.slice(start, start + CONSOLE_PAGE_SIZE);
-    if (active && leaving.some((row) => row.id === active.dataset.id)) return;
+    if (
+      leaving.some(
+        (row) => this.sending.has(row.id) || row.id === active?.dataset.id
+      )
+    )
+      return;
     const anchor = this.renderRoot.querySelector<HTMLElement>(
       `article[data-id="${CSS.escape(pager.rows[start + first]?.id ?? '')}"]`
     );
     if (!anchor) return;
     const top = anchor.getBoundingClientRect().top;
     this.windowStart += CONSOLE_PAGE_SIZE;
-    this.includeRow(first - CONSOLE_PAGE_SIZE);
     await this.updateComplete;
     if (anchor.isConnected)
       (this.scroller ?? window).scrollBy(
@@ -761,29 +749,20 @@ export class InboxView extends LitElement {
       const list = this.renderRoot.querySelector<HTMLElement>('.list');
       if (!list || !this.pager) return;
       const viewport = this.scroller?.getBoundingClientRect();
-      const top = (viewport?.top ?? 0) - list.getBoundingClientRect().top;
-      const bottom = top + (viewport?.height ?? window.innerHeight);
-      for (const row of list.querySelectorAll<HTMLElement>('article')) {
-        const height = row.offsetHeight;
-        if (!height || !row.dataset.id) continue;
-        this.heights.set(row.dataset.id, height);
-        if (!this.expanded.has(row.dataset.id)) this.estimate = height;
-      }
-      const rows = this.pager.rows.slice(
-        this.windowStart,
-        this.windowStart + 2 * CONSOLE_PAGE_SIZE
+      if (!this.scrolled) return;
+      const bottom = viewport?.bottom ?? window.innerHeight;
+      const top = viewport?.top ?? 0;
+      // The DOM is already bounded to two pages. Measure actual layout, including
+      // everything between articles, only to decide when to fetch another page.
+      const articles = [...list.querySelectorAll('article[data-id]')];
+      const first = articles.findIndex(
+        (article) => article.getBoundingClientRect().bottom > top
       );
-      let offset = 0,
-        first = 0,
-        last = 0;
-      for (const row of rows) {
-        if (offset < bottom) last++;
-        offset += this.heights.get(row.id) ?? this.estimate;
-        if (offset < top) first++;
-      }
-      this.firstVisible = Math.max(0, first - 4);
-      this.lastVisible = last + 4;
-      if (this.scrolled && first > 0 && last + 3 >= rows.length)
+      if (
+        first > 0 &&
+        articles[Math.max(0, articles.length - 4)].getBoundingClientRect()
+          .top <= bottom
+      )
         void this.extendWindow(this.pager, first);
       this.scrolled = false;
     });
@@ -823,6 +802,28 @@ export class InboxView extends LitElement {
          the frame puts under it on the other pages. */
       .page-tabs.page-tabs.page-tabs {
         margin: 0 0 16px;
+      }
+      /* Leave room for counts when a queue empties or refreshes. */
+      .tabs.page-tabs a:nth-child(-n + 3) {
+        min-width: 13ch;
+      }
+      .tabs.page-tabs a:nth-child(2) {
+        min-width: 17ch;
+      }
+      @media (max-width: 600px) {
+        .tabs.page-tabs.page-tabs {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          height: auto;
+          gap: 0 8px;
+        }
+        .tabs.page-tabs.page-tabs a {
+          min-width: 0;
+          height: auto;
+          min-height: 44px;
+          white-space: normal;
+          overflow-wrap: anywhere;
+        }
       }
       /* At 400% zoom, or on a phone held sideways, the bar would hide the
          title of the request below it. */
@@ -1039,17 +1040,21 @@ export class InboxView extends LitElement {
         border-radius: var(--sl-border-radius-large);
         padding: var(--sl-spacing-x-small) var(--sl-spacing-large);
       }
-      /* The reduced-motion rule supplies a tiny duration even to elements
-         with no authored transition. Spacer heights must settle in this layout. */
-      .list > div[aria-hidden='true'] {
-        transition-property: none;
-      }
       .answer {
         margin-inline-end: var(--sl-spacing-x-small);
       }
+      .decided-line span {
+        min-width: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .decided-line a,
+      .decided-line sl-button {
+        flex: none;
+      }
       .decided-line {
         display: flex;
-        flex-wrap: wrap;
         align-items: center;
         gap: 0 var(--sl-spacing-small);
         padding: var(--sl-spacing-x-small) 0;
@@ -1362,7 +1367,7 @@ export class InboxView extends LitElement {
           inline-size: 100%;
         }
         .count {
-          flex-basis: 100%;
+          min-inline-size: 0;
         }
         .bulk .hint {
           display: none;
@@ -1510,8 +1515,13 @@ export class InboxView extends LitElement {
     this.cleanup.push(() =>
       window.removeEventListener('keydown', this.onPageKey)
     );
-    const saved = returnRows.get(this.cache);
-    this.returning = !!saved && saved.marker === history.state?.inboxReturn;
+    const saved = inboxOrigins.get(this.cache);
+    this.returning =
+      !!saved &&
+      (saved.marker === history.state?.inboxReturn ||
+        saved.href === location.pathname + location.search);
+    this.returnTarget = this.returning ? saved : undefined;
+    inboxOrigins.delete(this.cache);
     if (this.returning) {
       // A slow cache miss must not undo newer keyboard, touch or scroll intent.
       const controller = (this.returnAbort = new AbortController());
@@ -1537,7 +1547,9 @@ export class InboxView extends LitElement {
         this.counts = undefined;
         this.dismissed = [];
         this.selected = new Map();
-        this.decided = [];
+        this.resetReceipts();
+        this.completed.clear();
+        this.sending.clear();
         this.permissions = undefined;
         this.setFinding(undefined);
         this.expanded = new Set();
@@ -1607,6 +1619,9 @@ export class InboxView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.resetReceipts();
+    this.completed.clear();
+    this.sending.clear();
     this.confirmation?.abort();
     for (const release of this.cleanup.splice(0)) release();
     this.pager?.disconnect();
@@ -1875,6 +1890,9 @@ export class InboxView extends LitElement {
       !!next.routed === !!this.filters.routed &&
       !!next.others === !!this.filters.others &&
       next.group === this.filters.group;
+    const compatible =
+      inboxCountKey(this.filters).filters.params ===
+      inboxCountKey(next).filters.params;
     this.filters = next;
     if (push) {
       this.lastLinked = null;
@@ -1885,20 +1903,21 @@ export class InboxView extends LitElement {
         history.pushState(history.state, '', href);
     }
     if (same || this.cache?.disposed) return;
-    this.decided = [];
+    this.resetReceipts();
+    this.sending.clear();
     this.newer = 0;
     this.pager?.disconnect();
     this.dismissedRead?.abort();
-    this.counts = cachedInboxCounts(next, this.cache!);
+    this.counts =
+      compatible && this.counts
+        ? this.counts
+        : cachedInboxCounts(next, this.cache!);
     this.countFailed = false;
     this.expanded = new Set();
     this.selected = new Map();
     this.bulkResult = '';
     this.windowStart = 0;
     this.resetReview();
-    this.heights.clear();
-    this.firstVisible = 0;
-    this.lastVisible = 18;
     this.openedFor = '';
     this.pager = new ConsolePager(
       this.cache!,
@@ -1937,13 +1956,18 @@ export class InboxView extends LitElement {
     const article = path.find(
       (el) => el instanceof HTMLElement && el.tagName === 'ARTICLE'
     ) as HTMLElement | undefined;
-    const id = article?.dataset.id;
+    const id =
+      article?.dataset.id ??
+      path.find(
+        (el): el is HTMLElement =>
+          el instanceof HTMLElement && !!el.dataset.decided
+      )?.dataset.decided;
     if (id) {
       // Popstate may mount the cached page before the shell sees the traversal.
       // Keep the row identity in memory and only an opaque marker in history.
       const marker = randomUuid();
       history.replaceState({ ...history.state, inboxReturn: marker }, '');
-      returnRows.set(this.cache, {
+      inboxOrigins.set(this.cache, {
         href: inboxHref(this.filters),
         id,
         marker,
@@ -1960,8 +1984,16 @@ export class InboxView extends LitElement {
     const pager = this.pager;
     if (!pager) return;
     this.loadFinding();
+    if (this.filters.state === 'waiting' && this.completed.size)
+      pager.rows = pager.rows.filter(
+        (row) => this.completed.get(row.id) !== row.revision
+      );
     for (const row of pager.rows)
-      if (row.state === 'waiting' && pager.isKept(row.id))
+      if (
+        row.state === 'waiting' &&
+        !this.sending.has(row.id) &&
+        pager.isKept(row.id)
+      )
         void this.settledElsewhere(pager, row);
     const order = pager.rows.map((row) => row.id).join();
     if (order !== this.order) {
@@ -1975,7 +2007,7 @@ export class InboxView extends LitElement {
     if (pager.ready && this.openedFor !== key && pager.rows.length) {
       const saved =
         this.returning && !this.returnAbort?.signal.aborted && this.cache
-          ? returnRows.get(this.cache)
+          ? this.returnTarget
           : undefined;
       const back = saved?.href === key ? saved : undefined;
       const linked = back?.id ?? this.lastLinked;
@@ -2000,7 +2032,6 @@ export class InboxView extends LitElement {
             index < back.start + 2 * CONSOLE_PAGE_SIZE
               ? back.start
               : Math.floor(index / CONSOLE_PAGE_SIZE) * CONSOLE_PAGE_SIZE;
-          this.includeRow(index - this.windowStart);
           requestAnimationFrame(() => {
             if (
               !this.isConnected ||
@@ -2144,6 +2175,8 @@ export class InboxView extends LitElement {
       );
       if (controller.signal.aborted || this.cache?.disposed) return;
       this.counts = counts;
+      for (const row of this.pager?.rows ?? [])
+        if (this.sending.has(row.id)) this.adjustCounts(row, -1);
       this.countFailed = false;
     } catch {
       if (!controller.signal.aborted) this.countFailed = true;
@@ -2194,14 +2227,23 @@ export class InboxView extends LitElement {
 
   /** One row is open at a time; the row pressed stays under the pointer. */
   private toggle(row: InboxRow): void {
+    if (this.sending.has(row.id)) return;
     const opening = !this.expanded.has(row.id);
-    for (const id of this.expanded) this.heights.delete(id);
-    this.heights.delete(row.id);
+    if (opening) {
+      const actions = this.renderRoot.querySelector(
+        `article[data-id="${CSS.escape(row.id)}"] .line > :is(.acts,inbox-decision,inbox-extension-step,.open-row)`
+      );
+      if (actions)
+        this.actionWidths.set(row.id, actions.getBoundingClientRect().width);
+    }
     const control = this.renderRoot.querySelector<HTMLElement>(
       `article[data-id="${CSS.escape(row.id)}"] .row`
     );
     const top = control?.getBoundingClientRect().top;
-    this.expanded = new Set(opening ? [row.id] : []);
+    this.expanded = new Set([
+      ...Array.from(this.expanded).filter((id) => this.sending.has(id)),
+      ...(opening ? [row.id] : []),
+    ]);
     // Review next goes on from the row the person is reading.
     if (opening && row.eligible && this.filters.state === 'waiting')
       this.markReviewed(row.id);
@@ -2391,8 +2433,10 @@ export class InboxView extends LitElement {
     )
       this.windowStart =
         Math.floor(position / CONSOLE_PAGE_SIZE) * CONSOLE_PAGE_SIZE;
-    this.includeRow(position - this.windowStart);
-    this.expanded = new Set([target.id]);
+    this.expanded = new Set([
+      ...Array.from(this.expanded).filter((id) => this.sending.has(id)),
+      target.id,
+    ]);
     await this.updateComplete;
     if (!live()) return;
     const article = this.renderRoot.querySelector<HTMLElement>(
@@ -2518,6 +2562,83 @@ export class InboxView extends LitElement {
       );
   }
 
+  private readonly completed = new Map<string, string>();
+  private readonly timers = new Map<string, number>();
+  private readonly sending = new Set<string>();
+
+  private resetReceipts(): void {
+    this.decided = [];
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+    this.dismissing.clear();
+    this.actionWidths.clear();
+  }
+
+  private onSending(
+    event: CustomEvent<{ row: InboxRow; pending: boolean }>
+  ): void {
+    const { row, pending } = event.detail;
+    if (pending) {
+      if (this.sending.has(row.id)) return;
+      if (
+        (event.composedPath()[0] as HTMLElement).localName === 'inbox-dismiss'
+      ) {
+        this.dismissing.add(row.id);
+        const box = this.renderRoot.querySelector(
+          `article[data-id="${CSS.escape(row.id)}"] .acts`
+        );
+        if (box)
+          this.actionWidths.set(row.id, box.getBoundingClientRect().width);
+      }
+      this.sending.add(row.id);
+      this.adjustCounts(row, -1);
+    } else if (this.sending.delete(row.id) && !this.completed.has(row.id)) {
+      this.dismissing.delete(row.id);
+      this.adjustCounts(row, 1);
+    }
+    this.requestUpdate();
+  }
+
+  private adjustCounts(row: InboxRow, delta: number): void {
+    const c = this.counts;
+    if (!c || row.state !== 'waiting') return;
+    const change = (n: number) => Math.max(0, n + delta);
+    this.counts = {
+      ...c,
+      waiting: change(c.waiting),
+      by_kind: { ...c.by_kind, [row.kind]: change(c.by_kind[row.kind] ?? 0) },
+      decisions:
+        c.decisions !== undefined && DECISION_KINDS.has(row.kind)
+          ? change(c.decisions)
+          : c.decisions,
+      routed_to_me:
+        c.routed_to_me !== undefined &&
+        (this.filters.routed || row.evidence.routed_to_me === true)
+          ? change(c.routed_to_me)
+          : c.routed_to_me,
+    };
+  }
+
+  /** Keep completed versions out of keyboard, selection and refresh paths alike. */
+  private removeCompleted(rows: readonly InboxRow[]): void {
+    for (const row of rows) {
+      if (!this.sending.has(row.id)) this.adjustCounts(row, -1);
+      this.completed.set(row.id, row.revision);
+      this.sending.delete(row.id);
+      this.dismissing.delete(row.id);
+      this.actionWidths.delete(row.id);
+      this.expanded.delete(row.id);
+      this.selected.delete(row.id);
+    }
+    if (this.pager) {
+      this.pager.rows = this.pager.rows.filter(
+        (row) => this.completed.get(row.id) !== row.revision
+      );
+      this.order = this.pager.rows.map((row) => row.id).join();
+    }
+    this.requestUpdate();
+  }
+
   /** Say what was decided once the row itself has left the list. */
   private keepLine(
     detail?: Pick<InboxDecidedDetail, 'id' | 'text'> &
@@ -2527,9 +2648,38 @@ export class InboxView extends LitElement {
     const at = detail ? rows.findIndex((row) => row.id === detail.id) : -1;
     if (!detail?.text || at < 0) return;
     const after = rows[at - 1]?.id ?? null;
-    const height = this.renderRoot
-      .querySelector(`article[data-id="${CSS.escape(detail.id)}"] .line`)
-      ?.getBoundingClientRect().height;
+    const row = rows[at];
+    this.removeCompleted([row]);
+    const expire = (): void => {
+      const line = this.renderRoot.querySelector<HTMLElement>(
+        `[data-decided="${CSS.escape(row.id)}"]`
+      );
+      const anchors = this.renderRoot.querySelectorAll(
+        'article:hover,article .body:focus-within,.decided-line:focus-within,.decided-line:hover'
+      );
+      if (
+        line &&
+        [...anchors].some(
+          (anchor) =>
+            line === anchor ||
+            !!(
+              line.compareDocumentPosition(anchor) &
+              Node.DOCUMENT_POSITION_FOLLOWING
+            )
+        )
+      ) {
+        this.timers.set(row.id, window.setTimeout(expire, 250));
+        return;
+      }
+      this.timers.delete(row.id);
+      this.decided = this.decided.filter((item) => item.id !== row.id);
+      this.movedAt = performance.now();
+    };
+    clearTimeout(this.timers.get(row.id));
+    this.timers.set(
+      row.id,
+      window.setTimeout(expire, detail.undo ? 10000 : 4000)
+    );
     this.decided = [
       // A line that followed this row now follows the one before it.
       ...this.decided
@@ -2542,28 +2692,30 @@ export class InboxView extends LitElement {
         linkLabel: detail.linkLabel,
         undo: detail.undo,
         receipt: detail.receipt,
+        group: groupTitle(row),
         after,
-        height,
       },
-    ].slice(-DECIDED_LINES);
+    ];
   }
 
-  private renderDecided(after: string | null): unknown {
+  private renderDecided(after: string | null, beforeHeading = false): unknown {
     const rows = this.pager?.rows ?? [];
     return this.decided
       .filter(
         (line) =>
+          beforeHeading ===
+            (after === null &&
+              !!rows.length &&
+              line.group !== groupTitle(rows[0])) &&
           !rows.some((row) => row.id === line.id) &&
           (line.after === after ||
-            (after === null && !rows.some((row) => row.id === line.after)))
+            (after === (rows[rows.length - 1]?.id ?? null) &&
+              line.after !== null &&
+              !rows.some((row) => row.id === line.after)))
       )
       .map(
         (line) =>
-          html`<div
-            class="decided-line"
-            data-decided=${line.id}
-            style=${line.height ? `min-height:${line.height}px` : nothing}
-          >
+          html`<div class="decided-line" data-decided=${line.id}>
             <span role="status">${line.text}</span>
             ${line.href ? html`<a href=${line.href}>${line.linkLabel ?? 'Open case'}</a>` : nothing}
             ${
@@ -2584,19 +2736,14 @@ export class InboxView extends LitElement {
     this.notice = '';
     const article = (event.composedPath()[0] as HTMLElement).closest('article');
     const active = this.shadowRoot?.activeElement ?? null;
+    const next = event.detail?.id ? this.neighbour(event.detail.id) : undefined;
     this.keepLine(event.detail);
     // The pressed button is gone, or the confirm dialog took focus with it.
     // Go on from the next row itself, never from its Approve. A person who
     // has moved on to something else stays there.
     const decided = event.detail?.id ?? article?.dataset.id;
     if (decided && (article?.contains(active) || this.focusNowhere()))
-      void this.focusAfter(decided);
-    // Keep the decided row in place with its readback until the next read.
-    void this.loadCounts();
-    window.setTimeout(() => {
-      this.cache?.invalidate('console.inbox');
-      void this.pager?.refresh();
-    }, 1500);
+      void this.focusAfter(decided, next);
   }
 
   /** Approve or Deny was pressed on an extension or on a group of them. */
@@ -2738,6 +2885,7 @@ export class InboxView extends LitElement {
     try {
       await line.undo();
       if (this.cache?.disposed || !this.isConnected) return;
+      this.completed.delete(line.id);
       this.decided = this.decided.filter((item) => item.id !== line.id);
       this.cache?.invalidate('console.home.inbox');
       window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
@@ -2847,7 +2995,7 @@ export class InboxView extends LitElement {
     }
     if (event.repeat) return;
     const row = index < 0 ? rows.find(selectable) : rows[index];
-    if (!row || !selectable(row)) return;
+    if (!row || this.sending.has(row.id) || !selectable(row)) return;
     event.preventDefault();
     if (!focused) void this.focusRow(row.id);
     this.toggleSelected(row);
@@ -2869,7 +3017,6 @@ export class InboxView extends LitElement {
       )
         this.windowStart =
           Math.floor(position / CONSOLE_PAGE_SIZE) * CONSOLE_PAGE_SIZE;
-      this.includeRow(position - this.windowStart);
       await this.updateComplete;
       row = find();
     }
@@ -2898,12 +3045,12 @@ export class InboxView extends LitElement {
     );
   }
 
-  private async focusAfter(id: string): Promise<void> {
+  private async focusAfter(id: string, neighbour?: InboxRow): Promise<void> {
     const waited =
       document.documentElement.classList.contains('sl-scroll-lock');
     await this.dialogClosed();
     if (!this.isConnected || (waited && !this.focusNowhere())) return;
-    const next = this.neighbour(id);
+    const next = neighbour ?? this.neighbour(id);
     if (next && (await this.focusRow(next.id))) return;
     this.renderRoot
       .querySelector<HTMLElement>('h1')
@@ -2968,7 +3115,7 @@ export class InboxView extends LitElement {
     opener?: HTMLElement
   ): Promise<void> {
     // Selected before its own decision was pressed: that one is on its way.
-    rows = rows.filter((row) => !isHeld(row.id));
+    rows = rows.filter((row) => !isHeld(row.id) && !this.sending.has(row.id));
     if (!rows.length || this.bulkBusy) return;
     if (!bulkChoices(rows).includes(choice)) return;
     if (choice === 'dismiss') {
@@ -3052,8 +3199,10 @@ export class InboxView extends LitElement {
       }
     }
     this.bulkBusy = true;
+    const finish = this.beginBatch(sent);
     try {
       const asked = sent.filter((row) => row.kind === 'approvals');
+
       const [{ done, failed, lost }, versions] = await Promise.all([
         asked.length
           ? runBulk(asked, choice)
@@ -3063,22 +3212,22 @@ export class InboxView extends LitElement {
           approve
         ),
       ]);
+
       const moved: string[] = [];
       for (const { row, status, message = '' } of versions) {
         if (status === 'saved') done.push(row);
         else if (status === 'changed') moved.push(nameOf(row));
         else failed.push({ row, message });
       }
-      // Their part of the list says what was decided. Nothing stays open.
-      this.expanded = new Set(
-        [...this.expanded].filter((id) => !done.some((row) => row.id === id))
-      );
+
       // Kept above the page: these rows leave the list with the next read.
       for (const { row, status } of lost)
         void reportRefusal(row, approve, status);
       if (!this.isConnected || this.cache?.disposed) return;
       const verb = approve ? 'Approved' : 'Denied';
       const parts: string[] = [];
+      this.removeCompleted(done);
+
       if (done.length) parts.push(`${verb} ${done.length}.`);
       if (lost.length)
         parts.push(
@@ -3115,8 +3264,26 @@ export class InboxView extends LitElement {
         );
       if (done.length || lost.length || moved.length) this.onChanged();
     } finally {
+      finish();
       this.bulkBusy = false;
     }
+  }
+
+  /** Settle every optimistic change, including partial responses and disconnects. */
+  private beginBatch(rows: readonly InboxRow[]): () => void {
+    const pager = this.pager;
+    const finish = rows.map((row) => {
+      this.sending.add(row.id);
+      this.adjustCounts(row, -1);
+      return pendingDecision(undefined, row, false);
+    });
+    return () =>
+      rows.forEach((row, index) => {
+        const refused = this.completed.get(row.id) !== row.revision;
+        finish[index](refused);
+        if (this.pager === pager && this.sending.delete(row.id) && refused)
+          this.adjustCounts(row, 1);
+      });
   }
 
   /** Rows of a confirmed bulk approval that was not sent yet. */
@@ -3147,10 +3314,22 @@ export class InboxView extends LitElement {
       return;
     this.bulkBusy = true;
     this.bulkResult = '';
+    const finish = this.beginBatch(rows);
     try {
       const results = await dismissInboxItems(rows);
       if (!this.isConnected || this.cache?.disposed) return;
       this.bulkResult = dismissSummary(results);
+      for (const result of results) {
+        const row = rows.find((item) => item.id === result.id);
+        if (row && result.result === 'dismissed')
+          this.keepLine({
+            id: row.id,
+            text: `Dismissed: ${requestTitle(row)}`,
+            undo: result.can_restore
+              ? () => restoreAttentionItem(row.id).then(() => undefined)
+              : undefined,
+          });
+      }
       const kept = new Set(
         results
           .filter(({ result }) => result === 'forbidden')
@@ -3165,6 +3344,7 @@ export class InboxView extends LitElement {
         'Could not confirm all of them. The list is read again; check it before you try again.';
       this.selected = new Map();
     } finally {
+      finish();
       this.bulkBusy = false;
       if (this.isConnected && !this.cache?.disposed) {
         this.cache?.invalidate('console.home.inbox');
@@ -3511,7 +3691,7 @@ export class InboxView extends LitElement {
                     html`<sl-button
                       size="small"
                       variant=${choice === 'approve' ? 'success' : 'default'}
-                      ?loading=${this.bulkBusy}
+                      aria-busy=${this.bulkBusy}
                       ?disabled=${this.bulkBusy}
                       @click=${() => this.decideSelection(choice)}
                       >${{ dismiss: 'Dismiss', approve: 'Approve', deny: 'Deny' }[choice]}
@@ -3552,7 +3732,8 @@ export class InboxView extends LitElement {
 
   private renderFilters(): unknown {
     const pager = this.pager;
-    const shown = pager?.rows.length ?? 0;
+    const shown =
+      pager?.rows.filter((row) => !this.sending.has(row.id)).length ?? 0;
     const partial = this.counts?.partial && this.filters.state === 'waiting';
     const matched = this.counts
       ? matchedCount(this.counts, this.filters)
@@ -3713,11 +3894,6 @@ export class InboxView extends LitElement {
     }
   }
 
-  private includeRow(index: number): void {
-    this.firstVisible = Math.max(0, index - 4);
-    this.lastVisible = index + 14;
-  }
-
   /**
    * The heading above the first row of each group: requests for a decision,
    * then notices by kind. The server already orders the rows this way.
@@ -3764,13 +3940,25 @@ export class InboxView extends LitElement {
   private movedAt = -Infinity;
   private order = '';
 
-  /** What this person can do about a closed row, without opening it. */
-  /** Dismiss on every row that allows it, before the decision of the row. */
+  /** Reserve the measured action column when the form replaces its button. */
+  private readonly actionWidths = new Map<string, number>();
+  private readonly dismissing = new Set<string>();
+
   private renderActs(row: InboxRow, open: boolean): unknown {
-    const decision = open ? nothing : this.renderRowActions(row);
-    if (!row.can_dismiss) return decision;
-    return html`<div class="acts">
-      <inbox-dismiss .row=${row} .movedAt=${this.movedAt}></inbox-dismiss>
+    const sending = this.sending.has(row.id);
+    const dismissing = this.dismissing.has(row.id);
+    if (sending && this.bulkBusy)
+      return html`<span class="acts" role="status">Sending…</span>`;
+    const decision = open || dismissing ? nothing : this.renderRowActions(row);
+    if (!row.can_dismiss && (!open || !this.actionWidths.has(row.id)))
+      return decision;
+    const width = this.actionWidths.get(row.id);
+    const reserve =
+      (open || dismissing) && width
+        ? `width:${width}px;justify-content:flex-start`
+        : nothing;
+    return html`<div class="acts" style=${reserve}>
+      ${row.can_dismiss && (!sending || dismissing) ? html`<inbox-dismiss .row=${row} .movedAt=${this.movedAt}></inbox-dismiss>` : nothing}
       ${decision}
     </div>`;
   }
@@ -3798,6 +3986,7 @@ export class InboxView extends LitElement {
     const label = answerable ? 'Answer' : 'Review';
     return html`<sl-button
       class="open-row"
+      variant="primary"
       size="small"
       aria-label=${`${label}: ${requestTitle(row)}`}
       @click=${() => void this.openRow(row)}
@@ -3921,7 +4110,7 @@ export class InboxView extends LitElement {
     if (!group || alike.length < 2)
       // A group ends here, or this row would read as a part of it.
       return of(before).length > 1
-        ? html`<div class="alike"><h3>Others</h3></div>`
+        ? html`<div class="alike"><h3>${nameOf(rows[at])}</h3></div>`
         : nothing;
     // A held row already has its decision: the group takes only the others.
     const held = alike.every((row) => isHeld(row.id));
@@ -3966,6 +4155,21 @@ export class InboxView extends LitElement {
   private async openRow(row: InboxRow, reason = false): Promise<void> {
     if (!this.expanded.has(row.id)) this.toggle(row);
     await this.updateComplete;
+    if (row.kind === 'questions' && !reason) {
+      const host = this.renderRoot.querySelector(
+        `article[data-id="${CSS.escape(row.id)}"] .body inbox-worker, article[data-id="${CSS.escape(row.id)}"] .body inbox-decision`
+      ) as LitElement | null;
+      await host?.updateComplete;
+      const panel = host?.shadowRoot?.querySelector('question-answer-panel');
+      await panel?.updateComplete;
+      const input = (panel ?? host)?.shadowRoot?.querySelector<HTMLElement>(
+        'sl-textarea,sl-radio-group,sl-button'
+      );
+      if (input) {
+        input.focus();
+        return;
+      }
+    }
     if (reason) {
       const body = this.renderRoot.querySelector<InboxDecision>(
         `article[data-id="${CSS.escape(row.id)}"] .body inbox-decision`
@@ -3983,17 +4187,6 @@ export class InboxView extends LitElement {
 
   private renderRow(row: InboxRow, index: number): unknown {
     const open = this.expanded.has(row.id);
-    // Keep active controls and in-progress forms mounted while scrolling.
-    if (
-      (index < this.firstVisible || index >= this.lastVisible) &&
-      !open &&
-      this.shadowRoot?.activeElement?.closest('article')?.dataset.id !== row.id
-    ) {
-      return html`<div
-        aria-hidden="true"
-        style=${'height:' + (this.heights.get(row.id) ?? this.estimate) + 'px'}
-      ></div>`;
-    }
     const bodyId = `body-${row.id}`;
     const pick = selectable(row);
     const picked = this.selected.has(row.id);
@@ -4055,7 +4248,7 @@ export class InboxView extends LitElement {
           @click=${() => this.toggle(row)}
         ></sl-icon>
       </div>
-      ${disclose(open, () => html`<div class=${this.selecting ? 'body picking' : 'body'} id=${bodyId}>${this.renderBody(row)}</div>`)}
+      ${disclose(open, () => html`<div class=${this.selecting ? 'body picking' : 'body'} id=${bodyId} ?inert=${this.dismissing.has(row.id)}>${this.renderBody(row)}</div>`)}
     </article>`;
   }
 
@@ -4094,7 +4287,6 @@ export class InboxView extends LitElement {
       0,
       target - (direction === 1 ? CONSOLE_PAGE_SIZE : 0)
     );
-    this.includeRow(target - this.windowStart);
     await this.updateComplete;
     const id = pager.rows[target]?.id;
     const row = id
@@ -4312,6 +4504,7 @@ export class InboxView extends LitElement {
         @click=${this.rememberLink}
         @keydown=${this.onKeydown}
         @focusin=${this.rememberRow}
+        @inbox-sending=${this.onSending}
         @inbox-decided=${this.onDecided}
         @inbox-undone=${this.onUndone}
         @inbox-extension-step=${this.onExtensionStep}
@@ -4320,12 +4513,12 @@ export class InboxView extends LitElement {
         @inbox-notice-dismiss=${this.onNoticeDismiss}
         @inbox-spend-alerts=${() => (this.spendAlerts = true)}
       >
-        ${start ? nothing : this.renderDecided(null)}
+        ${start ? nothing : this.renderDecided(null, true)}
         ${repeat(
           rows,
           (row) => row.id,
           (row, index) =>
-            html`${this.renderGroup(rows, index, start)}${this.renderChecks(start + index)}${this.renderAlike(start + index, index === 0)}${this.renderRow(row, index)}${this.renderDecided(row.id)}`
+            html`${this.renderGroup(rows, index, start)}${!index && !start ? this.renderDecided(null) : nothing}${this.renderChecks(start + index)}${this.renderAlike(start + index, index === 0)}${this.renderRow(row, index)}${this.renderDecided(row.id)}`
         )}
       </div>
       ${more ? nothing : this.renderOthers()}

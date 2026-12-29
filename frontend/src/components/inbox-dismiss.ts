@@ -8,7 +8,7 @@ import {
   isRequestRow,
   undoDismissal,
 } from '../console-inbox-dismiss';
-import type { InboxRow } from '../console-inbox-item';
+import { pendingDecision, type InboxRow } from '../console-inbox-item';
 import { isHeld, onHeld } from '../approval-hold';
 import { deliberatePressesOnly } from '../utils/deliberate-press';
 import { requestTitle, type InboxDecidedDetail } from './inbox-decision';
@@ -53,6 +53,12 @@ export class InboxDismiss extends LitElement {
       display: inline-block;
       flex: none;
     }
+    sl-button::part(base) {
+      color: var(--console-meta-color);
+    }
+    sl-button:hover::part(base) {
+      color: var(--sl-color-neutral-900);
+    }
     [role='alert'] {
       max-width: 18rem;
       font-size: var(--console-text-meta);
@@ -73,11 +79,16 @@ export class InboxDismiss extends LitElement {
       this.message = 'The list moved. Press Dismiss again.';
       return;
     }
+    this.setAttribute('aria-busy', 'true');
+    const settle = pendingDecision(this, row, false);
     this.busy = true;
     this.message = '';
     try {
       const [outcome] = await dismissInboxItems([row]);
-      const text = dismissalText(outcome);
+      const text =
+        outcome.result === 'dismissed'
+          ? `Dismissed: ${requestTitle(row)}`
+          : dismissalText(outcome);
       const gone = ['dismissed', 'already_decided', 'not_found'];
       if (gone.includes(outcome.result) && this.isConnected)
         this.dispatchEvent(
@@ -98,14 +109,17 @@ export class InboxDismiss extends LitElement {
           })
         );
       else this.message = text;
+      settle(!gone.includes(outcome.result));
       inboxClosed();
     } catch (error) {
+      settle(true);
       const status = (error as { status?: number }).status;
       this.message =
         status !== undefined && status < 500
           ? 'You may not dismiss this item.'
           : 'Could not confirm it. Check the Inbox before you try again.';
     } finally {
+      this.removeAttribute('aria-busy');
       this.busy = false;
     }
   }
@@ -119,10 +133,10 @@ export class InboxDismiss extends LitElement {
         data-dismiss
         title="Closes it without a decision. Nothing is started."
         aria-label=${`Dismiss: ${requestTitle(row)}`}
-        ?loading=${this.busy}
+        aria-busy=${this.busy}
         ?disabled=${this.busy}
         @click=${() => void this.dismiss()}
-        >Dismiss</sl-button
+        >${this.busy ? 'Dismissing…' : 'Dismiss'}</sl-button
       >${this.message ? html`<div role="alert">${this.message}</div>` : nothing}`;
   }
 }

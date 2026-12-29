@@ -593,6 +593,8 @@ def test_flow_failure_names_the_newest_run(
     newest = fail(db_session, target, "budget_exceeded")
     fail(db_session, target, "timeout", ago=timedelta(minutes=1))
     row = rows(db_session, test_user, f"failure:{target.id}:limit_unknown")[0]
+    once = rows(db_session, test_user, f"failure:{target.id}:timeout")[0]
+    assert once["title"].endswith("failed once")
     assert row["evidence"]["execution_id"] == str(newest.id)
     assert row["evidence"]["can_edit_limits"] is True
     assert row["evidence"]["first_at"] < row["evidence"]["newest_at"]

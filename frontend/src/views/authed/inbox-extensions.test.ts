@@ -328,6 +328,21 @@ describe('extensions in the Inbox', () => {
     await waitUntil(() => writes.length === 1);
   });
 
+  it('labels single extensions after a group without ambiguous Others headings', async () => {
+    rows = [
+      alike(1),
+      alike(2),
+      extensionRow(3),
+      extensionRow(4, { changed_at: null }),
+    ];
+    const view = await mount();
+    expect(root(view).querySelector('.list')!.textContent).not.to.contain(
+      'Others'
+    );
+    expect(article(view, 4).querySelector('.when')!.textContent).to.contain(
+      'ago'
+    );
+  });
   it('decides a group after a confirmation that lists each item', async () => {
     rows = [
       alike(1),

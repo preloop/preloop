@@ -330,7 +330,7 @@ def _where(
         _line(spawn.task, 80),
         f"under {name}" if name else "",
     ]
-    return " · ".join(part for part in parts if part)
+    return " · ".join(dict.fromkeys(part for part in parts if part))
 
 
 def _settled(
