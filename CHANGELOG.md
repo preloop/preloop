@@ -836,6 +836,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a 4xx status is logged as a warning. The caller gets the same text, and a
   5xx or an unexpected exception is still reported as an error.
 
+- **Session list on accounts with many receipts.** On an account that has a
+  built-in agent, every read of `GET /api/v1/runtime-sessions` went through all
+  the account's receipts four times to leave out that agent's own sessions, and
+  could reach the statement timeout. It now starts from the agent's few runs.
+  The same sessions are listed. Apply the `run_principal_idx` migration.
+
 - Connecting an app shows example calls and Test a call only when a tool set applies.
 
 - Sensitive data in percent-encoded text is found. An address in a link, such as
