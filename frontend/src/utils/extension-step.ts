@@ -7,6 +7,7 @@ import type { Selection } from '../components/extension-evidence';
 import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { agentKindLabel } from './agent-kinds';
+import type { RiskCheck } from './extension-risk';
 import { formatLocalDateTime, formatRelativeTime } from './date';
 
 /** How much of a version the console can show. */
@@ -58,6 +59,7 @@ export interface DiscoveryEvidence {
   baseline_hash?: string | null;
   baseline_text?: boolean;
   text?: VersionText;
+  check?: RiskCheck;
   group?: AlikeGroup;
 }
 

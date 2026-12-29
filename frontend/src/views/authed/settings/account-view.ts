@@ -7,6 +7,7 @@ import { REST_API_PREFIX } from '../../../api-path';
 import '../../../components/runner-policy-settings';
 import '../../../components/sso-settings';
 import '../../../components/extension-content-setting';
+import '../../../components/extension-risk-setting';
 import '@shoelace-style/shoelace/dist/components/tab-group/tab-group.js';
 import '@shoelace-style/shoelace/dist/components/tab/tab.js';
 import '@shoelace-style/shoelace/dist/components/tab-panel/tab-panel.js';
@@ -326,7 +327,11 @@ export class AccountView extends LitElement {
    */
   private _scrollToLinkedSection(): void {
     const hash = window.location.hash;
-    if (hash !== '#session-artifact-storage' && hash !== '#extension-content')
+    if (
+      hash !== '#session-artifact-storage' &&
+      hash !== '#extension-content' &&
+      hash !== '#extension-risk'
+    )
       return;
     void this.updateComplete.then(() => {
       this.renderRoot.querySelector(hash)?.scrollIntoView({ block: 'start' });
@@ -604,6 +609,7 @@ export class AccountView extends LitElement {
       <extension-content-setting
         id="extension-content"
       ></extension-content-setting>
+      <extension-risk-setting id="extension-risk"></extension-risk-setting>
     `;
   }
 

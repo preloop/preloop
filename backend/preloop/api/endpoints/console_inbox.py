@@ -281,6 +281,7 @@ def read_inbox(
     limit: int = Query(50, ge=1, le=50),
     routed: Literal["me", "others"] | None = None,
     group: Literal["requests", "problems", "earlier"] | None = None,
+    clear: bool = False,
     user: models.User = Depends(get_current_active_user),
     _operator: UUID | None = Depends(reader_id),
     db: Session = Depends(get_db_session),
@@ -294,6 +295,8 @@ def read_inbox(
     problems, or what needs nobody any more (``earlier``). A settled item is
     in no other group. A search for its exact id finds it in any group.
     ``q`` also matches the exact id of a request (``approval:<id>``).
+    ``clear`` keeps only waiting skills and extensions whose whole text was
+    checked without finding a risk.
     """
     _check_search(q)
     try:
@@ -314,6 +317,7 @@ def read_inbox(
             routed_to_me=routed == "me",
             for_others=routed == "others",
             group=group,
+            clear=clear,
         )
     except ValueError as error:
         raise HTTPException(422, str(error)) from error

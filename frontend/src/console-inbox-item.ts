@@ -218,6 +218,8 @@ export interface InboxFilters {
   others?: boolean;
   /** The place on the Inbox. A read without one returns every kind. */
   group?: InboxGroup;
+  /** Only extensions a model read in full without finding a risk. */
+  clear?: boolean;
 }
 
 /** What a person must decide, and what went wrong. */
@@ -449,6 +451,7 @@ function query(
     params.set('routed', 'me');
   else if (filters.group && !filters.kind && filters.state === 'waiting')
     params.set('group', filters.group);
+  if (filters.clear) params.set('clear', 'true');
   return params.toString();
 }
 

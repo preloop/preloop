@@ -1,5 +1,7 @@
 import type { InboxRow } from '../console-inbox-item';
 import type { ExtensionContent } from '../extension-content-api';
+import type { RiskOverview } from '../extension-risk-api';
+import type { RiskCheck } from '../utils/extension-risk';
 import type { DiscoveryEvidence } from '../utils/extension-step';
 
 export const hashOf = (n: number): string =>
@@ -118,6 +120,61 @@ export function reviewOf(
     files: [],
     devices: [],
     decidable: true,
+    ...change,
+  };
+}
+
+/** The result of a check as the list carries it. Without changes: no risk. */
+export function riskCheck(change: Partial<RiskCheck> = {}): RiskCheck {
+  const done = {
+    status: 'done',
+    risk: 'none',
+    coverage: 'full',
+    categories: [],
+    model: 'Example model',
+    checked_at: '2026-01-04T10:00:00Z',
+    failure: null,
+    ...change,
+  } as Omit<RiskCheck, 'clear'>;
+  return {
+    clear:
+      done.status === 'done' &&
+      done.risk === 'none' &&
+      done.coverage === 'full',
+    ...done,
+  };
+}
+
+/** What is left to check, with nothing checked unless `counts` says so. */
+export function riskOverview(
+  counts: Partial<RiskOverview['counts']> = {},
+  change: Partial<RiskOverview> = {}
+): RiskOverview {
+  const all = {
+    unchecked: 0,
+    checking: 0,
+    clear: 0,
+    look: 0,
+    high: 0,
+    partial: 0,
+    failed: 0,
+    unreadable: 0,
+    no_version: 0,
+    ...counts,
+  };
+  return {
+    auto_check: false,
+    can_change_auto: true,
+    model_id: 'model-1',
+    model_name: 'Example model',
+    included_model: false,
+    counts: all,
+    to_check: all.unchecked + all.failed,
+    input_tokens: 118_000,
+    output_tokens: 6_000,
+    cost_usd: 0.12,
+    problem: null,
+    last_failure: null,
     ...change,
   };
 }

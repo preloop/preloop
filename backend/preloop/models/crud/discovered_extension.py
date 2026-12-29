@@ -341,6 +341,23 @@ class CRUDDiscoveredExtension:
             else "partial"
         )
 
+    def name_for_content(
+        self, db: Session, *, account_id: UUID, extension_kind: str, content_hash: str
+    ) -> str:
+        """Name the newest report of one version, or an empty string."""
+        model = models.DiscoveredExtension
+        row = db.execute(
+            select(model.extension_id, model.details)
+            .where(
+                model.account_id == account_id,
+                model.extension_kind == extension_kind,
+                model.content_hash == content_hash,
+            )
+            .order_by(model.last_seen_at.desc(), model.id)
+            .limit(1)
+        ).first()
+        return str((row.details or {}).get("name") or row.extension_id) if row else ""
+
     def count_for_account(self, db: Session, *, account_id: UUID) -> int:
         """Count distinct present extension identities without loading inventory."""
         model = models.DiscoveredExtension

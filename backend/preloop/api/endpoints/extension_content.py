@@ -19,7 +19,7 @@ file name. Validation errors are replaced by a fixed body for that reason.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated, Any, Callable, Coroutine
+from typing import Annotated, Any, Callable, Coroutine, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.common import get_account_for_user
+from preloop.api.deps import get_budget_enforcer
 from preloop.api.endpoints.agent_discovery import (
     REPORT_PERMISSION,
     _require_report_access,
@@ -57,11 +58,14 @@ from preloop.schemas.extension_content import (
     ExtensionContentSettingsUpdate,
 )
 from preloop.services import extension_content as policy
+from preloop.services import extension_risk_jobs as risk_jobs
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
 CONTENT_DISABLED = "extension_content_disabled"
 READ_PERMISSION = "manage_agents"
 SETTINGS_PERMISSION = "manage_policies"
+
+Result = TypeVar("Result")
 
 
 class ContentRoute(APIRoute):
@@ -138,6 +142,19 @@ def _require_collector_access(
     )
 
 
+def _then_check(
+    result: Result, account: models.Account, budget_enforcer: Any
+) -> Result:
+    """Check new text for risks after the answer, when the account asked for it.
+
+    The device's credential decides nothing here: the checks run as the person
+    who turned them on.
+    """
+    if risk_jobs.resolve(account.meta_data).auto_check:
+        risk_jobs.start(account.id, budget_enforcer, find_new=True)
+    return result
+
+
 def _retention_days(db: Session, account: models.Account) -> int:
     plan_days = longest_history_promise(
         account.subscription_history_retention_days,
@@ -153,6 +170,7 @@ def query_missing_content(
     account: Annotated[models.Account, Depends(get_account_for_user)],
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
+    budget_enforcer: Any = Depends(get_budget_enforcer),
 ) -> ContentQueryResponse:
     """Tell a collector whether to send content and which hashes are lacking.
 
@@ -161,7 +179,9 @@ def query_missing_content(
     sends nothing and can say why.
     """
     _require_collector_access(db, current_user, account, payload)
-    return query_collected_content(payload, account, db)
+    return _then_check(
+        query_collected_content(payload, account, db), account, budget_enforcer
+    )
 
 
 def query_collected_content(
@@ -208,6 +228,7 @@ def upload_content(
     account: Annotated[models.Account, Depends(get_account_for_user)],
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
+    budget_enforcer: Any = Depends(get_budget_enforcer),
 ) -> ContentUploadResponse:
     """Store redacted extension content for hashes the inventory reports.
 
@@ -215,7 +236,9 @@ def upload_content(
     reason code and the rest of the batch is still stored.
     """
     _require_collector_access(db, current_user, account, payload)
-    return store_collected_content(payload, account, db)
+    return _then_check(
+        store_collected_content(payload, account, db), account, budget_enforcer
+    )
 
 
 def store_collected_content(
@@ -322,6 +345,7 @@ def query_runner_content(
         Depends(_runner_content_context),
     ],
     db: Session = Depends(get_db_session),
+    budget_enforcer: Any = Depends(get_budget_enforcer),
 ) -> ContentQueryResponse:
     """Negotiate only hashes already reported by this runner's device."""
     runner, account, _ = context
@@ -340,7 +364,9 @@ def query_runner_content(
             ]
         }
     )
-    return query_collected_content(scoped, account, db)
+    return _then_check(
+        query_collected_content(scoped, account, db), account, budget_enforcer
+    )
 
 
 @runner_router.post(
@@ -353,6 +379,7 @@ def upload_runner_content(
         Depends(_runner_content_context),
     ],
     db: Session = Depends(get_db_session),
+    budget_enforcer: Any = Depends(get_budget_enforcer),
 ) -> ContentUploadResponse:
     """Accept content for the runner's device without any content read access."""
     runner, account, _ = context
@@ -360,7 +387,9 @@ def upload_runner_content(
         raise HTTPException(
             status_code=403, detail="Content must describe this runner's device"
         )
-    return store_collected_content(payload, account, db)
+    return _then_check(
+        store_collected_content(payload, account, db), account, budget_enforcer
+    )
 
 
 @router.get(
