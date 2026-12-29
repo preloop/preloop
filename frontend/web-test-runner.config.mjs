@@ -148,23 +148,25 @@ export default {
       retries: retryTests ? 1 : 0,
     },
   },
-  // Invalidate short-TTL API caches between tests (features/profile caches
-  // otherwise leak stubbed edition flags across cases).
+  // Load setup and the framework in one module graph. A separate setup script
+  // can arrive after the framework has already started running the tests.
   testRunnerHtml: (testFramework) => `
 <!DOCTYPE html>
 <html>
   <body>
-    ${retryTests ? `<script type="module">
+    <script type="module">
       import ${JSON.stringify(testFramework)};
+      import '/src/test-setup.ts';
+      ${retryTests ? `
       window.mocha.suite.afterEach(function () {
         const test = this.currentTest;
         if (test.state === 'passed' && test.currentRetry() > 0) {
           console.log('PRELOOP_CI_FLAKE', test.fullTitle());
         }
       });
-    </script>` : `<script type="module" src="${testFramework}"></script>`}
+      ` : ''}
+    </script>
     <script type="module">(${describeFailedValues})(window.Mocha);</script>
-    <script type="module" src="/src/test-setup.ts"></script>
   </body>
 </html>
 `,

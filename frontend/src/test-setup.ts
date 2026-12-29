@@ -4,10 +4,10 @@
  */
 import { invalidateApiCaches } from './api.js';
 
-beforeEach(() => {
+mocha.suite.beforeEach(() => {
   invalidateApiCaches();
 });
 
-afterEach(() => {
+mocha.suite.afterEach(() => {
   invalidateApiCaches();
 });
