@@ -641,7 +641,21 @@ def test_rest_outcomes_follow_published_method(
         assert [row["outcome"], preview["outcome"], review["proposed"]["outcome"]] == [
             expected
         ] * 3
+        replay = admin.post(
+            "/api/v1/policies/evaluate",
+            json={
+                "name": row["name"],
+                "server": "Example CRM",
+                "draft_rule": {"action": "allow", "condition_expression": "true"},
+                "draft_with_stored_rules": True,
+            },
+        )
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["decision"] == (
+            "deny" if expected == "blocked" else "allow"
+        )
         if expected == "blocked":
+            assert "Read-only" in replay.json()["description"]
             classic = admin.get("/api/v1/tools/summary", params={"q": name}).json()
             assert classic[0]["gateway_block"] == row["outcome_reason"]
             assert "Read-only" in row["outcome_reason"]
