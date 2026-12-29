@@ -1900,7 +1900,6 @@ export class RuleDirectory extends LitElement {
       </div>
       ${this.policyDialog()}
       ${this.kind === 'rules' && this.can('manage_agents') ? html`<discovery-rule-form summary .session=${this.session}></discovery-rule-form>` : nothing}
-      ${reviews}
       ${
         this.native && this.can('view_policies')
           ? html`<details @toggle=${this.toggleExceptions}>
@@ -1946,7 +1945,7 @@ export class RuleDirectory extends LitElement {
             </p>`
           : nothing
       }
-      ${this.toolbar()} ${this.madeOpen ? this.made() : nothing}
+      ${this.toolbar()} ${this.madeOpen ? this.made() : nothing} ${reviews}
       ${
         this.list
           ? keyed(

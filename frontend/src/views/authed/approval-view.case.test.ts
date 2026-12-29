@@ -1059,6 +1059,77 @@ describe('ApprovalView in the new console', () => {
     expect(diff.getBoundingClientRect().height).to.be.greaterThan(0);
   });
 
+  it('keeps the tool and large amounts beside a one-tap decision', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const tool_name =
+      'warehouse_process_international_customer_refund_requests';
+    const items = Array.from({ length: 8 }, (_, i) => ({
+      amount: i === 7 ? 4200 : 45,
+      description: 'Shipment '.repeat(60),
+    }));
+    stubFetch(
+      request({ tool_name, tool_args: { items } }),
+      caseOf({ tool_name })
+    );
+    const { view, frame } = await mount();
+    const root = view.shadowRoot!;
+    await waitUntil(() => root.querySelector('[data-testid="hidden-call"]'));
+    expect(text(root.querySelector('[data-material]'))).to.include('8 items');
+    expect(text(root.querySelector('[data-material]'))).to.include('4200');
+    expect(text(root.querySelector('[data-material]'))).to.include(tool_name);
+    expect(root.querySelector('sl-button.approve')).to.exist;
+    expect(frame.heading).to.include(tool_name);
+    const review = root.querySelector<HTMLElement>('.hidden-call button')!;
+    expect(text(review)).to.include('Review arguments');
+    const scroller = view.parentElement!;
+    scroller.style.cssText =
+      'width:390px;padding:16px;box-sizing:border-box;overflow-y:auto;height:844px';
+    await frame.updateComplete;
+    const approve = root
+      .querySelector('sl-button.approve')!
+      .getBoundingClientRect();
+    expect(approve.right).to.be.at.most(scroller.getBoundingClientRect().right);
+    expect(approve.top).to.be.at.least(
+      root.querySelector('[data-material]')!.getBoundingClientRect().bottom
+    );
+    review.click();
+    await waitUntil(() => !root.querySelector('[data-testid="hidden-call"]'));
+    expect(decisions).to.be.empty;
+    await setViewport({ width: 1440, height: 900 });
+  });
+
+  it('shows pickup and selected titles instead of an executed question', async () => {
+    stubFetch(
+      request({
+        is_question: true,
+        tool_name: 'ask_user',
+        status: 'approved',
+        question: 'Choose shipments',
+        execution_notice: 'The agent has not collected the answer yet.',
+        rule_context: { mcp_execution: 'poll' },
+        question_items: [{ id: 'one', title: 'North route' }],
+        structured_answer: { selected: ['one'] },
+      }),
+      caseOf({
+        status: 'approved',
+        receipt: {
+          state: 'received',
+          status: 'executed',
+          summary: null,
+          ran_at: new Date().toISOString(),
+        },
+      })
+    );
+    const { view, frame } = await mount();
+    expect(frame.note).to.include('awaiting pickup');
+    expect(view.shadowRoot!.querySelector('[slot=decision] .recorded-answer'))
+      .to.exist;
+    expect(text(frame.shadowRoot)).not.to.include('The call ran');
+    expect(text(view.shadowRoot!.querySelector('.recorded-answer'))).to.include(
+      'North route'
+    );
+  });
+
   it('says beside Approve how much of a long call is hidden', async () => {
     const lines = Array.from({ length: 400 }, (_, i) => `line ${i + 1}`);
     stubFetch(

@@ -520,6 +520,7 @@ export function inlineArguments(args: Record<string, unknown>): string | null {
 /** Who asked: the person and the agent they used, or the agent alone. */
 export function askedBy(evidence: ApprovalEvidence): string {
   const person = evidence.requester?.trim();
+  if (person && evidence.agent === 'An agent') return visibleLine(person);
   return visibleLine(
     person && !evidence.agent.includes(', signed in as ')
       ? `${person} via ${evidence.agent}`

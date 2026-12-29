@@ -1264,6 +1264,19 @@ def test_bulk_console_review(
     [review] = client.get(ROOT).json()
     assert len(review["diff"]["changes"]) == 2
     assert review["own_proposal"]
+    from preloop.models.crud import policy_proposal
+
+    assert (
+        policy_proposal.count_waiting(db_session, test_user.account_id, test_user.id)
+        == 0
+    )
+    assert (
+        policy_proposal.count_waiting(
+            db_session, test_user.account_id, policy_reviewer.id
+        )
+        == 1
+    )
+    assert client.get(ROOT + "?decidable=true").json() == []
     app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
     [role] = crud_user_role.get_user_roles(db_session, user_id=policy_reviewer.id)
     crud_user_role.remove_role(db_session, user_id=policy_reviewer.id, role_id=role.id)

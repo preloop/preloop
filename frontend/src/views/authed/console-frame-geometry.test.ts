@@ -288,7 +288,7 @@ describe('console navigation tree', () => {
 
 describe('console frame in the shell', () => {
   let fetchStub: sinon.SinonStub;
-  const policyPage = '/api/v1/policies/proposals?offset=0';
+  const policyPage = '/api/v1/policies/proposals?offset=0&decidable=true';
 
   beforeEach(async () => {
     quiet.ms = 0;

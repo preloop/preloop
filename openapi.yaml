@@ -49312,7 +49312,7 @@ paths:
       tags:
       - Policies
       summary: Current File
-      description: Read the redacted export and its baseline together.
+      description: Read a redacted policy or one editable section and its baseline.
       operationId: current_file_api_v1_policies_current_get
       security:
       - bearerAuth: []
@@ -49324,6 +49324,13 @@ paths:
           type: boolean
           default: false
           title: Defaults Only
+      - name: data_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Data Only
       responses:
         '200':
           description: Successful Response
@@ -50231,6 +50238,13 @@ paths:
             format: uuid
           - type: 'null'
           title: Proposal
+      - name: decidable
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Decidable
       - name: prefix
         in: query
         required: false

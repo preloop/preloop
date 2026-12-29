@@ -65,14 +65,14 @@ interface Impact {
 interface Receipt {
   id: string;
   account_id?: string;
-  owner_user_id?: string;
+  owner_user_id?: string | null;
   name: string;
   url?: string;
   transport?: string;
   tool_prefix?: string | null;
   status: string;
-  last_scan_at?: string;
-  connection_state?: ConnectionState;
+  last_scan_at?: string | null;
+  connection_state?: ConnectionState | null;
   member_connection_state?: ConnectionState | null;
   member_sign_in_error?: string | null;
   connection_mode?: 'per_member' | 'shared';
@@ -883,13 +883,29 @@ export class ConnectServer extends MCPServerForm {
         )
           this.reviewPreset?.(target, event.currentTarget as HTMLElement);
       }}
-      >Review read-only preset</sl-button
+      >${verified.tools.every((t) => !t.read_hint) && verified.tools.length === verified.count.total ? 'Review Ask for all' : 'Review read-only preset'}</sl-button
     >`;
   }
+  protected override restSaved(server: Receipt): boolean {
+    if (
+      this.server ||
+      !this.canList ||
+      !server?.last_scan_at ||
+      server.status !== 'active'
+    )
+      return false;
+    this.saved = server;
+    this.draft.finish();
+    this.go(3);
+    void this.verify(false);
+    return true;
+  }
+
   private get scanAllowed(): boolean {
     return (
       this.canScan &&
       !!this.saved &&
+      this.saved.transport !== 'rest-api' &&
       this.saved.status !== 'unknown' &&
       this.saved.status !== 'disabled' &&
       (this.saved.auth_type !== 'oauth' ||
@@ -1265,7 +1281,7 @@ export class ConnectServer extends MCPServerForm {
   render(): TemplateResult<1> {
     // Keep the verified state with only one focus trap and Escape handler.
     if (this.reviewing) return html``;
-    const restApi = this.restApiForm();
+    const restApi = this.step === 3 ? undefined : this.restApiForm();
     if (restApi) return restApi;
     const choosing = this.step === 0 && !this.server && this._choosing;
     const consent =

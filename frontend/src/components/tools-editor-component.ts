@@ -1381,6 +1381,7 @@ export class ToolsEditorComponent extends LitElement {
         'edit_mcp_servers'
       );
     const canScan =
+      !server?.rest_api &&
       server?.status !== 'disabled' &&
       (!discovery || this.canManageDiscovery) &&
       canManageServer(
@@ -1527,7 +1528,7 @@ export class ToolsEditorComponent extends LitElement {
                           data-action="edit"
                           aria-label=${`Edit server ${group.name}`}
                           @click=${() => this.dispatchEvent(new CustomEvent('edit-server', { detail: server }))}
-                          >Edit server</sl-menu-item
+                          >${server?.rest_api ? 'Edit operations' : 'Edit server'}</sl-menu-item
                         >`
                       : nothing
                   }

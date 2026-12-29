@@ -200,10 +200,15 @@ export function renderReadPreset(
         </details>`
       : html`<div>${label} (0)</div>`;
   return html`<section class="read-preset">
-    <strong>Reads run, writes need approval</strong>
+    <strong
+      >${reads.length ? 'Reads run, writes need approval' : 'Ask for all'}</strong
+    >
     <p>
-      Only tools the server marks read-only run without approval. All others
-      need approval, including unmarked tools. Filters don’t change this list.
+      ${
+        reads.length
+          ? 'Only tools the server marks read-only run without approval. All others need approval, including unmarked tools. Filters don’t change this list.'
+          : 'The scan found no tools marked as reads. Every enabled tool in this review will require approval.'
+      }
     </p>
     ${group('Run without approval', reads)} ${group('Need approval', held)}
     ${

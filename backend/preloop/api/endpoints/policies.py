@@ -1573,8 +1573,32 @@ def current_file(
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
     defaults_only: bool = False,
+    data_only: bool = False,
 ) -> dict[str, Any]:
-    """Read the redacted export and its baseline together."""
+    """Read a redacted policy or one editable section and its baseline."""
+    if data_only:
+        if defaults_only:
+            raise HTTPException(422, "Choose one policy section.")
+        config = load_sensitive_data_config(db, account.id, strict=True)
+        block = config.model_dump(
+            mode="json", exclude_none=True, context="policy_export"
+        )
+        return {
+            "text": yaml.safe_dump(
+                {
+                    "version": "1.0",
+                    "metadata": {"name": "Data controls"},
+                    "sensitive_data": block,
+                },
+                sort_keys=False,
+                allow_unicode=True,
+            ),
+            "baseline": "data:" + _digest(block),
+            "data_revisions": {
+                row["id"]: row["revision"]
+                for row in _data_rows(config.model_dump(mode="json"))
+            },
+        }
     policy = export_current_policy(db, account.id)
     active = PolicyVersionService(db, str(account.id)).get_active_snapshot()
     if defaults_only:
@@ -1960,6 +1984,19 @@ def _review_scope(
     current = export_current_policy(db, account.id)
     active = PolicyVersionService(db, str(account.id)).get_active_snapshot()
     actual = _baseline(current, active)
+    # A section read guards the edit. The reviewed revision still binds
+    # every policy section and principal before any write.
+    if (
+        baseline
+        and baseline.startswith("data:")
+        and draft.model_fields_set <= {"version", "metadata", "sensitive_data"}
+    ):
+        config = load_sensitive_data_config(db, account.id, strict=True)
+        block = config.model_dump(
+            mode="json", exclude_none=True, context="policy_export"
+        )
+        if baseline == "data:" + _digest(block):
+            baseline = actual
     if baseline and actual != baseline:
         raise HTTPException(
             409, "The current policy changed. Refresh and compare again."
