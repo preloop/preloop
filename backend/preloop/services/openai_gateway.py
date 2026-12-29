@@ -303,6 +303,14 @@ from preloop.services.model_content_policy import (
     wrap_stream_for_response_policy,
 )
 from preloop.services import operator_notes
+from preloop.services.flow_model_fallbacks import (
+    FallbackRequest,
+    ProviderEventError,
+    event_error,
+    stream_prefix,
+    with_model_fallbacks,
+    provider_failure,
+)
 from preloop.services.gateway_note_placement import classify_request
 from preloop.services.gateway_upstream_identity import CLIENT_CLAUDE_CODE
 from preloop.services import runtime_session_summary as summary_job
@@ -1514,6 +1522,7 @@ def gateway_database_scope(operation: Callable[..., Any]) -> Callable[..., Any]:
     @wraps(operation)
     def scoped(self: OpenAIGatewayService, *args: Any, **kwargs: Any) -> Any:
         self._live_request_id = None
+        self._fallback = None
         masker = None
         streaming = False
         try:
@@ -1606,6 +1615,7 @@ class OpenAIGatewayService:
     _agent_dispatched: bool = False
     _agent_deadline: Optional[float] = None
     # Service instances are scoped to one HTTP request, including its stream.
+    _fallback: FallbackRequest | None = None
     _live_request_id: Optional[str] = None
     # Usage ``meta_data`` attribution set by the Anthropic router:
     # ``gateway_source``, ``client``, ``gateway_subject_id`` and
@@ -2494,6 +2504,8 @@ class OpenAIGatewayService:
         from preloop.services.model_gateway_events import build_account_event
         from preloop.services.account_realtime import ACCOUNT_TOPIC_GATEWAY_ACTIVITY
 
+        if isinstance(self._live_request_id, str) and self._fallback:
+            return
         self._live_request_id = str(uuid4())
         runtime_session_id = self._resolve_runtime_session()
         managed_agent_id = self._resolve_managed_agent_id()
@@ -2808,6 +2820,7 @@ class OpenAIGatewayService:
         )
 
     @gateway_database_scope
+    @with_model_fallbacks
     def create_chat_completion(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Handle OpenAI-compatible chat completions."""
         self._begin_request_accounting()
@@ -2884,6 +2897,8 @@ class OpenAIGatewayService:
                 messages=messages,
                 provider="openai",
             )
+            if self._fallback:
+                self._fallback.preflight(self, model)
             self._deliver_operator_notes(
                 payload=payload,
                 messages=messages,
@@ -2982,6 +2997,7 @@ class OpenAIGatewayService:
             )
             return response_payload
         except ModelGatewayAPIError as exc:
+            self._consider_fallback(model, exc)
             self._record_gateway_request(
                 endpoint="/openai/v1/chat/completions",
                 method="POST",
@@ -3035,6 +3051,7 @@ class OpenAIGatewayService:
         return {**payload, "max_output_tokens": allowance}
 
     @gateway_database_scope
+    @with_model_fallbacks
     def create_response(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Handle OpenAI Responses API-compatible requests."""
         self._begin_request_accounting()
@@ -3108,6 +3125,8 @@ class OpenAIGatewayService:
                 messages=messages,
                 provider="openai",
             )
+            if self._fallback:
+                self._fallback.preflight(self, model)
             self._deliver_operator_notes(
                 payload=payload,
                 messages=messages,
@@ -3179,6 +3198,7 @@ class OpenAIGatewayService:
             )
             return response_payload
         except ModelGatewayAPIError as exc:
+            self._consider_fallback(model, exc)
             self._record_gateway_request(
                 endpoint="/openai/v1/responses",
                 method="POST",
@@ -3385,6 +3405,7 @@ class OpenAIGatewayService:
         }
 
     @gateway_database_scope
+    @with_model_fallbacks
     def create_message(
         self,
         payload: Dict[str, Any],
@@ -3462,6 +3483,8 @@ class OpenAIGatewayService:
                 messages=messages,
                 provider="anthropic",
             )
+            if self._fallback:
+                self._fallback.preflight(self, model)
             self._deliver_operator_notes(
                 payload=payload,
                 messages=messages,
@@ -3542,6 +3565,7 @@ class OpenAIGatewayService:
             )
             return response_payload
         except ModelGatewayAPIError as exc:
+            self._consider_fallback(model, exc)
             self._record_gateway_request(
                 endpoint="/anthropic/v1/messages",
                 method="POST",
@@ -3790,6 +3814,7 @@ class OpenAIGatewayService:
         return url, {"x-api-key": str(resolved.value)}
 
     @gateway_database_scope
+    @with_model_fallbacks
     def stream_message(
         self,
         payload: Dict[str, Any],
@@ -3847,7 +3872,9 @@ class OpenAIGatewayService:
             )
             raise denial
 
-        passthrough_connection: Optional[tuple[httpx.Client, httpx.Response]] = None
+        passthrough_connection: Optional[
+            tuple[httpx.Client, httpx.Response | _PrefetchedPassthroughResponse]
+        ] = None
         try:
             self._emit_gateway_request_started(
                 ai_model=model,
@@ -3862,6 +3889,8 @@ class OpenAIGatewayService:
                 messages=messages,
                 provider="anthropic",
             )
+            if self._fallback:
+                self._fallback.preflight(self, model)
             self._deliver_operator_notes(
                 payload=payload,
                 messages=messages,
@@ -3890,6 +3919,7 @@ class OpenAIGatewayService:
                     provider="anthropic",
                 )
         except ModelGatewayAPIError as exc:
+            self._consider_fallback(model, exc)
             self._record_gateway_request(
                 endpoint="/anthropic/v1/messages",
                 method="POST",
@@ -4259,6 +4289,7 @@ class OpenAIGatewayService:
         )
 
     @gateway_database_scope
+    @with_model_fallbacks
     def stream_chat_completion(self, payload: Dict[str, Any]) -> Iterator[str]:
         """Handle streaming OpenAI-compatible chat completions."""
         self._begin_request_accounting()
@@ -4329,6 +4360,8 @@ class OpenAIGatewayService:
                 messages=messages,
                 provider="openai",
             )
+            if self._fallback:
+                self._fallback.preflight(self, model)
             self._deliver_operator_notes(
                 payload=payload,
                 messages=messages,
@@ -4351,6 +4384,7 @@ class OpenAIGatewayService:
                 provider="openai",
             )
         except ModelGatewayAPIError as exc:
+            self._consider_fallback(model, exc)
             self._record_gateway_request(
                 endpoint="/openai/v1/chat/completions",
                 method="POST",
@@ -4589,6 +4623,7 @@ class OpenAIGatewayService:
         )
 
     @gateway_database_scope
+    @with_model_fallbacks
     def stream_response(self, payload: Dict[str, Any]) -> Iterator[str]:
         """Handle streaming OpenAI Responses API-compatible requests."""
         self._begin_request_accounting()
@@ -4656,6 +4691,8 @@ class OpenAIGatewayService:
                 messages=messages,
                 provider="openai",
             )
+            if self._fallback:
+                self._fallback.preflight(self, model)
             self._deliver_operator_notes(
                 payload=payload,
                 messages=messages,
@@ -4693,6 +4730,7 @@ class OpenAIGatewayService:
                 provider="openai",
             )
         except ModelGatewayAPIError as exc:
+            self._consider_fallback(model, exc)
             self._record_gateway_request(
                 endpoint="/openai/v1/responses",
                 method="POST",
@@ -5321,10 +5359,23 @@ class OpenAIGatewayService:
         that refusal be recorded like any other.
         """
         started_at = time.perf_counter()
+        if self._fallback and endpoint and endpoint_kind:
+            self._fallback.endpoint = endpoint
+            self._fallback.kind = endpoint_kind
         try:
-            return self._resolve_requested_model_snapshot(
+            model = self._resolve_requested_model_snapshot(
                 requested_model, provider=provider
             )
+            if (
+                self._fallback
+                and self._fallback.current != self._fallback.primary
+                and request_payload is not None
+            ):
+                # Governance accepts the wire spelling as an allowlist key.
+                # Only expose this candidate's alias to policy and upstream.
+                self._fallback.last_model = model
+                request_payload["model"] = self._fallback.name()
+            return model
         except _FirstUseRefusedError as refused:
             if endpoint and endpoint_kind:
                 self._record_model_refusal(
@@ -5337,6 +5388,19 @@ class OpenAIGatewayService:
                     duration=time.perf_counter() - started_at,
                 )
             raise refused.error from None
+
+    def _consider_fallback(
+        self, model: GatewayModel, error: ModelGatewayAPIError
+    ) -> None:
+        """Advance only while opening a request, never inside a live stream."""
+        if self._fallback and (reason := provider_failure(error)):
+            self._record_credential_health(
+                model,
+                status_code=error.status_code,
+                error_class=reason,
+                error_detail=error.recorded_message,
+            )
+            self._fallback.skip(reason)
 
     def _record_model_refusal(
         self,
@@ -5361,6 +5425,7 @@ class OpenAIGatewayService:
             upstream_response=None,
             endpoint_kind=endpoint_kind,
             error_detail=error.recorded_message,
+            error_class=error.error_class if self._fallback else None,
             request_payload=request_payload,
         )
 
@@ -5413,7 +5478,11 @@ class OpenAIGatewayService:
                 credentials_secret_id=None,
                 credentials_version=None,
             )
-        self._note_flow_model_mismatch(model, requested_model)
+        if self._fallback and self._fallback.current != str(model.id):
+            # A harness may make auxiliary calls to a different alias.
+            self._fallback = None
+        if not self._fallback:
+            self._note_flow_model_mismatch(model, requested_model)
         return (
             GatewayModelSnapshot.from_model(model) if self._owns_db_session else model
         )
@@ -5439,6 +5508,32 @@ class OpenAIGatewayService:
                 native_model_id = self._strip_claude_variant_marker(model_ref)
         account_models = self._get_account_models()
         authorized_ids = self._authorized_model_ids(account_models)
+        if self._fallback and self._fallback.current != self._fallback.primary:
+            from preloop.services.model_routing import fallback_compatible
+
+            target = self._fallback.current
+            for candidate in account_models:
+                if str(candidate.id) != target:
+                    continue
+                if target not in authorized_ids:
+                    self._fallback.skip("model_not_authorized")
+                if str(candidate.account_id) != str(
+                    self.auth_context.account_id
+                ) or not fallback_compatible(candidate):
+                    self._fallback.skip("model_unavailable")
+                if (
+                    provider != "anthropic"
+                    and candidate.credential_type
+                    == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
+                ):
+                    self._fallback.skip("unsupported_protocol")
+                if provider == "anthropic" and (
+                    self._is_openai_codex_model(candidate)
+                    or candidate.endpoint_type == "runner"
+                ):
+                    self._fallback.skip("unsupported_protocol")
+                return candidate
+            self._fallback.skip("model_unavailable")
         gateway_enabled_models: List[tuple[models.AIModel, str]] = []
         unauthorized_gateway_models: List[tuple[models.AIModel, str]] = []
         default_gateway_model: Optional[models.AIModel] = None
@@ -7373,7 +7468,13 @@ class OpenAIGatewayService:
                 status_code=exc.code,
                 message=detail or "OpenAI Codex upstream request failed",
             ) from exc
-        except urllib_error.URLError as exc:
+        except (urllib_error.URLError, ConnectionError, TimeoutError) as exc:
+            if self._fallback:
+                raise self._normalize_upstream_error(
+                    "openai", exc, ai_model=ai_model
+                ) from exc
+            if not isinstance(exc, urllib_error.URLError):
+                raise
             raise ModelGatewayAPIError(
                 provider="openai",
                 status_code=502,
@@ -7752,6 +7853,8 @@ class OpenAIGatewayService:
             # future Codex event kinds (reasoning summaries, web search, …).
 
         if upstream_error is not None:
+            if self._fallback and (failure := event_error(upstream_error)):
+                raise self._normalize_upstream_error("openai", failure) from failure
             message = "Codex upstream returned an error"
             if isinstance(upstream_error, dict):
                 message = (
@@ -8927,6 +9030,10 @@ class OpenAIGatewayService:
                     json=body,
                 )
             except httpx.HTTPError as exc:
+                if self._fallback:
+                    raise self._normalize_upstream_error(
+                        "anthropic", exc, ai_model=ai_model
+                    ) from exc
                 raise ModelGatewayAPIError(
                     provider="anthropic",
                     status_code=502,
@@ -8972,7 +9079,7 @@ class OpenAIGatewayService:
         headers: Dict[str, str],
         body: Dict[str, Any],
         ai_model: Optional[GatewayModel] = None,
-    ) -> tuple[httpx.Client, httpx.Response]:
+    ) -> tuple[httpx.Client, httpx.Response | _PrefetchedPassthroughResponse]:
         """Open a streaming passthrough request, eagerly checking the status.
 
         The connection is opened before the response generator is handed to
@@ -8996,11 +9103,17 @@ class OpenAIGatewayService:
         self.release_db_for_wait()
         client = _anthropic_passthrough_http_client()
 
-        def _attempt() -> tuple[httpx.Client, httpx.Response]:
+        def _attempt() -> tuple[
+            httpx.Client, httpx.Response | _PrefetchedPassthroughResponse
+        ]:
             try:
                 request = client.build_request("POST", url, headers=headers, json=body)
                 response = client.send(request, stream=True)
             except httpx.HTTPError as exc:
+                if self._fallback:
+                    raise self._normalize_upstream_error(
+                        "anthropic", exc, ai_model=ai_model
+                    ) from exc
                 raise ModelGatewayAPIError(
                     provider="anthropic",
                     status_code=502,
@@ -9017,6 +9130,30 @@ class OpenAIGatewayService:
                 raise _AnthropicPassthroughRejectionError(
                     response.status_code, body_text, response.headers
                 )
+            if self._fallback:
+                try:
+                    text = response.iter_text()
+                    try:
+                        first = stream_prefix(text)
+                    except StopIteration:
+                        raise httpx.RemoteProtocolError(
+                            "Empty Anthropic stream"
+                        ) from None
+                    except ProviderEventError as exc:
+                        raise _AnthropicPassthroughRejectionError(
+                            exc.status_code, str(exc), response.headers
+                        ) from exc
+                    return client, _PrefetchedPassthroughResponse(
+                        response, chain([first], text)
+                    )
+                except httpx.TransportError as exc:
+                    response.close()
+                    raise self._normalize_upstream_error(
+                        "anthropic", exc, ai_model=ai_model
+                    ) from exc
+                except BaseException:
+                    response.close()
+                    raise
             # Accepted: from here on the stream is never reopened, so a
             # first-read failure or in-band error cannot replay output.
             return client, response
@@ -9098,7 +9235,7 @@ class OpenAIGatewayService:
     def _anthropic_passthrough_event_stream(
         self,
         upstream_client: httpx.Client,
-        upstream_response: httpx.Response,
+        upstream_response: httpx.Response | _PrefetchedPassthroughResponse,
         *,
         ai_model: GatewayModel,
         payload: Dict[str, Any],
@@ -9658,7 +9795,11 @@ class OpenAIGatewayService:
             if response.status_code < 400:
                 try:
                     text = response.iter_text()
-                    first_chunk = next(chunk for chunk in text if chunk)
+                    first_chunk = (
+                        stream_prefix(text)
+                        if self._fallback
+                        else next(chunk for chunk in text if chunk)
+                    )
                 except StopIteration:
                     # An empty successful handshake is not a model response.
                     self._close_failed_upstream_stream(response)
@@ -11115,6 +11256,27 @@ class OpenAIGatewayService:
         try:
             iterator = iter(upstream_stream)
             first_chunk = next(iterator)
+            prefix = [first_chunk]
+            # A role-only greeting does not commit the answer. Bound buffering
+            # even for a broken provider sending an endless sequence of greetings.
+            if self._fallback:
+                while len(prefix) < 32:
+                    data = self._response_to_dict(prefix[-1])
+                    choices = data.get("choices") or []
+                    if not choices or any(
+                        choice.get("finish_reason")
+                        or any(
+                            value
+                            for key, value in (choice.get("delta") or {}).items()
+                            if key != "role"
+                        )
+                        for choice in choices
+                    ):
+                        break
+                    try:
+                        prefix.append(next(iterator))
+                    except StopIteration:
+                        break
             self._observe_first_model_response()
         except StopIteration:
             return _PrefetchedUpstreamStream(iter(()), raw=upstream_stream)
@@ -11125,9 +11287,7 @@ class OpenAIGatewayService:
             # attempt. The retry wrapper maps the final failure.
             self._capture_rate_limit_headers(headers_from_exception(exc))
             raise
-        return _PrefetchedUpstreamStream(
-            chain([first_chunk], iterator), raw=upstream_stream
-        )
+        return _PrefetchedUpstreamStream(chain(prefix, iterator), raw=upstream_stream)
 
     @staticmethod
     def _close_failed_upstream_stream(upstream_stream: Any) -> None:
@@ -13614,10 +13774,14 @@ class OpenAIGatewayService:
         self._last_rate_limit_snapshot = None
         # Same consume-and-clear discipline for the upstream retry count.
         upstream_retries = self._last_upstream_retry_count
+        if self._fallback and not internal_purpose:
+            upstream_retries += self._fallback.retries
         self._last_upstream_retry_count = 0
         rate_limit_meta: Optional[Dict[str, Any]] = (
             rate_limit_snapshot.to_meta() if rate_limit_snapshot else None
         )
+        if rate_limit_meta and rate_limit_snapshot and self._fallback:
+            rate_limit_meta["observed_at"] = rate_limit_snapshot.observed_at.isoformat()
         rate_limit_retry_after_ms = (
             rate_limit_snapshot.retry_after_ms if rate_limit_snapshot else None
         )
@@ -13682,6 +13846,11 @@ class OpenAIGatewayService:
             if refusal is not None and status_code == 403
             else {}
         )
+        fallback_meta = (
+            self._fallback.record(self, status_code == 200)
+            if self._fallback and not internal_purpose
+            else {}
+        )
         usage_row = crud_api_usage.log_gateway_request(
             self.db,
             endpoint=endpoint,
@@ -13738,6 +13907,7 @@ class OpenAIGatewayService:
             runtime_principal_name=runtime_principal.get("name"),
             rate_limit_retry_after_ms=rate_limit_retry_after_ms,
             meta_data={
+                **fallback_meta,
                 "funding": "platform"
                 if model_billing_is_hosted(ai_model)
                 else "account",

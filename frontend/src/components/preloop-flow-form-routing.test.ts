@@ -105,6 +105,31 @@ describe('PreloopFlowForm model routing roundtrip', () => {
     return listener.firstCall.args[0].detail.flow;
   };
 
+  it('orders and removes fallback models without changing the primary', async () => {
+    const element = await mount({
+      model_fallbacks: { version: 1, models: [MODEL_A, 'reserve'] },
+    });
+    const root = element.shadowRoot!;
+    const press = async (action: string) => {
+      root.querySelector<HTMLElement>(`[data-fallback-${action}]`)!.click();
+      await element.updateComplete;
+    };
+    await press('down');
+    const config = () => (element as any).buildAgentConfig();
+    expect(config().model_fallbacks.models).to.deep.equal(['reserve', MODEL_A]);
+    await press('remove');
+    expect((await submit(element)).agent_config).to.deep.include({
+      model_fallbacks: { version: 1, models: [MODEL_A] },
+    });
+    await press('remove');
+    expect(config()).not.to.have.property('model_fallbacks');
+    await press('add');
+    const choices = root.querySelectorAll('[data-fallback-picker] sl-option');
+    expect(Array.from(choices, (item: any) => item.value)).to.deep.equal([
+      MODEL_A,
+    ]);
+  });
+
   it('offers owned and built-in models but excludes shared models from binding pickers', async () => {
     const element = await mount();
     (element as any).addRoutingRule();

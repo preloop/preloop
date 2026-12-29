@@ -86573,6 +86573,27 @@ components:
           title: Agent Type
           default: openhands
         agent_config:
+          properties:
+            model_fallbacks:
+              properties:
+                version:
+                  type: integer
+                  const: 1
+                  title: Version
+                models:
+                  items:
+                    type: string
+                    format: uuid
+                  type: array
+                  maxItems: 3
+                  title: Models
+              additionalProperties: false
+              type: object
+              required:
+              - version
+              - models
+              title: ModelFallbacks
+              description: Ordered account registrations used after provider failures.
           additionalProperties: true
           type: object
           title: Agent Config
@@ -88381,6 +88402,28 @@ components:
           - additionalProperties: true
             type: object
           - type: 'null'
+          properties:
+            model_fallbacks:
+              properties:
+                version:
+                  type: integer
+                  const: 1
+                  title: Version
+                models:
+                  items:
+                    type: string
+                    format: uuid
+                  type: array
+                  maxItems: 3
+                  title: Models
+              additionalProperties: false
+              type: object
+              required:
+              - version
+              - models
+              title: ModelFallbacks
+              description: Ordered account registrations used after provider failures.
+          additionalProperties: true
           title: Agent Config
         allowed_mcp_servers:
           anyOf:
@@ -89034,6 +89077,28 @@ components:
           - additionalProperties: true
             type: object
           - type: 'null'
+          properties:
+            model_fallbacks:
+              properties:
+                version:
+                  type: integer
+                  const: 1
+                  title: Version
+                models:
+                  items:
+                    type: string
+                    format: uuid
+                  type: array
+                  maxItems: 3
+                  title: Models
+              additionalProperties: false
+              type: object
+              required:
+              - version
+              - models
+              title: ModelFallbacks
+              description: Ordered account registrations used after provider failures.
+          additionalProperties: true
           title: Agent Config
         allowed_mcp_servers:
           anyOf:

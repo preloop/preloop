@@ -2,7 +2,7 @@
 
 Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
-A flow can choose a model and harness (the agent runtime, such as Codex or OpenCode) per execution from the issue's current labels. The flow's selected model and harness remain the default. This is not an automatic swap mid-conversation.
+A flow can choose a model and harness (the agent runtime, such as Codex or OpenCode) per execution from the issue's current labels. The flow's selected model and harness remain the default. Label rules run at admission. You can also configure fallback models for provider failures during a run.
 
 For Alibaba-hosted chat models, see [Alibaba Cloud Model Studio](../alibaba-model-studio.md)
 for regional endpoints, live discovery, agent controls, and cost reporting.
@@ -85,13 +85,71 @@ The effort reaches the harness the same way a label rule's does (Codex: `model_r
 
 `GET /api/v1/flows/executions/{execution_id}` includes `effective_requests`: the execution's model requests grouped by what was actually sent, with `model`, `reasoning_effort`, `max_output_tokens` and `request_count`. `reasoning_effort: null` means none was sent and the provider used its own default. The routing record (`trigger_event_details._model_routing.reasoning_effort`) shows what the flow asked for; `effective_requests` shows what the provider received.
 
+## Fallback models
+
+Under **AI model**, choose **Add fallback model** and select up to three
+gateway-enabled models from your account. Use **Up** and **Down** to set the
+order. A different provider can help when an entire service is offline.
+Check its price and whether it may receive the conversation and tool history.
+For a Codex subscription, the flow owner must first enable **Use from my
+flows**. A Claude subscription requires Claude Code. Choose an Anthropic
+API key model for a hosted flow.
+
+The API stores this example inside the flow's settings. Include any other
+`agent_config` keys you want to keep when updating the flow.
+
+```json
+{
+  "agent_config": {
+    "model_fallbacks": {
+      "version": 1,
+      "models": [
+        "33333333-3333-3333-3333-333333333333",
+        "44444444-4444-4444-4444-444444444444"
+      ]
+    }
+  }
+}
+```
+
+The flow default, a label rule or a retry selects the primary. Keep those
+models out of the fallback list. Remove every entry to disable fallback.
+The list applies to ephemeral gateway flows. Private host profiles,
+persistent agents, pinned private review routes and evaluation cells keep
+their own model selection.
+
+The gateway advances on a provider billing refusal, exhausted quota or
+rejected credentials. For transient rate limits, connection failures,
+timeouts and provider errors (500, 502, 503, 504 or 529), it first applies
+the provider's usual retry policy. A reported zero request or token
+balance with a future reset skips that model before a call. A missing or
+expired reset gives no such assurance. View the latest observations at
+`GET /api/v1/account/gateway-usage/rate-limits`.
+
+Each candidate must pass authorization, budget, model and content rules.
+A removed or inaccessible registration is skipped. A policy denial,
+invalid request, context limit, safety refusal or cancellation stops the
+request. Once a stream starts delivering content it cannot move. The
+harness keeps its API format when the gateway changes providers. Send
+the conversation and tool results with each request because provider
+response references and signed reasoning cannot be reused across models.
+
+Later turns, including after approval, start with the model that answered.
+A retry retains that position when it keeps the same primary and list.
+A fresh execution starts at the primary. Exhausting the list returns a
+terminal `model_fallbacks_exhausted` error listing the attempts.
+
 ## What is recorded
 
-Each execution stores the chosen rule or default, the label snapshot, model id, and harness under reserved `_model_routing` on `trigger_event_details`. Retries keep that selection even if you later edit the flow's rules. Native continuation of the same conversation also keeps it; a different model or harness requires an explicit new execution. A mismatch blocks the repair turn before agent launch. New executions record their default identity even without routing rules. Legacy runs without a complete recorded model and harness cannot be retried or resumed automatically because their original identity cannot be proven; start a new execution explicitly. Durable feedback threads show `model_identity_unavailable` when their pinned selection cannot be used.
+Each execution stores the chosen rule or default, the label snapshot, model id, and harness under reserved `_model_routing` on `trigger_event_details`. A retry re-evaluates the flow's current rules. Native continuation of the same conversation also keeps it; a different model or harness requires an explicit new execution. A mismatch blocks the repair turn before agent launch. New executions record their default identity even without routing rules. Legacy runs without a complete recorded model and harness cannot be retried or resumed automatically because their original identity cannot be proven; start a new execution explicitly. Durable feedback threads show `model_identity_unavailable` when their pinned selection cannot be used.
 
 Webhook bodies, tracker payloads, and authenticated trigger JSON are not authorized overrides (`_matrix`, `_model_routing`, `ai_model_id`, `_resume`, assessment). The reserved `matrix` eval grid remains separate from production routing. New matrix cells persist their effective defaults, so a later edit cannot change a retry. Historical partial cells without a complete identity require an explicit new execution. Retry and continuation pin the recorded selection from the persisted source execution after account and lineage checks; they never copy privileged fields from the request body.
 
-Invalid or foreign models are rejected on save (HTTP 422) and at dispatch. There is no silent fallback to a more expensive model. Account budgets still apply.
+Invalid or foreign models are rejected on save (HTTP 422) and at dispatch. When the gateway moves, execution detail shows **Answered by** and each
+skipped model with its reason. The execution stores the result under
+`trigger_event_details._model_routing.fallback`. The usage row carries
+`meta_data.model_fallbacks` with `answered` and `skipped`, and uses the
+answering model's price. Account budgets still apply.
 
 ## Limitations
 
@@ -243,7 +301,7 @@ the stored API key, while `upstream_billing_rejected` means it returned a billin
 Account owners receive one email per rejection episode, and subscribers receive
 `ai_model.credential_rejected`. Before starting a flow on an auth-marked model,
 Preloop probes that model's stored key: success clears the mark, another auth
-rejection returns `409 model_credentials_rejected`, and an inconclusive result
+rejection skips the primary when fallbacks are configured or returns `409 model_credentials_rejected` otherwise, and an inconclusive result
 allows the run. Billing marks do not prevent runs. Unmarked models are never
 probed. Approval and checkpoint continuations and restart recovery do not probe
 again: they continue already-admitted work. A dead key fails at the next model

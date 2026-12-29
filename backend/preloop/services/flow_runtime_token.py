@@ -306,6 +306,9 @@ def create_flow_runtime_token(
                 "username": principal_user.username,
             },
         }
+        routing = (trigger_details or {}).get("_model_routing")
+        if isinstance(routing, dict) and routing.get("fallback_ids"):
+            context_data["model_fallbacks"] = True
         if builtin:
             context_data["builtin_agent"] = True
             context_data["conversation_id"] = str(thread.id)
