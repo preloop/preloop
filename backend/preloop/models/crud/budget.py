@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from preloop.models import models
 
 from .base import CRUDBase
+from .model_alias import alias_names, alias_renames, equivalent_aliases
 from ..models.access_values import (
     BUDGET_BASIS_ESTIMATE,
     BUDGET_BASIS_METERED,
@@ -80,7 +81,15 @@ class CRUDBudgetPolicy(CRUDBase[BudgetPolicy]):
                 policy.subject_id.is_(None),
             )
             if subject == "ai_model" and alias:
-                own = or_(own, and_(account, policy.model_alias == alias))
+                own = or_(
+                    own,
+                    and_(
+                        account,
+                        policy.model_alias.in_(
+                            equivalent_aliases(db, account_id, alias)
+                        ),
+                    ),
+                )
             elif subject in ACCOUNT_LEVEL_SUBJECT_TYPES:
                 own = account
             filters.append(own)
@@ -88,7 +97,7 @@ class CRUDBudgetPolicy(CRUDBase[BudgetPolicy]):
             filters.append(policy.period == period)
             if subject != "ai_model":
                 filters.append(
-                    policy.model_alias == alias
+                    policy.model_alias.in_(equivalent_aliases(db, account_id, alias))
                     if alias
                     else or_(policy.model_alias.is_(None), policy.model_alias == "")
                 )
@@ -192,12 +201,14 @@ class CRUDBudgetPolicy(CRUDBase[BudgetPolicy]):
         model_alias: str | None,
         api_key_id: uuid.UUID | None = None,
         gateway_subject_id: uuid.UUID | None = None,
+        model_aliases: Sequence[str] = (),
     ) -> list[BudgetPolicy]:
         """Fetch candidate gateway policies once, always scoped to the account.
 
         Agent and owner IDs may require database resolution. Their candidate
         policies are returned so the caller resolves those subjects only when
         needed, then filters by the resolved ID before checking any spend.
+        ``model_aliases`` adds the other names of a renamed model.
         """
         matching_model_id = (
             self.model.subject_id == ai_model_id if ai_model_id is not None else false()
@@ -237,6 +248,7 @@ class CRUDBudgetPolicy(CRUDBase[BudgetPolicy]):
                     or_(*subjects),
                     or_(
                         self.model.model_alias == model_alias,
+                        self.model.model_alias.in_(list(model_aliases)),
                         self.model.model_alias.is_(None),
                         self.model.model_alias == "",
                         and_(
@@ -379,7 +391,11 @@ class CRUDBudgetSpendActivity(CRUDBase[BudgetSpendActivity]):
             conditions.append(self.model.subject_id.is_(None))
 
         if model_alias is not None:
-            conditions.append(self.model.model_alias == model_alias)
+            conditions.append(
+                self.model.model_alias.in_(
+                    equivalent_aliases(db, account_id, model_alias) or [model_alias]
+                )
+            )
         else:
             conditions.append(
                 or_(self.model.model_alias.is_(None), self.model.model_alias == "")
@@ -420,13 +436,38 @@ class CRUDBudgetSpendActivity(CRUDBase[BudgetSpendActivity]):
 
         A team's estimate is read as the sum over its current members' rows.
         Only estimate budgets ask for one, so the gateway check never does.
+        A bucket of a renamed model also counts what was spent under its other
+        names, so a rename neither resets nor splits a budget.
         """
+
+        aliased = {b[2] for b in buckets if b[2]}
+        renames = alias_renames(db, account_id) if aliased else []
+        if renames:
+            names = {alias: alias_names(renames, alias) for alias in aliased}
+            parts = {
+                b: [(*b[:2], name, *b[3:]) for name in names.get(b[2] or "", [b[2]])]
+                for b in buckets
+            }
+            spend = self._stored_spend(
+                db, account_id, list({p for same in parts.values() for p in same})
+            )
+            return {
+                bucket: sum(spend.get(part, 0.0) for part in same)
+                for bucket, same in parts.items()
+                if any(part in spend for part in same)
+            }
+        return self._stored_spend(db, account_id, buckets)
+
+    def _stored_spend(
+        self, db: Session, account_id: uuid.UUID, buckets: Sequence[tuple[Any, ...]]
+    ) -> dict[Any, float]:
+        """Read spend buckets under exactly the names they are stored with."""
         from sqlalchemy import func, or_, and_
 
         teams = [b for b in buckets if b[0] == BUDGET_SUBJECT_TEAM_ESTIMATE]
         if teams:
             rest = [b for b in buckets if b[0] != BUDGET_SUBJECT_TEAM_ESTIMATE]
-            return self.get_spend_multi(db, account_id, rest) | self._team_estimates(
+            return self._stored_spend(db, account_id, rest) | self._team_estimates(
                 db, account_id, teams
             )
         if not buckets:

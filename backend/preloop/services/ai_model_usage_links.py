@@ -164,10 +164,9 @@ def configured_model_consumers(
     """
     # Reuse the agent API's compatibility parser for older CLI enrollments.
     from preloop.api.endpoints.account import (
-        _ai_model_meta_lookup,
+        _models_by_gateway_name,
         _managed_agent_configured_model_alias,
         _managed_agent_configured_models_from_cache,
-        _normalize_gateway_model_alias,
     )
 
     account_id = str(user.account_id)
@@ -233,14 +232,9 @@ def configured_model_consumers(
                         agent_id=agent_id,
                         binding_rows=[],
                         latest_enrollment=legacy_config[agent_id],
-                        account_models=[
-                            model
-                            for model in account_models
-                            if _normalize_gateway_model_alias(
-                                _ai_model_meta_lookup(model, "gateway", "model_alias")
-                            )
-                            == configured_alias
-                        ],
+                        account_models=_models_by_gateway_name(
+                            account_models, configured_alias
+                        ),
                     )
                     configured_ids = {
                         str(row.ai_model_id) for row in legacy_rows if row.ai_model_id

@@ -100,7 +100,7 @@ def range_facts(
     if scope is not None and scope.account == account_id:
         owned = select(
             session_collection.agent_sessions(
-                scope, agent_id, datetime.now(timezone.utc)
+                db, scope, agent_id, datetime.now(timezone.utc)
             )
         ).cte("visible_sessions")
         visible = owned.c
@@ -374,7 +374,7 @@ def newest_target(
     if not scope.control:
         return None
     visible = session_collection.agent_sessions(
-        scope, agent_id, datetime.now(timezone.utc)
+        db, scope, agent_id, datetime.now(timezone.utc)
     )
     item = visible.c
     latest = db.execute(

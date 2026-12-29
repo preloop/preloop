@@ -74,6 +74,7 @@ from ..models.session_search_document import (
 from .base import CRUDBase
 from .gateway_usage_search_document import _CHARGE_LINE
 from .session_supervision import _owned_sessions
+from preloop.models.crud.model_alias import equivalent_aliases
 from preloop.models.crud.flow_visibility import ordinary_session_id
 
 #: Text search configuration. This has to be the configuration the corpus is
@@ -1056,7 +1057,11 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         if active.end_date is not None:
             conditions.append(SessionSearchDocument.occurred_at < active.end_date)
         if active.model_alias:
-            conditions.append(SessionSearchDocument.model_alias == active.model_alias)
+            conditions.append(
+                SessionSearchDocument.model_alias.in_(
+                    equivalent_aliases(db, account_id, active.model_alias)
+                )
+            )
         if active.provider_name:
             conditions.append(
                 SessionSearchDocument.provider_name == active.provider_name

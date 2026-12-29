@@ -17,6 +17,7 @@ from sqlalchemy import Text, cast, func, select, tuple_
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import Session, lazyload, load_only
 
+from preloop.models.crud.model_alias import usage_alias
 from preloop.models import models
 
 if TYPE_CHECKING:
@@ -131,7 +132,7 @@ def zero_price_entries(
     )
 
     usage = models.ApiUsage
-    alias: Any = func.coalesce(usage.model_alias, usage.provider_name)
+    alias: Any = func.coalesce(usage_alias(db, user.account_id), usage.provider_name)
     rows = _bounded(
         db.execute(
             select(
@@ -330,7 +331,7 @@ def failure_groups(
     from preloop.models.crud.api_usage import failed_request_condition
 
     usage = models.ApiUsage
-    model: Any = func.coalesce(usage.model_alias, usage.provider_name)
+    model: Any = func.coalesce(usage_alias(db, user.account_id), usage.provider_name)
     identity = (model, usage.status_code, usage.error_class, usage.provider_name)
     ranked = (
         select(

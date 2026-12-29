@@ -15,6 +15,8 @@
  * - the display name (case-insensitive), or
  * - exactly one of the gateway alias spellings for the model:
  *   - the configured ``meta_data.gateway.model_alias``,
+ *   - for a gateway-enabled model, the names it had before a rename
+ *     (``meta_data.gateway.previous_aliases``),
  *   - the bare ``model_identifier``,
  *   - the default ``provider/model_identifier`` alias (provider lower-cased,
  *     ``openai`` when unset),
@@ -52,6 +54,20 @@ function configuredAlias(model: AllowlistModel): string {
   return typeof alias === 'string' ? alias.trim() : '';
 }
 
+/**
+ * The names a renamed model still answers to; mirrors
+ * ``previous_gateway_aliases``. For matching stored entries, never for display.
+ */
+export function previousGatewayAliases(model: AllowlistModel): string[] {
+  const gateway = gatewayConfig(model);
+  if (!gateway.enabled || !Array.isArray(gateway.previous_aliases)) return [];
+  const current = gatewayAliasForModel(model);
+  const names = gateway.previous_aliases
+    .filter((name): name is string => typeof name === 'string')
+    .map((name) => name.trim());
+  return [...new Set(names)].filter((name) => name && name !== current);
+}
+
 /** ``provider/model_identifier``, mirroring ``_build_default_gateway_alias``. */
 export function defaultGatewayAlias(
   model: Pick<AllowlistModel, 'provider_name' | 'model_identifier'>
@@ -84,6 +100,7 @@ export function gatewayAliasCandidates(model: AllowlistModel): Set<string> {
     candidates.add(gatewayAliasForModel(model));
   }
   if (configured) candidates.add(configured);
+  for (const name of previousGatewayAliases(model)) candidates.add(name);
   if (identifier) {
     candidates.add(identifier);
     candidates.add(defaultGatewayAlias(model));

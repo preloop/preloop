@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID
 from sqlalchemy import Date, cast, func
 from sqlalchemy.orm import Session
+from preloop.models.crud.model_alias import usage_alias
 from preloop.models import models
 from preloop.models.crud.api_usage import exclude_customer_overhead_condition
 
@@ -20,12 +21,13 @@ def usage_rows(
     """
     usage, session, flow = models.ApiUsage, models.RuntimeSession, models.Flow
     tools_meta = usage.meta_data["tools_meta"]
+    alias = usage_alias(db, account_id)
     dimensions = (
         usage.runtime_session_id,
         usage.user_id,
         cast(usage.timestamp, Date),
         usage.ai_model_id,
-        usage.model_alias,
+        alias,
         usage.cost_source,
         tools_meta,
         session.title,
@@ -44,7 +46,7 @@ def usage_rows(
             func.sum(usage.estimated_cost).label("estimated_cost"),
             func.count(usage.id).label("request_count"),
             usage.ai_model_id,
-            usage.model_alias,
+            alias.label("model_alias"),
             func.sum(usage.prompt_tokens).label("prompt_tokens"),
             usage.cost_source,
             tools_meta.label("tools_meta"),

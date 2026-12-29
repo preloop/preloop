@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import Float, and_, case, cast, func, select
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.model_alias import usage_alias
 from preloop.models import models
 from preloop.models.crud import crud_api_usage, provider_subscription, spend_visibility
 from preloop.models.crud.api_usage import (
@@ -111,7 +112,11 @@ def usage_snapshot(
     # Every entity list is complete. Taking top five happens only in rendering,
     # so a ranking change is never mistaken for a newly active identity.
     dimensions = {
-        "models": (usage.ai_model_id, usage.model_alias, usage.provider_name),
+        "models": (
+            usage.ai_model_id,
+            usage_alias(db, account_id).label("model_alias"),
+            usage.provider_name,
+        ),
         "flows": (usage.flow_id, models.Flow.name),
     }
     for kind, keys in dimensions.items():

@@ -457,8 +457,9 @@ func (o claudeRefreshOptions) newerSelection(
 	accountModels []aiModelResponse,
 	authorized []string,
 ) (alias, note string) {
-	current = normalizeGatewayModelAlias(current)
-	if current == "" || !o.Policy.movesSelections() || current != normalizeGatewayModelAlias(saved) {
+	unchanged := normalizeGatewayModelAlias(current) == normalizeGatewayModelAlias(saved)
+	current = currentGatewayAlias(current, accountModels, authorized)
+	if current == "" || !o.Policy.movesSelections() || !unchanged {
 		return current, ""
 	}
 	permitted := aliasSet(authorized)
@@ -1134,6 +1135,7 @@ func refreshClaudeManagedModelDocumentWithOptions(
 			// treat it like the selector form so it upgrades within family.
 			modelAlias = familyPinBySelector[family.selector]
 		}
+		pinned = currentGatewayAlias(pinned, accountModels, authorized)
 		if modelAlias == "" && pinned != "" && aliasSet(authorized)[strings.ToLower(pinned)] {
 			modelAlias = pinned
 		}
@@ -1454,7 +1456,7 @@ func refreshOpenCodeManagedModelDocument(
 	}
 
 	warnings := []string{}
-	selected := normalizeGatewayModelAlias(lookupString(doc, "model"))
+	selected := currentGatewayAlias(lookupString(doc, "model"), accountModels, authorized)
 	if selected == "" || !aliasSet(authorized)[strings.ToLower(selected)] {
 		fallback := defaultGatewayModelAlias(accountModels, authorized)
 		if selected != "" {
@@ -1547,6 +1549,15 @@ func refreshOpenClawManagedModelDocument(
 			}
 			before = append(before, alias)
 			keptEntries[strings.ToLower(alias)] = entry
+			if current := currentGatewayAlias(alias, accountModels, authorized); keptEntries[strings.ToLower(current)] == nil {
+				// The same model under its new name. Its settings stay; a label
+				// that only repeated the old name does not.
+				renamed := maps.Clone(entry)
+				if normalizeGatewayModelAlias(lookupString(entry, "name")) == alias {
+					delete(renamed, "name")
+				}
+				keptEntries[strings.ToLower(current)] = renamed
+			}
 		}
 	}
 	sort.Strings(before)
@@ -1581,6 +1592,13 @@ func refreshOpenClawManagedModelDocument(
 		if authorizedSet[strings.ToLower(alias)] {
 			if configuredModel.IsPrimary && selected == "" {
 				selected = alias
+			}
+			continue
+		}
+		if current := currentGatewayAlias(alias, accountModels, authorized); current != alias {
+			rewriteMap[ref] = openClawManagedProviderID + "/" + current
+			if configuredModel.IsPrimary && selected == "" {
+				selected = current
 			}
 			continue
 		}
@@ -1687,7 +1705,7 @@ func refreshSinglePinnedModelDocument(
 		}, nil
 	}
 	warnings := []string{}
-	selected := current
+	selected := currentGatewayAlias(current, accountModels, authorized)
 	if selected == "" || !aliasSet(authorized)[strings.ToLower(selected)] {
 		fallback := defaultGatewayModelAlias(accountModels, authorized)
 		if selected != "" {

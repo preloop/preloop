@@ -52,6 +52,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.future import select
 
+from preloop.models.crud.model_alias import usage_alias
 from preloop.models import models
 from preloop.models.crud.flow_visibility import ordinary_execution, ordinary_flow
 from preloop.services.flow_execution_outcome import normalize_execution_outcome
@@ -618,7 +619,7 @@ def _run_tool_count() -> Any:
     )
 
 
-def _run_model_alias(account_id: Any) -> Any:
+def _run_model_alias(db: Session, account_id: Any) -> Any:
     """Pick the leading serving alias, including usage attributed via a session."""
     from preloop.models.crud.api_usage import exclude_customer_overhead_condition
 
@@ -633,8 +634,9 @@ def _run_model_alias(account_id: Any) -> Any:
         )
         .correlate(FlowExecution)
     )
+    name = usage_alias(db, account_id)
     alias = (
-        select(usage.model_alias)
+        select(name)
         .where(
             or_(
                 usage.flow_execution_id == FlowExecution.id,
@@ -647,8 +649,8 @@ def _run_model_alias(account_id: Any) -> Any:
             usage.model_alias.isnot(None),
             exclude_customer_overhead_condition(),
         )
-        .group_by(usage.model_alias)
-        .order_by(func.count().desc(), usage.model_alias)
+        .group_by(name)
+        .order_by(func.count().desc(), name)
         .limit(1)
         .correlate(FlowExecution)
         .scalar_subquery()
@@ -656,7 +658,9 @@ def _run_model_alias(account_id: Any) -> Any:
     return func.coalesce(alias, FlowExecution.recorded_model_identifier)
 
 
-def _run_member_order(sort: str, run_filter: RunGroupFilter, subject: Any) -> list[Any]:
+def _run_member_order(
+    db: Session, sort: str, run_filter: RunGroupFilter, subject: Any
+) -> list[Any]:
     """Resolve a bounded list of signed column ids to stable SQL ordering."""
     from preloop.models.crud.api_usage import exclude_replay_usage_condition
 
@@ -693,7 +697,7 @@ def _run_member_order(sort: str, run_filter: RunGroupFilter, subject: Any) -> li
             raise ValueError("Duplicate run sort")
         used.add(column)
         if column == "model":
-            field = _run_model_alias(run_filter.account_id)
+            field = _run_model_alias(db, run_filter.account_id)
         elif column == "tools":
             field = _run_tool_count()
         elif column in aggregates:
@@ -7823,7 +7827,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                     FlowExecution.start_time.desc(), FlowExecution.id.desc()
                 ).limit(limit)
             )
-        order = _run_member_order(sort, run_filter, subject["text"].astext)
+        order = _run_member_order(db, sort, run_filter, subject["text"].astext)
         return list(query.order_by(*order).offset(offset).limit(limit))
 
     def count_run_group_members(
