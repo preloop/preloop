@@ -22,6 +22,7 @@ import {
 import { accessStyles, type AccessLaunch } from './access-request-dialog';
 import './access-request-dialog';
 import './what-this-allows';
+import './member-asks';
 import type { WhatThisAllows } from './what-this-allows';
 import './role-assign-dialog';
 import { confirmDialog } from './confirm-dialog';
@@ -504,7 +505,11 @@ export class PersonAccess extends LitElement {
           <h3>Provider sign-ins</h3>
           ${person.servers.length ? person.servers.map((server) => html`<p>${server.name} · ${({ connected: 'Own sign-in', shared: 'Server settings', disconnected: 'Sign-in needed' } as Record<string, string>)[server.state] || 'Cannot tell yet'}</p>`) : 'No visible servers.'}
         </div>
-      </div>`;
+      </div>
+      <member-asks
+        .memberId=${person.id}
+        @routing-changed=${() => this.load(true)}
+      ></member-asks>`;
   }
   render(): unknown {
     void this.tick;
