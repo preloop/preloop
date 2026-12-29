@@ -189,9 +189,10 @@ jobs:
 
   analyze:
     name: Analyze (${{ matrix.language }})
-    # JavaScript queries exhaust the 2560 MiB budget of the shared local
-    # runners, which carry the same label as the AWS pool. Keep it hosted.
-    runs-on: ${{ matrix.language == 'javascript-typescript' && 'ubuntu-24.04' || (fromJSON(inputs.runner_routes || '[]')[matrix.route_index] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
+    # The shared local runners give a scan 2560 MiB and 2 threads. JavaScript
+    # queries run out of memory there, and Python takes 9.8 minutes or hits the
+    # job limit, against 3 to 6 minutes hosted. Keep both hosted.
+    runs-on: ${{ contains(fromJSON('["javascript-typescript","python"]'), matrix.language) && 'ubuntu-24.04' || (fromJSON(inputs.runner_routes || '[]')[matrix.route_index] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
     timeout-minutes: 10
     needs: changes
     permissions:

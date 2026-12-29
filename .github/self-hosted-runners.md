@@ -463,9 +463,9 @@ and Windows and macOS parity legs need their corresponding operating systems.
 
 The tests-only rerun that follows approval of a dependency or CI change picks fresh routes
 for its backend shards, so they can use the private pool like a first attempt.
-Retries of failed jobs, and full reruns, use hosted runners. JavaScript CodeQL
-always runs hosted because its queries need more heap than the shared local
-runners allow.
+Retries of failed jobs, and full reruns, use hosted runners. JavaScript and Python CodeQL
+always run hosted: on the shared local runners JavaScript queries run out of
+memory, and Python reaches the 10-minute job limit.
 
 ### Main and nightly CI
 

@@ -28,11 +28,12 @@ def test_codeql_limits_shared_runners_without_constraining_hosted() -> None:
     assert "threads" not in analyze["with"]
 
 
-def test_javascript_codeql_never_uses_shared_runner_memory() -> None:
-    """The JavaScript queries run out of heap in the shared 2560 MiB budget."""
+def test_large_codeql_scans_never_use_shared_runners() -> None:
+    """JavaScript runs out of memory there and Python out of time."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
     assert workflow["jobs"]["analyze"]["runs-on"].startswith(
-        "${{ matrix.language == 'javascript-typescript' && 'ubuntu-24.04' || "
+        """${{ contains(fromJSON('["javascript-typescript","python"]'), """
+        "matrix.language) && 'ubuntu-24.04' || "
     )
 
 
