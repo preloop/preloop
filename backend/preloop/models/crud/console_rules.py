@@ -243,7 +243,7 @@ def _include_callers(
         {str(w.id): w.name for w in workflows(db, user.account_id)} if routing else {}
     )
     records = []
-    subjects = {}
+    subjects: dict[str, Any] = {}
     for (kind, name), entries in callers.items():
         tool = routes_by_name.get(name) if kind == "mcp" else None
         if kind == "mcp" and not tool:
@@ -326,7 +326,7 @@ def rule_index(
         r.condition_expression.label("condition"),
         literal(None, String).label("caller_label"),
     )
-    subjects = {}
+    subjects: dict[str, Any] = {}
     if callers:
         base, subjects = _include_callers(db, user, base, callers, routing)
     all_rows = base.subquery()
@@ -388,12 +388,12 @@ def rule_index(
         filters.append(fields.tool_default.is_(defaults))
     filtered = query.where(*filters)
     if count:
-        every = query
+        population = query
         if defaults is not None:
-            every = every.where(fields.tool_default.is_(defaults))
-        total = db.scalar(select(func.count()).select_from(every.subquery()))
+            population = population.where(fields.tool_default.is_(defaults))
+        total = db.scalar(select(func.count()).select_from(population.subquery()))
         matches = filtered.subquery()
-        result = {
+        result: dict[str, Any] = {
             "total": total,
             "matched": db.scalar(select(func.count()).select_from(matches))
             if filters
