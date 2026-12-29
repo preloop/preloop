@@ -19,7 +19,7 @@ from preloop.schemas.claude_org_device import (
     ClaudeOrgDeviceClaimResult,
     ClaudeOrgDeviceStatus,
 )
-from tests.endpoints.test_claude_org_devices import (  # noqa: F401
+from tests.endpoints.claude_org_device_support import (  # noqa: F401
     ORG,
     account_admin,
     org,

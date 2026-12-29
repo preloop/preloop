@@ -36,7 +36,7 @@ from preloop.schemas.discovered_extension import (
 from preloop.schemas.extension_policy import EnforcementOptions, PolicyUpdate
 from preloop.services import extension_runtime_deny
 from preloop.services.claude_org_plugin_report import bootstrap_action
-from tests.endpoints.test_claude_org_devices import (  # noqa: F401
+from tests.endpoints.claude_org_device_support import (  # noqa: F401
     API,
     _claim,
     _claim_body,

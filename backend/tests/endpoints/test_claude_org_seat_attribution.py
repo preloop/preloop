@@ -1,4 +1,4 @@
-# ruff: noqa: F811 (fixtures shared from test_claude_org_devices)
+# ruff: noqa: F811 (fixtures shared from claude_org_device_support)
 """Who a Claude organization device is credited to.
 
 When a seat's claimed email matches an active account member, that member
@@ -33,7 +33,7 @@ from tests.endpoints.test_claude_org_bootstrap import (
     _exchange_body,
     _org_runners,
 )
-from tests.endpoints.test_claude_org_devices import (  # noqa: F401
+from tests.endpoints.claude_org_device_support import (  # noqa: F401
     _claim,
     _claim_body,
     _connect,
