@@ -25,6 +25,11 @@ from preloop.models.db.session import get_session_factory
 from preloop.services.policy.schema import SensitiveDataConfig, SensitiveDataRule
 from preloop.services.sensitive_data.detectors import DetectorConfig, Match, detect
 from preloop.services.sensitive_data.percent_encoding import MAX_DECODE_DEPTH
+from preloop.services.sensitive_data.recipients import (
+    DestinationError,
+    destination_type,
+    ungranted_type,
+)
 from preloop.services.sensitive_data.redact import redaction_token
 from preloop.services.sensitive_data.reference import reference_rule_for
 from preloop.utils.encryption import (
@@ -374,58 +379,6 @@ def contains(value: Any, pattern: re.Pattern[str] = _PREFIX) -> bool:
     return isinstance(value, str) and bool(pattern.search(_decode(value)))
 
 
-def _string_schema(spec: dict[str, Any]) -> dict[str, Any]:
-    """Accept an unambiguous string, optionally combined with null."""
-    if "x-mcp-header" in spec:
-        raise PlaceholderError(_DENIED)
-    unions = [key for key in ("anyOf", "oneOf") if key in spec]
-    if unions:
-        branches = spec[unions[0]]
-        if (
-            len(unions) != 1
-            or not isinstance(branches, list)
-            or len(branches) != 2
-            or not all(isinstance(branch, dict) for branch in branches)
-            or any("x-mcp-header" in branch for branch in branches)
-            or "type" in spec
-        ):
-            raise PlaceholderError(_DENIED)
-        strings = [branch for branch in branches if branch.get("type") == "string"]
-        if len(strings) != 1 or not any(b.get("type") == "null" for b in branches):
-            raise PlaceholderError(_DENIED)
-        member = strings[0]
-        if "format" in spec and member.get("format", spec["format"]) != spec["format"]:
-            raise PlaceholderError(_DENIED)
-        return {**spec, **member}
-    if spec.get("type") in (["null", "string"], ["string", "null"]):
-        return {**spec, "type": "string"}
-    return spec
-
-
-def _expected(name: str, schema: dict[str, Any]) -> str | None:
-    name = name.lower()
-    if name in {"body", "message", "note", "notes", "text", "description", "subject"}:
-        return None
-    by_name = {
-        "email": "email",
-        "emails": "email",
-        "email_address": "email",
-        "recipient_email": "email",
-        "recipientemail": "email",
-        "phone": "phone",
-        "phones": "phone",
-        "phone_number": "phone",
-        "phonenumber": "phone",
-    }.get(name)
-    fmt = schema.get("format", "")
-    if not isinstance(fmt, str):
-        raise PlaceholderError(_DENIED)
-    by_format = {"email": "email", "phone": "phone", "tel": "phone"}.get(fmt)
-    if (fmt and not by_format) or (by_format and by_name and by_name != by_format):
-        raise PlaceholderError(_DENIED)
-    return by_name or by_format
-
-
 @dataclass(frozen=True)
 class Restoration:
     """Value-free binding between the checked request and dispatch."""
@@ -447,6 +400,11 @@ class Restoration:
         base["approver_view"] = "redacted"
         base.pop("held_spans", None)
         return base
+
+
+def review_digest(arguments: dict[str, Any]) -> bytes:
+    """Bind the entire placeholder request as it will be reviewed and dispatched."""
+    return _mac(b"review:" + json.dumps(arguments, sort_keys=True).encode())
 
 
 def resolve(
@@ -516,6 +474,15 @@ def resolve(
         for kind in _TYPES
         if any(kind in config.types_for_rule(rule) for rule in argument_rules)
     }
+    granted_paths = {
+        path
+        for rule in config.enabled_rules()
+        for route in rule.restore_to or []
+        if route.server == server and route.tool == tool
+        for path in route.arguments
+    }
+    granted_fields = {path.replace("[]", "") for path in granted_paths}
+    expected_types: dict[str, str | None] = {}
     destinations: dict[str, str] = {}
 
     def walk(item: Any, spec: Any, path: str, name: str) -> Any:
@@ -532,9 +499,10 @@ def resolve(
                     )
                 ):
                     raise PlaceholderError(_DENIED)
+                properties = spec.get("properties")
                 result[key] = walk(
                     child,
-                    (spec.get("properties") or {}).get(key),
+                    properties.get(key) if isinstance(properties, dict) else None,
                     f"{path}.{key}" if path else key,
                     key,
                 )
@@ -546,10 +514,25 @@ def resolve(
         text = _decode(item)
         if not _PREFIX.search(text):
             return item
-        spec = _string_schema(spec)
-        if rest and path == "body[]":
-            name = ""
-        expected = _expected(name, spec)
+        if path not in granted_paths and path.replace("[]", "") in granted_fields:
+            raise PlaceholderError(
+                "Placeholder destination does not match the granted array steps."
+            )
+        try:
+            if path in granted_paths:
+                if path not in expected_types:
+                    expected_types[path] = destination_type(schema, path, rest)
+                expected = expected_types[path]
+            else:
+                expected = ungranted_type(
+                    "" if rest and path == "body[]" else name, spec
+                )
+        except DestinationError as error:
+            if path not in granted_paths:
+                raise PlaceholderError(_DENIED) from None
+            raise PlaceholderError(
+                f"Cannot restore placeholder at destination '{path}': {error}."
+            ) from None
         for start in _PREFIX.finditer(text):
             match = _HANDLE.match(text, start.start())
             if not match:
@@ -562,10 +545,12 @@ def resolve(
                 raise PlaceholderError(_INVALID)
             if not expected:
                 continue
+            if path in granted_paths and (expected != match[1] or match[0] != text):
+                raise PlaceholderError(
+                    f"Destination '{path}' requires a whole {expected} placeholder."
+                )
             if (
-                expected != match[1]
-                or match[0] != text
-                or spec.get("type") != "string"
+                path not in granted_paths
                 or not authorized(entry, expected, path)
                 or (expected in limits and (server, tool, path) not in limits[expected])
                 or (rest and not path.startswith(("body.", "body[]")))
@@ -581,7 +566,7 @@ def resolve(
     checked = walk(arguments, schema, "", "")
     if not destinations:
         return arguments, None
-    digest = _mac(b"review:" + json.dumps(arguments, sort_keys=True).encode())
+    digest = review_digest(arguments)
     return checked, Restoration(
         version,
         tuple(sorted(destinations)),

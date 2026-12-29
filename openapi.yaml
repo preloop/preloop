@@ -102927,6 +102927,11 @@ components:
       description: Single diff item between policies.
     PolicyDiffResult:
       properties:
+        warnings:
+          items:
+            type: string
+          type: array
+          title: Warnings
         has_changes:
           type: boolean
           title: Has Changes

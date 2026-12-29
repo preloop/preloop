@@ -4469,6 +4469,15 @@ async def proxied_tool_wrapper({params_str}):
                         sensitive_detectors or sensitive_tool_policy.DetectorConfig()
                     ).with_types(upstream_types),
                 )[0]
+                if restoration and snapshot and upstream_arguments != policy_arguments:
+                    # Mixed recipient lists can contain literals that live policy
+                    # redacts. Bind the exact payload the wrapper will review.
+                    restoration = replace(
+                        restoration,
+                        digest=placeholders.review_digest(upstream_arguments),
+                    )
+                    snapshot = replace(snapshot, restoration=restoration)
+                    _grant_dispatch_var.set(snapshot)
                 if lifted_item_args:
                     from preloop.services.human_items import ask_user_item_args
 
