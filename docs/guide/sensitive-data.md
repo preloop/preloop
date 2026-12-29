@@ -33,7 +33,9 @@ Percent-encoded text, as in links and form bodies, is also checked decoded:
 stands and the rest of the link is kept. Up to three layers of encoding are
 read, and a `+` counts as a space in the values of a query string. Other
 encodings, such as Base64, HTML entities or a `+` for a space outside a query
-string, are not decoded.
+string, are not decoded. A literal `%` followed by two hex digits is read as an
+escape, so a value right after it can be missed: `5%2125551234` reads as
+`5!25551234`, which is not a phone number.
 
 Custom patterns and whole-word keyword lists belong in
 `sensitive_data.detectors`. Pattern and timeout limits are documented in
