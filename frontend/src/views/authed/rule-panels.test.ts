@@ -150,6 +150,8 @@ describe('Rules panels in the personal console', () => {
       )
         return ok([]);
       if (key === '/policies/proposals') return ok([]);
+      if (key === '/policies/classifiers/status')
+        return ok({ enabled: true, classifiers: [], local_models: [] });
       if (key === '/policies/sensitive-data/types')
         return ok({
           types: [{ id: 'email', label: 'Email address', builtin: true }],

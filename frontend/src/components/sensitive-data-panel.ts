@@ -695,6 +695,11 @@ export class SensitiveDataPanel extends LitElement {
           : nothing
       }
       ${
+        this._showErrors && this._errors.restore
+          ? html`<p class="error" role="alert">${this._errors.restore}</p>`
+          : nothing
+      }
+      ${
         this._form.types['national_id']
           ? html`<fieldset class="inline" aria-describedby="sd-locale-hint">
               <legend>National id countries</legend>

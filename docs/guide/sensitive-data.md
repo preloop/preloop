@@ -181,7 +181,8 @@ to stored copies only.
   strings. Each destination must be a declared string with an email or
   telephone format (`email`, `phone`, `tel`) or a narrow name such as `email`,
   `recipient_email` or `phone_number`. A generic `to` needs a format. REST
-  services support paths inside the request body, such as `body.email`.
+  services support paths inside the request body, such as `body.email`
+  or `body[]` for an array of formatted strings. A nullable string also works.
   Builtins, URL parameters and headers cannot receive originals.
 - Only `email` and `phone` have supported destination types. Other detectors
   keep irreversible redaction. Classifiers describe segments and cannot
@@ -189,7 +190,10 @@ to stored copies only.
   reference-only lookup cannot issue a handle.
 - A value gets the same placeholder for five minutes within the same
   account, member, agent, credential and authenticated runtime session or
-  flow execution. Reconnecting with that identity to the same gateway
+  flow execution. If multiple rules apply to one result, they must all
+  allow the destination. Separate lookups can grant additional destinations
+  for the same value without extending its lifetime.
+  Reconnecting with that identity to the same gateway
   worker works until expiry. Stateless clients without a trusted session
   see ordinary redaction. A client-supplied session header is insufficient.
   A restart, worker change, policy change, unknown handle, incompatible

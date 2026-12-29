@@ -121,6 +121,23 @@ describe('sensitive-data-panel', () => {
     );
   });
 
+  it('explains why an incomplete destination cannot be saved', async () => {
+    const el = await mount();
+    for (const selector of [
+      '#type-email',
+      'input[name="action-email"][value="redact"]',
+      'input[name="redaction-reach"][value="live"]',
+      'input[name="restore"]',
+      '[data-testid="sensitive-save"]',
+    ]) {
+      $<HTMLInputElement>(el, selector).click();
+      await el.updateComplete;
+    }
+    expect(el.shadowRoot!.textContent).to.contain(
+      'Enter a server, tool and argument for each destination.'
+    );
+  });
+
   it('offers to hide values in live calls and says what can break', async () => {
     const el = await mount();
     const choice = () =>

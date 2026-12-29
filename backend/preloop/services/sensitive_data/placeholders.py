@@ -26,6 +26,7 @@ CAPACITY = 8192
 _TYPES = {"email", "phone"}
 _HANDLE = re.compile(r"\[(email|phone)_[a-f0-9]{32}\]")
 _PREFIX = re.compile(r"\[(?:email|phone)_", re.IGNORECASE)
+_NUMERIC_SUFFIX = re.compile(r"[0-9]+\]")
 _INVALID = "Unknown or expired placeholder. Repeat the lookup in this session."
 _DENIED = "Placeholder type or destination is not allowed for this argument."
 _KEY = secrets.token_bytes(32)
@@ -116,8 +117,9 @@ def _issue(
     with _lock:
         _purge()
         if existing := _tokens.get(fingerprint):
-            # A second source can narrow an existing grant, never widen it.
-            _entries[existing].routes &= routes
+            # Independent results grant their own destinations for this value.
+            # _routes intersects rules on each result. Never extend the TTL.
+            _entries[existing].routes |= routes
             return existing
         if len(_entries) >= CAPACITY:
             return redaction_token(kind)
@@ -254,13 +256,43 @@ def rewrite_result(
     )
 
 
-def contains(value: Any) -> bool:
-    """Recognize the reserved syntax even after the policy was removed."""
+def contains(value: Any, pattern: re.Pattern[str] = _PREFIX) -> bool:
+    """Find candidate handles, including encoded text and object keys."""
     if isinstance(value, dict):
-        return any(contains(k) or contains(v) for k, v in value.items())
+        return any(
+            contains(k, pattern) or contains(v, pattern) for k, v in value.items()
+        )
     if isinstance(value, (list, tuple)):
-        return any(contains(child) for child in value)
-    return isinstance(value, str) and bool(_PREFIX.search(_decode(value)))
+        return any(contains(child, pattern) for child in value)
+    return isinstance(value, str) and bool(pattern.search(_decode(value)))
+
+
+def _string_schema(spec: dict[str, Any]) -> dict[str, Any]:
+    """Accept an unambiguous string, optionally combined with null."""
+    if "x-mcp-header" in spec:
+        raise PlaceholderError(_DENIED)
+    unions = [key for key in ("anyOf", "oneOf") if key in spec]
+    if unions:
+        branches = spec[unions[0]]
+        if (
+            len(unions) != 1
+            or not isinstance(branches, list)
+            or len(branches) != 2
+            or not all(isinstance(branch, dict) for branch in branches)
+            or any("x-mcp-header" in branch for branch in branches)
+            or "type" in spec
+        ):
+            raise PlaceholderError(_DENIED)
+        strings = [branch for branch in branches if branch.get("type") == "string"]
+        if len(strings) != 1 or not any(b.get("type") == "null" for b in branches):
+            raise PlaceholderError(_DENIED)
+        member = strings[0]
+        if "format" in spec and member.get("format", spec["format"]) != spec["format"]:
+            raise PlaceholderError(_DENIED)
+        return {**spec, **member}
+    if spec.get("type") in (["null", "string"], ["string", "null"]):
+        return {**spec, "type": "string"}
+    return spec
 
 
 def _expected(name: str, schema: dict[str, Any]) -> str | None:
@@ -324,8 +356,15 @@ def resolve(
     if not contains(arguments):
         return arguments, None
     scope = scope_for(caller)
-    if not scope or not config:
-        raise PlaceholderError(_INVALID)
+    if (
+        not scope
+        or not config
+        or not any(rule.restore_to for rule in config.enabled_rules())
+    ):
+        # Only a complete handle stays reserved when a policy is removed.
+        if contains(arguments, _HANDLE):
+            raise PlaceholderError(_INVALID)
+        return arguments, None
     version = revision(config)
     # A separate live tool.args rule can further restrict a result grant.
     argument_rules = [
@@ -371,10 +410,16 @@ def resolve(
         if not isinstance(item, str):
             return item
         text = _decode(item)
+        if rest and path == "body[]":
+            name = ""
         for start in _PREFIX.finditer(text):
             match = _HANDLE.match(text, start.start())
+            spec = _string_schema(spec)
             if not match:
-                raise PlaceholderError(_INVALID)
+                # A template such as [email_address] in prose is literal text.
+                if _expected(name, spec) or _NUMERIC_SUFFIX.match(text, start.end()):
+                    raise PlaceholderError(_INVALID)
+                continue
             with _lock:
                 _purge()
                 entry = _entries.get(match[0])
@@ -387,7 +432,6 @@ def resolve(
                     expected != match[1]
                     or match[0] != text
                     or spec.get("type") != "string"
-                    or "x-mcp-header" in spec
                     or (server, tool, path) not in entry.routes
                     or (
                         expected in limits

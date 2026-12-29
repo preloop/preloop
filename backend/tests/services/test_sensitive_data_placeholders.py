@@ -408,3 +408,110 @@ def test_errors_never_issue_handles(caller: UserContext) -> None:
     assert result.is_error
     assert result.structured_content == {"error": "[REDACTED:email]"}
     assert result.content[0].text == "[REDACTED:email]"
+
+
+def test_literal_templates_are_not_handles(caller: UserContext) -> None:
+    """Reserve issued handles even after policy removal, leaving templates alone."""
+    args = {"note": "Hello [email_address] and [phone_number]"}
+    assert resolve(caller, args, config=None) == (args, None)
+    assert resolve(caller, args) == (args, None)
+    with pytest.raises(handles.PlaceholderError, match="expired"):
+        resolve(caller, {"note": issue(caller)}, config=None)
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"type": ["null", "string"], "format": "email"},
+        {"anyOf": [{"type": "string", "format": "email"}, {"type": "null"}]},
+        {"oneOf": [{"type": "null"}, {"type": "string", "format": "email"}]},
+    ],
+)
+def test_nullable_recipient(caller: UserContext, item: dict[str, Any]) -> None:
+    """A nullable string in a list retains its format."""
+    schema = {
+        "properties": {
+            "body": {
+                "properties": {"recipients": {"items": {"properties": {"to": item}}}}
+            }
+        }
+    }
+    args = {"body": {"recipients": [{"to": issue(caller)}]}}
+    assert (
+        resolve(caller, args, schema=schema)[0]["body"]["recipients"][0]["to"]
+        == ADDRESS
+    )
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"type": "string", "format": "phone"},
+        {"type": "number"},
+        {"type": "null", "x-mcp-header": "X-Recipient"},
+    ],
+)
+def test_ambiguous_schema_fails_closed(
+    caller: UserContext, other: dict[str, Any]
+) -> None:
+    """Unions must not bypass the destination checks."""
+    schema = {"properties": {"email": {"anyOf": [{"type": "string"}, other]}}}
+    with pytest.raises(handles.PlaceholderError):
+        resolve(caller, {"email": issue(caller)}, schema=schema)
+
+
+def test_rest_scalar_array_requires_item_format(caller: UserContext) -> None:
+    """The REST body container is distinct from a message body."""
+    config = policy(
+        restore_to=[{"server": "mail", "tool": "send", "arguments": ["body[]"]}]
+    )
+    args = {"body": [issue(caller, config=config)]}
+    schema: dict[str, Any] = {
+        "properties": {
+            "body": {"type": "array", "items": {"type": "string", "format": "email"}}
+        }
+    }
+    assert resolve(caller, args, config=config, schema=schema, rest=True)[0] == {
+        "body": [ADDRESS]
+    }
+    assert resolve(caller, args, config=config, schema=schema) == (args, None)
+    del schema["properties"]["body"]["items"]["format"]
+    assert resolve(caller, args, config=config, schema=schema, rest=True) == (
+        args,
+        None,
+    )
+
+
+def test_independent_results_keep_both_grants(caller: UserContext) -> None:
+    """The same value retains each separately issued grant until first expiry."""
+    data = policy().model_dump()
+    data["rules"].append(
+        {
+            **data["rules"][0],
+            "id": "second",
+            "restore_to": [{"server": "mail", "tool": "draft", "arguments": ["email"]}],
+        }
+    )
+    config = SensitiveDataConfig.model_validate(data)
+
+    def lookup(index: int) -> str:
+        result = handles.rewrite_result(
+            ADDRESS,
+            caller=caller,
+            config=config,
+            rules=[config.rules[index]],
+            detectors=DetectorConfig(),
+            tool="lookup",
+            server="records",
+        )
+        assert isinstance(result, str)
+        return result
+
+    token = lookup(0)
+    args = {"email": token}
+    with pytest.raises(handles.PlaceholderError):
+        resolve(caller, args, tool="draft", config=config)
+    assert lookup(1) == token
+    for tool in ("send", "draft"):
+        assert resolve(caller, args, config=config, tool=tool)[0]["email"] == ADDRESS
+    assert issue(caller, config=config) == "[REDACTED:email]"
