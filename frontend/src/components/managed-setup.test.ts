@@ -288,11 +288,12 @@ describe('Managed setup across console entry points', () => {
       const url = baseUrl + '/discovery';
       const code = root.querySelector('pre')?.textContent;
       if (code) expect(await copied(root, 'Copy setup command')).to.equal(code);
-      else expect(await copied(root, 'Copy endpoint')).to.equal(url);
-      expect(root.querySelector('code')?.textContent).to.equal(url);
-      expect(root.querySelector('details')?.textContent).to.include(
-        'What this allows'
-      );
+      else {
+        expect(await copied(root, 'Copy endpoint')).to.equal(url);
+        expect(root.querySelector('code')?.textContent).to.equal(url);
+      }
+      expect(root.textContent).not.to.include('What this allows');
+      expect(root.textContent).not.to.include('Cannot tell yet');
       checkCommand(client, code || url, url);
       expect(root.textContent)
         .to.include('search_tools')
@@ -322,6 +323,7 @@ describe('Managed setup across console entry points', () => {
     await toggle(root);
     await advance(root, 2);
     await advance(root, 3);
+    expect(root.textContent).to.include('Cannot tell yet');
     await advance(root, 4);
     expect(await copied(root, 'Copy endpoint')).to.equal(scoped + '/discovery');
     expect(root.querySelector('pre')).to.be.null;

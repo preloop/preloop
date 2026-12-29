@@ -793,6 +793,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Connecting an app shows example calls and Test a call only when a tool set applies.
 - Sensitive data in percent-encoded text is found. An address in a link, such as
   `jane.doe%40example.com`, used to reach the agent when the same address in
   plain text was redacted. The match is replaced and the rest of the link is

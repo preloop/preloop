@@ -1050,35 +1050,42 @@ export class ConnectAgent extends LitElement {
             >`
       }`;
   }
-  private review(options: Setup): unknown {
-    const id = options.agent_id || this.selected.slice(4) || options.member;
-    const set = options.bound || this.endpoint;
-    const ceiling = !!set && (!!options.agent_id || !this.selected);
+  private accessSummary(): unknown {
     return html`<p>
-        ${this.selectedRow?.name || 'Your app'} will use
-        ${this.kind === 'key' ? 'the existing agent binding' : 'your Preloop membership'}
-        under shared rules. Model traffic stays where it is.
-      </p>
-      ${this.mode()}
+      ${this.selectedRow?.name || 'Your app'} will use
+      ${this.kind === 'key' ? 'the existing agent binding' : 'your Preloop membership'}
+      under shared rules. Model traffic stays where it is.
+    </p>`;
+  }
+
+  private review(options: Setup): unknown {
+    return html`${this.accessSummary()} ${this.mode()}
       <code>${this.url}</code>
       ${options.servers.map((s) => html`<span>${s.name} · ${providerLabel(s, this.kind === 'key')}</span>`)}
-      ${
-        options.can_preview &&
-        !(this.selected && this.endpoint && !options.bound && !options.agent_id)
-          ? html`<what-this-allows
-              .subject=${{ kind: options.agent_id ? 'agent' : this.selected ? 'client' : 'member', id }}
-              .subjectName=${this.selectedRow?.name || 'You'}
-              .toolSetId=${set}
-              .assign=${ceiling}
-              .keyBinding=${ceiling}
-            ></what-this-allows>`
-          : html`<p>What this allows</p>
-              <small
-                >Cannot tell yet which calls will pass. The gateway checks each
-                call against your access and shared rules.</small
-              >`
-      }`;
+      ${this.accessPreview(options)}`;
   }
+
+  private accessPreview(options: Setup): unknown {
+    const set = options.bound || this.endpoint;
+    if (!set) return nothing;
+    const id = options.agent_id || this.selected.slice(4) || options.member;
+    const ceiling = !!options.agent_id || !this.selected;
+    return options.can_preview &&
+      !(this.selected && this.endpoint && !options.bound && !options.agent_id)
+      ? html`<what-this-allows
+          .subject=${{ kind: options.agent_id ? 'agent' : this.selected ? 'client' : 'member', id }}
+          .subjectName=${this.selectedRow?.name || 'You'}
+          .toolSetId=${set}
+          .assign=${ceiling}
+          .keyBinding=${ceiling}
+        ></what-this-allows>`
+      : html`<p>What this allows</p>
+          <small
+            >Cannot tell yet which calls will pass. The gateway checks each call
+            against your access and shared rules.</small
+          >`;
+  }
+
   private check(options: Setup): unknown {
     const config =
       this.kind === 'app' && this.app !== 'other'
@@ -1116,12 +1123,14 @@ export class ConnectAgent extends LitElement {
           : nothing
       }
       ${
-        this.direct
-          ? html`<details>
-              <summary>What this allows</summary>
-              <div class="fields">${this.review(options)}</div>
-            </details>`
-          : nothing
+        !this.direct
+          ? nothing
+          : options.bound || this.endpoint
+            ? html`<details>
+                <summary>What this allows</summary>
+                <div class="fields">${this.review(options)}</div>
+              </details>`
+            : this.accessSummary()
       }
       ${this.mcpMode === 'discovery' ? html`<small>Use <code>search_tools</code> to find available tools and <code>call_tool</code> to request one. Check the result in your app. Activity alone does not confirm success.</small>` : nothing}
       ${
