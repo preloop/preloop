@@ -51,6 +51,9 @@ import './notify-recipients-field.ts';
 import type { NotifyRecipientsValue } from './notify-recipients-field.ts';
 import { consoleDialogStyles } from '../styles/console-dialog';
 
+/** What the API returns for a stored credential. Sending it back keeps it. */
+const SAVED_CREDENTIAL = '••••••••';
+
 export interface ApprovalWorkflow {
   id: string;
   name: string;
@@ -69,7 +72,7 @@ export interface ApprovalWorkflow {
     [key: string]: unknown;
   };
   approval_config?: {
-    webhook_url?: string;
+    webhook_url?: string | null;
   };
   is_default?: boolean;
   approver_user_ids?: string[];
@@ -846,8 +849,11 @@ export class ApprovalWorkflowDialog extends LitElement {
         };
         policyData.channel_configs = channels;
         if (this.policy?.approval_config?.webhook_url) {
-          policyData.approval_config = { ...this.policy.approval_config };
-          delete policyData.approval_config.webhook_url;
+          // Leaving a saved credential out keeps it; null removes it.
+          policyData.approval_config = {
+            ...this.policy.approval_config,
+            webhook_url: null,
+          };
         }
       } else if (channels.slack_bot) {
         delete channels.slack_bot;
@@ -1365,7 +1371,7 @@ DENY if:
     this._slackTestResult = null;
     try {
       this._slackTestResult = await sendSlackTestMessage(
-        this._webhookUrl === '••••••••' && this.policy
+        this._webhookUrl === SAVED_CREDENTIAL && this.policy
           ? { workflow_id: this.policy.id }
           : { webhook_url: this._webhookUrl }
       );
@@ -1399,7 +1405,12 @@ DENY if:
           <label class="form-label required">Incoming Webhook URL</label>
           <sl-input
             aria-label="Webhook URL"
-            type=${this._approvalType === 'slack' ? 'password' : 'url'}
+            type=${
+              this._approvalType === 'slack' ||
+              this._webhookUrl === SAVED_CREDENTIAL
+                ? 'password'
+                : 'url'
+            }
             autocomplete="off"
             .value=${this._webhookUrl}
             @sl-input=${(e: any) => (this._webhookUrl = e.target.value)}
@@ -1413,7 +1424,7 @@ DENY if:
           ></sl-input>
           <small style="color: var(--console-meta-color);">
             ${
-              this._webhookUrl === '••••••••'
+              this._webhookUrl === SAVED_CREDENTIAL
                 ? 'Saved webhook. Paste a new URL to replace it.'
                 : `Approval requests will be posted to this ${typeName} incoming webhook.`
             }
@@ -1471,14 +1482,18 @@ DENY if:
           <label class="form-label required">Webhook URL</label>
           <sl-input
             aria-label="Webhook URL"
-            type="url"
+            type=${this._webhookUrl === SAVED_CREDENTIAL ? 'password' : 'url'}
+            autocomplete="off"
             .value=${this._webhookUrl}
             @sl-input=${(e: any) => (this._webhookUrl = e.target.value)}
             placeholder="https://your-service.com/approval-webhook"
           ></sl-input>
           <small style="color: var(--console-meta-color);">
-            Approval requests will be sent to this URL. The response should
-            include an approval link.
+            ${
+              this._webhookUrl === SAVED_CREDENTIAL
+                ? 'Saved webhook. Paste a new URL to replace it.'
+                : 'Approval requests will be sent to this URL. The response should include an approval link.'
+            }
           </small>
         </div>
       </div>

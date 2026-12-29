@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 from uuid import UUID
 
-from .webhook_urls import workflow_urls
+from .route_credentials import public_approval_config, public_channel_configs
 
 from pydantic import ConfigDict, Field, field_serializer, model_validator
 
@@ -126,7 +126,13 @@ class ApprovalWorkflowBase(RouteFields):
         None, description="Specific user to request approval from"
     )
     approval_config: Optional[Dict[str, Any]] = Field(
-        None, description="Generic configuration for approval mechanism"
+        None,
+        description=(
+            "Generic configuration for approval mechanism. Credentials are "
+            "write-only: reads return a placeholder for a stored value, and an "
+            "update that omits it or sends the placeholder keeps it. Send null "
+            "to remove it."
+        ),
     )
     close_on_decline: bool = Field(True, description="One decline closes the request")
     timeout_decision: Literal["decline", "approve"] = Field(
@@ -175,7 +181,13 @@ class ApprovalWorkflowBase(RouteFields):
     )
     channel_configs: Optional[Dict[str, Any]] = Field(
         None,
-        description="Configuration for notification channels (Slack/Mattermost/webhook settings)",
+        description=(
+            "Configuration for notification channels (Slack/Mattermost/webhook "
+            "settings). Webhook URLs, tokens and other credentials are "
+            "write-only: reads return a placeholder, and an update that omits a "
+            "value of a channel or sends the placeholder keeps it. Send null to "
+            "remove a value; leave the channel out to remove the channel."
+        ),
     )
     # AI-driven approval fields
     approval_mode: Optional[str] = Field(
@@ -280,7 +292,7 @@ class ApprovalWorkflowResponse(ApprovalWorkflowBase):
 
     @model_validator(mode="after")
     def _hide_webhook_secret(self) -> "ApprovalWorkflowResponse":
-        """Keep the stored signing secret out of ``approval_config``."""
+        """Publish listed settings only; every credential is write-only."""
         config = self.approval_config
         if isinstance(config, dict) and "webhook_secret" in config:
             secret = config.get("webhook_secret")
@@ -290,8 +302,8 @@ class ApprovalWorkflowResponse(ApprovalWorkflowBase):
             self.approval_config = {
                 k: v for k, v in config.items() if k != "webhook_secret"
             }
-        self.approval_config = workflow_urls(self.approval_config)
-        self.channel_configs = workflow_urls(self.channel_configs, channels=True)
+        self.approval_config = public_approval_config(self.approval_config)
+        self.channel_configs = public_channel_configs(self.channel_configs)
         return self
 
     @field_serializer("id", "account_id", "escalation_workflow_id")

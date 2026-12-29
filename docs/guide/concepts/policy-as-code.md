@@ -163,9 +163,12 @@ tools:
 ```
 
 `preloop policy export` prints the current entries to start from. Exported
-routes mask Slack incoming webhook URLs. When applying the file to a new
-environment or recreating a route, supply its webhook URL privately. Applying
-a masked value to the same route keeps its saved URL.
+routes mask webhook URLs, tokens and every other channel value that is not a
+plain setting. When applying the file to a new environment or recreating a
+route, supply those values privately. Applying a masked value to the same route
+keeps the saved one, and so does leaving it out of a channel the file still
+lists. Set it to `null` to remove it, or leave the channel out to remove the
+channel.
 `preloop policy diff` and `preloop policy apply` list every route or
 condition a file would remove (`! REMOVES ...`). On a terminal `apply` then
 asks for confirmation; without a terminal it stops without applying unless

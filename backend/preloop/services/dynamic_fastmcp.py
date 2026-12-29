@@ -139,6 +139,7 @@ from preloop.services.sensitive_data.storage import (
 from preloop.services.sensitive_data.storage import (
     cached_config as apply_storage_redaction_config,
 )
+from preloop.utils.approval_origin import ASKING_TOOLS
 from preloop.utils.redaction import redact_dict
 from preloop.utils.reserved_arguments import argument_name_error
 
@@ -4574,7 +4575,15 @@ async def proxied_tool_wrapper({params_str}):
 
             # Gate even builtins without their own wrapper (e.g. approval polling).
             # This runs before FastMCP opens the wrapper's progress context.
-            if set_details and _rule_workflow_id_var.get(None) and snapshot is None:
+            # A tool that only asks a person is its own request: it carries the
+            # rule context set above and is sent on the route it resolves, as
+            # it is without a tool set. A gate here would ask the person twice.
+            if (
+                set_details
+                and _rule_workflow_id_var.get(None)
+                and snapshot is None
+                and name not in ASKING_TOOLS
+            ):
                 from preloop.services.approval_helper import (
                     consume_last_approval_meta,
                     require_approval,

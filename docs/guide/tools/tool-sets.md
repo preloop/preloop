@@ -54,7 +54,10 @@ stricter account rule. Without a route, a call that needs approval is blocked.
 Every enabled set includes `get_approval_status` for the caller’s own held calls.
 It checks ownership before returning status or results and rechecks access
 before replay. Starting a new request with `ask_user` or `request_approval`
-requires access to that tool.
+requires access to that tool. When a rule asks for approval of one of these two,
+the person gets the question itself, not a request to allow it first. It goes to
+the route named in `approval_route`, else to the account's default route. A deny
+rule still refuses the call.
 
 ## See your assignments
 

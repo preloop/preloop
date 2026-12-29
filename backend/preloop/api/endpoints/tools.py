@@ -1945,19 +1945,20 @@ def list_approval_workflows(
 WEBHOOK_SECRET_KEY = "webhook_secret"
 
 
-def _restore_workflow_urls(data: dict[str, Any], workflow: Any = None) -> None:
-    """Resolve redacted edit values only against the scoped workflow being edited."""
-    from preloop.models.schemas.webhook_urls import workflow_urls
+def _restore_route_credentials(data: dict[str, Any], workflow: Any = None) -> None:
+    """Resolve omitted or masked credentials against the route being edited."""
+    from preloop.models.schemas.route_credentials import (
+        merge_approval_config,
+        merge_channel_configs,
+    )
 
-    for key in ("approval_config", "channel_configs"):
+    for key, merge in (
+        ("approval_config", merge_approval_config),
+        ("channel_configs", merge_channel_configs),
+    ):
         if key in data:
             try:
-                data[key] = workflow_urls(
-                    data[key],
-                    channels=key == "channel_configs",
-                    stored=getattr(workflow, key, None),
-                    writing=True,
-                )
+                data[key] = merge(data[key], getattr(workflow, key, None))
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
 
@@ -2120,7 +2121,7 @@ async def create_approval_workflow(
         validate_timeout_decision(workflow_data.model_dump(), account=account)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    _restore_workflow_urls(workflow_data.model_dump(exclude_unset=True))
+    _restore_route_credentials(workflow_data.model_dump(exclude_unset=True))
     # Check if workflow with same name already exists
     existing_workflow = crud_approval_workflow.get_by_name(
         db, account_id=str(account.id), name=workflow_data.name
@@ -2162,7 +2163,7 @@ async def create_approval_workflow(
         logger.error(f"Error creating approval workflow: {type(e).__name__}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error creating approval route: {str(e)}",
+            detail="Error creating approval route",
         )
 
 
@@ -2317,7 +2318,7 @@ async def update_approval_workflow(
                     detail=f"Approval route with name '{update_data['name']}' already exists",
                 )
 
-        _restore_workflow_urls(update_data, workflow)
+        _restore_route_credentials(update_data, workflow)
 
         # A client that round-trips approval_config never sees the stored
         # signing secret (reads hide it), so carry it over rather than wipe it.
@@ -2392,7 +2393,7 @@ async def update_approval_workflow(
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error updating approval route: {str(e)}",
+            detail="Error updating approval route",
         )
 
 
