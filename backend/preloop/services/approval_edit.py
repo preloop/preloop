@@ -115,6 +115,8 @@ class EditRefusedError(Exception):
     """A correction that cannot be applied. Nothing changed.
 
     Attributes:
+        detail: The sentence for the person. Written for them, never taken
+            from another exception.
         status: HTTP status for the person who sent it.
         code: Short machine reason.
         argument: The argument the message is about, when it is about one.
@@ -129,6 +131,7 @@ class EditRefusedError(Exception):
         argument: Optional[str] = None,
     ) -> None:
         super().__init__(message)
+        self.detail = message
         self.status = status
         self.code = code
         self.argument = argument

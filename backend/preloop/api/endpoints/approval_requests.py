@@ -649,7 +649,7 @@ def _edit_refused(error: EditRefusedError) -> JSONResponse:
     ``detail`` is the sentence for the person. ``code`` tells a client whether
     to keep the text for another try, and ``argument`` which field it is about.
     """
-    content: dict[str, Any] = {"detail": str(error), "code": error.code}
+    content: dict[str, Any] = {"detail": error.detail, "code": error.code}
     if error.argument is not None:
         content["argument"] = error.argument
     return JSONResponse(status_code=error.status, content=content)
@@ -949,7 +949,7 @@ def get_approval_edit_form(
     try:
         form = edit_form(db, approval_request)
     except EditRefusedError as error:
-        raise HTTPException(error.status, str(error)) from None
+        raise HTTPException(error.status, error.detail) from None
     response.headers["Cache-Control"] = "no-store"
     return ApprovalEditForm(
         request_id=str(approval_request.id),
@@ -1895,7 +1895,7 @@ async def decide_requests_batch(
                     id=request_id,
                     ok=False,
                     status=approval_request.status,
-                    error=str(error),
+                    error=error.detail,
                 )
             )
             continue
