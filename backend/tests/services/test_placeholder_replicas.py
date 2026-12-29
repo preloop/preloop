@@ -45,20 +45,24 @@ def _replica() -> Iterator[httpx.Client]:
     """Start a fresh interpreter, including its own DB pool and key derivation."""
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
-        listener.listen()
+        # Let Uvicorn listen once startup completes. An early listen here
+        # queues the first probe while the child is still importing the app.
         port = listener.getsockname()[1]
         process = multiprocessing.get_context("spawn").Process(
             target=_serve, args=(listener,)
         )
         process.start()
         try:
-            with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30) as api:
-                for _ in range(600):
+            with httpx.Client(
+                base_url=f"http://127.0.0.1:{port}", timeout=60, trust_env=False
+            ) as api:
+                deadline = time.monotonic() + 180
+                while time.monotonic() < deadline:
                     assert process.is_alive()
                     try:
                         api.get("/.well-known/oauth-authorization-server")
                         break
-                    except httpx.ConnectError:
+                    except (httpx.ConnectError, httpx.TimeoutException):
                         time.sleep(0.1)
                 else:
                     raise TimeoutError("MCP process did not start")

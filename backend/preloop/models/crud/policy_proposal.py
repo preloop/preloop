@@ -105,6 +105,18 @@ def fetch(
     return db.scalar(query)
 
 
+def _decidable(reviewer: UUID) -> Any:
+    """Match the independent-review checks used when applying and declining."""
+    own = Proposal.proposer["user_id"].astext == str(reviewer)
+    independent = (
+        Proposal.review["bulk"].as_boolean().is_(True)
+        | (Proposal.patch["tools"][1].is_not(None))
+        | Proposal.patch.has_key("member_rule")
+        | Proposal.patch.has_key("scoped_rule")
+    )
+    return (own & independent).is_not(True)
+
+
 def page(
     db: Session,
     account: UUID,
@@ -113,11 +125,14 @@ def page(
     proposer_id: UUID | None = None,
     offset: int = 0,
     limit: int = 50,
+    reviewer: UUID | None = None,
     prefix: str = "",
 ) -> list[models.PolicyProposal]:
     """List the console queue or the caller's own history."""
     expire(db, account)
     query = select(Proposal).where(Proposal.account_id == account)
+    if reviewer is not None:
+        query = query.where(_decidable(reviewer))
     if prefix:
         # Use the UUID index and allow prefixes with or without separators.
         query = query.where(
@@ -149,11 +164,12 @@ def page(
     )
 
 
-def count_waiting(db: Session, account: UUID) -> int:
+def count_waiting(db: Session, account: UUID, reviewer: UUID) -> int:
     """Count the reviews the console lists, without reading or changing one."""
     return int(
         db.scalar(
             select(func.count(Proposal.id)).where(
+                _decidable(reviewer),
                 Proposal.account_id == account,
                 Proposal.status.in_(("pending", "conflict")),
                 Proposal.expires_at > datetime.now(UTC),

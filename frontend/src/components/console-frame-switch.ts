@@ -6,6 +6,7 @@ import {
   consoleSwitchState,
   getConsolePreferences,
   isNewConsole,
+  visitingClassic,
   setNewConsole,
   subscribeConsolePreferences,
 } from '../utils/console-preferences';
@@ -72,6 +73,8 @@ export class ConsoleFrameSwitch extends LitElement {
       font-size: var(--sl-font-size-medium);
     }
     small {
+      inline-size: min(16rem, 65vw);
+      white-space: normal;
       display: block;
       font-size: var(--console-text-meta);
       color: var(--console-meta-color);
@@ -115,10 +118,12 @@ export class ConsoleFrameSwitch extends LitElement {
     );
     // Going back ends this person's built-in agent work in every account they
     // belong to. A delegated view saves nothing.
-    if (!on && !impersonating && !(await this.confirmSwitchBack())) return;
+    const choice =
+      !on && !impersonating ? await this.confirmSwitchBack() : 'save';
+    if (!choice) return;
     try {
       // The shell announces a successful switch in its live region.
-      await setNewConsole(on);
+      await setNewConsole(on, choice === 'visit');
     } catch {
       const { revision, scope: currentScope } = getConsolePreferences();
       if (!this.isConnected || scope !== currentScope) return;
@@ -143,7 +148,7 @@ export class ConsoleFrameSwitch extends LitElement {
    * for the person, account, revision and choice it was asked about, and while
    * this switch is mounted.
    */
-  private async confirmSwitchBack(): Promise<boolean> {
+  private async confirmSwitchBack(): Promise<false | 'save' | 'visit'> {
     const asked = getConsolePreferences();
     const matches = (): boolean => {
       const now = getConsolePreferences();
@@ -173,22 +178,29 @@ export class ConsoleFrameSwitch extends LitElement {
     try {
       const work = await fetchConsoleAgentWork();
       if (stale.signal.aborted || !matches()) return false;
-      if (work && !work.conversations && !work.changes) return true;
+      let visit = false;
+      const idle = work && !work.conversations && !work.changes;
       const confirmed = await confirmDialog({
         title: 'Switch to Classic?',
-        message: whatEnds(work),
+        message: idle ? 'You have no open agent work.' : whatEnds(work),
         detail:
-          'This counts all your accounts. Your history stays, and other ' +
-          "people's work goes on.",
-        confirmLabel: 'Switch and end it',
+          'Saving Classic affects all your accounts. Classic for this tab keeps your conversations and pending changes open.',
+        alternative: {
+          label: 'Classic for this tab',
+          onChoose: () => {
+            visit = true;
+          },
+        },
+        confirmLabel: idle ? 'Save Classic' : 'Switch and end it',
         cancelLabel: 'Stay in New',
-        variant: 'danger',
+        variant: idle ? 'primary' : 'danger',
         consoleForm: true,
         signal: stale.signal,
         returnFocusOnCancel:
           root.querySelector<HTMLElement>('.user-menu-trigger') ?? this,
       });
-      return confirmed && !stale.signal.aborted && matches();
+      if (stale.signal.aborted || !matches()) return false;
+      return visit ? 'visit' : confirmed ? 'save' : false;
     } finally {
       unsubscribe();
       stale.abort();
@@ -213,14 +225,18 @@ export class ConsoleFrameSwitch extends LitElement {
     return html`
       <sl-icon name="layers" aria-hidden="true"></sl-icon>
       <span>
-        <span>${isNewConsole() ? 'Switch back' : 'Try the new console'}</span>
+        <span
+          >${isNewConsole() ? 'Switch back' : visitingClassic() ? 'Return to New' : 'Try the new console'}</span
+        >
         <small
           >${
             state === 'saving'
               ? 'Saving…'
               : isNewConsole() && !getConsolePreferences().impersonating
                 ? 'Asks if work is open.'
-                : 'Only your view changes.'
+                : visitingClassic() || getConsolePreferences().impersonating
+                  ? 'Only your view changes.'
+                  : 'Saving Classic later ends open agent conversations and pending changes across accounts.'
           }</small
         >
       </span>

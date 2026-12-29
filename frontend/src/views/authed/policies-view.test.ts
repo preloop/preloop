@@ -618,6 +618,14 @@ describe('PoliciesView', () => {
     }
   });
 
+  it('keeps tabs usable while the policy export is loading', async () => {
+    const view = await mountWithProfile(['view_policies'], {});
+    view['_loading'] = true;
+    await view.updateComplete;
+    expect(view.shadowRoot!.querySelector('sl-tab[panel="sensitive-data"]')).to
+      .exist;
+    expect(view.shadowRoot!.querySelector('sensitive-data-panel')).not.to.exist;
+  });
   it('opens the Sensitive data tab from a compliance deep link', async () => {
     // protects=the redaction link on Settings > Compliance lands on its tab;
     // fails_when=?tab=sensitive-data is ignored; no_claim=tab contents.

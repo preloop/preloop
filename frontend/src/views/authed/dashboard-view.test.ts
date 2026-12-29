@@ -4004,7 +4004,7 @@ describe('DashboardView', () => {
             !url.startsWith('/api/v1/roles') &&
             !url.startsWith('/api/v1/users')
         );
-      const proposals = '/api/v1/policies/proposals?offset=0';
+      const proposals = '/api/v1/policies/proposals?offset=0&decidable=true';
       expect(pageUrls.filter((url) => url === proposals)).to.have.length(1);
       expect(pageUrls.length, pageUrls.join('\n')).to.equal(40);
       // AC 17: one guide read, and a cold load with an empty browser writes

@@ -2382,6 +2382,9 @@ def test_member_decides_without_a_managed_workflow(
     saved = editor.get(
         ROOT + "/detail", params={"rule_id": result.json()["ids"][0]}
     ).json()
+    [indexed] = editor.get(ROOT + "/index?grouped=true&q=search").json()["items"]
+    assert indexed["workflow"] == "The member this rule applies to"
+    assert indexed["workflow_id"] is None
     assert saved["rules"][0]["member_decides"]
     assert saved["rules"][0]["approval_workflow_id"] is None
     veto.clear()
@@ -2480,6 +2483,9 @@ def test_identical_rules_are_one_row(
         60,
         60,
     )
+    with patch("preloop.services.kill_switch.tools_halted", return_value=True):
+        [stopped] = index(grouped=True)["items"]
+        assert "Emergency stop" in stopped["gateway_block"]
     assert "copy_key" not in row
     # Counts stay counts of rules, next to the number of rows they make.
     assert index(grouped=True, count=True) == {"total": 60, "matched": 60, "rows": 1}
@@ -2647,3 +2653,83 @@ def test_changing_all_copies_needs_the_full_authority(
     veto.add("view_policies")
     for params in ({"grouped": True}, {"copies_of": ids[0]}):
         assert editor.get(ROOT + "/index", params=params).status_code == 403
+
+
+def test_caller_only_rule_in_both_indexes(
+    editor: TestClient,
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """A matching Allow remains discoverable even when everyone else is allowed."""
+    from tests.api.test_tool_outcomes import rows_of
+
+    server = _server(db_session, test_user.account_id)
+    data = dict(
+        ids=[f"{server.id}/refund"],
+        action="allow",
+        member_only=True,
+        member_id=str(test_user.id),
+        samples=[{}],
+    )
+    check = editor.post(ROOT + "/review", json=data).json()
+    done = editor.post(ROOT + "/apply", json={**data, "revision": check["revision"]})
+    assert done.status_code == 200, done.text
+    from datetime import UTC, datetime
+    from preloop.models.crud import crud_mcp_server
+
+    crud_mcp_server.update(
+        db_session, db_obj=server, obj_in={"last_scan_at": datetime.now(UTC)}
+    )
+    rows = rows_of(editor, server, coverage="with_rules")
+    index = ROOT + "/index?grouped=true&defaults=false&q=pay_refund"
+    page = editor.get(index).json()
+    assert len(page["items"]) == 1, (page, rows)
+    row = page["items"][0]
+    assert row["caller"]["id"] == str(test_user.id)
+    assert editor.get(index + "&count=true").json()["matched"] == 1
+    assert rows["refund"]["caller_rules"][0]["id"] == row["id"]
+    detail = editor.get(ROOT + "/detail", params={"rule_id": row["id"]}).json()
+    assert detail["rules"][0]["caller"] == row["caller"]
+
+
+@pytest.mark.parametrize("kind,name", [("builtin", "search"), ("agent", "Bash")])
+def test_caller_on_disabled_tool(
+    db_session: Session, test_user: models.User, kind: str, name: str
+) -> None:
+    """A disabled local tool cannot be allowed through a caller rule."""
+    config = crud_tool_configuration.create(
+        db_session,
+        config_in=ToolConfigurationCreate(
+            account_id=str(test_user.account_id),
+            tool_name=name,
+            tool_source=kind,
+            is_enabled=False,
+        ),
+    )
+    rule = dict(
+        id=str(uuid4()),
+        caller=dict(kind="member", label="Member"),
+        is_enabled=True,
+        action="allow",
+    )
+    rows = console_rules.rule_index(
+        db_session,
+        test_user,
+        count=False,
+        callers={(kind, name): [rule]},
+        grouped=True,
+        q=name,
+    )
+    [row] = rows["items"]
+    assert row["effect_reason"] == "tool_off"
+    assert row["config_id"] == config.id
+
+
+def test_classic_stopped_local_tools(editor: TestClient) -> None:
+    """The stop covers both native and built-in tools."""
+    with patch("preloop.services.kill_switch.tools_halted", return_value=True):
+        for kind in ("builtin", "agent"):
+            rows = editor.get("/api/v1/tools/summary", params={"source": kind}).json()
+            assert rows and all(
+                "Emergency stop" in (r["gateway_block"] or "") for r in rows
+            )

@@ -14,6 +14,7 @@ class ToolSummaryResponse(RouteFields):
     agents. Access rules remain available for list filtering and policy editing.
     """
 
+    gateway_block: str | None = None
     code_inspection: bool = False
     in_tool_sets: bool | None = None
     missing_tool: bool = False

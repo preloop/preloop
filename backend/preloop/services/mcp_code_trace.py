@@ -316,12 +316,18 @@ def _recover(row: models.MCPCodeExecution) -> None:
         _complete(row, "expired" if row.mode != "read" else "unavailable")
 
 
-def _ready(row: models.MCPCodeExecution) -> None:
+def _ready(row: models.MCPCodeExecution, *, read: bool = False) -> None:
     if row.cancel_requested:
         raise TraceCancelledError
-    if row.state != "running" or any(
-        c["state"] not in {"completed", "planned"} for c in row.children
-    ):
+    allowed = {"completed", "planned"}
+    if read and row.mode == "read":
+        dispatched = sum(c["state"] == "dispatched" for c in row.children)
+        if dispatched >= row.limits.get("parallel", 1) or (
+            "calls" in row.limits and len(row.children) >= row.limits["calls"]
+        ):
+            raise TraceConflictError
+        allowed.add("dispatched")
+    if row.state != "running" or any(c["state"] not in allowed for c in row.children):
         raise TraceConflictError
 
 
@@ -383,7 +389,7 @@ class Trace:
         """Commit a dispatch reservation before handing control to the tool."""
 
         def reserve(_db: Session, row: models.MCPCodeExecution) -> str:
-            _ready(row)
+            _ready(row, read=entry is not None and entry.effect == "read")
             if any(c["state"] == "planned" for c in row.children):
                 raise TraceConflictError
             receipt = ChildReceipt(

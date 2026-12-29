@@ -5,16 +5,20 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from dataclasses import replace
-from uuid import UUID
+from contextlib import AsyncExitStack
 from contextvars import ContextVar
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from fastmcp.tools import Tool, ToolResult
 from pydantic import ValidationError
+from sqlalchemy.orm import Session
 
 from preloop.services import mcp_code_pins as pins
+from preloop.services import mcp_code_reads as reads
 from preloop.services import mcp_code_worker as worker
+from preloop.services.db_executor import run_db_async
 from preloop.services.mcp_code_catalog import (
     CodeEntry,
     CodeSearch,
@@ -50,8 +54,12 @@ def _finished(task: asyncio.Task[ToolResult]) -> None:
         task.exception()
 
 
-_BUILTINS = frozenset({"get_issue", "get_pull_request"})
-_LIMITS = {"calls": 16, "wall_seconds": 15, "result_bytes": 65536}
+_LIMITS = {
+    "calls": worker.READ_CALLS,
+    "wall_seconds": worker.READ_SECONDS,
+    "parallel": worker.READ_WIDTH,
+    "result_bytes": 65536,
+}
 
 
 def available() -> bool:
@@ -59,16 +67,24 @@ def available() -> bool:
     return worker.worker_available()
 
 
-def routes(account: str) -> dict[tuple[str | None, str], str]:
-    """Explicit deployment policies replace the built-in read defaults entirely."""
+async def effective_routes(account: str) -> dict[tuple[str | None, str], str]:
+    """Load current route eligibility off the event loop."""
+    if reads.operator_managed():
+        return routes(account)
+    return await run_db_async(lambda db: routes(account, db))
+
+
+def routes(
+    account: str, db: Session | None = None
+) -> dict[tuple[str | None, str], str]:
+    """Operator maps replace the account selection entirely."""
     if worker.runtime() not in {"local", "docker"}:
         return {}
-    if (
-        "PRELOOP_CODE_READS" not in os.environ
-        and "PRELOOP_CODE_WRITES" not in os.environ
-    ):
-        return {(None, name): "read" for name in _BUILTINS}
     try:
+        if not reads.operator_managed():
+            return (
+                reads.account_routes(db, UUID(str(account))) if db is not None else {}
+            )
         scopes = json.loads(os.getenv("PRELOOP_CODE_READS", "{}"))
         servers = scopes.get(str(account), {}) if isinstance(scopes, dict) else None
         if not isinstance(servers, dict):
@@ -81,7 +97,7 @@ def routes(account: str) -> dict[tuple[str | None, str], str]:
                 if not isinstance(name, str) or not name:
                     return {}
                 if server == "builtin":
-                    if name not in _BUILTINS:
+                    if name not in reads.BUILTINS:
                         return {}
                     effects[(None, name)] = "read"
                 else:
@@ -117,8 +133,10 @@ def wrappers() -> list[Tool]:
         "and match inputSchema. Each call returns structured data directly, "
         "a string for single text, or an array of content blocks. Aggregate "
         "inside the script and return a small JSON value in the result field. "
-        f"Read limits: {_LIMITS['calls']} serial calls in {_LIMITS['wall_seconds']} "
+        f"Read limits: {_LIMITS['calls']} calls in {_LIMITS['wall_seconds']} "
         "seconds per script, two active scripts per account per process. "
+        f"Use Promise.all for up to {worker.READ_WIDTH} parallel reads at a time. "
+        "Batch replies share one gateway frame. "
         "16 KiB normalized source, 64 KiB worker frames including the result, "
         "256 KiB gateway frames. Split larger tasks into batches."
     )
@@ -172,7 +190,7 @@ async def handle(
     ) or not gateway._api_key_scope_allowed("mcp:write"):
         return _error("denied")
     try:
-        effects = routes(caller.account_id)
+        effects = await effective_routes(caller.account_id)
         if not effects or not await asyncio.to_thread(available):
             return _error("unavailable")
         if await gateway._halt_dispatch_denial(caller.account_id):
@@ -216,16 +234,20 @@ async def execute(
 ) -> ToolResult:
     """Admit one worker and reauthorize each resolved operation independently."""
     from preloop.services import mcp_code_trace as traces
-
     from preloop.services.dynamic_fastmcp_http import fresh_code_caller
 
     policy = CodePolicy(str(caller.account_id))
     reviewed = request.mode != "read"
     if reviewed and not any(
-        v.startswith("versioned:") for v in routes(caller.account_id).values()
+        v.startswith("versioned:")
+        for v in (await effective_routes(caller.account_id)).values()
     ):
         return _error("denied")
-    limits = {**_LIMITS, "wall_seconds": 100, "calls": 32} if reviewed else _LIMITS
+    limits = (
+        {"wall_seconds": 100, "calls": 32, "result_bytes": 65536}
+        if reviewed
+        else _LIMITS
+    )
     try:
         trace = await traces.begin(
             caller,
@@ -259,16 +281,27 @@ async def execute(
     hint = None
     result = None
 
-    async def call(tool_id: str, args: dict[str, Any]) -> object:
-        async with fresh_code_caller(caller):
-            return await dispatch(tool_id, args)
+    admission = asyncio.Lock()
 
-    async def dispatch(tool_id: str, args: dict[str, Any]) -> object:
-        effects = routes(caller.account_id)
-        catalog = await gateway._code_catalog(effects)
-        entry: CodeEntry | None = catalog.resolve(tool_id)
-        child = await trace.claim(entry)
-        usage["calls"] += 1
+    async def call(tool_id: str, args: dict[str, Any]) -> object:
+        # Keep reservations in script order. Only the governed dispatch may
+        # overlap, each with a fresh identity and its own context variables.
+        async with AsyncExitStack() as stack:
+            async with admission:
+                await stack.enter_async_context(fresh_code_caller(caller))
+                effects = await effective_routes(caller.account_id)
+                catalog = await gateway._code_catalog(effects)
+                entry = catalog.resolve(tool_id)
+                child = await trace.claim(entry)
+                usage["calls"] += 1
+                # A transfer budget can depend on the previous reply size.
+                if policy.strict:
+                    return await dispatch(entry, child, args)
+            return await dispatch(entry, child, args)
+
+    async def dispatch(
+        entry: CodeEntry | None, child: str, args: dict[str, Any]
+    ) -> object:
         failure = "tool_failed"
         try:
             if not entry or entry.effect != "read" or usage["calls"] > _LIMITS["calls"]:
@@ -289,11 +322,15 @@ async def execute(
         policy.dispatch(entry, args, approved=reviewed and entry.effect == "write")
         refused = asyncio.Event()
         token = read_only_call.set(refused)
+        binding = reads.live_read.set(
+            (entry.upstream, entry.read_schema) if entry.read_schema else None
+        )
         try:
             reply = await asyncio.create_task(
                 gateway.call_tool(entry.public_name, args, _code_child=(entry, child))
             )
         finally:
+            reads.live_read.reset(binding)
             read_only_call.reset(token)
         if refused.is_set():
             raise PermissionError
@@ -307,9 +344,9 @@ async def execute(
         from jsonschema import Draft202012Validator
         from referencing import Registry
 
-        entry = (await gateway._code_catalog(routes(caller.account_id))).resolve(
-            tool_id
-        )
+        entry = (
+            await gateway._code_catalog(await effective_routes(caller.account_id))
+        ).resolve(tool_id)
         if not entry or not entry.server_id:
             raise PermissionError
         pins.verify(entry)
@@ -391,7 +428,9 @@ async def execute(
         required = pins.bindings(caller, request, limits)
         if required:
             async with fresh_code_caller(caller):
-                catalog = await gateway._code_catalog(routes(caller.account_id))
+                catalog = await gateway._code_catalog(
+                    await effective_routes(caller.account_id)
+                )
                 for tool_id in required:
                     pins.verify(catalog.resolve(tool_id))
         if reviewed:

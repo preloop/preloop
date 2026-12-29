@@ -30,7 +30,7 @@ export function approvalQuestion(request: ApprovalRequest): string {
     target?.startsWith('model.') &&
       typeof request.tool_args.requester === 'string'
       ? request.tool_args.requester
-      : undefined
+      : request.requester_name || undefined
   );
   const summary = request.rule_context?.detector_summary;
   let action = `run ${callLabel(request)}`;

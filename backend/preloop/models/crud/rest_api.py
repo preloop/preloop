@@ -87,6 +87,43 @@ class CRUDRestApi:
         ).one_or_none()
         return (row[0], row[1], row[2]) if row else None
 
+    def published_methods(
+        self, db: Session, *, server_ids: Sequence[UUID]
+    ) -> dict[UUID, dict[str, tuple[bool, str]]]:
+        """Read only the dispatch restrictions of already authorized servers.
+
+        Keep a server with no published operations distinct from a non-REST
+        server. Use the same definition as the proxy, never a discovery hint.
+        """
+        server, service, op = (
+            models.MCPServer,
+            models.RestApiService,
+            models.RestApiOperation,
+        )
+        result: dict[UUID, dict[str, tuple[bool, str]]] = {}
+        if server_ids:
+            rows = db.execute(
+                select(
+                    server.id,
+                    service.read_only,
+                    op.tool_name,
+                    op.definition["method"].as_string(),
+                )
+                .outerjoin(service, service.mcp_server_id == server.id)
+                .outerjoin(
+                    op,
+                    (op.mcp_server_id == service.mcp_server_id)
+                    & op.selected.is_(True)
+                    & op.unsupported.is_(None),
+                )
+                .where(server.id.in_(server_ids), server.transport == "rest-api")
+            )
+            for key, read_only, name, method in rows:
+                published = result.setdefault(key, {})
+                if name and method:
+                    published[name] = (read_only, method)
+        return result
+
     def summaries(
         self, db: Session, *, server_ids: Sequence[UUID]
     ) -> dict[UUID, tuple[bool, int]]:

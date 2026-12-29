@@ -9,7 +9,10 @@ import {
   policyReviewStyles,
 } from '../../components/inbox-policy-review';
 import { proposalPrefix } from '../../components/rule-proposal-summary';
-import { policyReviews } from '../../components/policy-proposals';
+import {
+  policyReviews,
+  type ProposalMatches,
+} from '../../components/policy-proposals';
 import '../../components/access-request-dialog';
 import type { AccessLaunch } from '../../components/access-request-dialog';
 import {
@@ -1890,6 +1893,7 @@ export class InboxView extends LitElement {
       !!next.routed === !!this.filters.routed &&
       !!next.others === !!this.filters.others &&
       next.group === this.filters.group;
+    if (!same) this.proposalMatches = undefined;
     const compatible =
       inboxCountKey(this.filters).filters.params ===
       inboxCountKey(next).filters.params;
@@ -3416,6 +3420,11 @@ export class InboxView extends LitElement {
     }
     if (state === 'decided')
       return closedText(counts.decided, this.filters.status);
+    if (this.searchProposals?.count) {
+      const total =
+        matchedCount(counts, this.filters) + this.searchProposals.count;
+      return `${counts.partial || this.searchProposals.more ? 'At least ' : ''}${total.toLocaleString()} matching ${total === 1 ? 'item' : 'items'}.`;
+    }
     const preview = this.policies.preview;
     if (group === 'problems' && !kind) {
       const n = groupCount(counts, 'problems');
@@ -3739,11 +3748,15 @@ export class InboxView extends LitElement {
 
   private renderFilters(): unknown {
     const pager = this.pager;
+    const extra = this.searchProposals?.count ?? 0;
     const shown =
-      pager?.rows.filter((row) => !this.sending.has(row.id)).length ?? 0;
-    const partial = this.counts?.partial && this.filters.state === 'waiting';
+      (pager?.rows.filter((row) => !this.sending.has(row.id)).length ?? 0) +
+      extra;
+    const partial =
+      (this.searchProposals?.more || this.counts?.partial) &&
+      this.filters.state === 'waiting';
     const matched = this.counts
-      ? matchedCount(this.counts, this.filters)
+      ? matchedCount(this.counts, this.filters) + extra
       : undefined;
     const hold =
       this.filters.q.startsWith('governor-hold:') &&
@@ -4634,12 +4647,35 @@ export class InboxView extends LitElement {
     </div>`;
   }
 
+  @state() private proposalMatches?: ProposalMatches;
+  private recordMatches = (event: CustomEvent<ProposalMatches>): void => {
+    const next = event.detail;
+    if (
+      next.prefix === proposalPrefix(this.filters.q) &&
+      (this.proposalMatches?.prefix !== next.prefix ||
+        this.proposalMatches.count !== next.count ||
+        this.proposalMatches.more !== next.more)
+    )
+      this.proposalMatches = next;
+  };
+  private get searchProposals(): ProposalMatches | undefined {
+    return this.showPolicyReviews &&
+      this.canReviewPolicies &&
+      this.proposalId === null &&
+      this.proposalMatches?.prefix === proposalPrefix(this.filters.q)
+      ? this.proposalMatches
+      : undefined;
+  }
   private get showPolicyReviews(): boolean {
     return (
       this.filters.state === 'waiting' &&
       (!this.filters.kind || this.filters.kind === 'approvals') &&
       (this.proposalId !== null ||
-        ((!this.filters.q || !!proposalPrefix(this.filters.q)) &&
+        (!this.filters.routed &&
+          !this.filters.others &&
+          this.filters.group !== 'problems' &&
+          !this.filters.tool &&
+          (!this.filters.q || !!proposalPrefix(this.filters.q)) &&
           this.filters.range === '30d'))
     );
   }
@@ -4701,7 +4737,8 @@ export class InboxView extends LitElement {
               this.proposalId,
               this.canReviewPolicies,
               undefined,
-              this.filters.q
+              this.filters.q,
+              this.recordMatches
             )
           : this.policies.render()
       }

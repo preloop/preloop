@@ -131,6 +131,7 @@ interface AuditEvent extends AuditLog {
     did_not_run?: boolean;
     awaiting_poll?: boolean;
     workflow: string;
+    workflow_name?: string | null;
     connection?: string;
     requested_at?: string;
     resolved_at?: string;
@@ -160,6 +161,7 @@ const EVENTS_ONLY: Record<string, string> = {
 
 /** What each bounded range leaves out, and the next wider one to offer. */
 const WIDER: Record<string, { shown: string; next: string; label: string }> = {
+  today: { shown: 'today', next: '24h', label: '24 hours' },
   '24h': { shown: 'the last 24 hours', next: '7d', label: '7 days' },
   night: { shown: 'last night', next: '7d', label: '7 days' },
   '7d': { shown: 'the last 7 days', next: '30d', label: '30 days' },
@@ -171,6 +173,11 @@ export function auditRange(
   now = new Date()
 ): { start: string; end: string } {
   const end = new Date(now);
+  if (range === 'today') {
+    const start = new Date(end);
+    start.setHours(0, 0, 0, 0);
+    return { start: start.toISOString(), end: end.toISOString() };
+  }
   if (range === 'night') {
     const start = new Date(end);
     start.setDate(start.getDate() - 1);
@@ -1122,6 +1129,23 @@ export class AuditView extends AuthedElement {
     >`;
   }
 
+  private matchedRule(rule: unknown): unknown {
+    const facts = rule as {
+      expression?: unknown;
+      rule_name?: unknown;
+      explanation?: unknown;
+    };
+    const reason =
+      String(facts.expression ?? facts.rule_name).trim() === 'true'
+        ? 'Every call requires approval.'
+        : (facts.explanation ?? facts.rule_name);
+    return html`${typeof reason === 'string' ? html`<p>${visibleLine(reason)}</p>` : nothing}
+      <details>
+        <summary>Matched rule</summary>
+        ${this._renderJsonDetail('Rule details', rule)}
+      </details>`;
+  }
+
   private renderSelected(): unknown {
     if (
       !this._deepLinkEventId ||
@@ -1172,13 +1196,14 @@ export class AuditView extends AuthedElement {
                     >
                     <div>
                       Connection · ${row.approval.connection || 'Unavailable'} ·
-                      Workflow · ${row.approval.workflow}
+                      Route ·
+                      ${row.approval.workflow_name || row.approval.workflow}
                     </div>
                     <div>
                       ${row.approval.resolved_at || 'Pending'} ·
                       ${kept(row.approval.retention)}
                     </div>
-                    ${row.approval.rule ? this._renderJsonDetail('Matched rule', row.approval.rule) : nothing}`
+                    ${row.approval.rule ? this.matchedRule(row.approval.rule) : nothing}`
                 : nothing
             }
             ${row.via_agent && row.details?.change ? this._renderJsonDetail('Changes', row.details.change.changes) : nothing}
@@ -1306,6 +1331,9 @@ export class AuditView extends AuthedElement {
                     this.changeRange((e.target as HTMLSelectElement).value);
                   }}
                 >
+                  <option value="today">
+                    Today (${Intl.DateTimeFormat().resolvedOptions().timeZone})
+                  </option>
                   <option value="24h">24 hours</option>
                   <option value="night">Last night</option>
                   <option value="7d">7 days</option>
@@ -2823,6 +2851,8 @@ export class AuditView extends AuthedElement {
       case 'policy_deny':
         return `Rule: Deny${d.rule_description ? ` — ${d.rule_description}` : ''}`;
       case 'policy_require_approval': {
+        if (d.rule_description === 'Rule matched: true')
+          return 'Every call requires approval.';
         const desc = d.rule_description?.includes('Rule matched: None')
           ? 'Default Rule'
           : d.rule_description;
@@ -3570,18 +3600,22 @@ export class AuditView extends AuthedElement {
 
   /** The rule that matched and who decided, under the call's own line. */
   private renderWhy(group: AuditGroup): unknown {
-    const rule = group.sub_events.find((sub) =>
+    const policy = group.sub_events.find((sub) =>
       sub.action.startsWith('policy_')
-    )?.details?.rule_description;
+    );
+    const rule = policy?.details?.rule_description;
     // An old call may have no recorded rule, which is not "no rule matched".
     const none =
       /Rule matched: None|No specific rule matched|No access rules defined/;
     const words = [
       typeof rule !== 'string' || !rule
         ? ''
-        : none.test(rule)
-          ? 'No rule matched'
-          : `Rule: ${rule}`,
+        : policy?.action === 'policy_require_approval' &&
+            rule === 'Rule matched: true'
+          ? 'Every call requires approval'
+          : none.test(rule)
+            ? 'No rule matched'
+            : `Rule: ${rule}`,
       this._approvalPhrase(group),
     ].filter(Boolean);
     if (!words.length) return nothing;
@@ -3798,7 +3832,10 @@ export class AuditView extends AuthedElement {
       } else if (policySubevent.action === 'policy_deny') {
         story += `${ruleDesc} denied the request. `;
       } else if (policySubevent.action === 'policy_require_approval') {
-        story += `${ruleDesc} required approval. `;
+        story +=
+          rd === 'Rule matched: true'
+            ? 'Every call requires approval. '
+            : `${ruleDesc} required approval. `;
       }
     }
 

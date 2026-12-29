@@ -1114,6 +1114,19 @@ def _list_tools(
     mcp_warnings = (
         warnings_from_loaded(mcp_servers, tools_by_server) if mcp_servers else {}
     )
+    from preloop.models.crud import crud_rest_api
+    from preloop.services.effective_access import rest_restriction
+    from preloop.services.kill_switch import tools_halted
+
+    methods = crud_rest_api.published_methods(
+        db,
+        server_ids=[
+            server.id
+            for server in mcp_servers
+            if getattr(server, "transport", None) == "rest-api"
+        ],
+    )
+    halted = tools_halted(db, account.id)
     discovered_keys = set()
     for server in mcp_servers:
         mcp_tools = tools_by_server.get(str(server.id), [])
@@ -1147,6 +1160,9 @@ def _list_tools(
                 {
                     "name": exposed_name,
                     "upstream_name": mcp_tool.name,
+                    "gateway_block": rest_restriction(
+                        methods.get(server.id), mcp_tool.name
+                    ),
                     "description": description,
                     "source": "mcp",
                     "source_id": str(server.id),
@@ -1282,6 +1298,9 @@ def _list_tools(
             )
         )
 
+    if halted:
+        for item in tools:
+            item["gateway_block"] = "Emergency stop blocks tool calls."
     native_count = len(tools) - builtin_and_mcp_count
     logger.info(
         f"Returning {len(tools)} tools for account {account.id} "

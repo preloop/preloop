@@ -4163,6 +4163,21 @@ defaults:
     </div>`;
   }
 
+  private proposals(): unknown {
+    if (!this._canReadPolicies) return nothing;
+    const prefix = proposalPrefix(this._ruleQuery);
+    return keyed(
+      currentConsoleSession()?.cache,
+      keyed(
+        JSON.stringify([this._canManagePolicies, prefix]),
+        html`<policy-proposals
+          .prefix=${prefix}
+          .mine=${!this._canManagePolicies}
+          @policy-applied=${() => this.loadData()}
+        ></policy-proposals>`
+      )
+    );
+  }
   private classicTabs(): unknown {
     return html`
       <sl-tab-group
@@ -4214,66 +4229,76 @@ defaults:
           ?active=${this._activeTab === 'tools-seen'}
           >Tools seen</sl-tab
         >
-        <sl-tab-panel name="tools-seen"
-          >${this._activeTab === 'tools-seen' ? this._renderRegistry() : nothing}</sl-tab-panel
-        >
-        <sl-tab-panel name="rules">
-          ${this._activeTab === 'rules' ? this.renderRulesTab() : nothing}
-        </sl-tab-panel>
-        <sl-tab-panel name="files">
-          ${this._activeTab === 'files' ? this.renderPolicyFilesTab() : nothing}
-        </sl-tab-panel>
-        <sl-tab-panel name="sensitive-data">
-          ${
-            this._activeTab === 'sensitive-data' || this._sensitivePanelVisited
-              ? html`<sensitive-data-panel
-                  .policyYaml=${this._currentExportYaml}
-                  .agents=${this._sensitiveAgents}
-                  .tools=${[...new Set(this._tools.map((tool) => tool.name))]}
-                  .servers=${this._sensitiveServers}
-                  .optionsError=${this._sensitiveOptionsError}
-                  .saving=${this._isUploading}
-                  @sensitive-data-save=${this._handleSensitiveSave}
-                ></sensitive-data-panel>`
-              : nothing
-          }
-        </sl-tab-panel>
         ${
-          hasCapability(this._features, 'abac_rules')
-            ? html`<sl-tab-panel name="access-rules">
+          this._loading
+            ? html`<sl-tab-panel name=${this._activeTab}
+                ><sl-skeleton effect="none"></sl-skeleton
+              ></sl-tab-panel>`
+            : html`
+                <sl-tab-panel name="tools-seen"
+                  >${this._activeTab === 'tools-seen' ? this._renderRegistry() : nothing}</sl-tab-panel
+                >
+                <sl-tab-panel name="rules">
+                  ${this.proposals()}
+                  ${this._activeTab === 'rules' ? this.renderRulesTab() : nothing}
+                </sl-tab-panel>
+                <sl-tab-panel name="files">
+                  ${this._activeTab === 'files' ? this.renderPolicyFilesTab() : nothing}
+                </sl-tab-panel>
+                <sl-tab-panel name="sensitive-data">
+                  ${
+                    this._activeTab === 'sensitive-data' ||
+                    this._sensitivePanelVisited
+                      ? html`<sensitive-data-panel
+                          .policyYaml=${this._currentExportYaml}
+                          .agents=${this._sensitiveAgents}
+                          .tools=${[...new Set(this._tools.map((tool) => tool.name))]}
+                          .servers=${this._sensitiveServers}
+                          .optionsError=${this._sensitiveOptionsError}
+                          .saving=${this._isUploading}
+                          @sensitive-data-save=${this._handleSensitiveSave}
+                        ></sensitive-data-panel>`
+                      : nothing
+                  }
+                </sl-tab-panel>
                 ${
-                  this._activeTab === 'access-rules'
-                    ? html`<capability-extension
-                        name="access-rules"
-                        .context=${{
-                          resourceType: new URLSearchParams(
-                            window.location.search
-                          ).get('resource_type'),
-                          resourceId: new URLSearchParams(
-                            window.location.search
-                          ).get('resource_id'),
-                        }}
-                      ></capability-extension>`
+                  hasCapability(this._features, 'abac_rules')
+                    ? html`<sl-tab-panel name="access-rules">
+                        ${
+                          this._activeTab === 'access-rules'
+                            ? html`<capability-extension
+                                name="access-rules"
+                                .context=${{
+                                  resourceType: new URLSearchParams(
+                                    window.location.search
+                                  ).get('resource_type'),
+                                  resourceId: new URLSearchParams(
+                                    window.location.search
+                                  ).get('resource_id'),
+                                }}
+                              ></capability-extension>`
+                            : ''
+                        }
+                      </sl-tab-panel>`
                     : ''
                 }
-              </sl-tab-panel>`
-            : ''
-        }
-        ${
-          hasCapability(this._features, 'governance_review')
-            ? html`<sl-tab-panel name="governance">
                 ${
-                  this._activeTab === 'governance'
-                    ? html`<governance-policy-panel
-                        .canManage=${this._canManagePolicies}
-                        .canManageAccount=${this._canManageAccount}
-                      ></governance-policy-panel>`
+                  hasCapability(this._features, 'governance_review')
+                    ? html`<sl-tab-panel name="governance">
+                        ${
+                          this._activeTab === 'governance'
+                            ? html`<governance-policy-panel
+                                .canManage=${this._canManagePolicies}
+                                .canManageAccount=${this._canManageAccount}
+                              ></governance-policy-panel>`
+                            : ''
+                        }
+                      </sl-tab-panel>`
                     : ''
                 }
-              </sl-tab-panel>`
-            : ''
-        }
-      </sl-tab-group>
+              `
+        }</sl-tab-group
+      >
     `;
   }
 
@@ -4385,7 +4410,6 @@ defaults:
 
       <div class="column-layout extra-wide">
         <div class="main-column">
-          ${this._canReadPolicies ? keyed(currentConsoleSession()?.cache, keyed(JSON.stringify([this._canManagePolicies, proposalPrefix(this._ruleQuery)]), html`<policy-proposals .prefix=${proposalPrefix(this._ruleQuery)} .mine=${!this._canManagePolicies} @policy-applied=${() => this.loadData()}></policy-proposals>`)) : nothing}
           ${
             this._error
               ? html`
@@ -4400,13 +4424,9 @@ defaults:
             this._loading
               ? advanced
                 ? html`<sl-skeleton effect="none"></sl-skeleton>`
-                : html`
-                    <div class="loading-container">
-                      <sl-spinner style="font-size: 2rem;"></sl-spinner>
-                    </div>
-                  `
+                : this.classicTabs()
               : html`
-                  ${advanced ? this.renderRulesTab(true) : this.classicTabs()}
+                  ${advanced ? html` ${this.proposals()}${this.renderRulesTab(true)}` : this.classicTabs()}
                   ${
                     // Page level, not inside the YAML tab: the Sensitive data
                     // tab saves through the same diff dialog and a dialog in

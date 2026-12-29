@@ -524,7 +524,7 @@ export class WorkCase extends LitElement {
           width: auto;
           z-index: 2;
           box-sizing: border-box;
-          flex-wrap: nowrap;
+          flex-wrap: wrap;
           justify-content: flex-end;
           padding: var(--sl-spacing-x-small)
             var(--console-page-padding-x-compact);
@@ -859,7 +859,7 @@ export class WorkCase extends LitElement {
             <h1
               tabindex="-1"
               id="case-title"
-              class=${this.titleOpen ? 'open' : ''}
+              class=${this.titleOpen || this.kind === 'approval' ? 'open' : ''}
               title=${this.heading && this.titleClamped && !this.titleOpen ? this.heading : nothing}
             >
               ${
@@ -872,7 +872,9 @@ export class WorkCase extends LitElement {
               }
             </h1>
             ${
-              this.heading && (this.titleClamped || this.titleOpen)
+              this.kind !== 'approval' &&
+              this.heading &&
+              (this.titleClamped || this.titleOpen)
                 ? html`<button
                     type="button"
                     class="title-toggle page-below"
