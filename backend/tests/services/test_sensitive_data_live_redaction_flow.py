@@ -232,9 +232,71 @@ def test_scoped_delivery(
 ) -> None:
     """Only the intended recipient argument can consume a live handle."""
     from copy import copy
+
     from preloop.services.sensitive_data import placeholders
 
     calls, url = source
+    configure_delivery(client, url)
+    agent = client.post("/api/v1/agents", json={"display_name": "Example sender"})
+    credential = client.post(
+        f"/api/v1/agents/{agent.json()['id']}/credentials",
+        json={"name": "sender", "scopes": ["mcp:read", "mcp:write"]},
+    )
+
+    def call(name: str, **args: str) -> dict[str, Any]:
+        response = client.post(
+            "/mcp/v1",
+            headers={
+                "Authorization": f"Bearer {credential.json()['token']}",
+                "Accept": ACCEPT,
+                "MCP-Protocol-Version": PROTOCOL,
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": args},
+            },
+        )
+        result: dict[str, Any] = _rpc(response)["result"]
+        return result
+
+    assert call("lookup")["structuredContent"]["email"].startswith("[email_")
+    # Simulate authenticated runtime metadata without creating an execution.
+    original = placeholders.scope_for
+    session = "one"
+
+    def scoped(caller: Any, db: Any) -> Any:
+        bound = copy(caller)
+        bound.runtime_session_id = session
+        return original(bound, db)
+
+    monkeypatch.setattr(placeholders, "scope_for", scoped)
+    result = call("lookup")
+    token = result["structuredContent"]["email"]
+    assert token.startswith("[email_") and "jane" not in json.dumps(result)
+    assert token == result["structuredContent"]["link"]
+    assert token in result["content"][0]["text"]
+    assert token == call("lookup")["structuredContent"]["email"]
+    assert call("send", email=token, body="blocked")["isError"]
+    assert calls == []
+    sent = call("send", email=token, body=token)
+    assert not sent["isError"] and "jane" not in json.dumps(sent)
+    assert calls == [{"email": "jane@example.com", "body": token}]
+    assert not call("save_note", note=token, link="link")["isError"]
+    assert calls[-1]["note"] == token
+    session = "two"
+    assert call("send", email=token, body="test")["isError"]
+    session = "one"
+    now = placeholders.time()
+    monkeypatch.setattr(placeholders, "time", lambda: now + 3601)
+    expired = call("send", email=token, body="test")
+    assert expired["isError"] and "expired" in json.dumps(expired)
+    assert len(calls) == 2
+
+
+def configure_delivery(client: TestClient, url: str, ttl: int = 3600) -> None:
+    """Load live mail policy and scan the synthetic source."""
     policy = f"""
 version: "1.0"
 metadata:
@@ -248,6 +310,7 @@ tools:
   - {{name: send, source: records}}
   - {{name: save_note, source: records}}
 sensitive_data:
+  placeholder_ttl_seconds: {ttl}
   rules:
     - id: private
       on: [tool.result, tool.args]
@@ -274,59 +337,12 @@ sensitive_data:
     servers = client.get("/api/v1/mcp-servers").json()
     server = next(s for s in servers if s["name"] == "records")
     assert client.post(f"/api/v1/mcp-servers/{server['id']}/scan").status_code == 200
-    agent = client.post("/api/v1/agents", json={"display_name": "Example sender"})
-    credential = client.post(
-        f"/api/v1/agents/{agent.json()['id']}/credentials",
-        json={"name": "sender", "scopes": ["mcp:read", "mcp:write"]},
+
+
+def _serve(listener: socket.socket) -> None:
+    """Serve the real MCP middleware without starting background services."""
+    app = create_app()
+    app.router.lifespan_context = lambda _: get_mcp_lifespan_manager()
+    uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level="error")).run(
+        sockets=[listener]
     )
-
-    def call(name: str, **args: str) -> dict[str, Any]:
-        response = client.post(
-            "/mcp/v1",
-            headers={
-                "Authorization": f"Bearer {credential.json()['token']}",
-                "Accept": ACCEPT,
-                "MCP-Protocol-Version": PROTOCOL,
-            },
-            json={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {"name": name, "arguments": args},
-            },
-        )
-        result: dict[str, Any] = _rpc(response)["result"]
-        return result
-
-    assert "jane" not in json.dumps(call("lookup"))
-    # Simulate authenticated runtime metadata without creating an execution.
-    original = placeholders.scope_for
-    session = "one"
-
-    def scoped(caller: Any) -> Any:
-        bound = copy(caller)
-        bound.runtime_session_id = session
-        return original(bound)
-
-    monkeypatch.setattr(placeholders, "scope_for", scoped)
-    result = call("lookup")
-    token = result["structuredContent"]["email"]
-    assert token.startswith("[email_") and "jane" not in json.dumps(result)
-    assert token == result["structuredContent"]["link"]
-    assert token in result["content"][0]["text"]
-    assert token == call("lookup")["structuredContent"]["email"]
-    assert call("send", email=token, body="blocked")["isError"]
-    assert calls == []
-    sent = call("send", email=token, body=token)
-    assert not sent["isError"] and "jane" not in json.dumps(sent)
-    assert calls == [{"email": "jane@example.com", "body": token}]
-    assert not call("save_note", note=token, link="link")["isError"]
-    assert calls[-1]["note"] == token
-    session = "two"
-    assert call("send", email=token, body="test")["isError"]
-    session = "one"
-    now = placeholders.monotonic()
-    monkeypatch.setattr(placeholders, "monotonic", lambda: now + 301)
-    expired = call("send", email=token, body="test")
-    assert expired["isError"] and "expired" in json.dumps(expired)
-    assert len(calls) == 2

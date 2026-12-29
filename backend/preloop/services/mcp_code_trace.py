@@ -335,7 +335,7 @@ class Trace:
 
     async def _change(
         self,
-        operation: Callable[[models.MCPCodeExecution], T],
+        operation: Callable[[Session, models.MCPCodeExecution], T],
         *,
         closing: bool = False,
         recording: bool = False,
@@ -360,7 +360,7 @@ class Trace:
                 if row.cancel_requested:
                     raise TraceCancelledError
                 raise TraceUnavailableError
-            result = operation(row)
+            result = operation(db, row)
             storage.save(db)
             return result
 
@@ -382,7 +382,7 @@ class Trace:
     async def claim(self, entry: CodeEntry | None) -> str:
         """Commit a dispatch reservation before handing control to the tool."""
 
-        def reserve(row: models.MCPCodeExecution) -> str:
+        def reserve(_db: Session, row: models.MCPCodeExecution) -> str:
             _ready(row)
             if any(c["state"] == "planned" for c in row.children):
                 raise TraceConflictError
@@ -404,7 +404,12 @@ class Trace:
     async def propose(self, calls: list["FrozenCall"], *, ttl_seconds: int = 60) -> str:
         """Freeze ordered calls and reserve their child IDs before review."""
 
-        def hold(row: models.MCPCodeExecution) -> str:
+        from preloop.services.dynamic_fastmcp_http import get_current_user_context
+        from preloop.services.sensitive_data import placeholders
+
+        caller = get_current_user_context()
+
+        def hold(db: Session, row: models.MCPCodeExecution) -> str:
             _ready(row)
             if (
                 not calls
@@ -450,6 +455,16 @@ class Trace:
                     ]
                 ).encode()
             ).hexdigest()
+            private = [call.arguments for call in calls if call.restorations]
+            if private:
+                placeholders.reserve(
+                    db,
+                    caller,
+                    row.account_id,
+                    private,
+                    "code:" + digest,
+                    expiry.timestamp(),
+                )
             review = _Review(
                 digest=digest,
                 expires_at=expiry,
@@ -504,7 +519,7 @@ class Trace:
     async def claim_write(self, call: "FrozenCall", *, index: int, digest: str) -> str:
         """Commit exactly one approved reservation before network dispatch."""
 
-        def reserve(row: models.MCPCodeExecution) -> str:
+        def reserve(_db: Session, row: models.MCPCodeExecution) -> str:
             _ready(row)
             reviews = _reviews(row)
             if not reviews:
@@ -553,7 +568,7 @@ class Trace:
     ) -> None:
         """Preserve outcomes even if cancellation arrived mid-call."""
 
-        def receipt(row: models.MCPCodeExecution) -> None:
+        def receipt(_db: Session, row: models.MCPCodeExecution) -> None:
             children = list(row.children)
             for i, item in enumerate(children):
                 if item["id"] == child_id and item["state"] == "dispatched":
@@ -599,7 +614,7 @@ class Trace:
     ) -> str:
         """Seal a trace exactly once, respecting an earlier cancellation."""
 
-        def close(row: models.MCPCodeExecution) -> str:
+        def close(_db: Session, row: models.MCPCodeExecution) -> str:
             if not model_allowed:
                 row.model_withheld = True
             if row.state not in _ACTIVE:

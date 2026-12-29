@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastmcp.tools import Tool
 
+from preloop.models import models
 from preloop.models.crud.tool_sets import ToolSurface
 from preloop.services import dynamic_fastmcp as dispatch
 from preloop.services import mcp_code_preflight as check
@@ -15,6 +16,9 @@ from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.grant_introspection import GrantResult
 from preloop.services.mcp_catalogue import CatalogueTool
 from preloop.services.mcp_code_catalog import CodeEntry
+from tests.services.test_consent_gated_tool_call_flow import owner
+
+__all__ = ["owner"]
 
 
 @pytest.fixture
@@ -184,7 +188,9 @@ async def test_denial_before_review(
 
 
 @pytest.mark.asyncio
-async def test_private_recipient_in_code_review(case: SimpleNamespace) -> None:
+async def test_private_recipient_in_code_review(
+    case: SimpleNamespace, owner: models.User
+) -> None:
     """Preflight inspects the actual recipient and freezes only the handle."""
     from preloop.services.mcp_code_changes import FrozenCall
     from preloop.services.policy.schema import SensitiveDataConfig
@@ -193,6 +199,12 @@ async def test_private_recipient_in_code_review(case: SimpleNamespace) -> None:
 
     caller, entry = case.caller, case.entry
     caller.runtime_session_id = str(uuid4())
+    caller.account_id = str(owner.account_id)
+    case.prepare.return_value = (
+        replace(case.snapshot, account_id=caller.account_id),
+        case.prepare.return_value[1],
+    )
+    caller.user_id = str(owner.id)
     for schema in (
         entry.tool.parameters,
         caller.mcp_proxied_tools["update"].input_schema,

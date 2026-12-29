@@ -373,14 +373,32 @@ rather than erase machine markers and turn a CI key into an owner key.
 ## Redaction Policy
 
 [Reversible tool placeholders](../guide/sensitive-data.md#actions-and-upstream-behavior)
-use the credential store's Fernet encryption in a bounded worker-local map.
-A keyed fingerprint links repeated matches. Random handles are bound to
-authenticated caller and session metadata, the sensitive data policy and
-the issuing rule's destinations. Checks reject expired entries immediately
-and a timer removes them even without traffic. Neither reuse nor an open
-approval extends the five-minute lifetime. There is no durable vault table,
-backup, search index or export of this map. Retention and legal holds apply
-to the redacted records and cannot prolong or recover these temporary values.
+use the credential store's Fernet encryption in PostgreSQL. All replicas
+must share its key. A purpose-specific HMAC key protects lookup fingerprints.
+A mapping binds a random 128-bit handle to the account, caller, credential
+and any authenticated session or flow. OAuth access and refresh tokens
+inherit the authorization code's identifier. Rotation preserves that family.
+A legacy token with no recorded family is isolated by its own token id.
+Its first rotation starts a new family and requires another lookup.
+
+The gateway compares the issuing tool's applicable rules and detector
+settings with their saved digest. Replaying a historical result under new
+controls would require retaining the entire result, so a mismatch fails
+closed. Delivery checks the original allowed destinations, current argument
+rules, schema and approval binding. Unrelated policy edits can leave a handle
+usable. Reuse never extends the one-hour default. After that lifetime only
+the original approved call can use its reservation until its deadline.
+
+The approval sweep deletes expired ciphertext. Deleting a member, account
+or key cascades to its mappings. Credential revocation also removes mappings.
+They are excluded from exports and search. Legal hold and retention apply
+to the redacted records. Database backups may retain ciphertext until
+backup expiry. Restoring a backup does not reset absolute deadlines.
+
+Apply the additive migration before upgrading the gateway. Keep the option
+off until all replicas recognize the handle syntax. A replica using the
+previous local store refuses unfamiliar handles, as does a new replica
+receiving a worker-local handle. Repeat the lookup after the rollout.
 
 Preloop redacts sensitive data before logging, persisting to audit surfaces, or sending notifications. The centralized redaction module (`preloop.utils.redaction`) provides:
 

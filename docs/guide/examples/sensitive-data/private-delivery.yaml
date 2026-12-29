@@ -2,6 +2,7 @@ version: "1.0"
 metadata:
   name: Private delivery
 sensitive_data:
+  placeholder_ttl_seconds: 7200
   rules:
     - id: private-delivery
       "on": [tool.result, tool.args, model.request, model.response]

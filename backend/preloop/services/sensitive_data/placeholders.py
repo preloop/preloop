@@ -5,131 +5,176 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
-from collections import OrderedDict
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from threading import Lock, Timer
-from time import monotonic
+from datetime import UTC
+from time import time
 from typing import Any
 from urllib.parse import unquote
+from uuid import UUID
 
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.models.crud import placeholders as store
+from preloop.models.db.session import get_session_factory
 from preloop.services.policy.schema import SensitiveDataConfig, SensitiveDataRule
-from preloop.services.sensitive_data.detectors import DetectorConfig, detect
+from preloop.services.sensitive_data.detectors import DetectorConfig, Match, detect
 from preloop.services.sensitive_data.percent_encoding import MAX_DECODE_DEPTH
 from preloop.services.sensitive_data.redact import redaction_token
 from preloop.services.sensitive_data.reference import reference_rule_for
-from preloop.utils.encryption import decrypt_value, encrypt_value
+from preloop.utils.encryption import (
+    decrypt_value,
+    encrypt_value,
+    placeholder_fingerprint_key,
+)
 
-TTL = 300
-CAPACITY = 8192
-_TYPES = {"email", "phone"}
+logger = logging.getLogger(__name__)
+_TYPES = ("email", "phone")
 _HANDLE = re.compile(r"\[(email|phone)_[a-f0-9]{32}\]")
 _PREFIX = re.compile(r"\[(?:email|phone)_", re.IGNORECASE)
 _NUMERIC_SUFFIX = re.compile(r"[0-9]+\]")
 _INVALID = "Unknown or expired placeholder. Repeat the lookup in this session."
 _DENIED = "Placeholder type or destination is not allowed for this argument."
-_KEY = secrets.token_bytes(32)
 Route = tuple[str, str, str]
+approved_code_review: ContextVar[str | None] = ContextVar(
+    "approved_code_review", default=None
+)
 
 
 class PlaceholderError(ValueError):
     """Safe, value-free message for the caller."""
 
 
-def scope_for(caller: Any) -> bytes | None:
-    """Bind to authenticated metadata only, never HTTP headers or tool input."""
+def _mac(data: bytes) -> bytes:
+    return hmac.digest(placeholder_fingerprint_key(), data, "sha256")
+
+
+def scope_for(caller: Any, db: Session) -> store.Scope | None:
+    """Bind to server-authenticated credentials, narrowing by session and flow."""
     if not caller or not caller.account_id:
         return None
-    if not (caller.runtime_session_id or caller.flow_execution_id):
+    access = getattr(caller, "oauth_token_id", None)
+    client = getattr(caller, "oauth_client_id", None)
+    if not (
+        caller.runtime_session_id
+        or caller.flow_execution_id
+        or caller.api_key_id
+        or (caller.user_id and client and access)
+    ):
         return None
     if not (caller.user_id or caller.managed_agent_id or caller.runtime_principal_id):
         return None
+    account = UUID(str(caller.account_id))
+    user = UUID(str(caller.user_id)) if caller.user_id else None
+    api_key = UUID(str(caller.api_key_id)) if caller.api_key_id else None
+    active, family = store.credential(
+        db,
+        account=account,
+        user=user,
+        key=api_key,
+        access=access,
+        client=client,
+        now=time(),
+    )
+    if not active:
+        return None
     identity = [
-        caller.account_id,
-        caller.user_id,
+        account,
+        user,
         caller.managed_agent_id,
         caller.runtime_principal_type,
         caller.runtime_principal_id,
-        caller.api_key_id,
+        api_key,
+        client,
+        family,
         caller.runtime_session_id,
         caller.flow_execution_id,
     ]
-    return hmac.digest(_KEY, json.dumps(identity, default=str).encode(), "sha256")
-
-
-def revision(config: SensitiveDataConfig) -> bytes:
-    """Invalidate handles on any sensitive policy edit, including scope changes."""
-    return hashlib.sha256(config.model_dump_json().encode()).digest()
-
-
-@dataclass
-class _Entry:
-    scope: bytes
-    revision: bytes
-    fingerprint: bytes
-    ciphertext: str = field(repr=False)
-    expires: float
-    routes: frozenset[Route]
-
-
-# Fixed lifetime makes insertion order expiry order. A single daemon timer also
-# clears idle workers. No plaintext, account identifiers or durable backups.
-_entries: OrderedDict[str, _Entry] = OrderedDict()
-_tokens: dict[bytes, str] = {}
-_lock = Lock()
-_timer: Timer | None = None
-
-
-def _purge() -> None:
-    while _entries:
-        token = next(iter(_entries))
-        entry = _entries[token]
-        if entry.expires > monotonic():
-            return
-        del _entries[token]
-        del _tokens[entry.fingerprint]
-
-
-def _schedule() -> None:
-    global _timer
-    if _entries and _timer is None:
-        delay = next(iter(_entries.values())).expires - monotonic()
-        _timer = Timer(max(0, delay), _expire)
-        _timer.daemon = True
-        _timer.start()
-
-
-def _expire() -> None:
-    global _timer
-    with _lock:
-        _timer = None
-        _purge()
-        _schedule()
-
-
-def _issue(
-    scope: bytes, version: bytes, kind: str, value: str, routes: frozenset[Route]
-) -> str:
-    fingerprint = hmac.digest(
-        _KEY, scope + version + kind.encode() + b"\0" + value.encode(), "sha256"
+    return store.Scope(
+        account,
+        user,
+        api_key,
+        family,
+        _mac(b"scope:" + json.dumps(identity, default=str).encode()),
     )
-    with _lock:
-        _purge()
-        if existing := _tokens.get(fingerprint):
-            # Independent results grant their own destinations for this value.
-            # _routes intersects rules on each result. Never extend the TTL.
-            _entries[existing].routes |= routes
-            return existing
-        if len(_entries) >= CAPACITY:
-            return redaction_token(kind)
-        token = f"[{kind}_{secrets.token_hex(16)}]"
-        _entries[token] = _Entry(
-            scope, version, fingerprint, encrypt_value(value), monotonic() + TTL, routes
+
+
+def _revision(
+    config: SensitiveDataConfig, caller: Any, server: str, tool: str, target: str
+) -> str:
+    """Fingerprint only controls that could have governed this operation."""
+    from preloop.services.sensitive_data.tool_policy import applicable_rules
+
+    rules = applicable_rules(
+        config,
+        target,
+        tool_name=tool,
+        server_name=server,
+        managed_agent_id=caller.managed_agent_id,
+    )
+    controls = [
+        config.detectors.model_dump_json() if config.detectors else None,
+        [rule.model_dump_json(exclude={"description"}) for rule in rules],
+        bool(
+            reference_rule_for(
+                config,
+                tool_name=tool,
+                server_name=server,
+                managed_agent_id=caller.managed_agent_id,
+            )
+        ),
+    ]
+    return hashlib.sha256(json.dumps(controls).encode()).hexdigest()
+
+
+def _handles(value: Any) -> set[str]:
+    """Collect all typed handles in the request for one read."""
+    if isinstance(value, dict):
+        value = list(value.keys()) + list(value.values())
+    if isinstance(value, (list, tuple)):
+        return {token for item in value for token in _handles(item)}
+    if not isinstance(value, str):
+        return set()
+    return {match[0] for match in _HANDLE.finditer(_decode(value))}
+
+
+def hold_for_approval(
+    db: Session, caller: Any, request: models.ApprovalRequest, arguments: dict[str, Any]
+) -> None:
+    """Reserve values in the transaction that creates the approval."""
+    if not (request.rule_context or {}).get("restoration_binding"):
+        return
+    if not request.expires_at:
+        raise PlaceholderError(_INVALID)
+    until = request.expires_at.replace(tzinfo=UTC).timestamp()
+    reserve(
+        db, caller, UUID(str(request.account_id)), arguments, str(request.id), until
+    )
+
+
+def reserve(
+    db: Session, caller: Any, account: UUID, arguments: Any, approval: str, until: float
+) -> None:
+    """Keep live values only for the given approval, never for a new lookup."""
+    scope = scope_for(caller, db)
+    if (
+        not scope
+        or scope.account_id != account
+        or not store.hold(
+            db,
+            scope,
+            _handles(arguments),
+            approval=approval,
+            until=until,
+            now=time(),
         )
-        _tokens[fingerprint] = token
-        _schedule()
-        return token
+    ):
+        raise PlaceholderError(_INVALID)
 
 
 def _decode(text: str) -> str:
@@ -173,26 +218,31 @@ def rewrite_result(
     from fastmcp.tools import ToolResult
     from mcp.types import TextContent
 
-    scope = scope_for(caller)
-    if getattr(result, "is_error", False) or reference_rule_for(
-        config,
-        tool_name=tool,
-        server_name=server,
-        managed_agent_id=caller.managed_agent_id,
-    ):
-        scope = None
-    version = revision(config)
+    eligible = (
+        caller
+        and not getattr(result, "is_error", False)
+        and not reference_rule_for(
+            config,
+            tool_name=tool,
+            server_name=server,
+            managed_agent_id=caller.managed_agent_id,
+        )
+    )
     routes = {kind: _routes(config, rules, kind) for kind in _TYPES}
     types = {kind for rule in rules for kind in config.types_for_rule(rule)}
     scan = detectors.with_types(sorted(types.union(extra_types)))
     cache: dict[tuple[str, str], str] = {}
+    spans: dict[str, list[Match]] = {}
+    collecting = True
 
     def replace(kind: str, raw: str) -> str:
-        if not scope or not routes.get(kind) or len(raw) > 1024:
+        if not eligible or not routes.get(kind) or len(raw) > 1024:
             return redaction_token(kind)
         value = _decode(raw)
         key = (kind, value)
         if key not in cache:
+            if not collecting or len(cache) >= store.SCOPE_CAP:
+                return redaction_token(kind)
             # Decoding a widened or ambiguous span must never add separators,
             # additional recipients or hidden control characters to a value.
             matches = detect(value, detectors.with_types([kind]))
@@ -203,7 +253,7 @@ def rewrite_result(
                 or any(ord(c) < 32 for c in value)
             ):
                 return redaction_token(kind)
-            cache[key] = _issue(scope, version, kind, value, routes[kind])
+            cache[key] = redaction_token(kind)
         return cache[key]
 
     def walk(item: Any) -> Any:
@@ -216,44 +266,101 @@ def rewrite_result(
                 # Numeric fields cannot accept a string handle on the way back.
                 return redaction_token("number")
             return item
+        if collecting:
+            if item not in spans:
+                spans[item] = detect(item, scan)
+                for match in spans[item]:
+                    replace(match.type, item[match.start : match.end])
+            return item
         parts = []
         start = 0
-        for match in detect(item, scan):
+        for match in spans[item]:
             parts.append(item[start : match.start])
             parts.append(replace(match.type, item[match.start : match.end]))
             start = match.end
         return "".join(parts) + item[start:]
 
-    if isinstance(result, (str, dict)):
-        return walk(result)
-    blocks = []
-    for block in getattr(result, "content", result):
-        text = block if isinstance(block, str) else getattr(block, "text", None)
-        if isinstance(block, dict):
-            text = block.get("text")
-        if isinstance(text, str):
-            blocks.append(TextContent(type="text", text=walk(text)))
-        else:
-            # Embedded resources and media annotations can also carry text.
-            # Do not mint a handle from metadata or try to rewrite a URI.
-            metadata = (
-                block.model_dump(mode="json", exclude={"data"})
-                if hasattr(block, "model_dump")
-                else block
-            )
-            if detect(json.dumps(metadata, default=str), scan):
-                blocks.append(
-                    TextContent(type="text", text=redaction_token("resource"))
-                )
+    def render() -> Any:
+        if isinstance(result, (str, dict)):
+            return walk(result)
+        blocks = []
+        for block in getattr(result, "content", result):
+            text = block if isinstance(block, str) else getattr(block, "text", None)
+            if isinstance(block, dict):
+                text = block.get("text")
+            if isinstance(text, str):
+                blocks.append(TextContent(type="text", text=walk(text)))
             else:
-                blocks.append(block)
-    if isinstance(result, (list, tuple)):
-        return blocks
-    return ToolResult(
-        content=blocks,
-        structured_content=walk(result.structured_content),
-        is_error=result.is_error,
-    )
+                # Embedded resources and media annotations can also carry text.
+                # Do not mint a handle from metadata or try to rewrite a URI.
+                metadata = (
+                    block.model_dump(mode="json", exclude={"data"})
+                    if hasattr(block, "model_dump")
+                    else block
+                )
+                if detect(json.dumps(metadata, default=str), scan):
+                    blocks.append(
+                        TextContent(type="text", text=redaction_token("resource"))
+                    )
+                else:
+                    blocks.append(block)
+        if isinstance(result, (list, tuple)):
+            return blocks
+        return ToolResult(
+            content=blocks,
+            structured_content=walk(result.structured_content),
+            is_error=result.is_error,
+        )
+
+    # Collect first, without textual sentinels a hostile result could forge.
+    render()
+    collecting = False
+    if cache:
+        try:
+            with get_session_factory()() as db:
+                scope = scope_for(caller, db)
+                if scope:
+                    values = {
+                        _mac(
+                            b"value:"
+                            + scope.digest
+                            + kind.encode()
+                            + b"\0"
+                            + value.encode()
+                        ): (kind, value)
+                        for kind, value in cache
+                    }
+                    revision = _revision(config, caller, server, tool, "tool.result")
+                    grant = {
+                        "server": server,
+                        "tool": tool,
+                        "revision": revision,
+                        "routes": {
+                            k: [list(route) for route in sorted(v)]
+                            for k, v in routes.items()
+                        },
+                    }
+                    grant_key = hashlib.sha256(json.dumps(grant).encode()).hexdigest()
+
+                    def seal(fp: bytes) -> tuple[str, str]:
+                        kind, value = values[fp]
+                        return f"[{kind}_{secrets.token_hex(16)}]", encrypt_value(value)
+
+                    issued = store.issue(
+                        db,
+                        scope,
+                        list(values),
+                        seal,
+                        {grant_key: grant},
+                        now=time(),
+                        ttl=config.placeholder_ttl_seconds,
+                    )
+                    db.commit()
+                    cache.update({values[fp]: token for fp, token in issued.items()})
+        except (SQLAlchemyError, ValueError):
+            # A failed write must never expose the upstream result.
+            logger.warning("Placeholder store unavailable, using ordinary redaction")
+    return render()
 
 
 def contains(value: Any, pattern: re.Pattern[str] = _PREFIX) -> bool:
@@ -351,13 +458,13 @@ def resolve(
     tool: str,
     schema: dict[str, Any],
     rest: bool = False,
+    approval: str | None = None,
 ) -> tuple[dict[str, Any], Restoration | None]:
     """Build a transient policy or dispatch view. Never mutate the caller's copy."""
     if not contains(arguments):
         return arguments, None
-    scope = scope_for(caller)
     if (
-        not scope
+        not caller
         or not config
         or not any(rule.restore_to for rule in config.enabled_rules())
     ):
@@ -365,7 +472,34 @@ def resolve(
         if contains(arguments, _HANDLE):
             raise PlaceholderError(_INVALID)
         return arguments, None
-    version = revision(config)
+    tokens = _handles(arguments)
+    entries = {}
+    if tokens:
+        try:
+            with get_session_factory()() as db:
+                scope = scope_for(caller, db)
+                if not scope:
+                    raise PlaceholderError(_INVALID)
+                entries = store.read(db, scope, tokens, now=time(), approval=approval)
+        except (SQLAlchemyError, ValueError):
+            raise PlaceholderError(_INVALID) from None
+    version = bytes.fromhex(_revision(config, caller, server, tool, "tool.args"))
+    revisions: dict[tuple[str, str], str] = {}
+
+    def authorized(entry: models.ToolPlaceholder, kind: str, path: str) -> bool:
+        for grant in entry.grants.values():
+            origin, lookup = grant["server"], grant["tool"]
+            if [server, tool, path] not in grant["routes"].get(kind, []):
+                continue
+            key = (origin, lookup)
+            if key not in revisions:
+                revisions[key] = _revision(
+                    config, caller, origin, lookup, "tool.result"
+                )
+            if grant["revision"] == revisions[key]:
+                return True
+        return False
+
     # A separate live tool.args rule can further restrict a result grant.
     argument_rules = [
         rule
@@ -423,36 +557,31 @@ def resolve(
                 if expected or _NUMERIC_SUFFIX.match(text, start.end()):
                     raise PlaceholderError(_INVALID)
                 continue
-            with _lock:
-                _purge()
-                entry = _entries.get(match[0])
-                if not entry or entry.scope != scope or entry.revision != version:
-                    raise PlaceholderError(_INVALID)
-                if not expected:
-                    continue
-                if (
-                    expected != match[1]
-                    or match[0] != text
-                    or spec.get("type") != "string"
-                    or (server, tool, path) not in entry.routes
-                    or (
-                        expected in limits
-                        and (server, tool, path) not in limits[expected]
-                    )
-                    or (rest and not path.startswith(("body.", "body[]")))
-                ):
-                    raise PlaceholderError(_DENIED)
-                destinations[f"{expected} to {server} / {tool} / {path}"] = expected
-                try:
-                    return decrypt_value(entry.ciphertext)
-                except ValueError:
-                    raise PlaceholderError(_INVALID) from None
+            entry = entries.get(match[0])
+            if not entry:
+                raise PlaceholderError(_INVALID)
+            if not expected:
+                continue
+            if (
+                expected != match[1]
+                or match[0] != text
+                or spec.get("type") != "string"
+                or not authorized(entry, expected, path)
+                or (expected in limits and (server, tool, path) not in limits[expected])
+                or (rest and not path.startswith(("body.", "body[]")))
+            ):
+                raise PlaceholderError(_DENIED)
+            destinations[f"{expected} to {server} / {tool} / {path}"] = expected
+            try:
+                return decrypt_value(entry.ciphertext)
+            except ValueError:
+                raise PlaceholderError(_INVALID) from None
         return item
 
     checked = walk(arguments, schema, "", "")
     if not destinations:
         return arguments, None
-    digest = hmac.digest(_KEY, json.dumps(arguments, sort_keys=True).encode(), "sha256")
+    digest = _mac(b"review:" + json.dumps(arguments, sort_keys=True).encode())
     return checked, Restoration(
         version,
         tuple(sorted(destinations)),

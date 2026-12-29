@@ -139,7 +139,13 @@ def test_documented_examples_pass_the_api(
     )
     assert uploaded.status_code == 200, uploaded.text
     exported = client.get("/api/v1/policies/export", params={"format": "json"}).json()
-    wanted = yaml.safe_load(_quoted(text))["sensitive_data"].get("rules", [])
+    block = yaml.safe_load(_quoted(text))["sensitive_data"]
+    if "placeholder_ttl_seconds" in block:
+        assert (
+            exported["sensitive_data"]["placeholder_ttl_seconds"]
+            == block["placeholder_ttl_seconds"]
+        )
+    wanted = block.get("rules", [])
     stored = exported.get("sensitive_data", {}).get("rules", [])
     assert [r["restore_to"] for r in stored if r.get("restore_to")] == [
         r["restore_to"] for r in wanted if r.get("restore_to")

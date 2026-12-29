@@ -1,5 +1,7 @@
 """Verified domain matching uses the same IDNA form for selective revocation."""
 
+from uuid import uuid4
+
 import pytest
 from sqlalchemy.orm import Session
 
@@ -163,6 +165,7 @@ async def test_opaque_exchange_gates_before_rows_and_preserves_context(
         "nsg": 0,
     }
     code = SimpleNamespace(
+        id=uuid4(),
         user_id=test_user.id,
         account_id=test_user.account_id,
         client_id="synthetic-mcp",
@@ -192,5 +195,6 @@ async def test_opaque_exchange_gates_before_rows_and_preserves_context(
         assert payload["access_token"] and payload["refresh_token"]
         assert len(access) == len(refresh) == 1
         for row in [*access, *refresh]:
+            assert row.family_id == code.id
             assert row.auth_context == context
             assert row.auth_generation == test_user.auth_generation

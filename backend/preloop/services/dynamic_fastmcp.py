@@ -831,8 +831,20 @@ def _check_placeholders(
     schema: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], placeholders.Restoration | None]:
     """Only proxied tools with a known server and schema can receive originals."""
+    from preloop.services.approval_helper import _last_approval_meta_var
+
+    meta = _last_approval_meta_var.get(None) or {}
+    approved = _approved_id_var.get(None) or placeholders.approved_code_review.get()
+    if (
+        not approved
+        and snapshot
+        and snapshot.restoration
+        and meta.get("status") == "approved"
+    ):
+        approved = meta.get("request_id")
     return placeholders.resolve(
         arguments,
+        approval=approved,
         caller=caller,
         config=config,
         server=snapshot.server_name if snapshot else "",
@@ -4382,8 +4394,13 @@ async def proxied_tool_wrapper({params_str}):
             listed_tool = (user_context.mcp_proxied_tools or {}).get(name)
             schema = getattr(listed_tool, "input_schema", None)
             try:
-                checked, restoration = _check_placeholders(
-                    policy_arguments, user_context, sensitive_config, snapshot, schema
+                checked, restoration = await asyncio.to_thread(
+                    _check_placeholders,
+                    policy_arguments,
+                    user_context,
+                    sensitive_config,
+                    snapshot,
+                    schema,
                 )
             except placeholders.PlaceholderError as error:
                 return await _refuse(str(error))
@@ -5637,8 +5654,13 @@ async def proxied_tool_wrapper({params_str}):
                 _load_sensitive_data_policy, snapshot.account_id
             )
             try:
-                _, binding = _check_placeholders(
-                    arguments, user_context, current, snapshot, snapshot.restore_schema
+                _, binding = await asyncio.to_thread(
+                    _check_placeholders,
+                    arguments,
+                    user_context,
+                    current,
+                    snapshot,
+                    snapshot.restore_schema,
                 )
             except placeholders.PlaceholderError:
                 return False
@@ -5654,8 +5676,13 @@ async def proxied_tool_wrapper({params_str}):
                 current, _ = await asyncio.to_thread(
                     _load_sensitive_data_policy, snapshot.account_id
                 )
-                outbound, outbound_binding = _check_placeholders(
-                    arguments, user_context, current, snapshot, snapshot.restore_schema
+                outbound, outbound_binding = await asyncio.to_thread(
+                    _check_placeholders,
+                    arguments,
+                    user_context,
+                    current,
+                    snapshot,
+                    snapshot.restore_schema,
                 )
                 if outbound_binding != snapshot.restoration:
                     raise placeholders.PlaceholderError(
@@ -6893,8 +6920,13 @@ async def proxied_tool_wrapper({params_str}):
                     current, detectors = await asyncio.to_thread(
                         _load_sensitive_data_policy, account_id
                     )
-                    checked, binding = _check_placeholders(
-                        arguments, caller, current, snapshot, snapshot.restore_schema
+                    checked, binding = await asyncio.to_thread(
+                        _check_placeholders,
+                        arguments,
+                        caller,
+                        current,
+                        snapshot,
+                        snapshot.restore_schema,
                     )
                     if binding != snapshot.restoration:
                         return "Access denied: placeholder binding changed"
@@ -7116,8 +7148,13 @@ async def proxied_tool_wrapper({params_str}):
                 _load_sensitive_data_policy, account_id
             )
             route = _grant_dispatch_var.get(None)
-            _, restoration = _check_placeholders(
-                arguments or {}, user_context, policy, route, schema
+            _, restoration = await asyncio.to_thread(
+                _check_placeholders,
+                arguments or {},
+                user_context,
+                policy,
+                route,
+                schema,
             )
             if restoration and route:
                 route = replace(route, restoration=restoration, restore_schema=schema)

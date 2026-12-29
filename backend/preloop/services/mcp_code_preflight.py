@@ -105,8 +105,13 @@ async def _check(
     config, detectors = await asyncio.to_thread(
         dispatch._load_sensitive_data_policy, caller.account_id
     )
-    checked, restoration = dispatch._check_placeholders(
-        arguments, caller, config, snapshot, route.input_schema
+    checked, restoration = await asyncio.to_thread(
+        dispatch._check_placeholders,
+        arguments,
+        caller,
+        config,
+        snapshot,
+        route.input_schema,
     )
     if restoration:
         if destinations is None:

@@ -195,6 +195,17 @@ class Changes:
         if decision != "approved":
             raise PermissionError
 
+        from preloop.services.sensitive_data.placeholders import approved_code_review
+
+        token = approved_code_review.set("code:" + digest)
+        try:
+            return await self._apply_review(calls, digest)
+        finally:
+            approved_code_review.reset(token)
+
+    async def _apply_review(self, calls: list[FrozenCall], digest: str) -> object:
+        from preloop.services import mcp_code_trace as traces
+
         # A known denial anywhere blocks the whole batch. Never reuse
         # preflight results for dispatch because permissions can still change.
         if len(calls) > 1:

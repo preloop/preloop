@@ -1325,6 +1325,13 @@ class SensitiveDataConfig(BaseModel):
     logging (#1124) extend this block.
     """
 
+    placeholder_ttl_seconds: int = Field(
+        3600,
+        strict=True,
+        ge=1,
+        le=86400,
+        description="Lifetime from first issue of a reversible tool placeholder.",
+    )
     detectors: Optional[SensitiveDataDetectorsConfig] = Field(
         None, description="Types, locales, custom patterns and keyword lists"
     )

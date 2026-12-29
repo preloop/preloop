@@ -84,6 +84,11 @@ class OAuthMCPAccessToken(Base):
     __tablename__ = "oauth_mcp_access_token"
     __table_args__ = (
         Index(
+            "ix_oauth_mcp_access_token_family",
+            "family_id",
+            postgresql_where=text("family_id IS NOT NULL AND is_revoked IS FALSE"),
+        ),
+        Index(
             "ix_console_active_client",
             "account_id",
             "expires_at",
@@ -91,6 +96,7 @@ class OAuthMCPAccessToken(Base):
         ),
     )
 
+    family_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     token_hash: Mapped[str] = mapped_column(
         String(255), unique=True, nullable=False, index=True
     )
@@ -134,7 +140,15 @@ class OAuthMCPRefreshToken(Base):
     """
 
     __tablename__ = "oauth_mcp_refresh_token"
+    __table_args__ = (
+        Index(
+            "ix_oauth_mcp_refresh_token_family",
+            "family_id",
+            postgresql_where=text("family_id IS NOT NULL AND is_revoked IS FALSE"),
+        ),
+    )
 
+    family_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     token_hash: Mapped[str] = mapped_column(
         String(255), unique=True, nullable=False, index=True
     )
