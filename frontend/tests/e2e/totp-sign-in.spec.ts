@@ -190,6 +190,15 @@ async function store(page: Page, tokens: Tokens): Promise<void> {
   }, tokens);
 }
 
+/**
+ * Leave the console for a static file of the same origin. An open console polls
+ * and correctly signs out, for good, when it asks between the end of its session
+ * and the moment a test stores the next one.
+ */
+async function leaveConsole(page: Page): Promise<void> {
+  await page.goto('/brand-config.js');
+}
+
 /** Call an actual authentication route with the chosen session or challenge. */
 async function request(
   page: Page,
@@ -727,6 +736,8 @@ test.describe('local TOTP sign-in', () => {
     const emailToken = JSON.parse(
       driver('email', { email: user.email })
     ) as string;
+    // Following an email link ends every earlier session, this page's too.
+    await leaveConsole(page);
     const emailLogin = await request(
       page,
       '/auth/verify-email',
@@ -747,6 +758,7 @@ test.describe('local TOTP sign-in', () => {
     );
     expect(emailSession.status()).toBe(200);
     await store(page, await emailSession.json());
+    await open(page, '/console/settings/security');
 
     const issued = await request(page, '/auth/api-keys', 'POST', {
       name: 'Synthetic MFA key',

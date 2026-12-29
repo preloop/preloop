@@ -1,4 +1,10 @@
-import { expect, fixture, fixtureCleanup, html } from '@open-wc/testing';
+import {
+  expect,
+  fixture,
+  fixtureCleanup,
+  html,
+  waitUntil,
+} from '@open-wc/testing';
 import sinon from 'sinon';
 import { RepositoryContextPreview } from './repository-context-preview';
 import './repository-context-preview';
@@ -54,7 +60,11 @@ describe('Read-only repository preview', () => {
       await element.updateComplete;
     }
     root.querySelector<HTMLElement>('sl-button[variant="primary"]')!.click();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await waitUntil(
+      () => root.querySelector('[role=alert]'),
+      'The refused preview should show its reason',
+      { timeout: 10_000 }
+    );
     const request = fetch
       .getCalls()
       .find((call) =>
