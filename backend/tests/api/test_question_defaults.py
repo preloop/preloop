@@ -753,3 +753,26 @@ async def test_email_and_push_say_it_before_it_happens(
         timeout_notice=notice,
     )
     assert notice in json.dumps(payload, ensure_ascii=False)
+
+
+async def test_a_parked_run_continues_with_the_default(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sweep releases the run, and its prompt does not name a person."""
+    from preloop.services import approval_park
+
+    released = AsyncMock(return_value=[])
+    monkeypatch.setattr(approval_park, "resume_parked_executions", released)
+    world.route(async_approval_enabled=True)
+    await world.ask()
+    world.pass_time(181)
+    await resolve_due_timeout_approvals()
+    released.assert_any_await(world.row.id)
+    async with get_async_db_session() as db:
+        row = await ApprovalService(db, "").get_approval_request(world.row.id)
+        assert row is not None
+        answer = approval_park.answer_from_request(row)
+    prompt = approval_park.answers_prompt_block(answer)
+    assert "Nobody answered within the window" in prompt
+    assert "eu-west-1" in prompt
+    assert "by the human" not in prompt and "Human answer" not in prompt
