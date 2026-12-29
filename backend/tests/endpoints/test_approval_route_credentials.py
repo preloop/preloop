@@ -228,9 +228,23 @@ def test_replacing_an_address_replaces_its_other_name() -> None:
     assert merge_channel_configs({"webhook": {"webhook_url": None}}, stored) == {
         "webhook": {"token": "a"}
     }
+    # The placeholder finds the address under either name.
+    for old, sent in (("url", "webhook_url"), ("webhook_url", "url")):
+        assert merge_channel_configs(
+            {"webhook": {sent: MASKED_CREDENTIAL}},
+            {"webhook": {old: "https://old.example.com"}},
+        ) == {"webhook": {sent: "https://old.example.com"}}
     # A snapshot is restored as it was saved.
     assert merge_channel_configs({"webhook": {}}, stored, keep_omitted=False) == {
         "webhook": {}
+    }
+
+
+def test_only_credentials_survive_being_left_out() -> None:
+    """A read returns the other settings, so an update replaces them."""
+    stored = {"slack": {"url": SECRET, "channel": "#old", "channel_name": "old"}}
+    assert merge_channel_configs({"slack": {"channel": "#new"}}, stored) == {
+        "slack": {"url": SECRET, "channel": "#new"}
     }
 
 
@@ -270,5 +284,11 @@ def test_new_provider_address_needs_its_key() -> None:
             merge_approval_config(
                 {"api_endpoint": "https://b.example.com", **key}, stored
             )
+    for address in (None, ""):
+        with pytest.raises(ValueError):
+            merge_approval_config({"api_endpoint": address}, stored)
+        # The key goes with its address, or the address was never set.
+        merge_approval_config({"api_endpoint": address, "api_key": None}, stored)
+        merge_approval_config({"api_endpoint": address}, {"api_key": SECRET})
     new = {"api_endpoint": "https://b.example.com", "api_key": "new"}
     assert merge_approval_config(new, stored) == new

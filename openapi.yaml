@@ -67659,9 +67659,10 @@ components:
           title: Channel Configs
           description: 'Configuration for notification channels (Slack/Mattermost/webhook
             settings). Webhook URLs, tokens and other credentials are write-only:
-            reads return a placeholder, and an update that omits a value of a channel
-            or sends the placeholder keeps it. Send null to remove a value; leave
-            the channel out to remove the channel.'
+            reads return a placeholder, and an update that omits a credential of a
+            channel or sends the placeholder keeps it. Other settings of a channel
+            are replaced as sent. Send null to remove a credential; leave the channel
+            out to remove the channel.'
         approval_mode:
           anyOf:
           - type: string
@@ -67869,9 +67870,10 @@ components:
           title: Channel Configs
           description: 'Configuration for notification channels (Slack/Mattermost/webhook
             settings). Webhook URLs, tokens and other credentials are write-only:
-            reads return a placeholder, and an update that omits a value of a channel
-            or sends the placeholder keeps it. Send null to remove a value; leave
-            the channel out to remove the channel.'
+            reads return a placeholder, and an update that omits a credential of a
+            channel or sends the placeholder keeps it. Other settings of a channel
+            are replaced as sent. Send null to remove a credential; leave the channel
+            out to remove the channel.'
         approval_mode:
           type: string
           title: Approval Mode
@@ -68133,9 +68135,10 @@ components:
           title: Channel Configs
           description: 'Configuration for notification channels (Slack/Mattermost/webhook
             settings). Webhook URLs, tokens and other credentials are write-only:
-            reads return a placeholder, and an update that omits a value of a channel
-            or sends the placeholder keeps it. Send null to remove a value; leave
-            the channel out to remove the channel.'
+            reads return a placeholder, and an update that omits a credential of a
+            channel or sends the placeholder keeps it. Other settings of a channel
+            are replaced as sent. Send null to remove a credential; leave the channel
+            out to remove the channel.'
         approval_mode:
           anyOf:
           - type: string

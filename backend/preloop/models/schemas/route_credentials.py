@@ -99,8 +99,14 @@ def _merged(
     config: dict[str, Any], stored: Any, listed: frozenset[str], keep_omitted: bool
 ) -> dict[str, Any]:
     stored = stored if isinstance(stored, dict) else {}
+
+    def saved(key: str) -> Any:
+        """The stored value, under either name when the key is an address."""
+        names = [key, *sorted(_ADDRESS - {key})] if key in _ADDRESS else [key]
+        return next((stored[n] for n in names if _is_set(stored.get(n))), None)
+
     result = {
-        key: _restored(key, value, stored.get(key))
+        key: _restored(key, value, saved(key))
         for key, value in config.items()
         if value is not None or key in listed
     }
@@ -137,10 +143,9 @@ def merge_approval_config(
         return None
     merged = _merged(config, stored, PUBLIC_APPROVAL_SETTINGS, True)
     before = stored or {}
-    endpoint = merged.get("api_endpoint")
     if (
-        endpoint
-        and endpoint != before.get("api_endpoint")
+        # Removing the address sends the key to the provider's own one.
+        (merged.get("api_endpoint") or None) != (before.get("api_endpoint") or None)
         and _is_set(before.get("api_key"))
         and config.get("api_key", MASKED_CREDENTIAL) == MASKED_CREDENTIAL
     ):
@@ -159,7 +164,8 @@ def merge_channel_configs(
 
     The submitted channels replace the stored ones, so leaving a channel out
     removes it with its credentials. Inside a channel that stays, an omitted or
-    masked value is kept and null removes it.
+    masked credential is kept and null removes it. The listed settings, which
+    a read returns, are replaced as a whole.
 
     Args:
         config: The submitted value. ``None`` removes every channel.
