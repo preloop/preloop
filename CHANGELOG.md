@@ -812,6 +812,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Session list on accounts with many receipts.** On an account that has a
+  built-in agent, every read of `GET /api/v1/runtime-sessions` went through all
+  the account's receipts four times to leave out that agent's own sessions, and
+  could reach the statement timeout. It now starts from the agent's few runs.
+  The same sessions are listed. Apply the `run_principal_idx` migration.
+
 - **Flow lifecycle stream: no silent gaps after a burst.** When a burst of large
   updates fills the buffer of `/api/v1/ws/flows/{flow_id}/lifecycle`, the viewer
   is told to read the run again (`resync_required`). Output of other flows no
