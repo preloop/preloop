@@ -83,6 +83,25 @@ describe('FlowExecutionView effort sent', () => {
     request_count: count,
   });
 
+  it('names the answering model and why the primary was skipped', async () => {
+    detail = {
+      ...BASE,
+      trigger_event_details: {
+        ...BASE.trigger_event_details,
+        _model_routing: {
+          fallback: {
+            answered: { model: 'Backup' },
+            skipped: [{ model: 'Primary', reason: 'upstream_rate_limited' }],
+          },
+        },
+      },
+    };
+    const root = await mount();
+    const item = root.querySelector('[data-testid="strip-fallback"]')!;
+    expect(item.textContent).to.include('Backup');
+    expect(item.textContent).to.include('Primary (upstream_rate_limited)');
+  });
+
   it('shows the effort sent for one group next to the model', async () => {
     detail = { ...BASE, effective_requests: [group('model-a', 'low', 4)] };
     const root = await mount();

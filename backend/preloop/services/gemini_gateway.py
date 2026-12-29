@@ -363,6 +363,8 @@ class GeminiGatewayService(OpenAIGatewayService):
 
     def _translate_contents(self, contents: List[Any]) -> List[Dict[str, Any]]:
         translated_items: List[Dict[str, Any]] = []
+        context = getattr(self.auth_context.api_key, "context_data", None)
+        portable = isinstance(context, dict) and context.get("model_fallbacks") is True
         for content in contents:
             if not isinstance(content, dict):
                 continue
@@ -390,6 +392,10 @@ class GeminiGatewayService(OpenAIGatewayService):
             text_parts: List[str] = []
             for part in parts:
                 if not isinstance(part, dict):
+                    continue
+                # Once flattened into text, a Gemini thought is indistinguishable
+                # from assistant content when the request moves providers.
+                if portable and role == "model" and part.get("thought") is True:
                     continue
                 if isinstance(part.get("text"), str):
                     text_parts.append(part["text"])

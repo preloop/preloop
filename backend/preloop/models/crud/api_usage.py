@@ -2257,6 +2257,29 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ],
         }
 
+    def latest_model_window(
+        self, db: Session, *, account_id: Any, model_id: Any, provider: str, alias: str
+    ) -> tuple[datetime, dict[str, Any]] | None:
+        """Read the newest observation for this registration via the snapshot index."""
+        row = db.execute(
+            text(f"""
+                SELECT timestamp, meta_data -> 'rate_limit' AS snapshot
+                FROM api_usage
+                WHERE account_id = :account_id AND {_RATE_LIMIT_SNAPSHOT_ROWS}
+                  AND COALESCE(provider_name, '') = :provider
+                  AND COALESCE(model_alias, '') = :alias
+                  AND ai_model_id = :model_id
+                ORDER BY timestamp DESC LIMIT 1
+            """),
+            {
+                "account_id": str(account_id),
+                "provider": provider,
+                "alias": alias,
+                "model_id": str(model_id),
+            },
+        ).first()
+        return (row.timestamp, row.snapshot) if row else None
+
     def get_latest_rate_limit_snapshots(
         self,
         db: Session,

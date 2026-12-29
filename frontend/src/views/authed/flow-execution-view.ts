@@ -5566,6 +5566,26 @@ ${execution.resolved_input_prompt}</pre>
     </div>`;
   }
 
+  private renderFallbackStripItem(execution: FlowExecution) {
+    const fallback = execution.trigger_event_details?._model_routing?.fallback;
+    if (!Array.isArray(fallback?.skipped) || !fallback.skipped.length) {
+      return nothing;
+    }
+    return html`<div class="strip-item" data-testid="strip-fallback">
+      <span class="strip-label">Answered by</span>
+      <span class="strip-value">${fallback.answered?.model ?? 'None'}</span>
+      <span class="strip-note"
+        >Skipped
+        ${fallback.skipped
+          .map(
+            (item: { model: string; reason: string }) =>
+              `${item.model} (${item.reason})`
+          )
+          .join(', ')}</span
+      >
+    </div>`;
+  }
+
   private renderUpstreamStripItem(execution: FlowExecution) {
     const providers = execution.upstream_route?.upstream_providers ?? [];
     if (providers.length === 0) {
@@ -5839,6 +5859,7 @@ ${execution.resolved_input_prompt}</pre>
           >
         </div>
         ${above ? '' : this.renderEffortSentStripItem(execution)}
+        ${this.renderFallbackStripItem(execution)}
         ${this.renderUpstreamStripItem(execution)}
         ${
           this.showCost

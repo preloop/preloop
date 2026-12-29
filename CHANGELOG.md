@@ -401,6 +401,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   would answer it, so a turn that would be refused costs nothing. This needs a
   metering plugin that answers `has_room`; without one nothing changes.
 
+- **Fallback models for flows.** Choose up to three account models in order
+  for provider outages, quota limits and rejected credentials. Execution detail
+  shows which model answered and why the gateway skipped earlier choices.
+
 ### Changed
 
 - Signing in the CLI shows a short page: who it will act as, in which account,
