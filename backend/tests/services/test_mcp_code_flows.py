@@ -218,3 +218,17 @@ def test_large_identifiers_require_strings() -> None:
         Parameters(inputs={"issue": 2**53 + 1})
     key = str(2**53 + 1)
     assert Parameters(inputs={"issue": key}).inputs["issue"] == key
+
+
+def test_promote_normalized_source(test_user: models.User) -> None:
+    """The preview and pinned source must match the executed bytes."""
+    from preloop.services.mcp_code_contract import CodeExecute
+
+    source = "return await tools.call('t:report', {page: inputs.page})"
+    executed = CodeExecute(source=source).source
+    assert executed != source
+    row = _execution(test_user, executed)
+    snapshot = promote(row, test_user.id, source, Parameters())
+    assert snapshot.source == executed
+    with pytest.raises(ValueError):
+        promote(row, test_user.id, source + " + 1", Parameters())
