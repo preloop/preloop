@@ -440,10 +440,10 @@ describe('inbox-notice: fixes in place', () => {
       mount(
         row({ ...evidence, cause: key, limit: limit(key, setting, allowed) })
       );
+    const undated = await mount(row({ ...evidence, newest_at: undefined }));
+    expect(text(undated)).not.to.contain('last Unknown');
     const turns = await stop('limit_turns', 'max_iterations', 40);
-    expect(text(turns)).to.contain(
-      'stopped at its own turn limit of 40 turns (model calls) per run 3 times'
-    );
+    expect(text(turns)).to.contain('reached its turn limit 3 times');
     expect(text(turns)).to.not.contain('spending');
     expect(
       turns.shadowRoot!.querySelector('a[href*="setting=max_iterations"]')

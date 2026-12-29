@@ -6,7 +6,7 @@ import { calledTool, callLabel } from '../../utils/tool-label';
 import { pageTitle } from '../../utils/page-title';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
-import type { InboxRow } from '../../console-inbox-item';
+import { inboxOrigin, type InboxRow } from '../../console-inbox-item';
 import {
   isFinalRefusal,
   refusedStatus,
@@ -2254,13 +2254,15 @@ export class ApprovalView extends AuthedElement {
   }
 
   render() {
-    if (isNewConsole() && (this.loading || this.loadFailure)) {
+    const awaitingCase =
+      this.isQuestion && this.caseLoading && !this.caseData && !this.publicOnly;
+    if (isNewConsole() && (this.loading || this.loadFailure || awaitingCase)) {
       const failure = this.loadFailure;
       return html`<work-case
         kind="approval"
         crumb="Inbox"
-        crumbHref=${consoleHref('/console/approvals')}
-        ?loading=${this.loading}
+        crumbHref=${inboxOrigin()}
+        ?loading=${this.loading || awaitingCase}
         noAccess=${
           failure && failure.kind !== 'error'
             ? 'This request is unavailable to you.'
@@ -2726,13 +2728,28 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
         ></legal-hold-control>
       </div>
     `;
+    const answerText =
+      request.approver_comment?.trim() || 'The answer was not recorded.';
     if (inCase)
       return this.renderCase(request, {
         cardBody,
         call: isQuestion
           ? nothing
           : html`${requestSummary}${runnerContext}${this.renderPublicationDestinations(request)}${argsBlock}`,
-        question: isQuestion && isPending ? questionPanel : nothing,
+        question: !isQuestion
+          ? nothing
+          : isPending
+            ? questionPanel
+            : html` <h2>Question</h2>
+                <div class="reasoning-text">${this.questionText}</div>
+                ${
+                  request.status === 'approved'
+                    ? request.structured_answer
+                      ? this.renderRecordedAnswer(request)
+                      : html`<h2>Answer</h2>
+                          <div class="reasoning-text">${answerText}</div>`
+                    : nothing
+                }`,
         form: form || null,
         isPending,
         countdown,
@@ -2937,6 +2954,8 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     tone: ChipTone;
   } {
     if (this.reconciliationRequired) return { label: displayStatus, tone: '' };
+    if (this.isQuestion && request.status === 'approved')
+      return { label: 'Answered', tone: 'ok' };
     switch (request.status) {
       case 'pending':
         return { label: 'Held', tone: 'warn' };
@@ -3063,7 +3082,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
               ? ` If nobody decides ${countdown.slice(countdown.lastIndexOf(' in ') + 1)}, ${timeout}.`
               : ''
           }`
-        : html`${approvalOutcomeLabel(request)}${
+        : html`${this.isQuestion && request.status === 'approved' ? 'Answered' : approvalOutcomeLabel(request)}${
             request.resolved_at
               ? ` ${formatRelativeTime(request.resolved_at)}`
               : ''
@@ -3086,7 +3105,8 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
                 <span
                   >${vote.mine ? 'You' : (vote.actor ?? 'A member you cannot see')}</span
                 >
-                · ${vote.decision === 'approved' ? 'Approved' : 'Denied'}
+                ·
+                ${vote.decision === 'approved' ? (this.isQuestion ? 'Answered' : 'Approved') : 'Denied'}
                 ${vote.at ? html`· <span class="meta">${formatRelativeTime(vote.at)}</span>` : nothing}
                 ${vote.channel ? html`· <span class="meta">${vote.channel}</span>` : nothing}
               </li>`
@@ -3102,7 +3122,10 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
         ? callerStoppedWaiting(request)
           ? 'The agent stopped waiting, so this call will not run.'
           : 'Waiting for a decision.'
-        : receipt?.state === 'received' && receipt.ran_at
+        : receipt?.state === 'received' &&
+            receipt.ran_at &&
+            (!request.resolved_at ||
+              Date.parse(receipt.ran_at) >= Date.parse(request.resolved_at))
           ? html`${CALL_END[receipt.status ?? ''] ?? 'The call ended.'}
               <span class="meta">${formatRelativeTime(receipt.ran_at)}</span>`
           : receipt?.state === 'received'
@@ -3120,7 +3143,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
                   : receipt?.state === 'missing' && localPromptOutcome(request)
                     ? `Preloop cannot tell whether the call ran. ${localPromptAsker(request.rule_context?.asked_locally_by)}`
                     : receipt?.state === 'missing'
-                      ? data?.record.can_open
+                      ? data?.record?.can_open
                         ? 'Cannot tell yet. No result was recorded for this call.'
                         : 'Cannot tell. The audit log may show whether this call ran, and you cannot open it.'
                       : html`<span class="stroke"></span>`;
@@ -3130,11 +3153,11 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
         id: 'rules',
         label: 'Rules evaluated',
         body: ruleText,
-        unavailable: rule?.source === 'missing' && !data?.routing.workflow,
+        unavailable: rule?.source === 'missing' && !data?.routing?.workflow,
       },
       {
         id: 'approval',
-        label: 'Approval',
+        label: this.isQuestion ? 'Answer' : 'Approval',
         body: html`${approval}${unasked}${voteList}`,
         tone: request.status === 'pending' ? 'warn' : undefined,
       },
@@ -3162,7 +3185,10 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
       {
         id: 'result',
         label: 'Result',
-        body: result,
+        body:
+          this.isQuestion && request.status === 'approved'
+            ? 'The answer was recorded.'
+            : result,
         tone:
           receipt?.state === 'received'
             ? receipt.status !== 'executed' &&
@@ -3176,7 +3202,9 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
       {
         id: 'cost',
         label: 'Cost',
-        body: 'Not metered. Approvals route tool calls only.',
+        body: this.isQuestion
+          ? 'Preloop does not measure the cost of answers.'
+          : 'Preloop does not measure the cost of this tool call.',
       },
     ];
   }
@@ -3281,9 +3309,11 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
       heading.length <= SHORT_HEADING &&
       agentCallTitle(who, callLabel(request), request.tool_args) !== null;
     const facts = [
-      request.requested_at ? formatRelativeTime(request.requested_at) : '',
+      request.requested_at
+        ? `Asked ${formatRelativeTime(request.requested_at)}`
+        : '',
       parts.countdown ?? '',
-      'cost not metered',
+      isQuestion ? '' : 'cost not metered',
     ].filter(Boolean);
     const blocked =
       data && !data.can_decide
@@ -3306,7 +3336,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
         )
         .then(() => showToast('Link copied.', 'success'));
     };
-    const auditHref = data?.record.can_open ? data.record.href : null;
+    const auditHref = data?.record?.can_open ? data.record.href : null;
     const requested =
       !!data?.access_request_state && data.access_request_state !== 'withdrawn';
     // Who may edit rules changes the rule and has nobody to ask.
@@ -3399,7 +3429,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     return html`<work-case
       kind="approval"
       crumb="Inbox"
-      crumbHref=${consoleHref('/console/approvals')}
+      crumbHref=${inboxOrigin()}
       heading=${heading}
       chip=${chip.label}
       chipTone=${chip.tone}
@@ -3463,7 +3493,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
         voted && parts.isPending
           ? html`<p class="case-note" role="status">
               Your vote is recorded:
-              ${voted === 'approved' ? 'Approved' : 'Denied'}.
+              ${voted === 'approved' ? (isQuestion ? 'Answered' : 'Approved') : 'Denied'}.
               ${pendingDeclineMessage(request)}
             </p>`
           : blocked && parts.isPending

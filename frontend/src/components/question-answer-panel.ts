@@ -203,7 +203,7 @@ export class QuestionAnswerPanel extends LitElement {
         composed: true,
       })
     );
-    this.answerText = '';
+    // Only the confirmed outcome replaces the draft. A refusal leaves it editable.
   }
 
   /** Send the filled-in form. Refuses while a required field is empty. */
@@ -269,12 +269,12 @@ export class QuestionAnswerPanel extends LitElement {
           class="send-form"
           size=${this.compact ? 'small' : 'medium'}
           variant="success"
-          ?loading=${this.submitting}
+          aria-busy=${this.submitting}
           ?disabled=${this.submitting}
           @click=${this.emitForm}
         >
           <sl-icon slot="prefix" name="send"></sl-icon>
-          ${this.sendLabel}
+          ${this.submitting ? 'Sending…' : this.sendLabel}
         </sl-button>
       </div>
     `;
@@ -334,7 +334,7 @@ export class QuestionAnswerPanel extends LitElement {
                     rows="2"
                     resize="auto"
                     .value=${this.answerText}
-                    ?disabled=${this.submitting}
+                    ?readonly=${this.submitting}
                     @sl-input=${(e: Event) =>
                       (this.answerText = (
                         e.target as HTMLTextAreaElement
@@ -345,12 +345,12 @@ export class QuestionAnswerPanel extends LitElement {
                       class="send-answer"
                       size=${this.compact ? 'small' : 'medium'}
                       variant="success"
-                      ?loading=${this.submitting}
+                      aria-busy=${this.submitting}
                       ?disabled=${this.submitting || !this.answerText.trim()}
                       @click=${this.emitFreeText}
                     >
                       <sl-icon slot="prefix" name="send"></sl-icon>
-                      ${this.sendLabel}
+                      ${this.submitting ? 'Sending…' : this.sendLabel}
                     </sl-button>
                   </div>
                 </div>

@@ -104,8 +104,8 @@ KINDS = (
 # Urgency first: a held call blocks an agent now, a hard stop blocks spend.
 # Requests a person asked for (approvals, questions, access and plan steps
 # handed over) come before every notice, so an approver lands on what needs their decision (#3355).
-# Discoveries come last: with no rule for new extensions an account can have
-# hundreds, and a budget or a failing flow must not wait behind them.
+# Extension reviews follow hard stops and budget limits, ahead of advisory
+# failures so the Home page can offer a review before filling with notices.
 PRIORITY = {
     "approvals": 0,
     "questions": 0,
@@ -113,11 +113,11 @@ PRIORITY = {
     "steps": 1,
     "limits_hard": 2,
     "limits": 3,
-    "failures": 4,
-    "setup": 5,
-    "assignments": 6,
+    "discoveries": 4,
+    "failures": 5,
+    "setup": 6,
+    "assignments": 7,
     "mine": 9,
-    "discoveries": 10,
 }
 FAR_FUTURE = datetime(9999, 12, 31, tzinfo=UTC)
 # Sorts a caller that waits without a deadline after every deadline and before
@@ -1049,6 +1049,7 @@ def _approval_entry(
     voters: dict[str, str] | None = None,
     for_others: bool = False,
     caller: dict[str, Any] | None = None,
+    routed_to_me: bool = False,
 ) -> InboxEntry:
     """Project one request with complete arguments for the decision view.
 
@@ -1197,6 +1198,7 @@ def _approval_entry(
         else None,
         "execution_id": row.execution_id,
         "own": own,
+        "routed_to_me": routed_to_me and not own,
     }
     inspection = rule_context.get("sql_inspection") or rule_context.get(
         "code_inspection"
@@ -1249,7 +1251,8 @@ def _approval_rows(
     after: tuple[Any, ...] | None,
     limit: int,
     now: datetime,
-) -> list[tuple[models.ApprovalRequest, bool, bool, bool, bool]]:
+    named: Any,
+) -> list[tuple[models.ApprovalRequest, bool, bool, bool, bool, bool]]:
     """Page by the same composite key used to merge all the Inbox sources."""
     model = models.ApprovalRequest
     identifier = func.concat("approval:", cast(model.id, Text))
@@ -1294,14 +1297,15 @@ def _approval_rows(
             _desktop_approvable(user),
             expired.label("expired"),
             waits.label("waits"),
+            named.label("routed_to_me"),
         )
         .order_by(*order)
         .limit(limit)
         .all()
     )
     return [
-        (row, bool(own), bool(approve), bool(stale), bool(held))
-        for row, own, approve, stale, held in rows
+        (row, bool(own), bool(approve), bool(stale), bool(held), bool(personal))
+        for row, own, approve, stale, held, personal in rows
     ]
 
 
@@ -1741,7 +1745,9 @@ def _failure_entries(
                 count=int(count),
                 revision=f"{count}:{_epoch(newest)}",
                 eligible=True,
-                title=f"{name} failed {count} time{'s' if count != 1 else ''}",
+                title=f"{name} failed once"
+                if count == 1
+                else f"{name} failed {count} times",
                 detail=label,
                 evidence={
                     "flow_id": str(flow_id),
@@ -2917,7 +2923,15 @@ def read_page(
         )
         if query is not None:
             rows = _approval_rows(
-                *query, user, state=state, after=after, limit=limit + 1, now=moment
+                *query,
+                user,
+                state=state,
+                after=after,
+                limit=limit + 1,
+                now=moment,
+                named=_routed_to_me(db, user)
+                if state == WAITING and not for_others
+                else literal(False),
             )
             requests = [row for row, *_ in rows]
             names = _requesters(db, user, requests)
@@ -2928,12 +2942,13 @@ def read_page(
                 db, user.account_id, requests
             )
             ended = _session_ends(db, user, requests) if state == WAITING else {}
-            for row, own, can_approve, expired, waits in rows:
+            for row, own, can_approve, expired, waits, personal in rows:
                 candidates.append(
                     _approval_entry(
                         row,
                         user,
                         own=own,
+                        routed_to_me=personal,
                         can_approve=can_approve,
                         expired=expired,
                         state=state,

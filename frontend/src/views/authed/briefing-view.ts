@@ -36,6 +36,7 @@ import { rangeOption } from '../../utils/briefing-format';
 import { trackBriefingReturn } from '../../utils/briefing-visit';
 import { pageTitle } from '../../utils/page-title';
 import {
+  beginHomeInbox,
   INBOX_COUNT_EVENT,
   type InboxCountEvent,
 } from '../../console-inbox-item';
@@ -440,8 +441,8 @@ export class BriefingView extends LitElement {
       return;
     }
     document.title = pageTitle('Home');
-    // Let the strip connect first so its queue reads start with the
-    // sections. Paint a scoped saved plan during the first render.
+    // Begin before account, plan and usage reads, while the strip is mounting.
+    if (cache) beginHomeInbox(cache, this.abort.signal);
     const plan = cache?.peek<ConsolePlan>({ resource: 'console.plan' });
     if (plan) {
       this.plan = plan.value;
