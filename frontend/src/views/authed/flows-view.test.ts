@@ -42,6 +42,7 @@ import {
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { bulkActionButton, bulkCountText } from '../../utils/test-bulk-bar';
+import { reachMenu } from '../../test-helpers/reach-menu';
 
 describe('modelHealthMarker', () => {
   async function render(health: unknown) {
@@ -1779,7 +1780,7 @@ describe('FlowsView', () => {
       const actions = element.shadowRoot?.querySelector(
         'tbody tr.flow-row resource-actions'
       ) as HTMLElement & { updateComplete: Promise<unknown> };
-      await (actions as any).updateComplete;
+      await reachMenu(actions);
       const items = [
         ...(actions.shadowRoot?.querySelectorAll('sl-menu-item') || []),
       ];
@@ -2429,7 +2430,9 @@ describe('FlowsView', () => {
           .click();
         await view.updateComplete;
         expect(view.selection.count).to.equal(1);
-        const actions = card.querySelector('resource-actions')!.shadowRoot!;
+        const menu = card.querySelector('resource-actions')!;
+        await reachMenu(menu);
+        const actions = menu.shadowRoot!;
         actions.querySelector<HTMLElement>('sl-button[slot=trigger]')!.click();
         expect(render.called).to.equal(false);
         actions.querySelector<HTMLElement>(`[data-action="${id}"]`)!.click();
