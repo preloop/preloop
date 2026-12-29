@@ -37,6 +37,40 @@ outlast the decision. See
 for channel behavior and [sensitive data](../guide/sensitive-data.md) for
 `approver_view` and reference-only rules.
 
+## Corrected calls
+
+A person can change the arguments of a held call before approving it.
+`services/approval_edit.py` holds the rules. `approval_request.tool_args`
+always holds what runs. `argument_edits` holds each correction with both
+values, and its length is the `arguments_version` that votes name.
+
+Editing is closed unless the path that raised the request stamped
+`edit_binding`, so a path that never heard of corrections offers nothing. A
+correction is checked against the tool's definition and judged by the rules
+before the vote, then compared with the version under the vote's row lock. A
+corrected MCP call is not patched into the waiting call. It is sent through the
+ordinary `call_tool` as a new call by the same caller, claimed once, so rules,
+budgets, credentials and sensitive-data checks run on the new values. Only an
+approval for the same route covers it at that point. Any other verdict stops
+the call.
+
+| Path that runs an approved call | Corrected call |
+| --- | --- |
+| MCP call, waiting inline | Supported |
+| MCP call that returned polling instructions, then `get_approval_status` | Supported |
+| Async route, polled or repeated with the original arguments | Supported. The repeat joins the request by the original's digest |
+| Flow run, waiting or parked and replayed | Supported. Replay compares the recorded call with the original and returns the changed one's result |
+| MCP call an agent sends through its native hook | Supported when the hook can replace input |
+| Native tool, hook waiting | Supported for hooks that send `accepts_updated_input` |
+| Native tool, repeated after the hook gave up | Supported. The repeat of the original spends the late grant once and gets the changed input. An older hook is denied |
+| Claude Code `permission_prompt` tool | Supported, except plans and questions |
+| Code Mode: `execute` and every call inside its program | Not offered. The program already holds the original values |
+| Tool sets and discovery tools | Not offered |
+| Batch approval | Approves the version it names and changes nothing |
+| `ask_user`, plans, proposals, owner consent, desktop control | Not offered. They have their own forms |
+| Held content, reference-only and redacted arguments | Not offered |
+| AI review, external decision service | Not offered |
+
 ## Reserved argument names
 
 Preloop stores its own facts about a call (the hook that sent it, the
@@ -234,6 +268,7 @@ graph TD
 - `POST /api/v1/approval-routes/slack-test` tests a Slack destination
 - `POST /api/v1/approval-routes/{id}/webhook-secret/rotate` rotates the signing secret
 - `GET /api/v1/approval-requests` - List approval requests
+- `GET /api/v1/approval-requests/{id}/edit-form` - Arguments, types and version of a waiting call, for a [corrected approval](#corrected-calls)
 - `GET /api/v1/approval-requests/{id}/history` - Request history timeline for one request (events for request creation, per-channel notification fan-outs, opens, votes with actor, escalations, resolution/expiry)
 - `GET /approval/{id}/data` - Public endpoint for getting approval request details (token-based; includes the same timeline without actor identities)
 - `POST /approval/{id}/decide` - Public endpoint for approval responses (token-based)

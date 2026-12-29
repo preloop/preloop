@@ -159,6 +159,9 @@ An approval does not run the call. It runs when the agent polls again. Until
 then the new console shows **Approved, not run yet**, and API responses for the
 request carry `awaiting_poll: true`.
 
+An approver can [change the arguments](correct-a-call.md) before approving. The
+poll then runs the changed call, and its answer says what changed.
+
 In the console, an approval from the Inbox or a request's page is held for five
 seconds, with **Undo** beside it. The server has no decision until then, so
 nothing runs and nobody is told. Leaving or closing the page sends the approval
@@ -432,7 +435,8 @@ Called by the agent to poll approval status.
 | Endpoint | Description |
 |----------|-------------|
 | `GET /api/v1/approval-requests/{id}` | Get approval request details (authenticated) |
-| `POST /api/v1/approval-requests/{id}/approve` | Approve a request (body optional: `{"comment": "..."}`) |
+| `POST /api/v1/approval-requests/{id}/approve` | Approve a request (body optional: `{"comment": "..."}`), also [with changed arguments](correct-a-call.md#from-the-api) |
+| `GET /api/v1/approval-requests/{id}/edit-form` | Arguments and their types, to change them before approving |
 | `POST /api/v1/approval-requests/{id}/decline` | Decline a request (body optional: `{"comment": "..."}`) |
 | `POST /api/v1/approval-requests/{id}/decide` | Approve or decline (`{"approved": true\|false}` required) |
 | `POST /api/v1/console/inbox/dismiss` | Close up to 200 Inbox items without deciding them (`{"items": [{"id": "approval:{id}", "revision": "..."}]}`). Each result is `dismissed`, `already_decided`, `changed`, `forbidden` or `not_found` |

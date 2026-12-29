@@ -3,6 +3,7 @@ import {
   SESSION_SUMMARIES_HREF,
   type SessionSummarySetting,
 } from '../session-summary-api';
+import type { ArgumentChange, ArgumentEdit } from '../types';
 import { callLabel } from '../utils/tool-label';
 import type { PriceGap } from '../price-gap-api';
 import type { PolicyProposal } from '../policy-proposals-api';
@@ -230,6 +231,9 @@ export interface AttentionApprovalRef {
   expiresAt: string | null;
   /** Questions need an answer, not an Approve button. */
   isQuestion: boolean;
+  /** What an approver changed. Read on the detail page before approving. */
+  changes?: ArgumentChange[];
+  history?: ArgumentEdit[];
   /**
    * Agent, key, session and run, for the attribution line under the row.
    * Deciding from the inbox means deciding without opening the request, so
@@ -292,6 +296,9 @@ export interface AttentionResult {
  */
 export interface AttentionApproval {
   id: string;
+  arguments_version?: number;
+  argument_changes?: ArgumentChange[];
+  argument_history?: ArgumentEdit[];
   /** The signed-in user's own vote, when they cast one. With several
       approvers a Deny or a dismissed question can be one vote of many, so
       the request stays pending for the others but no longer waits on this
@@ -585,6 +592,10 @@ function approvalItems(
           // The window bounds nothing once the agent has gone.
           expiresAt: stopped ? null : approval.expires_at || null,
           isQuestion: approval.is_question === true,
+          ...(approval.argument_changes?.length && {
+            changes: approval.argument_changes,
+            history: approval.argument_history,
+          }),
           attribution: {
             agent: approval.agent,
             api_key: approval.api_key,

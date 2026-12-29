@@ -198,6 +198,7 @@
   "GET /api/v1/approval-requests/stats": "deny",
   "GET /api/v1/approval-requests/{request_id}": "deny",
   "GET /api/v1/approval-requests/{request_id}/consent-status": "deny",
+  "GET /api/v1/approval-requests/{request_id}/edit-form": "deny",
   "GET /api/v1/approval-requests/{request_id}/history": "deny",
   "GET /api/v1/approval-requests/{request_id}/original-args": "deny",
   "GET /api/v1/approval-requests/{request_id}/readiness": "deny",

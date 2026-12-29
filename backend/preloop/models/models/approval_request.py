@@ -496,6 +496,16 @@ class ApprovalRequest(Base):
         nullable=True,
         comment="Versioned, redacted rule snapshot and votes behind the decision",
     )
+    argument_edits: Mapped[Optional[list]] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment="Corrections made to tool_args, oldest first, with both values",
+    )
+    edit_binding: Mapped[Optional[dict]] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment="How a corrected call can run; NULL when it cannot be corrected",
+    )
 
     # Relationships
     account: Mapped["Account"] = relationship(
@@ -522,6 +532,37 @@ class ApprovalRequest(Base):
         if self.status == ApprovalRequestStatus.PENDING:
             return timeout_approval_notice(self) or None
         return None
+
+    @property
+    def arguments_version(self) -> int:
+        """How often a person corrected the arguments. Zero is what was asked."""
+        return len(self.argument_edits or [])
+
+    @property
+    def argument_changes(self) -> list[dict]:
+        """What differs from the call the agent sent, redacted for display."""
+        from preloop.services.approval_edit import shown_changes
+
+        return shown_changes(self)
+
+    @property
+    def argument_history(self) -> list[dict]:
+        """Every correction: who, when and both values, redacted for display."""
+        from preloop.services.approval_edit import shown_history
+
+        return shown_history(self)
+
+    @property
+    def edit_refusal(self) -> Optional[str]:
+        """Why the arguments cannot be corrected, or None when they can."""
+        from preloop.services.approval_edit import edit_refusal
+
+        return edit_refusal(self)
+
+    @property
+    def can_edit_arguments(self) -> bool:
+        """Whether a person who may approve can correct the arguments first."""
+        return self.edit_refusal is None
 
     @property
     def asks_question(self) -> bool:

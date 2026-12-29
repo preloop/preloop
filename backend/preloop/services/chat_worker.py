@@ -328,6 +328,7 @@ def _approval_prompt(
         tool_args=data.get("tool_args"),
         agent_name=agent_name,
         api_key_name=(data.get("api_key") or {}).get("name"),
+        argument_changes=data.get("argument_changes"),
     )
     rows = [
         (label, value)

@@ -751,6 +751,14 @@
                     </div>
                 </div>
 
+                <div class="alert section-gap" id="changes-section" data-variant="warning" role="status" hidden>
+                    <div class="alert-body">
+                        <strong id="changes-title">An approver changed this call</strong><br>
+                        <span id="changes-text"></span>
+                        <a id="changes-link" referrerpolicy="no-referrer">Sign in to see both versions</a>
+                    </div>
+                </div>
+
                 <div class="info-item section-gap" id="requester-section" hidden>
                     <div class="info-label">Asked by</div>
                     <div class="info-value" id="requester"></div>
@@ -938,7 +946,8 @@
                 if (approvalData && approvalData.status !== 'pending' && latest.status === 'pending') return;
                 const changed = !approvalData || latest.status !== approvalData.status ||
                     latest.external_handoff_state !== approvalData.external_handoff_state ||
-                    latest.external_url !== approvalData.external_url;
+                    latest.external_url !== approvalData.external_url ||
+                    latest.arguments_version !== approvalData.arguments_version;
                 approvalData = latest;
                 if (changed) displayApproval();
                 else document.getElementById('status').textContent = approvalStatusText(latest);
@@ -1014,6 +1023,14 @@
             answerSchema = approvalData.question_schema || null;
             answerItems = approvalData.question_items || [];
             renderAnswerForm();
+
+            // Only the names: the values are for people who are signed in.
+            const changedNames = approvalData.changed_arguments || [];
+            document.getElementById('changes-section').hidden = !changedNames.length;
+            document.getElementById('changes-text').textContent = changedNames.length
+                ? `Changed: ${changedNames.join(', ')}. Your decision is about the changed call.` : '';
+            document.getElementById('changes-link').setAttribute(
+                'href', '/console/approval/' + encodeURIComponent(approvalData.id));
 
             // Show reasoning if available
             document.getElementById('requester-section').hidden = !approvalData.managed_agent_name;
@@ -1513,14 +1530,13 @@
                     unplaced.push((error.path ? error.path + ': ' : '') + error.message);
                 }
             }
-            const banner = document.getElementById('form-error');
-            if (!errors || !errors.length) {
-                banner.style.display = 'none';
-                return;
-            }
-            document.getElementById('form-error-message').textContent =
-                unplaced.length ? unplaced.join('; ') : 'Fill in the highlighted fields before approving.';
-            banner.style.display = 'block';
+            showFormError(!errors || !errors.length ? '' :
+                unplaced.length ? unplaced.join('; ') : 'Fill in the highlighted fields before approving.');
+        }
+
+        function showFormError(message) {
+            document.getElementById('form-error-message').textContent = message;
+            document.getElementById('form-error').style.display = message ? 'block' : 'none';
         }
 
         // x-autofill fields never leave the browser: the server stamps them.
@@ -1540,6 +1556,10 @@
             const btn = document.getElementById(`${action}-btn`);
 
             const body = { action, comment: comment || null };
+            // An approval is for the arguments this page showed.
+            if (action === 'approve' && approvalData.arguments_version != null) {
+                body.arguments_version = approvalData.arguments_version;
+            }
             if (action === 'approve' && hasAnswerForm()) {
                 const errors = validateAnswer();
                 if (errors.length) {
@@ -1571,8 +1591,20 @@
                         showAnswerErrors(detail.errors);
                         return;
                     }
-                    throw new Error(typeof detail === 'string' ? detail : 'Failed to submit decision');
+                    const message = typeof detail === 'string' ? detail : detail?.message;
+                    // Somebody changed or decided the request first. Show it as
+                    // it is now, and keep the comment.
+                    if (response.status === 409) {
+                        const seen = approvalData.arguments_version;
+                        await loadApproval();
+                        showFormError(approvalData.arguments_version !== seen
+                            ? 'Another approver changed this call after the page was opened. Your decision was not sent. The page now shows the changed call.'
+                            : message || 'Your decision was not sent. Try again.');
+                        return;
+                    }
+                    throw new Error(message || 'Failed to submit decision');
                 }
+                showFormError('');
 
                 approvalData = await response.json();
                 if (approvalData.status !== 'pending') clearTimeout(handoffPoll);

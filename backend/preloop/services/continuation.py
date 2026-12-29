@@ -767,7 +767,14 @@ def _arguments_text(request: Any) -> str:
 
     from preloop.utils.reserved_arguments import is_reserved_argument
 
-    args = getattr(request, "tool_args", None)
+    from preloop.services.approval_edit import is_edited, original_arguments
+
+    # The agent repeats the call it made, also when a person corrected it.
+    args = (
+        original_arguments(request)
+        if is_edited(request)
+        else getattr(request, "tool_args", None)
+    )
     clean = {
         key: value
         for key, value in (args.items() if isinstance(args, dict) else ())
@@ -834,7 +841,11 @@ def approval_words(
         if not approved:
             closing = "The call did not run. Do not run it. Continue without it."
         elif granted:
+            from preloop.services.approval_edit import repeat_words
+
             closing = f"The call did not run. {GRANT_WORDS}"
+            if changed := repeat_words(request):
+                closing = f"{closing} {changed}"
         else:
             closing = (
                 "The call did not run. The approval is on record, and Preloop "

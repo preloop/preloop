@@ -44,6 +44,27 @@ describe('approval rule drafts', () => {
     ).to.equal(null);
   });
 
+  it('never drafts a rule from a call that an approver changed', () => {
+    const request = {
+      id: 'request-1',
+      tool_name: 'create_refund',
+      tool_args: { amount: 80 },
+      argument_changes: [
+        {
+          name: 'amount',
+          before: 120,
+          after: 80,
+          added: false,
+          removed: false,
+        },
+      ],
+    } as unknown as ApprovalRequest;
+    expect(approvalRuleHref(request)).to.equal(null);
+    expect(approvalRuleHref({ ...request, argument_changes: [] })).to.contain(
+      'from_approval=request-1'
+    );
+  });
+
   it('explains why owner consent cannot seed a tool rule', () => {
     const consent = {
       tool_name: 'owner_consent',

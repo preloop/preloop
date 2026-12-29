@@ -11,6 +11,12 @@ from pydantic import BaseModel, Field
 
 from sqlalchemy.orm import Session
 
+from preloop.services.approval_edit import (
+    EditRefusedError,
+    changed_names,
+    edits_of,
+    is_edited,
+)
 from preloop.services.rate_limit import (
     APPROVAL_PUBLIC_IP,
     APPROVAL_PUBLIC_REQUEST,
@@ -78,6 +84,7 @@ class ApprovalDecisionRequest(BaseModel):
     action: str  # "approve" or "decline"
     result: Optional[ExternalApprovalResult] = None
     comment: Optional[str] = None
+    arguments_version: Optional[int] = None
     # The filled form, for a question that carries an input_schema. Validated
     # against that schema exactly as on the authenticated path: a token link
     # is a different door into the same decision, not a looser one.
@@ -112,6 +119,10 @@ class ApprovalRequestPublic(BaseModel):
     closed_reason: Optional[str] = None
     dismissed_by: Optional[str] = None
     history: List[ApprovalEventPublic] = Field(default_factory=list)
+    # An approver changed the call. Only the names: the values are arguments,
+    # which this page leaves to the signed-in read.
+    arguments_version: int = 0
+    changed_arguments: List[str] = Field(default_factory=list)
     # The question surface, mirrored from tool_args so the token page renders
     # the same form as the console. Nothing here is account data: it is what
     # the agent asked, which the holder of the link is being asked to answer.
@@ -135,6 +146,8 @@ def _rule_draft_eligible(request: models.ApprovalRequest) -> bool:
     """
     args = request.tool_args
     if request.tool_name == "owner_consent" or not isinstance(args, dict):
+        return False
+    if is_edited(request):
         return False
     snapshot = getattr(request, "rule_context", None)
     context = snapshot if isinstance(snapshot, dict) else {}
@@ -285,6 +298,8 @@ def _to_public_request(
             approval_request.tool_name, args, approval_request.rule_context
         ),
         tool_args={},
+        arguments_version=len(edits_of(approval_request)),
+        changed_arguments=changed_names(approval_request),
         managed_agent_name=agent_name or None,
         rule_draft_eligible=not is_question and _rule_draft_eligible(approval_request),
         agent_reasoning=None if review else approval_request.agent_reasoning,
@@ -413,6 +428,14 @@ class TokenDecisionBody(BaseModel):
     result: Optional[ExternalApprovalResult] = None
     comment: Optional[str] = None
     answer: Optional[dict] = None
+    arguments_version: Optional[int] = Field(
+        None,
+        ge=0,
+        description=(
+            "The version this page showed. An approval of arguments that "
+            "somebody changed since is refused with 409."
+        ),
+    )
 
 
 #: Path segments that decide. /approve and /decline are what the generic
@@ -464,7 +487,11 @@ async def decide_approval_request_public(
         # The path names the decision; a body action is not consulted.
         action = route
     decision = ApprovalDecisionRequest(
-        action=action, comment=body.comment, answer=body.answer, result=body.result
+        action=action,
+        comment=body.comment,
+        answer=body.answer,
+        result=body.result,
+        arguments_version=body.arguments_version,
     )
     return await _decide_with_token(request_id, decision, token, db_sync, request)
 
@@ -586,6 +613,11 @@ async def _decide_with_token(
                         if decision.result is not None
                         else {}
                     ),
+                    **(
+                        {"arguments_version": decision.arguments_version}
+                        if decision.arguments_version is not None
+                        else {}
+                    ),
                 )
             else:
                 logger.info(f"Declining request {request_id}")
@@ -602,6 +634,15 @@ async def _decide_with_token(
                 )
         except HTTPException:
             raise
+        except EditRefusedError:
+            # The names of people stay off a page that needs no sign-in.
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Another approver changed this call after the page was "
+                    "opened. Your decision was not sent. Reload the page."
+                ),
+            ) from None
         except Exception:
             # The full exception, with its traceback, goes to the log. The
             # client gets a fixed sentence: this endpoint is reachable with

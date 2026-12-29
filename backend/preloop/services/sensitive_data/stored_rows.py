@@ -461,6 +461,21 @@ class _Pass:
                 if result.changed:
                     new_details[key] = result.value
                     changed = True
+            for key in ("argument_edits", "argument_edit"):
+                if key not in details:
+                    continue
+                edits, edited = self._edits(
+                    details[key],
+                    StorageScope(
+                        target="tool.args",
+                        tool_name=str(tool_name) if tool_name else None,
+                        managed_agent_id=str(agent) if agent else None,
+                    ),
+                    store,
+                )
+                if edited:
+                    new_details[key] = edits
+                    changed = True
             if changed:
                 rewritten.append((row, new_details))
         store.changed += len(rewritten)
@@ -495,6 +510,36 @@ class _Pass:
             last,
             {"rows": listing, "rewritten": [r for r, _ in rewritten]},
         )
+
+    def _edits(
+        self, edits: Any, scope: StorageScope, store: StoreReport
+    ) -> Tuple[Any, bool]:
+        """Redact both values of every corrected argument, as an argument."""
+        if isinstance(edits, dict):
+            values, changed = self._edits([edits], scope, store)
+            return values[0], changed
+        if not isinstance(edits, list):
+            return edits, False
+        changed = False
+        kept = []
+        for edit in edits:
+            changes = []
+            for change in edit.get("changes") or ():
+                name, change = change["name"], dict(change)
+                for side in ("before", "after"):
+                    if change.get(side) is None:
+                        continue
+                    result = self.outcome({name: change[side]}, scope, store)
+                    if result.changed:
+                        changed = True
+                        change[side] = (
+                            result.value.get(name)
+                            if isinstance(result.value, dict)
+                            else None
+                        )
+                changes.append(change)
+            kept.append({**edit, "changes": changes})
+        return kept, changed
 
     # -- approval_request ----------------------------------------------------
 
@@ -547,6 +592,17 @@ class _Pass:
                                 **(row.rule_context or {}),
                                 "tool_args_redacted": True,
                             }
+            edits, edited = self._edits(
+                row.argument_edits,
+                StorageScope(
+                    target="tool.args", tool_name=row.tool_name, managed_agent_id=agent
+                ),
+                store,
+            )
+            if edited:
+                changed = True
+                if not self.report.dry_run:
+                    row.argument_edits = edits
             if changed:
                 store.changed += 1
                 if not self.report.dry_run:

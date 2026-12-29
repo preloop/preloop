@@ -29,6 +29,8 @@ import {
   isSafeReadShellCommand,
   mapOpenCodeToolName,
   normalizeToolArgs,
+  applyChangedArgs,
+  canReplaceArgs,
 } from "./tools.js";
 
 /**
@@ -44,6 +46,15 @@ export type ToolExecuteBeforeInput = {
 
 export type ToolExecuteBeforeOutput = {
   args?: Record<string, unknown>;
+};
+
+/**
+ * What `tool.execute.after` may change: the text of a built-in tool, or the
+ * content list of an MCP tool.
+ */
+export type ToolExecuteAfterOutput = {
+  output?: unknown;
+  content?: unknown;
 };
 
 export type ToolGateOutcome = {
@@ -168,6 +179,11 @@ export type PermissionDecision = {
    * rest of the session; `always` is additionally enforced server-side.
    */
   scope?: "once" | "session" | "always";
+  /** The complete arguments to run instead, when a person changed them. */
+  updated_input?: Record<string, unknown> | null;
+  /** Tells the agent who changed which arguments. */
+  argument_changes_note?: string | null;
+  approval_outcome?: { changed_arguments?: unknown[] | null } | null;
 };
 
 export type CatalogEntry = { id: string; label: string };
@@ -275,6 +291,8 @@ export class PreloopOpenCodePlugin {
    * escalated to the operator twice.
    */
   private toolDecisions: Map<string, Promise<PermissionDecision>>;
+  /** What to tell the agent about a changed call, until its result is ready. */
+  private changeNotes = new Map<string, string>();
 
   /** Working directory reported to Preloop (OpenCode's project directory). */
   private workingDirectory?: string;
@@ -1852,6 +1870,9 @@ export class PreloopOpenCodePlugin {
         undefined,
       cwd: this.workingDirectory ?? process.cwd(),
     };
+    if (canReplaceArgs(input.tool, args)) {
+      body.accepts_updated_input = true;
+    }
     const description = toolInput["description"];
     if (typeof description === "string" && description.trim() !== "") {
       body.agent_reasoning = description;
@@ -1922,9 +1943,35 @@ export class PreloopOpenCodePlugin {
       this.log(`Preloop denied ${toolName}: ${reason}`);
       throw new Error(`Preloop denied ${toolName}: ${reason}`);
     }
+    // OpenCode runs this same object, so the change is written into it.
+    if (applyChangedArgs(args, decision, canReplaceArgs(input.tool, args))) {
+      const note = decision.argument_changes_note?.trim();
+      if (key && note) {
+        this.changeNotes.set(key, note);
+        if (this.changeNotes.size > DEDUPE_MAX_ENTRIES)
+          this.changeNotes.delete(this.changeNotes.keys().next().value!);
+      }
+    }
     return cached
       ? { allowed: true, skipped: "cached", reason: decision.reason }
       : { allowed: true, reason: decision.reason };
+  }
+
+  /** Tell the agent, above the result, that a person changed its arguments. */
+  handleToolExecuteAfter(
+    input: ToolExecuteBeforeInput,
+    output: ToolExecuteAfterOutput,
+  ): void {
+    const key = this.toolDecisionKey(input.sessionID, input.callID);
+    const note = key ? this.changeNotes.get(key) : undefined;
+    if (!key || !note) return;
+    this.changeNotes.delete(key);
+    if (Array.isArray(output.content)) {
+      output.content.unshift({ type: "text", text: note });
+    } else {
+      const text = typeof output.output === "string" ? output.output : "";
+      output.output = text ? `${note}\n\n${text}` : note;
+    }
   }
 
   /**
@@ -2178,6 +2225,10 @@ export const PreloopPlugin = async (ctx: {
     input: ToolExecuteBeforeInput,
     output: ToolExecuteBeforeOutput,
   ) => Promise<void>;
+  "tool.execute.after": (
+    input: ToolExecuteBeforeInput,
+    output: ToolExecuteAfterOutput,
+  ) => Promise<void>;
 }> => {
   const instance = plugin;
   if (ctx.client) {
@@ -2204,6 +2255,9 @@ export const PreloopPlugin = async (ctx: {
     "tool.execute.before": async (input, output) => {
       // Throws on deny; OpenCode reports the message as the tool error.
       await instance.handleToolExecuteBefore(input, output ?? {});
+    },
+    "tool.execute.after": async (input, output) => {
+      if (output) instance.handleToolExecuteAfter(input, output);
     },
     event: async ({ event }) => {
       await instance.handleOpenCodeEvent(event);

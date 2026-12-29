@@ -667,6 +667,7 @@ async def require_approval(
             _approved_id_var,
             _builtin_approval_var,
             _bypass_approval_var,
+            _rule_workflow_id_var,
         )
 
         # Only the ordinary policy gate can reuse this decision. An explicit
@@ -964,6 +965,44 @@ async def require_approval(
                         f"Error: Approval route not found for tool '{tool_name}'",
                     )
 
+            from preloop.services import approval_edit
+
+            ordinary_gate = not workflow_id or workflow_id == _rule_workflow_id_var.get(
+                None
+            )
+            run = approval_edit.changed_run.get()
+            if (
+                run is not None
+                and ordinary_gate
+                and run.answers(
+                    tool_name,
+                    tool_source,
+                    arguments,
+                    (rule_context or {}).get("source"),
+                )
+            ):
+                from preloop.models.crud.approval_request import (
+                    get_approval_request_async,
+                )
+
+                # The corrected call is on its way as a new call. Its approval
+                # counts only on the route the rules ask for now.
+                decided = await get_approval_request_async(
+                    db, request_id=run.request_id
+                )
+                if (
+                    decided is None
+                    or decided.status != "approved"
+                    or str(decided.account_id) != str(account_id)
+                    or not await approval_edit.same_route(db, decided, workflow.id)
+                ):
+                    return False, (
+                        "Access denied: the changed call now needs a different approval"
+                    )
+                run.used = True
+                _set_last_approval_meta(str(run.request_id), "approved")
+                return await approved_result(fresh=True)
+
             from preloop.services.mcp_code_gateway import refuse_script
 
             if refuse_script():
@@ -1097,6 +1136,25 @@ async def require_approval(
             retry_digest = (
                 mcp_call_digest(account_id, arguments) if may_rejoin else None
             )
+            held = approval_edit.held_call.get()
+            if held is not None and not held.covers(tool_name, tool_source, arguments):
+                held = None
+            if (
+                held is not None
+                and ordinary_gate
+                and config is not None
+                and not original_call_only
+                and not file_only
+                and not item_columns
+                and held_content is None
+            ):
+                edit_binding = held.binding
+            else:
+                edit_binding = approval_edit.not_offered(
+                    approval_edit.TOOL_SET
+                    if isinstance(surface, ToolSurface)
+                    else approval_edit.NO_PATH
+                )
             # A question outside a flow run outlives the wait of this call.
             question_digest = _question_digest(
                 tool_name, tool_source, arguments, caller, filed=file_only
@@ -1238,6 +1296,7 @@ async def require_approval(
                             },
                             timeout_seconds=window.seconds,
                             server_name=server_name,
+                            edit_binding=edit_binding,
                             **(
                                 {"held_content": held_content}
                                 if held_content is not None
@@ -1293,7 +1352,13 @@ async def require_approval(
                     is_reference_record,
                 )
 
-                stored_args = approval_request.tool_args
+                # A joined request can hold a correction. The call that asks is
+                # still the one the agent sent.
+                stored_args = (
+                    approval_edit.original_arguments(approval_request)
+                    if approval_edit.is_edited(approval_request)
+                    else approval_request.tool_args
+                )
                 replayable = not is_reference_record(stored_args) and (
                     not isinstance(stored_args, dict) or stored_args == arguments
                 )
@@ -1655,6 +1720,7 @@ async def require_approval(
                         current_resolved_at = (
                             current_request.resolved_at if current_request else None
                         )
+                        corrected = approval_edit.is_edited(current_request)
                         dismissed = is_dismissed(current_request)
                         outcome = None
                         if current_status in (
@@ -1971,6 +2037,24 @@ async def require_approval(
                     return (
                         False,
                         f"Unexpected approval status: {final_status}",
+                    )
+
+                if corrected:
+                    # The approval is for other arguments than this call has.
+                    # They run as a new call, once, by the caller of the tool.
+                    from preloop.models.crud.approval_request import (
+                        hand_over_changed_call,
+                    )
+
+                    if held is not None:
+                        async with get_async_db_session() as changed_db:
+                            if await hand_over_changed_call(
+                                changed_db, approval_request_id, digest=retry_digest
+                            ):
+                                held.approved_request_id = str(approval_request_id)
+                    return False, (
+                        "A person changed the arguments of this call before "
+                        "approving it. This original call did not run."
                     )
 
                 # Approved! Continue with execution. When the caller asked for

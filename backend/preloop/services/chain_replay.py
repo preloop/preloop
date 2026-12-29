@@ -40,6 +40,8 @@ class ApprovedCall:
     state: CallState
     proxied: bool = False
     result: Any = None
+    #: What a person changed before approving, in words for the agent.
+    changed: str = ""
 
 
 @dataclass(frozen=True)
@@ -172,13 +174,14 @@ def decide(
                     ""
                     if exact
                     else " The different arguments you just sent were not used."
-                ),
+                )
+                + (f" {call.changed}" if call.changed else ""),
                 request_id=call.request_id,
             )
         done = (
             f"This {tool_name} call was approved and has already run in this "
             f"task (approval request {call.request_id}). It was not run again "
-            "and needs no new approval."
+            "and needs no new approval." + (f" {call.changed}" if call.changed else "")
         )
         if verdict or (exact and posting):
             return Decision("answer", done, call.request_id, call.result)
@@ -233,6 +236,11 @@ def _approved_call(request: Any) -> Optional[ApprovedCall]:
     a call can be neither compared nor run again here, and it must not hide
     the other work of the chain.
     """
+    from preloop.services.approval_edit import (
+        is_edited,
+        original_arguments,
+        told_agent,
+    )
     from preloop.services.question_schema import replay_arguments
     from preloop.services.sensitive_data.reference import tool_args_for_replay
 
@@ -247,7 +255,13 @@ def _approved_call(request: Any) -> Optional[ApprovedCall]:
     configuration = request.tool_configuration
     proxied = getattr(configuration, "tool_source", None) == "mcp"
     try:
-        arguments = tool_args_for_replay(request.tool_args or {})
+        # A corrected call is compared as the call the agent made: a repeat of
+        # that one collects the corrected result, and never runs by itself.
+        arguments = tool_args_for_replay(
+            original_arguments(request)
+            if is_edited(request)
+            else request.tool_args or {}
+        )
     except RuntimeError:
         logger.info("Approval %s has no arguments to compare", request.id)
         return None
@@ -260,6 +274,7 @@ def _approved_call(request: Any) -> Optional[ApprovedCall]:
         state=state,
         proxied=proxied,
         result=result if state == "done" else None,
+        changed=told_agent(request, None) if is_edited(request) else "",
     )
 
 

@@ -826,6 +826,7 @@ class ApprovalService:
             from preloop.models.schemas.approval_request import (
                 approval_question_context,
             )
+            from preloop.services.approval_edit import edits_of, shown_changes
             from preloop.utils.redaction import redact_dict
 
             display_args = redact_dict(approval_request.tool_args or {})
@@ -854,6 +855,8 @@ class ApprovalService:
                 ),
                 "summary": approval_request.summary,
                 "tool_args": display_args,
+                "arguments_version": len(edits_of(approval_request)),
+                "argument_changes": shown_changes(approval_request),
                 **approval_question_context(
                     approval_request.tool_name,
                     display_args,
@@ -945,6 +948,7 @@ class ApprovalService:
         requester_session_digest: str | None = None,
         held_content: Optional[Dict[str, Any]] = None,
         server_args: Optional[Dict[str, Any]] = None,
+        edit_binding: Optional[Dict[str, Any]] = None,
     ) -> ApprovalRequest:
         """Create a new approval request.
 
@@ -983,6 +987,8 @@ class ApprovalService:
                 surface has to fall back to a generic "AI agent" label.
             api_key_id: API key the caller authenticated with, when known.
             requester_session_digest: Verified login credential for a session caller.
+            edit_binding: How a corrected call can run, from the path that runs
+                it (services/approval_edit.py). None: it cannot be corrected.
             standing_bypass_text: Operator-facing reason for a standing
                 bypass. Defaults to the native-approvals-off wording.
             rule_context: Snapshot of the policy rule that required this
@@ -1265,6 +1271,7 @@ class ApprovalService:
             requested_at=requested_at,
             expires_at=expires_at,
             timeout_decision="approve" if auto_at_timeout else "decline",
+            edit_binding=edit_binding,
         )
 
         if (rule_context or {}).get("mcp_execution"):
@@ -1471,6 +1478,10 @@ class ApprovalService:
                 }
             if tool_source := recorded_tool_source(approval_request.rule_context):
                 audit_details = {**(audit_details or {}), "tool_source": tool_source}
+            from preloop.services.approval_edit import shown_history
+
+            if history := shown_history(approval_request):
+                audit_details = {**(audit_details or {}), "argument_edits": history}
             from preloop.services.approval_window import (
                 ASKED_LOCALLY_BY,
                 asked_locally_on_expiry,
@@ -2133,8 +2144,13 @@ class ApprovalService:
         user_id: uuid.UUID | None,
         *,
         approving: bool,
+        editing: bool = False,
     ) -> ApprovalRequest | None:
-        """Authorize under lock and release read locks on a no-op decision."""
+        """Authorize under lock and release read locks on a no-op decision.
+
+        A person who voted already can still correct the arguments: the votes
+        start again with theirs.
+        """
         await self._require_decision_route(request, user_id, approving=approving)
         guarded = await self._reject_if_not_actionable(request)
         if guarded is not None:
@@ -2143,7 +2159,9 @@ class ApprovalService:
 
         # A link contributes at most one anonymous vote across both actions.
         voter = str(user_id) if user_id else "anonymous"
-        if any(r.get("user_id") == voter for r in request.responses or []):
+        if not editing and any(
+            r.get("user_id") == voter for r in request.responses or []
+        ):
             logger.info("Ignoring repeated vote on approval %s", request.id)
             await self._end_read_transaction()
             return request
@@ -2171,6 +2189,9 @@ class ApprovalService:
         structured_answer: Optional[dict] = None,
         result: Optional[Dict[str, Any]] = None,
         scope: str = "once",
+        arguments_version: Optional[int] = None,
+        edited_arguments: Optional[Dict[str, Any]] = None,
+        removed_arguments: Optional[List[str]] = None,
     ) -> Optional[ApprovalRequest]:
         """Approve a request as a person, and continue the work it held up.
 
@@ -2189,6 +2210,152 @@ class ApprovalService:
                 structured_answer=structured_answer,
                 result=result,
                 scope=scope,
+                arguments_version=arguments_version,
+                edited_arguments=edited_arguments,
+                removed_arguments=removed_arguments,
+            )
+
+    async def _prepare_edit(
+        self,
+        request_id: uuid.UUID,
+        user_id: Optional[uuid.UUID],
+        *,
+        version: Optional[int],
+        changes: Dict[str, Any],
+        removed: List[str],
+    ) -> Any:
+        """Check a correction before the vote takes its lock.
+
+        The right to decide comes first, so nobody else reads a rule here.
+
+        Args:
+            request_id: Approval request ID.
+            user_id: The person who corrects the call.
+            version: The version of the arguments they saw.
+            changes: New values by argument name.
+            removed: Arguments to leave out.
+
+        Returns:
+            The checked correction, or None when it changes nothing or the
+            request does not exist.
+
+        Raises:
+            EditRefusedError: The correction cannot be applied.
+        """
+        from preloop.services.approval_edit import EditRefusedError, prepare
+
+        if user_id is None:
+            raise EditRefusedError(
+                "Sign in to change the arguments of a request.", status=403
+            )
+        if version is None:
+            raise EditRefusedError(
+                "Send arguments_version: the version of the arguments you changed."
+            )
+        request = await self.get_approval_request(request_id)
+        if request is None:
+            return None
+        try:
+            await self._require_decision_route(request, user_id, approving=True)
+        finally:
+            await self._end_read_transaction()
+        request = await self.get_approval_request(request_id)
+        if request is None:
+            return None
+        current = request
+
+        async def stored(tool_args: Dict[str, Any]) -> Dict[str, Any]:
+            return await self._storage_redacted_tool_args(
+                current.account_id,
+                tool_name=current.tool_name,
+                tool_args=tool_args,
+                managed_agent_id=current.managed_agent_id,
+                server_name=current.server_name,
+            )
+
+        try:
+            return await prepare(
+                self.db,
+                request,
+                version=version,
+                changes=changes,
+                removed=removed,
+                stored=stored,
+            )
+        finally:
+            await self._end_read_transaction()
+
+    async def _apply_edit(
+        self,
+        request: ApprovalRequest,
+        prepared: Any,
+        *,
+        user_id: uuid.UUID,
+        channel: Optional[str],
+    ) -> None:
+        """Write a checked correction on the locked row, with its history."""
+        from preloop.services.approval_edit import apply, shown_history
+        from preloop.services.approval_outcome import approval_user_label
+        from preloop.utils.visible_text import visible_text
+
+        who = await self.db.run_sync(
+            lambda db: approval_user_label(db, str(request.account_id), user_id)
+        )
+        apply(request, prepared, user_id=user_id, user_name=who, channel=channel)
+        names = ", ".join(visible_text(change["name"]) for change in prepared.changes)
+        await self.db.flush()
+        await self._record_event(
+            approval_request_id=request.id,
+            account_id=request.account_id,
+            event_type="arguments_edited",
+            detail=(
+                f"Arguments changed by {who}: {names}"
+                + self._channel_suffix(channel)
+                + (
+                    ". The changed call needs other approvers"
+                    if prepared.moved_to is not None
+                    else ""
+                )
+            ),
+            actor_id=user_id,
+        )
+        await self._enqueue_lifecycle(
+            account_id=str(request.account_id),
+            approval_id=request.id,
+            event="arguments_edited",
+            tool_name=request.tool_name,
+            approver_id=user_id,
+            execution_id=request.execution_id,
+            correlation_id=(
+                getattr(request, "correlation_id", None) or _current_correlation_id()
+            ),
+            extra_details={"argument_edit": shown_history(request)[-1]},
+        )
+
+    async def _ask_about_edit(
+        self, request: ApprovalRequest, *, editor_id: uuid.UUID
+    ) -> None:
+        """Tell the approvers who decide next that the arguments changed."""
+        from preloop.models.crud.approval_workflow import get_approval_workflow_async
+
+        workflow = await get_approval_workflow_async(
+            self.db,
+            workflow_id=request.approval_workflow_id,
+            account_id=str(request.account_id),
+        )
+        if workflow is None:
+            return
+        try:
+            approvers = await self._get_all_approver_user_ids(workflow)
+            await self.send_notifications(
+                request,
+                workflow,
+                recipient_user_ids=[uid for uid in approvers if uid != editor_id],
+                asked_again=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - the correction is committed
+            logger.error(
+                "Could not notify about changed arguments: %s", type(exc).__name__
             )
 
     async def _approve_request(
@@ -2200,6 +2367,9 @@ class ApprovalService:
         structured_answer: Optional[dict] = None,
         result: Optional[Dict[str, Any]] = None,
         scope: str = "once",
+        arguments_version: Optional[int] = None,
+        edited_arguments: Optional[Dict[str, Any]] = None,
+        removed_arguments: Optional[List[str]] = None,
     ) -> Optional[ApprovalRequest]:
         """Approve an approval request.
 
@@ -2222,18 +2392,76 @@ class ApprovalService:
             result: Optional external result fields.
             scope: ``once``, ``session`` or ``always``. Stored on the
                 request so the agent's hook reads it with the decision.
+            arguments_version: The version of the arguments the person saw.
+            edited_arguments: New values for some of the arguments, approved
+                with this vote. Needs ``arguments_version``.
+            removed_arguments: Arguments to leave out of the call.
 
         Returns:
-            Updated approval request or None if not found
+            Updated approval request or None if not found. A corrected call
+            that needs other approvers comes back pending, without this vote.
+
+        Raises:
+            EditRefusedError: The correction cannot be applied, or somebody
+                changed the arguments first. Nothing was decided.
         """
+        from preloop.services.approval_edit import (
+            EditRefusedError,
+            is_edited,
+            stale_message,
+            version_conflict,
+        )
+
         self.resolved_in_this_call = False
+        prepared = None
+        if edited_arguments or removed_arguments:
+            prepared = await self._prepare_edit(
+                request_id,
+                user_id,
+                version=arguments_version,
+                changes=dict(edited_arguments or {}),
+                removed=list(removed_arguments or []),
+            )
         approval_request = await self.get_approval_request_for_update(request_id)
         if not approval_request:
             return None
 
-        guarded = await self._guard_vote(approval_request, user_id, approving=True)
+        guarded = await self._guard_vote(
+            approval_request,
+            user_id,
+            approving=True,
+            **({"editing": True} if prepared is not None else {}),
+        )
         if guarded is not None:
+            if prepared is not None:
+                raise EditRefusedError(
+                    f"This request is already {guarded.status}. Your changes "
+                    "were not sent.",
+                    status=409,
+                    code="already_decided",
+                )
             return guarded
+        if prepared is not None:
+            if prepared.version != approval_request.arguments_version:
+                message = stale_message(approval_request)
+                await self._end_read_transaction()
+                raise EditRefusedError(message, status=409, code="arguments_changed")
+        elif conflict := version_conflict(
+            approval_request,
+            arguments_version,
+            str(user_id) if user_id else "anonymous",
+            approving=True,
+        ):
+            await self.db.commit()
+            raise EditRefusedError(conflict, status=409, code="arguments_changed")
+        if scope != "once" and (prepared is not None or is_edited(approval_request)):
+            await self._end_read_transaction()
+            raise EditRefusedError(
+                "A call with changed arguments is approved once. It cannot stand "
+                "for later calls.",
+                status=400,
+                code="scope_not_offered",
+            )
 
         if (approval_request.rule_context or {}).get("agent_plan"):
             from fastapi import HTTPException
@@ -2245,6 +2473,21 @@ class ApprovalService:
                 and not (comment or "").strip()
             ):
                 raise HTTPException(422, "Give a reason for this approval.")
+        if prepared is not None and user_id is not None:
+            await self._apply_edit(
+                approval_request, prepared, user_id=user_id, channel=channel
+            )
+            if prepared.moved_to is not None:
+                # The rules ask other people about the corrected call, so this
+                # person's approval is no vote on it.
+                await self._wake_chat_copies(approval_request)
+                await self.db.commit()
+                await self.db.refresh(approval_request)
+                await self._broadcast_approval_update(
+                    approval_request, "updated", webhook=False
+                )
+                await self._ask_about_edit(approval_request, editor_id=user_id)
+                return approval_request
         comment = self._item_decision_text(approval_request, comment, approving=True)
         result_fields = await self._external_decision_fields(approval_request, result)
         approval_workflow = approval_request.approval_workflow
@@ -2397,6 +2640,9 @@ class ApprovalService:
                     "approvals_required": approvals_required,
                 },
             )
+
+            if prepared is not None and user_id is not None:
+                await self._ask_about_edit(approval_request, editor_id=user_id)
 
             logger.info(
                 f"Approval vote recorded for {request_id}: {approval_count}/{approvals_required}"
@@ -3736,6 +3982,7 @@ class ApprovalService:
         external_grant: Optional[Dict[str, Any]] = None,
         held_content: Optional[Dict[str, Any]] = None,
         server_args: Optional[Dict[str, Any]] = None,
+        edit_binding: Optional[Dict[str, Any]] = None,
     ) -> ApprovalRequest:
         """Create approval request and send notifications through configured channels.
 
@@ -3766,6 +4013,8 @@ class ApprovalService:
                 approval, built by services/approval_rule_context.py. Passed
                 straight through to the row; None when no rule was evaluated.
             held_content: Original policy-held content, encrypted until decision.
+            edit_binding: How a corrected call can run; see
+                services/approval_edit.py.
             external_grant: One-time grant marker for an external runtime call
                 (``{"fingerprint", "source"}``). Only the external decision
                 path sets it; a marker inside ``tool_args`` is refused, so no
@@ -3809,6 +4058,7 @@ class ApprovalService:
             registry_entry_id=registry_entry_id,
             **({"held_content": held_content} if held_content is not None else {}),
             **({"server_args": stamps} if stamps else {}),
+            **({"edit_binding": edit_binding} if edit_binding is not None else {}),
         )
 
         from preloop.services.external_approval import uses_external_link
@@ -4223,6 +4473,7 @@ class ApprovalService:
         *,
         recipient_user_ids: Optional[List[uuid.UUID]] = None,
         external_handoff_complete: bool = False,
+        asked_again: bool = False,
     ) -> Dict[str, Any]:
         """Send notifications for an approval request based on user preferences.
 
@@ -4243,6 +4494,8 @@ class ApprovalService:
                 no per-user notifications. Webhooks keep the workflow destination.
             external_handoff_complete: Resume a durable hand-off after webhook
                 delivery; retries and recovered claims may be older than 30 seconds.
+            asked_again: The arguments changed, so the question is new however
+                old the request is.
 
         Returns:
             Dict with results per notification channel
@@ -4261,6 +4514,7 @@ class ApprovalService:
                     request_age > 30
                     and approval_request.tool_name != "owner_consent"
                     and not external_handoff_complete
+                    and not asked_again
                 )
         except (TypeError, AttributeError):
             # Some callers do not have a persisted request timestamp.

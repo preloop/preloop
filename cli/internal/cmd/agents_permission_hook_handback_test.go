@@ -156,7 +156,7 @@ func TestHookDeadlineHandsBackOnlyAnExpiredCall(t *testing.T) {
 		{map[string]interface{}{"status": "declined", "ask_locally": true}, false},
 	} {
 		server, _, _, _ := deadlineServerWith(t, tc.body, nil)
-		decision, ask := hookDeadlineDecision(server.URL, "agt_test", "00000000-0000-4000-8000-000000000000", permissionCheckHTTPHeadroom)
+		decision, ask := hookDeadlineDecision(server.URL, "agt_test", permissionCheckRequest{ApprovalRequestID: "00000000-0000-4000-8000-000000000000"}, nil, permissionCheckHTTPHeadroom)
 		if decision.Behavior != "deny" || ask != tc.want {
 			t.Errorf("%v: behavior %q, ask %v", tc.body, decision.Behavior, ask)
 		}

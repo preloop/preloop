@@ -84,7 +84,7 @@ Every request body is one JSON object with exactly these keys:
 | Type | Fires when | Notable `data` fields |
 | --- | --- | --- |
 | `approval.created` | An approval request is raised for a tool call | `approval_request_id`, `tool_name`, `called_name` (set only when a tool that is not Preloop's is itself named `ask_user`, so the request is a call and not a question; otherwise `null`), `summary`, `managed_agent_name`, `requested_at`, `expires_at` |
-| `approval.decided` | The request reaches `approved`, `declined`, `expired` or `cancelled` | `decision`, `resolved_at`, `actor` (`kind`: `user`, `ai`, `bypass`, `system`, plus `id`), `rule` (the rule or policy that decided it), `comment` |
+| `approval.decided` | The request reaches `approved`, `declined`, `expired` or `cancelled` | `decision`, `resolved_at`, `actor` (`kind`: `user`, `ai`, `bypass`, `system`, plus `id`), `rule` (the rule or policy that decided it), `comment`. Only for a [corrected call](approvals/correct-a-call.md): `arguments_version` and `argument_edits` (who changed which argument, when, and both values, redacted) |
 | `policy.denied` | A policy rule denies a tool call | `tool_name`, `rule_description`, `condition_matched`, `execution_id`, `user_id`, `correlation_id` |
 | `session.ended` | A runtime session closes | `runtime_session_id`, `reason` (`execution_finished`, `idle`, `operator`), `runtime_principal_*`, `duration_seconds` |
 | `budget.threshold` | Spend crosses a configured soft limit | `scope`, `scope_id`, `period`, `limit_amount`, `spent_amount`, `percent_used`, `threshold_percent` |

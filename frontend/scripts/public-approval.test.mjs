@@ -242,3 +242,102 @@ test('policy hold links to signed-in review without displaying tool arguments', 
   await page.locator('#approve-btn').dispatchEvent('click');
   assert.deepEqual(decisions, []);
 });
+
+test('token page shows a changed call and approves the version it showed', async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const decisions = [];
+  let data = {
+    id: 'request-example',
+    tool_name: 'create_refund',
+    tool_args: {},
+    status: 'pending',
+    requested_at: '2026-11-16T12:00:00Z',
+    history: [],
+    arguments_version: 0,
+    changed_arguments: [],
+  };
+  await page.route('**/*', async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname.endsWith('/data')) {
+      await route.fulfill({ json: data });
+    } else if (pathname.endsWith('/decide')) {
+      const body = route.request().postDataJSON();
+      decisions.push(body);
+      if (body.action === 'approve' && body.arguments_version !== 1) {
+        // Somebody corrected the call while this page was open.
+        data = {
+          ...data,
+          arguments_version: 1,
+          changed_arguments: ['amount', '<b>note</b>'],
+        };
+        await route.fulfill({
+          status: 409,
+          json: { detail: 'Changed. Reload the page.' },
+        });
+      } else {
+        await route.fulfill({ json: { ...data, status: 'approved' } });
+      }
+    } else if (pathname === '/approval/request-example') {
+      await route.fulfill({ contentType: 'text/html', body: template });
+    } else {
+      await route.abort();
+    }
+  });
+  await page.goto(
+    'https://preloop.example.com/approval/request-example?token=test-token'
+  );
+  await page.locator('#approve-btn').waitFor({ state: 'visible' });
+  const changes = page.locator('#changes-section');
+  assert.equal(await changes.isVisible(), false);
+  await page.locator('#comment').fill('Fine by me');
+  await page.locator('#approve-btn').click();
+  await changes.waitFor({ state: 'visible' });
+  assert.match(await changes.textContent(), /Changed: amount, <b>note<\/b>\./);
+  assert.equal(
+    await page.locator('#changes-link').getAttribute('href'),
+    '/console/approval/request-example'
+  );
+  assert.match(
+    await page.locator('#form-error').textContent(),
+    /Your decision was not sent/
+  );
+  assert.equal(await page.locator('#comment').inputValue(), 'Fine by me');
+  await page.locator('#approve-btn').click();
+  await page.locator('#actions').waitFor({ state: 'hidden' });
+  assert.deepEqual(
+    decisions.map((body) => body.arguments_version),
+    [0, 1]
+  );
+  assert.equal(await page.locator('#form-error').isVisible(), false);
+});
+
+test('token page redraws when its refresh finds a changed call', async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.clock.install();
+  const data = {
+    id: 'request-example',
+    tool_name: 'create_refund',
+    tool_args: {},
+    status: 'pending',
+    requested_at: '2026-11-16T12:00:00Z',
+    history: [],
+    arguments_version: 0,
+    changed_arguments: [],
+  };
+  await page.route('**/*', async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname.endsWith('/data')) await route.fulfill({ json: data });
+    else if (pathname === '/approval/request-example')
+      await route.fulfill({ contentType: 'text/html', body: template });
+    else await route.abort();
+  });
+  await page.goto(
+    'https://preloop.example.com/approval/request-example?token=test-token'
+  );
+  await page.locator('#approve-btn').waitFor({ state: 'visible' });
+  Object.assign(data, { arguments_version: 1, changed_arguments: ['amount'] });
+  await page.clock.runFor(11000);
+  await page.locator('#changes-section').waitFor({ state: 'visible' });
+});

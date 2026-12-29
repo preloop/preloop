@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { Bridge, loadConfig } from "./bridge.mjs";
+import { applyChangedInput, Bridge, loadConfig } from "./bridge.mjs";
 
 /** Allowlisted MCP init failure label. Never includes URLs, headers, or bodies. */
 export function describeMcpInitFailure(error) {
@@ -112,6 +112,7 @@ export default async function preloop(pi) {
   pi.on("before_provider_headers", (event, ctx) => {
     event.headers["X-Preloop-Session-Id"] = ctx.sessionManager.getSessionId();
   });
+  const changeNotes = new Map();
   pi.on("tool_call", async (event, ctx) => {
     if (mcpUnavailable)
       return {
@@ -124,9 +125,27 @@ export default async function preloop(pi) {
       event.input,
       ctx.sessionManager.getSessionId(),
       ctx.signal,
+      { replacesInput: true },
     );
     if (decision.decision !== "allow")
       return { block: true, reason: decision.reason || "Denied by Preloop" };
+    try {
+      const note = applyChangedInput(event.input, decision);
+      if (note) changeNotes.set(event.toolCallId, note);
+    } catch (error) {
+      return { block: true, reason: error.message };
+    }
+  });
+  // The agent only knows its own arguments, so say above the result what ran.
+  pi.on("tool_result", async (event) => {
+    const text = changeNotes.get(event.toolCallId);
+    if (!changeNotes.delete(event.toolCallId)) return;
+    return {
+      content: [{ type: "text", text }, ...(event.content || [])],
+      ...(event.structuredContent === undefined
+        ? {}
+        : { structuredContent: event.structuredContent }),
+    };
   });
   pi.on("agent_end", async (_event, ctx) => {
     await bridge.lifecycle("response", ctx.sessionManager.getSessionId());
