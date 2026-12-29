@@ -706,8 +706,8 @@ _REASONS = {
     "not_allowed": "the person who started it may not approve extensions any more",
     "error": "something went wrong",
 }
-#: Reasons that the next item would meet as well. The queue stops.
-_ACCOUNT_WIDE = (
+#: Reasons that the next item of the same person would meet as well.
+_LASTING = (
     calls.REASON_NO_DEFAULT_MODEL,
     calls.REASON_BUDGET_DENIED,
     calls.REASON_PLAN_REFUSED,
@@ -726,8 +726,8 @@ def reason_text(reason: Optional[str]) -> str:
 
 
 def stops_queue(reason: str) -> bool:
-    """Whether the other waiting checks would fail for the same reason."""
-    return reason.partition(":")[0] in _ACCOUNT_WIDE or reason in _REFUSED
+    """Whether what else this person asked for would fail for the same reason."""
+    return reason.partition(":")[0] in _LASTING or reason in _REFUSED
 
 
 def estimate_tokens(stored_bytes: int) -> tuple[int, int]:

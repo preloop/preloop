@@ -1409,7 +1409,8 @@ It is off until a person starts it.
   check of extensions**, and to nobody else.
 - **When.** Once per version, when a person presses **Check** in the Inbox.
   The Inbox names the model, the number of items and the estimated
-  cost. People who can manage policies can also turn on checks of new changes.
+  cost. People who can manage
+  both policies and agents can also turn on checks of new changes.
 - **What it means.** The check advises. A person approves or denies. "No risk
   found" names the model and says nothing more: a model can miss a risk. Text
   that was withheld, redacted, too long or not verified is shown as partly

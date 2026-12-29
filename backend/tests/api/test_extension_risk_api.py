@@ -2,6 +2,8 @@
 
 import json
 import logging
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, Callable
 from uuid import UUID, uuid4
@@ -559,6 +561,125 @@ def test_a_budget_that_is_used_up_stops_the_queue(
     assert {r["evidence"]["check"]["failure"] for r in rows(db_session, test_user)} == {
         "a budget limit refused the call"
     }
+
+
+def test_a_requester_who_may_not_any_more_fails_alone(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    model: models.AIModel,
+    upstream: Upstream,
+) -> None:
+    """Checks that a colleague asked for go on."""
+    left = models.User(
+        id=uuid4(),
+        account_id=test_user.account_id,
+        username="left-example",
+        email="left@example.com",
+        is_active=False,
+    )
+    db_session.add(left)
+    db_session.flush()
+    for name in ("one", "two", "three", "four"):
+        changed(db_session, test_user, name, CALM + f"\nThe {name}.\n")
+    start(client, model)
+    queue = db_session.scalars(
+        select(models.ExtensionRiskCheck)
+        .where(models.ExtensionRiskCheck.account_id == test_user.account_id)
+        .order_by(models.ExtensionRiskCheck.created_at, models.ExtensionRiskCheck.id)
+    ).all()
+    for row in queue[:2]:
+        row.requested_by = left.id
+    db_session.flush()
+    drain(db_session, test_user)
+    db_session.expire_all()
+    assert [(row.status, row.failure_reason) for row in queue] == [
+        ("failed", "not_allowed"),
+        ("failed", "not_allowed"),
+        ("done", None),
+        ("done", None),
+    ]
+
+
+def test_turning_it_on_needs_the_permission_the_checks_run_with(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    model: models.AIModel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A policy manager who may not review can choose the model, or stop it."""
+    from preloop.api.endpoints import extension_risk as endpoint
+
+    holds = endpoint.user_holds_permission
+    monkeypatch.setattr(
+        endpoint,
+        "user_holds_permission",
+        lambda db, user, name: name != jobs.PERMISSION and holds(db, user, name),
+    )
+    assert client.get(SETTINGS).json()["can_turn_on"] is False
+    refused = client.put(SETTINGS, json={"auto_check": True})
+    assert refused.status_code == 403
+    assert client.get(SETTINGS).json()["auto_check"] is False
+    assert client.put(SETTINGS, json={"auto_check": False}).status_code == 200
+    chosen = client.put(SETTINGS, json={"ai_model_id": str(model.id)})
+    assert chosen.json()["model_state"] == "chosen"
+
+
+def test_a_process_has_a_fixed_number_of_workers_and_takes_turns() -> None:
+    """Many accounts wait for a worker. A long queue does not hold it."""
+    lock = threading.Lock()
+    left = {uuid4(): 5 for _ in range(12)}
+    order: list[UUID] = []
+    busy = most = 0
+
+    def take(account_id: UUID, **_: Any) -> int:
+        nonlocal busy, most
+        with lock:
+            busy += 1
+            most = max(most, busy)
+        time.sleep(0.002)
+        with lock:
+            busy -= 1
+            if not left[account_id]:
+                return 0
+            left[account_id] -= 1
+            order.append(account_id)
+            return 1
+
+    workers = jobs.RiskWorkers(run=take, workers=3)
+    for account_id in left:
+        workers.start(account_id, None)
+    deadline = time.monotonic() + 10
+    while (any(left.values()) or workers.running) and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert not any(left.values())
+    assert workers.running == {}
+    assert most <= 3
+    assert len(set(order[:30])) == 12
+
+
+def test_new_items_are_looked_for_when_a_worker_is_busy() -> None:
+    """A report that arrives during a check is not missed."""
+    entered, release = threading.Event(), threading.Event()
+    looked: list[bool] = []
+
+    def take(_: UUID, *, find_new: bool, **__: Any) -> int:
+        looked.append(find_new)
+        entered.set()
+        release.wait(5)
+        return 0
+
+    workers = jobs.RiskWorkers(run=take, workers=2)
+    account_id = uuid4()
+    workers.start(account_id, None)
+    assert entered.wait(5)
+    workers.start(account_id, None, find_new=True)
+    release.set()
+    deadline = time.monotonic() + 5
+    while workers.running and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert True in looked
 
 
 def test_better_text_drops_the_old_result(

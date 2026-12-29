@@ -165,7 +165,7 @@ export class ExtensionRiskSetting extends LitElement {
       </p>
       <sl-switch
         ?checked=${value.auto_check}
-        ?disabled=${this.saving || !value.can_edit}
+        ?disabled=${this.saving || !value.can_edit || (!value.auto_check && !value.can_turn_on)}
         @sl-change=${async (event: Event) => {
           const control = event.target as HTMLInputElement;
           if (!(await this.save({ auto_check: control.checked })))
@@ -175,6 +175,7 @@ export class ExtensionRiskSetting extends LitElement {
       >
       <p class="meta">
         ${value.auto_check ? 'Each version is checked once, when a device reports it.' : 'Off: nothing is sent until somebody starts a check in the Inbox.'}
+        ${value.can_edit && !value.can_turn_on && !value.auto_check ? 'Turning it on also needs permission to manage agents.' : nothing}
       </p>
       ${this.renderModel(value)}
       ${this.error ? html`<p class="meta" role="alert">${this.error}</p>` : nothing}

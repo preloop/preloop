@@ -6090,12 +6090,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RiskSettingsResponse'
+        '403':
+          description: Automatic checks run as a person who may review
         '422':
           description: model_not_usable for this account
         '401':
           description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
       security:
@@ -109526,6 +109526,9 @@ components:
         can_edit:
           type: boolean
           title: Can Edit
+        can_turn_on:
+          type: boolean
+          title: Can Turn On
         models:
           items:
             $ref: '#/components/schemas/RiskModelOption'
@@ -109536,6 +109539,7 @@ components:
       - auto_check
       - model_state
       - can_edit
+      - can_turn_on
       title: RiskSettingsResponse
       description: The account's choice of model and automatic checks.
     RiskSettingsUpdate:

@@ -65,12 +65,17 @@ def _may_change(db: Session, user: models.User) -> bool:
     )
 
 
+def _may_turn_on(db: Session, user: models.User) -> bool:
+    """Whether automatic checks could run as this person."""
+    return _may_change(db, user) and user_holds_permission(db, user, jobs.PERMISSION)
+
+
 def _overview(db: Session, account: models.Account, user: models.User) -> RiskOverview:
     facts = jobs.overview(db, account)
     model = facts["model"].model
     return RiskOverview(
         auto_check=facts["auto_check"],
-        can_change_auto=_may_change(db, user),
+        can_change_auto=_may_turn_on(db, user),
         model_id=model.id if model else None,
         model_name=model.name if model else None,
         included_model=bool(model and is_built_in_hosted_model(model)),
@@ -130,7 +135,7 @@ def start_risk_checks(
             403 when this person may not turn automatic checks on.
     """
     ensure_permission_in_oss(db, current_user, READ_PERMISSION)
-    if payload.auto_check and not _may_change(db, current_user):
+    if payload.auto_check and not _may_turn_on(db, current_user):
         raise HTTPException(403, "Automatic checks need the policy permission")
     account = crud_account.lock_for_update(db, account_id=account.id)
     model = jobs.resolve_model(db, account).model
@@ -240,8 +245,9 @@ def read_risk_check(
 
 
 def _settings(
-    db: Session, account: models.Account, *, can_edit: bool
+    db: Session, account: models.Account, user: models.User
 ) -> RiskSettingsResponse:
+    can_edit = _may_change(db, user)
     setting = jobs.resolve(account.meta_data)
     chosen = jobs.resolve_model(db, account)
     default = crud_ai_model.get_default_active_model(db, account_id=str(account.id))
@@ -253,6 +259,7 @@ def _settings(
         effective_model_name=chosen.model.name if chosen.model else None,
         default_model_name=default.name if default else None,
         can_edit=can_edit,
+        can_turn_on=_may_turn_on(db, user),
         models=[
             RiskModelOption(
                 id=model.id, name=model.name, provider_name=model.provider_name
@@ -287,13 +294,16 @@ def get_risk_settings(
 ) -> RiskSettingsResponse:
     """Return whether new changes are checked, and by which model."""
     ensure_permission_in_oss(db, current_user, "view_agents")
-    return _settings(db, account, can_edit=_may_change(db, current_user))
+    return _settings(db, account, current_user)
 
 
 @router.put(
     "/account/extension-risk/settings",
     response_model=RiskSettingsResponse,
-    responses={422: {"description": "model_not_usable for this account"}},
+    responses={
+        403: {"description": "Automatic checks run as a person who may review"},
+        422: {"description": "model_not_usable for this account"},
+    },
 )
 @require_permission(SETTINGS_PERMISSION)
 def update_risk_settings(
@@ -310,6 +320,8 @@ def update_risk_settings(
     on.
     """
     ensure_permission_in_oss(db, current_user, SETTINGS_PERMISSION)
+    if payload.auto_check and not _may_turn_on(db, current_user):
+        raise HTTPException(403, "Turning it on also needs permission to manage agents")
     account = crud_account.lock_for_update(db, account_id=account.id)
     before = jobs.resolve(account.meta_data)
     chooses = "ai_model_id" in payload.model_fields_set
@@ -345,4 +357,4 @@ def update_risk_settings(
     db.refresh(account)
     if changed.get("auto_check"):
         jobs.start(account.id, budget_enforcer, find_new=True)
-    return _settings(db, account, can_edit=True)
+    return _settings(db, account, current_user)

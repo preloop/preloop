@@ -12,6 +12,7 @@ const settings = (change: Partial<RiskSettings> = {}): RiskSettings => ({
   effective_model_name: 'Example model',
   default_model_name: 'Example model',
   can_edit: true,
+  can_turn_on: true,
   models: [{ id: 'm2', name: 'Other model', provider_name: 'Example' }],
   ...change,
 });
@@ -39,6 +40,16 @@ describe('extension-risk-setting', () => {
     toggle.click();
     await waitUntil(() => saver.called);
     expect(saver.firstCall.args[0]).to.deep.equal({ auto_check: true });
+  });
+
+  it('says what turning it on needs, and still lets it be turned off', async () => {
+    const off = await mount(settings({ can_turn_on: false }));
+    expect(off.root.querySelector('sl-switch')!.disabled).to.equal(true);
+    expect(off.root.textContent).to.contain(
+      'Turning it on also needs permission to manage agents.'
+    );
+    const on = await mount(settings({ can_turn_on: false, auto_check: true }));
+    expect(on.root.querySelector('sl-switch')!.disabled).to.equal(false);
   });
 
   it('keeps the old state and says why when saving fails', async () => {

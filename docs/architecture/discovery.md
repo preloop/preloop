@@ -416,11 +416,15 @@ text for a hash drops its result, and deleting the text deletes it.
 - **Consent and cost.** Nothing is sent until a person starts it. The first
   press names the model, the number of items and the estimate, and can turn on
   checks of new changes (`Account.meta_data["extension_risk"]`, permission
-  `manage_policies`). A request that names another model than the one that
+  `manage_policies`, and `manage_agents` because the checks run as that
+  person). A request that names another model than the one that
   would answer is refused with 409. Calls run as the person who started them,
   under the account's budgets, with usage purpose `extension_risk_check`, and
   Spend lists them as Extension risk checks. No model, a used-up allowance or a
-  timeout ends as a reason in the row. Manual review does not depend on it.
+  timeout ends as a reason in the row and stops what that person asked for, not
+  the checks of others. Manual review does not depend on it.
+- **Workers.** A process has four threads for all accounts (`RiskWorkers`). They
+  take one item per account in turn, at most two at a time for one account.
 - **Reading a result.** The list carries fixed words only. The sentence and the
   quotes are encrypted at rest and served by an audited read that needs
   `manage_agents`, like the text. Logs name neither.

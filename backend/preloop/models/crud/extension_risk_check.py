@@ -457,11 +457,26 @@ class CRUDExtensionRiskCheck:
         )
         db.commit()
 
-    def fail_waiting(self, db: Session, *, account_id: UUID, reason: str) -> None:
-        """Stop the queue of an account: the next call would fail as well."""
+    def fail_waiting(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        requested_by: UUID | None,
+        reason: str,
+    ) -> None:
+        """Stop what one person asked for: the next call would fail as well.
+
+        Permission and budgets can differ between people of an account, so the
+        checks of others stay and are tried for themselves.
+        """
         db.execute(
             update(Row)
-            .where(Row.account_id == account_id, Row.status == "waiting")
+            .where(
+                Row.account_id == account_id,
+                Row.status == "waiting",
+                Row.requested_by.is_not_distinct_from(requested_by),
+            )
             .values(status="failed", failure_reason=reason[:64])
             .execution_options(synchronize_session=False)
         )

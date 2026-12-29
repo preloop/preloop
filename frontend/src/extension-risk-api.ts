@@ -73,6 +73,8 @@ export interface RiskSettings {
   effective_model_name: string | null;
   default_model_name: string | null;
   can_edit: boolean;
+  /** Checks run as the person who turns them on, who must be able to review. */
+  can_turn_on: boolean;
   models: Array<{ id: string; name: string; provider_name: string }>;
 }
 

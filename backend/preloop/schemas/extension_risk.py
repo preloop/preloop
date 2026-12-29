@@ -124,6 +124,8 @@ class RiskSettingsResponse(BaseModel):
     effective_model_name: str | None = None
     default_model_name: str | None = None
     can_edit: bool
+    #: Checks run as the person who turns them on, who must be able to review.
+    can_turn_on: bool
     models: list[RiskModelOption] = Field(default_factory=list)
 
 

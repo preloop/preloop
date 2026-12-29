@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import queue
 import secrets
 import threading
 from dataclasses import dataclass
@@ -30,7 +31,7 @@ from preloop.models.crud import (
     crud_extension_risk_check,
     crud_user,
 )
-from preloop.models.crud.extension_risk_check import Target
+from preloop.models.crud.extension_risk_check import PARALLEL, Target
 from preloop.models.db.session import get_db_session
 from preloop.services import extension_risk as risk
 from preloop.services import runtime_session_summary as calls
@@ -237,56 +238,91 @@ def _open_session() -> Session:
     return next(get_db_session())
 
 
-_running: dict[UUID, int] = {}
-_lock = threading.Lock()
+#: One check spends nearly all its time waiting for a model. The number holds
+#: for the whole process, however many accounts have a queue.
+WORKERS = 4
+
+
+class RiskWorkers:
+    """A fixed number of threads that take one item per account in turn.
+
+    An account has at most ``PARALLEL`` places in the line, so the line is as
+    short as the number of accounts with open checks. The claim of an item is
+    made in the database: another process never checks the same one.
+    """
+
+    def __init__(
+        self, *, run: Optional[Callable[..., int]] = None, workers: int = WORKERS
+    ) -> None:
+        """Create an idle set. Threads start with the first account.
+
+        Args:
+            run: Takes up to ``limit`` items of an account and returns how
+                many. Tests pass their own.
+            workers: Largest number of threads.
+        """
+        self._run = run or run_queue
+        self._max_workers = workers
+        self._threads = 0
+        self._line: queue.SimpleQueue[tuple[UUID, Any]] = queue.SimpleQueue()
+        self._lock = threading.Lock()
+        #: Places each account has in the line or at a worker.
+        self.running: dict[UUID, int] = {}
+        #: Accounts to visit once more, and whether to queue new items first.
+        self._again: dict[UUID, bool] = {}
+
+    def start(
+        self, account_id: UUID, budget_enforcer: Any, *, find_new: bool = False
+    ) -> None:
+        """Put an account in the line. Safe to call at any time."""
+        with self._lock:
+            self._again[account_id] = self._again.get(account_id, False) or find_new
+            for _ in range(PARALLEL - self.running.get(account_id, 0)):
+                self.running[account_id] = self.running.get(account_id, 0) + 1
+                self._line.put((account_id, budget_enforcer))
+            while self._threads < min(self._max_workers, sum(self.running.values())):
+                self._threads += 1
+                threading.Thread(
+                    target=self._work, name="extension-risk", daemon=True
+                ).start()
+
+    def _work(self) -> None:
+        while True:
+            self._take_turn(*self._line.get())
+
+    def _take_turn(self, account_id: UUID, budget_enforcer: Any) -> None:
+        with self._lock:
+            find_new = self._again.pop(account_id, False)
+        taken = 0
+        try:
+            taken = self._run(
+                account_id, budget_enforcer=budget_enforcer, find_new=find_new, limit=1
+            )
+        except Exception as exc:  # noqa: BLE001 - a worker outlives its accounts
+            logger.warning(
+                "Risk check queue stopped: account=%s error=%s",
+                account_id,
+                type(exc).__name__,
+            )
+        with self._lock:
+            if taken or account_id in self._again:
+                self._line.put((account_id, budget_enforcer))
+            elif self.running[account_id] > 1:
+                self.running[account_id] -= 1
+            else:
+                del self.running[account_id]
 
 
 def start(account_id: UUID, budget_enforcer: Any, *, find_new: bool = False) -> None:
-    """Work through the queue of an account on threads of this process.
-
-    Safe to call at any time: a claim is made in the database, so another
-    process or a second call never checks the same item again.
+    """Work through the queue of an account on the threads of this process.
 
     Args:
         account_id: Account whose queue to run.
         budget_enforcer: The deployment's enforcer, from the request.
         find_new: First queue new items, when automatic checks are on.
     """
-    if os.getenv("TESTING") == "true":
-        return
-    from preloop.models.crud.extension_risk_check import PARALLEL
-
-    with _lock:
-        free = PARALLEL - _running.get(account_id, 0)
-        if free <= 0:
-            return
-        _running[account_id] = PARALLEL
-
-    def work(first: bool) -> None:
-        try:
-            run_queue(
-                account_id,
-                budget_enforcer=budget_enforcer,
-                find_new=find_new and first,
-            )
-        except Exception as exc:  # noqa: BLE001 - a worker never takes others down
-            logger.warning(
-                "Risk check queue stopped: account=%s error=%s",
-                account_id,
-                type(exc).__name__,
-            )
-        finally:
-            with _lock:
-                left = _running.get(account_id, 1) - 1
-                if left > 0:
-                    _running[account_id] = left
-                else:
-                    _running.pop(account_id, None)
-
-    for index in range(free):
-        threading.Thread(
-            target=work, args=(index == 0,), name="extension-risk", daemon=True
-        ).start()
+    if os.getenv("TESTING") != "true":
+        _workers.start(account_id, budget_enforcer, find_new=find_new)
 
 
 def queue_new(db: Session, account: models.Account) -> int:
@@ -310,6 +346,7 @@ def run_queue(
     *,
     budget_enforcer: Any = None,
     find_new: bool = False,
+    limit: Optional[int] = None,
     open_session: OpenSession = _open_session,
     owns_sessions: bool = True,
 ) -> int:
@@ -319,6 +356,7 @@ def run_queue(
         account_id: Account whose queue to run.
         budget_enforcer: The deployment's enforcer.
         find_new: First queue new items, when automatic checks are on.
+        limit: Most items to take. None takes all.
         open_session: Opens a session. Tests pass their own.
         owns_sessions: Whether sessions are closed here.
 
@@ -332,12 +370,12 @@ def run_queue(
             account = crud_account.get(db, id=account_id)
             if account is not None:
                 queue_new(db, account)
-        while True:
+        while limit is None or taken < limit:
             row = crud_extension_risk_check.claim(db, account_id=account_id)
             if row is None:
-                return taken
+                break
             taken += 1
-            check_id = row.id
+            check_id, requested_by = row.id, row.requested_by
             try:
                 check_item(
                     db,
@@ -353,11 +391,18 @@ def run_queue(
                 crud_extension_risk_check.fail(db, check_id=check_id, reason=reason)
                 if risk.stops_queue(reason):
                     crud_extension_risk_check.fail_waiting(
-                        db, account_id=account_id, reason=reason
+                        db,
+                        account_id=account_id,
+                        requested_by=requested_by,
+                        reason=reason,
                     )
+        return taken
     finally:
         if owns_sessions:
             db.close()
+
+
+_workers = RiskWorkers()
 
 
 class CheckFailedError(Exception):
