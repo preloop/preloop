@@ -46,6 +46,15 @@ def _effective_gateway_alias_from_fields(
     return f"{provider}/{identifier}" if identifier else provider
 
 
+def _previous_aliases_from_fields(meta_data: Optional[Dict]) -> list[str]:
+    """Return the stored names a row had before, from raw field values."""
+    gateway = meta_data.get("gateway") if isinstance(meta_data, dict) else None
+    stored = gateway.get("previous_aliases") if isinstance(gateway, dict) else None
+    if not isinstance(stored, list):
+        return []
+    return [name.strip() for name in stored if isinstance(name, str) and name.strip()]
+
+
 _CREDENTIAL_MATERIAL_FIELDS = {
     "api_key",
     "credential_type",
@@ -152,15 +161,20 @@ class CRUDAIModel(CRUDBase[AIModel]):
             meta.pop("provider_runtime", None)
             gateway = meta.pop("gateway", {})
             if isinstance(gateway, dict) and gateway.get("enabled"):
-                alias = gateway.get("model_alias")
-                if alias:
-                    meta["gateway"] = {"model_alias": alias}
+                kept = {
+                    name: gateway[name]
+                    for name in ("model_alias", "previous_aliases")
+                    if gateway.get(name)
+                }
+                if kept:
+                    meta["gateway"] = kept
         else:
             meta = copy.deepcopy(obj_data.get("meta_data") or {})
         for key in ("provider_runtime", "gateway"):
             inherited = copy.deepcopy(source_meta.get(key) or {})
             if key == "gateway":
                 inherited.pop("model_alias", None)
+                inherited.pop("previous_aliases", None)
             inherited.update(meta.get(key) or {})
             if inherited:
                 meta[key] = inherited
@@ -561,6 +575,7 @@ class CRUDAIModel(CRUDBase[AIModel]):
         model_identifier: Optional[str],
         account_id,
         exclude_id: Optional[uuid.UUID] = None,
+        previous_aliases: Sequence[str] = (),
     ) -> None:
         """Keep gateway aliases unique per account at write time.
 
@@ -596,6 +611,7 @@ class CRUDAIModel(CRUDBase[AIModel]):
                 computation.
             account_id: Owning account; ``None`` (system rows) is exempt.
             exclude_id: Row being updated, excluded from the taken-alias set.
+            previous_aliases: Previous aliases this write adds to the row.
 
         Raises:
             ValueError: When a non-import write would create a collision.
@@ -610,7 +626,10 @@ class CRUDAIModel(CRUDBase[AIModel]):
             self._warn_system_alias_shadowed(db, alias=alias, exclude_id=exclude_id)
             return
 
-        from preloop.services.model_runtime_resolver import effective_gateway_alias
+        from preloop.services.model_runtime_resolver import (
+            effective_gateway_alias,
+            previous_gateway_aliases,
+        )
 
         # NOTE: read-then-write without a DB-level uniqueness guard; see the
         # docstring for why no partial unique index backs this and why the
@@ -624,6 +643,14 @@ class CRUDAIModel(CRUDBase[AIModel]):
             existing_alias = effective_gateway_alias(existing)
             if existing_alias:
                 taken.add(existing_alias)
+            # A renamed model still answers to its old names.
+            taken.update(previous_gateway_aliases(existing))
+        clash = next((name for name in previous_aliases if name in taken), None)
+        if clash:
+            raise ValueError(
+                f"Previous alias '{clash}' is already used by another AI model "
+                "in this account."
+            )
         if alias not in taken:
             return
 
@@ -655,6 +682,25 @@ class CRUDAIModel(CRUDBase[AIModel]):
             alias,
             suffixed,
         )
+
+    @staticmethod
+    def _keep_previous_aliases(obj_data: Dict[str, Any], *, existing: AIModel) -> None:
+        """Carry stored previous aliases into a write that does not mention them.
+
+        Clients rebuild ``meta_data.gateway`` from the fields they know. One
+        that does not know this field would silently cut off everything still
+        using an old name. An explicit list, also an empty one, is respected.
+        """
+        incoming = obj_data.get("meta_data")
+        gateway = incoming.get("gateway") if isinstance(incoming, dict) else None
+        if not isinstance(gateway, dict) or "previous_aliases" in gateway:
+            return
+        stored = _previous_aliases_from_fields(existing.meta_data)
+        if stored:
+            obj_data["meta_data"] = {
+                **incoming,
+                "gateway": {**gateway, "previous_aliases": stored},
+            }
 
     def _warn_system_alias_shadowed(
         self, db: Session, *, alias: str, exclude_id: Optional[uuid.UUID]
@@ -777,6 +823,7 @@ class CRUDAIModel(CRUDBase[AIModel]):
             provider_name=obj_data.get("provider_name"),
             model_identifier=obj_data.get("model_identifier"),
             account_id=account_id,
+            previous_aliases=_previous_aliases_from_fields(obj_data.get("meta_data")),
         )
         if obj_in.get("is_default"):
             for existing_model in self._account_defaults(
@@ -931,6 +978,7 @@ class CRUDAIModel(CRUDBase[AIModel]):
             return []
 
         clauses = []
+        gateway = self.model.meta_data["gateway"]
         if normalized_agent_ids:
             clauses.append(
                 self.model.meta_data["managed_agent_id"].astext.in_(
@@ -938,10 +986,10 @@ class CRUDAIModel(CRUDBase[AIModel]):
                 )
             )
         if normalized_aliases:
-            clauses.append(
-                self.model.meta_data["gateway"]["model_alias"].astext.in_(
-                    normalized_aliases
-                )
+            clauses.append(gateway["model_alias"].astext.in_(normalized_aliases))
+            clauses.extend(
+                gateway["previous_aliases"].contains([alias])
+                for alias in normalized_aliases
             )
         return (
             db.query(self.model)
@@ -1134,6 +1182,8 @@ class CRUDAIModel(CRUDBase[AIModel]):
         self._validate_local_api_endpoint(obj_data, existing=db_obj)
         self._normalize_azure_auth_fields(obj_data, existing=db_obj)
 
+        self._keep_previous_aliases(obj_data, existing=db_obj)
+
         # Preserve the gateway alias when provider_name changes so that
         # in-flight agents configured with the old alias can still resolve
         # the model. Only applies to gateway-enabled models using the
@@ -1195,7 +1245,13 @@ class CRUDAIModel(CRUDBase[AIModel]):
         new_alias = _effective_gateway_alias_from_fields(
             merged_provider, merged_identifier, merged_meta
         )
-        if new_alias and new_alias != effective_gateway_alias(db_obj):
+        known = set(_previous_aliases_from_fields(db_obj.meta_data))
+        added = [
+            name
+            for name in _previous_aliases_from_fields(merged_meta)
+            if name not in known and name != old_alias
+        ]
+        if new_alias and (added or new_alias != effective_gateway_alias(db_obj)):
             check_data = {"meta_data": merged_meta}
             self._enforce_unique_gateway_alias(
                 db,
@@ -1204,6 +1260,7 @@ class CRUDAIModel(CRUDBase[AIModel]):
                 model_identifier=merged_identifier,
                 account_id=db_obj.account_id,
                 exclude_id=db_obj.id,
+                previous_aliases=added,
             )
             if check_data["meta_data"] is not merged_meta:
                 # Import row was auto-suffixed; persist the rewritten alias.

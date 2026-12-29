@@ -18,6 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
 
+from preloop.models.crud.model_alias import usage_alias
 from preloop.models import models
 from preloop.models.crud.api_usage import unpriced_execution_condition
 from preloop.schemas.flow_conversation import InteractiveSettings
@@ -1209,7 +1210,7 @@ def turn_window(
     metrics = (
         select(
             i.id,
-            usage.model_alias,
+            usage_alias(db, row.account_id).label("model_alias"),
             func.sum(usage.total_tokens).over(partition_by=i.id).label("tokens"),
             func.sum(usage.estimated_cost).over(partition_by=i.id).label("cost"),
             func.min(unit).over(partition_by=i.id).label("low"),

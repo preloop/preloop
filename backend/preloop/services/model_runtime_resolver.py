@@ -98,9 +98,42 @@ def effective_gateway_alias(ai_model: AIModel) -> Optional[str]:
     gateway_config = _get_gateway_config(ai_model)
     if not gateway_config.get("enabled"):
         return None
-    configured_alias = gateway_config.get("model_alias")
-    if isinstance(configured_alias, str) and configured_alias.strip():
-        return configured_alias.strip()
+    return configured_or_default_alias(ai_model)
+
+
+def previous_gateway_aliases(ai_model: AIModel) -> list[str]:
+    """Return the names a renamed model still answers to, oldest use included.
+
+    ``meta_data.gateway.previous_aliases`` holds them. They keep existing
+    clients, budgets and allowlists working after a rename and are never shown
+    as the model's name. The current alias is left out, and anything that is
+    not a non-empty string is ignored. Empty for a model that is not
+    gateway-enabled.
+    """
+    if effective_gateway_alias(ai_model) is None:
+        return []
+    return renamed_from(ai_model)
+
+
+def renamed_from(ai_model: AIModel) -> list[str]:
+    """Return the stored previous aliases, also for a model that is turned off.
+
+    Usage history outlives the gateway switch, so readers of past usage use
+    this and routing uses :func:`previous_gateway_aliases`.
+    """
+    stored = _get_gateway_config(ai_model).get("previous_aliases")
+    if not isinstance(stored, list):
+        return []
+    current = configured_or_default_alias(ai_model)
+    names = (name.strip() for name in stored if isinstance(name, str))
+    return list(dict.fromkeys(name for name in names if name and name != current))
+
+
+def configured_or_default_alias(ai_model: AIModel) -> str:
+    """Return the model's current alias, whether or not its gateway is on."""
+    configured = _get_gateway_config(ai_model).get("model_alias")
+    if isinstance(configured, str) and configured.strip():
+        return configured.strip()
     return _build_default_gateway_alias(ai_model)
 
 
@@ -246,8 +279,9 @@ def gateway_model_alias_candidates(ai_model: AIModel) -> set[str]:
 
     The gateway's model resolver accepts both a model's canonical alias
     (``anthropic/claude-opus-4-1``) and its bare provider-suffix form
-    (``claude-opus-4-1``). Governance decisions must therefore treat all of
-    those spellings as one model rather than as distinct policy keys.
+    (``claude-opus-4-1``), and it keeps accepting the names a renamed model had
+    before. Governance decisions must therefore treat all of those spellings as
+    one model rather than as distinct policy keys.
 
     Args:
         ai_model: The already-resolved model to describe.
@@ -269,6 +303,7 @@ def gateway_model_alias_candidates(ai_model: AIModel) -> set[str]:
     configured_alias = gateway_config.get("model_alias")
     if isinstance(configured_alias, str) and configured_alias.strip():
         candidates.add(configured_alias.strip())
+    candidates.update(previous_gateway_aliases(ai_model))
 
     model_identifier = (ai_model.model_identifier or "").strip()
     if model_identifier:

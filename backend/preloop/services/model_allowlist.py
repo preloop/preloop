@@ -18,7 +18,8 @@ Matching contract (source of truth; CLI and console copies must stay aligned):
    ``null``/numbers to ``"None"``/``"3"``: that would turn ``[null]`` into a
    deny-all.
 2. A remaining string matches a model when, after trim, it equals:
-   - any gateway alias candidate exactly (including the bare identifier tail),
+   - any gateway alias candidate exactly (including the bare identifier tail
+     and the names the model had before a rename),
    - the AIModel id case-insensitively, or
    - the AIModel display name case-insensitively.
 3. A scope that follows new releases (managed agents by default) also permits

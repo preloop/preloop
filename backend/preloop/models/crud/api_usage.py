@@ -37,6 +37,12 @@ from sqlalchemy.exc import IntegrityError, TimeoutError as SQLAlchemyTimeoutErro
 from sqlalchemy.orm import Session, aliased, joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 
+from preloop.models.crud.model_alias import (
+    alias_renames,
+    current_alias,
+    usage_alias,
+    usage_alias_is,
+)
 from preloop.models import models
 from preloop.models.crud import spend_visibility
 from preloop.models.crud.report_visibility import ordinary_usage
@@ -2076,7 +2082,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             One dict per model with ``model``, ``requests`` and ``tokens``,
             ordered by tokens descending.
         """
-        model_label = func.coalesce(ApiUsage.model_alias, "unknown")
+        model_label = func.coalesce(usage_alias(db, account_id), "unknown")
         query = db.query(
             model_label.label("model"),
             func.count(ApiUsage.id).label("requests"),
@@ -2186,9 +2192,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         if breakdown_limit == 0:
             return {"totals": totals, "by_model": [], "by_session": []}
 
+        alias = usage_alias(db, account_id)
         by_model_rows = (
             db.query(
-                ApiUsage.model_alias,
+                alias.label("model_alias"),
                 ApiUsage.provider_name,
                 func.count(ApiUsage.id).label("rate_limited_requests"),
                 func.coalesce(func.sum(ApiUsage.rate_limit_retry_after_ms), 0).label(
@@ -2197,7 +2204,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 func.max(ApiUsage.timestamp).label("last_rate_limited_at"),
             )
             .filter(*base_filters)
-            .group_by(ApiUsage.model_alias, ApiUsage.provider_name)
+            .group_by(alias, ApiUsage.provider_name)
             .order_by(func.count(ApiUsage.id).desc())
             .limit(breakdown_limit)
             .all()
@@ -2329,16 +2336,25 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             .mappings()
             .all()
         )
+        renames = alias_renames(db, account_id)
+        newest: dict[tuple[Any, Any], Any] = {}
+        for row in rows:
+            named = (
+                row["provider_name"],
+                current_alias(renames, row["model_alias"]),
+            )
+            if named not in newest or row["timestamp"] > newest[named]["timestamp"]:
+                newest[named] = row
         return [
             {
-                "provider_name": row["provider_name"],
-                "model_alias": row["model_alias"],
+                "provider_name": provider_name,
+                "model_alias": model_alias,
                 "observed_at": row["timestamp"],
                 "status_code": row["status_code"],
                 "upstream_credential_type": row["upstream_credential_type"],
                 "rate_limit": row["rate_limit"] or {},
             }
-            for row in rows
+            for (provider_name, model_alias), row in newest.items()
         ]
 
     def get_gateway_usage_totals_for_models(
@@ -2691,9 +2707,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             )
         else:
             failed_since_column = literal_column("0")
+        alias = usage_alias(db, account_id)
         query = db.query(
             ApiUsage.ai_model_id,
-            ApiUsage.model_alias,
+            alias.label("model_alias"),
             ApiUsage.provider_name,
             func.count(ApiUsage.id).label("request_count"),
             func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label("prompt_tokens"),
@@ -2751,7 +2768,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             # Labels are joined once, scoped to the owning account. Preserve
             # the existing (model, alias, provider) identity for known groups.
             model_name = func.coalesce(
-                func.nullif(func.trim(ApiUsage.model_alias), ""),
+                func.nullif(func.trim(alias), ""),
                 func.nullif(func.trim(models.AIModel.name), ""),
             )
             known = model_name.isnot(None)
@@ -2761,7 +2778,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                     cast(
                         func.json_build_array(
                             cast(ApiUsage.ai_model_id, String),
-                            ApiUsage.model_alias,
+                            alias,
                             ApiUsage.provider_name,
                         ),
                         String,
@@ -2788,7 +2805,11 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             )
             return self._gateway_ranking(db, grouped)
 
-        model_key = (ApiUsage.ai_model_id, ApiUsage.model_alias, ApiUsage.provider_name)
+        model_key = (
+            ApiUsage.ai_model_id,
+            alias.label("model_alias"),
+            ApiUsage.provider_name,
+        )
         base_query = query
         query = query.group_by(*model_key).order_by(func.count(ApiUsage.id).desc())
         if limit is not None:
@@ -3796,10 +3817,11 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             if session_keys is not None
             else None
         )
+        alias = usage_alias(db, account_id)
         aggregated = db.query(
             ApiUsage.runtime_session_id.label("runtime_session_id"),
             ApiUsage.ai_model_id.label("ai_model_id"),
-            ApiUsage.model_alias.label("model_alias"),
+            alias.label("model_alias"),
             ApiUsage.provider_name.label("provider_name"),
             ApiUsage.flow_execution_id.label("flow_execution_id"),
             ApiUsage.flow_id.label("flow_id"),
@@ -3859,7 +3881,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         return aggregated.group_by(
             ApiUsage.runtime_session_id,
             ApiUsage.ai_model_id,
-            ApiUsage.model_alias,
+            alias,
             ApiUsage.provider_name,
             ApiUsage.flow_execution_id,
             ApiUsage.flow_id,
@@ -4346,15 +4368,16 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ]
 
         # Branch 1, direct attribution: ``ix_api_usage_flow_execution_id``.
+        alias = usage_alias(db, account_id)
         direct = (
             select(
                 cast(ApiUsage.flow_execution_id, String).label("execution_id"),
-                ApiUsage.model_alias.label("model_alias"),
+                alias.label("model_alias"),
                 func.max(ApiUsage.provider_name).label("provider_name"),
                 func.count(ApiUsage.id).label("request_count"),
             )
             .where(*_gateway_rows(ApiUsage.flow_execution_id.in_(uuid_ids)))
-            .group_by(ApiUsage.flow_execution_id, ApiUsage.model_alias)
+            .group_by(ApiUsage.flow_execution_id, alias)
         )
 
         # Branch 2, rows with no flow_execution_id whose runtime session was
@@ -4368,7 +4391,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         # long interactive sessions make the per-session row estimate large.
         per_session = (
             select(
-                ApiUsage.model_alias.label("model_alias"),
+                alias.label("model_alias"),
                 func.max(ApiUsage.provider_name).label("provider_name"),
                 func.count(ApiUsage.id).label("request_count"),
             )
@@ -4378,7 +4401,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                     ApiUsage.flow_execution_id.is_(None),
                 )
             )
-            .group_by(ApiUsage.model_alias)
+            .group_by(alias)
             .lateral("per_session")
         )
         session_filters = [
@@ -4993,7 +5016,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 self.model.runtime_principal_id == runtime_principal_id
             )
         if model_alias:
-            query = query.filter(self.model.model_alias == model_alias)
+            query = query.filter(
+                usage_alias_is(db, account_ids or account_id, model_alias)
+            )
         if purpose:
             query = query.filter(self.model.meta_data["purpose"].astext == purpose)
         else:
@@ -5555,6 +5580,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         """Get recent gateway usage for an API key."""
         rows = (
             db.query(
+                ApiUsage.account_id,
                 ApiUsage.ai_model_id,
                 ApiUsage.model_alias,
                 ApiUsage.provider_name,
@@ -5575,10 +5601,11 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             .limit(limit)
             .all()
         )
+        renames = alias_renames(db, {row.account_id for row in rows}) if rows else []
         return [
             {
                 "ai_model_id": str(row.ai_model_id) if row.ai_model_id else None,
-                "model_alias": row.model_alias,
+                "model_alias": current_alias(renames, row.model_alias, row.ai_model_id),
                 "provider_name": row.provider_name,
                 "agent_name": row.runtime_principal_name,
                 "agent_id": row.runtime_principal_id,
@@ -6611,8 +6638,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             One dict per (model, source) group with counts, tokens, cost.
         """
         import_source = ApiUsage.meta_data["import_source"].astext
+        alias = usage_alias(db, account_id)
         query = db.query(
-            ApiUsage.model_alias,
+            alias.label("model_alias"),
             import_source.label("source"),
             func.count(ApiUsage.id).label("request_count"),
             func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
@@ -6630,7 +6658,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             query = query.filter(ApiUsage.runtime_principal_id == runtime_principal_id)
         if source:
             query = query.filter(import_source == source)
-        query = query.group_by(ApiUsage.model_alias, import_source).order_by(
+        query = query.group_by(alias, import_source).order_by(
             func.count(ApiUsage.id).desc()
         )
         if limit is not None:

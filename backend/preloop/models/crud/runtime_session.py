@@ -26,6 +26,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Session, aliased
 
+from preloop.models.crud.model_alias import usage_alias
 from preloop.models import models
 from preloop.models.crud.flow_visibility import ordinary_flow, ordinary_session_id
 from preloop.models.gateway_usage import (
@@ -147,7 +148,7 @@ def _latest_gateway_usage_for_session(
         )
         .filter(ApiUsage.runtime_session_id == runtime_session_id)
         .with_entities(
-            ApiUsage.model_alias.label("latest_model_alias"),
+            usage_alias(db, account_id).label("latest_model_alias"),
             ApiUsage.provider_name.label("latest_provider_name"),
             ApiUsage.timestamp.label("last_request_at"),
         )
@@ -180,7 +181,7 @@ def _latest_gateway_usage_for_sessions(
         .filter(ApiUsage.runtime_session_id.in_(runtime_session_ids))
         .with_entities(
             ApiUsage.runtime_session_id,
-            ApiUsage.model_alias,
+            usage_alias(db, account_id).label("model_alias"),
             ApiUsage.provider_name,
             ApiUsage.timestamp,
         )
@@ -2467,7 +2468,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 ApiUsage.id,
                 ApiUsage.flow_id,
                 ApiUsage.flow_execution_id,
-                ApiUsage.model_alias,
+                usage_alias(db, account_id).label("model_alias"),
                 ApiUsage.provider_name,
                 ApiUsage.status_code,
                 ApiUsage.prompt_tokens,
@@ -3375,7 +3376,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 func.max(cast(ApiUsage.flow_execution_id, String)).label(
                     "flow_execution_id"
                 ),
-                func.max(ApiUsage.model_alias).label("latest_model_alias"),
+                func.max(usage_alias(db, account_id)).label("latest_model_alias"),
                 func.max(ApiUsage.provider_name).label("latest_provider_name"),
                 func.count(ApiUsage.id).label("request_count"),
                 func.coalesce(

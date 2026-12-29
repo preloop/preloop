@@ -43,9 +43,6 @@ POOL_TIMEOUT_MESSAGE = (
     "QueuePool limit of size 8 overflow 12 reached, connection timed out, timeout 5.00"
 )
 
-# How long the fake saturated pool blocks its worker before giving up.
-BLOCKED_CHECKOUT_SECONDS = 2.0
-
 # ``/api/v1/ping`` is the liveness probe: no auth, no database. The kubelet
 # gives it 5s (helm ``api-deployment.yaml``), so anything close to that is a
 # pod kill.
@@ -242,30 +239,8 @@ def test_async_sync_session_route_count_does_not_grow(app: FastAPI) -> None:
     )
 
 
-class _SaturatedPoolSession:
-    """Session stand-in that behaves like a checkout against a full pool.
-
-    Any attribute use blocks the calling thread for ``BLOCKED_CHECKOUT_SECONDS``
-    and then raises the SQLAlchemy timeout the incident produced.
-    """
-
-    def __getattr__(self, name: str) -> Callable[..., Any]:
-        """Return a callable that blocks and then times out, like the pool does."""
-
-        def _blocking_call(*args: Any, **kwargs: Any) -> Any:
-            time.sleep(BLOCKED_CHECKOUT_SECONDS)
-            raise SQLAlchemyTimeoutError(POOL_TIMEOUT_MESSAGE)
-
-        return _blocking_call
-
-
-def _saturated_db_session() -> _SaturatedPoolSession:
-    """Dependency override that simulates a pool checkout timeout."""
-    return _SaturatedPoolSession()
-
-
-class _HeldPoolSession:
-    """Hold a simulated checkout until the concurrent ping has completed."""
+class _PoolTimeoutSession:
+    """Report a pool timeout after running the supplied checkout callback."""
 
     def __init__(self, checkout: Callable[[], None]) -> None:
         self._checkout = checkout
@@ -368,8 +343,8 @@ async def test_pool_timeout_on_a_burst_path_does_not_stall_ping(
                 loop.call_soon_threadsafe(all_checkouts_held.set)
         assert release_checkouts.wait(timeout=10), "test did not release checkout"
 
-    def held_db_session() -> _HeldPoolSession:
-        return _HeldPoolSession(hold_checkout)
+    def held_db_session() -> _PoolTimeoutSession:
+        return _PoolTimeoutSession(hold_checkout)
 
     app.dependency_overrides[get_db_session] = held_db_session
     app.dependency_overrides[get_current_active_user] = lambda: user
@@ -417,41 +392,34 @@ async def test_pool_timeout_on_a_burst_path_does_not_stall_ping(
 
 
 @pytest.mark.asyncio
-async def test_blocking_checkout_in_an_async_handler_stalls_the_loop() -> None:
-    """Document the failure mode the fix removes.
-
-    This is the pre-fix shape: an ``async def`` handler that queries a
-    synchronous ``Session`` directly. It reproduces the incident in miniature,
-    and the offloaded variant next to it shows the fix.
-    """
+async def test_async_handler_can_move_checkout_off_the_event_loop() -> None:
+    """Compare direct and offloaded checkouts without timing the scheduler."""
     demo = FastAPI()
+    loop_thread = threading.get_ident()
+    checkout_threads: list[int] = []
+
+    def record_checkout() -> None:
+        checkout_threads.append(threading.get_ident())
+
+    def pool_session() -> _PoolTimeoutSession:
+        return _PoolTimeoutSession(record_checkout)
 
     @demo.get("/blocking")
-    async def blocking(db: Session = Depends(_SaturatedPoolSession)) -> dict[str, str]:
-        """Pre-fix shape: blocking checkout on the event loop."""
+    async def blocking(db: Session = Depends(pool_session)) -> None:
         db.query(object)
-        return {"status": "ok"}
 
     @demo.get("/offloaded")
-    async def offloaded(db: Session = Depends(_SaturatedPoolSession)) -> dict[str, str]:
-        """Post-fix shape: the same wait, moved to a worker thread."""
+    async def offloaded(db: Session = Depends(pool_session)) -> None:
         await run_db_off_loop(lambda: db.query(object))
-        return {"status": "ok"}
 
-    async def _longest_stall(path: str) -> float:
-        """Return the longest event-loop stall caused by two requests to path."""
-        transport = httpx.ASGITransport(app=demo, raise_app_exceptions=False)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://testserver"
-        ) as client:
-            async with _LoopHeartbeat() as heartbeat:
-                await asyncio.gather(
-                    *(client.get(path) for _ in range(2)), return_exceptions=True
-                )
-            return heartbeat.longest_stall
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=demo), base_url="http://testserver"
+    ) as client:
+        with pytest.raises(SQLAlchemyTimeoutError, match="QueuePool limit"):
+            await client.get("/blocking")
+        with pytest.raises(SQLAlchemyTimeoutError, match="QueuePool limit"):
+            await client.get("/offloaded")
 
-    blocked_stall = await _longest_stall("/blocking")
-    offloaded_stall = await _longest_stall("/offloaded")
-
-    assert blocked_stall >= BLOCKED_CHECKOUT_SECONDS
-    assert offloaded_stall < PING_BUDGET_SECONDS
+    blocking_thread, offloaded_thread = checkout_threads
+    assert blocking_thread == loop_thread
+    assert offloaded_thread != loop_thread

@@ -1,10 +1,15 @@
 """Deployment-provided built-in model discovery and safe public presentation."""
 
+from typing import Any
+
 from preloop.models import models
 from preloop.plugins.base import get_plugin_manager
 from preloop.schemas.ai_model import AIModelRead
 
-from preloop.services.model_runtime_resolver import effective_gateway_alias
+from preloop.services.model_runtime_resolver import (
+    effective_gateway_alias,
+    previous_gateway_aliases,
+)
 
 
 def built_in_models_enabled() -> bool:
@@ -41,6 +46,14 @@ def public_built_in_model(
     model: models.AIModel | AIModelRead, *, account_has_default: bool = False
 ) -> AIModelRead:
     """Expose a selectable model without operator credentials or routing metadata."""
+    gateway: dict[str, Any] = {
+        "enabled": True,
+        "model_alias": effective_gateway_alias(model),
+    }
+    # Clients match configs and allowlists stored under an old name with it.
+    previous = previous_gateway_aliases(model)
+    if previous:
+        gateway["previous_aliases"] = previous
     return AIModelRead(
         id=model.id,
         name=model.name,
@@ -55,7 +68,5 @@ def public_built_in_model(
         has_api_key=model.has_api_key,
         supports_server_side_generation=model.supports_server_side_generation,
         updated_at=model.updated_at,
-        meta_data={
-            "gateway": {"enabled": True, "model_alias": effective_gateway_alias(model)},
-        },
+        meta_data={"gateway": gateway},
     )

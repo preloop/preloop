@@ -248,6 +248,7 @@ from preloop.services.model_pricing import (
     _estimate_cost_from_pricing,
     _iter_litellm_model_candidates,
     estimate_ai_model_usage_cost_detailed,
+    normalize_gateway_model_alias,
 )
 from preloop.services.azure_entra import AzureEntraTokenError
 from preloop.services.azure_openai import (
@@ -286,6 +287,7 @@ from preloop.services.model_runtime_resolver import (
     effective_gateway_alias,
     gateway_model_alias_candidates,
     is_agent_managed_model,
+    previous_gateway_aliases,
     resolve_ai_model_runtime,
 )
 from preloop.services.gateway_stored_payload import stored_usage, usage_facts
@@ -5491,7 +5493,8 @@ class OpenAIGatewayService:
             # Resolution must be deterministic: the resolved row decides which
             # ai_model_id the request is billed and priced against. Two rules,
             # in order:
-            #   1. An exact alias match always wins, regardless of position.
+            #   1. An exact alias match always wins, regardless of position,
+            #      then the full previous alias of a renamed model.
             #   2. Otherwise the first provider-suffix match wins, in the stable
             #      order given by get_all_for_account (account models before
             #      system defaults, then oldest-first).
@@ -5522,6 +5525,10 @@ class OpenAIGatewayService:
             candidates = self._matching_gateway_aliases(
                 spellings, suffix_tail, gateway_enabled_models
             )
+            if self._names_an_unauthorized_own_model(
+                candidates, spellings, unauthorized_gateway_models
+            ):
+                candidates = []
             if len(candidates) == 1:
                 return candidates[0]
             if candidates:
@@ -5580,8 +5587,8 @@ class OpenAIGatewayService:
             unauthorized_matches = [
                 ai_model
                 for ai_model, alias in unauthorized_gateway_models
-                if alias in spellings
-                or (suffix_tail and alias.endswith(f"/{suffix_tail}"))
+                if self._alias_match_rank(ai_model, alias, spellings, suffix_tail)
+                is not None
             ]
             if unauthorized_matches:
                 # The alias names a subscription-OAuth row this credential has
@@ -5664,14 +5671,83 @@ class OpenAIGatewayService:
         suffix_tail: str,
         gateway_models: List[tuple[models.AIModel, str]],
     ) -> List[models.AIModel]:
-        exact_matches = []
-        suffix_matches = []
-        for model, alias in gateway_models:
-            if alias in spellings:
-                exact_matches.append(model)
-            elif suffix_tail and alias.endswith(f"/{suffix_tail}"):
-                suffix_matches.append(model)
-        return exact_matches or suffix_matches
+        """Return the rows one requested name addresses.
+
+        The current alias wins, then the full previous alias of a renamed model,
+        so a rename never moves existing clients to another model. A bare name
+        says less: each owner contributes its best match, and
+        ``_preferred_alias_candidate`` then puts an account's own row before a
+        system row.
+        """
+        ranked = [
+            (model, rank)
+            for model, alias in gateway_models
+            if (
+                rank := OpenAIGatewayService._alias_match_rank(
+                    model, alias, spellings, suffix_tail
+                )
+            )
+            is not None
+        ]
+        for named in (0, 1):
+            matches = [model for model, rank in ranked if rank == named]
+            if matches:
+                return matches
+        best: Dict[str, int] = {}
+        for model, rank in ranked:
+            owner = str(getattr(model, "account_id", None))
+            best[owner] = min(rank, best.get(owner, rank))
+        return [
+            model
+            for model, rank in ranked
+            if rank == best[str(getattr(model, "account_id", None))]
+        ]
+
+    @staticmethod
+    def _alias_match_rank(
+        model: models.AIModel, alias: str, spellings: set[str], suffix_tail: str
+    ) -> Optional[int]:
+        """Rank how a requested name addresses one row; None when it does not.
+
+        0 is the current alias, 1 a full previous alias, 2 the bare tail of the
+        current alias and 3 a bare previous name.
+        """
+        if alias in spellings:
+            return 0
+        named = [name for name in previous_gateway_aliases(model) if name in spellings]
+        if any("/" in name for name in named):
+            return 1
+        tail = f"/{suffix_tail}"
+        if suffix_tail and alias.endswith(tail):
+            return 2
+        if named or (
+            suffix_tail
+            and any(name.endswith(tail) for name in previous_gateway_aliases(model))
+        ):
+            return 3
+        return None
+
+    @staticmethod
+    def _names_an_unauthorized_own_model(
+        candidates: List[models.AIModel],
+        spellings: set[str],
+        unauthorized_models: List[tuple[models.AIModel, str]],
+    ) -> bool:
+        """Whether only system rows match a name that is the account's own model.
+
+        The name can be the one that model has now or one it had before a rename.
+        The caller may not use that model, so the request is refused rather than
+        sent to, and billed as, a different one that shares its bare name.
+        """
+        if any(getattr(model, "account_id", None) is not None for model in candidates):
+            return False
+        if any(effective_gateway_alias(model) in spellings for model in candidates):
+            return False
+        return any(
+            getattr(model, "account_id", None) is not None
+            and not spellings.isdisjoint((alias, *previous_gateway_aliases(model)))
+            for model, alias in unauthorized_models
+        )
 
     def _preferred_alias_candidate(
         self, candidates: List[models.AIModel], bound_model_id: Optional[str]
@@ -6410,6 +6486,12 @@ class OpenAIGatewayService:
         """
         normalized = self._strip_claude_variant_marker(requested_model)
         spellings = {requested_model, normalized}
+        # Clients such as OpenCode address every model as ``preloop/<alias>``.
+        # Without the prefix the name is exact, so a model that only shares the
+        # last segment cannot take it.
+        unprefixed = normalize_gateway_model_alias(normalized)
+        if unprefixed:
+            spellings.add(unprefixed)
         suffix_tail = normalized.rpartition("/")[2].strip() or normalized
         codex_id = self._codex_autoregister_identifier(normalized)
         if codex_id:

@@ -24,6 +24,7 @@ from sqlalchemy import BigInteger, and_, case, cast, false, func, or_, outerjoin
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.model_alias import usage_alias
 from preloop.models.crud.member_display import names_for_ids
 from preloop.models import models
 from preloop.models.crud.console_read import report_memory
@@ -225,7 +226,7 @@ def contributor_usage(
     flow_id = (
         func.coalesce(usage.flow_id, execution.flow_id) if joined else usage.flow_id
     )
-    model = func.coalesce(usage.model_alias, "unknown")
+    model = func.coalesce(usage_alias(db, account_id), "unknown")
     selection = and_(
         usage.account_id == account_id,
         gateway_action_condition(),

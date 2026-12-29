@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -6550,6 +6551,64 @@ func gatewayAliasForAIModel(model aiModelResponse) string {
 		return ""
 	}
 	alias, _ := gateway["model_alias"].(string)
+	return alias
+}
+
+// previousGatewayAliases returns the names a renamed model still answers to.
+// The gateway accepts them, so a config or allowlist that holds one is valid.
+// They are for matching only; the current alias is what a user sees.
+func previousGatewayAliases(model aiModelResponse) []string {
+	gateway, ok := asObjectMap(model.MetaData["gateway"])
+	if !ok || gateway["enabled"] != true {
+		return nil
+	}
+	current := normalizeGatewayModelAlias(gatewayAliasForAIModel(model))
+	names := []string{}
+	for _, raw := range asArrayValue(gateway["previous_aliases"]) {
+		name, _ := raw.(string)
+		if name = normalizeGatewayModelAlias(name); name != "" && name != current {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// hasPreviousGatewayAlias reports whether a model was once called alias.
+func hasPreviousGatewayAlias(model aiModelResponse, alias string) bool {
+	alias = normalizeGatewayModelAlias(alias)
+	return alias != "" && slices.ContainsFunc(previousGatewayAliases(model), func(name string) bool {
+		return strings.EqualFold(name, alias)
+	})
+}
+
+// currentCatalogAlias returns the name a renamed model of the catalog has now,
+// and any other reference as it is.
+func currentCatalogAlias(alias string, models []aiModelResponse) string {
+	names := make([]string, 0, len(models))
+	for i := range models {
+		names = append(names, gatewayAliasForAIModel(models[i]))
+	}
+	if current := currentGatewayAlias(alias, models, names); current != normalizeGatewayModelAlias(alias) {
+		return current
+	}
+	return strings.TrimSpace(alias)
+}
+
+// currentGatewayAlias returns the name a renamed model has now. A name that
+// an authorized model uses today, or that no authorized model ever had, is
+// returned as it is.
+func currentGatewayAlias(alias string, models []aiModelResponse, authorized []string) string {
+	alias = normalizeGatewayModelAlias(alias)
+	permitted := aliasSet(authorized)
+	if alias == "" || permitted[strings.ToLower(alias)] {
+		return alias
+	}
+	for i := range models {
+		current := normalizeGatewayModelAlias(gatewayAliasForAIModel(models[i]))
+		if permitted[strings.ToLower(current)] && hasPreviousGatewayAlias(models[i], alias) {
+			return current
+		}
+	}
 	return alias
 }
 

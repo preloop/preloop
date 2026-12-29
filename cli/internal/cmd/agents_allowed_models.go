@@ -91,6 +91,11 @@ func allowlistEntryNames(entry, alias string, model *aiModelResponse) bool {
 	if model == nil {
 		return false
 	}
+	for _, name := range previousGatewayAliases(*model) {
+		if _, tail, _ := strings.Cut(name, "/"); entry == name || entry == strings.TrimSpace(tail) {
+			return true
+		}
+	}
 	return strings.EqualFold(entry, strings.TrimSpace(model.Name)) ||
 		strings.EqualFold(entry, strings.TrimSpace(model.ID)) ||
 		entry == strings.TrimSpace(gatewayAliasForAIModel(*model))

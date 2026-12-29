@@ -18,6 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import aggregate_order_by, array
 from sqlalchemy.exc import SQLAlchemyError
 
+from preloop.models.crud.model_alias import usage_alias
 from preloop.models.crud.member_display import member_label
 from preloop.models import models
 from preloop.models.crud import (
@@ -281,7 +282,8 @@ def _usage(read: Read, tab: str, selected: Any = None) -> Any:
     identity: Any = U.flow_id.cast(String)
     if tab == "models":
         identity = func.coalesce(
-            U.ai_model_id.cast(String), "alias-" + func.md5(U.model_alias)
+            U.ai_model_id.cast(String),
+            "alias-" + func.md5(usage_alias(read.db, read.account)),
         )
     if tab in ("people", "agents"):
         # A missing principal falls back to the lowest account-local agent
@@ -329,7 +331,9 @@ def _usage(read: Read, tab: str, selected: Any = None) -> Any:
     if tab == "agents" and "models" in read.rights:
         query = query.add_columns(
             func.array_agg(
-                aggregate_order_by(U.model_alias, U.timestamp.desc(), U.id.desc())
+                aggregate_order_by(
+                    usage_alias(read.db, read.account), U.timestamp.desc(), U.id.desc()
+                )
             )[1].label("model")
         )
     return query.group_by(identity).subquery()
@@ -380,7 +384,7 @@ def _agent_totals(read: Read, query: Any, keys: Any) -> Any:
             [
                 func.to_char(U.timestamp, "YYYYMMDDHH24MISSUS"),
                 U.id.cast(String),
-                U.model_alias.cast(String),
+                usage_alias(read.db, read.account).cast(String),
             ]
         ).collate("C")
         query = query.add_columns(func.max(latest).label("latest"))

@@ -84,6 +84,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   approved, the console links it with a warning. An operator can set
   `PRELOOP_CONTRIBUTIONS_READ_TOKEN`, a read-only token for public data, for
   the reads that follow a publication.
+- A gateway model can be renamed without breaking what uses it. List its old
+  names in `meta_data.gateway.previous_aliases`: requests, budgets, model
+  access rules, price overrides and agent configurations that hold an old name
+  keep working, usage before and after the rename is shown as one model, and
+  only the current name is displayed. `preloop agents refresh` moves a
+  configuration to the new name. See
+  [renaming a model](docs/guide/providers/local-models.md#rename-a-gateway-model).
 - **Spend > Built-in allowance** shows what is used of the allowance for
   built-in models, where it went by source, kind, flow, person, model and day,
   and how to continue with credit or your own model. Home, Spend, Models and the
@@ -785,6 +792,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   YAML reads that key as `true`, so files copied from the docs were refused
   with "Field required". Comparing a file that uses `approval_routes` in the
   console works too.
+- MCP clients that sign in through the browser can use the built-in issue,
+  comment, pull request and compliance tools. The tools were listed, but every
+  call answered "401: Not authenticated" unless the client used an API key. A
+  sign-in that was revoked or has expired is refused as before.
+  ([#3727](https://github.com/preloop/preloop/issues/3727))
 - A run stopped because it ran out of memory says so in plain words, with the
   limit that applied and what to change. It used to read "Runner error", or
   "exit status 137" on a private runner. The execution page, runs list, inbox,

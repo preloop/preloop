@@ -1841,6 +1841,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     headings: [
       'Start a server',
       'Register the model and enable gateway routing',
+      'Rename a gateway model',
       'Why Codex needs the gateway',
       'Kubernetes egress',
       'Verify a flow',

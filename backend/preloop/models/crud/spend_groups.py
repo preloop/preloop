@@ -28,6 +28,7 @@ from preloop.models.crud.api_usage import (
     unpriced_execution_condition,
 )
 from preloop.models.crud.fleet_work import ASSIGNED_LINKS
+from preloop.models.crud.model_alias import usage_alias, usage_alias_is
 from preloop.models.crud.spend_visibility import ordinary_usage, report_usage
 
 SpendDimension = Literal["person", "agent", "flow", "model"]
@@ -60,6 +61,7 @@ def _naive(value: datetime) -> datetime:
 
 
 def _key_and_label(
+    db: Session,
     dimension: SpendDimension,
     account_id: str,
     identifiable: Any,
@@ -113,11 +115,12 @@ def _key_and_label(
                 )
             ],
         )
-    alias = func.coalesce(usage.model_alias, "unknown")
+    alias = func.coalesce(usage_alias(db, account_id), "unknown")
     return alias, func.max(alias), []
 
 
 def _source(
+    db: Session,
     account_id: str,
     dimension: SpendDimension,
     selection: Any,
@@ -129,7 +132,9 @@ def _source(
         if dimension in ("flow", "agent")
         else (models.ApiUsage, None)
     )
-    key, label, joins = _key_and_label(dimension, account_id, visible, session_scope)
+    key, label, joins = _key_and_label(
+        db, dimension, account_id, visible, session_scope
+    )
     return receipts, key, label, joins
 
 
@@ -157,7 +162,7 @@ def group_labels(
         usage.timestamp < _naive(end),
     )
     receipts, key, label, joins = _source(
-        account_id, dimension, selection, session_scope
+        db, account_id, dimension, selection, session_scope
     )
     query = db.query(key, label).select_from(receipts)
     for target, condition in joins:
@@ -206,7 +211,7 @@ def spend_groups(
         usage.timestamp < end,
     )
     receipts, key, label, joins = _source(
-        account_id, dimension, selection, session_scope
+        db, account_id, dimension, selection, session_scope
     )
     current = and_(usage.timestamp >= start, usage.timestamp < end)
     prior = and_(usage.timestamp >= prior_start, usage.timestamp < start)
@@ -265,7 +270,9 @@ def spend_groups(
     ]
 
 
-def _group_condition(dimension: SpendDimension, key: Optional[str]) -> Any:
+def _group_condition(
+    db: Session, account_id: str, dimension: SpendDimension, key: Optional[str]
+) -> Any:
     """Return the WHERE clause selecting one group, or its unassigned rows."""
     usage = models.ApiUsage
     if dimension == "person":
@@ -285,7 +292,7 @@ def _group_condition(dimension: SpendDimension, key: Optional[str]) -> Any:
         # The model key is ``coalesce(model_alias, 'unknown')``.
         if key is None or key == "unknown":
             return or_(usage.model_alias.is_(None), usage.model_alias == "unknown")
-        return usage.model_alias == key
+        return usage_alias_is(db, account_id, key)
     if key is None:
         return column.is_(None)
     if dimension in ("person", "flow"):
@@ -341,7 +348,7 @@ def group_work(
         exclude_customer_overhead_condition(),
         usage.timestamp >= _naive(start),
         usage.timestamp < _naive(end),
-        _group_condition(dimension, key),
+        _group_condition(db, account_id, dimension, key),
     )
     base = (
         db.query(
@@ -488,7 +495,7 @@ def unpriced_models(
         and last unpriced timestamps per model.
     """
     usage = models.ApiUsage
-    alias = func.coalesce(usage.model_alias, "unknown")
+    alias = func.coalesce(usage_alias(db, account_id), "unknown")
     rows = (
         db.query(
             alias.label("alias"),
@@ -582,7 +589,9 @@ def traffic_coverage(
         db.query(
             func.count(usage.id).label("requests"),
             func.count(usage.id).filter(unpriced).label("unpriced"),
-            func.count(func.distinct(func.coalesce(usage.model_alias, "unknown")))
+            func.count(
+                func.distinct(func.coalesce(usage_alias(db, account_id), "unknown"))
+            )
             .filter(unpriced)
             .label("unpriced_models"),
             func.count(usage.id).filter(usage.estimated_cost > 0).label("priced"),
@@ -700,22 +709,22 @@ def _traffic_query(
     elif result == "allowed":
         query = query.filter(usage.status_code < 400)
     if model_alias:
-        query = query.filter(usage.model_alias == model_alias)
+        query = query.filter(usage_alias_is(db, account_id, model_alias))
     if provider_name:
         query = query.filter(usage.provider_name == provider_name)
     if api_key_id:
         query = query.filter(cast(usage.api_key_id, String) == api_key_id)
     # The same rule Breakdowns groups by, so its count opens the same requests.
     if agent_id:
-        query = query.filter(_group_condition("agent", agent_id))
+        query = query.filter(_group_condition(db, account_id, "agent", agent_id))
     if flow_id:
-        query = query.filter(_group_condition("flow", flow_id))
+        query = query.filter(_group_condition(db, account_id, "flow", flow_id))
     if search:
         escaped = search.replace("\\", "\\\\").replace("%", "\\%")
         pattern = "%" + escaped.replace("_", "\\_") + "%"
         query = query.filter(
             or_(
-                usage.model_alias.ilike(pattern),
+                usage_alias(db, account_id).ilike(pattern),
                 usage.provider_name.ilike(pattern),
                 usage.runtime_principal_name.ilike(pattern),
                 flow.name.ilike(pattern),
@@ -795,7 +804,7 @@ def list_traffic(
                 usage.status_code,
                 usage.error_class,
                 usage.provider_name,
-                usage.model_alias,
+                usage_alias(db, account_id).label("model_alias"),
                 usage.flow_id,
                 models.Flow.name.label("flow_name"),
                 usage.flow_execution_id,

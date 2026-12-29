@@ -81,7 +81,13 @@ async def test_all_native_tools_release_connection_on_auth_failure(
         db.execute(text("SELECT 1"))
         return None
 
+    def no_grant(db: Session, token: str) -> None:
+        db.execute(text("SELECT 1"))
+
     monkeypatch.setattr(mcp, "get_user_from_token_if_valid", invalid_token)
+    # A refused token is then looked up as an OAuth sign-in, on the same session.
+    monkeypatch.setattr(mcp, "is_refused_machine_key", lambda db, token: False)
+    monkeypatch.setattr(mcp, "resolve_oauth_grant", no_grant)
     tool = getattr(mcp, tool_name)
     arguments = {
         name: ["EX-1"] if name == "issues" else "example"

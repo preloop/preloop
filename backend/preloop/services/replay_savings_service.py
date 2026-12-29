@@ -483,6 +483,7 @@ def resolve_payload_ai_model(
         The matching :class:`AIModel`, or ``None``.
     """
     from preloop.models.crud import crud_ai_model
+    from preloop.services.model_runtime_resolver import previous_gateway_aliases
 
     name = str((payload or {}).get("model") or "").strip()
     if name:
@@ -495,7 +496,11 @@ def resolve_payload_ai_model(
                 meta.get("gateway") if isinstance(meta.get("gateway"), dict) else {}
             )
             alias = str(gateway_cfg.get("model_alias") or "").strip()
-            if name in {identifier, alias} or identifier.endswith(f"/{name}"):
+            if name in {
+                identifier,
+                alias,
+                *previous_gateway_aliases(candidate),
+            } or identifier.endswith(f"/{name}"):
                 return candidate
     return crud_ai_model.get_default_active_model(db, account_id=str(account.id))
 

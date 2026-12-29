@@ -14,6 +14,7 @@ from preloop.models import crud, models
 from preloop.services import session_reader
 from preloop.services.context_analysis import GatewayCallEvent
 from preloop.services.context_optimization import CONTEXT_OPTIMIZATION_KEY
+from preloop.models.crud.model_alias import equivalent_aliases
 from preloop.services.model_runtime_resolver import gateway_model_alias_candidates
 from preloop.services.replay_savings_service import (
     REPLAY_MAX_SPEND_USD,
@@ -117,6 +118,8 @@ def edit_preview(
     changes: list[dict[str, Any]] = []
     draft = None
     if kind == "set_budget":
+        alias = params.get("model_alias")
+        names = equivalent_aliases(db, account.id, alias) if alias else [alias]
         policies = crud.crud_budget_policy.get_policies_for_subject(
             db, account.id, params["subject_type"], UUID(subject_id)
         )
@@ -124,8 +127,7 @@ def edit_preview(
             (
                 p
                 for p in policies
-                if p.period.value == params["period"]
-                and p.model_alias == params.get("model_alias")
+                if p.period.value == params["period"] and p.model_alias in names
             ),
             None,
         )

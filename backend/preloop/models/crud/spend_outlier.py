@@ -9,6 +9,7 @@ from sqlalchemy import String, cast, func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.model_alias import usage_alias
 from preloop.models.crud.member_display import member_label
 from preloop.models import models
 
@@ -371,7 +372,7 @@ class CRUDSpendOutlierFinding(CRUDBase[SpendOutlierFinding]):
         bucket the Cost page's timeseries uses.
         """
         bucket = func.date_trunc("day", ApiUsage.timestamp)
-        model = func.coalesce(ApiUsage.model_alias, "")
+        model = func.coalesce(usage_alias(db, account_id), "")
         query = db.query(
             ApiUsage.user_id.label("user_id"),
             bucket.label("day"),

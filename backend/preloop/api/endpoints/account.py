@@ -203,6 +203,7 @@ from preloop.services.cache_accounting import (
 )
 from preloop.services.artifact_media import ARTIFACT_KINDS
 from preloop.services.aux_model_retry import call_with_aux_retry
+from preloop.models.crud.model_alias import alias_renames, current_alias
 from preloop.models.crud.managed_agent_enrollment import (
     ENROLLMENT_STATUS_CANCELLED,
     ENROLLMENT_STATUS_EXPIRED,
@@ -391,6 +392,33 @@ def _ai_model_meta_lookup(ai_model: Any, *path: str) -> Optional[str]:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def _gateway_model_names(ai_model: Any) -> list[str]:
+    """Return the configured alias, then the names it had before a rename."""
+    from preloop.services.model_runtime_resolver import renamed_from
+
+    current = _ai_model_meta_lookup(ai_model, "gateway", "model_alias")
+    names = (
+        _normalize_gateway_model_alias(name)
+        for name in ([current] if current else []) + renamed_from(ai_model)
+    )
+    return [name for name in names if name]
+
+
+def _models_by_gateway_name(models: list[Any], alias: Optional[str]) -> list[Any]:
+    """Return the models a stored alias names; a current name comes first."""
+    named = [
+        (ai_model, _ai_model_meta_lookup(ai_model, "gateway", "model_alias"))
+        for ai_model in models
+        if alias in _gateway_model_names(ai_model)
+    ]
+    current = [
+        ai_model
+        for ai_model, name in named
+        if _normalize_gateway_model_alias(name) == alias
+    ]
+    return current or [ai_model for ai_model, _ in named]
+
+
 def _managed_agent_configured_model_id_from_models(
     models: list[Any],
     *,
@@ -403,10 +431,8 @@ def _managed_agent_configured_model_id_from_models(
     best_match: Optional[Any] = None
     for ai_model in models:
         managed_agent_id = _ai_model_meta_lookup(ai_model, "managed_agent_id")
-        gateway_alias = _normalize_gateway_model_alias(
-            _ai_model_meta_lookup(ai_model, "gateway", "model_alias")
-        )
-        if managed_agent_id == agent_id and gateway_alias == normalized_alias:
+        names = _gateway_model_names(ai_model) or [None]
+        if managed_agent_id == agent_id and normalized_alias in names:
             return str(ai_model.id)
         if managed_agent_id == agent_id and best_match is None:
             best_match = ai_model
@@ -417,14 +443,7 @@ def _managed_agent_configured_model_id_from_models(
     if normalized_alias is None:
         return None
 
-    alias_matches = [
-        ai_model
-        for ai_model in models
-        if _normalize_gateway_model_alias(
-            _ai_model_meta_lookup(ai_model, "gateway", "model_alias")
-        )
-        == normalized_alias
-    ]
+    alias_matches = _models_by_gateway_name(models, normalized_alias)
     if len(alias_matches) == 1:
         return str(alias_matches[0].id)
     return None
@@ -527,12 +546,18 @@ def _managed_agent_configured_models(
         include_inactive=False,
     )
     account_models = crud_ai_model.get_by_account(db, account_id=account_id)
-    return _managed_agent_configured_models_from_cache(
+    configured = _managed_agent_configured_models_from_cache(
         agent_id=agent_id,
         binding_rows=binding_rows,
         latest_enrollment=latest_enrollment,
         account_models=account_models,
     )
+    renames = alias_renames(db, account_id) if configured else []
+    for item in configured:
+        item.gateway_alias = (
+            current_alias(renames, item.gateway_alias, item.ai_model_id) or ""
+        )
+    return configured
 
 
 def _managed_agent_control_config_flags(
@@ -848,6 +873,7 @@ def _enrich_managed_agent_summaries(
         ],
     )
     unresolved_model_summaries: list[tuple[dict, str, str]] = []
+    renames = alias_renames(db, account_id)
     onboarding = {
         str(summary["id"]): _managed_agent_onboarding_flags(
             enrollment_summaries[str(summary["id"])][0],
@@ -899,6 +925,13 @@ def _enrich_managed_agent_summaries(
                 account_models=account_models,
             )
         ]
+        for named in summary["configured_models"]:
+            named["gateway_alias"] = current_alias(
+                renames, named.get("gateway_alias"), named.get("ai_model_id")
+            )
+        summary["configured_model_alias"] = current_alias(
+            renames, summary["configured_model_alias"]
+        )
         primary_binding = next(
             (
                 binding

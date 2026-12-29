@@ -18,6 +18,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.model_alias import usage_alias_sql
 from preloop.models.crud.api_usage import REPLAY_VALIDATION_PURPOSE
 from preloop.models.crud.runtime_session_activity import TOOL_CALL_SUCCESS_STATUSES
 from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
@@ -502,13 +503,14 @@ def gateway_latency_signals(
         ``error``, and ``user`` rows. Error rows use ``request_count`` as the
         class count.
     """
+    alias = usage_alias_sql(db, account_id)
     rows = (
         db.execute(
             text(
                 f"""
                 WITH gateway AS (
                     SELECT
-                        COALESCE(model_alias, '') AS model_alias,
+                        COALESCE({alias}, '') AS model_alias,
                         user_id,
                         {_OWN_STATUS_SQL} AS status_code,
                         duration,
@@ -667,6 +669,7 @@ def session_efficiency_signals(
         One row per runtime session that has gateway traffic in the window,
         ordered by session id. Sessions with no traffic are absent.
     """
+    alias = usage_alias_sql(db, account_id)
     rows = (
         db.execute(
             text(
@@ -677,7 +680,7 @@ def session_efficiency_signals(
                         runtime_session_id,
                         user_id,
                         timestamp,
-                        COALESCE(model_alias, '') AS model_alias,
+                        COALESCE({alias}, '') AS model_alias,
                         {_OWN_STATUS_SQL} AS status_code,
                         NULLIF(error_class, '') AS error_class,
                         COALESCE(is_retry, false) AS is_retry,

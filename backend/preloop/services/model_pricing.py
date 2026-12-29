@@ -766,6 +766,9 @@ def infer_provider_for_model_name(model_name: str) -> str:
         ``openai`` when nothing matches.
     """
     lowered = (model_name or "").strip().lower()
+    # Preloop's own prefixes say where a model is addressed, not who makes it.
+    for prefix in ("preloop/", "builtin/"):
+        lowered = lowered.removeprefix(prefix)
     vendor, separator, _rest = lowered.partition("/")
     if separator and vendor:
         return vendor

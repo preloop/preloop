@@ -26,6 +26,7 @@ from preloop.models.crud.budget import (
     plain_budget_subject,
     spend_bucket_for_policy,
 )
+from preloop.models.crud.model_alias import AliasRename, alias_renames, current_alias
 from preloop.models.crud.budget_configuration import (
     estimate_budget_subject,
     validate_budget_recipients,
@@ -162,7 +163,10 @@ def _subject_coordinates(
     model_alias: str | None = None,
     basis: str = "metered",
 ) -> tuple[str, Any, str | None]:
-    from preloop.services.model_runtime_resolver import resolve_ai_model_runtime
+    from preloop.services.model_runtime_resolver import (
+        previous_gateway_aliases,
+        resolve_ai_model_runtime,
+    )
 
     if basis == BUDGET_BASIS_ESTIMATE:
         subject_type = estimate_budget_subject(
@@ -170,7 +174,10 @@ def _subject_coordinates(
         )
         # Usage outside the gateway keeps the name its client reported, so the
         # alias is not limited to this account's gateway models.
-        return subject_type, subject_id, (model_alias or "").strip() or None
+        named = (model_alias or "").strip() or None
+        if named:
+            named = current_alias(alias_renames(db, account_id), named)
+        return subject_type, subject_id, named
     subject = validate_budget_subject(
         db, account_id=account_id, subject_type=subject_type, subject_id=subject_id
     )
@@ -178,7 +185,10 @@ def _subject_coordinates(
         alias = resolve_ai_model_runtime(subject).model_gateway_model_alias
         if not alias:
             raise ValueError("Model does not have an enabled gateway alias")
-        if model_alias and model_alias != alias:
+        if model_alias and model_alias not in (
+            alias,
+            *previous_gateway_aliases(subject),
+        ):
             raise ValueError("Model alias does not match the selected model")
         return "account", None, alias
     model_alias = model_alias.strip() or None if model_alias is not None else None
@@ -186,6 +196,8 @@ def _subject_coordinates(
         from preloop.models.crud import crud_ai_model
         from preloop.services.model_runtime_resolver import effective_gateway_alias
 
+        # A client may still send the name the model had before a rename.
+        model_alias = current_alias(alias_renames(db, account_id), model_alias)
         available = crud_ai_model.get_all_for_account(db, account_id=account_id)
         if not any(
             effective_gateway_alias(model) == model_alias for model in available
@@ -216,6 +228,13 @@ def _policy_response_fields(policy: Any) -> BudgetPolicyResponse:
     )
 
 
+def _policy_renames(db: Session, policies: Sequence[Any]) -> list[AliasRename]:
+    """Read renamed models only when one of the policies names a model."""
+    if not any(policy.model_alias for policy in policies):
+        return []
+    return alias_renames(db, policies[0].account_id)
+
+
 def _set_amount(response: BudgetPolicyResponse, amount: float) -> None:
     """Report the period's amount under the name of its own basis."""
     if response.basis == BUDGET_BASIS_ESTIMATE:
@@ -241,8 +260,10 @@ def _policies_to_response(
     if not policies:
         return responses
     now = datetime.now(timezone.utc)
+    renames = _policy_renames(db, policies)
     buckets = []
     for policy, response in zip(policies, responses, strict=False):
+        response.model_alias = current_alias(renames, policy.model_alias)
         response.period_start = get_period_start(now, policy.period)
         response.period_end = get_period_end(now, policy.period)
         bucket_type, subject_id, alias = spend_bucket_for_policy(policy)
@@ -439,8 +460,11 @@ def create_budget_policy(
         subject_type=subject_type,
         subject_id=subject_id_uuid,
     )
+    renames = _policy_renames(db, existing)
     for p in existing:
-        if (p.model_alias or None) == model_alias and p.period == policy_in.period:
+        if (
+            current_alias(renames, p.model_alias) or None
+        ) == model_alias and p.period == policy_in.period:
             raise HTTPException(
                 status_code=400,
                 detail="Policy with this subject, model, and period already exists",
@@ -565,6 +589,7 @@ def get_budget_policies(
                 subject_type="account",
                 subject_id=None,
             )
+            renames = _policy_renames(db, account_policies)
             return _policies_to_response(
                 db,
                 [
@@ -572,7 +597,7 @@ def get_budget_policies(
                     *(
                         policy
                         for policy in account_policies
-                        if policy.model_alias == alias
+                        if current_alias(renames, policy.model_alias) == alias
                     ),
                 ],
             )
@@ -821,8 +846,10 @@ def page_budgets(
         if any(row[0].subject_type == kind for row in rows)
     }
     items = []
+    renames = _policy_renames(db, [row[0] for row in rows])
     for policy, name, amount, state, scope, found, _ in rows:
         details = _policy_response_fields(policy)
+        details.model_alias = current_alias(renames, policy.model_alias)
         if not manager:
             details.notification_user_ids = details.notification_team_ids = (
                 details.notification_emails
@@ -1026,11 +1053,13 @@ def review_budget(
             db, account_id=account_id, subject_type="ai_model", subject_id=requested_id
         )
         policies = [*policies, *legacy]
+    renames = _policy_renames(db, policies)
+    named = {p.id: current_alias(renames, p.model_alias) or None for p in policies}
     matching = [
         p
         for p in policies
         if p.period == draft.period
-        and (p.subject_type == "ai_model" or (p.model_alias or None) == alias)
+        and (p.subject_type == "ai_model" or named[p.id] == alias)
     ]
     existing = next((p for p in matching if p.id == draft.policy_id), None)
     if draft.policy_id and (not existing or _version(existing) != draft.version):
@@ -1099,7 +1128,7 @@ def review_budget(
             p
             for p in policies
             if p not in matching
-            and (not alias or not p.model_alias or p.model_alias == alias)
+            and (not alias or not p.model_alias or named[p.id] == alias)
         ]
         result.other_limits = len(others)
         result.limits = [
@@ -1108,7 +1137,7 @@ def review_budget(
                     period=p.period,
                     hard=p.hard_limit_usd,
                     soft=p.soft_limit_usd,
-                    alias=p.model_alias,
+                    alias=named[p.id],
                 )
             )
             for p in sorted(others, key=lambda p: (bool(p.model_alias), str(p.id)))[:5]

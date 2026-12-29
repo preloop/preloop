@@ -24,6 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.models.crud.member_display import member_name
+from preloop.models.crud.model_alias import equivalent_aliases
 from preloop.config import settings
 from preloop.models.crud import (
     crud_user,
@@ -2163,6 +2164,11 @@ class SessionOptimizationService:
             )
             if agent is None:
                 raise HTTPException(status_code=404, detail="Managed agent not found")
+        names = (
+            equivalent_aliases(self.db, account.id, model_alias)
+            if model_alias
+            else [model_alias]
+        )
         existing = [
             policy
             for policy in crud_budget_policy.get_policies_for_subject(
@@ -2171,7 +2177,7 @@ class SessionOptimizationService:
                 subject_type=subject_type,
                 subject_id=subject_id,
             )
-            if policy.period == period and policy.model_alias == model_alias
+            if policy.period == period and policy.model_alias in names
         ]
         if existing:
             policy = existing[0]

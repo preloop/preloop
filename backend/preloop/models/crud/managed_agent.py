@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.model_alias import usage_alias
 from preloop.models.crud.member_display import member_label, members_called
 from preloop.models import models
 from preloop.models.gateway_usage import (
@@ -214,22 +215,27 @@ def _agent_traffic_condition() -> Any:
     return or_(purpose.is_(None), purpose.notin_(sorted(GATEWAY_USAGE_PURPOSES)))
 
 
-def _own_call_columns() -> list[Any]:
+def _own_call_columns(alias: Any) -> list[Any]:
     """Columns of an agent's newest own call, as the model readers use them."""
     return [
         ApiUsage.id.label("own_call_id"),
         ApiUsage.timestamp.label("own_call_at"),
-        ApiUsage.model_alias.label("own_model_alias"),
+        alias.label("own_model_alias"),
         ApiUsage.provider_name.label("own_provider_name"),
     ]
 
 
 def _own_call_lateral(
-    *, account_id: str, principal_type: Any, principal_id: Any, window: list[Any]
+    db: Session,
+    *,
+    account_id: str,
+    principal_type: Any,
+    principal_id: Any,
+    window: list[Any],
 ) -> Any:
     """LATERAL probe for one principal's newest own (non-internal) call."""
     return (
-        select(*_own_call_columns())
+        select(*_own_call_columns(usage_alias(db, account_id)))
         .where(
             ApiUsage.account_id == account_id,
             gateway_action_condition(),
@@ -310,6 +316,7 @@ def _latest_agent_models(
             name="model_principals",
         ).data(unique)
         own_call = _own_call_lateral(
+            db,
             account_id=account_id,
             principal_type=listed.c.principal_type,
             principal_id=listed.c.principal_id,
@@ -351,7 +358,7 @@ def _latest_agent_models(
         # and defer the current JSON purpose check until after base-principal
         # exclusions. Ties at the cutoff still lose to the principal in offer.
         scope = (
-            select(*_own_call_columns(), ApiUsage.meta_data)
+            select(*_own_call_columns(usage_alias(db, account_id)), ApiUsage.meta_data)
             .where(
                 ApiUsage.runtime_session_id == owned.c.owned_session_id,
                 ApiUsage.timestamp
@@ -420,7 +427,7 @@ def _latest_gateway_usage_for_runtime_session(
         return None
     return (
         db.query(
-            ApiUsage.model_alias.label("latest_model_alias"),
+            usage_alias(db, account_id).label("latest_model_alias"),
             ApiUsage.provider_name.label("latest_provider_name"),
             ApiUsage.timestamp.label("last_request_at"),
         )
@@ -446,7 +453,7 @@ def _latest_gateway_usage_for_principal(
     """Return the latest gateway usage row for one durable agent principal."""
     q = db.query(
         _agent_traffic_condition().label("own_call"),
-        ApiUsage.model_alias.label("latest_model_alias"),
+        usage_alias(db, account_id).label("latest_model_alias"),
         ApiUsage.provider_name.label("latest_provider_name"),
         ApiUsage.timestamp.label("last_request_at"),
     ).filter(
@@ -1606,6 +1613,7 @@ def _usage_aggregates_for_principals(
             .lateral("principal_latest_usage")
         )
         own_call = _own_call_lateral(
+            db,
             account_id=account_id,
             principal_type=principal_rows.c.principal_type,
             principal_id=principal_rows.c.principal_id,
@@ -3389,7 +3397,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
                     "estimated_cost"
                 ),
-                func.max(ApiUsage.model_alias).label("latest_model_alias"),
+                func.max(usage_alias(db, account_id)).label("latest_model_alias"),
                 func.max(ApiUsage.provider_name).label("latest_provider_name"),
                 func.max(ApiUsage.timestamp).label("last_request_at"),
             ]
@@ -3506,7 +3514,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 session_latest = (
                     db.query(
                         _agent_traffic_condition().label("own_call"),
-                        ApiUsage.model_alias.label("latest_model_alias"),
+                        usage_alias(db, account_id).label("latest_model_alias"),
                         ApiUsage.provider_name.label("latest_provider_name"),
                         ApiUsage.timestamp.label("last_request_at"),
                     )
@@ -3730,9 +3738,10 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         )
         subscription = ApiUsage.cost_source == "subscription"
 
+        alias = usage_alias(db, account_id)
         q = db.query(
             ApiUsage.ai_model_id,
-            ApiUsage.model_alias,
+            alias.label("model_alias"),
             ApiUsage.provider_name,
             func.count(ApiUsage.id).label("request_count"),
             func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label("prompt_tokens"),
@@ -3798,9 +3807,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             q = q.filter(ApiUsage.timestamp <= end_date)
 
         rows = (
-            q.group_by(
-                ApiUsage.ai_model_id, ApiUsage.model_alias, ApiUsage.provider_name
-            )
+            q.group_by(ApiUsage.ai_model_id, alias, ApiUsage.provider_name)
             .order_by(
                 func.count(ApiUsage.id).desc(), func.sum(ApiUsage.total_tokens).desc()
             )

@@ -20,7 +20,10 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.services.local_model_pricing import uses_local_inference
-from preloop.services.model_runtime_resolver import effective_gateway_alias
+from preloop.services.model_runtime_resolver import (
+    effective_gateway_alias,
+    previous_gateway_aliases,
+)
 
 #: Reasons a classifier model is not usable.
 MODEL_NOT_FOUND = "not_found"
@@ -76,7 +79,7 @@ def resolve_gateway_alias(
 ) -> Optional[models.AIModel]:
     """The model a gateway request for ``alias`` would address.
 
-    An exact alias match wins; otherwise a bare alias matches the first
+    An exact alias match wins, then a name the model had before a rename; otherwise a bare alias matches the first
     model whose alias ends in ``/<alias>``, in the stable order of
     ``crud_ai_model.get_all_for_account`` (account rows first). This mirrors
     the gateway's resolution order without its per-credential authorization,
@@ -97,6 +100,9 @@ def resolve_gateway_alias(
     ]
     for model, model_alias in rows:
         if model_alias == wanted:
+            return model
+    for model, _ in rows:
+        if wanted in previous_gateway_aliases(model):
             return model
     if "/" not in wanted:
         for model, model_alias in rows:
