@@ -37,6 +37,7 @@ import httpx2
 import anyio
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
+from starlette.exceptions import HTTPException
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.server.middleware.dereference import DereferenceRefsMiddleware
@@ -146,6 +147,31 @@ if TYPE_CHECKING:
     from preloop.services.management_tools import ManagementBridge
 
 logger = logging.getLogger(__name__)
+
+
+class _ToolRefusalFilter(logging.Filter):
+    """Log a tool's client-error answer as a warning instead of an error.
+
+    FastMCP reports every exception of a tool as an error, which opens an
+    incident. A 4xx tells the caller what to correct and reaches it as the
+    result of the call. A 5xx and any other exception stay errors.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Lower the level of a 4xx refusal and keep every record."""
+        error = record.exc_info[1] if record.exc_info else None
+        if (
+            record.levelno == logging.ERROR
+            and isinstance(error, HTTPException)
+            and 400 <= error.status_code < 500
+        ):
+            record.levelno = logging.WARNING
+            record.levelname = logging.getLevelName(logging.WARNING)
+        return True
+
+
+# The logger is shared by every server in the process, so it is set up once.
+logging.getLogger("fastmcp.server.server").addFilter(_ToolRefusalFilter())
 
 _CONTENT_BLOCKS: TypeAdapter[list[ContentBlock]] = TypeAdapter(list[ContentBlock])
 
