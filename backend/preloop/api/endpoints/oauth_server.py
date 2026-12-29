@@ -468,6 +468,7 @@ def _issue_opaque_tokens(db, db_code):
 
     crud_oauth_mcp_access_token.create(
         db,
+        family_id=db_code.id,
         token=access_token_str,
         client_id=db_code.client_id,
         user_id=db_code.user_id,
@@ -482,6 +483,7 @@ def _issue_opaque_tokens(db, db_code):
 
     crud_oauth_mcp_refresh_token.create(
         db,
+        family_id=db_code.id,
         token=refresh_token_str,
         client_id=db_code.client_id,
         user_id=db_code.user_id,
@@ -560,7 +562,9 @@ def _handle_refresh_token(
                     return _oauth_error("invalid_grant", "Refresh token expired")
 
                 # Revoke the old refresh token (rotation)
-                crud_oauth_mcp_refresh_token.revoke(db, obj=db_refresh, commit=False)
+                crud_oauth_mcp_refresh_token.revoke(
+                    db, obj=db_refresh, commit=False, rotating=True
+                )
 
                 # Issue new opaque tokens
                 now = int(time.time())
@@ -569,6 +573,7 @@ def _handle_refresh_token(
 
                 crud_oauth_mcp_access_token.create(
                     db,
+                    family_id=db_refresh.family_id or db_refresh.id,
                     token=new_access,
                     client_id=db_refresh.client_id,
                     user_id=db_refresh.user_id,
@@ -583,6 +588,7 @@ def _handle_refresh_token(
 
                 crud_oauth_mcp_refresh_token.create(
                     db,
+                    family_id=db_refresh.family_id or db_refresh.id,
                     token=new_refresh,
                     client_id=db_refresh.client_id,
                     user_id=db_refresh.user_id,

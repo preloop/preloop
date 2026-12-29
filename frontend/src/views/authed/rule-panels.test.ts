@@ -150,6 +150,8 @@ describe('Rules panels in the personal console', () => {
       )
         return ok([]);
       if (key === '/policies/proposals') return ok([]);
+      if (key === '/policies/classifiers/status')
+        return ok({ enabled: true, classifiers: [], local_models: [] });
       if (key === '/policies/sensitive-data/types')
         return ok({
           types: [{ id: 'email', label: 'Email address', builtin: true }],
@@ -785,6 +787,36 @@ describe('Rules panels in the personal console', () => {
         action: 'redact',
         redact_upstream: true,
       });
+    });
+
+    it('limits reversible placeholders to the chosen route', async () => {
+      policyText = stored(HAND_WRITTEN);
+      const { root, form, set, submit } = await open('Add data rule');
+      await set('id', 'private-send');
+      await set('type', 'email');
+      await set('on', 'tool.result');
+      await set('redaction-reach', 'live');
+      await set('restore', 'on');
+      for (const [field, value] of Object.entries({
+        server: 'records',
+        tool: 'send',
+        arguments: 'email,recipients[].email',
+      })) {
+        const input = form.querySelector<HTMLInputElement>(
+          `[name="restore-${field}"]`
+        )!;
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+        await (root.host as RulePanels).updateComplete;
+      }
+      const rules = await submit();
+      expect(rules[1].restore_to).to.deep.equal([
+        {
+          server: 'records',
+          tool: 'send',
+          arguments: ['email', 'recipients[].email'],
+        },
+      ]);
     });
 
     it('shows the stored choice and drops it with the action', async () => {

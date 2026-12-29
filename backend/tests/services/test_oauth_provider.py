@@ -532,6 +532,7 @@ class TestExchangeRefreshToken:
         user_id = uuid4()
         account_id = uuid4()
         db_old_refresh = MagicMock()
+        db_old_refresh.family_id = uuid4()
         db_old_refresh.is_revoked = False
         db_old_refresh.client_id = mock_client.client_id
         db_old_refresh.expires_at = int(time.time()) + 3600
@@ -569,8 +570,10 @@ class TestExchangeRefreshToken:
         assert result.refresh_token == "new_refresh"
         # Old refresh token should be revoked
         mock_rt.revoke.assert_called_once_with(
-            mock_db, obj=db_old_refresh, commit=False
+            mock_db, obj=db_old_refresh, commit=False, rotating=True
         )
+        assert mock_at.create.call_args.kwargs["family_id"] == db_old_refresh.family_id
+        assert mock_rt.create.call_args.kwargs["family_id"] == db_old_refresh.family_id
         mock_at.create.assert_called_once()
         mock_rt.create.assert_called_once()
 

@@ -12,6 +12,7 @@ import logging
 import time
 from typing import Any, Optional
 from urllib.parse import urlencode
+from uuid import UUID
 
 from mcp.server.auth.provider import (
     AuthorizationCode,
@@ -315,6 +316,7 @@ class PreloopOAuthProvider(OAuthProvider):
             # Store access token
             crud_oauth_mcp_access_token.create(
                 db,
+                family_id=db_code.id,
                 token=access_token_str,
                 client_id=client.client_id,
                 user_id=db_code.user_id,
@@ -330,6 +332,7 @@ class PreloopOAuthProvider(OAuthProvider):
             # Store refresh token
             crud_oauth_mcp_refresh_token.create(
                 db,
+                family_id=db_code.id,
                 token=refresh_token_str,
                 client_id=client.client_id,
                 user_id=db_code.user_id,
@@ -438,7 +441,9 @@ class PreloopOAuthProvider(OAuthProvider):
             account_id = db_old_refresh.account_id
 
             # Revoke old refresh token (rotation)
-            crud_oauth_mcp_refresh_token.revoke(db, obj=db_old_refresh, commit=False)
+            crud_oauth_mcp_refresh_token.revoke(
+                db, obj=db_old_refresh, commit=False, rotating=True
+            )
 
             # Generate new tokens
             new_access_token_str = generate_token(32)
@@ -450,6 +455,7 @@ class PreloopOAuthProvider(OAuthProvider):
             # Store new access token
             crud_oauth_mcp_access_token.create(
                 db,
+                family_id=db_old_refresh.family_id or db_old_refresh.id,
                 token=new_access_token_str,
                 client_id=client.client_id,
                 user_id=user_id,
@@ -464,6 +470,7 @@ class PreloopOAuthProvider(OAuthProvider):
             # Store new refresh token
             crud_oauth_mcp_refresh_token.create(
                 db,
+                family_id=db_old_refresh.family_id or db_old_refresh.id,
                 token=new_refresh_token_str,
                 client_id=client.client_id,
                 user_id=user_id,
@@ -593,6 +600,8 @@ class PreloopOAuthProvider(OAuthProvider):
                 )
                 if db_access:
                     crud_oauth_mcp_access_token.revoke(db, obj=db_access)
+                    if isinstance(db_access.family_id, UUID):
+                        return
                     # Also revoke associated refresh tokens
                     crud_oauth_mcp_refresh_token.revoke_by_user_and_client(
                         db, user_id=db_access.user_id, client_id=db_access.client_id
@@ -603,6 +612,8 @@ class PreloopOAuthProvider(OAuthProvider):
                 )
                 if db_refresh:
                     crud_oauth_mcp_refresh_token.revoke(db, obj=db_refresh)
+                    if isinstance(db_refresh.family_id, UUID):
+                        return
                     # Also revoke associated access tokens
                     crud_oauth_mcp_access_token.revoke_by_user_and_client(
                         db, user_id=db_refresh.user_id, client_id=db_refresh.client_id

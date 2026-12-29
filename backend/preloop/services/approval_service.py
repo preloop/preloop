@@ -1294,6 +1294,14 @@ class ApprovalService:
                     "previous_expired_request_id": str(previous),
                 }
                 approval_request.rule_context = rule_context
+        if (rule_context or {}).get("restoration_binding"):
+            from preloop.services.sensitive_data.placeholders import hold_for_approval
+
+            await self.db.run_sync(
+                lambda session: hold_for_approval(
+                    session, caller, approval_request, tool_args
+                )
+            )
         self.db.add(approval_request)
         if registry_entry_id is not None:
             from preloop.models.crud.tool_registry import attach_approval

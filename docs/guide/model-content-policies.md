@@ -233,6 +233,15 @@ sensitive_data:
 - Audit rows carry the rule id, target, types found, argument paths and a
   SHA-256 of the scanned text. With no rule in scope no detector runs.
 
+A live tool result redact rule can set [`restore_to` for specific tool
+arguments](sensitive-data.md#actions-and-upstream-behavior). The agent sees
+a stable placeholder for an email address or phone number. Only an allowed
+tool argument can receive the original after checks and any required approval.
+The same OAuth sign-in or credential can reuse a handle across connections
+for one hour by default. A trusted session or flow narrows that scope.
+Set `sensitive_data.placeholder_ttl_seconds` for a lifetime up to 24 hours.
+Model traffic never creates or restores these placeholders.
+
 ### Tool metadata and argument predicates
 
 For server allowlists, write-tool patterns and bulk-export checks, a

@@ -1074,7 +1074,13 @@ async def expire_stale_approvals() -> int:
         """Run the synchronous sweep with its own session."""
         db = next(get_db_session())
         try:
-            return crud_approval_request.expire_stale_pending(db)
+            from time import time
+
+            from preloop.models.crud import placeholders
+
+            expired = crud_approval_request.expire_stale_pending(db)
+            placeholders.purge(db, now=time())
+            return expired
         finally:
             db.close()
 

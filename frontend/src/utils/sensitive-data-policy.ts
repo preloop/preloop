@@ -8,6 +8,12 @@
  */
 import { Document, isScalar, parseDocument, visit } from 'yaml';
 
+export interface RestoreDestination {
+  server: string;
+  tool: string;
+  arguments: string[];
+}
+
 export type TypeAction = 'notify' | 'redact' | 'deny';
 export type ScopeMode = 'all' | 'agents' | 'targets';
 export type SensitiveTarget =
@@ -153,6 +159,7 @@ export interface SensitiveDataForm {
   on: SensitiveTarget[];
   /** `redact_upstream` of the console's redact rule. */
   redactLive: boolean;
+  restoreTo: RestoreDestination[];
   referenceOnly: ReferenceOnlyForm[];
   classifiers: ClassifierForm[];
 }
@@ -197,6 +204,7 @@ export function emptyForm(): SensitiveDataForm {
     scope: { agents: [], tools: [], servers: [] },
     on: [...ALL_TARGETS],
     redactLive: false,
+    restoreTo: [],
     referenceOnly: [],
     classifiers: [],
   };
@@ -259,7 +267,11 @@ export function blockToForm(block: unknown): SensitiveDataForm {
     );
     if (!rule || rule.enabled === false) continue;
     shared = shared ?? rule;
-    if (action === 'redact') form.redactLive = rule.redact_upstream === true;
+    if (action === 'redact') {
+      form.redactLive = rule.redact_upstream === true;
+      if (Array.isArray(rule.restore_to))
+        form.restoreTo = clone(rule.restore_to);
+    }
     for (const type of strings(rule.types)) {
       if (!(type in form.types)) form.types[type] = action;
     }
@@ -465,6 +477,14 @@ export function formToBlock(
     } else if (action !== 'redact' || rule.redact_upstream) {
       delete rule.redact_upstream;
     }
+    if (
+      rule.redact_upstream &&
+      form.on.includes('tool.result') &&
+      types.some((t) => t === 'email' || t === 'phone') &&
+      form.restoreTo.length
+    ) {
+      rule.restore_to = clone(form.restoreTo);
+    } else delete rule.restore_to;
     consoleRules.push(rule);
   }
   const rules = [...consoleRules, ...kept];
@@ -602,6 +622,20 @@ export function formErrors(
 ): Record<string, string> {
   const reserved = new Set(builtinIds);
   const errors: Record<string, string> = {};
+  if (
+    form.redactLive &&
+    form.on.includes('tool.result') &&
+    [form.types.email, form.types.phone].includes('redact') &&
+    form.restoreTo.some(
+      (r) =>
+        !r.tool.trim() ||
+        !r.server.trim() ||
+        !r.arguments.length ||
+        r.arguments.some((a) => !a.trim())
+    )
+  ) {
+    errors.restore = 'Enter a server, tool and argument for each destination.';
+  }
   form.referenceOnly.forEach((entry, index) => {
     if (!entry.id.trim()) {
       errors[`ref-${index}-id`] = 'Give this entry a name.';
@@ -765,6 +799,16 @@ export function summarize(
         )}.`
       );
       if (form.redactLive && canRedactLive(form.on)) {
+        if (
+          form.on.includes('tool.result') &&
+          types.some((t) => t === 'email' || t === 'phone')
+        ) {
+          for (const route of form.restoreTo) {
+            sentences.push(
+              `Restore matching placeholders for ${route.server} / ${route.tool} in ${route.arguments.join(', ')}.`
+            );
+          }
+        }
         const who = receivers(form.on);
         sentences.push(
           `${capitalize(who)} ${

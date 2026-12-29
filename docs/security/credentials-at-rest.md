@@ -292,6 +292,10 @@ tracked as follow-up work.
 | `tag_key_policy.key` | Not a secret: identifier, dedupe or lookup key | `20260928_share_tag_rule` |
 | `telemetry_ingest_dedup.dedup_key` | Not a secret: identifier, dedupe or lookup key | `20261010_otlp_telemetry_ingest` |
 | `telemetry_metric_series.series_key` | Not a secret: identifier, dedupe or lookup key | `20261010_otlp_telemetry_ingest` |
+| `tool_placeholder.api_key_id` | Foreign key identifying the issuing API credential | `20270318_tool_placeholder` |
+| `tool_placeholder.token` | Random 128-bit handle, usable only within the authenticated scope and allowed paths | `20270318_tool_placeholder` |
+| `tool_placeholder.fingerprint` | Purpose-separated HMAC of the scope, type and value | `20270318_tool_placeholder` |
+| `tool_placeholder.ciphertext` | Encrypted before insertion with the credential Fernet key | `20270318_tool_placeholder` |
 | `tracker.api_key` | Sealed (`EncryptedText`); legacy column, new writes use `credentials_secret_id` | `20261119_credentials_at_rest` |
 | `tracker.credentials_secret_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260712_tracker_credentials_secret` |
 | `tracker.webhook_secret_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260712_tracker_credentials_secret` |

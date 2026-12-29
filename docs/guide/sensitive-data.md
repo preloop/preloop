@@ -142,6 +142,92 @@ choice for the action **Hide values**. The choice covers every direction the rul
 checks. To hide values from the agent but not from the tool, use two rules with
 different directions.
 
+**Example of sending mail with a hidden address.** On **Sensitive data**,
+select email addresses, live redaction and tool results. Select **Use
+reversible placeholders** and enter the server, tool and argument paths.
+The same option in a policy file or the policy API is `restore_to`. Omit it
+for ordinary, irreversible redaction.
+
+For an account with the `records` server and the `send` tool, this rule hides
+email addresses across tools and allows delivery only in `send.email`.
+[Download the example](examples/sensitive-data/private-delivery.yaml).
+
+```yaml
+version: "1.0"
+metadata:
+  name: Private delivery
+sensitive_data:
+  placeholder_ttl_seconds: 7200
+  rules:
+    - id: private-delivery
+      "on": [tool.result, tool.args, model.request, model.response]
+      types: [email]
+      action: redact
+      redact_upstream: true
+      restore_to:
+        - server: records
+          tool: send
+          arguments: [email]
+```
+
+A lookup returns `{"email":"[email_…]"}` to the agent. The suffix is random.
+The agent copies the whole placeholder into `send`. After policy checks and
+any required approval, the tool gets the address in `email`. The same
+placeholder in `body` or a note stays visible as text. A literal address
+supplied by the agent still gets redacted. Model response redaction applies
+to stored copies only.
+
+- Use the exact server and exposed tool names and comma-separated paths in
+  the form. Use `recipients[].email` for an array of objects or `emails[]` for
+  strings. Each destination must be a declared string with an email or
+  telephone format (`email`, `phone`, `tel`) or a narrow name such as `email`,
+  `recipient_email` or `phone_number`. A generic `to` needs a format. REST
+  services support paths inside the request body, such as `body.email`
+  or `body[]` for an array of formatted strings. A nullable string also works.
+  Builtins, URL parameters and headers cannot receive originals.
+- Only `email` and `phone` have supported destination types. Other detectors
+  keep irreversible redaction. Classifiers describe segments and cannot
+  issue handles. Use an explicit type list. An error result or a
+  reference-only lookup cannot issue a handle.
+- The default lifetime is one hour from first issue. Set
+  `sensitive_data.placeholder_ttl_seconds` to an integer from 1 to 86400.
+  The example allows two hours. Repeated lookups reuse the handle across
+  gateway processes and restarts without resetting the clock. Each scope
+  can hold 8,192 mappings and each account 32,768. New values get ordinary
+  redaction at either limit or if the store is unavailable.
+- The account and authenticated caller must match. A known runtime session
+  or flow execution further narrows access. Otherwise a plain API key or
+  managed agent credential has its own scope. OAuth binds the member and
+  client to one sign-in across token refreshes. Two conversations using
+  the same sign-in share a scope because the gateway has no trustworthy
+  conversation identifier. Each handle contains 128 random bits, so another
+  conversation cannot feasibly guess it. A copied handle can be reused
+  within that scope, subject to all the same checks. Use separate sign-ins
+  or credentials for isolation. A client-supplied header proves nothing.
+  Unidentified callers get ordinary redaction.
+- All live rules covering a result must agree on delivery. Independent
+  lookups can grant more destinations for that value. The gateway checks
+  the issuing rules and destination again before sending. Editing a
+  description or a rule for another tool leaves delivery intact. A change
+  affecting the lookup, detector settings or an in-flight destination can
+  require another lookup. A removed destination, unknown handle or expired
+  mapping is refused.
+- A pending approval reserves the mapping for that call until the approval
+  deadline. Other calls still lose access at the original expiry. Revoking
+  the credential or sign-in invalidates delivery, even with approval.
+- The gateway checks the real value against sensitive data and access rules.
+  Review shows the type and destination. The placeholder stays in the
+  approval and the original cannot be revealed from it. An injected prompt
+  can still request delivery to an allowed tool. Restrict its permissions
+  and require approval for sensitive sends. The receiving service can
+  retain what it receives.
+
+Preloop encrypts these temporary values with the credential encryption
+key. They never enter search or exports. The approval cleanup job deletes
+expired mappings. Backups can contain short-lived ciphertext until those
+backups age out. Record retention and legal holds cover the redacted
+records and do not extend the mappings.
+
 The rule key `on` works with and without quotes in policy YAML.
 
 Tool rules use `scope.tools` (client-visible names), `scope.servers` (MCP server

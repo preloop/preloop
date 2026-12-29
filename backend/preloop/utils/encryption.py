@@ -56,6 +56,15 @@ def _get_encryption_key() -> str:
     )
 
 
+def placeholder_fingerprint_key() -> bytes:
+    """Separate private result lookups from other credential fingerprints."""
+    return hmac.digest(
+        base64.urlsafe_b64decode(_get_encryption_key()),
+        b"preloop/tool-result-placeholder/v1",
+        "sha256",
+    )
+
+
 def credential_fingerprint_key() -> bytes:
     """Derive a domain-separated HMAC key from the deployment encryption key."""
     return hmac.digest(

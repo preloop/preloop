@@ -97,6 +97,7 @@ class CodeEntry:
     upstream: str
     version_field: str | None = None
     identity_revision: str | None = None
+    restorations: tuple[str, ...] = ()
     read_schema: str | None = None
 
     @property
