@@ -108,6 +108,24 @@ describe('ToolListItem – justification settings', () => {
   // Tests
   // ---------------------------------------------------------------------------
 
+  it('puts the server block before the account default', async () => {
+    const tool = {
+      ...baseTool,
+      source: 'mcp',
+      gateway_block: 'Server Read-only blocks POST requests.',
+    };
+    const item = await fixture<ToolListItem>(
+      html`<tool-list-item
+        .tool=${tool}
+        expanded
+        mcpDefault="allow"
+      ></tool-list-item>`
+    );
+    expect(item.shadowRoot!.textContent).to.include(tool.gateway_block);
+    const ladder = item.shadowRoot!.querySelector('tool-rule-ladder')!;
+    expect(ladder.shadowRoot!.textContent).to.include(tool.gateway_block);
+  });
+
   it('opens justification dialog with current mode populated', async () => {
     stubApi();
     const el = await createItem({ justification_mode: 'required' });

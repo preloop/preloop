@@ -6,6 +6,7 @@ from uuid import UUID
 
 from sqlalchemy import (
     String,
+    column,
     and_,
     case,
     cast,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     tuple_,
     update,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
@@ -207,6 +209,82 @@ def _effect(row: dict[str, Any]) -> tuple[str, str | None]:
     ), None
 
 
+def _include_callers(
+    db: Session,
+    user: models.User,
+    query: Any,
+    callers: dict[tuple[str, str], list[dict[str, Any]]],
+    routing: bool,
+) -> tuple[Any, dict[str, Any]]:
+    """Project authorized overrides into the same seek order as general rules.
+
+    A caller rule may exist without a configuration. Resolve MCP names against
+    visible, unshadowed routes and keep each caller out of copy groups.
+    """
+    names = [name for kind, name in callers if kind == "mcp"]
+    routes_by_name = {}
+    if names:
+        _, routes_ = tool_inventory._routes(db, user, None, False)
+        t = routes_.c
+        routes_by_name = {
+            row.name: row
+            for row in db.execute(
+                select(
+                    t.name, t.source_id, t.source_name, t.config_id, t.is_enabled
+                ).where(t.name.in_(names), ~t.shared, ~t.shadowed)
+            )
+        }
+    flows = (
+        {str(w.id): w.name for w in workflows(db, user.account_id)} if routing else {}
+    )
+    records = []
+    subjects = {}
+    for (kind, name), entries in callers.items():
+        tool = routes_by_name.get(name) if kind == "mcp" else None
+        if kind == "mcp" and not tool:
+            continue
+        for rule in entries:
+            key = str(rule["id"])
+            subjects[key] = rule["caller"]
+            route = str(rule.get("approval_workflow_id"))
+            records.append(
+                dict(
+                    id=key,
+                    name=rule.get("description") or name,
+                    action=rule["action"],
+                    priority=rule.get("priority") or 0,
+                    is_enabled=rule["is_enabled"],
+                    tool_default=False,
+                    tool_name=name,
+                    tool_source=kind,
+                    mcp_server_id=str(tool.source_id) if tool else None,
+                    config_id=str(tool.config_id) if tool and tool.config_id else None,
+                    source=tool.source_name if tool else kind,
+                    copy_key="caller/" + key,
+                    tool_enabled=tool.is_enabled if tool else True,
+                    pinned=False,
+                    tool_has_rules=True,
+                    answered_first=False,
+                    workflow=flows.get(route),
+                    workflow_id=route if route in flows else None,
+                    workflow_source="rule" if route in flows else None,
+                    condition=rule.get("condition_expression"),
+                    caller_label=rule["caller"]["label"],
+                )
+            )
+    if records:
+        # One typed parameter regardless of the number of callers or tools.
+        records_table = (
+            func.jsonb_to_recordset(literal(records, type_=JSONB))
+            .table_valued(
+                *(column(field.key, field.type) for field in query.selected_columns)
+            )
+            .render_derived(with_types=True)
+        )
+        query = query.union_all(select(records_table))
+    return query, subjects
+
+
 def rule_index(
     db: Session,
     user: models.User,
@@ -221,6 +299,7 @@ def rule_index(
     sort: str = "name",
     cursor: str | None = None,
     limit: int = 50,
+    callers: dict[tuple[str, str], list[dict[str, Any]]] | None = None,
     cases: bool = False,
     routing: bool = False,
     grouped: bool = False,
@@ -235,21 +314,29 @@ def rule_index(
     ``grouped`` answers one row for the identical rules of several tools, with
     ``copies`` and ``copies_on``. ``copies_of`` lists those rules one by one.
     """
-    c, r, s = models.ToolConfiguration, models.ToolAccessRule, models.MCPServer
-    w = models.ApprovalWorkflow
-    server = func.coalesce(s.name, c.tool_source)
-    query = _visible_rules(db, user, routing=routing, include_pins=True)
+    r = models.ToolAccessRule
+    base = _visible_rules(db, user, routing=routing, include_pins=True).add_columns(
+        r.condition_expression.label("condition"),
+        literal(None, String).label("caller_label"),
+    )
+    subjects = {}
+    if callers:
+        base, subjects = _include_callers(db, user, base, callers, routing)
+    all_rows = base.subquery()
+    fields = all_rows.c
+    query = select(all_rows)
     filters = []
     if q:
         filters.append(
             or_(
                 *(
-                    column.icontains(q, autoescape=True)
-                    for column in (
-                        c.tool_name,
-                        r.description,
-                        server,
-                        r.condition_expression,
+                    field.icontains(q, autoescape=True)
+                    for field in (
+                        fields.tool_name,
+                        fields.name,
+                        fields.source,
+                        fields.condition,
+                        fields.caller_label,
                     )
                 )
             )
@@ -257,47 +344,46 @@ def rule_index(
     if scope:
         filters.append(
             or_(
-                c.id.cast(String) == scope,
-                c.tool_name == scope,
-                r.id.cast(String) == scope,
-                c.managed_agent_id.cast(String) == scope,
+                fields.config_id.cast(String) == scope,
+                fields.tool_name == scope,
+                fields.id.cast(String) == scope,
+                fields.managed_agent_id.cast(String) == scope,
             )
         )
     if source:
         filters.append(
-            or_(c.tool_source == source, c.mcp_server_id.cast(String) == source)
+            or_(
+                fields.tool_source == source,
+                fields.mcp_server_id.cast(String) == source,
+            )
         )
     if state:
-        filters.append(func.coalesce(r.is_enabled, c.is_enabled).is_(state == "on"))
+        filters.append(fields.is_enabled.is_(state == "on"))
     if action:
-        filters.append(func.coalesce(r.action, "require_approval") == action)
+        filters.append(fields.action == action)
     if workflow and routing:
         filters.append(
             or_(
-                w.name.icontains(workflow, autoescape=True),
-                w.id.cast(String) == workflow,
+                fields.workflow.icontains(workflow, autoescape=True),
+                fields.workflow_id.cast(String) == workflow,
             )
         )
     if copies_of:
-        every = query.subquery()
         filters.append(
-            func.coalesce(r.id, c.id).in_(
-                select(every.c.id).where(
-                    every.c.copy_key
-                    == select(every.c.copy_key)
-                    .where(every.c.id == copies_of)
-                    .scalar_subquery()
-                )
-            )
+            fields.copy_key
+            == select(fields.copy_key)
+            .where(fields.id == copies_of)
+            .correlate(None)
+            .scalar_subquery()
         )
-    left_out = [*filters, r.id.is_(None)]
+    left_out = [*filters, fields.tool_default]
     if defaults is not None:
-        filters.append(r.id.is_(None) if defaults else r.id.is_not(None))
+        filters.append(fields.tool_default.is_(defaults))
     filtered = query.where(*filters)
     if count:
         every = query
         if defaults is not None:
-            every = every.where(r.id.is_(None) if defaults else r.id.is_not(None))
+            every = every.where(fields.tool_default.is_(defaults))
         total = db.scalar(select(func.count()).select_from(every.subquery()))
         matches = filtered.subquery()
         result = {
@@ -397,6 +483,9 @@ def rule_index(
         for row in result["items"]:
             row["case"] = latest.get(row["copy_key"] if grouped else str(row["id"]))
     for row in result["items"]:
+        row.pop("condition")
+        if row.pop("caller_label") is not None:
+            row["caller"] = subjects[str(row["id"])]
         # Several tools can meet different ends; their own rows say which.
         if row.get("copies", 1) == 1:
             row["effect"], row["effect_reason"] = _effect(row)

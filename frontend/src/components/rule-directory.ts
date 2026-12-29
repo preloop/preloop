@@ -85,6 +85,7 @@ interface Entry extends Tool, Destination {
   tool_source?: string;
   mcp_server_id?: string;
   tool_default?: boolean;
+  caller?: { kind: 'member' | 'client' | 'agent'; label: string };
   source: string;
   action: Action;
   priority: number;
@@ -1246,7 +1247,7 @@ export class RuleDirectory extends LitElement {
     if (this.workflows) return this.workflowRow(row);
     if (this.native) return this.nativeRow(row);
     if ((row.copies ?? 1) > 1) return this.copiesRow(row);
-    const advanced = row.tool_default || this.proposing;
+    const advanced = row.tool_default || this.proposing || row.caller;
     const params = new URLSearchParams({
       back: location.pathname + location.search,
     });
@@ -1271,11 +1272,13 @@ export class RuleDirectory extends LitElement {
           : row.source;
     return {
       id: row.id,
-      name: row.tool_default
-        ? label
-        : row.name === row.tool_name
+      name: row.caller
+        ? `Only ${row.caller.label} · ${row.caller.kind} · ${row.name === row.tool_name ? label : row.name}`
+        : row.tool_default
           ? label
-          : row.name,
+          : row.name === row.tool_name
+            ? label
+            : row.name,
       href:
         this.proposing || this.manage
           ? href

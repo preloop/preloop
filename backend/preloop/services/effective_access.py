@@ -694,6 +694,22 @@ def open_policy_stage(
     return Stage("policy", "Policy", "unknown", detail), None
 
 
+def rest_restriction(
+    published: dict[str, tuple[bool, str]] | None, tool_name: str
+) -> str | None:
+    """Explain a REST refusal before showing a rule result."""
+    from preloop.models.schemas.rest_api import is_read
+
+    if published is not None:
+        operation = published.get(tool_name)
+        if not operation:
+            return "This operation is no longer published by the service."
+        read_only, method = operation
+        if read_only and not is_read(method):
+            return f"Server Read-only blocks {method} requests."
+    return None
+
+
 def preview_access(
     db: Session,
     *,
@@ -837,7 +853,15 @@ def preview_access(
         and tool_sets.get_set(db, account_id, proposal.tool_set_id) is None
     ):
         raise PreviewNotFoundError("Tool set not found")
+    from preloop.services.kill_switch import tools_halted
+
     stages = [membership]
+    if read_once(reads, ("halt",), lambda: tools_halted(db, account_id)):
+        stages.append(
+            Stage(
+                "halt", "Emergency stop", "block", "Emergency stop blocks tool calls."
+            )
+        )
     unknowns: list[str] = []
 
     server: models.MCPServer | None = None
@@ -860,21 +884,41 @@ def preview_access(
             stages.append(
                 Stage("tool", "Connection", "block", f"Server is {server.status}")
             )
-        elif not read_once(
-            reads,
-            ("tool", server_id, tool_name),
-            lambda: (
-                crud_mcp_tool.get_by_server_and_name(
+        else:
+
+            def available() -> bool:
+                """A shadowed tool cannot receive a call by this name."""
+                tool = crud_mcp_tool.get_by_server_and_name(
                     db, server_id=server_id, name=tool_name
                 )
-                is not None
-            ),
-        ):
-            stages.append(
-                Stage("tool", "Tool", "block", "Not in the discovered inventory")
-            )
-        else:
-            stages.append(Stage("tool", "Tool", "pass", f"Discovered on {server.name}"))
+                return bool(tool and not tool.shadowed)
+
+            if not read_once(reads, ("tool", server_id, tool_name), available):
+                stages.append(
+                    Stage(
+                        "tool",
+                        "Tool",
+                        "block",
+                        "Not in the discovered inventory or shadowed by another tool",
+                    )
+                )
+            else:
+                stages.append(
+                    Stage("tool", "Tool", "pass", f"Discovered on {server.name}")
+                )
+            if server.transport == "rest-api":
+                from preloop.models.crud import crud_rest_api
+
+                methods = read_once(
+                    reads,
+                    ("rest", server_id),
+                    lambda: crud_rest_api.published_methods(
+                        db, server_ids=[server_id]
+                    ).get(server_id, {}),
+                )
+                refusal = rest_restriction(methods, tool_name)
+                if refusal:
+                    stages.append(Stage("rest", "REST service", "block", refusal))
 
     sources = (
         invitee_sources
@@ -1082,13 +1126,6 @@ def preview_access(
         credential["preloop"] = (
             "Issued tool-call key" if issued_key else "Proposed tool-call key"
         )
-    if draft_scope == "key" or issued_key or inspection is not None:
-        from preloop.services.kill_switch import tools_halted
-
-        if tools_halted(db, account_id):
-            stages.append(
-                Stage("halt", "Emergency stop", "block", "Tool calls are stopped")
-            )
     if server is not None:
         if agent_overlay and server.id in agent_overlay.service_servers:
             stage = Stage(

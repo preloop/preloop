@@ -68,6 +68,7 @@ export class ToolRuleLadder extends LitElement {
   }
   private get fallback(): [string, string] {
     const t = this.tool;
+    if (t.gateway_block) return ['Blocked', t.gateway_block];
     if (t.missing_tool || t.shadowed || t.is_supported === false)
       return ['Unavailable', 'Tool availability'];
     if (this.sharedServer && !this.previewId && t.source === 'mcp')
@@ -248,7 +249,7 @@ export class ToolRuleLadder extends LitElement {
     const [action, source] = this.fallback;
     return html`<header>
         <b>${this.previewId ? 'Place in the ladder' : 'Decision ladder'}</b
-        ><small>First match wins</small>
+        ><small>${this.tool.gateway_block || 'First match wins'}</small>
       </header>
       <ol aria-label="Rule order">
         ${repeat(

@@ -201,6 +201,9 @@ def rule_index(
             sort=sort,
             cursor=cursor,
             limit=limit,
+            callers=caller_rules(db, current_user, account_for(db, current_user))
+            if not defaults and not copies_of
+            else {},
             cases=approvals,
             routing=approvals,
             grouped=grouped,

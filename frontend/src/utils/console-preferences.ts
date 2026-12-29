@@ -157,6 +157,32 @@ let agentPage: { path: string; href: string } | undefined;
 /** Going back to New at the address this person left it from. */
 let returning = false;
 let comparison = consumeClassicComparison();
+const visitKey = 'preloop.classic.visit';
+let classicScope: string | null = null;
+try {
+  classicScope = sessionStorage.getItem(visitKey);
+} catch {
+  // A visit still works in memory when storage is disabled.
+}
+
+function rememberVisit(scope: string | null): void {
+  classicScope = scope;
+  try {
+    if (scope) sessionStorage.setItem(visitKey, scope);
+    else sessionStorage.removeItem(visitKey);
+  } catch {
+    // Stay in this document only.
+  }
+}
+
+export function visitingClassic(): boolean {
+  return (
+    !!classicScope &&
+    preferences.scope === classicScope &&
+    preferences.new_console === true &&
+    !preferences.impersonating
+  );
+}
 /** Tests only: a choice that a mounted shell's own read cannot overwrite. */
 let testChoice: boolean | null = null;
 
@@ -191,6 +217,7 @@ export function getConsolePreferences(): Readonly<ConsolePreferences> {
 }
 
 export function isNewConsole(): boolean {
+  if (visitingClassic()) return false;
   if (testChoice !== null) return testChoice;
   return !comparison && framesReady && preferences.new_console === true;
 }
@@ -573,6 +600,7 @@ function rememberedFrame(): FrameHint | undefined {
       hint?.owner !== frameOwner.id ||
       hint.account !== frameOwner.account ||
       hint.new !== true ||
+      hint.scope === classicScope ||
       typeof hint.scope !== 'string' ||
       !hint.scope.trim()
     )
@@ -766,6 +794,11 @@ export function loadConsolePreferences(
         else reset('preferences');
         return;
       }
+      if (
+        classicScope &&
+        (data.scope !== classicScope || !data.new_console || data.impersonating)
+      )
+        rememberVisit(null);
       // Remember the first scope even across an unavailable preference read.
       if (comparison) {
         comparison.scope ??= data.scope;
@@ -1257,7 +1290,10 @@ async function replaceRoute(to: string, signal: AbortSignal): Promise<boolean> {
 }
 
 /** Shared pages never navigate. The router runs a departing page's draft guard. */
-export async function setNewConsole(on: boolean): Promise<boolean> {
+export async function setNewConsole(
+  on: boolean,
+  visit = false
+): Promise<boolean> {
   if (consoleSwitchState() !== 'ready' || on === isNewConsole()) return false;
   const { signal } = identity;
   const from = normalizePath(location.pathname);
@@ -1285,7 +1321,12 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
     try {
       if (!on && preferences.revision !== revision)
         throw new Error('Confirm the current view.');
-      await updateConsolePreferences({ new_console: on });
+      if ((!on && visit) || (on && visitingClassic())) {
+        rememberVisit(on ? null : preferences.scope);
+        notify();
+      } else {
+        await updateConsolePreferences({ new_console: on });
+      }
     } catch (error) {
       if (agent && location.pathname === from)
         history.replaceState(history.state, '', here);
@@ -1323,6 +1364,7 @@ window.addEventListener('auth-change', (event) => {
   // A token refresh is the same person: keep the frame and the snapshot.
   if (isTokenRefresh(event)) return;
   comparison = undefined;
+  rememberVisit(null);
   boot = undefined;
   frameOwner = undefined;
   // Signing out leaves nothing on this browser for the next person.
@@ -1377,6 +1419,7 @@ export function setNewConsoleForTest(on: boolean): void {
 
 /** Tests only: back to the signed-out default (old frame, nothing loaded). */
 export function resetConsolePreferencesForTest(): void {
+  rememberVisit(null);
   testChoice = null;
   boot = undefined;
   frameOwner = undefined;
