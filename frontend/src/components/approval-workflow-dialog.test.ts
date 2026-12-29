@@ -355,6 +355,37 @@ describe('ApprovalWorkflowDialog', () => {
       dms: true,
     });
   });
+  it('removes the saved webhook when a route moves to the Slack bot', async () => {
+    const el = await fixture<ApprovalWorkflowDialog>(
+      html`<approval-workflow-dialog
+        .policy=${{
+          id: 'route-1',
+          name: 'Reviews',
+          approval_type: 'slack',
+          approval_config: { webhook_url: '••••••••' },
+        }}
+      ></approval-workflow-dialog>`
+    );
+    await el.updateComplete;
+    Object.assign(el as any, {
+      open: true,
+      _name: 'Reviews',
+      _approvalType: 'slack_bot',
+      _slackConnections: [
+        { id: 'workspace', provider: 'slack', enabled: true },
+      ],
+      _slackId: 'workspace',
+      _slackDms: true,
+    });
+    await (el as any)._handleSave();
+    const call = fetchStub
+      .getCalls()
+      .find(({ args }) => args[1]?.method === 'PUT');
+    // Leaving the key out would keep the saved address.
+    expect(JSON.parse(call!.args[1].body).approval_config).to.deep.equal({
+      webhook_url: null,
+    });
+  });
   it('submits webhook_url for Slack approval routes', async () => {
     fetchStub.callsFake(
       async (input: RequestInfo | URL, init?: RequestInit) => {

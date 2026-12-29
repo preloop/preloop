@@ -340,4 +340,4 @@ def test_workflow_response_hides_the_stored_secret():
     assert "whsec_abcdWXYZ" not in str(dumped)
     assert dumped["webhook_secret"] is None
     assert dumped["webhook_secret_hint"] == "WXYZ"
-    assert dumped["approval_config"] == {"webhook_url": HOOK}
+    assert dumped["approval_config"] == {"webhook_url": "••••••••"}

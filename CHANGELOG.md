@@ -812,11 +812,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Session list on accounts with many receipts.** On an account that has a
-  built-in agent, every read of `GET /api/v1/runtime-sessions` went through all
-  the account's receipts four times to leave out that agent's own sessions, and
-  could reach the statement timeout. It now starts from the agent's few runs.
-  The same sessions are listed. Apply the `run_principal_idx` migration.
+- **A question reaches a person once.** With a tool set bound to the key, a
+  route or a rule that requires approval on `ask_user` or `request_approval`
+  first asked whether the agent may ask, then asked. The person now gets only
+  the question. Deny rules still refuse it.
 
 - **Flow lifecycle stream: no silent gaps after a burst.** When a burst of large
   updates fills the buffer of `/api/v1/ws/flows/{flow_id}/lifecycle`, the viewer
@@ -826,6 +825,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **MCP tool refusals no longer open incidents.** A tool that answers its caller
   with a 4xx status is logged as a warning. The caller gets the same text, and a
   5xx or an unexpected exception is still reported as an error.
+
+- **Session list on accounts with many receipts.** On an account that has a
+  built-in agent, every read of `GET /api/v1/runtime-sessions` went through all
+  the account's receipts four times to leave out that agent's own sessions, and
+  could reach the statement timeout. It now starts from the agent's few runs.
+  The same sessions are listed. Apply the `run_principal_idx` migration.
 
 - Connecting an app shows example calls and Test a call only when a tool set applies.
 
@@ -1668,6 +1673,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sets the session length (`session_max_age_seconds`).
 
 ### Security
+
+- **Approval route credentials are write-only.** Webhook URLs, tokens and other
+  credentials in `channel_configs` and `approval_config` are shown as
+  `••••••••` in the API, the console, policy exports and the CLI. An update that
+  omits a value or sends the placeholder back keeps it, and `null` removes it.
 
 - Error reports no longer contain sign-ins. Session tokens, API keys, gateway and
   flow tokens, and the values of `Authorization`, `Cookie` and `X-*` credential

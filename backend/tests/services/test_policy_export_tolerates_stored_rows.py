@@ -222,7 +222,10 @@ def test_slack_webhook_snapshot_can_restore_a_deleted_workflow(
 ) -> None:
     """Snapshot data retains the destination while public representations hide it."""
     from preloop.models.schemas.mcp_server import redact_snapshot_credentials
-    from preloop.models.schemas.webhook_urls import MASKED_WEBHOOK, workflow_urls
+    from preloop.models.schemas.route_credentials import (
+        MASKED_CREDENTIAL,
+        merge_channel_configs,
+    )
 
     url = "https://hooks.slack.com/services/TEXAMPLE/BEXAMPLE/sample"
     channels = {"slack": {"webhook_url": url}}
@@ -234,11 +237,11 @@ def test_slack_webhook_snapshot_can_restore_a_deleted_workflow(
         exclude_none=True, mode="json"
     )
     public = redact_snapshot_credentials(snapshot)
-    masked = {"slack": {"webhook_url": MASKED_WEBHOOK}}
+    masked = {"slack": {"webhook_url": MASKED_CREDENTIAL}}
     assert public["approval_workflows"][0]["channel_configs"] == masked
     assert (
         export_current_policy(db, account).approval_workflows[0].channel_configs
         == masked
     )
     saved = snapshot["approval_workflows"][0]["channel_configs"]
-    assert workflow_urls(saved, channels=True, writing=True) == channels
+    assert merge_channel_configs(saved) == channels

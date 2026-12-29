@@ -1120,10 +1120,11 @@ export class ToolCard extends LitElement {
       }
 
       // Build approval config
-      const approvalConfig: any = {};
-      if (this.newPolicyWebhookUrl) {
-        approvalConfig.webhook_url = this.newPolicyWebhookUrl;
-      }
+      // A saved credential stays until null removes it.
+      const approvalConfig =
+        this.newPolicyWebhookUrl || this.editingPolicyId
+          ? { webhook_url: this.newPolicyWebhookUrl || null }
+          : null;
 
       // Build base policy data
       const basePolicyData: any = {
@@ -1132,8 +1133,7 @@ export class ToolCard extends LitElement {
         approval_type: this.newPolicyType,
         channel: this.newPolicyChannel || null,
         user: this.newPolicyUser || null,
-        approval_config:
-          Object.keys(approvalConfig).length > 0 ? approvalConfig : null,
+        approval_config: approvalConfig,
         is_default: this.newPolicyIsDefault,
         approver_user_ids:
           this.newPolicyApproverUserIds.length > 0
