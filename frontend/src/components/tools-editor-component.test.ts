@@ -536,6 +536,20 @@ describe('ToolsEditorComponent – MCP server actions', () => {
       .exist;
   });
 
+  it('takes REST services to their operations instead of a generic scan', async () => {
+    const el = await fixture(
+      html`<tools-editor-component
+        mode="global"
+        .mcpServers=${[{ ...server, rest_api: { read_only: true, pending_review: 0 } }]}
+        .tools=${[tool]}
+      ></tools-editor-component>`
+    );
+    expect(el.shadowRoot!.querySelector('[data-action="refresh"]')).not.to
+      .exist;
+    expect(
+      el.shadowRoot!.querySelector('[data-action="edit"]')?.textContent
+    ).to.include('Edit operations');
+  });
   it('refresh dispatches scan-server only', async () => {
     const el = (await fixture(html`
       <tools-editor-component

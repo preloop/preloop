@@ -1081,7 +1081,7 @@ def _approval_entry(
 
     recorded = row.managed_agent_name
     requester_id = (row.rule_context or {}).get("requester_user_id")
-    if requester_id and recorded and ", signed in as " in recorded:
+    if requester_id and (not requester or (recorded and ", signed in as " in recorded)):
         requester = (
             member_name(user)
             if str(requester_id) == str(user.id) and voters is None
@@ -1097,7 +1097,8 @@ def _approval_entry(
         recorded = shared_caller(recorded)
     agent = (recorded or "").strip() or asker or "An agent"
     saved_summary = console_summary(row, agent)
-    summary = saved_summary or f"{agent} asks to run {row.tool_name}"
+    who = requester if requester and agent == "An agent" else agent
+    summary = saved_summary or f"{who} asks to run {row.tool_name}"
     workflow: models.ApprovalWorkflow | None = row.approval_workflow
     if workflow is not None and workflow.account_id != user.account_id:
         workflow = None
@@ -3352,7 +3353,7 @@ def web_only_counts(
         "server_requests": len(server_request.waiting(db, user.account_id))
         if user.is_active and connect_servers
         else 0,
-        "rule_reviews": policy_proposal.count_waiting(db, user.account_id)
+        "rule_reviews": policy_proposal.count_waiting(db, user.account_id, user.id)
         if user.is_active and review_rules
         else 0,
     }

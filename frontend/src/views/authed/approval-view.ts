@@ -405,6 +405,23 @@ export class ApprovalView extends AuthedElement {
         font-weight: 600;
         margin: 0 0 var(--sl-spacing-x-small);
       }
+      [data-material] {
+        flex-basis: 100%;
+        min-width: 0;
+        max-height: 22vh;
+        overflow: auto;
+        overflow-wrap: anywhere;
+        font-size: var(--console-text-meta);
+      }
+      [data-material] button {
+        min-height: 44px;
+        background: none;
+        color: var(--console-link-color);
+        cursor: pointer;
+        border: 0;
+        font: inherit;
+        text-decoration: underline;
+      }
       .hidden-call {
         font-size: var(--console-text-meta);
         color: var(--sl-color-warning-800);
@@ -516,6 +533,15 @@ export class ApprovalView extends AuthedElement {
         gap: 0.75rem;
       }
 
+      sl-card {
+        width: 100%;
+        min-width: 0;
+      }
+      .header p,
+      .fact,
+      .fact code {
+        overflow-wrap: anywhere;
+      }
       .header p {
         margin: 0;
         color: var(--sl-color-neutral-600);
@@ -569,6 +595,7 @@ export class ApprovalView extends AuthedElement {
       }
 
       .fact-label {
+        flex-shrink: 0;
         color: var(--console-meta-color);
       }
 
@@ -721,6 +748,15 @@ export class ApprovalView extends AuthedElement {
         white-space: nowrap;
       }
 
+      @media (max-width: 767px) {
+        .decision-title {
+          white-space: normal;
+          overflow-wrap: anywhere;
+        }
+        [data-material] + .decision-summary .decision-title {
+          display: none;
+        }
+      }
       .decision-title code {
         font-family: var(--sl-font-mono);
         font-size: var(--sl-font-size-small);
@@ -2326,7 +2362,10 @@ export class ApprovalView extends AuthedElement {
     const storedArgs = visibleApprovalArguments(request.tool_args);
     const toolArgs = this.formatToolArgs(storedArgs);
     const source = formatApprovalSource(getApprovalSource(request.tool_args));
-    const requester = approvalRequesterName(request);
+    const requester = approvalRequesterName(
+      request,
+      request.requester_name || 'AI agent'
+    );
 
     const isQuestion = this.isQuestion;
     const ruleAction =
@@ -2535,6 +2574,16 @@ export class ApprovalView extends AuthedElement {
     // the decision. What is left here is the history that explains it.
     const inCase = isNewConsole() && !this.publicOnly;
     const callOpen = inCase && !isQuestion;
+    const answeredQuestion =
+      isQuestion && !isPending
+        ? html`
+            <div class="content-section">
+              <h2>Question</h2>
+              <div class="reasoning-text">${this.questionText}</div>
+            </div>
+            ${this.renderRecordedAnswer(request)}
+          `
+        : nothing;
     const cardBody = html`
       ${inCase ? nothing : questionPanel}
       ${
@@ -2560,16 +2609,7 @@ export class ApprovalView extends AuthedElement {
           : ''
       }
       ${callOpen ? nothing : requestSummary}
-      ${
-        isQuestion && !isPending
-          ? html`
-              <div class="content-section">
-                <h2>Question</h2>
-                <div class="reasoning-text">${this.questionText}</div>
-              </div>
-            `
-          : ''
-      }
+      ${inCase ? nothing : answeredQuestion}
       ${callOpen ? nothing : runnerContext}
       ${this.renderFactStrip(request, source, isPending, countdown)}
       ${
@@ -2697,7 +2737,8 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
             `
           : ''
       }
-      ${inCase ? nothing : form} ${this.renderRecordedAnswer(request)}
+      ${inCase ? nothing : form}
+      ${isQuestion ? nothing : this.renderRecordedAnswer(request)}
       ${isResolved ? this.renderResolvedHeader(request) : ''}
       ${
         // Only true while the agent is still waiting: once a request is
@@ -2732,7 +2773,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
         call: isQuestion
           ? nothing
           : html`${requestSummary}${runnerContext}${this.renderPublicationDestinations(request)}${argsBlock}`,
-        question: isQuestion && isPending ? questionPanel : nothing,
+        question: isQuestion && isPending ? questionPanel : answeredQuestion,
         form: form || null,
         isPending,
         countdown,
@@ -2965,6 +3006,13 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     request: ApprovalRequest,
     data: ApprovalCase | null
   ): string {
+    if (request.is_question && request.status === 'approved') {
+      if (request.picked_up_at) return 'Answer collected.';
+      return request.rule_context?.mcp_execution === 'poll' &&
+        request.execution_notice
+        ? 'Answer saved, awaiting pickup.'
+        : 'Answer saved.';
+    }
     if (callRunsWhenAsked(request))
       return request.status === 'approved'
         ? `Approved. ${NOT_RUN_YET}`
@@ -2988,7 +3036,9 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
       data?.agent_name
         ? { ...request, agent: { id: null, name: data.agent_name } }
         : request,
-      'An agent'
+      data?.requester_hidden
+        ? 'A member'
+        : data?.requester || request.requester_name || 'An agent'
     );
   }
 
@@ -3000,10 +3050,12 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     const who = this.asker(request, data);
     const unknown = 'Cannot tell yet.';
     const person = data?.requester_hidden
-      ? 'a member you cannot see'
+      ? who === 'A member'
+        ? null
+        : 'a member you cannot see'
       : (data?.requester ?? request.requester_name ?? null);
     const signIn = data?.sign_in ?? request.api_key?.name ?? null;
-    const asked = html`${who}${person && !who.includes(', signed in as ') ? html` for ${person}` : nothing}${
+    const asked = html`${who}${person && person !== who && !who.includes(', signed in as ') ? html` for ${person}` : nothing}${
       signIn && who !== `API key ${signIn}`
         ? html`, signed in as ${signIn}`
         : nothing
@@ -3015,8 +3067,8 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     const rule = data?.rule;
     const ruleText =
       rule && rule.source !== 'missing'
-        ? html`${rule.explanation ?? rule.rule_name ?? 'A rule held this call.'}${
-            rule.expression
+        ? html`${rule.expression?.trim() === 'true' ? 'Every call requires approval.' : (rule.explanation ?? rule.rule_name ?? 'A rule held this call.')}${
+            rule.expression && rule.expression.trim() !== 'true'
               ? html` <code class="mono">${rule.expression}</code>`
               : nothing
           }${
@@ -3098,32 +3150,35 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     ).length;
     const receipt = data?.receipt;
     const result =
-      request.status === 'pending'
-        ? callerStoppedWaiting(request)
-          ? 'The agent stopped waiting, so this call will not run.'
-          : 'Waiting for a decision.'
-        : receipt?.state === 'received' && receipt.ran_at
-          ? html`${CALL_END[receipt.status ?? ''] ?? 'The call ended.'}
-              <span class="meta">${formatRelativeTime(receipt.ran_at)}</span>`
-          : receipt?.state === 'received'
-            ? (receipt.summary ??
-              CALL_END[receipt.status ?? ''] ??
-              `The tool reported ${receipt.status}.`)
-            : receipt?.state === 'awaiting_poll'
-              ? 'Not run yet. It runs when the agent asks again.'
-              : receipt?.state === 'running'
-                ? CALL_RUNNING
-                : receipt?.state === 'not_run'
-                  ? approvedButDidNotRun(request)
-                    ? 'The call did not run. The agent had stopped waiting.'
-                    : 'The call did not run.'
-                  : receipt?.state === 'missing' && localPromptOutcome(request)
-                    ? `Preloop cannot tell whether the call ran. ${localPromptAsker(request.rule_context?.asked_locally_by)}`
-                    : receipt?.state === 'missing'
-                      ? data?.record.can_open
-                        ? 'Cannot tell yet. No result was recorded for this call.'
-                        : 'Cannot tell. The audit log may show whether this call ran, and you cannot open it.'
-                      : html`<span class="stroke"></span>`;
+      request.is_question && request.status === 'approved'
+        ? this.caseNote(request, data)
+        : request.status === 'pending'
+          ? callerStoppedWaiting(request)
+            ? 'The agent stopped waiting, so this call will not run.'
+            : 'Waiting for a decision.'
+          : receipt?.state === 'received' && receipt.ran_at
+            ? html`${CALL_END[receipt.status ?? ''] ?? 'The call ended.'}
+                <span class="meta">${formatRelativeTime(receipt.ran_at)}</span>`
+            : receipt?.state === 'received'
+              ? (receipt.summary ??
+                CALL_END[receipt.status ?? ''] ??
+                `The tool reported ${receipt.status}.`)
+              : receipt?.state === 'awaiting_poll'
+                ? 'Not run yet. It runs when the agent asks again.'
+                : receipt?.state === 'running'
+                  ? CALL_RUNNING
+                  : receipt?.state === 'not_run'
+                    ? approvedButDidNotRun(request)
+                      ? 'The call did not run. The agent had stopped waiting.'
+                      : 'The call did not run.'
+                    : receipt?.state === 'missing' &&
+                        localPromptOutcome(request)
+                      ? `Preloop cannot tell whether the call ran. ${localPromptAsker(request.rule_context?.asked_locally_by)}`
+                      : receipt?.state === 'missing'
+                        ? data?.record.can_open
+                          ? 'Cannot tell yet. No result was recorded for this call.'
+                          : 'Cannot tell. The audit log may show whether this call ran, and you cannot open it.'
+                        : html`<span class="stroke"></span>`;
     return [
       { id: 'asked', label: 'Asked by', body: asked },
       {
@@ -3236,17 +3291,83 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     </div>`;
   }
 
-  /** Open the bounded call and put the reader at its start. */
+  /** Keep original units and show the largest amount even in a long batch. */
+  private batchSummary(request: ApprovalRequest, inCase: boolean): unknown {
+    if (
+      this.publicOnly ||
+      request.is_question ||
+      approvalTarget(request) ||
+      request.rule_context?.reference_only ||
+      request.rule_context?.runner_flow
+    )
+      return nothing;
+    const args = visibleApprovalArguments(request.tool_args);
+    const batches = Object.entries(args).filter(
+      ([, v]) => Array.isArray(v) && v.length
+    );
+    if (!batches.length) return nothing;
+    return html`<div data-material slot=${inCase ? 'actions' : nothing}>
+      <strong>${callLabel(request)}</strong>
+      ${batches.map(([field, entries]) => {
+        const items = entries as unknown[];
+        const amounts = new Map<string, { count: number; magnitude: number }>();
+        for (const item of items) {
+          if (!item || typeof item !== 'object') continue;
+          const values = item as Record<string, unknown>;
+          for (const name of [
+            'amount',
+            'amount_minor',
+            'total',
+            'price',
+            'refund_amount',
+          ]) {
+            const value = values[name];
+            if (
+              typeof value !== 'number' &&
+              !(typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value))
+            )
+              continue;
+            const currency = values.currency ?? args.currency;
+            const label =
+              name +
+              ' ' +
+              value +
+              (typeof currency === 'string' ? ' ' + visibleLine(currency) : '');
+            amounts.set(label, {
+              count: (amounts.get(label)?.count ?? 0) + 1,
+              magnitude: Math.abs(Number(value)),
+            });
+          }
+        }
+        const groups = [...amounts].sort(
+          ([, a], [, b]) => b.magnitude - a.magnitude
+        );
+        return html`<div>
+          ${items.length}
+          ${visibleLine(field)}${groups.slice(0, 3).map(([v, { count: n }]) => ` · ${n > 1 ? n + ' × ' : ''}${v}`)}${groups.length > 3 ? ' · More amounts in arguments' : ''}
+        </div>`;
+      })}
+      ${!inCase || !this.hiddenCallLines ? html`<button type="button" @click=${this.showWholeCall}>Review arguments</button>` : nothing}
+    </div>`;
+  }
+
   private async showWholeCall() {
     const bounded = this.shadowRoot?.querySelector<BoundedContent>(
       '.case-call bounded-content'
     );
-    if (!bounded) return;
+    if (!bounded) {
+      const content = this.renderRoot.querySelector<HTMLElement>(
+        'approval-request-content, args-diff'
+      );
+      content?.setAttribute('full', '');
+      content?.scrollIntoView({ block: 'start' });
+      return;
+    }
     bounded.open = true;
     await bounded.updateComplete;
     this.shadowRoot
       ?.querySelector<HTMLElement>('.case-call')
-      ?.scrollIntoView({ block: 'nearest' });
+      ?.scrollIntoView({ block: 'start' });
   }
 
   private renderCase(
@@ -3275,8 +3396,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
       : (agentCallTitle(who, callLabel(request), request.tool_args) ??
         `${who} asked to run ${callLabel(request)}`);
     const command = commandLine(request.tool_args);
-    // The heading is cut after two lines, so long words could push the command
-    // out of it. Beside the buttons it is left out only under a short heading.
+    // Keep the command beside the buttons unless a short heading already shows it.
     const titled =
       heading.length <= SHORT_HEADING &&
       agentCallTitle(who, callLabel(request), request.tool_args) !== null;
@@ -3321,7 +3441,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
             label: draft.blank ? RULE_FOR_TOOL : 'Create a rule from this call',
           };
     const primary = decidable
-      ? html`${
+      ? html`${this.batchSummary(request, true)}${
           command || (this.hiddenCallLines && !isQuestion)
             ? html`<span
                 slot="actions"
@@ -3338,7 +3458,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
                     ? html`<span
                         >${hiddenLinesText(this.hiddenCallLines)}.
                         <button type="button" @click=${this.showWholeCall}>
-                          Show everything
+                          Review arguments
                         </button></span
                       >`
                     : nothing
@@ -3571,6 +3691,16 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     const answer = request.structured_answer;
     if (!answer || Object.keys(answer).length === 0) return '';
     const properties = request.question_schema?.properties ?? {};
+    const titles = new Map(
+      request.question_items?.map((item) => [item.id, item.title])
+    );
+    const titled = (v: unknown): unknown => {
+      if (typeof v === 'string' && titles.get(v))
+        return `${titles.get(v)} (${v})`;
+      if (v && typeof v === 'object' && 'id' in v)
+        return { ...v, id: titled(v.id) };
+      return v;
+    };
     return html`
       <div class="content-section recorded-answer">
         <h2>Answer</h2>
@@ -3580,7 +3710,9 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
               <dt>
                 ${visibleLine(properties[name]?.title || name.replace(/_/g, ' '))}
               </dt>
-              <dd>${visibleText(formatAnswerValue(value))}</dd>
+              <dd>
+                ${visibleText(formatAnswerValue(Array.isArray(value) ? value.map(titled) : titled(value)))}
+              </dd>
             `
           )}
         </dl>
@@ -3947,9 +4079,13 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     countdown: string | null,
     expiringSoon: boolean
   ) {
-    const requester = approvalRequesterName(request);
+    const requester = approvalRequesterName(
+      request,
+      request.requester_name || 'AI agent'
+    );
     return html`
       <div class="decision-bar">
+        ${this.batchSummary(request, false)}
         <div class="decision-summary">
           <div class="decision-title" title=${this.decisionSummary(request)}>
             ${

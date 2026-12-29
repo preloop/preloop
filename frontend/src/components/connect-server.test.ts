@@ -307,6 +307,40 @@ describe('Connecting a server by its address', () => {
     expect(words(el)).not.to.contain(FAILURE);
   });
 
+  it('verifies a newly published REST service without a second scan', async () => {
+    saved = {
+      id: 's1',
+      name: 'Shop',
+      status: 'active',
+      transport: 'rest-api',
+      last_scan_at: '2026-01-01T12:00:00Z',
+      auth_type: 'none',
+      connection_mode: 'shared',
+      account_id: 'account',
+    };
+    tools = Array.from({ length: 5 }, (_, i) => ({
+      source_id: 's1',
+      name: 'shop_' + i,
+    }));
+    const el = await fixture<ConnectServer>(
+      html`<connect-server
+        .canList=${true}
+        .canScan=${true}
+        .reviewPreset=${() => {}}
+      ></connect-server>`
+    );
+    await waitUntil(() => find(el, '[data-catalog-id="rest-api"]'));
+    find(el, '[data-catalog-id="rest-api"]').click();
+    await waitUntil(() => find(el, 'rest-api-form'));
+    find(el, 'rest-api-form').dispatchEvent(
+      new CustomEvent('rest-api-saved', { detail: { server: saved } })
+    );
+    await el.updateComplete;
+    await waitUntil(() => words(el).includes('5 tools'));
+    expect(words(el)).to.include('Review Ask for all');
+    expect(sent.some((row) => row.path.endsWith('/scan'))).to.be.false;
+  });
+
   it('shows the tools the first scan found', async () => {
     saved = { last_scan_at: '2026-12-24T08:00:00' };
     const el = await refused();

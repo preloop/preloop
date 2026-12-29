@@ -216,6 +216,23 @@ describe('Tool outcomes on a server page', () => {
     history.replaceState(null, '', original);
   });
 
+  it('accepts a search while the first inventory page is still pending', async () => {
+    sinon.restore();
+    const calls: string[] = [];
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      calls.push(input.toString());
+      return new Promise<Response>(() => {});
+    });
+    history.replaceState(null, '', '/console/tools');
+    view = await fixture(html`<tools-view></tools-view>`);
+    await waitUntil(() => !!view.shadowRoot!.querySelector('server-inventory'));
+    const search = host().querySelector<HTMLInputElement>(
+      '[aria-label="Search tools"]'
+    )!;
+    search.value = 'shop';
+    search.dispatchEvent(new CustomEvent('sl-input'));
+    await waitUntil(() => calls.some((c) => c.includes('shop')));
+  });
   it('links a caller rule even when the account outcome is identical', async () => {
     const scoped = {
       id: 'mine',
@@ -250,6 +267,32 @@ describe('Tool outcomes on a server page', () => {
     expect(reads.some((p) => p.get('mcp_sort') === 'coverage')).to.equal(false);
   });
 
+  it('offers editing for manual REST operations instead of a scan', async () => {
+    Object.assign(server, { rest_source: 'manual' });
+    setConsoleSession({
+      enabled: true,
+      permissions: [
+        'view_tools',
+        'view_mcp_servers',
+        'manage_mcp_servers',
+        'edit_mcp_servers',
+      ],
+      cache: new ConsoleReadCache({
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        scope: 'account',
+        accessRevision: '2',
+      }),
+    });
+    try {
+      await open('/console/tools?server=shop');
+      expect(deep(host())).to.include('Edit operations');
+      expect(deep(host())).not.to.include('Scan tools');
+    } finally {
+      Reflect.deleteProperty(server, 'rest_source');
+    }
+  });
   it('says since when a server is unreachable, what callers get, and checks again', async () => {
     away = true;
     setConsoleSession({

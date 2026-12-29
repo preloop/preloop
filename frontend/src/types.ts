@@ -3263,6 +3263,7 @@ export interface ApprovalRequest extends ChangedArguments {
    */
   awaiting_poll?: boolean;
   execution_notice?: string | null;
+  picked_up_at?: string | null;
   /** Token responses omit arguments and report draft eligibility separately. */
   rule_draft_eligible?: boolean;
   rule_context?: ApprovalRuleContext | null;

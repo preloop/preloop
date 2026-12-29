@@ -1552,6 +1552,52 @@ describe('Inbox, the routed queue', () => {
     expect(body.textContent).to.contain('Remind me in 7 days');
   });
 
+  it('counts an own proposal found by prefix and keeps it out of Routed to me', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({
+      enabled: true,
+      cache,
+      permissions: ['view_approvals', 'manage_policies'],
+    });
+    counts = { waiting: 0, decided: 0, by_kind: {} };
+    pages = () => json({ items: [], next_cursor: null });
+    fetchStub.withArgs(sinon.match(/policies\/proposals/)).callsFake(async () =>
+      json([
+        {
+          id: 'abcdef01',
+          kind: 'policy_change',
+          own_proposal: true,
+          can_withdraw: true,
+          status: 'pending',
+          summary: { changed: 1, added: 0, removed: 0, loosens: false },
+          proposer: {},
+          expires_at: new Date(Date.now() + 3600000).toISOString(),
+          checks: { schema: 'passed', examples: [], warnings: [] },
+          simulation: { days: 7, compared: 1, changed: 1, sampled: 1 },
+          diff: { changes: [] },
+        },
+      ])
+    );
+    try {
+      const view = await mount('/console/inbox/approvals', '?q=abcdef');
+      await waitUntil(() => root(view).textContent!.includes('1 of 1'));
+      expect(root(view).textContent).to.include('1 matching item.');
+      expect(root(view).textContent).not.to.include('No matching items');
+      const routed = await mount('/console/inbox', '?routed=me');
+      await waitUntil(() => routed['counts'] !== undefined);
+      expect(root(routed).querySelector('policy-proposals')).not.to.exist;
+    } finally {
+      cache.dispose();
+      setConsoleSession(null);
+    }
+  });
+
   it('keeps rule reviews separate from approval counts and selection', async () => {
     const cache = new ConsoleReadCache({
       scope: 'current',

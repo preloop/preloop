@@ -59,6 +59,9 @@ type Submission = Pick<
   | 'effect'
 > & { targets: string[]; submitted_at: string };
 type Proposal = PolicyProposal | Submission;
+function ownReview(row: Proposal): boolean {
+  return 'own_proposal' in row && !!row.own_proposal;
+}
 type Decision = 'apply' | 'decline' | 'withdraw' | 'resubmit';
 
 const missingRule =
@@ -73,7 +76,8 @@ export function policyReviews(
   focusId: string | null,
   allowed: boolean | 'mine',
   onApplied?: () => void,
-  query = ''
+  query = '',
+  onMatches?: (event: CustomEvent<ProposalMatches>) => void
 ): unknown {
   if (!allowed)
     return focusId === null ? nothing : html`<p role="status">${denied}</p>`;
@@ -87,10 +91,17 @@ export function policyReviews(
         .cache=${cache}
         .focusId=${focusId}
         .prefix=${proposalPrefix(query)}
+        @proposal-matches=${onMatches ?? nothing}
         @policy-applied=${onApplied ?? nothing}
       ></policy-proposals>`
     )
   );
+}
+
+export interface ProposalMatches {
+  prefix: string;
+  count: number;
+  more: boolean;
 }
 
 /** Policy reviews never participate in tool-call bulk actions. */
@@ -350,6 +361,22 @@ export class PolicyProposals extends LitElement {
   }
 
   protected updated(): void {
+    if (
+      this.prefix &&
+      this.focusId === null &&
+      !this.loading &&
+      this.isConnected
+    ) {
+      this.dispatchEvent(
+        new CustomEvent<ProposalMatches>('proposal-matches', {
+          detail: {
+            prefix: this.prefix,
+            count: this.rows.length,
+            more: this.more,
+          },
+        })
+      );
+    }
     this.toggleAttribute(
       'visible',
       Boolean(
@@ -415,12 +442,23 @@ export class PolicyProposals extends LitElement {
     return true;
   }
 
+  private get reviewNext(): boolean {
+    return (
+      !this.mine &&
+      this.focusId === null &&
+      new URLSearchParams(location.search).get('review') === 'next'
+    );
+  }
+
   private async read(offset: number, signal: AbortSignal): Promise<Proposal[]> {
     const id = this.focusId;
     if (id !== null && !id.trim()) return [];
     const query =
       id === null
-        ? 'offset=' + offset + (this.prefix ? '&prefix=' + this.prefix : '')
+        ? 'offset=' +
+          offset +
+          (this.reviewNext ? '&decidable=true' : '') +
+          (this.prefix ? '&prefix=' + this.prefix : '')
         : 'proposal=' + encodeURIComponent(id);
     const resource = this.mine ? endpoint + '/mine' : endpoint;
     const response = await fetchWithAuth(resource + '?' + query, {
@@ -439,6 +477,7 @@ export class PolicyProposals extends LitElement {
     return page.filter(
       (row) =>
         row.kind === 'policy_change' &&
+        (!this.reviewNext || !ownReview(row)) &&
         (!this.mine || ('targets' in row && Array.isArray(row.targets))) &&
         (id !== null
           ? row.id === id
@@ -468,9 +507,11 @@ export class PolicyProposals extends LitElement {
                       prefix: this.prefix,
                     }
                   : this.focusId === null
-                    ? this.prefix
-                      ? { prefix: this.prefix }
-                      : {}
+                    ? this.reviewNext
+                      ? { decidable: true, prefix: this.prefix }
+                      : this.prefix
+                        ? { prefix: this.prefix }
+                        : {}
                     : { proposal: this.focusId },
               },
               (request) => this.read(0, request),
@@ -1024,7 +1065,7 @@ ${JSON.stringify({ proposer: row.proposer, decided_by: row.decided_by }, null, 2
       ${
         row.reopen_rule || row.can_resubmit
           ? this.resubmitAction(row, problem)
-          : active && row.own_proposal
+          : active && ownReview(row)
             ? html`<p>
                   You submitted this proposal. Another reviewer must decide it.
                 </p>
@@ -1064,6 +1105,25 @@ ${JSON.stringify({ proposer: row.proposer, decided_by: row.decided_by }, null, 2
     </details>`;
   }
 
+  private groups(): unknown {
+    const list = (rows: Proposal[]) =>
+      repeat(
+        rows,
+        (row) => row.id,
+        (row) => this.review(row)
+      );
+    if (this.mine || this.focusId !== null) return list(this.rows);
+    const own = this.rows.filter((row) => ownReview(row));
+    return html`${list(this.rows.filter((row) => !ownReview(row)))}
+    ${
+      own.length
+        ? html`<details ?open=${!!this.prefix}>
+            <summary>Your proposals (${own.length})</summary>
+            ${list(own)}
+          </details>`
+        : nothing
+    }`;
+  }
   render(): unknown {
     if (this.lifetime.signal.aborted) return nothing;
     return html`${
@@ -1091,7 +1151,7 @@ ${JSON.stringify({ proposer: row.proposer, decided_by: row.decided_by }, null, 2
         ? receipt(
             this.result,
             !!currentConsoleSession()?.enabled,
-            this.rows[0]?.id
+            this.rows.find((row) => !ownReview(row))?.id
           )
         : nothing
     }
@@ -1103,11 +1163,7 @@ ${JSON.stringify({ proposer: row.proposer, decided_by: row.decided_by }, null, 2
         : this.rows.length
           ? html`<sl-card>
               ${this.rows.some((r) => r.status === 'conflict') ? html`<strong>${this.rows.filter((r) => r.status === 'conflict').length} in conflict</strong>` : nothing}
-              ${repeat(
-                this.rows,
-                (row) => row.id,
-                (row) => this.review(row)
-              )}
+              ${this.groups()}
               ${this.more && !this.retry ? html`<sl-button ?disabled=${this.disabled} @click=${() => this.load(true)}>Load more proposals</sl-button>` : nothing}</sl-card
             >`
           : nothing

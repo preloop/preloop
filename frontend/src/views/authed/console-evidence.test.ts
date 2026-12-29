@@ -348,6 +348,13 @@ describe('Audit evidence in the new console', () => {
     await waitUntil(() => note()?.textContent?.includes('30 days'));
   });
 
+  it('starts Today at midnight in the displayed time zone', () => {
+    const now = new Date(2026, 1, 1, 4, 30);
+    expect(auditRange('today', now)).to.deep.equal({
+      start: new Date(2026, 1, 1).toISOString(),
+      end: now.toISOString(),
+    });
+  });
   describe('grouped by call', () => {
     const at = '2025-03-30T12:00:00Z';
     const call = {

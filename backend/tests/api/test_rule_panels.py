@@ -73,6 +73,25 @@ def test_registry_boundaries_and_stale_decision(
     assert decided.json() == {"matched": 1, "total": 3, "pending": 2}
 
 
+def test_data_editor_reads_only_its_section(client: TestClient) -> None:
+    """Opening the editor must not walk tools or routes."""
+    with patch(
+        "preloop.api.endpoints.policies.export_current_policy",
+        side_effect=AssertionError("full catalogue"),
+    ):
+        response = client.get(POLICY + "/current?data_only=true")
+    assert response.status_code == 200
+    assert response.json()["baseline"].startswith("data:")
+    section = response.json()
+    assert "tools:" not in section["text"]
+    files = {"file": ("policy.yaml", section["text"])}
+    for baseline, expected in ((section["baseline"], 200), ("data:old", 409)):
+        review = client.post(
+            POLICY + "/review", files=files, data={"baseline": baseline}
+        )
+        assert review.status_code == expected, review.text
+
+
 def test_review_binds_draft_and_current_revision(client: TestClient) -> None:
     """A changed file or baseline needs a new review, even without a snapshot."""
     files = {"file": ("policy.yaml", DRAFT)}
