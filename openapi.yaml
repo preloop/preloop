@@ -61062,6 +61062,14 @@ components:
             Agents and flows without their own pin inherit this; absent falls back
             to the account's default route.
           deprecated: true
+        question_defaults_on_timeout:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Question Defaults On Timeout
+          description: Whether a question of ask_user may end with the default_option
+            its agent named when nobody answers in time. Approval routes can override
+            it; absent/None means off.
         approval_route_id:
           anyOf: *id004
           title: Approval route id
@@ -66597,7 +66605,9 @@ components:
         auto_approved_reason:
           anyOf:
           - type: string
-            const: timeout
+            enum:
+            - timeout
+            - question_default
           - type: 'null'
           title: Auto Approved Reason
         changed_arguments:
@@ -67556,6 +67566,14 @@ components:
           title: Timeout Decision
           description: Decision when the approval window closes unanswered
           default: decline
+        question_defaults_on_timeout:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Question Defaults On Timeout
+          description: Whether a question of ask_user on this route may end with the
+            default_option its agent named when nobody answers in time. Null follows
+            timeout_decision 'approve', else the account setting.
         timeout_seconds:
           anyOf:
           - type: integer
@@ -67778,6 +67796,14 @@ components:
           title: Timeout Decision
           description: Decision when the approval window closes unanswered
           default: decline
+        question_defaults_on_timeout:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Question Defaults On Timeout
+          description: Whether a question of ask_user on this route may end with the
+            default_option its agent named when nobody answers in time. Null follows
+            timeout_decision 'approve', else the account setting.
         timeout_seconds:
           anyOf:
           - type: integer
@@ -68030,6 +68056,14 @@ components:
           title: Timeout Decision
           description: Decision when the approval window closes unanswered
           default: decline
+        question_defaults_on_timeout:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Question Defaults On Timeout
+          description: Whether a question of ask_user on this route may end with the
+            default_option its agent named when nobody answers in time. Null follows
+            timeout_decision 'approve', else the account setting.
         timeout_seconds:
           anyOf:
           - type: integer

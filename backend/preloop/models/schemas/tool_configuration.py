@@ -138,6 +138,14 @@ class ApprovalWorkflowBase(RouteFields):
     timeout_decision: Literal["decline", "approve"] = Field(
         "decline", description="Decision when the approval window closes unanswered"
     )
+    question_defaults_on_timeout: Optional[bool] = Field(
+        None,
+        description=(
+            "Whether a question of ask_user on this route may end with the "
+            "default_option its agent named when nobody answers in time. Null "
+            "follows timeout_decision 'approve', else the account setting."
+        ),
+    )
     timeout_seconds: Optional[int] = Field(
         300, description="How long to wait for approval (default: 5 minutes)"
     )

@@ -319,6 +319,24 @@ class ApprovalWorkflow(Base):
             "close_on_decline": enabled,
         }
 
+    @property
+    def question_defaults_on_timeout(self) -> Optional[bool]:
+        """Whether unanswered questions here may end with their default.
+
+        None when nobody chose: the route then follows its own timeout
+        decision and the account (services/question_defaults.py).
+        """
+        value = (self.workflow_config or {}).get("question_defaults_on_timeout")
+        return value if isinstance(value, bool) else None
+
+    @question_defaults_on_timeout.setter
+    def question_defaults_on_timeout(self, allowed: Optional[bool]) -> None:
+        config = dict(self.workflow_config or {})
+        config.pop("question_defaults_on_timeout", None)
+        if allowed is not None:
+            config["question_defaults_on_timeout"] = allowed
+        self.workflow_config = config
+
     # Approvers (proprietary features)
     approver_user_ids: Mapped[Optional[List[uuid.UUID]]] = mapped_column(
         ARRAY(UUID(as_uuid=True)),

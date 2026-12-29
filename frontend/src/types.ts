@@ -1429,6 +1429,8 @@ export interface AccountGovernanceDefaults {
   /** Null means "ask". */
   claude_code_prompts?: ClaudeCodePrompts | null;
   approval_workflow_id?: string | null;
+  /** An unanswered question may end with the default its agent named. */
+  question_defaults_on_timeout?: boolean | null;
 }
 
 /** The account note every MCP client receives when it connects. */
@@ -3240,11 +3242,15 @@ export interface ApprovalRequest extends ChangedArguments {
   decided_by_ai?: boolean;
   /**
    * Recorded automatic cause: bypass, native_tool_approvals_off,
-   * claude_code_prompts_auto, or flow_approval_policy. Unknown future values must not imply a bypass.
+   * claude_code_prompts_auto, flow_approval_policy, or question_default. Unknown future values must not imply a bypass.
    */
   auto_approved_reason?: string | null;
   timeout_decision?: 'decline' | 'approve';
   timeout_approval_notice?: string | null;
+  /** Surface of the answer; "default" when nobody answered. */
+  answered_via?: string | null;
+  /** When the default was applied. Stays set after a person overrules it. */
+  defaulted_at?: string | null;
   auto_approval_bypass_id?: string | null;
   /** Whether a bypass granted approval without review. */
   was_bypassed?: boolean;

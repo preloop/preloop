@@ -356,8 +356,59 @@ export function approvalStatusVariant(
   }
 }
 
+/** An unanswered question that ended with the default its agent named. */
+export const DEFAULT_APPLIED_LABEL = 'No answer, default applied';
+
+/** How long a person can replace an applied default, as in the backend. */
+const DEFAULT_OVERRULE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Whether nobody answered this question and its default was applied. */
+export function defaultApplied(
+  request: Pick<LocalPromptFacts, 'status' | 'auto_approved_reason'>
+): boolean {
+  return (
+    request.status === 'approved' &&
+    request.auto_approved_reason === 'question_default'
+  );
+}
+
+/** Whether a person can still replace the default that was applied. */
+export function canOverruleDefault(
+  request: ApprovalRequest,
+  now: number = Date.now()
+): boolean {
+  const at = request.defaulted_at || request.resolved_at;
+  if (!defaultApplied(request) || !at) return false;
+  const age = now - parseUTCDate(at).getTime();
+  return age < DEFAULT_OVERRULE_MS;
+}
+
+/**
+ * The server's sentence about the deadline, with the time of a question's
+ * default in the reader's own time zone. Other sentences stay as they are.
+ */
+export function timeoutNotice(
+  notice: string | null | undefined,
+  deadline: string | null | undefined,
+  now: number = Date.now()
+): string {
+  if (!notice) return '';
+  const said = /^If you do not answer by [\d :-]+ UTC, /.exec(notice);
+  if (!said || !deadline) return notice;
+  const at = parseUTCDate(deadline);
+  if (Number.isNaN(at.getTime())) return notice;
+  const sameDay = at.toDateString() === new Date(now).toDateString();
+  const when = at.toLocaleString([], {
+    ...(sameDay ? {} : { month: 'short', day: 'numeric' }),
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return `If you do not answer by ${when}, ${notice.slice(said[0].length)}`;
+}
+
 /** How a request was approved when no person looked at it. */
 export function automaticApproval(reason: string): string {
+  if (reason === 'question_default') return 'Nobody answered in time';
   if (reason === 'timeout') return 'Approved at the deadline, nobody answered';
   if (reason === 'bypass') return 'Approved by a bypass, nobody looked at it';
   return 'Approved by a setting, nobody looked at it';
@@ -415,6 +466,7 @@ export function localPromptOutcome(
 
 export interface LocalPromptFacts {
   status: string;
+  auto_approved_reason?: string | null;
   /** Why it ended without a decision, and who put it away. */
   closed_reason?: string | null;
   dismissed_by?: string | null;
@@ -442,6 +494,7 @@ export function approvalOutcomeLabel(request: LocalPromptFacts): string {
       : 'Dismissed';
   if (request.closed_reason === 'session_ended') return 'The session ended';
   if (local) return LOCAL_PROMPT_LABELS[local];
+  if (defaultApplied(request)) return DEFAULT_APPLIED_LABEL;
   return approvalStatusLabel(request.status);
 }
 
@@ -450,6 +503,7 @@ export function approvalStateLabel(
   request: LocalPromptFacts &
     Pick<ApprovalRequest, 'tool_name' | 'rule_context' | 'awaiting_poll'>
 ): string {
+  if (defaultApplied(request)) return DEFAULT_APPLIED_LABEL;
   if (isAbandoned(request as ApprovalRequest)) return NO_LONGER_WAITING;
   return (
     approvedCallLabel({
@@ -482,6 +536,14 @@ export function approvalDecisionCause(request: ApprovalRequest): {
       decider: 'Preloop',
       description:
         'Preloop approved this call automatically when the timer ended.',
+    };
+  }
+  if (request.auto_approved_reason === 'question_default') {
+    return {
+      label: DEFAULT_APPLIED_LABEL,
+      decider: 'Preloop',
+      description:
+        'Nobody answered in time, so the agent went ahead with its default. No person approved it.',
     };
   }
   const causes: Record<string, { label: string; decider: string }> = {

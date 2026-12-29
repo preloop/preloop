@@ -2149,6 +2149,9 @@ async def create_approval_workflow(
                 "name": new_workflow.name,
                 "timeout_decision": new_workflow.timeout_decision,
                 "close_on_decline": new_workflow.close_on_decline,
+                "question_defaults_on_timeout": (
+                    new_workflow.question_defaults_on_timeout
+                ),
             },
         )
 
@@ -2357,6 +2360,7 @@ async def update_approval_workflow(
             "name": workflow.name,
             "timeout_decision": workflow.timeout_decision,
             "close_on_decline": workflow.close_on_decline,
+            "question_defaults_on_timeout": (workflow.question_defaults_on_timeout),
         }
         # Use CRUD layer for proper default workflow handling
         updated_workflow = crud_approval_workflow.update(
@@ -2374,6 +2378,9 @@ async def update_approval_workflow(
                 "name": updated_workflow.name,
                 "timeout_decision": updated_workflow.timeout_decision,
                 "close_on_decline": updated_workflow.close_on_decline,
+                "question_defaults_on_timeout": (
+                    updated_workflow.question_defaults_on_timeout
+                ),
             },
         )
 

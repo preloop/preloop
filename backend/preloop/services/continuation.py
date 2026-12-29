@@ -828,6 +828,10 @@ def approval_words(
             outcome = f"{who} declined to answer. " + person_line(
                 comment, typed=typed, hidden=hidden
             )
+        from preloop.services.question_defaults import overruled_words
+
+        if already := overruled_words(request):
+            outcome = f"{already}\n\n{outcome}"
         closing = "Continue the work with this."
     else:
         subject = (
@@ -1405,6 +1409,7 @@ def decided_automatically(request: Any) -> bool:
     return bool(
         getattr(request, "auto_approved_reason", None)
         or getattr(request, "decided_by_ai", False)
+        or getattr(request, "answered_via", None) == "default"
     )
 
 
@@ -1423,6 +1428,10 @@ def caller_waits(request: Any, session_ended: bool, now: datetime) -> bool:
     """
     from preloop.models.crud.console_inbox import POLLING_WINDOW
 
+    if isinstance(getattr(request, "defaulted_at", None), datetime):
+        # The caller took the default. What a person decides now is a
+        # correction, and nothing waits for it.
+        return False
     context = getattr(request, "rule_context", None) or {}
     if (
         context.get("caller_stopped_at")

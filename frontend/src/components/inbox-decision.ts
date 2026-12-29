@@ -64,6 +64,7 @@ import {
   DID_NOT_RUN_LABEL,
   NOT_RUN_YET,
   NOT_RUN_YET_LABEL,
+  timeoutNotice,
 } from '../utils/approvals';
 import {
   formatLocalDateTime,
@@ -137,6 +138,8 @@ export interface ApprovalEvidence extends ChangedArguments {
   compared?: unknown;
   workflow?: string | null;
   timeout_decision?: string | null;
+  /** A question only: what the agent does when nobody answers in time. */
+  default_notice?: string | null;
   require_reason?: boolean;
   approvals_required?: number | null;
   votes?: Vote[];
@@ -439,6 +442,10 @@ export function decisionChip(
   if (question && status === 'approved')
     return html`<sl-badge class="chip" variant="success" pill
       >Answered</sl-badge
+    >`;
+  if (question && status === 'auto_approved')
+    return html`<sl-badge class="chip" variant="neutral" pill
+      >Default applied</sl-badge
     >`;
   if (question && status === 'declined')
     return html`<sl-badge class="chip" variant="neutral" pill
@@ -1209,6 +1216,9 @@ export class InboxDecision extends LitElement {
         flex-wrap: wrap;
         justify-content: flex-end;
       }
+      .default-notice {
+        margin: 0 0 var(--sl-spacing-x-small);
+      }
       .next {
         margin: var(--sl-spacing-x-small) 0 0;
         font-size: var(--console-text-meta);
@@ -1967,21 +1977,27 @@ export class InboxDecision extends LitElement {
   }
 
   private renderQuestion(evidence: ApprovalEvidence): unknown {
-    return html`<question-answer-panel
-      compact
-      decline-elsewhere
-      ?question-shown=${(evidence.question ?? '').trim() === (this.row?.title ?? '').trim()}
-      .question=${evidence.question ?? ''}
-      .options=${evidence.options ?? []}
-      .allowFreeText=${evidence.allow_free_text ?? true}
-      .inputSchema=${evidence.question_schema ?? null}
-      .items=${evidence.question_items ?? []}
-      .submitting=${this.busy !== null}
-      send-label=${this.chosen ? effectLabel('Send', this.chosen, 'Send answer') : 'Send answer'}
-      @question-answer=${(event: CustomEvent<QuestionAnswerDetail>) =>
-        this.decide(true, event.detail)}
-      @question-dismiss=${() => this.decide(false)}
-    ></question-answer-panel>`;
+    return html`${
+        evidence.default_notice
+          ? html`<p class="default-notice" data-testid="default-notice">
+              ${timeoutNotice(evidence.default_notice, this.row?.deadline)}
+            </p>`
+          : nothing
+      }<question-answer-panel
+        compact
+        decline-elsewhere
+        ?question-shown=${(evidence.question ?? '').trim() === (this.row?.title ?? '').trim()}
+        .question=${evidence.question ?? ''}
+        .options=${evidence.options ?? []}
+        .allowFreeText=${evidence.allow_free_text ?? true}
+        .inputSchema=${evidence.question_schema ?? null}
+        .items=${evidence.question_items ?? []}
+        .submitting=${this.busy !== null}
+        send-label=${this.chosen ? effectLabel('Send', this.chosen, 'Send answer') : 'Send answer'}
+        @question-answer=${(event: CustomEvent<QuestionAnswerDetail>) =>
+          this.decide(true, event.detail)}
+        @question-dismiss=${() => this.decide(false)}
+      ></question-answer-panel>`;
   }
 
   /**

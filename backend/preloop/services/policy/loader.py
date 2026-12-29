@@ -1741,6 +1741,11 @@ class PolicyApplier:
                 data["blocking_wait_seconds"] = item.blocking_wait_seconds
             if "close_on_decline" in item.model_fields_set or existing is None:
                 data["close_on_decline"] = item.close_on_decline
+            if "question_defaults_on_timeout" in item.model_fields_set:
+                data["question_defaults_on_timeout"] = item.question_defaults_on_timeout
+            elif self.restoring:
+                # A snapshot leaves an unset choice out: restore "not chosen".
+                data["question_defaults_on_timeout"] = None
             # Older policy files leave an existing opt-in alone.
             data["timeout_decision"] = (
                 item.timeout_decision
@@ -2404,6 +2409,7 @@ def export_current_policy(
             blocking_wait_seconds=getattr(policy, "blocking_wait_seconds", 100),
             timeout_seconds=_export_workflow_timeout(policy),
             close_on_decline=policy.close_on_decline,
+            question_defaults_on_timeout=policy.question_defaults_on_timeout,
             timeout_decision=policy.timeout_decision or "decline",
             require_reason=policy.require_reason,
             is_default=policy.is_default,

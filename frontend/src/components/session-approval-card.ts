@@ -18,6 +18,8 @@ import {
   approvalStateLabel,
   approvalStateVariant,
   isAbandoned,
+  approvalDecisionCause,
+  timeoutNotice,
 } from '../utils/approvals';
 import './argument-changes';
 import './approval-request-content';
@@ -307,7 +309,10 @@ export class SessionApprovalCard extends LitElement {
   render() {
     if (!this.request) return nothing;
     const r = normalizeApprovalRequest(this.request, this.now);
-    const approvedAtTimeout = r.auto_approved_reason === 'timeout';
+    const unanswered = ['timeout', 'question_default'].includes(
+      r.auto_approved_reason ?? ''
+    );
+    const unansweredLabel = approvalDecisionCause(r).label;
     const enabled =
       this.canDecide &&
       !hasExternalDecision(r) &&
@@ -318,7 +323,7 @@ export class SessionApprovalCard extends LitElement {
     const resolution = resolvedLine(r.status, (r as { scope?: unknown }).scope);
     if (resolution && r.resolved_at && !r.is_question) {
       // A decided request collapses to one line, like native approvals.
-      const by = approvedAtTimeout
+      const by = unanswered
         ? 'Preloop'
         : r.was_bypassed
           ? 'Bypass'
@@ -334,9 +339,9 @@ export class SessionApprovalCard extends LitElement {
       >
         <header>
           <span>${callLabel(r)}</span>${resolvedChip(
-            approvedAtTimeout ? 'neutral' : approvalStateVariant(r),
-            approvedAtTimeout
-              ? 'Approved at timeout'
+            unanswered ? 'neutral' : approvalStateVariant(r),
+            unanswered
+              ? unansweredLabel
               : approvalStateVariant(r) === 'warning'
                 ? approvalStateLabel(r)
                 : resolution
@@ -361,8 +366,8 @@ export class SessionApprovalCard extends LitElement {
         ><sl-badge
           pill
           class="chip"
-          variant=${approvedAtTimeout ? 'neutral' : approvalStateVariant(r)}
-          >${approvedAtTimeout ? 'Approved at timeout' : approvalStateLabel(r)}</sl-badge
+          variant=${unanswered ? 'neutral' : approvalStateVariant(r)}
+          >${unanswered ? unansweredLabel : approvalStateLabel(r)}</sl-badge
         >
       </header>
       ${r.agent_reasoning ? html`<p><strong>Why the agent wants this</strong><br />${visibleText(r.agent_reasoning)}</p>` : nothing}
@@ -383,7 +388,7 @@ export class SessionApprovalCard extends LitElement {
           : nothing
       }
       ${isAbandoned(r) && r.execution_notice ? html`<p>${r.execution_notice}</p>` : nothing}
-      ${r.status === 'pending' && r.timeout_approval_notice ? html`<p>${r.timeout_approval_notice}</p>` : nothing}
+      ${r.status === 'pending' && r.timeout_approval_notice ? html`<p>${timeoutNotice(r.timeout_approval_notice, r.expires_at, this.now)}</p>` : nothing}
       <div>
         Requested
         ${parseUTCDate(r.requested_at).toLocaleString()}${r.expires_at && !isAbandoned(r) ? ` · Expires ${parseUTCDate(r.expires_at).toLocaleString()}` : ''}
@@ -480,7 +485,7 @@ export class SessionApprovalCard extends LitElement {
       }
       ${this.voted || (r.status === 'pending' && r.my_decision) ? html`<p role="status">Your vote was recorded. Waiting for the remaining approvers.</p>` : nothing}
       ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
-      ${r.resolved_at ? html`<p>Resolved ${parseUTCDate(r.resolved_at).toLocaleString()} · ${approvedAtTimeout ? 'Preloop' : r.was_bypassed ? 'Bypass' : r.decided_by_ai ? 'AI decision' : r.decided_by_human ? 'Human decision' : 'Decision attribution unavailable'}</p>` : nothing}
+      ${r.resolved_at ? html`<p>Resolved ${parseUTCDate(r.resolved_at).toLocaleString()} · ${unanswered ? 'Preloop' : r.was_bypassed ? 'Bypass' : r.decided_by_ai ? 'AI decision' : r.decided_by_human ? 'Human decision' : 'Decision attribution unavailable'}</p>` : nothing}
       ${r.approver_comment ? html`<p>${visibleText(r.approver_comment)}</p>` : nothing}
       <a href=${consoleHref(`/console/approval/${encodeURIComponent(r.id)}`)}
         >Approval details</a

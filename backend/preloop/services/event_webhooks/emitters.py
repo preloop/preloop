@@ -134,6 +134,8 @@ def _decision_actor(request: Any) -> dict[str, Any]:
         }
     if getattr(request, "auto_approved_reason", None) == "timeout":
         return {"kind": ACTOR_SYSTEM, "id": None, "reason": "timeout"}
+    if getattr(request, "auto_approved_reason", None) == "question_default":
+        return {"kind": ACTOR_SYSTEM, "id": None, "reason": "question_default"}
     if getattr(request, "auto_approved_reason", None):
         return {
             "kind": ACTOR_BYPASS,

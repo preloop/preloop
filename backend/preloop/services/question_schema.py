@@ -145,6 +145,7 @@ REPLAY_PARAMETERS: Dict[str, frozenset[str]] = {
             "approval_workflow",
             "approval_route",
             "timeout_seconds",
+            "default_option",
         }
     ),
     "request_approval": frozenset(

@@ -52,8 +52,8 @@ standard, single-approver route. A single-approver route can notify several
 eligible people. Any eligible approver can decline. Quorum and multi-stage
 routes, AI decisions, and external decision hand-offs require their own
 approval paths. Desktop control, owner consent, payment calls named `pay`,
-Stripe writes, sensitive-data rules, agent questions and answer forms keep
-their existing controls.
+Stripe writes, sensitive-data rules and answer forms keep their existing
+controls. Agent questions have their own setting, described next.
 
 The server requires at least **120 seconds** by default. This gives people time
 to respond when a follow-up email is staggered by a minute after mobile push. Set `APPROVAL_TIMEOUT_AUTO_APPROVE_MIN_SECONDS` to change the server
@@ -68,6 +68,49 @@ sweep resolves unattended requests and resumes parked flows on its 30-second
 interval. For asynchronous MCP approval, the agent polls
 `get_approval_status` to retrieve the approved result and run a call that is
 waiting for a poll.
+
+## Questions with a default answer
+
+An agent can name a `default_option` when it calls `ask_user`: the option it
+goes ahead with when nobody answers within `timeout_seconds`. People see it
+before it happens, on every channel: "If you do not answer by 16:20, the agent
+goes ahead with: eu-west-1". When the window closes unanswered, the question is
+settled as **No answer, default applied** and leaves the list of what waits for
+you. The agent gets the option and is told that nobody answered.
+
+This is off until a person allows it. An agent cannot switch it on. Two settings
+decide, in this order:
+
+1. The route, under **If nobody answers a question that has a default**: use the
+   default, wait for a person, or follow the account. In a policy file it is
+   `question_defaults_on_timeout` (`true`, `false`, or left out).
+2. The account, with the switch below that field, or
+   `PUT /api/v1/account/governance-defaults` with
+   `{"question_defaults_on_timeout": true}`.
+
+A route that approves on timeout uses the default unless it says to wait for a
+person. When defaults are not allowed, the question is still asked, stays open
+as before, and the tool's reply tells the agent that its default will not be
+used and why.
+
+A default never applies:
+
+- to a question a person answered or declined
+- to an answer form, a route with several approvers, an AI or external route, or
+  a call held by a sensitive-data rule
+- when the window is shorter than the server minimum of 120 seconds
+- while the emergency stop is active
+- when somebody switched the setting off while the question was open
+
+It answers the question only. It never approves another tool call.
+
+For 7 days after a default was applied, a person can open the question and give
+another answer. The history keeps both, and the agent gets the new answer with a
+note that its default had been applied. What the agent already did stays done.
+
+The API reports `answered_via: default`, `defaulted_at` and
+`auto_approved_reason: question_default`. Statistics do not count it as a
+person's decision.
 
 ## Native tool hooks
 

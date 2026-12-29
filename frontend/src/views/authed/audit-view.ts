@@ -3552,6 +3552,9 @@ export class AuditView extends AuthedElement {
           )
         : '';
     const after = waited ? ` after ${waited}` : '';
+    if (resolved.details?.auto_approved_reason === 'question_default') {
+      return `no answer, default applied${after}`;
+    }
     if (resolved.details?.auto_approved_reason === 'timeout') {
       return `automatically approved at timeout${after}`;
     }
@@ -3845,7 +3848,10 @@ export class AuditView extends AuthedElement {
             approvalResolutionSubevent.details?.auto_approved_reason ===
             'timeout'
               ? 'Preloop automatically approved it at timeout. '
-              : `${u} approved it. `;
+              : approvalResolutionSubevent.details?.auto_approved_reason ===
+                  'question_default'
+                ? 'Nobody answered in time, so the default was applied. '
+                : `${u} approved it. `;
         } else if (approvalResolutionSubevent.action === 'approval_denied') {
           story += `${u} denied it`;
           if (approvalResolutionSubevent.details?.reason) {

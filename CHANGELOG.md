@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An unanswered question can end with a default.** An agent can pass
+  `default_option` to `ask_user`: the option it goes ahead with when nobody
+  answers within `timeout_seconds`. The console, email, push and chat messages
+  show it with the deadline, the history says "No answer, default applied", and
+  a person can still give another answer for 7 days. It is off until a person
+  allows it for the approval route or the account
+  (`question_defaults_on_timeout`); a route that already approves on timeout
+  allows it. Quorum, AI and external routes and answer forms still need a person.
+  See [Questions with a default answer](docs/guide/approvals/timeout-decisions.md#questions-with-a-default-answer).
+
 - **Tools > Note for agents** holds a short plain-text note that every MCP
   client gets when it connects to the account, for example which services hold
   meeting notes. It is sent as the MCP server `instructions` on the main, tool

@@ -147,6 +147,10 @@ open instead of an expiry:
 - The same question from the same agent while one is open does not add a second
   item. The open question is updated: the repeat is counted, the new call
   waits on it, and its 7 days start again.
+- With a `default_option`, and when a person allowed it for the route or the
+  account, the question ends with `timeout_seconds` instead of after 7 days: the
+  default is applied and the result says that nobody answered. See
+  [Questions with a default answer](../approvals/timeout-decisions.md#questions-with-a-default-answer).
 - A caller that disconnects while it waits no longer loses the answer. The
   question stays open and its answer is delivered the same way.
 - The tool's arguments are unchanged. A flow run keeps its own rules: it parks
@@ -166,9 +170,9 @@ open instead of an expiry:
 - `urgency`: `now`, `today` or `whenever`. What people see as `now` is derived
   from whether the agent is actually waiting, not from this field
 - `due`: ISO 8601 date-time the answer is needed by
-- `default_option` and `apply_default_at_due` (decide only, `due` at least 24
-  hours out): apply the default at the due date unless a person switched
-  auto-defaults off for the account
+- `apply_default_at_due` with `default_option` (decide only, `due` at least 24
+  hours out): apply the default at the due date, not at the end of the call's
+  window, unless a person switched auto-defaults off for the account
 - `blocks` and `source`: what the answer unblocks and where the question
   came from
 - `continuation`: `{mode, brief}`. `waiting` (default) blocks for the answer as

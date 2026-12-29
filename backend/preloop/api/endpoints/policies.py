@@ -110,6 +110,8 @@ from preloop.utils.permissions import (
 
 
 POLICY_AUDIT_CONFIG_TYPE = "policy"
+#: What a route does when nobody answers: a person's choice, never a rule's.
+_UNANSWERED_FIELDS = {"timeout_decision", "question_defaults_on_timeout"}
 MODEL_RULE_AUDIT_CONFIG_TYPE = "model_io_rule"
 
 
@@ -122,6 +124,11 @@ def _policy_object_summary(policy: PolicyDocument) -> dict:
             w.name: w.timeout_decision
             for w in policy.approval_workflows or []
             if "timeout_decision" in w.model_fields_set
+        },
+        "question_defaults": {
+            w.name: w.question_defaults_on_timeout
+            for w in policy.approval_workflows or []
+            if "question_defaults_on_timeout" in w.model_fields_set
         },
         "tools": [f"{t.source}:{t.name}" for t in policy.tools or []],
         "model_io_rules": (
@@ -855,7 +862,7 @@ async def upload_policy(
     # PolicyApplier repeats the check and reports its warnings.
 
     if any(
-        "timeout_decision" in workflow.model_fields_set
+        _UNANSWERED_FIELDS & workflow.model_fields_set
         for workflow in policy.approval_workflows or []
     ):
         await _require_timeout_workflow_permission(current_user=current_user, db=db)
@@ -2505,7 +2512,7 @@ async def rollback_to_version(
     snapshot_for_rollback = service.get_snapshot(version_id)
     if not request.preview_only and snapshot_for_rollback is not None:
         workflows = snapshot_for_rollback.snapshot_data.get("approval_workflows") or []
-        if any("timeout_decision" in workflow for workflow in workflows):
+        if any(_UNANSWERED_FIELDS & set(workflow) for workflow in workflows):
             await _require_timeout_workflow_permission(current_user=current_user, db=db)
     diff, success, error = service.rollback_to_snapshot(
         version_id,

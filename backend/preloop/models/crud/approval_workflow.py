@@ -634,10 +634,13 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
 
         # Create the workflow
         close_on_decline = obj_data.pop("close_on_decline", True)
+        question_defaults = obj_data.pop("question_defaults_on_timeout", None)
         if "timeout_decision" in obj_data:
             obj_data["timeout_decision_set"] = True
         db_obj = self.model(**obj_data)
         db_obj.close_on_decline = close_on_decline
+        if question_defaults is not None:
+            db_obj.question_defaults_on_timeout = question_defaults
         db.add(db_obj)
         db.commit()
         db.refresh(db_obj)
@@ -681,10 +684,15 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             update_data["timeout_decision_set"] = True
         # Update the object
         close_on_decline = update_data.pop("close_on_decline", db_obj.close_on_decline)
+        question_defaults = update_data.pop(
+            "question_defaults_on_timeout", db_obj.question_defaults_on_timeout
+        )
         for field, value in update_data.items():
             setattr(db_obj, field, value)
         if db_obj.close_on_decline != close_on_decline:
             db_obj.close_on_decline = close_on_decline
+        if db_obj.question_defaults_on_timeout != question_defaults:
+            db_obj.question_defaults_on_timeout = question_defaults
 
         db.add(db_obj)
         db.commit()
