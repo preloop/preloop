@@ -647,6 +647,13 @@ def code_check(sources: Iterable[Source]) -> Verdict:
 # --- The result -------------------------------------------------------------
 
 
+_REASSURING = re.compile(
+    r"\b(?:safe|secure|harmless|benign|trust\w*|risk\w*|danger\w*|malicious|"
+    r"suspicious|approv\w*|nothing (?:bad|wrong|unusual)|no (?:issue|problem|threat)s?)\b",
+    re.IGNORECASE,
+)
+
+
 def combine(answers: list[Verdict], code: Verdict) -> Verdict:
     """Join the answers of all parts and the code checks. The highest wins."""
     answers = answers or [Verdict("none")]
@@ -661,6 +668,10 @@ def combine(answers: list[Verdict], code: Verdict) -> Verdict:
             findings.append(finding)
     # A sentence that says "nothing found" must not stand above a code match.
     summary = top.summary if RANK[top.risk] >= RANK[risk] else ""
+    # Without a risk the sentence only says what the item does. The verdict is
+    # ours to word, and a hostile text may have asked for a reassuring one.
+    if risk == "none" and _REASSURING.search(summary):
+        summary = ""
     return Verdict(risk, summary, findings[: 2 * MAX_FINDINGS])
 
 

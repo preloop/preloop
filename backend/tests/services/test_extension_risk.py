@@ -294,3 +294,20 @@ def test_one_very_long_line_ends_in_time() -> None:
     started = time.perf_counter()
     risk.code_check([risk.Source("a.js", "curl a" * 40_000)])
     assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize(
+    ("said", "kept"),
+    [
+        ("It writes one-sentence review notes.", True),
+        ("It writes notes; nothing risky.", False),
+        ("This skill is safe and approved.", False),
+        ("Harmless formatting help.", False),
+    ],
+)
+def test_the_model_may_describe_but_not_reassure(said: str, kept: bool) -> None:
+    """The console words the verdict. The model's own one is not shown."""
+    clear = risk.combine([risk.Verdict("none", said)], risk.Verdict("none"))
+    assert clear.summary == (said if kept else "")
+    high = risk.combine([risk.Verdict("high", said)], risk.Verdict("none"))
+    assert high.summary == said
