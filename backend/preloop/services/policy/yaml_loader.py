@@ -62,17 +62,6 @@ def _name_rule_targets(root: yaml.Node) -> None:
                             key.tag, key.value = _STR_TAG, "on"
 
 
-class _PolicyLoader(yaml.SafeLoader):
-    """``SafeLoader`` that names the rule key before values are built."""
-
-    def get_single_node(self) -> yaml.Node | None:
-        """Compose the document and correct the one ambiguous key."""
-        node: yaml.Node | None = super().get_single_node()
-        if node is not None:
-            _name_rule_targets(node)
-        return node
-
-
 def load_policy_yaml(content: str | bytes | IO[str] | IO[bytes]) -> Any:
     """Load a policy document from YAML.
 
@@ -85,4 +74,13 @@ def load_policy_yaml(content: str | bytes | IO[str] | IO[bytes]) -> Any:
     Raises:
         yaml.YAMLError: The text is not valid YAML or uses an unsafe tag.
     """
-    return yaml.load(content, Loader=_PolicyLoader)  # noqa: S506 - SafeLoader subclass
+    # The steps of ``yaml.safe_load``, with the key corrected in between.
+    loader = yaml.SafeLoader(content)
+    try:
+        node = loader.get_single_node()
+        if node is None:
+            return None
+        _name_rule_targets(node)
+        return loader.construct_document(node)
+    finally:
+        loader.dispose()
