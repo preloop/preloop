@@ -191,12 +191,18 @@ async function store(page: Page, tokens: Tokens): Promise<void> {
 }
 
 /**
- * Leave the console for a static file of the same origin. An open console polls
+ * Leave the console for an empty page of the same origin. An open console polls
  * and correctly signs out, for good, when it asks between the end of its session
- * and the moment a test stores the next one.
+ * and the moment a test stores the next one. The test answers the page itself,
+ * so a network change on the runner cannot fail this step.
  */
 async function leaveConsole(page: Page): Promise<void> {
-  await page.goto('/brand-config.js');
+  const blank = '**/outside-the-console';
+  await page.route(blank, (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html>' })
+  );
+  await page.goto('/outside-the-console');
+  await page.unroute(blank);
 }
 
 /** Call an actual authentication route with the chosen session or challenge. */
