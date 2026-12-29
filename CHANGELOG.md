@@ -167,6 +167,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on Start, not on Send. An unused one stops after two minutes, makes no model
   request and is not a conversation. Operators can limit how many may wait with
   `AGENT_WARM_WORKSPACES_MAX` (default 2, 0 turns this off).
+- MCP Code Mode accepts JavaScript expressions, statements and invoked
+  functions. Both Code Mode and discovery suggest visible server names when
+  a search uses an unknown server filter.
 - MCP Code Mode runs scripts in a fresh sandbox in the standard Linux image.
   Operators can turn the runtime off or configure access to external tools
   and reviewed writes. Native MCP remains the default presentation.

@@ -456,3 +456,16 @@ async def test_prefix_header_check_uses_builtin_schema(
         (public, builtin.parameters)
     ]
     inventory.assert_not_awaited()
+
+
+def test_unknown_server_suggests_only_visible_names() -> None:
+    """A local alias can be corrected without listing filtered-out routes."""
+    tools = [Tool(name="lookup", parameters={})]
+    routes = {"lookup": "Archive", "other": "Hidden"}
+    result = search_tools(SearchTools(query="", server="local"), tools, routes, "Core")
+    page = json.loads(result.content[0].text)
+    assert page == result.structured_content
+    assert page["tools"] == [] and page["available_servers"] == ["Archive"]
+    assert "omit" in page["hint"].lower()
+    valid = search_tools(SearchTools(query="", server="ARCHIVE"), tools, routes, "Core")
+    assert "hint" not in json.loads(valid.content[0].text)
