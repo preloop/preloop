@@ -20,8 +20,9 @@ _PROFILE = _ROOT / "catalog/mcp_worker_seccomp.json"
 _RUNTIME = _ROOT / "agents/mcp_code_worker.mjs"
 _MAX_FRAME = 65536
 _MAX_REPLY = 262144
-_MAX_CALLS = 16
-_WALL_SECONDS = 15
+READ_CALLS = 80
+READ_WIDTH = 4
+READ_SECONDS = 45
 _ACTIVE: Counter[str] = Counter()
 _LOCK = threading.Lock()
 _PROBE_LOCK = threading.Lock()
@@ -204,29 +205,45 @@ def _decode(line: bytes, handle: str) -> dict:
         raise CodeWorkerError("script_error")
     if frame.get("type") == "done" and fields == {"value"}:
         return frame
-    if frame.get("type") == "call":
-        if (
-            fields != {"id", "args"}
-            or not isinstance(frame["id"], str)
-            or not frame["id"]
-            or not isinstance(frame["args"], dict)
-        ):
+    if frame.get("type") == "call" and fields == {"id", "args"}:
+        _validate_call({"id": frame["id"], "args": frame["args"]})
+        return frame
+    if frame.get("type") == "batch" and fields == {"calls"}:
+        calls = frame["calls"]
+        if not isinstance(calls, list) or not 2 <= len(calls) <= READ_WIDTH:
             raise CodeWorkerError("invalid_call")
+        for item in calls:
+            _validate_call(item)
         return frame
     raise CodeWorkerError("protocol_error")
+
+
+def _validate_call(item: object) -> None:
+    """Validate every requested operation before dispatching any of the batch."""
+    if (
+        not isinstance(item, dict)
+        or item.keys() != {"id", "args"}
+        or not isinstance(item["id"], str)
+        or not item["id"]
+        or not isinstance(item["args"], dict)
+    ):
+        raise CodeWorkerError("invalid_call")
 
 
 async def _exchange(
     process: asyncio.subprocess.Process,
     source: str,
     call: Callable[[str, dict], Awaitable[object]],
-    budget: int = _MAX_CALLS,
+    budget: int = READ_CALLS,
+    width: int = READ_WIDTH,
 ) -> object:
     assert process.stdin and process.stdout
     from preloop.services.mcp_code_pins import inputs
 
     payload: dict[str, object] = {"source": source, "inputs": inputs()}
-    for index in range(budget + 1):
+    remaining = budget
+    while True:
+        payload["width"] = min(width, remaining)
         handle = secrets.token_hex(16)
         packet = _encode({"v": 1, "handle": handle, **payload}, _MAX_REPLY)
         try:
@@ -252,16 +269,33 @@ async def _exchange(
             if await process.wait() != 0:
                 raise CodeWorkerError("worker_failed")
             return frame["value"]
-        if index == budget:
-            break
-        payload = {"value": await call(frame["id"], frame["args"])}
-    raise CodeWorkerError("call_limit")
+        if not remaining:
+            raise CodeWorkerError("call_limit")
+        if frame["type"] == "call":
+            remaining -= 1
+            payload = {"value": await call(frame["id"], frame["args"])}
+            continue
+        batch = frame["calls"]
+        if len(batch) > min(width, remaining):
+            raise CodeWorkerError("call_limit")
+        remaining -= len(batch)
+        # Join siblings even on denial. Never leave calls running after a receipt
+        # closes, and never deliver partial values to the guest on an error.
+        values = await asyncio.gather(
+            *(call(item["id"], item["args"]) for item in batch),
+            return_exceptions=True,
+        )
+        for value in values:
+            if isinstance(value, BaseException):
+                raise value
+        payload = {"batch": True, "value": values}
 
 
 async def _run(
     source: str,
     call: Callable[[str, dict], Awaitable[object]],
-    budget: int = _MAX_CALLS,
+    budget: int = READ_CALLS,
+    width: int = READ_WIDTH,
 ) -> object:
     engine = runtime()
     if engine not in {"local", "docker"}:
@@ -283,7 +317,7 @@ async def _run(
         raise CodeWorkerError("worker_unavailable") from None
     token = _worker.set(process)
     try:
-        return await _exchange(process, source, call, budget)
+        return await _exchange(process, source, call, budget, width)
     finally:
         _worker.reset(token)
         if process.returncode is None:
@@ -317,11 +351,11 @@ async def run_code(
     try:
         if not await asyncio.to_thread(worker_available):
             raise CodeWorkerError("worker_unavailable")
-        deadline = asyncio.timeout(100 if apply else _WALL_SECONDS)
+        deadline = asyncio.timeout(100 if apply else READ_SECONDS)
         try:
             async with deadline:
                 if apply:
-                    output = await _run(source, call, 32)
+                    output = await _run(source, call, 32, 1)
                     await apply()
                     return output
                 return await _run(source, call)

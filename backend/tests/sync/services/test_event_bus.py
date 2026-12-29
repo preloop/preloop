@@ -108,6 +108,46 @@ async def test_slow_consumer_reports_repeats_per_family_across_clients(
 
 
 @pytest.mark.asyncio
+async def test_recovered_overflow_warns_without_hiding_a_later_error(
+    event_bus: EventBus, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Only an overflow its owner repairs is a warning, repeats included."""
+    loop = asyncio.get_running_loop()
+    subscription = Mock(
+        spec=Subscription,
+        subject="flow-updates.*",
+        queue="",
+        pending_msgs=8,
+        pending_bytes=30,
+    )
+    error = SlowConsumerError("flow-updates.example-id", "", 1, subscription)
+    event_bus.recover_overflow = Mock(side_effect=[True, True, False])
+    broadcaster = EventBus()
+
+    with patch.object(loop, "call_later") as call_later:
+        await event_bus._error_cb(error)
+        await event_bus._error_cb(error)
+        _, report, *args = call_later.call_args.args
+        report(*args)
+        # The same subject elsewhere has no recovery and reports at once.
+        await broadcaster._error_cb(error)
+        # A repair that could not be arranged counts for the plain family.
+        await event_bus._error_cb(error)
+        _, report, *args = call_later.call_args.args
+        report(*args)
+
+    assert [
+        (row.levelno, row.getMessage().split("consumer_family=")[1].split()[0])
+        for row in caplog.records
+    ] == [
+        (logging.WARNING, "flow_lifecycle"),
+        (logging.WARNING, "flow_lifecycle"),
+        (logging.ERROR, "flow_updates"),
+        (logging.ERROR, "flow_updates"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_other_client_errors_keep_the_existing_error_signal(
     event_bus: EventBus, caplog: pytest.LogCaptureFixture
 ) -> None:

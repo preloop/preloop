@@ -929,6 +929,12 @@ def test_routed_to_me_keeps_only_requests_that_name_me(
     assert set(ids(mine)) == {str(named.id), str(teamed.id), str(escalated.id)}
     assert str(waiting_escalation.id) not in everything
     counts = crud.read_counts(db_session, test_user, EVERYTHING)
+    marked = [
+        item
+        for item in page(db_session, test_user)
+        if item["evidence"].get("routed_to_me")
+    ]
+    assert set(ids(marked)) == set(ids(mine))
     assert counts["routed_to_me"] == 3
     # Narrowing never widens: without the right to decide nothing is routed.
     readonly = crud.InboxAccess(view_approvals=True)

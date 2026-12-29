@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Optional
 from weakref import WeakKeyDictionary
@@ -49,6 +50,7 @@ _CONSUMER_PREFIXES = {
 class _SlowConsumerWindow:
     """Track repeated callbacks and peak pending counts for one family."""
 
+    level: int = logging.ERROR
     suppressed: int = 0
     peak_pending_msgs: int = 0
     peak_pending_bytes: int = 0
@@ -79,7 +81,8 @@ def _report_slow_consumer_window(
     """Report repeats even when no further callbacks arrive."""
     window = windows.pop(family)
     if window.suppressed:
-        logger.error(
+        logger.log(
+            window.level,
             "NATS client error: SlowConsumerError consumer_family=%s "
             "suppressed=%d peak_pending_msgs=%d peak_pending_bytes=%d",
             family,
@@ -89,7 +92,7 @@ def _report_slow_consumer_window(
         )
         # A summary also starts a cooldown so an error immediately after it
         # cannot produce a second log for the same family.
-        windows[family] = _SlowConsumerWindow()
+        windows[family] = _SlowConsumerWindow(level=window.level)
         asyncio.get_running_loop().call_later(
             SLOW_CONSUMER_LOG_INTERVAL_SECONDS,
             _report_slow_consumer_window,
@@ -108,6 +111,16 @@ class _TaskPayloadEncoder(json.JSONEncoder):
 
 
 class EventBus:
+    """One NATS connection and the reporting of its client errors.
+
+    Attributes:
+        recover_overflow: Set by an owner that can repair a message dropped by a
+            full subscription buffer. It returns whether the repair is arranged.
+            Only then is the overflow reported as a warning instead of an error.
+    """
+
+    recover_overflow: Callable[[SlowConsumerError], bool] | None = None
+
     def __init__(self):
         self.nc: Optional[NATSClient] = None
         self.js = None
@@ -194,7 +207,11 @@ class EventBus:
             return
 
         subscription = e.sub
-        family = _consumer_family(subscription)
+        # A repaired overflow gets a family of its own, so that its cooldown
+        # never hides an error of another consumer of the same subject.
+        recovered = self.recover_overflow is not None and self.recover_overflow(e)
+        family = "flow_lifecycle" if recovered else _consumer_family(subscription)
+        level = logging.WARNING if recovered else logging.ERROR
         pending_msgs = subscription.pending_msgs
         pending_bytes = subscription.pending_bytes
         loop = asyncio.get_running_loop()
@@ -206,7 +223,8 @@ class EventBus:
             window.peak_pending_bytes = max(window.peak_pending_bytes, pending_bytes)
             return
 
-        logger.error(
+        logger.log(
+            level,
             "NATS client error: SlowConsumerError consumer_family=%s "
             "pending_msgs=%d pending_bytes=%d",
             family,
@@ -214,6 +232,7 @@ class EventBus:
             pending_bytes,
         )
         windows[family] = _SlowConsumerWindow(
+            level=level,
             peak_pending_msgs=pending_msgs,
             peak_pending_bytes=pending_bytes,
         )

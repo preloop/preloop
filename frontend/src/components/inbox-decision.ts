@@ -1376,7 +1376,7 @@ export class InboxDecision extends LitElement {
         return;
       }
     }
-    const settle = pendingDecision();
+    const settle = pendingDecision(this, row);
     const options = {
       comment: reason || null,
       selected_option: answer?.selectedOption,

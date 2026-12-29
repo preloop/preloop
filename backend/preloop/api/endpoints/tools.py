@@ -1160,9 +1160,9 @@ def _list_tools(
                 {
                     "name": exposed_name,
                     "upstream_name": mcp_tool.name,
-                    "gateway_block": "Emergency stop blocks tool calls."
-                    if halted
-                    else rest_restriction(methods.get(server.id), mcp_tool.name),
+                    "gateway_block": rest_restriction(
+                        methods.get(server.id), mcp_tool.name
+                    ),
                     "description": description,
                     "source": "mcp",
                     "source_id": str(server.id),
@@ -1298,6 +1298,9 @@ def _list_tools(
             )
         )
 
+    if halted:
+        for item in tools:
+            item["gateway_block"] = "Emergency stop blocks tool calls."
     native_count = len(tools) - builtin_and_mcp_count
     logger.info(
         f"Returning {len(tools)} tools for account {account.id} "

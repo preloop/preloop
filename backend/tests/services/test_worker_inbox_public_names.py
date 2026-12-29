@@ -22,3 +22,11 @@ def test_the_earlier_names_still_work() -> None:
     """An enterprise plugin may still import the names with the underscore."""
     assert worker_inbox._failure_words is failure_words
     assert worker_inbox._visible_rows is visible_rows
+
+
+def test_worker_context_names_a_task_once() -> None:
+    """An alias copied from the task should not repeat it."""
+    from preloop.models import models
+
+    spawn = models.SessionSpawn(alias="Check release", task="Check release")
+    assert worker_inbox._where(spawn, None, worker=True) == "Check release"

@@ -20,6 +20,7 @@ import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import {
   inboxBadge,
+  inboxOrigin,
   inboxFilters,
   inboxHref,
   inboxRoutes,
@@ -188,6 +189,151 @@ describe('Inbox, the routed queue', () => {
     );
     const article = (view: InboxView, id: string) =>
       root(view).querySelector<HTMLElement>(`article[data-id="${id}"]`);
+
+    const mixed = async () => {
+      const first = workerRow(
+        {},
+        {
+          can_dismiss: true,
+          deadline: new Date(Date.now() + 604800000).toISOString(),
+          title: 'Which branch should the next release use? '.repeat(3),
+        }
+      );
+      pages = () =>
+        json({
+          items: [
+            first,
+            ...Array.from({ length: 35 }, (_, i) => approval(i + 1)),
+          ],
+          next_cursor: null,
+        });
+      counts = {
+        waiting: 36,
+        decisions: 36,
+        mine: 0,
+        decided: 4,
+        by_kind: { questions: 1, approvals: 35 },
+      };
+      const view = await mount();
+      await ready(view);
+      const item = article(view, first.id)!;
+      const open = async () => {
+        item.querySelector<HTMLElement>('.open-row')!.click();
+        await waitUntil(() =>
+          item
+            .querySelector('inbox-worker')
+            ?.shadowRoot?.querySelector('sl-textarea')
+        );
+        await nextFrame();
+        return item.querySelector('inbox-worker')!;
+      };
+      return { view, item, open, first };
+    };
+
+    it('renders every loaded row in the two-page window even across tall headings', async () => {
+      const { view } = await mixed();
+      root(view).querySelector<HTMLElement>('.group')!.style.height = '700px';
+      await nextFrame();
+      expect(root(view).querySelectorAll('article')).to.have.length(36);
+    });
+
+    for (const selector of ['inbox-dismiss', '.title'])
+      it('preserves the position and width of ' + selector, async () => {
+        const { view, item, open } = await mixed();
+        // Measure the row after the page entrance animation.
+        for (const animation of root(view)
+          .querySelector('.page')!
+          .getAnimations())
+          animation.finish();
+        const bounds = () =>
+          item.querySelector(selector)!.getBoundingClientRect();
+        const before = bounds();
+        await open();
+        expect(bounds().x).to.be.closeTo(before.x, 1);
+        expect(bounds().y).to.be.closeTo(before.y, 1);
+        expect(bounds().width).to.be.closeTo(before.width, 1);
+      });
+
+    it('focuses the answer on open', async () => {
+      const { open } = await mixed();
+      expect((await open()).shadowRoot!.activeElement?.localName).to.equal(
+        'sl-textarea'
+      );
+    });
+
+    it('leaves age visible beside a request that has a deadline', async () => {
+      const { item } = await mixed();
+      expect(item.querySelector('time.when')).to.exist;
+    });
+
+    it('gives Answer the primary style', async () => {
+      const { item } = await mixed();
+      expect(item.querySelector('.open-row')!.getAttribute('variant')).to.equal(
+        'primary'
+      );
+    });
+
+    for (const check of ['draft', 'controls', 'count', 'busy'])
+      it('keeps sending state consistent: ' + check, async () => {
+        const { view, item, open } = await mixed();
+        const worker = await open();
+        const field = worker.shadowRoot!.querySelector('sl-textarea')!;
+        field.value = 'Release';
+        field.dispatchEvent(new CustomEvent('sl-input'));
+        await worker.updateComplete;
+        let release!: () => void;
+        const response = new Promise<Response>((resolve) => {
+          release = () => resolve(json({}));
+        });
+        fetchStub.callsFake(() => response);
+        const send =
+          worker.shadowRoot!.querySelector<HTMLElement>('[data-send]')!;
+        send.click();
+        await nextFrame();
+        try {
+          if (check === 'busy') expect(send.textContent).to.contain('Sending…');
+          if (check === 'controls')
+            expect(item.querySelector('inbox-dismiss')).to.equal(null);
+          if (check === 'count') expect(view['counts']?.waiting).to.equal(35);
+          if (check === 'draft') {
+            root(view).querySelectorAll<HTMLElement>('.row')[1].click();
+            await nextFrame();
+            expect(field.isConnected && field.value).to.equal('Release');
+          }
+        } finally {
+          release();
+        }
+      });
+
+    it('replaces stale actions immediately and expires the receipt', async () => {
+      const { view, item, first } = await mixed();
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        item.dispatchEvent(
+          new CustomEvent('inbox-decided', {
+            bubbles: true,
+            detail: { id: first.id, text: 'Answered' },
+          })
+        );
+        await view.updateComplete;
+        expect(article(view, first.id)).to.equal(null);
+        expect(root(view).querySelector('.decided-line')).to.exist;
+        await clock.tickAsync(6100);
+        expect(root(view).querySelector('.decided-line')).to.equal(null);
+        expect(article(view, first.id)).to.equal(null);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('retains compatible counts while switching waiting filters', async () => {
+      const { view } = await mixed();
+      const previous = view['counts'];
+      view['apply']({ ...view['filters'], kind: 'approvals' }, false);
+      expect(view['counts']).to.deep.equal(previous);
+    });
 
     it('lists a question under decisions and a failure under failures', async () => {
       pages = () => json({ items: [question, broken], next_cursor: null });
@@ -734,24 +880,22 @@ describe('Inbox, the routed queue', () => {
         root(view).querySelector('[data-id="approval:req-2"]')!;
       const bar = second().querySelector('inbox-decision')!;
       expect(bar.bar).to.equal(true);
-      expect(second().querySelector('.when')).to.equal(null);
+      expect(second().querySelector('.when')).to.exist;
+      const height = second()
+        .querySelector('.line')!
+        .getBoundingClientRect().height;
       bar
         .shadowRoot!.querySelector<HTMLElement>('sl-button[variant=success]')!
         .click();
       await waitUntil(() => votes().length === 1);
       expect(votes()[0].pathname).to.contain('/req-2/approve');
-      expect(
-        second().querySelector('.row')!.getAttribute('aria-expanded')
-      ).to.equal('false');
-      const height = second()
-        .querySelector('.line')!
-        .getBoundingClientRect().height;
+      expect(second()).not.to.exist;
       const line = () =>
         root(view).querySelector<HTMLElement>('.decided-line')!;
       pages = () => json({ items: [approval(1), failure], next_cursor: null });
       await waitUntil(line, 'no confirmation', { timeout: 4000 });
       expect(line().textContent).to.contain('Approved');
-      expect(line().offsetHeight).to.be.at.least(Math.floor(height));
+      expect(line().offsetHeight).to.be.lessThan(height);
     });
 
     it('opens a request that must be read, and takes no vote', async () => {
@@ -1665,6 +1809,30 @@ describe('Inbox, the routed queue', () => {
     }
   });
 
+  for (const width of [390, 1280]) {
+    it(
+      'keeps Decided visible and Problems stationary at ' + width,
+      async () => {
+        await setViewport({ width, height: 844 });
+        try {
+          const view = await mount();
+          await ready(view);
+          const tabs = root(view).querySelectorAll('nav.tabs a');
+          expect(tabs[0].parentElement!.offsetHeight).to.equal(
+            width === 390 ? 45 : 36
+          );
+          const left = tabs[2].getBoundingClientRect().left;
+          expect(tabs[3].getBoundingClientRect().right).to.be.at.most(width);
+          view['counts'] = undefined;
+          await view.updateComplete;
+          expect(tabs[2].getBoundingClientRect().left).to.be.closeTo(left, 1);
+        } finally {
+          await setViewport({ width: 1280, height: 800 });
+        }
+      }
+    );
+  }
+
   it('orders the tabs Requests, Problems, Decided and keeps filters in the URL', async () => {
     const view = await mount(
       '/console/inbox',
@@ -2163,8 +2331,9 @@ describe('Inbox, the routed queue', () => {
     });
     setConsoleSession({ enabled: true, cache, permissions: null });
     const old = history.state;
+    const original = location.href;
     try {
-      const first = await mount();
+      const first = await mount('/console/inbox', '?q=refund');
       await ready(first);
       root(first).querySelectorAll<HTMLButtonElement>('.row')[1].click();
       await first.updateComplete;
@@ -2174,8 +2343,12 @@ describe('Inbox, the routed queue', () => {
         decision.shadowRoot!.querySelector<HTMLAnchorElement>('[data-case]')!;
       link.addEventListener('click', (event) => event.preventDefault());
       link.click();
+
+      history.pushState({}, '', link.href);
+      expect(inboxOrigin()).to.equal('/console/inbox?q=refund');
+      history.replaceState({}, '', inboxOrigin());
       first.remove();
-      const back = await mount();
+      const back = await mount(location.pathname, location.search);
       await waitUntil(
         () =>
           root(back).activeElement?.closest('article')?.dataset.id ===
@@ -2194,7 +2367,7 @@ describe('Inbox, the routed queue', () => {
       expect(root(back).querySelector('article')).not.to.exist;
       expect(root(other).querySelector('article')).not.to.exist;
     } finally {
-      history.replaceState(old, '');
+      history.replaceState(old, '', original);
       setConsoleSession(null);
     }
   });
@@ -2630,13 +2803,13 @@ describe('Inbox, the routed queue', () => {
     const top = offset();
     root(view).querySelector<HTMLElement>('.more sl-button')!.click();
     await waitUntil(() => view['pager']?.rows.length === 51);
-    expect(root(view).querySelectorAll('article').length).to.be.lessThan(51);
+    expect(root(view).querySelectorAll('article').length).to.equal(51);
     expect(offset()).to.equal(top);
     const second = requests.filter((u) => u.searchParams.get('cursor'));
     expect(second[0].searchParams.get('cursor')).to.equal('c1');
   });
 
-  it('applies virtual row height corrections without a transition', async () => {
+  it('keeps both ends of a loaded page rendered during a scroll jump', async () => {
     pages = () =>
       json({
         items: Array.from({ length: 50 }, (_, i) => approval(i)),
@@ -2648,10 +2821,12 @@ describe('Inbox, the routed queue', () => {
     const spacers = root(view).querySelectorAll<HTMLElement>(
       '.list > div[aria-hidden="true"]'
     );
-    expect(spacers.length).to.be.greaterThan(0);
-    for (const spacer of spacers) {
-      expect(spacer.offsetHeight).to.be.greaterThan(0);
-      expect(getComputedStyle(spacer).transitionProperty).to.equal('none');
+    expect(spacers.length).to.equal(0);
+    const articles = root(view).querySelectorAll('article');
+    for (const article of [articles[49], articles[0]]) {
+      article.scrollIntoView();
+      await nextFrame();
+      expect(article.getBoundingClientRect().height).to.be.greaterThan(0);
     }
   });
 
@@ -2668,7 +2843,9 @@ describe('Inbox, the routed queue', () => {
     await ready(view);
     // Mount the shell after the list has settled. No pending render or
     // resize of the Inbox itself should be needed to discover the port.
-    await waitUntil(() => !view['frame'] && view['heights'].size > 0);
+    await waitUntil(
+      () => !view['frame'] && !!root(view).querySelector('article')
+    );
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = `
       <style>.main-content { overflow: auto; height: 540px; }</style>
@@ -2690,7 +2867,7 @@ describe('Inbox, the routed queue', () => {
     await waitUntil(() =>
       root(view).querySelector('article[data-id="approval:req-49"]')
     );
-    expect(root(view).querySelectorAll('article').length).to.be.lessThan(25);
+    expect(root(view).querySelectorAll('article').length).to.equal(50);
     replacement.scrollTop = 0;
     await waitUntil(() =>
       root(view).querySelector('article[data-id="approval:req-0"]')
@@ -2727,9 +2904,7 @@ describe('Inbox, the routed queue', () => {
           Math.abs(article.getBoundingClientRect().bottom - window.innerHeight)
         ).to.be.lessThan(120);
         expect(root(view).activeElement?.tagName).to.equal('H1');
-        expect(root(view).querySelectorAll('article').length).to.be.lessThan(
-          40
-        );
+        expect(root(view).querySelectorAll('article').length).to.equal(100);
       }
     } finally {
       window.scrollTo(0, previous);
@@ -2752,7 +2927,7 @@ describe('Inbox, the routed queue', () => {
     await waitUntil(() => view['pager']?.rows.length === 100);
     buttons()[0].click();
     await waitUntil(() => root(view).textContent!.includes('Previous 50'));
-    expect(root(view).querySelectorAll('article').length).to.be.lessThan(40);
+    expect(root(view).querySelectorAll('article').length).to.equal(100);
     expect(view['windowStart']).to.equal(50);
     await waitUntil(
       () =>
@@ -2765,7 +2940,7 @@ describe('Inbox, the routed queue', () => {
         .querySelector('article .title')!
         .textContent!.includes('refund 0')
     );
-    expect(root(view).querySelectorAll('article').length).to.be.lessThan(40);
+    expect(root(view).querySelectorAll('article').length).to.equal(100);
   });
 
   it('clears the linked governor hold without exposing a search identifier', async () => {
@@ -3349,6 +3524,28 @@ describe('Inbox, the routed queue', () => {
       .querySelector('.body')!
       .firstElementChild!.getBoundingClientRect();
     expect(Math.round(body.left)).to.equal(Math.round(title.left));
+  });
+
+  it('allows the same revision to return after Restore in the same view', async () => {
+    const view = await mount('/console/inbox', '?tab=problems');
+    await ready(view);
+    view['keepLine']({ id: failure.id, text: 'Dismissed' });
+    await view.updateComplete;
+    expect(view['completed'].has(failure.id)).to.equal(true);
+    await view['restore']({
+      ...failure,
+      reason: 'expected',
+      dismissed_at: null,
+      snooze_until: null,
+      dismissed_by_user_id: null,
+    });
+    expect(view['completed'].has(failure.id)).to.equal(false);
+    expect(view['decided'].some((line) => line.id === failure.id)).to.equal(
+      false
+    );
+    await waitUntil(() =>
+      root(view).querySelector(`article[data-id="${failure.id}"]`)
+    );
   });
 
   it('lists what was dismissed after everything that waits', async () => {

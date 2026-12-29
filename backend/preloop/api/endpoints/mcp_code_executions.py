@@ -2,12 +2,13 @@
 
 from uuid import UUID
 
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, Header, Depends, HTTPException, Request, Response
 
 from preloop.api.auth import get_current_active_user
-from preloop.models import models
+from preloop.api.endpoints import mcp_code_reads
 from preloop.api.loop_safety import run_db_off_loop
+from preloop.models import models
 from preloop.services.dynamic_fastmcp import create_user_context_from_scope
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.mcp_code_trace import (
@@ -17,7 +18,8 @@ from preloop.services.mcp_code_trace import (
 )
 from preloop.services.mcp_http import PreloopBearerAuthBackend
 
-router = APIRouter(prefix="/mcp/executions", tags=["MCP Code Mode"])
+router = APIRouter(prefix="/mcp", tags=["MCP Code Mode"])
+router.include_router(mcp_code_reads.router)
 
 
 async def _caller(request: Request) -> UserContext:
@@ -47,18 +49,19 @@ async def _control(
     return result
 
 
-@router.get("/availability")
-def availability(caller: UserContext = Depends(_caller)) -> dict[str, bool]:
+@router.get("/executions/availability")
+async def availability(caller: UserContext = Depends(_caller)) -> dict[str, bool]:
     """Restrict the setup option to accounts configured for the runtime."""
-    from preloop.services.mcp_code_gateway import available, routes
-
     from preloop.services.mcp_code_flows import enabled as flows_enabled
+    from preloop.services.mcp_code_gateway import available, effective_routes
 
-    enabled = bool(routes(caller.account_id)) and available()
+    enabled = bool(await effective_routes(caller.account_id)) and await run_db_off_loop(
+        available
+    )
     return {"enabled": enabled, "flows": enabled and flows_enabled()}
 
 
-@router.get("/{execution_id}")
+@router.get("/executions/{execution_id}")
 async def get_execution(
     execution_id: UUID, response: Response, caller: UserContext = Depends(_caller)
 ) -> ExecutionStatus:
@@ -66,7 +69,7 @@ async def get_execution(
     return await _control(caller, execution_id, response, cancel=False)
 
 
-@router.post("/{execution_id}/cancel")
+@router.post("/executions/{execution_id}/cancel")
 async def cancel_execution(
     execution_id: UUID, response: Response, caller: UserContext = Depends(_caller)
 ) -> ExecutionStatus:
@@ -81,7 +84,7 @@ class Decision(BaseModel, strict=True, extra="forbid"):
     approve: bool
 
 
-@router.post("/{execution_id}/decision")
+@router.post("/executions/{execution_id}/decision")
 async def decide_execution(
     execution_id: UUID,
     decision: Decision,

@@ -8426,6 +8426,63 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/account/connection-note:
+    get:
+      tags:
+      - Account
+      summary: Get Connection Note
+      description: Return the note MCP clients of this account receive when they connect.
+      operationId: get_connection_note_api_v1_account_connection_note_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionNoteResponse'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Account
+      summary: Update Connection Note
+      description: Replace the note. Clients read the new one when they next connect.
+      operationId: update_connection_note_api_v1_account_connection_note_put
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectionNoteUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionNoteResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/account/details:
     get:
       tags:
@@ -15898,6 +15955,85 @@ paths:
       responses:
         '204':
           description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp/code-reads:
+    get:
+      tags:
+      - MCP Code Mode
+      summary: Get Code Reads
+      description: List the account's eligible reads for a signed-in tool manager.
+      operationId: get_code_reads_api_v1_mcp_code_reads_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodeReadSettings'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    put:
+      tags:
+      - MCP Code Mode
+      summary: Set Code Reads
+      description: Replace only the active account's read choices.
+      operationId: set_code_reads_api_v1_mcp_code_reads_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CodeReadSelection'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodeReadSettings'
         '422':
           description: Validation Error
           content:
@@ -75664,6 +75800,72 @@ components:
       - checks
       title: CodePreset
       description: A complete, ordered policy choice for one execute tool.
+    CodeReadChoice:
+      properties:
+        id:
+          type: string
+          title: Id
+        server:
+          type: string
+          title: Server
+        name:
+          type: string
+          title: Name
+      type: object
+      required:
+      - id
+      - server
+      - name
+      title: CodeReadChoice
+      description: One exact definition eligible for explicit manager selection.
+    CodeReadSelection:
+      properties:
+        revision:
+          type: string
+          maxLength: 64
+          title: Revision
+        selected:
+          items:
+            type: string
+          type: array
+          title: Selected
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      - selected
+      title: CodeReadSelection
+      description: Empty selection disables script access for this account.
+    CodeReadSettings:
+      properties:
+        revision:
+          type: string
+          title: Revision
+        selected:
+          items:
+            type: string
+          type: array
+          title: Selected
+        tools:
+          items:
+            $ref: '#/components/schemas/CodeReadChoice'
+          type: array
+          title: Tools
+        unavailable:
+          type: integer
+          title: Unavailable
+        locked:
+          type: boolean
+          title: Locked
+      type: object
+      required:
+      - revision
+      - selected
+      - tools
+      - unavailable
+      - locked
+      title: CodeReadSettings
+      description: Visible choices and a revision for safe whole-list edits.
     CodeRequest:
       properties:
         code:
@@ -76357,6 +76559,33 @@ components:
       - verification_secret
       - bot_token
       title: ConnectionCreate
+    ConnectionNoteResponse:
+      properties:
+        note:
+          type: string
+          title: Note
+          default: ''
+        max_length:
+          type: integer
+          title: Max Length
+          default: 2000
+      type: object
+      title: ConnectionNoteResponse
+      description: The saved note and the limit an editor should show.
+    ConnectionNoteUpdate:
+      properties:
+        note:
+          type: string
+          maxLength: 2000
+          title: Note
+          description: Plain text sent to every MCP client that connects to this account.
+            Everyone who connects can read it. Empty removes the note.
+      additionalProperties: false
+      type: object
+      required:
+      - note
+      title: ConnectionNoteUpdate
+      description: Replace the note. An empty one removes it.
     ConnectionUpdate:
       properties:
         enabled:
@@ -86587,6 +86816,27 @@ components:
           title: Agent Type
           default: openhands
         agent_config:
+          properties:
+            model_fallbacks:
+              properties:
+                version:
+                  type: integer
+                  const: 1
+                  title: Version
+                models:
+                  items:
+                    type: string
+                    format: uuid
+                  type: array
+                  maxItems: 3
+                  title: Models
+              additionalProperties: false
+              type: object
+              required:
+              - version
+              - models
+              title: ModelFallbacks
+              description: Ordered account registrations used after provider failures.
           additionalProperties: true
           type: object
           title: Agent Config
@@ -88395,6 +88645,28 @@ components:
           - additionalProperties: true
             type: object
           - type: 'null'
+          properties:
+            model_fallbacks:
+              properties:
+                version:
+                  type: integer
+                  const: 1
+                  title: Version
+                models:
+                  items:
+                    type: string
+                    format: uuid
+                  type: array
+                  maxItems: 3
+                  title: Models
+              additionalProperties: false
+              type: object
+              required:
+              - version
+              - models
+              title: ModelFallbacks
+              description: Ordered account registrations used after provider failures.
+          additionalProperties: true
           title: Agent Config
         allowed_mcp_servers:
           anyOf:
@@ -89048,6 +89320,28 @@ components:
           - additionalProperties: true
             type: object
           - type: 'null'
+          properties:
+            model_fallbacks:
+              properties:
+                version:
+                  type: integer
+                  const: 1
+                  title: Version
+                models:
+                  items:
+                    type: string
+                    format: uuid
+                  type: array
+                  maxItems: 3
+                  title: Models
+              additionalProperties: false
+              type: object
+              required:
+              - version
+              - models
+              title: ModelFallbacks
+              description: Ordered account registrations used after provider failures.
+          additionalProperties: true
           title: Agent Config
         allowed_mcp_servers:
           anyOf:

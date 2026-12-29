@@ -29,7 +29,11 @@ from preloop.models.crud import (
     tool_inventory,
 )
 from preloop.models.crud.approval_request import crud_approval_request
-from preloop.models.crud.approval_workflow import MEMBER_RULE, generated_consent_route
+from preloop.models.crud.approval_workflow import (
+    MEMBER_LABEL,
+    MEMBER_RULE,
+    generated_consent_route,
+)
 from preloop.models.crud.owner_consent import visible_approval
 from preloop.models.crud.tool_configuration import get_or_create_tool_configuration_sync
 
@@ -242,12 +246,30 @@ def _include_callers(
     flows = (
         {str(w.id): w.name for w in workflows(db, user.account_id)} if routing else {}
     )
+    local = [(kind, name) for kind, name in callers if kind != "mcp"]
+    configs = {}
+    if local:
+        c = models.ToolConfiguration
+        configs = {
+            (row.tool_source, row.tool_name): row
+            for row in db.execute(
+                select(c.tool_source, c.tool_name, c.id, c.is_enabled).where(
+                    c.account_id == user.account_id,
+                    c.mcp_server_id.is_(None),
+                    c.managed_agent_id.is_(None),
+                    tuple_(c.tool_source, c.tool_name).in_(local),
+                )
+            )
+        }
     records = []
     subjects: dict[str, Any] = {}
     for (kind, name), entries in callers.items():
         tool = routes_by_name.get(name) if kind == "mcp" else None
         if kind == "mcp" and not tool:
             continue
+        config = configs.get((kind, name))
+        config_id = tool.config_id if tool else config.id if config else None
+        enabled = tool.is_enabled if tool else config.is_enabled if config else True
         for rule in entries:
             key = str(rule["id"])
             subjects[key] = rule["caller"]
@@ -264,14 +286,16 @@ def _include_callers(
                     upstream_name=tool.upstream_name if tool else None,
                     tool_source=kind,
                     mcp_server_id=str(tool.source_id) if tool else None,
-                    config_id=str(tool.config_id) if tool and tool.config_id else None,
+                    config_id=str(config_id) if config_id else None,
                     source=tool.source_name if tool else kind,
                     copy_key="caller/" + key,
-                    tool_enabled=tool.is_enabled if tool else True,
+                    tool_enabled=enabled,
                     pinned=False,
                     tool_has_rules=True,
                     answered_first=False,
-                    workflow=flows.get(route),
+                    workflow=MEMBER_LABEL
+                    if routing and rule.get("member_decides")
+                    else flows.get(route),
                     workflow_id=route if route in flows else None,
                     workflow_source="rule" if route in flows else None,
                     condition=rule.get("condition_expression"),
@@ -468,20 +492,24 @@ def rule_index(
             "tool": func.lower(rows.c.tool_name, type_=String),
         },
     )
+    owner = {str(row["id"]): row["copy_key"] for row in result["items"]}
+    if grouped:
+        groups = {row["copy_key"]: row for row in result["items"] if row["copies"] > 1}
+        if groups:
+            routes = query.subquery().c
+            # Include copies outside the search filter, just like the group size.
+            for rule, key, server, name in db.execute(
+                select(
+                    routes.id,
+                    routes.copy_key,
+                    routes.mcp_server_id,
+                    func.coalesce(routes.upstream_name, routes.tool_name),
+                ).where(routes.copy_key.in_(list(groups)))
+            ):
+                owner[str(rule)] = key
+                if server:
+                    groups[key].setdefault("_routes", []).append((server, name))
     if cases and result["items"]:
-        owner = {str(row["id"]): row["copy_key"] for row in result["items"]}
-        if grouped:
-            every = query.subquery()
-            keys = [row["copy_key"] for row in result["items"] if row["copies"] > 1]
-            if keys:
-                owner |= {
-                    str(rule): key
-                    for rule, key in db.execute(
-                        select(every.c.id, every.c.copy_key).where(
-                            every.c.copy_key.in_(keys)
-                        )
-                    )
-                }
         latest: dict[str, Any] = {}
         for rule, case_ in case_links(db, user, list(owner)).items():
             key = owner[rule] if grouped else rule

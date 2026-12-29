@@ -546,6 +546,55 @@ def test_shard_artifact_downloads_merge_into_one_layout() -> None:
         if str(step.get("uses", "")).startswith("actions/download-artifact@")
         and str(step.get("with", {}).get("pattern", "")).startswith("backend-")
     ]
-    assert len(downloads) == 3
+    assert sorted(step["with"]["pattern"] for step in downloads) == [
+        "backend-coverage-*",
+        "backend-schema",
+        "backend-test-results-*",
+        "backend-test-results-*",
+    ]
     for step in downloads:
         assert step["with"].get("merge-multiple") is True, step["name"]
+
+
+def test_fast_reuses_available_schema_without_waiting_for_producer() -> None:
+    """A missing or failed download leaves Fast on its migration path."""
+    jobs = load_ci_jobs()
+    fast, producer = jobs["backend-fast"], jobs["backend-schema"]
+    assert fast["needs"] == "changes"
+    assert (
+        fast["services"]["postgres"]["image"]
+        == producer["services"]["postgres"]["image"]
+    )
+    steps = fast["steps"]
+    prepare = next(s for s in steps if s.get("name") == "Prepare Postgres")
+    assert (
+        prepare["env"]["PRELOOP_CI_POSTGRES_CONTAINER"]
+        == "${{ job.services.postgres.id }}"
+    )
+    download = next(s for s in steps if s.get("id") == "fast-schema")
+    assert download["uses"].startswith("actions/download-artifact@")
+    assert download["continue-on-error"] is True
+    path = (
+        "${{ runner.temp }}/fast-schema-${{ github.run_id }}-${{ github.run_attempt }}"
+    )
+    assert download["with"] == {
+        "pattern": "backend-schema",
+        "merge-multiple": True,
+        "path": path,
+    }
+    restore = next(s for s in steps if s.get("id") == "schema")
+    assert restore["if"] == "steps.fast-schema.outcome == 'success'"
+    assert (
+        restore["env"]["PRELOOP_CI_SCHEMA_DUMP"]
+        == f"{path}/{producer['env']['PRELOOP_CI_SCHEMA_DUMP']}"
+    )
+    assert restore["run"] == "python scripts/ci_postgres.py restore-template"
+    init = next(s for s in steps if s.get("name") == "Initialize database")
+    assert init["if"] == "steps.schema.outputs.hit != 'true'"
+    assert (
+        steps.index(prepare)
+        < steps.index(download)
+        < steps.index(restore)
+        < steps.index(init)
+    )
+    assert "save-template" not in str(steps)

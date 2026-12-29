@@ -97,6 +97,7 @@ class CodeEntry:
     upstream: str
     version_field: str | None = None
     identity_revision: str | None = None
+    read_schema: str | None = None
 
     @property
     def schema_digest(self) -> str:
@@ -162,6 +163,7 @@ class CodeCatalog:
             if name in aliases:
                 continue
             server_id = None
+            route = None
             upstream = name
             if name in proxies:
                 route = routes.get(name)
@@ -171,7 +173,17 @@ class CodeCatalog:
                 upstream = route.name
             effect = effects.get((server_id, upstream))
             field = None
-            if server_id and effect and effect.startswith("versioned:"):
+            read_schema = None
+            if route is not None and effect and effect.startswith("account:"):
+                from preloop.services.mcp_code_reads import eligible
+
+                read_schema = effect.removeprefix("account:")
+                if route.fingerprint != read_schema or not eligible(
+                    upstream, route.annotations
+                ):
+                    continue
+                effect = "read"
+            elif server_id and effect and effect.startswith("versioned:"):
                 field = effect.split(":", 1)[1]
                 properties = tool.parameters.get("properties")
                 if (
@@ -210,7 +222,16 @@ class CodeCatalog:
             digest.update(record)
             digest.update(_encode(tool.description))
             entries[tool_id] = CodeEntry(
-                tool_id, name, public, server, server_id, tool, effect, upstream, field
+                tool_id,
+                name,
+                public,
+                server,
+                server_id,
+                tool,
+                effect,
+                upstream,
+                field,
+                read_schema=read_schema,
             )
 
         version = _token(

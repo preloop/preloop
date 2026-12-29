@@ -582,3 +582,14 @@ def test_picker_app_token_is_limited_to_trusted_sources(job_name: str) -> None:
         pick["env"]["GH_TOKEN"]
         == "${{ steps.routing-token.outputs.token || github.token }}"
     )
+
+
+def test_planning_stays_hosted_outside_the_initial_batch() -> None:
+    """Keep the serial planning jobs out of the private shard queue."""
+    jobs = load_ci_jobs()
+    for name in ("backend-plan", "pick-runner"):
+        assert jobs[name]["runs-on"] == picker.HOSTED
+    pick = next(s for s in jobs["changes"]["steps"] if s.get("id") == "pick")
+    batch = json.loads(re.sub(r"\$\{\{.*?\}\}", "1", pick["env"]["CI_BATCH"]))
+    assert list(batch) == ["lint", "requirements", "backend_fast", "cli_fast"]
+    assert "backend_fast[0]" in jobs["backend-fast"]["runs-on"]

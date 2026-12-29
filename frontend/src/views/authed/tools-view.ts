@@ -26,6 +26,7 @@ import {
 } from '../../components/tools-route';
 import { resumeSetupAddress } from '../../components/connection-setup-page';
 import '../../components/builtin-tools';
+import '../../components/connection-note';
 import '../../components/rule-directory';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import {
@@ -40,6 +41,7 @@ import {
   type ConsoleSession,
 } from '../../console-session';
 import '../../components/server-inventory';
+import '../../components/code-read-settings';
 import './connections-view';
 import type { ConnectionsView } from './connections-view';
 import type { ServerInventory } from '../../components/server-inventory';
@@ -781,6 +783,7 @@ export class ToolsView extends LitElement {
     server?: Pick<MCPServer, 'id' | 'name'>;
   } | null = null;
   @state() private mcpDefault: McpDefault | null = null;
+  @state() private showCodeReads = false;
   @state() private codeModeServerId: string | null = null;
   @state() private accessServer: MCPServer | null = null;
   @state() private accessSaving = false;
@@ -4963,6 +4966,12 @@ export class ToolsView extends LitElement {
     `;
   }
 
+  private readDialog() {
+    return html`<code-read-settings
+      @close=${() => (this.showCodeReads = false)}
+    ></code-read-settings>`;
+  }
+
   private _canCreateMcpServer(): boolean {
     return Boolean(
       this.currentUser &&
@@ -5581,6 +5590,7 @@ export class ToolsView extends LitElement {
               .session=${this.directorySession}
               @tools-action=${(e: CustomEvent<string>) => {
                 if (e.detail === 'agent') void this.connectAgent();
+                else if (e.detail === 'code-reads') this.showCodeReads = true;
                 else if (e.detail === 'import') this._triggerImport();
                 else void this._exportPolicies();
               }}
@@ -5629,6 +5639,7 @@ export class ToolsView extends LitElement {
               }
             </server-inventory>`
       }
+      ${!sets && this.showCodeReads && hasPermission(this.directorySession.permissions, 'manage_tools') ? this.readDialog() : nothing}
       ${
         this.connectionAccess
           ? html`<mcp-setup-dialog
@@ -5697,6 +5708,7 @@ export class ToolsView extends LitElement {
       new URLSearchParams(location.search).get('editor') === 'advanced';
     return html`
       ${native ? this._renderNativeHeader() : nothing}
+      ${this.showCodeReads && this.can('manage_tools') ? this.readDialog() : nothing}
       <view-header
         style=${native ? 'display:none' : ''}
         headerText=${this.detailId ? detail?.name || 'MCP server' : bulk ? 'Bulk actions and usage' : 'Tools'}
@@ -5739,6 +5751,7 @@ export class ToolsView extends LitElement {
           slot="main-column"
           ?hidden=${Boolean(this.detailId) || connections}
         >
+          ${this.can('manage_tools') ? html`<sl-button size="small" data-code-reads @click=${() => (this.showCodeReads = true)}>Code Mode reads</sl-button>` : nothing}
           <sl-button
             data-mcp-setup
             size="small"
@@ -5765,6 +5778,7 @@ export class ToolsView extends LitElement {
             Connect an agent
           </sl-button>
 
+          ${this.can('view_tools') && this.can('manage_tools') ? html`<connection-note></connection-note>` : nothing}
           ${
             this.can('manage_policies')
               ? html`<sl-tooltip

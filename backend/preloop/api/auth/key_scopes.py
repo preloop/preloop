@@ -338,6 +338,8 @@ def _changes_approval_configuration(request: Request | None) -> bool:
             "governance",
         }
     return len(parts) >= 4 and (resource, parts[3]) in {
+        # One agent must not write the instructions every other agent reads.
+        ("account", "connection-note"),
         ("account", "governance"),
         ("account", "governance-defaults"),
         ("auth", "api-keys"),

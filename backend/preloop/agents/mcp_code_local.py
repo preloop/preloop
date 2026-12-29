@@ -129,8 +129,12 @@ async function start(fn, inputs) {
     failed = true;
   }
 }
-function next() {
+function next(width = 1) {
   if (!failed && pending.length) {
+    if (width > 1 && pending.length > 1) {
+      const calls = pending.slice(0, width).map(({id, args}) => ({id, args}));
+      return JSON.stringify({type: 'batch', calls});
+    }
     const {id, args} = pending[0];
     return JSON.stringify({type: 'call', id, args});
   }
@@ -149,11 +153,16 @@ def _step(context: Any, request: dict[str, Any], first: bool) -> dict[str, Any]:
         context.eval(
             f'"use strict"; start((\n{request["source"]}\n), JSON.parse({encoded})); void 0;'
         )
+    elif request.get("batch") is True:
+        context.eval(
+            f"for (const item of JSON.parse({encoded})) pending.shift().resolve(item); void 0;"
+        )
     else:
         context.eval(f"pending.shift().resolve(JSON.parse({encoded})); void 0;")
     while context.execute_pending_job():
         pass
-    frame = json.loads(context.eval("next()"))
+    width = int(request.get("width", 1))
+    frame = json.loads(context.eval(f"next({width})"))
     if not isinstance(frame, dict):
         raise ValueError("Invalid frame")
     return frame
@@ -183,7 +192,7 @@ def _main() -> int:
         )
         sys.stdout.buffer.write(reply.encode() + b"\n")
         sys.stdout.buffer.flush()
-        if frame.get("type") != "call":
+        if frame.get("type") not in {"call", "batch"}:
             return 0
         first = False
 

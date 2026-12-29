@@ -2096,6 +2096,29 @@ class ModelByLabelConfig(RootModel[List[ModelByLabelRule]]):
         return self
 
 
+class ModelFallbacks(BaseModel):
+    """Ordered account registrations used after provider failures."""
+
+    model_config = ConfigDict(extra="forbid")
+    version: Literal[1]
+    models: list[UUID] = Field(max_length=3)
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def version_one(cls, value: Any) -> int:
+        """A boolean must not pass as version one."""
+        if type(value) is not int or value != 1:
+            raise ValueError("model_fallbacks.version must be 1")
+        return value
+
+    @model_validator(mode="after")
+    def unique_models(self) -> "ModelFallbacks":
+        """Reject repeats, including alternate spellings of a UUID."""
+        if len(set(self.models)) != len(self.models):
+            raise ValueError("model_fallbacks must contain distinct models")
+        return self
+
+
 class ModelRoutingConfig(BaseModel):
     """Optional per-flow ordered model/harness routing (agent_config.model_routing)."""
 
@@ -2218,6 +2241,14 @@ def apply_flow_limit_fields(
     return merged
 
 
+_AGENT_CONFIG_SCHEMA: dict[str, Any] = {
+    # The management bridge closes structured objects by default. Keep the
+    # other agent_config options open on both create and partial updates.
+    "additionalProperties": True,
+    "properties": {"model_fallbacks": ModelFallbacks.model_json_schema()},
+}
+
+
 class FlowBase(BaseModel):
     chat_alias: Optional[str] = Field(
         default=None,
@@ -2258,7 +2289,10 @@ class FlowBase(BaseModel):
     )
     ai_model_id: Optional[UUID] = None
     agent_type: Optional[str] = "openhands"
-    agent_config: Optional[Dict[str, Any]] = None
+    agent_config: Optional[Dict[str, Any]] = Field(
+        default=None,
+        json_schema_extra=_AGENT_CONFIG_SCHEMA,
+    )
     allowed_mcp_servers: Optional[List[str]] = None
     allowed_mcp_tools: Optional[List[Dict[str, Any]]] = None
     callable_flows: Optional[List[CallableFlowEntry]] = Field(
@@ -2423,6 +2457,8 @@ class FlowBase(BaseModel):
         from preloop.services.codex_tool_profiles import validate_codex_tools_config
 
         validate_codex_tools_config(v)
+        if "model_fallbacks" in v:
+            ModelFallbacks.model_validate(v["model_fallbacks"])
         routing = v.get("model_routing")
         if routing is not None:
             ModelRoutingConfig.model_validate(routing)
@@ -2535,7 +2571,7 @@ class FlowCreate(FlowBase):
     # trigger_event_source and trigger_event_type are set to 'webhook' on creation
     prompt_template: str
     agent_type: str = "openhands"
-    agent_config: Dict[str, Any]
+    agent_config: Dict[str, Any] = Field(json_schema_extra=_AGENT_CONFIG_SCHEMA)
     allowed_mcp_servers: List[str] = []
     allowed_mcp_tools: List[Dict[str, Any]] = []
 

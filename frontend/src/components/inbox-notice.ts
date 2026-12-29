@@ -901,7 +901,7 @@ export class InboxNotice extends LitElement {
         incomplete && cli
           ? html`${this.compact ? html`<code>${command}</code>` : nothing}<sl-button
                 size="small"
-                variant=${this.compact ? 'default' : 'primary'}
+                variant="primary"
                 data-fix
                 @click=${() => void this.copyCommand(command)}
                 >${this.copied ? 'Copied' : 'Copy command'}</sl-button
@@ -937,28 +937,30 @@ export class InboxNotice extends LitElement {
       !budget && typeof e.execution_id === 'string' && this.may('edit_flows');
     const place = limit && limitSettingHref(limit, String(e.flow_id ?? ''));
     const advice = limit && limitAdvice(limit);
-    const cause = this.row.detail.toLowerCase();
+    const cause = this.row.detail.trim().replace(/\.+$/, '');
     // Scheduled reports are one row for every failure since the last success.
+    const last = e.newest_at ? html`, last ${when(e.newest_at)}` : nothing;
     const streak = Number(e.scheduled_streak ?? 0);
     return this.notice({
       text: limit
-        ? html`${e.flow} ${limitPredicate(limit)}
-          ${count === 1 ? 'once' : `${count} times`} in the last 7 days, last
-          ${when(e.newest_at)}.${advice ? ` ${advice}` : ''}${
+        ? html`${e.flow}
+          ${limit.setting === 'max_iterations' ? 'reached its turn limit' : limitPredicate(limit)}
+          ${count === 1 ? 'once' : `${count} times`} in the last 7
+          days${last}.${advice ? ` ${advice}` : ''}${
             place && !this.compact
               ? html` <a href=${consoleHref(place.href)}>${place.label}</a>`
               : nothing
           }`
         : streak
           ? html`${e.flow} failed on
-            ${streak === 1 ? 'its last scheduled run' : `its last ${streak} scheduled runs in a row`},
-            last ${when(e.newest_at)}. ${this.row.detail}`
+            ${streak === 1 ? 'its last scheduled run' : `its last ${streak} scheduled runs in a row`}${last}.
+            ${this.row.detail}`
           : html`${e.flow} failed ${count === 1 ? 'once' : `${count} times`} in
-            the last 7 days, last ${when(e.newest_at)}. Cause: ${cause}.`,
+            the last 7 days${last}. Cause: ${cause}.`,
       primary: budget
         ? html`<sl-button
             size="small"
-            variant=${this.compact ? 'default' : 'primary'}
+            variant="primary"
             data-fix
             @click=${() => (this.fixing = 'limit')}
             >Raise limit</sl-button
@@ -966,7 +968,7 @@ export class InboxNotice extends LitElement {
         : repair
           ? html`<sl-button
               size="small"
-              variant=${this.compact ? 'default' : 'primary'}
+              variant="primary"
               data-fix
               @click=${() => void this.openRepair()}
               >${limit?.setting ? 'Raise limit' : 'Repair flow'}</sl-button
@@ -1035,7 +1037,7 @@ export class InboxNotice extends LitElement {
         e.can_edit && !e.test
           ? html`<sl-button
               size="small"
-              variant=${this.compact ? 'default' : 'primary'}
+              variant="primary"
               data-fix
               @click=${() => (this.fixing = 'limit')}
               >${e.hard_limit_usd == null ? 'Change budget' : 'Raise limit'}</sl-button
@@ -1319,7 +1321,7 @@ export class InboxNotice extends LitElement {
       return html`<a href=${editor}>Review price</a>`;
     return html`<sl-button
       size="small"
-      variant=${this.compact ? 'default' : 'primary'}
+      variant="primary"
       data-fix
       @click=${() => void this.openPrice()}
       >Set price</sl-button

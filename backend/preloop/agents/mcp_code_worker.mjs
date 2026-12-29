@@ -27,8 +27,12 @@ const bootstrap = `
       result = {type: 'done', value};
     } catch { failed = true; }
   }
-  function next() {
+  function next(width = 1) {
     if (!failed && pending.length) {
+      if (width > 1 && pending.length > 1) {
+        const calls = pending.slice(0, width).map(({id, args}) => ({id, args}));
+        return JSON.stringify({type: 'batch', calls});
+      }
       const {id, args} = pending[0];
       return JSON.stringify({type: 'call', id, args});
     }
@@ -52,14 +56,18 @@ for await (const line of input) {
     } else {
       // Parse in the guest so even "__proto__" is just JSON data.
       const encoded = JSON.stringify(JSON.stringify(request.value));
-      evaluate(`pending.shift().resolve(JSON.parse(${encoded})); void 0;`);
+      if (request.batch === true) {
+        evaluate(`for (const item of JSON.parse(${encoded})) pending.shift().resolve(item); void 0;`);
+      } else {
+        evaluate(`pending.shift().resolve(JSON.parse(${encoded})); void 0;`);
+      }
     }
-    const message = evaluate('next()');
+    const message = evaluate(`next(${Number(request.width ?? 1)})`);
     if (typeof message !== 'string') throw new Error();
     frame = JSON.parse(message);
   } catch {
     frame = { type: 'error' };
   }
   process.stdout.write(JSON.stringify({ ...frame, v: 1, handle: request.handle }) + '\n');
-  if (frame.type !== 'call') break;
+  if (frame.type !== 'call' && frame.type !== 'batch') break;
 }

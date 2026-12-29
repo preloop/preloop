@@ -129,6 +129,10 @@
   get_account_details_api_v1_account_details_get plain
 - P PATCH /api/v1/account/details
   update_account_details_api_v1_account_details_patch
+- R GET /api/v1/account/connection-note
+  get_connection_note_api_v1_account_connection_note_get content
+- P PUT /api/v1/account/connection-note
+  update_connection_note_api_v1_account_connection_note_put
 - R GET /api/v1/account/extension-content/settings
   get_content_settings_api_v1_account_extension_content_settings_get plain
 - P PUT /api/v1/account/extension-content/settings
@@ -2231,6 +2235,10 @@
   apply_scoped_api_v1_scoped_rules_apply_post
 - H DELETE /api/v1/scoped-rules/clients/{rule_id}
   delete_client_rule_api_v1_scoped_rules_clients__rule_id__delete
+- H GET /api/v1/mcp/code-reads
+  get_code_reads_api_v1_mcp_code_reads_get
+- H PUT /api/v1/mcp/code-reads
+  set_code_reads_api_v1_mcp_code_reads_put
 - R GET /api/v1/mcp/executions/availability
   availability_api_v1_mcp_executions_availability_get plain
 - R GET /api/v1/mcp/executions/{execution_id}

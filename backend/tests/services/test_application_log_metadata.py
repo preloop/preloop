@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 import logging
+import unicodedata
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -288,13 +291,25 @@ def test_model_translation_failure_logs_only_metadata(
 
 def test_application_errors_do_not_attach_exception_payloads() -> None:
     """Error logging must opt for metadata instead of body-bearing tracebacks."""
-    import ast
-    from pathlib import Path
-
     source_root = Path(policy_evaluator.__file__).parents[1]
+    assert not _exception_payloads(source_root)
+
+
+def _exception_payloads(source_root: Path) -> list[str]:
+    """Report logging violations, retaining syntax checks for every file."""
     violations = []
     for path in source_root.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text())):
+        source = path.read_text()
+        tree = ast.parse(source)
+        # Every violation needs one of these identifiers, either as the
+        # method or a keyword. Python can normalize Unicode identifiers.
+        if (
+            "exception" not in source
+            and "exc_info" not in source
+            and unicodedata.is_normalized("NFKC", source)
+        ):
+            continue
+        for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not isinstance(
                 node.func, ast.Attribute
             ):
@@ -307,10 +322,7 @@ def test_application_errors_do_not_attach_exception_payloads() -> None:
                 "critical",
             }:
                 continue
-            if not any(
-                name in ast.unparse(node.func.value).lower()
-                for name in ("log", "logging")
-            ):
+            if "log" not in ast.unparse(node.func.value).lower():
                 continue
             loguru_options = [
                 keyword
@@ -326,7 +338,30 @@ def test_application_errors_do_not_attach_exception_payloads() -> None:
                 for k in [*node.keywords, *loguru_options]
             ):
                 violations.append(f"{path.relative_to(source_root)}:{node.lineno}")
-    assert not violations
+    return violations
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'logger.\uff45xception("failure")',
+        'logger.error("failure", \uff45xc_info=True)',
+        'logger.opt(\uff45xception=True).warning("failure")',
+    ],
+)
+def test_logging_scan_preserves_normalized_identifiers(
+    tmp_path: Path, call: str
+) -> None:
+    """Even a file without literal logging keywords can attach a traceback."""
+    (tmp_path / "example.py").write_text(call, encoding="utf-8")
+    assert _exception_payloads(tmp_path) == ["example.py:1"]
+
+
+def test_logging_scan_preserves_syntax_checks(tmp_path: Path) -> None:
+    """A file without logging calls must still parse."""
+    (tmp_path / "example.py").write_text("def broken(:", encoding="utf-8")
+    with pytest.raises(SyntaxError):
+        _exception_payloads(tmp_path)
 
 
 @pytest.mark.asyncio

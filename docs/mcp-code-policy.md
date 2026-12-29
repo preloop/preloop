@@ -1,8 +1,9 @@
 # MCP Code Mode transfer policy
 
 Start with the [worker deployment and tool allowlists](mcp-code-worker.md).
-Without `PRELOOP_CODE_POLICY`, the operator's reviewed reads and writes for
-each account form a single trust domain. Only include tools whose data may
+Without `PRELOOP_CODE_POLICY`, all selected reads in an account form a
+single trust domain. Operator lists replace account selections and include
+any reviewed writes in that domain. Only include tools whose data may
 flow to every other configured tool, to the reviewer and back to the model.
 Writes still require concrete human approval. Keep separate trust domains
 disabled until you have configured explicit rules and verified both plan
@@ -76,8 +77,10 @@ because there is no read approval flow. The same restriction applies to
 `model`, `logs`, `errors` and `review`. An `allow` rule preserves all
 existing tool checks and write approvals.
 
-The gateway adds each result source before sending the request, including
-concurrent requests. It keeps that label even if the request fails.
+The gateway adds each result source before sending the request. It keeps
+that label even if the request fails. With an explicit transfer policy,
+reads run serially so the gateway can charge the full response against the
+byte budget before it admits the next operation.
 Transformations, aggregation and discarding a result never remove a label.
 This intentionally conservative approach can block independent transfers
 within the same execution.

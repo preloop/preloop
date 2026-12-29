@@ -598,3 +598,31 @@ async def test_oauth_rotation_for_receipts_only(owner: UserContext) -> None:
     caller.oauth_client_id = "application"
     cancelled = await traces.status(caller, key, cancel=True)
     assert cancelled and cancelled.cancel_requested
+
+
+@pytest.mark.asyncio
+async def test_read_window_and_receipt_order(owner: UserContext) -> None:
+    """Reserve in order, finish out of order and refuse excess claims."""
+    trace = await traces.begin(owner, "source", {"calls": 3, "parallel": 2})
+    entry = CodeEntry(
+        "id",
+        "list",
+        "list",
+        "demo",
+        "server",
+        Tool(name="list", parameters={}),
+        "read",
+        "list",
+    )
+    first = await trace.claim(entry)
+    second = await trace.claim(entry)
+    with pytest.raises(traces.TraceConflictError):
+        await trace.claim(entry)
+    await trace.record(second, audit_id=second)
+    await trace.record(first, audit_id=first)
+    await trace.record(await trace.claim(entry))
+    with pytest.raises(traces.TraceConflictError):
+        await trace.claim(entry)
+    assert await trace.finish(None, {"calls": 3}) == "completed"
+    status = await traces.status(owner, UUID(trace.execution_id))
+    assert status and [c.audit_id for c in status.children[:2]] == [first, second]

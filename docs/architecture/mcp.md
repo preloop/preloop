@@ -83,6 +83,14 @@ records and tool configurations retain canonical names. The signed-in
 profile carries the preference so both consoles can display the exposed
 spelling without granting access to account governance settings.
 
+The account column `mcp_connection_note` holds an optional note of up to
+2,000 characters. The caller's context carries it, and a FastMCP middleware
+adds it as `instructions` to that caller's own `initialize` or
+`server/discover` result. The server object is shared by all accounts and
+never holds a note. Discovery endpoints also append it to the `search_tools`
+description. `PUT /api/v1/account/connection-note` needs `manage_tools`,
+writes an audit entry and refuses agent and runtime credentials.
+
 ## What happens on a tool call
 
 1. **Authentication.** The client presents an API key or runtime credential.
@@ -684,7 +692,9 @@ individual permissions and approvals at the gateway before using wrappers.
 
 ### Code Mode protocol
 
-The console checks runtime and account availability before offering Code Mode.
+Tool managers opt in to [account reads](../mcp-code-worker.md#enable-reviewed-reads)
+in Tools. Either operator map overrides saved choices. The console checks
+runtime and account availability before offering Code Mode.
 Use keys with both MCP read and write scopes, as for discovery. The write
 scope permits dispatch, while the read allowlist limits script operations.
 
@@ -708,7 +718,10 @@ scope permits dispatch, while the read allowlist limits script operations.
 3. Use `await tools.call(id, arguments)` with a JSON object and return a small
    JSON value. For example, given an eligible ID and an output schema
    with an items array, use `async tools => (await tools.call("ID", {})).items.length`.
-   A denied call, unknown effect or required approval stops read-only execution.
+   Read scripts can request up to 80 calls in 45 seconds. Independent calls
+   in `Promise.all` can overlap up to four at a time. Explicit transfer
+   policies keep reads serial. A denied call, unknown effect or required
+   approval stops read-only execution. In-flight siblings may finish.
 4. Execution results carry an `execution_id`, `state`, `usage`,
    `truncated` and either `result` or a safe `error`. Treat invalid input,
    unavailable workers, denied calls, timeouts and exceeded limits as failures.
