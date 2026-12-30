@@ -159,6 +159,9 @@ async def test_missing_approval_blocks_summary_writes(
     target = "https://github.com/org/repo/pull/2"
     if provider == "gitlab":
         target = "https://gitlab.example.com/org/repo/-/merge_requests/2"
+        project = Mock(slug="org/repo")
+        project.organization.tracker.url = "https://gitlab.example.com"
+        monkeypatch.setattr(mcp, "_find_pr_project", Mock(return_value=project))
     with pytest.raises(HTTPException, match="No confirmed Git(Hub|Lab) approval"):
         if edit:
             await mcp.update_comment(

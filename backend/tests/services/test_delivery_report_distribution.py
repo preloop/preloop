@@ -663,7 +663,7 @@ class TestDistribute:
     ) -> None:
         from preloop.utils.email import EmailError
 
-        second = SimpleNamespace(id=uuid.uuid4(), email="second@example.com")
+        second = _member(db_session, owner.account_id)
         with (
             patch.object(
                 crud_delivery_report_policy,
@@ -672,7 +672,7 @@ class TestDistribute:
             ),
             patch(
                 "preloop.utils.email.send_email",
-                side_effect=[True, EmailError("smtp down")],
+                side_effect=[True, EmailError("smtp down"), EmailError("smtp down")],
             ),
         ):
             record = asyncio.run(

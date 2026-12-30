@@ -1,4 +1,8 @@
-import { approvalBatches } from '../../utils/approval-batches';
+import { notificationReceipts } from '../../components/notification-receipts';
+import {
+  approvalBatches,
+  hasToolArguments,
+} from '../../utils/approval-batches';
 import { diffLines, toDiffLines } from '../../utils/line-diff';
 import { visibleLine, visibleText } from '../../utils/visible-text';
 import { saveGovernanceChange } from '../../utils/governance-change';
@@ -414,10 +418,18 @@ export class ApprovalView extends AuthedElement {
       [data-material] {
         flex-basis: 100%;
         min-width: 0;
-        max-height: 22vh;
+        max-height: 32vh;
         overflow: auto;
         overflow-wrap: anywhere;
         font-size: var(--console-text-meta);
+      }
+      [data-batch] {
+        font-variant-numeric: tabular-nums;
+        line-height: 1.35;
+      }
+      [data-batch] span {
+        display: inline-block;
+        max-width: 100%;
       }
       [data-material] summary {
         color: var(--console-link-color);
@@ -2709,6 +2721,7 @@ export class ApprovalView extends AuthedElement {
       ${callOpen ? nothing : requestSummary} ${answeredQuestion}
       ${callOpen ? nothing : runnerContext}
       ${this.renderFactStrip(request, source, isPending, countdown)}
+      ${this.publicOnly || inCase ? nothing : notificationReceipts(request)}
       ${
         isPending &&
         !this.publicOnly &&
@@ -3429,16 +3442,8 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     args: Record<string, unknown> | undefined,
     inCase: boolean
   ): unknown {
-    const target = approvalTarget(request);
+    if (!args || this.publicOnly || !hasToolArguments(request)) return nothing;
     const context = request.rule_context;
-    if (
-      !args ||
-      this.publicOnly ||
-      request.is_question ||
-      (target && target !== 'tool.args') ||
-      context?.runner_flow
-    )
-      return nothing;
     const hidden =
       context?.tool_args_redacted ||
       context?.restorations?.length ||
@@ -3448,16 +3453,12 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     return html`<div data-material slot=${inCase ? 'actions' : nothing}>
       <strong>${callLabel(request)}</strong>
       ${hidden ? html`<strong> · Some values are hidden.</strong>` : nothing}
-      ${batches.map(({ path, items, amounts, unreadable }) => {
-        const first = amounts[0];
+      ${batches.map(({ path, items, summary, highest: first }) => {
         return html`<div>
-          <strong
-            >${items.length} ${items.length === 1 ? 'item' : 'items'}</strong
-          >
-          · ${path}
-          ${unreadable ? html`<strong> · ${unreadable} ${unreadable === 1 ? 'item has' : 'items have'} no readable amount</strong>${amounts.length ? ' · Visible amounts' : ''}` : nothing}
-          ${amounts.slice(0, 3).map(({ label, count }) => ' · ' + (count > 1 ? count + ' × ' : '') + label)}
-          ${amounts.length > 3 ? ' · More amounts in arguments' : ''}
+          <div data-batch>
+            <strong>${summary[0]}</strong> ·
+            ${path}${summary.slice(1).map((part) => html` · <span>${part}</span>`)}
+          </div>
           ${
             first
               ? html`<details>
@@ -3732,6 +3733,7 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
             </p>`
           : nothing
       }
+      ${this.publicOnly ? nothing : notificationReceipts(request)}
       ${this.renderIntent(request, true)}
       <details class="case-details">
         <summary>

@@ -410,7 +410,7 @@ class TestOtherAsyncPushPaths:
             patch.object(push_notifications, "is_fcm_configured", return_value=False),
             patch.object(push_proxy, "is_push_proxy_configured", return_value=False),
         ):
-            await service._send_escalation_notifications(request, workflow)
+            await service._send_push_notification(request, workflow, escalated=True)
         sandbox.send_notification.assert_awaited_once()
         production.send_notification.assert_not_called()
         payload = sandbox.send_notification.await_args.kwargs["payload"]

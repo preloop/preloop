@@ -1,3 +1,5 @@
+import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
+import { setViewport } from '@web/test-runner-commands';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import './session-approval-card';
@@ -50,6 +52,66 @@ describe('inline session decisions', () => {
       ></session-approval-card>`
     );
   }
+  it('shows sensitive tool inputs and skips results and reference records', async () => {
+    for (const target of ['tool.args', 'tool.result', 'reference']) {
+      const card = await mount(
+        request({
+          rule_context: {
+            source: 'sensitive_data_rule',
+            target,
+            reference_only: target === 'reference',
+          } as ApprovalRequest['rule_context'],
+          tool_args: { items: [{ amount: 45, currency: 'USD' }] },
+        })
+      );
+      expect(!!card.shadowRoot!.querySelector('[data-batch]')).to.equal(
+        target === 'tool.args'
+      );
+    }
+  });
+
+  it('bounds long batches above the phone decision controls', async () => {
+    await loadShoelaceTokens();
+    await setViewport({ width: 390, height: 844 });
+    try {
+      const items = Array.from({ length: 30 }, (_, i) => ({
+        amount: String(i + 1) + '0'.repeat(100),
+        currency: 'USD',
+      }));
+      const el = await mount(request({ tool_args: { items } }));
+      el.parentElement!.style.cssText = 'position:fixed;inset:0;padding:16px';
+      await new Promise(requestAnimationFrame);
+      const root = el.shadowRoot!;
+      const summary = root.querySelector<HTMLElement>('[data-batch]')!;
+      expect(summary.scrollHeight).to.be.greaterThan(summary.clientHeight);
+      expect(getComputedStyle(summary).overflowY).to.equal('auto');
+      const buttons = root.querySelectorAll('.actions sl-button');
+      expect(buttons.length).to.be.greaterThan(1);
+      for (const button of buttons)
+        expect(button.getBoundingClientRect().bottom).to.be.at.most(844);
+    } finally {
+      await setViewport({ width: 1280, height: 900 });
+    }
+  });
+
+  it('summarises the entire batch beside the decision', async () => {
+    const args = {
+      body: {
+        memo: 'Adjustment '.repeat(60),
+        currency: 'USD',
+        items: [32, 45, 91, 120, 840, 180, 90, 4200].map((amount) => ({
+          amount,
+        })),
+      },
+    };
+    const card = await mount(request({ tool_args: args }));
+    const line = card.shadowRoot!.querySelector('[data-batch]')?.textContent;
+    expect(line)
+      .to.include('Total 5598 USD')
+      .and.include('Highest 4200 USD')
+      .and.include('32 USD');
+  });
+
   it('shows what an approver changed before it approves that version', async () => {
     const el = await mount(
       request({

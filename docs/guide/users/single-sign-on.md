@@ -68,11 +68,19 @@ offer the groups read from Google instead of a text field.
 
 ## Sign-in page
 
-The login page asks for an email first only when single sign-on is actually
-configured: an enabled connection in an account with a verified domain
-(`sso_login` in `GET /api/v1/features`). When discovery finds no provider for the
-email, the password form opens with the email filled in. Password and passkey
-sign-in stay available for recovery.
+Single sign-on appears when an account has an enabled connection and a
+verified domain. On self-hosted Enterprise, if the server identifies a single
+eligible Google Workspace connection, choose **Sign in with Google** to go
+straight to Google without entering your email in Preloop.
+
+For other providers, multiple connections or an older server, enter your email
+to find your provider. The same email form appears if the Google lookup fails
+or times out. If no provider matches, the password form opens with your email
+filled in.
+
+For emergency access, choose **Use another sign-in method** to use your
+password or passkey. This option is available even while Preloop checks for
+a Google connection.
 
 ## SCIM provisioning
 

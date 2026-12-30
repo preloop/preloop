@@ -163,6 +163,21 @@ def latest(
 
 def _notify(db: Session, row: models.AccessRequest, actor: UUID) -> None:
     """Append one argument-free Inbox event in the same transaction."""
+    from .notification_delivery import publish
+
+    if row.state == "sign_in_required":
+        publish(
+            db,
+            row.account_id,
+            f"access:{row.id}",
+            "sign_in",
+            recipient=row.requester_id,
+            phase=f"sign_in:{row.revision}",
+        )
+    if row.state in {"pending", "proposed"}:
+        publish(
+            db, row.account_id, f"access:{row.id}", "access", phase=str(row.revision)
+        )
     db.add(
         models.AccessNotice(
             request_id=row.id, revision=row.revision, actor_id=actor, state=row.state

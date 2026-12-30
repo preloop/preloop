@@ -38,6 +38,43 @@ Tool-call audit metadata records `agent_owned` or `key_owned` and
 `credential_kind` of `key`. Policy exports include the header name and exclude
 caller credentials.
 
+## Batch amounts at approval
+
+The decision shows the item count, total when safe, highest amount and a
+wrapping list of distinct amounts. Equal values share a count. The item link
+opens the row containing the highest value. Above 30 distinct values the list
+keeps the highest 29 and the lowest, and names the number omitted. The summary
+can scroll independently so the decision stays reachable on small screens.
+
+New, Classic, Inbox and session cards use `approval-batches.ts`. Chat cards use
+the same rules in `approval_batches.py` after the channel has filtered the
+arguments. Chat previews reserve room for the decision and shorten the list
+by whole amounts. A withheld request body stays withheld.
+
+Both helpers read decimal strings and numbers without currency conversion.
+A total requires a readable amount for every item, a single field and the
+same explicit or inherited unit. Minor units keep their field name and scale.
+For mixed fields or units, extrema refer to the raw numbers. Unreadable items
+are counted separately. Masking an unrelated memo leaves the total available.
+
+## Personal notifications
+
+New and Classic use the same channel controls. Keep the saved switch, the
+connection state and the test for that destination together. Test feedback
+is text in a live status region and never includes credentials or an address.
+For a queued webhook test, link to the delivery log.
+
+The account, route and flow editors share a disclosure for notification
+order and timing. A blank time inherits. Zero sends immediately. Name the
+inherited scope beside each field and show a warning for disabled categories
+even when the disclosure is collapsed. Changing an alert never changes how
+long a person can answer or which answer is allowed.
+
+Show receipts below the question or call, before the detailed history.
+Use short text labels so a reader can distinguish pending, accepted, failed,
+off and disconnected without relying on color. Only the viewer sees their
+personal destinations. Account owners can see when nobody was reached.
+
 ## Reviewing a note for all agents
 
 In New and Classic, the request page shows the account-wide effect first,

@@ -177,16 +177,52 @@ def test_owners_are_told_with_the_waiting_flows(
             "first_rejected_at": "2026-01-01T00:00:00+00:00",
         },
     )
+    from preloop.models.crud import (
+        notification_delivery as ledger,
+        notification_preferences,
+    )
+    from preloop.services import inbox_notifications
+    from contextlib import nullcontext
+
+    lapse(db_session, model)
+    notification_preferences.create(
+        db_session,
+        test_user.id,
+        enable_mobile_push=True,
+        mobile_device_tokens=[{"platform": "ios", "token": "fake"}],
+    )
+    alerts.deliver_rejection_notice(
+        db_session, account_id=test_user.account_id, data=data
+    )
+    item = f"sign_in:{model.credentials_secret_id}"
+    event = ledger.next_event(db_session)
+    assert event.item == item
     with (
-        patch.object(alerts, "_send_emails") as email,
-        patch.object(alerts, "send_push_to_owners") as push,
+        patch.object(
+            inbox_notifications,
+            "get_session_factory",
+            return_value=lambda: nullcontext(db_session),
+        ),
+        patch("preloop.utils.email.send_email", return_value=True) as email,
+        patch(
+            "preloop.services.policy_notice_delivery.send_push_to_owners",
+            return_value=1,
+        ) as push,
     ):
-        alerts.deliver_rejection_notice(
-            db_session, account_id=test_user.account_id, data=data
-        )
+        assert inbox_notifications.route()
+        for channel in ("mobile_push", "email"):
+            job = ledger.claim(
+                db_session,
+                datetime.utcnow() + timedelta(minutes=2),
+                item=item,
+                user_id=test_user.id,
+                channel=channel,
+            )
+            assert job
+            assert inbox_notifications.send(job, "https://example.com")["sent"]
     title = "Codex sign-in expired. 1 flow is waiting"
-    assert email.call_args.args[2]["subject"] == title
-    assert "/console/settings/subscriptions" in email.call_args.args[2]["text"]
+    assert email.call_args.args[1] == title
+    assert "/console/settings/subscriptions" in email.call_args.args[2]
     assert push.call_args.kwargs["title"] == title
 
 
