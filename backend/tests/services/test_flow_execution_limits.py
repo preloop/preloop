@@ -25,6 +25,7 @@ from preloop.models.crud import (
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
 from preloop.services import approval_park
+from preloop.services.flow_child_wait import ChildOutcome, build_child_resume_details
 from preloop.services.flow_execution_limits import (
     DEFAULT_LIMIT_ENV_VARS,
     ExecutionBudgetExceededError,
@@ -309,6 +310,38 @@ def test_denied_approval_keeps_run_budget(
     )
     enforce_execution_limits_for_id(db_session, execution_id=retry.id)
     assert describe_execution_limits(db_session, retry)[1].turns == 0
+
+
+def test_child_wait_keeps_parent_budget_without_delegated_spend(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Only the parent's own requests count when it resumes after a child."""
+    flow = _create_flow(db_session, test_user, limits={"max_turns": 2})
+    parent = _create_execution(db_session, flow, status="RESUMING")
+    delegated = crud_flow_execution.create(
+        db_session,
+        FlowExecutionCreate(
+            flow_id=flow.id, status="SUCCEEDED", parent_execution_id=parent.id
+        ),
+    )
+    _log_usage(db_session, test_user, flow, parent)
+    _log_usage(db_session, test_user, flow, delegated)
+    outcome = ChildOutcome(record={"id": str(delegated.id), "status": "completed"})
+    resumed = crud_flow_execution.create(
+        db_session,
+        FlowExecutionCreate(
+            flow_id=flow.id,
+            status="RUNNING",
+            trigger_event_details=build_child_resume_details(parent, [outcome]),
+        ),
+    )
+    assert crud_flow_execution.mark_park_resumed(
+        db_session, execution_id=parent.id, resume_execution_id=resumed.id
+    )
+    enforce_execution_limits_for_id(db_session, execution_id=resumed.id)
+    _log_usage(db_session, test_user, flow, resumed)
+    with pytest.raises(ExecutionBudgetExceededError):
+        enforce_execution_limits_for_id(db_session, execution_id=resumed.id)
 
 
 def test_park_and_conversation_overlap_counts_each_execution_once(
