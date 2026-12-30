@@ -41,7 +41,11 @@ def context(monkeypatch: pytest.MonkeyPatch) -> tuple:
     monkeypatch.setattr(
         readiness.crud_readiness, "muted_user_ids", lambda *a, **k: set()
     )
-    monkeypatch.setattr(readiness.crud_readiness, "preferences", lambda *a, **k: {})
+    monkeypatch.setattr(
+        readiness.crud_readiness,
+        "preferences",
+        lambda *a, **k: {user.id: models.NotificationPreferences(enable_email=False)},
+    )
     monkeypatch.setattr(readiness, "email_is_configured", lambda: True)
     monkeypatch.setattr(readiness, "get_apns_service", lambda: None)
     monkeypatch.setattr(readiness, "is_fcm_configured", lambda: False)
@@ -491,3 +495,16 @@ def test_joined_slack_channel_without_dm_links(
         ).destinations
         == []
     )
+
+
+def test_unnamed_route_reaches_default_email(
+    context: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An eligible member without a preference record has email on by default."""
+    db, account, user, workflow = context
+    workflow.approver_user_ids = []
+    monkeypatch.setattr(readiness.crud_readiness, "preferences", lambda *a, **k: {})
+    monkeypatch.setattr(readiness.crud_readiness, "recipients", lambda *a: set())
+    result = readiness.describe_readiness(db, account=account, workflow=workflow)
+    assert result.recipients == result.deciders == ["Jane Doe"]
+    assert result.destinations == ["Email"]

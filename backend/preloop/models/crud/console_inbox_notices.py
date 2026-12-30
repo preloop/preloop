@@ -749,6 +749,19 @@ def agent_entries(
     return entries
 
 
+CORE_READERS = dict(
+    (
+        ("policy", policy_entries),
+        ("spend", spend_outlier_entries),
+        ("delivery_report", report_entries),
+        ("model", model_failure_entries),
+        ("sign_in", sign_in_entries),
+        ("session_summaries", session_summary_entries),
+        ("pricing", zero_price_entries),
+    )
+)
+
+
 def notice_entries(
     db: Session,
     user: models.User,
@@ -760,15 +773,7 @@ def notice_entries(
 ) -> list[InboxEntry]:
     """Read relevant core notices and all plugins, whose IDs are open-ended."""
     entries: list[InboxEntry] = []
-    for prefix, read in (
-        ("policy", policy_entries),
-        ("spend", spend_outlier_entries),
-        ("delivery_report", report_entries),
-        ("model", model_failure_entries),
-        ("sign_in", sign_in_entries),
-        ("session_summaries", session_summary_entries),
-        ("pricing", zero_price_entries),
-    ):
+    for prefix, read in CORE_READERS.items():
         if prefixes is None or prefix in prefixes:
             entries.extend(read(db, user, access, now, coverage))
     if not _SOURCES:

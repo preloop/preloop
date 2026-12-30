@@ -57,6 +57,24 @@ same explicit or inherited unit. Minor units keep their field name and scale.
 For mixed fields or units, extrema refer to the raw numbers. Unreadable items
 are counted separately. Masking an unrelated memo leaves the total available.
 
+## Personal notifications
+
+New and Classic use the same channel controls. Keep the saved switch, the
+connection state and the test for that destination together. Test feedback
+is text in a live status region and never includes credentials or an address.
+For a queued webhook test, link to the delivery log.
+
+The account, route and flow editors share a disclosure for notification
+order and timing. A blank time inherits. Zero sends immediately. Name the
+inherited scope beside each field and show a warning for disabled categories
+even when the disclosure is collapsed. Changing an alert never changes how
+long a person can answer or which answer is allowed.
+
+Show receipts below the question or call, before the detailed history.
+Use short text labels so a reader can distinguish pending, accepted, failed,
+off and disconnected without relying on color. Only the viewer sees their
+personal destinations. Account owners can see when nobody was reached.
+
 ## Reviewing a note for all agents
 
 In New and Classic, the request page shows the account-wide effect first,

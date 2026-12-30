@@ -1,3 +1,4 @@
+import { notificationReceipts } from '../../components/notification-receipts';
 import {
   approvalBatches,
   hasToolArguments,
@@ -2720,6 +2721,7 @@ export class ApprovalView extends AuthedElement {
       ${callOpen ? nothing : requestSummary} ${answeredQuestion}
       ${callOpen ? nothing : runnerContext}
       ${this.renderFactStrip(request, source, isPending, countdown)}
+      ${this.publicOnly || inCase ? nothing : notificationReceipts(request)}
       ${
         isPending &&
         !this.publicOnly &&
@@ -3731,6 +3733,7 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
             </p>`
           : nothing
       }
+      ${this.publicOnly ? nothing : notificationReceipts(request)}
       ${this.renderIntent(request, true)}
       <details class="case-details">
         <summary>
