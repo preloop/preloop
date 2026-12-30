@@ -14,6 +14,8 @@ Add external MCP servers to Preloop and wrap their tools with approval routes.
 - Third-party MCP servers (Anthropic, community, vendors)
 - Your own custom MCP servers
 
+For a server on your computer, use the [runner](runner-mcp.md). It supports stdio and loopback HTTP.
+
 An API without an MCP server can be added directly. See [REST APIs](rest-api.md).
 
 **Key benefit:** Preloop ANY tool from ANY MCP server - deployment, database, filesystem, payment, etc.
@@ -182,7 +184,7 @@ result = pay(recipient="alice@example.com", amount=1000)
 
 ### Custom MCP Server
 
-Build your own MCP server to expose custom tools. You'll need to deploy it to a publicly accessible URL (e.g., on AWS, GCP, Heroku, or your own infrastructure) so Preloop can connect to it.
+Build your own MCP server to expose custom tools. Use a [runner](runner-mcp.md) for a local server or deploy it to a URL Preloop can reach.
 
 **Example server.py:**
 

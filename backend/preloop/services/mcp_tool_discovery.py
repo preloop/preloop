@@ -112,14 +112,20 @@ async def scan_mcp_server_tools(
         return crud_mcp_tool.get_by_server(db, server_id=mcp_server_id)
 
     try:
+        from preloop.services.runner_mcp import target
+
         # Get client from pool
         client_pool = get_mcp_client_pool()
+        options: dict[str, Any] = {}
+        if mcp_server.transport == "runner":
+            options["runner_target"] = target(db, mcp_server, user, scan=True)
         client = await client_pool.get_client(
             server_id=str(mcp_server_id),
             url=mcp_server.url,
             auth_type=mcp_server.auth_type,
             auth_config=mcp_server.auth_config,
             transport=mcp_server.transport,
+            **options,
         )
 
         # List tools from the server

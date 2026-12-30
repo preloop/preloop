@@ -10,7 +10,8 @@ import './upstream-connections';
 import type { ConnectionState } from '../utils/mcp-sign-in';
 import { consoleDialogStyles } from '../styles/console-dialog';
 
-export interface MCPServer {
+import type { RunnerSummary } from './runner-server';
+export interface MCPServer extends RunnerSummary {
   account_id?: string;
   last_scan_at?: string | null;
   agent_key_header?: string;
