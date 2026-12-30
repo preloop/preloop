@@ -829,6 +829,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A review of your own GitHub pull request is now posted.** GitHub refuses
+  approve and request changes from the pull request's author, so
+  `update_pull_request` failed. The review and its inline comments are now
+  submitted as a comment, and the response says the verdict neither approves nor
+  blocks the pull request.
+
 - **The classic Agents page stays fast with hundreds of agents (#3749).** Each
   **Load more agents** click froze the list and cards for longer than the last,
   about 6 seconds at 1,000 agents. The list and cards now draw only the agents

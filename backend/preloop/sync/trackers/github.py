@@ -84,6 +84,15 @@ def _throttle_delay(response: httpx.Response) -> Optional[float]:
     return None
 
 
+def _is_own_pull_request_refusal(error: TrackerResponseError) -> bool:
+    """Whether GitHub refused a verdict because the author is the reviewer."""
+    message = str(error).lower()
+    return "422" in message and (
+        "can not request changes on your own pull request" in message
+        or "can not approve your own pull request" in message
+    )
+
+
 class GitHubTracker(BaseTracker):
     """GitHub tracker implementation.
 
@@ -2941,7 +2950,11 @@ class GitHubTracker(BaseTracker):
                 - side: "LEFT" (old) or "RIGHT" (new), default "RIGHT"
 
         Returns:
-            Dict with review details including id, state, body.
+            Dict with review details including id, state, body. GitHub refuses
+            APPROVE and REQUEST_CHANGES on the token owner's own pull request;
+            such a review is submitted as COMMENT, and ``downgraded_from``
+            holds the refused event. ``warning`` says what differs from the
+            request.
 
         Raises:
             TrackerResponseError: If owner/repo not found or API call fails.
@@ -3010,11 +3023,33 @@ class GitHubTracker(BaseTracker):
                 formatted_comments.append(formatted_comment)
             payload["comments"] = formatted_comments
 
-        try:
-            review_path = f"/repos/{owner}/{repo}/pulls/{pr_num}/reviews"
-            review_data = await self._request("POST", review_path, data=payload)
+        review_path = f"/repos/{owner}/{repo}/pulls/{pr_num}/reviews"
+        downgraded_from: Optional[str] = None
+        warnings: List[str] = []
 
-            return {
+        async def post_review(data: Dict[str, Any]) -> Dict[str, Any]:
+            nonlocal downgraded_from
+            try:
+                return await self._request("POST", review_path, data=data)
+            except TrackerResponseError as e:
+                if data["event"] == "COMMENT" or not _is_own_pull_request_refusal(e):
+                    raise
+                downgraded_from = data["event"]
+                logger.warning(
+                    f"GitHub refuses {downgraded_from} on the token owner's own "
+                    f"PR {pr_num}; submitting the review as COMMENT"
+                )
+                data["event"] = "COMMENT"
+                data["body"] = data["body"] or "Review submitted as a comment."
+                warnings.append(
+                    f"GitHub does not allow {downgraded_from} on your own pull "
+                    "request, so the review was submitted as a comment. It neither "
+                    "approves nor blocks the pull request; do not submit it again"
+                )
+                return await self._request("POST", review_path, data=data)
+
+        def review_result(review_data: Dict[str, Any]) -> Dict[str, Any]:
+            result = {
                 "id": str(review_data["id"]),
                 "node_id": review_data.get("node_id"),
                 "state": review_data["state"],
@@ -3025,6 +3060,14 @@ class GitHubTracker(BaseTracker):
                 # The commit the review is on; the review receipt binds it.
                 "commit_id": review_data.get("commit_id"),
             }
+            if downgraded_from:
+                result["downgraded_from"] = downgraded_from
+            if warnings:
+                result["warning"] = ". ".join(warnings)
+            return result
+
+        try:
+            return review_result(await post_review(payload))
 
         except TrackerResponseError as e:
             error_str = str(e).lower()
@@ -3040,27 +3083,17 @@ class GitHubTracker(BaseTracker):
                     )
                     # Retry without inline comments - just submit the review body
                     payload_without_comments = {
-                        "body": body,
-                        "event": event,
+                        "body": payload["body"],
+                        "event": payload["event"],
                     }
+                    warnings.append(
+                        f"Submitted without {len(formatted_comments)} inline "
+                        "comment(s) due to invalid line references"
+                    )
                     try:
-                        review_data = await self._request(
-                            "POST", review_path, data=payload_without_comments
+                        return review_result(
+                            await post_review(payload_without_comments)
                         )
-                        return {
-                            "id": str(review_data["id"]),
-                            "node_id": review_data.get("node_id"),
-                            "state": review_data["state"],
-                            "body": review_data.get("body", ""),
-                            "user": review_data["user"]["login"],
-                            "submitted_at": review_data.get("submitted_at"),
-                            "html_url": review_data.get("html_url"),
-                            "commit_id": review_data.get("commit_id"),
-                            "warning": (
-                                f"Submitted without {len(formatted_comments)} inline "
-                                "comment(s) due to invalid line references"
-                            ),
-                        }
                     except Exception as retry_error:
                         logger.error(
                             f"Retry without comments also failed for {pr_num}: {type(retry_error).__name__}"
