@@ -3292,6 +3292,24 @@ async def get_pull_request(
         )
 
 
+async def _post_gitlab_review_note(
+    tracker: Any, mr_iid: str, body: str
+) -> dict[str, Any]:
+    """Publish a review body without opening a resolvable discussion."""
+    from preloop.sync.exceptions import TrackerError
+
+    try:
+        return await tracker.create_mr_note(mr_iid=mr_iid, body=body)
+    except TrackerError:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "GitLab review note delivery was not confirmed. Check the MR for "
+                "partial publication. Do not replay this review."
+            ),
+        ) from None
+
+
 class GitLabApprovalDenied(HTTPException):
     """The upstream integration cannot apply this approval change."""
 
@@ -3684,8 +3702,8 @@ async def update_pull_request(
                     )
                     result_id = approval_result.get("id")
                     if review_body:
-                        await tracker_client.create_mr_discussion(
-                            mr_iid=pr_number, body=review_body
+                        await _post_gitlab_review_note(
+                            tracker_client, mr_iid=pr_number, body=review_body
                         )
                     logger.info(f"Successfully approved MR {pr_number}")
 
@@ -3712,15 +3730,12 @@ async def update_pull_request(
                             detail="review_action='comment' requires either review_body "
                             "or review_comments to be provided.",
                         )
-                    # Add a comment
+                    # Findings in review_comments get their own threads below.
                     if review_body:
-                        logger.info(f"Adding comment to GitLab MR {pr_number}")
-                        discussion_result = await tracker_client.create_mr_discussion(
-                            mr_iid=pr_number,
-                            body=review_body,
+                        note = await _post_gitlab_review_note(
+                            tracker_client, mr_iid=pr_number, body=review_body
                         )
-                        result_id = discussion_result.get("id")
-                        logger.info(f"Successfully added comment to MR {pr_number}")
+                        result_id = note.get("id")
                 else:
                     raise HTTPException(
                         status_code=400,

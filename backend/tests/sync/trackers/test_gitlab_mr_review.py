@@ -743,6 +743,7 @@ class TestCreateMrDiscussion(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TrackerResponseError) as context:
             await tracker.create_mr_discussion("1", "Comment body")
 
+        mock_mr.discussions.create.assert_called_once_with({"body": "Comment body"})
         self.assertIn("Failed to create MR discussion", str(context.exception))
 
     @patch("preloop.sync.trackers.gitlab.gitlab.Gitlab")
