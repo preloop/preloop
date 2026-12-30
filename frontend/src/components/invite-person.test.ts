@@ -379,7 +379,7 @@ describe('invite-person', () => {
     expect(el.roleLimit).to.equal('This role cannot connect agents.');
   });
 
-  it('offers the system Developer role for own-agent setup', async () => {
+  it('explains access before selection and offers Developer for own agents', async () => {
     localStorage.setItem('accessToken', 'local');
     stubApi();
     const el = await openDialog();
@@ -392,6 +392,26 @@ describe('invite-person', () => {
     el['roles'] = [...roles, developer];
     el.requestUpdate();
     await el.updateComplete;
+    expect(root(el).querySelector('input[name="role"]:checked')).to.be.null;
+    const meaning = (role: string): string =>
+      root(el)
+        .querySelector(`input[value="${role}"]`)!
+        .closest('label')!
+        .querySelector('small')!.textContent!;
+    expect(meaning('developer')).to.include('manages their own agents');
+    expect(meaning('developer')).to.include(
+      'Cannot run flows or decide approvals'
+    );
+    expect(meaning('member')).to.include('Executor');
+    expect(meaning('member')).to.include('runs flows, views costs');
+    expect(meaning('member')).to.include(
+      'decide requests routed to them or their team'
+    );
+    expect(meaning('member')).to.include('no people or teams are named');
+    expect(meaning('approver')).to.include(
+      'Same Executor permissions as Member'
+    );
+    expect(meaning('approver')).to.include('selected approval route');
     await fillPerson(el, 'Developer');
     expect(el.roleLimit).to.equal('');
     expect(
@@ -727,12 +747,7 @@ describe('invite-person', () => {
     expect(
       root(el).querySelectorAll('sl-button[variant="primary"]').length
     ).to.equal(1);
-    // Every label states what it means.
     expect(root(el).textContent).to.contain('Billing depends on owner rights.');
-    expect(root(el).textContent).to.contain('Cannot change rules.');
-    expect(root(el).textContent).to.contain(
-      'decides on held calls routed to them'
-    );
 
     primary(el).click();
     await el.updateComplete;

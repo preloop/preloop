@@ -2,7 +2,6 @@
 
 import json
 import os
-from datetime import datetime
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1456,12 +1455,6 @@ class TestHumanItemWaitLoopStamp:
             patch(
                 "preloop.models.crud.human_items.stamp_polled",
                 side_effect=stamp_polled,
-            ),
-            # The question outlives the wait: it is kept open, and at the
-            # end of the window only the wait is marked as over.
-            patch(
-                "preloop.models.crud.approval_request.keep_question_open",
-                AsyncMock(return_value=datetime(2027, 1, 2)),
             ),
             patch(
                 "preloop.models.crud.approval_request.mark_wait_ended",

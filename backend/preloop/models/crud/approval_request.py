@@ -1345,6 +1345,8 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         marker_key: str,
         fingerprint: str,
         execution_id: str,
+        rule_context: dict[str, Any] | None = None,
+        workflow_id: Any = None,
         commit: bool = True,
     ) -> bool:
         """Spend one approved native command park, at most once.
@@ -1363,11 +1365,20 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             marker_key: ``tool_args`` key holding the park marker.
             fingerprint: Fingerprint of the command being run now.
             execution_id: Execution spending the grant (recorded).
+            rule_context: Current matching policy.
+            workflow_id: Explicit route on the current rule.
             commit: Commit the update.
 
         Returns:
             True when this call consumed the grant.
         """
+        request = self.get(db, id=request_id, account_id=str(account_id))
+        if (
+            request is None
+            or not same_approval_rule(request.rule_context, rule_context)
+            or (workflow_id and str(workflow_id) != str(request.approval_workflow_id))
+        ):
+            return False
         count = (
             db.query(self.model)
             .filter(
@@ -1560,6 +1571,8 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         marker_key: str,
         fingerprint: str,
         max_age_seconds: int,
+        rule_context: dict[str, Any] | None = None,
+        workflow_id: Any = None,
     ) -> List[UUID]:
         """Late approvals that still allow exactly this call, oldest first.
 
@@ -1583,12 +1596,13 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         model = self.model
         oldest = datetime.utcnow() - timedelta(seconds=max(0, int(max_age_seconds)))
         rows = (
-            db.query(model.id)
+            db.query(model.id, model.rule_context)
             .filter(
                 model.account_id == account_id,
                 model.managed_agent_id == managed_agent_id,
                 model.runtime_session_id == runtime_session_id,
                 model.tool_name == tool_name,
+                model.approval_workflow_id == workflow_id if workflow_id else True,
                 model.status == "approved",
                 model.tool_result.is_(None),
                 model.resolved_at.isnot(None),
@@ -1599,7 +1613,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             .order_by(model.resolved_at, model.id)
             .limit(5)
         )
-        return [row[0] for row in rows]
+        return [row[0] for row in rows if same_approval_rule(row[1], rule_context)]
 
     def mark_used_by_waiting_call(
         self,
@@ -1820,6 +1834,32 @@ crud_approval_request = CRUDApprovalRequest(ApprovalRequest)
 
 
 # Async helper functions
+async def account_for_window(
+    db: AsyncSession, account_id: UUID | str
+) -> models.Account | None:
+    """Load the account that supplies inherited defaults and the deadline cap."""
+    try:
+        key = UUID(str(account_id))
+    except ValueError:
+        return None
+    return await db.get(models.Account, key)
+
+
+async def flow_for_window(
+    db: AsyncSession, execution_id: UUID, account_id: UUID
+) -> models.Flow | None:
+    """Find the calling execution's flow only within the approval account."""
+    result = await db.execute(
+        select(models.Flow)
+        .join(models.FlowExecution, models.FlowExecution.flow_id == models.Flow.id)
+        .where(
+            models.FlowExecution.id == execution_id,
+            models.Flow.account_id == account_id,
+        )
+    )
+    return result.scalars().first()
+
+
 async def get_approval_request_async(
     db: Session, request_id: UUID
 ) -> Optional[ApprovalRequest]:
@@ -2103,6 +2143,23 @@ CALL_DIGEST = "mcp_call_digest"
 RETRY_WINDOW = timedelta(hours=1)
 
 
+def same_approval_rule(original: Any, current: Any) -> bool:
+    """Compare the policy binding, excluding delivery and caller state."""
+    before = original if isinstance(original, dict) else {}
+    after = current if isinstance(current, dict) else {}
+    return all(
+        before.get(key) == after.get(key)
+        for key in (
+            "rule_id",
+            "expression",
+            "expression_type",
+            "priority",
+            "also_matched_rule_ids",
+            "approval_behavior",
+        )
+    )
+
+
 def joined_by_retry(request: Any) -> bool:
     """Whether the same call, made again by its agent, takes this request.
 
@@ -2361,7 +2418,7 @@ async def rejoin_call(
         return None
     now = datetime.utcnow()
     context = dict(request.rule_context or {})
-    if any(
+    if not same_approval_rule(context, rule_context) or any(
         context.get(key) != rule_context.get(key)
         for key in ("tool_set_caller", "upstream_identity", "poll_resource")
     ):
@@ -2397,29 +2454,6 @@ WAIT_ENDED_AT = "wait_ended_at"
 QUESTION_DIGEST = "question_digest"
 #: ``rule_context`` key: how often the same open question was asked.
 ASKED_COUNT = "asked_count"
-
-
-async def keep_question_open(
-    db: AsyncSession, request_id: UUID, until: datetime
-) -> Optional[datetime]:
-    """Let a pending question outlive the wait of the call that asked it.
-
-    Args:
-        db: Async session.
-        request_id: The question.
-        until: When it expires if nobody answers, naive UTC.
-
-    Returns:
-        The new expiry, or None when the question is no longer pending.
-    """
-    request = await get_approval_request_for_update_async(db, request_id)
-    if request is None or request.status != "pending":
-        return None
-    if request.expires_at is None or request.expires_at < until:
-        request.expires_at = until
-    await db.commit()
-    kept: Optional[datetime] = request.expires_at
-    return kept
 
 
 async def mark_wait_ended(
@@ -2464,8 +2498,11 @@ async def ask_again(
     managed_agent_id: Any,
     api_key_id: Any,
     digest: str,
-    until: datetime,
+    tool_name: str = "ask_user",
+    workflow_id: UUID | None = None,
+    until: datetime | None = None,
     runtime_session_id: Any = None,
+    waiting: bool = True,
     on_wait_resumed: Optional[Callable[[UUID], None]] = None,
 ) -> Optional[models.ApprovalRequest]:
     """Find the open question an agent is asking again, and count the repeat.
@@ -2482,8 +2519,11 @@ async def ask_again(
         managed_agent_id: The agent that asks, or None.
         api_key_id: Its credential, which stands for the agent without one.
         digest: Digest of the question as asked.
-        until: New expiry of the open question, naive UTC.
+        tool_name: Built-in asking tool.
+        workflow_id: Route chosen for this question.
+        until: Legacy input, ignored to preserve the announced deadline.
         runtime_session_id: The session that asks now, if it has one.
+        waiting: Whether this caller will read the answer inline.
         on_wait_resumed: Called with the id of the question before the mark of
             its ended wait is cleared for good. A caller that disconnects
             before this function returns needs it to put the mark back.
@@ -2504,7 +2544,8 @@ async def ask_again(
         .where(
             row.account_id == account_id,
             row.status == "pending",
-            row.tool_name == "ask_user",
+            row.tool_name == tool_name,
+            row.approval_workflow_id == workflow_id if workflow_id else True,
             row.execution_id.is_(None),
             same_asker,
             row.expires_at > datetime.utcnow(),
@@ -2519,16 +2560,13 @@ async def ask_again(
     context = dict(request.rule_context or {})
     count = context.get(ASKED_COUNT)
     context[ASKED_COUNT] = (count if isinstance(count, int) and count > 0 else 1) + 1
-    if context.pop(WAIT_ENDED_AT, None) and on_wait_resumed is not None:
+    if not waiting:
+        context.setdefault(WAIT_ENDED_AT, datetime.now(timezone.utc).isoformat())
+    elif context.pop(WAIT_ENDED_AT, None) and on_wait_resumed is not None:
         on_wait_resumed(request.id)
     request.rule_context = context
     if runtime_session_id is not None:
         request.runtime_session_id = runtime_session_id
-    # The deadline of an announced default does not move with a repeat.
-    if request.timeout_decision != "approve" and (
-        request.expires_at is None or request.expires_at < until
-    ):
-        request.expires_at = until
     await db.commit()
     await db.refresh(request)
     return request

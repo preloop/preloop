@@ -1973,7 +1973,11 @@ def list_approval_workflows(
         else set()
     )
     result = [ApprovalWorkflowResponse.model_validate(p) for p in policies]
+    from preloop.models.crud.approval_workflow import expired_by_route
+
+    counts = expired_by_route(db, account.id) if result else {}
     for route in result:
+        route.expired_unanswered_30d = counts.get(route.id, 0)
         route.generated = route.id in made
     return result
 
@@ -2183,6 +2187,7 @@ async def create_approval_workflow(
             new_value={
                 "id": str(new_workflow.id),
                 "name": new_workflow.name,
+                "timeout_seconds": new_workflow.timeout_seconds,
                 "timeout_decision": new_workflow.timeout_decision,
                 "close_on_decline": new_workflow.close_on_decline,
                 "question_defaults_on_timeout": (
@@ -2248,6 +2253,9 @@ def get_approval_workflow(
         )
 
     route = ApprovalWorkflowResponse.model_validate(workflow)
+    from preloop.models.crud.approval_workflow import expired_by_route
+
+    route.expired_unanswered_30d = expired_by_route(db, account.id).get(route.id, 0)
     route.generated = route.id in console_rules.store.generated_routes(db, account.id)
     return route
 
@@ -2296,6 +2304,10 @@ async def update_approval_workflow(
         )
 
     # Update fields
+    try:
+        workflow_update.validate_window(workflow.timeout_seconds)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     update_data = workflow_update.model_dump(exclude_unset=True)
     from starlette.concurrency import run_in_threadpool
     from preloop.utils.permissions import ensure_permission_in_oss
@@ -2394,6 +2406,7 @@ async def update_approval_workflow(
         old_value = {
             "id": str(workflow_id),
             "name": workflow.name,
+            "timeout_seconds": workflow.timeout_seconds,
             "timeout_decision": workflow.timeout_decision,
             "close_on_decline": workflow.close_on_decline,
             "question_defaults_on_timeout": (workflow.question_defaults_on_timeout),
@@ -2412,6 +2425,7 @@ async def update_approval_workflow(
             new_value={
                 "id": str(workflow_id),
                 "name": updated_workflow.name,
+                "timeout_seconds": updated_workflow.timeout_seconds,
                 "timeout_decision": updated_workflow.timeout_decision,
                 "close_on_decline": updated_workflow.close_on_decline,
                 "question_defaults_on_timeout": (

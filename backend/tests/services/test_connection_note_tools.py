@@ -4,6 +4,8 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
+from math import ceil
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -445,6 +447,7 @@ async def test_durable_vote(
     write = await initialize_mcp_with_tools().get_tool(WRITE)
     assert isinstance(write, FunctionTool)
     ctx = AsyncMock() if case == "bounded" else None
+    started = datetime.utcnow()
     task = asyncio.create_task(write.fn(**CHANGE, ctx=ctx))
     await asyncio.wait_for(ready.wait(), 10)
     request_id = ids[0]
@@ -456,13 +459,21 @@ async def test_durable_vote(
         pending = await asyncio.wait_for(task, 10)
         assert pending["status"] == "pending_approval"
         assert pending["request_id"] == str(request_id)
-        assert pending["timeout_seconds"] == 86400
+        assert "Polling runs" not in pending["message"]
+        assert "while the request is open" in pending["message"]
+        received = datetime.utcnow()
         assert "even if you disconnect" in pending["message"]
     del task, write
     monkeypatch.setattr(dynamic_fastmcp_http, "get_current_user_context", lambda: None)
     with Session(approval_db_engine) as db:
         row = crud_approval_request.get(db, id=request_id, account_id=str(account))
         assert row and row.status == "pending"
+        if case != "disconnect":
+            # A fractional second left in the wait rounds up in the wire budget.
+            assert row.expires_at is not None
+            earliest = ceil((row.expires_at - received).total_seconds())
+            latest = ceil((row.expires_at - started).total_seconds())
+            assert earliest <= pending["timeout_seconds"] <= min(86400, latest)
         assert not row.did_not_run and not row.awaiting_poll
         assert "caller_stopped_at" not in (row.rule_context or {})
         if case == "changed":

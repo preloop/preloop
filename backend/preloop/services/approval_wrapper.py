@@ -34,7 +34,7 @@ def with_approval(tool_func: Callable) -> Callable:
 
     Connection-pool contract: no database session may be held across the
     approval wait. A pending approval can take up to the workflow timeout
-    (default 300s) to resolve; a session held open for that long pins one
+    to resolve; a session held open for that long pins one
     pooled connection per pending approval, and a handful of concurrent
     approvals exhaust the async engine's pool. The policy check and approval
     creation therefore run in one short-lived session that closes before the
@@ -73,9 +73,6 @@ def with_approval(tool_func: Callable) -> Callable:
             )
             from preloop.services.policy_evaluator import evaluate_policy_async
             from preloop.services.approval_service import ApprovalService
-            from preloop.models.schemas.approval_request import (
-                ApprovalRequestUpdate,
-            )
 
             logger.info(
                 f"Checking approval requirement for tool '{tool_name}' "
@@ -91,7 +88,9 @@ def with_approval(tool_func: Callable) -> Callable:
             action = None
             rule_description = None
             approval_request_id = None
-            timeout_seconds = 300
+            from preloop.services.approval_window import agent_wait
+
+            timeout_seconds = agent_wait(None)
             approval_type = None
             notification_channel = None
 
@@ -207,6 +206,7 @@ def with_approval(tool_func: Callable) -> Callable:
                             rule_context={
                                 **(rule_context or {}),
                                 "tool_source": "builtin",
+                                "mcp_execution": "inline",
                             },
                         )
                     except Exception as e:
@@ -216,7 +216,9 @@ def with_approval(tool_func: Callable) -> Callable:
                         return f"Approval error: {str(e)}"
 
                     approval_request_id = approval_request.id
-                    timeout_seconds = workflow.timeout_seconds or 300
+                    timeout_seconds = agent_wait(
+                        None, getattr(workflow, "blocking_wait_seconds", None)
+                    )
                     approval_type = workflow.approval_type
                     notification_channel = (
                         f"#{workflow.channel}"
@@ -294,6 +296,7 @@ def with_approval(tool_func: Callable) -> Callable:
                         "approved",
                         "declined",
                         "cancelled",
+                        "expired",
                     ]:
                         logger.info(
                             f"[Polling] ✅ Approval resolved with status: {current_status}"
@@ -304,15 +307,21 @@ def with_approval(tool_func: Callable) -> Callable:
 
                     # Check if expired
                     if elapsed >= timeout_seconds:
-                        async with get_async_db_session() as update_db:
-                            update_service = ApprovalService(update_db, base_url)
-                            await update_service.update_approval_request(
-                                approval_request_id,
-                                ApprovalRequestUpdate(status="expired"),
-                            )
-                        raise TimeoutError(
-                            f"Approval request {approval_request_id} expired without response"
+                        from preloop.models.crud.approval_request import (
+                            hand_off_pending_call,
                         )
+
+                        async with get_async_db_session() as update_db:
+                            pending = await hand_off_pending_call(
+                                update_db, approval_request_id
+                            )
+                        if pending:
+                            from preloop.services.approval_polling import (
+                                polling_message,
+                            )
+
+                            return polling_message(approval_request_id)
+                        continue
 
                     # Send progress update every 10 seconds via Context
                     if ctx and int(elapsed) % 10 == 0 and elapsed > 0:
@@ -347,6 +356,8 @@ def with_approval(tool_func: Callable) -> Callable:
                         )
 
                 # Check final status
+                if final_status == "expired":
+                    return "The person’s approval window closed unanswered."
                 if final_status == "declined":
                     logger.warning(f"Tool {tool_name} execution declined")
                     comment = f": {final_comment}" if final_comment else ""

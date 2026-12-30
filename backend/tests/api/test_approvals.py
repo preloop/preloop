@@ -1,4 +1,4 @@
-"""Approvals the terminal can see, and that end when the hook ends.
+"""Approvals the terminal can see after the hook stops waiting.
 
 Covers the hook-deadline expiry endpoint, the rule that an approval policy
 resolves on its own is never broadcast as pending, and UTC offsets on the
@@ -7,7 +7,7 @@ approval timestamps the console parses.
 
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -82,8 +82,44 @@ def _pending_row(db_session: Session, account_id: Any, agent_id: Any) -> Any:
     return row
 
 
-def test_expire_by_hook_marks_expired_and_broadcasts(client: Any, db_session: Session):
-    """The hook's deadline expires its own approval and every surface hears it."""
+def test_expiry_counter_is_bounded_and_excludes_votes(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Only recent unanswered expirations appear in the route editor."""
+    from preloop.models.crud.approval_workflow import expired_by_route
+
+    row = _pending_row(db_session, test_user.account_id, None)
+    row.status = "expired"
+    for responses, age in (
+        (None, 1),
+        ([], 1),
+        ([{"decision": "approved"}], 1),
+        ([], 31),
+    ):
+        db_session.add(
+            models.ApprovalRequest(
+                account_id=row.account_id,
+                tool_configuration_id=row.tool_configuration_id,
+                approval_workflow_id=row.approval_workflow_id,
+                tool_name="Bash",
+                tool_args={},
+                status="expired",
+                responses=responses,
+                requested_at=datetime.utcnow() - timedelta(days=age),
+            )
+        )
+    db_session.flush()
+    assert (
+        expired_by_route(db_session, test_user.account_id)[row.approval_workflow_id]
+        == 3
+    )
+    assert not expired_by_route(db_session, uuid.uuid4())
+
+
+def test_expire_by_hook_keeps_pending_and_broadcasts(
+    client: Any, db_session: Session
+) -> None:
+    """A hook can leave without settling the human decision."""
     from preloop.api.auth.jwt import _managed_agent_for_api_key
     from preloop.models.crud import crud_api_key
 
@@ -92,17 +128,9 @@ def test_expire_by_hook_marks_expired_and_broadcasts(client: Any, db_session: Se
     agent = _managed_agent_for_api_key(db_session, key)
     row = _pending_row(db_session, key.account_id, agent.id)
 
-    expired = MagicMock(
-        id=row.id,
-        account_id=row.account_id,
-        status="expired",
-        approver_comment="Expired: the agent's permission hook stopped waiting within 9 min",
-        tool_name="Bash",
-        execution_id=None,
-    )
     broadcast = AsyncMock()
-    record = AsyncMock()
-    update = AsyncMock(return_value=expired)
+    row.expires_at = None
+    ended = AsyncMock(return_value=row)
 
     @asynccontextmanager
     async def fake_db() -> AsyncIterator[Any]:
@@ -113,14 +141,12 @@ def test_expire_by_hook_marks_expired_and_broadcasts(client: Any, db_session: Se
         patch.object(
             ApprovalService,
             "get_approval_request_for_update",
-            AsyncMock(
-                return_value=MagicMock(
-                    id=row.id, account_id=row.account_id, status="pending"
-                )
-            ),
+            AsyncMock(return_value=row),
         ),
-        patch.object(ApprovalService, "_record_event", record),
-        patch.object(ApprovalService, "update_approval_request", update),
+        patch("preloop.models.crud.approval_request.mark_wait_ended", ended),
+        patch.object(
+            ApprovalService, "_approvals_frozen", AsyncMock(return_value=False)
+        ),
         patch.object(ApprovalService, "_broadcast_approval_update", broadcast),
     ):
         response = client.post(
@@ -130,13 +156,9 @@ def test_expire_by_hook_marks_expired_and_broadcasts(client: Any, db_session: Se
         )
 
     assert response.status_code == 200, response.text
-    assert response.json()["status"] == "expired"
-    assert update.await_args.args[1].status == "expired"
-    assert record.await_args.kwargs["event_type"] == "expired"
-    assert "9 min" in record.await_args.kwargs["detail"]
-    broadcast.assert_awaited_once()
-    assert broadcast.await_args.args[1] == "expired"
-    assert broadcast.await_args.args[2] == {"expired_reason": "hook_deadline"}
+    assert response.json()["status"] == "pending"
+    ended.assert_awaited_once()
+    broadcast.assert_awaited_once_with(row, "updated", webhook=False)
 
 
 def test_expire_by_hook_names_the_call_of_a_prompt(
@@ -331,6 +353,33 @@ def test_approval_created_at_serialised_with_utc_offset():
         "type": "string",
     }
     assert "requested_at" in schema["required"]
+
+
+def test_hook_deadline_cannot_reuse_a_spent_approval(
+    client: Any, db_session: Session
+) -> None:
+    """A competing exact retry already consumed the grant."""
+    from preloop.api.auth.jwt import _managed_agent_for_api_key
+    from preloop.models.crud import crud_api_key
+    from preloop.services import session_grant
+
+    token = _runtime_token(client)
+    key = crud_api_key.get_by_key(db_session, key=token)
+    agent = _managed_agent_for_api_key(db_session, key)
+    row = _pending_row(db_session, key.account_id, agent.id)
+    row.status = "approved"
+    with (
+        patch.object(ApprovalService, "expire_request", AsyncMock(return_value=row)),
+        patch.object(session_grant, "is_session_call", return_value=True),
+        patch.object(session_grant, "taken_by_waiting_call", return_value=False),
+    ):
+        response = client.post(
+            f"/api/v1/approvals/{row.id}/expire",
+            json={"reason": "hook_deadline"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    assert response.status_code == 200
+    assert response.json()["status"] == "cancelled"
 
 
 def test_expire_by_hook_reports_a_decision_that_landed_first(

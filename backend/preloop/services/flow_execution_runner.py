@@ -369,9 +369,7 @@ async def _resume_existing_execution(
         outcome = _preserve_resumed_stop(
             "FAILED", stored_status, orchestrator.execution_log
         )
-        await orchestrator.settle_commit_status(
-            outcome, error_message=message, result=saved_result
-        )
+        await orchestrator.settle_commit_status(outcome, result=saved_result)
         await orchestrator._notify_terminal(
             status=outcome,
             result=saved_result,
@@ -513,7 +511,6 @@ async def _resume_existing_execution(
     # keeps STOPPED, so the stored status decides).
     await orchestrator.settle_commit_status(
         str(stored_status or final_status),
-        error_message=agent_result.get("error_message"),
         result=merged_result,
     )
     await orchestrator._notify_terminal(

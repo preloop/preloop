@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, exists, or_, select, update
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -429,14 +429,33 @@ class CRUDFlowFeedback:
         return execution.id
 
     def finish_active(self, db: Session, thread: models.FlowThread) -> bool:
+        """Charge the terminal turn and its parked continuations exactly once."""
         if thread.active_execution_id is None:
             return True
         execution = db.get(models.FlowExecution, thread.active_execution_id)
         if execution is None or execution.status not in TERMINAL:
             return False
+        cost = execution.estimated_cost or 0
+        if execution.resume_execution_id is not None:
+            from preloop.models.crud import crud_flow_execution
+
+            # Only follow committed park links forward. Earlier turns and
+            # retry targets have already been charged to the thread.
+            ids = crud_flow_execution.park_continuation_ids(
+                db, execution_id=execution.id
+            )
+            row = models.FlowExecution
+            cost += (
+                db.scalar(
+                    select(func.sum(row.estimated_cost)).where(
+                        row.id.in_(ids), row.flow_id == thread.flow_id
+                    )
+                )
+                or 0
+            )
         thread.latest_execution_id = execution.id
         thread.active_execution_id = None
-        thread.cost += float(execution.estimated_cost or 0)
+        thread.cost += float(cost)
         return True
 
     def update(

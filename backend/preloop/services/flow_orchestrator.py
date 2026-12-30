@@ -77,6 +77,8 @@ from preloop.services.flow_failure_messages import (
     AGENT_TOOL_LOOP,
 )
 from preloop.services.flow_failure_category import (
+    FAILURE_CATEGORIES,
+    FAILURE_CATEGORY_LABELS,
     FAILURE_CATEGORY_AGENT_NO_PROGRESS,
     FAILURE_CATEGORY_AGENT_TOOL_LOOP,
     FAILURE_CATEGORY_PUBLICATION_MISSING,
@@ -803,11 +805,6 @@ def _make_json_serializable(obj: Any) -> Any:
     elif isinstance(obj, (list, tuple)):
         return [_make_json_serializable(item) for item in obj]
     return obj
-
-
-def _first_line(detail: Any) -> str:
-    """Return the headline of an error, for a one-line commit status."""
-    return next(iter(str(detail).strip().splitlines()), "")
 
 
 def _exception_message(exc: BaseException) -> str:
@@ -2302,18 +2299,12 @@ class FlowExecutionOrchestrator:
         self,
         stored_status: str,
         *,
-        error_message: Optional[str] = None,
         result: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Set the final commit status for a terminal execution.
-
-        Used by every terminal path that is not the main run (resume after a
-        worker restart, the settlement sweep), with the same wording as the
-        main run. Posts at most once per execution.
+        """Post the final commit status for a run, resume or settlement sweep.
 
         Args:
             stored_status: The execution's stored terminal status.
-            error_message: Why a failed run failed, for the description.
             result: The stored result, to describe an incomplete review.
         """
         state = "success" if stored_status == "SUCCEEDED" else "failure"
@@ -2325,8 +2316,17 @@ class FlowExecutionOrchestrator:
         if stored_status == "STOPPED":
             description = "Preloop execution was stopped"
         elif stored_status != "SUCCEEDED":
-            detail = error_message or "Unknown error"
-            description = f"Preloop review failed: {_first_line(detail)[:80]}"
+            # A gateway limit can precede a secondary agent error. Publish only
+            # fixed labels, never diagnostics or an unrecognized category key.
+            category = getattr(self.execution_log, "failure_category", None)
+            label = (
+                FAILURE_CATEGORY_LABELS.get(category)
+                if category in FAILURE_CATEGORIES
+                else None
+            )
+            description = "Preloop review failed"
+            if label:
+                description += f": {label}"
         if stored_status != "SUCCEEDED":
             incomplete = self._describe_incomplete_review(stored_status, result)
             if incomplete:
@@ -13892,33 +13892,7 @@ class FlowExecutionOrchestrator:
                     await self._update_execution_log(result=merged_result)
             self._sync_runtime_session(ended_at=datetime.now(timezone.utc))
 
-            # Update commit status to success/failure
-            status_state = "success" if stored_status == "SUCCEEDED" else "failure"
-            status_description = (
-                f"Preloop review completed: {self.flow.name}"
-                if self.flow
-                else "Preloop review completed"
-            )
-            if stored_status == "STOPPED":
-                status_description = "Preloop execution was stopped"
-            elif stored_status != "SUCCEEDED":
-                detail = agent_result.get("error_message") or "Unknown error"
-                status_description = (
-                    f"Preloop review failed: {_first_line(detail)[:80]}"
-                )
-            if stored_status != "SUCCEEDED":
-                # A run that already submitted its review says so, and names
-                # the post-review step it never completed (#1683). It fails
-                # unless every post-review step completed before the stop.
-                incomplete = self._describe_incomplete_review(
-                    stored_status, merged_result
-                )
-                if incomplete:
-                    status_state, status_description = incomplete
-            await self._update_commit_status(
-                state=status_state,
-                description=status_description,
-            )
+            await self.settle_commit_status(stored_status, result=merged_result)
             await self._notify_terminal(
                 status=stored_status,
                 result=merged_result,
@@ -13973,7 +13947,7 @@ class FlowExecutionOrchestrator:
             # Update commit status to failure
             await self._update_commit_status(
                 state="failure",
-                description=f"Preloop execution failed: {str(e)[:80]}",
+                description="Preloop execution failed",
             )
 
             if self.execution_log:

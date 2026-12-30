@@ -12,6 +12,24 @@ from preloop.sync.exceptions import TrackerResponseError
 class TestGitLabTrackerCRUD(IsolatedAsyncioTestCase):
     """Test GitLab tracker's CRUD methods."""
 
+    async def test_issue_operations_reject_merge_requests(self) -> None:
+        """Never strip an MR URL to a bare issue IID."""
+        from preloop.schemas.tracker_models import IssueUpdate
+
+        tracker = GitLabTracker(
+            "test", "test", {"project_id": "42"}, initialize_client=False
+        )
+        tracker.gl = MagicMock()
+        for reference in (
+            "group/project!1",
+            "https://gitlab.example.com/group/project/-/merge_requests/1",
+        ):
+            with self.assertRaises(TrackerResponseError):
+                await tracker.get_issue(reference)
+            with self.assertRaises(TrackerResponseError):
+                await tracker.update_issue(reference, IssueUpdate(title="Example"))
+        tracker.gl.projects.get.assert_not_called()
+
     @patch("preloop.sync.trackers.gitlab.gitlab.Gitlab")
     async def test_create_issue_success(self, mock_gitlab_constructor):
         """Test successful issue creation."""
@@ -163,8 +181,8 @@ class TestGitLabTrackerCRUD(IsolatedAsyncioTestCase):
         connection_details = {"project_id": "proj-1", "url": "https://gitlab.com"}
         tracker = GitLabTracker("tracker-1", "api-key", connection_details)
         tracker._make_request = AsyncMock()
-        # Return project, issue, then note
-        tracker._make_request.side_effect = [mock_project, mock_issue, mock_note]
+        tracker._make_request.return_value = mock_project
+        mock_project.issues.get.return_value = mock_issue
 
         # Act
         result = await tracker.add_comment("1", "Test comment")

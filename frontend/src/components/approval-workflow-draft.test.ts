@@ -94,6 +94,15 @@ describe('Approval route · what a person typed', () => {
     await node.updateComplete;
   };
 
+  it('allows the saved short window only while unchanged', async () => {
+    current = { ...saved, timeout_seconds: 90 };
+    const node = await mount(current);
+    await type(node, 'New description');
+    await press(node);
+    await waitUntil(() => sent.length === 1);
+    expect(sent[0].settings).to.include({ timeout_seconds: 90 });
+  });
+
   it('keeps the draft on Escape and never the webhook address', async () => {
     const node = await mount();
     await type(node, 'For exports');

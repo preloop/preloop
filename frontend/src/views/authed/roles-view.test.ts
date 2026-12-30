@@ -243,12 +243,10 @@ describe('roles-view', () => {
     expect(all).to.contain(
       'Manages people and rules. Billing depends on owner rights.'
     );
-    expect(all).to.contain('Cannot change rules.');
+    expect(all).to.contain('runs flows, views costs');
     expect(all).to.contain('Member and Approver share the Executor role.');
-    expect(all).to.contain(
-      'A Member who also decides on held calls routed to them.'
-    );
-    expect(all).to.contain('named route');
+    expect(all).to.contain('Same Executor permissions as Member.');
+    expect(all).to.contain('no people or teams are named');
     expect(document.title).to.equal(pageTitle('Roles'));
     const primary =
       skeleton.shadowRoot!.querySelector<HTMLAnchorElement>('.primary')!;

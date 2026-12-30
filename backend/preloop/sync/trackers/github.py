@@ -52,6 +52,7 @@ from .utils import (
     parse_retry_after,
 )
 from ..config import logger
+from preloop.utils.platform_review_marker import is_incomplete_platform_review
 from preloop.models.models.project import Project
 from preloop.models.crud import crud_organization, crud_project, crud_webhook
 
@@ -2184,7 +2185,7 @@ class GitHubTracker(BaseTracker):
         for row in rows:
             if not isinstance(row, dict) or not row.get("commit_id"):
                 return None
-            if row["commit_id"] != sha:
+            if row["commit_id"] != sha or is_incomplete_platform_review(row):
                 continue
             author = row.get("user")
             if (

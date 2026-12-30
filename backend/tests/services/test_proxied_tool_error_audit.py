@@ -801,7 +801,7 @@ async def test_proxy_caller_stops_and_repeats_expired_request(
     ("tool_name", "arguments", "marked"),
     [
         ("create_issue", {"title": "Example"}, True),
-        ("request_approval", {"operation": "Publish"}, True),
+        ("request_approval", {"operation": "Publish"}, False),
         # An answer still reaches the agent when it asks for it later.
         ("ask_user", {"question": "Which region?"}, False),
         # The decision itself lets a later write through.
@@ -873,7 +873,7 @@ async def test_a_built_in_call_that_hangs_up_is_marked(
             assert bool(context.get("caller_stopped_at")) is marked
             # A question is not stopped: its wait ended. It stays open and
             # its answer is delivered instead of read by the call.
-            ended = tool_name == "ask_user"
+            ended = tool_name in {"ask_user", "request_approval"}
             assert bool(context.get("wait_ended_at")) is ended
             assert request.status == "pending"
         assert update.await_count == int(marked or ended)

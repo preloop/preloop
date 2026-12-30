@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Union, Tuple
 from typing_extensions import Literal
 
 import asyncio
+import re
 import gitlab
 import requests
 from sqlalchemy.orm import Session
@@ -84,6 +85,14 @@ def _review_from_system_note(note: Any) -> Optional[Dict[str, str]]:
     ):
         return None
     return {"user_id": str(author["id"]), "submitted_at": str(submitted_at)}
+
+
+def _issue_iid(reference: str) -> str:
+    """Accept only an issue key or project-local issue IID."""
+    match = re.fullmatch(r"(?:[^:!#?\s]*#)?([1-9][0-9]*)", reference)
+    if not match:
+        raise TrackerResponseError("Expected a GitLab issue key or IID")
+    return match[1]
 
 
 class GitLabTracker(BaseTracker):
@@ -634,7 +643,7 @@ class GitLabTracker(BaseTracker):
         """Update an existing GitLab issue.
 
         Args:
-            issue_id: Issue IID or ID.
+            issue_id: Issue key or IID.
             issue_data: Updated issue data.
 
         Returns:
@@ -644,13 +653,7 @@ class GitLabTracker(BaseTracker):
         if not project_id:
             raise TrackerResponseError("Project ID not found in connection details")
 
-        # Extract issue IID from various formats
-        issue_iid = issue_id
-        if "#" in issue_id:
-            issue_iid = issue_id.split("#")[-1]
-        if "/" in issue_iid:
-            issue_iid = issue_iid.split("/")[-1]
-
+        issue_iid = _issue_iid(issue_id)
         project = await self._make_request(self.gl.projects.get, project_id)
         issue = await self._make_request(project.issues.get, issue_iid)
 
@@ -689,47 +692,23 @@ class GitLabTracker(BaseTracker):
         """Add a comment to a GitLab issue or merge request.
 
         Args:
-            issue_id: Issue IID or MR IID.
+            issue_id: Issue key or IID, or an explicit !IID merge request reference.
             comment: Comment text.
 
         Returns:
             Created comment.
         """
-        project_id = self.connection_details.get("project_id")
-        if not project_id:
-            raise TrackerResponseError("Project ID not found in connection details")
-
-        # Extract IID from various formats
-        iid = issue_id
-        if "#" in issue_id:
-            iid = issue_id.split("#")[-1]
-        if "/" in iid:
-            iid = iid.split("/")[-1]
-
-        project = await self._make_request(self.gl.projects.get, project_id)
-
-        # Try to get as merge request first, fall back to issue
-        resource = None
-        resource_type: str
-        try:
-            resource = await self._make_request(project.mergerequests.get, iid)
-            resource_type = "merge_request"
-        except Exception:
-            # Not a merge request, try as issue
-            try:
-                resource = await self._make_request(project.issues.get, iid)
-                resource_type = "issue"
-            except Exception as e:
-                raise TrackerResponseError(
-                    f"Could not find issue or merge request with IID {iid}: {e}"
-                )
-
-        # Create the comment (note)
-        note_dict = {"body": comment}
-        note = await self._make_request(resource.notes.create, note_dict)
-
-        # Parse and return the comment
-        url_fragment = "issues" if resource_type == "issue" else "merge_requests"
+        # Issue calls use the base tracker's issue-ID contract. An MR must
+        # retain its explicit ! marker, even when both resources exist.
+        mr = re.fullmatch(r"[^:!#?\s]*!([1-9][0-9]*)", issue_id)
+        iid = mr[1] if mr else _issue_iid(issue_id)
+        project = await self._make_request(self.gl.projects.get, self._get_project_id())
+        manager = project.mergerequests if mr else project.issues
+        resource = await self._make_request_no_retry(manager.get, iid)
+        note = await self._make_request_no_retry(
+            resource.notes.create, {"body": comment}
+        )
+        url_fragment = "merge_requests" if mr else "issues"
         return IssueComment(
             id=str(note.id),
             body=note.body,
@@ -1543,9 +1522,10 @@ class GitLabTracker(BaseTracker):
         if not project_id:
             raise TrackerResponseError("Project ID not found in connection details")
 
+        iid = _issue_iid(issue_id)
         try:
             project = await self._make_request(self.gl.projects.get, project_id)
-            issue = await self._make_request(project.issues.get, issue_id)
+            issue = await self._make_request(project.issues.get, iid)
         except gitlab.exceptions.GitlabGetError as e:
             if e.response_code == HTTP_STATUS_NOT_FOUND:
                 raise TrackerResponseError(
@@ -2350,6 +2330,21 @@ class GitLabTracker(BaseTracker):
             )
             raise TrackerResponseError(f"Failed to get MR discussions: {e}")
 
+    async def create_mr_note(self, mr_iid: str, body: str) -> Dict[str, Any]:
+        """Post a non-resolvable note directly to a merge request.
+
+        Args:
+            mr_iid: Merge request IID within the configured project.
+            body: Review notice or summary.
+
+        Returns:
+            The created note's ID for the publication receipt.
+        """
+        project = await self._make_request(self.gl.projects.get, self._get_project_id())
+        mr = await self._make_request(project.mergerequests.get, mr_iid)
+        note = await self._make_request_no_retry(mr.notes.create, {"body": body})
+        return {"id": str(note.id)}
+
     async def update_mr_note(
         self, mr_iid: str, note_id: str, body: str
     ) -> Dict[str, Any]:
@@ -2491,7 +2486,7 @@ class GitLabTracker(BaseTracker):
                     discussion_data["position"]["old_line"] = position["old_line"]
 
             # Create the discussion
-            discussion = await self._make_request(
+            discussion = await self._make_request_no_retry(
                 mr.discussions.create, discussion_data
             )
 

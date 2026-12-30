@@ -149,6 +149,25 @@ describe('platform review helpers', () => {
     expect(canPublishAgain(record({ status: 'status_only' }))).to.equal(false);
   });
 
+  it('says posted as incomplete, never posted, for an unfinished review', () => {
+    for (const status of ['status_only', 'skipped']) {
+      const unfinished = record({
+        status,
+        reason: 'run_not_succeeded',
+        review: 'incomplete',
+      });
+      const summary = publicationSummary(unfinished);
+      expect(summary.label).to.equal('Posted as incomplete');
+      expect(summary.variant).to.equal('warning');
+      expect(summary.detail).to.contain('does not count as a review');
+      expect(canPublishAgain(unfinished)).to.equal(false);
+    }
+    // The status could not be set: the failure is what a person must act on.
+    const failed = record({ status: 'failed', review: 'incomplete' });
+    expect(publicationSummary(failed).label).to.equal('Failed');
+    expect(canPublishAgain(failed)).to.equal(true);
+  });
+
   it('offers to publish again unless posted or in progress', () => {
     expect(canPublishAgain(record())).to.equal(false);
     expect(canPublishAgain(record({ status: 'publishing' }))).to.equal(false);
