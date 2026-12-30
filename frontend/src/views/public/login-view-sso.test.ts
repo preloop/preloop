@@ -123,20 +123,14 @@ describe('Email-first SSO sign-in', () => {
     expect(localStorage.getItem('accessToken')).to.equal(null);
   });
 
-  it('asks for an email first and offers the discovered SSO start URL', async () => {
+  it('asks for an email first and offers SSO without a router-intercepted link', async () => {
     const root = await mount();
     expect(root.querySelector('#password')).to.be.null;
     await discover();
     const button = root.querySelector('#continue-sso')!;
     expect(button.textContent).to.contain('Continue with SSO');
-    expect(button.getAttribute('href')).to.equal(
-      `${location.origin}/api/v1/auth/sso/connection-a/start`
-    );
-    await (button as HTMLElement & { updateComplete: Promise<unknown> })
-      .updateComplete;
-    expect(button.shadowRoot!.querySelector('a')!.rel).not.to.contain(
-      'noreferrer'
-    );
+    expect(button.getAttribute('type')).to.equal('button');
+    expect(button.hasAttribute('href')).to.be.false;
     const call = fetchStub
       .getCalls()
       .find((call) => String(call.args[0]).endsWith('/sso/discover'))!;
