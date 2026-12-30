@@ -1,3 +1,4 @@
+import { peopleTabs } from './people-routes';
 import {
   peopleControls,
   peopleSearch,
@@ -43,11 +44,6 @@ import '../../components/console-route-skeleton';
 import type { ConsoleRow } from '../../components/console-windowed-list';
 
 const labels = { teams: 'Team', users: 'Member', agents: 'Agent' };
-const tabs = ['Members', 'Teams', 'Roles', 'Access'].map((label, i) => ({
-  label,
-  href: '/console/people' + (i ? '/' + label.toLowerCase() : ''),
-}));
-
 @customElement('access-directory')
 export class AccessDirectory extends LitElement {
   @property({ type: Boolean }) teams = false;
@@ -202,6 +198,7 @@ export class AccessDirectory extends LitElement {
     this.start();
   }
   private shape(): ConsoleRouteShape {
+    const tabs = peopleTabs(this.session ? this.session.permissions : []);
     const heading = this.teams ? 'Teams' : 'Access';
     return {
       heading,
@@ -223,8 +220,10 @@ export class AccessDirectory extends LitElement {
           : undefined,
       more: this.teams
         ? [
-            { label: 'Roles', href: '/console/people/roles' },
-            { label: 'Tool sets', href: '/console/tools/tool-sets' },
+            ...tabs.filter((tab) => tab.label === 'Roles'),
+            ...(this.manager && this.can('view_tools')
+              ? [{ label: 'Tool sets', href: '/console/tools/tool-sets' }]
+              : []),
           ]
         : [
             { label: 'Tool sets', href: '/console/tools/tool-sets' },
@@ -437,7 +436,7 @@ export class AccessDirectory extends LitElement {
               ${
                 empty
                   ? html`<p>
-                      ${filtered ? html`No matches. <a href=${location.pathname}>Clear filters</a>` : this.teams ? 'Create a team to give people shared access.' : 'Give access to set the first tool limit.'}
+                      ${filtered ? html`No matches. <a href=${location.pathname}>Clear filters</a>` : this.teams ? (this.can('create_teams') ? 'Create a team to give people shared access.' : 'No teams yet.') : 'Give access to set the first tool limit.'}
                     </p>`
                   : pager?.ready
                     ? html`<console-windowed-list

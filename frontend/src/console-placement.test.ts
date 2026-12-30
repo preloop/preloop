@@ -653,7 +653,7 @@ describe('console placement', () => {
       expect(page.current).to.equal('Access');
       expect(navOwner(path)).to.equal('people');
     }
-    // Members can review their own access without listing hierarchy grants.
+    // Personal access lives in Settings. The assignments directory is restricted.
     const reader = consolePage(
       '/console/people',
       '',
@@ -663,13 +663,12 @@ describe('console placement', () => {
       'Members',
       'Teams',
       'Roles',
-      'Access',
     ]);
     const plain = consolePage('/console/people', '', {
       ...admin,
       capability: () => false,
     });
-    expect(plain.tabs.map((item) => item.label)).to.include('Access');
+    expect(plain.tabs.map((item) => item.label)).not.to.include('Access');
   });
 
   it('files CI identities and a hidden Plan link under their tabs', () => {

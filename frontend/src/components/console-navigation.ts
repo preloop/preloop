@@ -168,10 +168,9 @@ const TREE: readonly EntrySpec[] = [
       {
         label: 'Access',
         href: '/console/people/access',
-        // The grants list is served to people who may manage users.
+        // Account assignments and hierarchy grants have separate managers.
         allowed: (a) =>
-          (a.feature('user_management') &&
-            a.can(['manage_account', 'view_users'])) ||
+          (a.feature('user_management') && a.can(['manage_account'])) ||
           (a.capability('account_hierarchy') && a.can(['manage_users'])),
       },
     ],
