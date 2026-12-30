@@ -10320,14 +10320,61 @@ export async function getUser(userId: string): Promise<import('./types').User> {
   return response.json();
 }
 
+async function writeMembership(
+  path: string,
+  method: 'POST' | 'PATCH',
+  data: import('./types').UserCreate | import('./types').UserUpdate,
+  signal?: AbortSignal
+): Promise<Response> {
+  const owner = reviewedWriteCurrent();
+  const current = () => owner() && !signal?.aborted;
+  const send = (payload: unknown) =>
+    fetchWithAuth(REST_API_PREFIX + path, {
+      method,
+      signal,
+      ...(signal ? { passive: true } : {}),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  const response = await send(data);
+  if (response.status !== 402) return response;
+  const detail = (
+    await response
+      .clone()
+      .json()
+      .catch(() => null)
+  )?.detail;
+  if (
+    detail?.code !== 'seat_confirmation_required' ||
+    typeof detail.message !== 'string' ||
+    typeof detail.confirmation !== 'string' ||
+    !current()
+  )
+    return response;
+  const { confirmSeat } = await import('./components/seat-confirmation');
+  const label =
+    method === 'POST' ? 'Approve and add' : 'Approve and reactivate';
+  if (
+    !(await confirmSeat(
+      data.email ?? '',
+      detail.message,
+      current,
+      label,
+      signal
+    )) ||
+    !current()
+  )
+    throw new ApiError(
+      'Membership change cancelled. No charge was added.',
+      409
+    );
+  return send({ ...data, seat_confirmation: detail.confirmation });
+}
+
 export async function createUser(
   userData: import('./types').UserCreate
 ): Promise<import('./types').User> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/users', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(userData),
-  });
+  const response = await writeMembership('/users', 'POST', userData);
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     const detail = errorData?.detail;
@@ -10344,13 +10391,15 @@ export async function createUser(
 
 export async function updateUser(
   userId: string,
-  userData: import('./types').UserUpdate
+  userData: import('./types').UserUpdate,
+  signal?: AbortSignal
 ): Promise<import('./types').User> {
-  const response = await fetchWithAuth(`${REST_API_PREFIX}/users/${userId}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(userData),
-  });
+  const response = await writeMembership(
+    `/users/${userId}`,
+    'PATCH',
+    userData,
+    signal
+  );
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     throw new Error(extractErrorMessage(errorData, 'Failed to update user'));

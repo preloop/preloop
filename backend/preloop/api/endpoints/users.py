@@ -13,6 +13,7 @@ from preloop.api.auth.identity import require_session_profile_edit
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.endpoints import invitations
 from preloop.models import models
+from preloop.models.crud.capacity import reviewed_membership
 from preloop.models.crud import (
     agent_access,
     crud_account,
@@ -164,7 +165,7 @@ def update_current_user(
     Returns:
         UserResponse: Updated user data
     """
-    changes = update_data.model_dump(exclude_unset=True)
+    changes = update_data.model_dump(exclude_unset=True, exclude={"seat_confirmation"})
     if "is_active" in changes:
         raise HTTPException(
             status_code=403, detail="Profile edits cannot change membership status"
@@ -380,8 +381,15 @@ def create_user(
     invitation = _reviewed_invitation(db, current_user, user_data)
     # Seat cap. No-ops without the billing plugin. A pending invitation
     # already holds the seat its person takes.
+    approval = None
     if invitation is None:
-        enforce_seat_available(db, current_user.account_id)
+        approval = enforce_seat_available(
+            db,
+            current_user.account_id,
+            inviter=current_user,
+            membership_subject=f"create:{user_data.email}",
+            seat_confirmation=user_data.seat_confirmation,
+        )
     tool_set_id = _chosen_tool_set(db, current_user, user_data, invitation)
 
     # Check if username already exists
@@ -405,7 +413,7 @@ def create_user(
     from preloop.api.auth.jwt import get_password_hash
 
     user_dict = user_data.model_dump(
-        exclude={"tool_set_id", "no_tools", "invitation_id"}
+        exclude={"tool_set_id", "no_tools", "invitation_id", "seat_confirmation"}
     )
     user_dict["tool_set_id"] = tool_set_id
     user_dict["account_id"] = current_user.account_id
@@ -426,7 +434,8 @@ def create_user(
     if invitation is not None:
         user = invitations.settle_pending(db, current_user, invitation, user_dict)
     else:
-        user = crud_user.create(db=db, obj_in=user_dict)
+        with reviewed_membership(db, str(current_user.account_id), approval):
+            user = crud_user.create(db=db, obj_in=user_dict)
         db.commit()
     db.refresh(user)
 
@@ -833,7 +842,9 @@ def update_user(
     # Reactivating a deactivated user claims a seat just like creating one,
     # so it goes through the same gate. Edits that do not flip is_active to
     # True (including re-saving an already-active user) are not seat events.
-    update_fields = update_data.model_dump(exclude_unset=True)
+    update_fields = update_data.model_dump(
+        exclude_unset=True, exclude={"seat_confirmation"}
+    )
     if "is_active" in update_fields and update_fields["is_active"] is None:
         raise HTTPException(status_code=422, detail="Membership status cannot be null")
     identity_fields = {
@@ -856,6 +867,7 @@ def update_user(
                 account_id=user.account_id,
                 user_id=user.id,
                 actor=current_user,
+                seat_confirmation=update_data.seat_confirmation,
                 commit=False,
             )
         except ValueError as exc:

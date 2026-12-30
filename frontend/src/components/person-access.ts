@@ -1,3 +1,4 @@
+import { updateUser } from '../api';
 import { chosenUsername } from '../utils/member-name';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -369,17 +370,17 @@ export class PersonAccess extends LitElement {
       return;
     this.notice = 'Reactivating…';
     try {
-      await accessRead('/users/' + this.memberId, signal, 'PATCH', {
-        is_active: true,
-      });
+      await updateUser(this.memberId, { is_active: true }, signal);
       if (signal.aborted) return;
       this.notice = 'Membership reactivated.';
       accessChanged();
       this.load(true);
-    } catch {
+    } catch (error) {
       if (!signal.aborted)
         this.notice =
-          'Could not confirm the change. Check the current access again.';
+          error instanceof Error
+            ? error.message
+            : 'Could not confirm the change. Check the current access again.';
     }
   }
   private handle(event: MouseEvent): void {

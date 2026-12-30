@@ -1,6 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import { createInvitation, repriceCost } from './api';
+import { createInvitation, repriceCost, updateUser, createUser } from './api';
 import { ConsoleReadCache } from './console-read-cache';
 import { setConsoleSession } from './console-session';
 import { repricePastUsage } from './spend-api';
@@ -131,6 +131,35 @@ describe('Reviewed writes during a server transition', () => {
         ...payload,
         seat_confirmation: 'quote',
       });
+    });
+  }
+
+  for (const restore of [true, false]) {
+    it(`reviews a direct paid membership (reactivate=${restore})`, async () => {
+      const detail = {
+        code: 'seat_confirmation_required',
+        message: 'This adds $37 per month.',
+        confirmation: 'quote',
+      };
+      fetchStub.callsFake(async (_url, init) => {
+        if (!init?.body) return new Response(null, { status: 404 });
+        return JSON.parse(init.body).seat_confirmation === detail.confirmation
+          ? Response.json({ is_active: true })
+          : Response.json({ detail }, { status: 402 });
+      });
+      const result = restore
+        ? updateUser('inactive', { is_active: true })
+        : createUser({ email, username: 'member', password: 'test-value' });
+      const dialog = () =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('sl-dialog[open]');
+      await waitUntil(() => !!dialog());
+      expect(dialog()!.textContent).to.contain(detail.message);
+      dialog()!
+        .querySelector<HTMLElement>('[data-testid=confirm-dialog-confirm]')!
+        .click();
+      expect((await result).is_active).to.equal(true);
     });
   }
 

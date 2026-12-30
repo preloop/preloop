@@ -70,6 +70,7 @@ def enforce_seat_available(
     inviter: models.User | None = None,
     seat_confirmation: str | None = None,
     invitation: models.UserInvitation | None = None,
+    membership_subject: str | None = None,
 ) -> dict[str, Any] | None:
     """Apply a registered hosted seat policy before adding a colleague."""
     manager = get_plugin_manager()
@@ -85,6 +86,7 @@ def enforce_seat_available(
                 inviter=inviter,
                 seat_confirmation=seat_confirmation,
                 invitation=invitation,
+                membership_subject=membership_subject,
             )
     gate = manager.get_service("multiuser_seat_gate")
     if gate is not None:

@@ -61803,6 +61803,14 @@ components:
             maxLength: 255
           - type: 'null'
           title: Full Name
+        seat_confirmation:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Seat Confirmation
+          description: Send the reviewed seat_confirmation_required quote to approve
+            this membership cost.
         password:
           type: string
           maxLength: 72
@@ -61996,6 +62004,14 @@ components:
       description: Response schema for role data attached to admin user responses.
     AdminUserUpdate:
       properties:
+        seat_confirmation:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Seat Confirmation
+          description: Send the reviewed seat_confirmation_required quote to approve
+            this membership cost.
         username:
           anyOf:
           - type: string
