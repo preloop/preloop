@@ -147,8 +147,8 @@ func TestApprovalHookWaitBudgets(t *testing.T) {
 		seconds int
 		want    time.Duration
 	}{
-		{0, 86415 * time.Second}, {-1, 86415 * time.Second}, {86401, 86415 * time.Second},
-		{30, 45 * time.Second}, {600, 615 * time.Second}, {86400, 86415 * time.Second},
+		{0, 585 * time.Second}, {-1, 585 * time.Second}, {86401, 585 * time.Second},
+		{30, 45 * time.Second}, {600, 585 * time.Second}, {86400, 585 * time.Second},
 	} {
 		if got := permissionCheckTimeoutFor(permissionHookCredential{TimeoutSeconds: tc.seconds}); got != tc.want {
 			t.Errorf("seconds=%d: got %s want %s", tc.seconds, got, tc.want)
@@ -179,11 +179,7 @@ func TestInstallApprovalHookDeadlines(t *testing.T) {
 			if tc.source != permissionSourceCursor {
 				entry = entry["hooks"].([]interface{})[0].(map[string]interface{})
 			}
-			wantHost := float64(86430)
-			if tc.source == permissionSourceClaudeCode {
-				// Capped below Claude Code's 600 s default hook timeout.
-				wantHost = 600
-			}
+			wantHost := float64(600)
 			if entry["timeout"] != wantHost {
 				t.Errorf("host timeout=%v want %v", entry["timeout"], wantHost)
 			}

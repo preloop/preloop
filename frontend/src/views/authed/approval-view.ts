@@ -1,5 +1,8 @@
 import { notificationReceipts } from '../../components/notification-receipts';
-import { approvalBatches } from '../../utils/approval-batches';
+import {
+  approvalBatches,
+  hasToolArguments,
+} from '../../utils/approval-batches';
 import { diffLines, toDiffLines } from '../../utils/line-diff';
 import { visibleLine, visibleText } from '../../utils/visible-text';
 import { saveGovernanceChange } from '../../utils/governance-change';
@@ -415,10 +418,18 @@ export class ApprovalView extends AuthedElement {
       [data-material] {
         flex-basis: 100%;
         min-width: 0;
-        max-height: 22vh;
+        max-height: 32vh;
         overflow: auto;
         overflow-wrap: anywhere;
         font-size: var(--console-text-meta);
+      }
+      [data-batch] {
+        font-variant-numeric: tabular-nums;
+        line-height: 1.35;
+      }
+      [data-batch] span {
+        display: inline-block;
+        max-width: 100%;
       }
       [data-material] summary {
         color: var(--console-link-color);
@@ -2849,7 +2860,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
               <sl-icon name="info-circle"></sl-icon>
               ${
                 isQuestion
-                  ? 'An automated agent asked this question and is paused until it gets an answer.'
+                  ? 'An automated agent asked this question.'
                   : request.rule_context?.runner_flow
                     ? 'The flow run is queued and starts on this runner only if you approve.'
                     : modelHold
@@ -2940,7 +2951,9 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
               : isQuestion
                 ? defaultApplied(request)
                   ? `Nobody answered in time, so ${requester} went ahead with its default`
-                  : `${requester} is waiting on your answer before it continues`
+                  : request.execution_notice
+                    ? `${requester} asked for your answer`
+                    : `${requester} is waiting on your answer before it continues`
                 : runnerFlow
                   ? isPending
                     ? 'Decide whether this flow may run on your runner'
@@ -3137,6 +3150,12 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
         ? 'Answer saved, awaiting pickup.'
         : 'Answer saved.';
     }
+    if (
+      request.execution_notice &&
+      !callerStoppedWaiting(request) &&
+      (request.status === 'pending' || request.status === 'approved')
+    )
+      return request.execution_notice;
     if (callRunsWhenAsked(request))
       return request.status === 'approved'
         ? `Approved. ${NOT_RUN_YET}`
@@ -3431,16 +3450,8 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     args: Record<string, unknown> | undefined,
     inCase: boolean
   ): unknown {
-    const target = approvalTarget(request);
+    if (!args || this.publicOnly || !hasToolArguments(request)) return nothing;
     const context = request.rule_context;
-    if (
-      !args ||
-      this.publicOnly ||
-      request.is_question ||
-      (target && target !== 'tool.args') ||
-      context?.runner_flow
-    )
-      return nothing;
     const hidden =
       context?.tool_args_redacted ||
       context?.restorations?.length ||
@@ -3450,16 +3461,12 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     return html`<div data-material slot=${inCase ? 'actions' : nothing}>
       <strong>${callLabel(request)}</strong>
       ${hidden ? html`<strong> · Some values are hidden.</strong>` : nothing}
-      ${batches.map(({ path, items, amounts, unreadable }) => {
-        const first = amounts[0];
+      ${batches.map(({ path, items, summary, highest: first }) => {
         return html`<div>
-          <strong
-            >${items.length} ${items.length === 1 ? 'item' : 'items'}</strong
-          >
-          · ${path}
-          ${unreadable ? html`<strong> · ${unreadable} ${unreadable === 1 ? 'item has' : 'items have'} no readable amount</strong>${amounts.length ? ' · Visible amounts' : ''}` : nothing}
-          ${amounts.slice(0, 3).map(({ label, count }) => ' · ' + (count > 1 ? count + ' × ' : '') + label)}
-          ${amounts.length > 3 ? ' · More amounts in arguments' : ''}
+          <div data-batch>
+            <strong>${summary[0]}</strong> ·
+            ${path}${summary.slice(1).map((part) => html` · <span>${part}</span>`)}
+          </div>
           ${
             first
               ? html`<details>

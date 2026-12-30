@@ -164,9 +164,21 @@ test("allow decision lets the tool run after one permission-check round trip", a
   assert.equal(init.headers.authorization, "Bearer secret-token");
   const body = JSON.parse(init.body);
   assert.equal(body.source, "opencode");
+  assert.equal(body.hook_wait_seconds, 300);
   assert.equal(body.tool_name, "Bash");
   assert.equal(body.tool_input.command, "npm test");
   assert.equal(body.session_id, "ses_1");
+});
+
+test("pending blocks the call and forwards the polling instructions", async () => {
+  const reason = "Keep checking get_approval_status while the request is open.";
+  const plugin = makePlugin(() =>
+    jsonResponse(200, { decision: "deny", reason_code: "approval_pending", reason }),
+  );
+  await assert.rejects(
+    plugin.handleToolExecuteBefore(...bashCall("call_pending", "npm test")),
+    { message: reason },
+  );
 });
 
 test("deny decision throws 'Preloop denied <tool>: <reason>'", async () => {

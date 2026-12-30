@@ -1038,6 +1038,8 @@ async def test_a_sensitive_data_rule_that_wants_a_person_is_recorded(
     with _sensitive(_SensitiveOutcome("require_approval")):
         filed = await _file(api)
     assert world.row(filed["id"]).rule_context == {
+        "answer_window_seconds": 604800,
+        "answer_window_source": "default",
         "source": "sensitive_data_rule",
         "rule_id": "pii-1",
         "tool_source": "builtin",

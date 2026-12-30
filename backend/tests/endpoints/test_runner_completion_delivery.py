@@ -591,3 +591,52 @@ def test_replay_mints_routed_runtime_token_without_workspace_sql(
     assert key.context_data["flow_execution_id"] == str(execution_id)
     assert key.context_data["ai_model_id"] == model_id
     assert key.context_data["runtime_principal"]["type"] == "flow_execution"
+
+
+@pytest.mark.parametrize("on_connect", [False, True])
+@pytest.mark.parametrize(
+    ("status", "reported", "released"),
+    [
+        ("FAILED", None, True),
+        ("FAILED", "PENDING", True),
+        ("FAILED", "RUNNING", False),
+        ("PENDING", "PENDING", False),
+    ],
+)
+def test_finished_execution_frees_a_lease_that_never_started(
+    db_session: Session,
+    leased_execution: tuple[models.FlowRunner, models.FlowExecution],
+    monkeypatch: pytest.MonkeyPatch,
+    on_connect: bool,
+    status: str,
+    reported: str | None,
+    released: bool,
+) -> None:
+    """Such a lease kept its slot and got new credentials on every heartbeat."""
+    runner, execution = leased_execution
+    execution_id = execution.id
+    execution.status = status
+    runner.assignments[0].reported_status = reported
+    runner.assignments[0].halt_requested = True
+    db_session.commit()
+    monkeypatch.setattr(runners, "emit_runner_updated", MagicMock())
+    mint = MagicMock(return_value=("token", uuid4()))
+    monkeypatch.setattr(
+        "preloop.services.flow_runtime_token.create_flow_runtime_token", mint
+    )
+
+    if on_connect:
+        _, reply, jobs = runners._build_runner_hello(db_session, runner)
+    else:
+        reply, jobs = runners._build_heartbeat_reply(db_session, runner, {})
+
+    # A runner still waiting for its owner's consent must hear that it is over.
+    assert reply["halt_execution_ids"] == [str(execution_id)]
+    db_session.refresh(runner)
+    assert (runner.assignment_for(execution_id) is None) is released
+    if released:
+        assert jobs == []
+        mint.assert_not_called()
+        assert runner.status == "online"
+    else:
+        assert len(jobs) == 1

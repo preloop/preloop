@@ -23,7 +23,6 @@ if __name__ == "__main__":
     if action == "capture":
         print(capture_codex_session_id(Path(root), sid or None))
         sys.exit(0)
-    version = subprocess.check_output(["dsh" if harness == "deepseek" else harness, "--version"], text=True).strip()
     url = os.environ.get("PRELOOP_CHECKPOINT_URL")
     token = os.environ.get("PRELOOP_NATIVE_SESSION_GET_TOKEN" if action == "restore" else "PRELOOP_NATIVE_SESSION_PUT_TOKEN")
     try:
@@ -32,6 +31,15 @@ if __name__ == "__main__":
         if not token or not url:
             print("PRELOOP_NATIVE_RESUME " + json.dumps({"mode": "cold_handoff", "reason": "artifact_unavailable_or_runner_unsupported"}))
             sys.exit(0)
+        command = ["dsh" if harness == "deepseek" else harness, "--version"]
+        if harness == "opencode":
+            # Even --version initializes log/ and repos/ under XDG_DATA_HOME.
+            with tempfile.TemporaryDirectory() as probe_home:
+                version = subprocess.check_output(
+                    command, text=True, env={**os.environ, "XDG_DATA_HOME": probe_home}
+                ).strip()
+        else:
+            version = subprocess.check_output(command, text=True).strip()
         if action == "restore":
             if not sid:
                 raise SessionRestoreError("missing explicit session id")

@@ -112,7 +112,11 @@ from preloop.utils.permissions import (
 
 POLICY_AUDIT_CONFIG_TYPE = "policy"
 #: What a route does when nobody answers: a person's choice, never a rule's.
-_UNANSWERED_FIELDS = {"timeout_decision", "question_defaults_on_timeout"}
+_UNANSWERED_FIELDS = {
+    "timeout_seconds",
+    "timeout_decision",
+    "question_defaults_on_timeout",
+}
 MODEL_RULE_AUDIT_CONFIG_TYPE = "model_io_rule"
 
 
@@ -121,6 +125,11 @@ def _policy_object_summary(policy: PolicyDocument) -> dict:
     return {
         "mcp_servers": [s.name for s in policy.mcp_servers or []],
         "approval_workflows": [w.name for w in policy.approval_workflows or []],
+        "timeouts": {
+            w.name: w.timeout_seconds
+            for w in policy.approval_workflows or []
+            if "timeout_seconds" in w.model_fields_set
+        },
         "timeout_decisions": {
             w.name: w.timeout_decision
             for w in policy.approval_workflows or []

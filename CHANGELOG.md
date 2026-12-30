@@ -829,6 +829,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preparing a job for a private runner no longer stops the API process while it
+  waits for the account lock. A run that ended before its runner started it now
+  frees the runner's slot, and gets no new credentials on every heartbeat.
+
 - **Opening one session no longer checks every session of the account.** On an
   account with a built-in agent, the session page decided which sessions are
   private for the whole account, and could exceed the statement timeout. It now

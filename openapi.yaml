@@ -52907,16 +52907,16 @@ paths:
       - Agent Permissions
       - Agent Permissions
       summary: Expire Approval By Hook
-      description: 'Expire an approval whose permission hook stopped waiting.
+      description: 'Release a permission hook while leaving the approval open.
 
 
         The hook proposes the approval id on permission-check, so it can name the
 
         request even while that call is still held. Only the agent (or key) that
 
-        raised the approval may expire it. A pending request becomes ``expired``
+        raised the approval may report the end of its wait. The returned status
 
-        and is broadcast, so no surface keeps offering Approve or Deny.'
+        stays pending until the person decides or their own deadline passes.'
       operationId: expire_approval_by_hook_api_v1_approvals__approval_id__expire_post
       parameters:
       - name: approval_id
@@ -61348,6 +61348,20 @@ components:
             Agents and flows without their own pin inherit this; absent falls back
             to the account's default route.
           deprecated: true
+        question_window_seconds:
+          anyOf:
+          - type: integer
+            maximum: 2592000.0
+            minimum: 300.0
+          - type: 'null'
+          title: Question Window Seconds
+        approval_window_seconds:
+          anyOf:
+          - type: integer
+            maximum: 2592000.0
+            minimum: 300.0
+          - type: 'null'
+          title: Approval Window Seconds
         notification_policy:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
@@ -61392,6 +61406,14 @@ components:
           description: Account policy for MCP calls without a matching rule.
         defaults:
           $ref: '#/components/schemas/AccountGovernanceDefaults'
+        window_cap_seconds:
+          type: integer
+          title: Window Cap Seconds
+          default: 2592000
+        default_approval_seconds:
+          type: integer
+          title: Default Approval Seconds
+          default: 86400
         override_agent_ids:
           items:
             type: string
@@ -63797,6 +63819,15 @@ components:
       description: Extracted agent name.
     AgentPermissionCheckRequest:
       properties:
+        hook_wait_seconds:
+          anyOf:
+          - type: integer
+            maximum: 86400.0
+            minimum: 1.0
+          - type: 'null'
+          title: Hook Wait Seconds
+          description: Remaining native hook wait, excluding HTTP headroom. Does not
+            set the answer deadline.
         tool_name:
           type: string
           title: Tool Name
@@ -63895,8 +63926,8 @@ components:
           - type: 'null'
           title: Approval Request Id
           description: Id the hook proposes for an approval this call may create,
-            so it can expire that approval through POST /approvals/{id}/expire when
-            its own deadline passes. Ignored when the id is taken.
+            so it can end its wait through POST /approvals/{id}/expire when its own
+            deadline passes. Ignored when the id is taken.
         extension_content_hash:
           anyOf:
           - type: string
@@ -67928,10 +67959,10 @@ components:
         timeout_seconds:
           anyOf:
           - type: integer
+            maximum: 2592000.0
+            minimum: 300.0
           - type: 'null'
           title: Timeout Seconds
-          description: 'How long to wait for approval (default: 5 minutes)'
-          default: 300
         require_reason:
           anyOf:
           - type: boolean
@@ -68165,8 +68196,7 @@ components:
           - type: integer
           - type: 'null'
           title: Timeout Seconds
-          description: 'How long to wait for approval (default: 5 minutes)'
-          default: 300
+          description: Seconds to answer. Null inherits the account setting.
         require_reason:
           anyOf:
           - type: boolean
@@ -68302,6 +68332,10 @@ components:
             the account has a choice, an unanswered native-tool approval of an interactive
             agent goes back to the agent's own permission prompt.
           default: false
+        expired_unanswered_30d:
+          type: integer
+          title: Expired Unanswered 30D
+          default: 0
         generated:
           anyOf:
           - type: boolean
@@ -68428,10 +68462,11 @@ components:
         timeout_seconds:
           anyOf:
           - type: integer
+            maximum: 2592000.0
+            minimum: 1.0
           - type: 'null'
           title: Timeout Seconds
-          description: 'How long to wait for approval (default: 5 minutes)'
-          default: 300
+          description: Use at least 300 seconds unless keeping a saved shorter value.
         require_reason:
           anyOf:
           - type: boolean
@@ -87278,12 +87313,12 @@ components:
           anyOf:
           - type: integer
             maximum: 2592000.0
-            minimum: 60.0
+            minimum: 300.0
           - type: 'null'
           title: Approval Window Seconds
           description: 'How long a human has to answer an approval or question raised
-            by an execution of this flow, in seconds (60s to 30 days). Leave unset
-            to use the approval route''s timeout, then the deployment default (300s).
+            by an execution of this flow, in seconds (5 minutes to 30 days). Leave
+            unset to use the approval route''s timeout, then the account setting.
             While the request is outstanding the execution is parked (WAITING_FOR_HUMAN):
             it holds no container and no runner, and the decision resumes it, so a
             window measured in days costs calendar time only.'
@@ -89103,16 +89138,8 @@ components:
         approval_window_seconds:
           anyOf:
           - type: integer
-            maximum: 2592000.0
-            minimum: 60.0
           - type: 'null'
           title: Approval Window Seconds
-          description: 'How long a human has to answer an approval or question raised
-            by an execution of this flow, in seconds (60s to 30 days). Leave unset
-            to use the approval route''s timeout, then the deployment default (300s).
-            While the request is outstanding the execution is parked (WAITING_FOR_HUMAN):
-            it holds no container and no runner, and the decision resumes it, so a
-            window measured in days costs calendar time only.'
         notifications:
           anyOf:
           - $ref: '#/components/schemas/FlowNotifications'
@@ -89790,12 +89817,7 @@ components:
             minimum: 60.0
           - type: 'null'
           title: Approval Window Seconds
-          description: 'How long a human has to answer an approval or question raised
-            by an execution of this flow, in seconds (60s to 30 days). Leave unset
-            to use the approval route''s timeout, then the deployment default (300s).
-            While the request is outstanding the execution is parked (WAITING_FOR_HUMAN):
-            it holds no container and no runner, and the decision resumes it, so a
-            window measured in days costs calendar time only.'
+          description: Use at least 300 seconds unless keeping a saved shorter value.
         notifications:
           anyOf:
           - $ref: '#/components/schemas/FlowNotifications'

@@ -233,3 +233,22 @@ def test_tools_view_reads_mcp_default(
 
     account = _write_meta(db_session, test_user, {"policy_defaults": stored})
     assert _governance_defaults_response(db_session, account).mcp_default == expected
+
+
+def test_answer_windows_and_notification_delays_survive_together() -> None:
+    """The account editor preserves both schedules after a save."""
+    from preloop.models.notification_policy import NotificationPolicy
+    from preloop.schemas.subject_governance import AccountGovernanceDefaults
+
+    defaults = AccountGovernanceDefaults(
+        approval_window_seconds=86400,
+        question_window_seconds=604800,
+        notification_policy=NotificationPolicy(delays={"email": 90}),
+    )
+    meta = set_account_governance_defaults(
+        {}, defaults=defaults.model_dump(exclude_unset=True)
+    )
+    saved = get_account_governance_defaults(meta)
+    assert saved["approval_window_seconds"] == 86400
+    assert saved["question_window_seconds"] == 604800
+    assert saved["notification_policy"]["delays"]["email"] == 90

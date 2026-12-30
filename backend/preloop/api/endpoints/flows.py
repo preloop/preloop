@@ -7256,6 +7256,12 @@ def prepare_flow_update(
     Only the input model is modified. Callers decide whether to persist it.
     """
     from preloop.services.flow_conversations import interactive_settings
+    from preloop.services.approval_window import APPROVAL_WINDOW_MIN_SECONDS
+
+    window = flow_in.approval_window_seconds
+    if window is not None and window < APPROVAL_WINDOW_MIN_SECONDS:
+        if window != flow.approval_window_seconds:
+            raise HTTPException(422, "Choose at least five minutes or inherit.")
 
     try:
         interactive_settings(
@@ -7698,6 +7704,11 @@ def preview_flow_edit(
         if k in body.changes.model_fields_set
         or k in {"trigger_event_types", "schedule_config"}
     }
+    # FlowUpdate excludes the public limit fields from serialization. Keep
+    # explicit edits (including clears) without treating the merged config
+    # as a replacement supplied by the editor.
+    for field in FLOW_LIMIT_FIELDS.keys() & body.changes.model_fields_set:
+        sent[field] = getattr(draft, field)
     review = review_edit(
         db,
         account_id=current_user.account_id,

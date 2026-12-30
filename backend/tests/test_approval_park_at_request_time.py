@@ -54,8 +54,10 @@ def _request(status: str = "pending"):
 async def _session():
     session = MagicMock()
     executed = MagicMock()
-    executed.scalars.return_value = []
+    executed.scalars.return_value = MagicMock()
+    executed.scalars.return_value.first.return_value = None
     session.execute = AsyncMock(return_value=executed)
+    session.get = AsyncMock(return_value=None)
     session.run_sync = AsyncMock(return_value=set())
     session.commit = AsyncMock()
     session.close = AsyncMock()
@@ -81,7 +83,7 @@ class _Clock:
         return _sleep
 
 
-def _patches(workflow, pending, *, execution_id: str, on_poll=None):
+def _patches(workflow, pending, *, execution_id: str | None, on_poll=None):
     config = MagicMock()
     config.id = uuid4()
     config.approval_workflow_id = workflow.id
@@ -362,3 +364,103 @@ async def test_orchestrator_terminal_write_cancels_pending_approvals(monkeypatch
     cancel.reset_mock()
     await orchestrator._update_execution_log(status="SUCCEEDED")
     cancel.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window", [86400, 604800])
+async def test_polling_client_runs_call_approved_after_200_seconds(window: int) -> None:
+    """Follow both advertised budgets and the status tool's next interval."""
+    from contextlib import ExitStack
+
+    from preloop.models import models
+    from preloop.services.approval_helper import require_approval
+    from preloop.services.approval_outcome import mcp_approval_outcomes
+    from preloop.services.initialize_mcp import initialize_mcp_with_tools
+
+    server = initialize_mcp_with_tools()
+    config = models.ToolConfiguration(id=uuid4(), tool_source="builtin")
+    start = datetime.now(UTC).replace(tzinfo=None)
+    row = models.ApprovalRequest(
+        id=uuid4(),
+        account_id=uuid4(),
+        tool_configuration_id=config.id,
+        tool_configuration=config,
+        tool_name="get_issue",
+        tool_args={"issue": "ABC-1"},
+        status="pending",
+        responses=[],
+        requested_at=start,
+        expires_at=start + timedelta(seconds=window),
+    )
+    route = _workflow(timeout_seconds=window, async_enabled=True)
+    with ExitStack() as stack:
+        mocks = [
+            stack.enter_context(mocked)
+            for mocked in _patches(route, row, execution_id=None)
+        ]
+        outcomes = []
+        stack.callback(mcp_approval_outcomes.reset, mcp_approval_outcomes.set(outcomes))
+        allowed, text = await require_approval(
+            tool_name=row.tool_name,
+            tool_source="builtin",
+            account_id=str(row.account_id),
+            arguments=row.tool_args,
+        )
+    assert not allowed
+    payload = json.loads(text)
+    [pending] = outcomes
+    tool = await server.get_tool(pending.poll_tool)
+    db = AsyncMock()
+    db.run_sync.side_effect = lambda operation: operation(MagicMock())
+    db.__aenter__.return_value = db
+    row.rule_context = mocks[3].return_value.create_and_notify.await_args.kwargs[
+        "rule_context"
+    ]
+    assert row.rule_context["mcp_execution"] == "poll"
+    elapsed = 0
+    interval = payload["poll_interval_seconds"]
+    with (
+        patch("preloop.models.db.session.get_async_db_session", return_value=db),
+        patch(
+            "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+            return_value=SimpleNamespace(account_id=str(row.account_id)),
+        ),
+        patch(
+            "preloop.models.crud.approval_request.get_replay_request_async",
+            return_value=row,
+        ),
+        patch(
+            "preloop.models.crud.approval_request.get_approval_request_async",
+            return_value=row,
+        ),
+        patch(
+            "preloop.models.crud.approval_request.get_replay_events_async",
+            return_value=[],
+        ),
+        patch("preloop.services.approval_service._log_approval_tool_executed_async"),
+        patch("preloop.services.initialize_mcp._announce_replay", new=AsyncMock()),
+        patch.object(
+            server,
+            "call_registered_tool_without_policy",
+            new=AsyncMock(return_value="Done"),
+        ) as run,
+    ):
+        assert pending.poll_interval_seconds == interval == 15
+        while elapsed + interval <= min(
+            payload["timeout_seconds"], pending.timeout_seconds
+        ):
+            elapsed += interval
+            if elapsed >= 200:
+                row.status = "approved"
+            result = json.loads(await tool.fn(request_id=pending.request_id))
+            if result["status"] != "pending":
+                break
+            interval = result.get("poll_interval_seconds", interval)
+    run.assert_awaited_once()
+    assert elapsed == 210
+    assert result["tool_result"] == {"text": "Done"}
+    assert payload["timeout_seconds"] == pending.timeout_seconds
+    assert window - 5 <= pending.timeout_seconds <= window
+    assert "every 15 seconds" in payload["message"]
+    assert "while the request is open" in payload["message"]
+    assert "100 seconds" not in payload["message"]

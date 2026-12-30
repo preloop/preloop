@@ -95,7 +95,13 @@ class TestWindowIsBoundedAndParentFree:
 
     def test_the_resolver_takes_no_parent_argument(self):
         params = set(inspect.signature(resolve_approval_window).parameters)
-        assert params == {"requested_seconds", "flow", "workflow", "account"}
+        assert params == {
+            "requested_seconds",
+            "flow",
+            "workflow",
+            "account",
+            "tool_name",
+        }
 
     def test_the_window_comes_from_the_child_s_own_flow(self):
         window = resolve_approval_window(

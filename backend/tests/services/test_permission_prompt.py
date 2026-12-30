@@ -157,10 +157,16 @@ class TestEvaluatePermissionPrompt:
                 new=AsyncMock(return_value=pending),
             ),
             patch("preloop.services.approval_service.ApprovalService") as service_cls,
+            patch(
+                "preloop.models.crud.approval_request.mark_wait_ended",
+                return_value=pending,
+            ) as ended,
         ):
+            service_cls.return_value = AsyncMock()
             behavior = await self._run(db)
-
-        service_cls.assert_not_called()
+        ended.assert_awaited_once_with(db, pending.id)
+        service_cls.return_value.create_and_notify.assert_not_awaited()
+        service_cls.return_value._broadcast_approval_update.assert_awaited_once()
         assert behavior["behavior"] == "deny"
         assert behavior["message"].startswith(PENDING_MARKER)
         assert str(pending.id) in behavior["message"]
@@ -173,7 +179,21 @@ class TestEvaluatePermissionPrompt:
         db = AsyncMock()
         db.execute = AsyncMock(return_value=_scalars_result([approved]))
 
-        behavior = await self._run(db)
+        with (
+            patch(
+                "preloop.models.crud.approval_request.get_approval_request_for_update_async",
+                return_value=approved,
+            ),
+            patch(
+                "preloop.models.crud.tool_configuration.get_tool_config_by_id_async",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "preloop.services.permission_prompt.apply_native_access_rules",
+                return_value=None,
+            ),
+        ):
+            behavior = await self._run(db)
 
         assert behavior == {
             "behavior": "allow",
@@ -182,6 +202,34 @@ class TestEvaluatePermissionPrompt:
         # The row is single-use: consumed flag set and committed.
         assert approved.tool_args[CONSUMED_KEY] is True
         db.commit.assert_awaited()
+
+    async def test_changed_rule_blocks_late_answer(self) -> None:
+        """A fingerprint match cannot bypass a policy edit."""
+        row = _approval_row(
+            status="approved",
+            fingerprint=permission_prompt_fingerprint("Bash", {"command": "ls"}),
+            resolved_seconds_ago=1,
+        )
+        row.rule_context = {"rule_id": "original"}
+        db = AsyncMock()
+        db.execute = AsyncMock(return_value=_scalars_result([row]))
+        with (
+            patch(
+                "preloop.models.crud.approval_request.get_approval_request_for_update_async",
+                return_value=row,
+            ),
+            patch(
+                "preloop.models.crud.tool_configuration.get_tool_config_by_id_async",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "preloop.services.permission_prompt.apply_native_access_rules",
+                return_value=("require_approval", "", None, {"rule_id": "changed"}),
+            ),
+        ):
+            behavior = await self._run(db)
+        assert behavior["behavior"] == "deny"
+        assert "changed" in behavior["message"]
 
     async def test_consumed_and_stale_rows_are_skipped(self):
         fp = permission_prompt_fingerprint("Bash", {"command": "ls"})
@@ -211,6 +259,10 @@ class TestEvaluatePermissionPrompt:
         config.id = uuid.uuid4()
 
         with (
+            patch(
+                "preloop.models.crud.approval_request.mark_wait_ended",
+                return_value=fresh,
+            ),
             patch(
                 "preloop.services.permission_prompt.native_tool_approvals_disabled",
                 new=AsyncMock(return_value=False),
@@ -735,3 +787,6 @@ class TestPermissionPromptWireShape:
         behavior = self._single_text(result)
         assert behavior["behavior"] == "deny"
         assert behavior["message"].startswith(PENDING_MARKER)
+        assert "every 15 seconds" in behavior["message"]
+        assert "while the request is open" in behavior["message"]
+        assert "100 seconds" not in behavior["message"]

@@ -65,7 +65,7 @@ class TestRuleSchema:
             {
                 "version": "1.0",
                 "metadata": {"name": "t"},
-                "approval_workflows": [{"name": "humans", "timeout_seconds": 60}],
+                "approval_workflows": [{"name": "humans", "timeout_seconds": 300}],
                 "sensitive_data": {
                     "rules": [
                         {

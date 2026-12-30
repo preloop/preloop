@@ -538,3 +538,31 @@ async def test_factory_failures_keep_upstream_status_for_issue_lookup(
     assert caught.value.status_code == 502
     assert str(status) in caught.value.detail
     assert "secret" not in caught.value.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["get_issue", "update_issue"])
+async def test_cached_gitlab_key_does_not_override_url_host(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+) -> None:
+    """A same-key issue on another GitLab instance cannot satisfy the URL."""
+    kind, key, url = CASES[1]
+    project = _project(db_session, test_user.account_id, kind, key)
+    client = _client(project, key, url)
+    client.update_issue = AsyncMock()
+    factory = AsyncMock(return_value=client)
+    monkeypatch.setattr(mcp, "get_tracker_client", factory)
+    _authenticate(monkeypatch, db_session, test_user)
+    await mcp.get_issue(issue=url)
+    wrong_host = url.replace("gitlab.example.com", "other.example.com")
+    with pytest.raises(HTTPException) as caught:
+        if tool == "get_issue":
+            await mcp.get_issue(issue=wrong_host)
+        else:
+            await mcp.update_issue(issue=wrong_host, title="Example")
+    assert caught.value.status_code == 404
+    factory.assert_awaited_once()
+    client.update_issue.assert_not_awaited()

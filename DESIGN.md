@@ -38,6 +38,25 @@ Tool-call audit metadata records `agent_owned` or `key_owned` and
 `credential_kind` of `key`. Policy exports include the header name and exclude
 caller credentials.
 
+## Batch amounts at approval
+
+The decision shows the item count, total when safe, highest amount and a
+wrapping list of distinct amounts. Equal values share a count. The item link
+opens the row containing the highest value. Above 30 distinct values the list
+keeps the highest 29 and the lowest, and names the number omitted. The summary
+can scroll independently so the decision stays reachable on small screens.
+
+New, Classic, Inbox and session cards use `approval-batches.ts`. Chat cards use
+the same rules in `approval_batches.py` after the channel has filtered the
+arguments. Chat previews reserve room for the decision and shorten the list
+by whole amounts. A withheld request body stays withheld.
+
+Both helpers read decimal strings and numbers without currency conversion.
+A total requires a readable amount for every item, a single field and the
+same explicit or inherited unit. Minor units keep their field name and scale.
+For mixed fields or units, extrema refer to the raw numbers. Unreadable items
+are counted separately. Masking an unrelated memo leaves the total available.
+
 ## Personal notifications
 
 New and Classic use the same channel controls. Keep the saved switch, the

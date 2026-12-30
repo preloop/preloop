@@ -392,3 +392,17 @@ def test_protected_workflow_binding_checks_access_rules(
         account_id=account_id,
         protected_tools=PROTECTED_TIMEOUT_TOOLS,
     )
+
+
+def test_page_explains_what_runs_after_the_hook_returns() -> None:
+    """An ended hook can neither run on a vote nor promise a wakeup."""
+    request = request_at_deadline()
+    request.tool_args = {"_preloop_tool_origin": "native"}
+    request.rule_context = {"wait_ended_at": "2026-01-01T10:00:00Z"}
+    assert "stopped waiting" in request.execution_notice
+    assert "ask again" in request.execution_notice
+    assert "run automatically" not in request.timeout_approval_notice
+    request.status = "approved"
+    assert "ask again" in request.execution_notice
+    request.tool_result = {"consumed": True}
+    assert request.execution_notice is None

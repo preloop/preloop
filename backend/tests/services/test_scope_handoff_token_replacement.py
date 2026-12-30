@@ -240,7 +240,7 @@ async def _run_handoff(
                 "account_id": account_id,
                 "approval_type": "manual",
                 "approver_user_ids": [str(test_user.id)],
-                "timeout_seconds": 60,
+                "timeout_seconds": 300,
             }
         ),
     )

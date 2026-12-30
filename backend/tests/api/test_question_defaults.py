@@ -256,36 +256,29 @@ async def test_a_waiting_caller_gets_the_default(world: World) -> None:
     """The call returns the option and says that nobody answered."""
     result = await world.ask()
     row = world.row
-    assert_default_applied(row)
-    text = result.content[0].text
-    assert "Nobody answered in time" in text and "eu-west-1" in text
-    assert "User answered" not in text
-    assert "answered_by: nobody (default applied)" in text
-    said = result.structuredContent["tool_result"]
-    assert said["status"] == "default_applied"
-    assert said["answer_text"] == "eu-west-1" and said["answered_by"] is None
-    assert said["defaulted_at"] and said["overrulable_until"]
-    assert ("approval_complete", "No answer, default applied") in world.events()
+    assert row.status == "pending" and row.defaulted_at is None
+    said = json.loads(result.content[0].text)
+    assert said["status"] == "question_open"
+    assert "continue with your default_option: eu-west-1" in said["message"]
+    assert "can still answer" in row.timeout_approval_notice
 
 
-async def test_a_polling_caller_gets_the_default_after_180_seconds(
-    world: World,
-) -> None:
-    """The question ends with its 180 seconds, not after seven days."""
+async def test_polling_distinguishes_the_wait_from_expiry(world: World) -> None:
+    """The agent may continue before a person loses the chance to answer."""
     world.route(async_approval_enabled=True)
     pending = json.loads((await world.ask()).content[0].text)
     row = world.row
     assert pending["status"] == "pending_approval"
-    assert "your default_option is applied: eu-west-1" in pending["message"]
-    assert "stays open" not in pending["message"]
+    assert "continue with your default_option: eu-west-1" in pending["message"]
+    assert "stays open" in pending["message"]
     assert (row.rule_context or {})["mcp_execution"] == "poll"
-    assert (row.expires_at - row.requested_at).total_seconds() == 180
+    assert (row.expires_at - row.requested_at).total_seconds() == 604800
 
     early = await world.status()
-    assert early["status"] == "pending" and early["remaining_seconds"] <= 180
+    assert early["status"] == "pending" and early["remaining_seconds"] > 180
     assert "eu-west-1" in early["message"]
 
-    world.pass_time(181)
+    world.pass_time(604801)
     late = await world.status()
     assert_default_applied(world.row)
     assert late["status"] == "approved" and late["default_applied"] is True
@@ -307,7 +300,7 @@ async def test_the_sweep_applies_it_when_the_api_restarted(world: World) -> None
     world.route(async_approval_enabled=True)
     await world.ask()
     assert await resolve_due_timeout_approvals() == 0
-    world.pass_time(181)
+    world.pass_time(604801)
     assert await resolve_due_timeout_approvals() >= 1
     assert_default_applied(world.row)
     # Only once.
@@ -366,7 +359,7 @@ async def test_a_caller_that_left_finds_a_note(
     with pytest.raises(asyncio.CancelledError):
         await call
     assert (world.row.rule_context or {}).get("wait_ended_at")
-    world.pass_time(181)
+    world.pass_time(604801)
     await resolve_due_timeout_approvals()
     assert_default_applied(world.row)
     with Session(world.engine) as db:
@@ -384,7 +377,7 @@ async def test_an_answer_in_time_wins_over_the_default(world: World) -> None:
     world.route(async_approval_enabled=True)
     await world.ask()
     request_id = world.row.id
-    world.pass_time(181)
+    world.pass_time(604801)
     with Session(world.engine) as db:
         row = crud_approval_request.get_for_update(db, request_id)
         assert row is not None
@@ -406,7 +399,7 @@ async def test_an_answer_just_before_the_deadline_wins(world: World) -> None:
     """The same through the person's own decision."""
     world.route(async_approval_enabled=True)
     await world.ask()
-    world.pass_time(178)
+    world.pass_time(604798)
     await world.answer()
     world.pass_time(10)
     await resolve_due_timeout_approvals()
@@ -454,7 +447,8 @@ async def test_a_person_decides_whether_it_is_allowed(
     text = (await world.ask()).content[0].text
     row = world.row
     if allowed:
-        assert_default_applied(row)
+        assert row.status == "pending"
+        assert "continue with your default_option" in text
         return
     # The question was asked, and ends as it does without a default.
     assert row.status == "pending" and row.defaulted_at is None
@@ -499,7 +493,7 @@ async def test_switching_it_off_stops_open_questions(world: World) -> None:
     world.route(async_approval_enabled=True)
     await world.ask()
     world.allow(False)
-    world.pass_time(181)
+    world.pass_time(604801)
     await resolve_due_timeout_approvals()
     assert world.row.status == "expired" and world.row.defaulted_at is None
 
@@ -518,7 +512,7 @@ async def test_the_kill_switch_keeps_the_question(world: World) -> None:
             )
         )
         db.commit()
-    world.pass_time(181)
+    world.pass_time(604801)
     await resolve_due_timeout_approvals()
     assert world.row.status == "pending" and world.row.defaulted_at is None
 
@@ -578,8 +572,8 @@ async def test_one_question_with_a_tool_set_a_pin_and_a_default(world: World) ->
             db, world.account_id, None, "support"
         )
     result = await world.ask()
-    assert "Nobody answered in time" in result.content[0].text
-    assert_default_applied(world.row)
+    assert "continue with your default_option" in result.content[0].text
+    assert world.row.status == "pending"
     assert (world.row.rule_context or {})["tool_set"] == "Support"
 
 
@@ -613,7 +607,7 @@ async def test_a_later_answer_overrules_the_default(world: World) -> None:
     """It is recorded, it reaches the next poll, and the default stays on record."""
     world.route(async_approval_enabled=True)
     await world.ask()
-    world.pass_time(181)
+    world.pass_time(604801)
     await world.status()
     await world.answer()
     row = world.row
@@ -640,7 +634,7 @@ async def test_a_late_answer_is_not_lost(world: World) -> None:
     """A click after the deadline, before any sweep, overrules the default."""
     world.route(async_approval_enabled=True)
     await world.ask()
-    world.pass_time(181)
+    world.pass_time(604801)
     await world.answer("decline", "Use neither")
     row = world.row
     assert row.status == "declined" and row.approver_comment == "Use neither"
@@ -697,7 +691,7 @@ async def test_notices_name_the_deadline_and_the_default(world: World) -> None:
     notice = row.timeout_approval_notice
     assert notice == (
         f"If you do not answer by {row.expires_at:%H:%M} UTC, "
-        "the agent goes ahead with: eu-west-1"
+        "the agent may go ahead with: eu-west-1"
     ) or f"{row.expires_at:%Y-%m-%d %H:%M} UTC" in str(notice)
 
 
@@ -731,8 +725,8 @@ async def test_chat_messages_say_it_before_it_happens(
         assert message["tool_args"]["default_option"] == option
         return
     said = json.dumps(message, ensure_ascii=False)
-    assert "If you do not answer by" in said and "the agent goes ahead with:" in said
-    after = said.split("goes ahead with:")[1][:60]
+    assert "If you do not answer by" in said and "the agent may go ahead with:" in said
+    after = said.split("go ahead with:")[1][:60]
     if channel == "slack":
         assert "mrkdwn_in" not in said and f"{option}" in after
     else:
@@ -751,7 +745,7 @@ async def test_email_and_push_say_it_before_it_happens(
     world.route(async_approval_enabled=True)
     await world.ask(options=["<b>eu</b>", "us"], default_option="<b>eu</b>")
     notice = world.row.timeout_approval_notice
-    assert notice and notice.endswith("the agent goes ahead with: <b>eu</b>")
+    assert notice and "the agent may go ahead with: <b>eu</b>" in notice
     sent: list[tuple[Any, ...]] = []
     monkeypatch.setattr(email, "send_email", lambda *parts: sent.append(parts))
     monkeypatch.setattr(email, "is_email_configured", lambda: True, raising=False)
@@ -765,7 +759,7 @@ async def test_email_and_push_say_it_before_it_happens(
     )
     [(_, _, text, body)] = sent
     assert notice in text
-    assert "goes ahead with: &lt;b&gt;eu&lt;/b&gt;" in body
+    assert "go ahead with: &lt;b&gt;eu&lt;/b&gt;" in body
     payload = NotificationPayloadBuilder.new_approval_request(
         request_id=str(world.row.id),
         tool_name="ask_user",
@@ -786,7 +780,7 @@ async def test_a_parked_run_continues_with_the_default(
     monkeypatch.setattr(approval_park, "resume_parked_executions", released)
     world.route(async_approval_enabled=True)
     await world.ask()
-    world.pass_time(181)
+    world.pass_time(604801)
     await resolve_due_timeout_approvals()
     released.assert_any_await(world.row.id)
     async with get_async_db_session() as db:

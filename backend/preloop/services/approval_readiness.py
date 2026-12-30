@@ -110,9 +110,8 @@ def describe_readiness(
             else workflow_label(workflow)
         )
         result.workflow_id = str(workflow.id)
-    # create_and_notify passes the workflow timeout as requested_seconds.
     result.timeout_seconds = resolve_approval_window(
-        requested_seconds=workflow.timeout_seconds, account=account
+        workflow=workflow, account=account
     ).seconds
     result.external = uses_external_link(workflow)
     if result.external:
