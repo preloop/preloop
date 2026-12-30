@@ -838,6 +838,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The agent page and session list work after a model is renamed.** In an
+  account that sees a renamed model, the page of an agent with a session
+  answered 500. The session list added every usage row of the deployment to
+  each session, so its request, token and cost totals were too high and the
+  list could exceed the statement timeout.
+
 - Preparing a job for a private runner no longer stops the API process while it
   waits for the account lock. A run that ended before its runner started it now
   frees the runner's slot, and gets no new credentials on every heartbeat.
