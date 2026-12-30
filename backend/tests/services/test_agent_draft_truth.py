@@ -9,7 +9,7 @@ from fastmcp.exceptions import ToolError
 from preloop.services import agent_draft, capabilities
 from preloop.services.console_destinations import registry
 
-from .test_agent_acting import Desk, desk  # noqa: F401
+from .agent_acting_support import Desk, desk  # noqa: F401
 from .test_agent_exact_choice import _tracker, _values
 from .test_agent_guiding import (
     ASSESS,
