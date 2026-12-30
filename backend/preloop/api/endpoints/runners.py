@@ -1364,6 +1364,38 @@ def _record_runner_heartbeat(
     ]
 
 
+def _release_finished_lease(db: Session, runner: FlowRunner, assignment: Any) -> bool:
+    """Free the slot of a lease that never started and whose execution is over.
+
+    The runner has nothing to report for such a lease, so nothing else releases
+    it: it kept the slot and got a new launch, with new credentials, on every
+    heartbeat.
+
+    Args:
+        db: The socket's session.
+        runner: The connected runner.
+        assignment: One of its assignments.
+
+    Returns:
+        True when the slot was released. The caller still names the execution
+        in its halt, for a runner that is waiting for its owner's consent.
+    """
+    if not runner_needs_lease_token(assignment) or (assignment.pending_job or {}).get(
+        "_publication"
+    ):
+        return False
+    execution = crud_flow_execution.get_for_runner(db, id=assignment.execution_id)
+    if (
+        execution is None
+        or execution.status not in crud_flow_execution.TERMINAL_EXECUTION_STATUSES
+    ):
+        return False
+    crud_flow_runner.release_assignment(
+        db, runner_id=runner.id, execution_id=assignment.execution_id
+    )
+    return True
+
+
 def _build_heartbeat_reply(
     db: Session, runner: FlowRunner, raw: Dict[str, Any]
 ) -> tuple[Dict[str, Any], List[tuple[Dict[str, Any], bool]]]:
@@ -1457,8 +1489,12 @@ def _build_heartbeat_reply(
     jobs: List[tuple[Dict[str, Any], bool]] = []
     halts = []
     for assignment in list(runner.assignments or []):
+        execution_id = str(assignment.execution_id)
+        if _release_finished_lease(db, runner, assignment):
+            halts.append(execution_id)
+            continue
         if assignment.halt_requested:
-            halts.append(str(assignment.execution_id))
+            halts.append(execution_id)
         job = job_for_heartbeat_ack(
             db,
             assignment,
@@ -1556,8 +1592,12 @@ def _build_runner_hello(
     jobs = []
     halts = []
     for assignment in list(runner.assignments or []):
+        execution_id = str(assignment.execution_id)
+        if _release_finished_lease(db, runner, assignment):
+            halts.append(execution_id)
+            continue
         if assignment.halt_requested:
-            halts.append(str(assignment.execution_id))
+            halts.append(execution_id)
         job = assignment.pending_job
         if job and not job.get("_publication"):
             jobs.append(job_for_runner_replay(db, pending_job=job, mint_token=True))
