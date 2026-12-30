@@ -5512,6 +5512,7 @@ RESERVED_TRIGGER_KEYS = frozenset(
         "_children_prompt",
         "_stop_coverage",
         "_feedback_prompt",
+        "_trigger_payload",
         "_ci_failure",
         "_workspace_file_paths",
         "_subject",

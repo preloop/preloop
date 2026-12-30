@@ -877,6 +877,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a 4xx status is logged as a warning. The caller gets the same text, and a
   5xx or an unexpected exception is still reported as an error.
 
+- **Review follow-up works for flows without a tracker trigger.** A flow started
+  by a webhook, a schedule or a person accepted `agent_config.feedback`, but
+  reviews and failing checks on its pull request never started a run. They now do
+  when the flow opens the pull request in its one configured repository. When
+  follow-up cannot work, the flow's configuration warnings say why.
+
+- **A follow-up run starts from the published branch.** When the flow's only
+  repository entry named a branch, a run without a restored workspace started
+  from that branch instead, and its push was refused.
+
 - **Session list on accounts with many receipts.** On an account that has a
   built-in agent, every read of `GET /api/v1/runtime-sessions` went through all
   the account's receipts four times to leave out that agent's own sessions, and
