@@ -157,10 +157,16 @@ class TestEvaluatePermissionPrompt:
                 new=AsyncMock(return_value=pending),
             ),
             patch("preloop.services.approval_service.ApprovalService") as service_cls,
+            patch(
+                "preloop.models.crud.approval_request.mark_wait_ended",
+                return_value=pending,
+            ) as ended,
         ):
+            service_cls.return_value = AsyncMock()
             behavior = await self._run(db)
-
-        service_cls.assert_not_called()
+        ended.assert_awaited_once_with(db, pending.id)
+        service_cls.return_value.create_and_notify.assert_not_awaited()
+        service_cls.return_value._broadcast_approval_update.assert_awaited_once()
         assert behavior["behavior"] == "deny"
         assert behavior["message"].startswith(PENDING_MARKER)
         assert str(pending.id) in behavior["message"]
@@ -253,6 +259,10 @@ class TestEvaluatePermissionPrompt:
         config.id = uuid.uuid4()
 
         with (
+            patch(
+                "preloop.models.crud.approval_request.mark_wait_ended",
+                return_value=fresh,
+            ),
             patch(
                 "preloop.services.permission_prompt.native_tool_approvals_disabled",
                 new=AsyncMock(return_value=False),
@@ -777,3 +787,6 @@ class TestPermissionPromptWireShape:
         behavior = self._single_text(result)
         assert behavior["behavior"] == "deny"
         assert behavior["message"].startswith(PENDING_MARKER)
+        assert "every 15 seconds" in behavior["message"]
+        assert "while the request is open" in behavior["message"]
+        assert "100 seconds" not in behavior["message"]

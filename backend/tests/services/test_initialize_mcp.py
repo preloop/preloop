@@ -272,6 +272,11 @@ class TestRegisteredToolBehaviour:
         assert json.loads(payload)["status"] == "pending"
         assert json.loads(payload)["decline_count"] == 1
         assert "private example" not in payload
+        assert json.loads(payload)["poll_interval_seconds"] == 15
+        message = json.loads(payload)["message"]
+        assert "every 15 seconds" in message
+        assert "while the request is open" in message
+        assert "100 seconds" not in message
 
     async def test_approval_replay_honours_flow_tool_aliases(
         self, mcp_server: DynamicFastMCP

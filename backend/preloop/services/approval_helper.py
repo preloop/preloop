@@ -24,6 +24,7 @@ from preloop.models import models
 from preloop.models.schemas.approval_request import utc_isoformat
 from preloop.models.crud.approval_request import NoteApprovalLimitError
 from preloop.services import question_defaults
+from preloop.services.approval_polling import polling_fields
 from preloop.services.approval_attribution import CallerAttribution, call_digest
 from preloop.services.approval_outcome import (
     ApprovalOutcome,
@@ -435,13 +436,19 @@ def _question_digest(
 
 
 def _still_open(
-    request_id: Any, open_until: Any, base_url: str, *, note: Optional[str] = None
+    request_id: Any,
+    open_until: Any,
+    base_url: str,
+    *,
+    requested_at: datetime | None = None,
+    note: Optional[str] = None,
 ) -> str:
     """What ``ask_user`` returns when its wait ends before anybody answered.
 
     Args:
         request_id: The open question.
         open_until: When it expires if nobody answers.
+        requested_at: Original request time for the polling schedule.
         base_url: Base URL of this instance.
         note: Why the default the agent named was not applied, if it named one.
 
@@ -451,19 +458,17 @@ def _still_open(
     from preloop.services.ask_user_inband import approval_console_url
 
     until = utc_isoformat(open_until) if open_until else None
+    poll = polling_fields(request_id, requested_at=requested_at, expires_at=open_until)
     return json.dumps(
         {
+            **poll,
             "status": "question_open",
             "request_id": str(request_id),
             "open_until": until,
             "message": (
-                "Still waiting for a person. Continue with other work. Your wait ended, but the question is still open (id "
-                f"{request_id}"
-                + (f", until {until}" if until else "")
-                + "). Do not ask it again and do not guess the answer. When a "
-                "person answers, the answer is delivered to this session, or "
-                "to the session that continues this work. You can also read "
-                f"it with get_approval_status(request_id='{request_id}')."
+                f"Your wait ended, but the question is still open. {poll['message']} "
+                "Do not ask it again and do not guess the answer. "
+                "A continuation may also deliver the answer to this session."
                 + (f" {note}" if note else "")
             ),
             "approval_console_url": approval_console_url(base_url, request_id),
@@ -1389,6 +1394,7 @@ async def require_approval(
                         ),
                     )
                 approval_request_expires_at = approval_request.expires_at
+                requested_at = getattr(approval_request, "requested_at", None)
                 timeout_approval = (
                     getattr(approval_request, "timeout_decision", None) == "approve"
                 )
@@ -1546,8 +1552,12 @@ async def require_approval(
                                 str(uid) for uid in workflow_approver_user_ids
                             ]
 
-                    poll_interval = min(15, workflow_timeout_seconds // 20)
-                    poll_interval = max(5, poll_interval)  # At least 5 seconds
+                    poll = polling_fields(
+                        approval_request_id,
+                        requested_at=requested_at,
+                        expires_at=approval_request_expires_at,
+                        fallback_seconds=workflow_timeout_seconds,
+                    )
 
                     from preloop.services.ask_user_inband import (
                         approval_console_url,
@@ -1573,24 +1583,22 @@ async def require_approval(
                             + (f"{timeout_notice} " if timeout_notice else "")
                             + f"If the user is present, show them this link to answer directly: "
                             f"{console_url} (mobile: {mobile_link}). "
-                            f"Still waiting for a person. Continue with other work. "
-                            f"Check later with get_approval_status(request_id='{approval_request_id}'). "
-                            f"The person's window is independent of your wait. "
-                            f"When the status is 'approved', the response will include the tool execution result. "
-                            f"When the status is 'declined' or 'expired', stop polling and inform the user. Do not retry the original call unless the user asks."
+                            f"{poll['message']} "
                             + (
-                                " If nobody answers in that time, stop polling "
-                                "and do not ask again: the question stays open, "
-                                "and the answer is delivered to this session or "
-                                "to the session that continues this work."
+                                "The question stays open after your wait. "
+                                "Collect the answer here. Do not ask again."
                                 if question_outlives
-                                else ""
+                                else "This is an access decision. Check access again after approval."
+                                if registry_request_id
+                                else "Polling runs the approved call and returns its result. "
+                                "Do not resubmit the original call."
                             )
+                            + " Report a decline, cancellation or expiry to the user."
                         ),
                         "approval_console_url": console_url,
                         "approval_mobile_link": mobile_link,
-                        "poll_interval_seconds": poll_interval,
-                        "timeout_seconds": blocking_limit,
+                        "poll_interval_seconds": poll["poll_interval_seconds"],
+                        "timeout_seconds": poll["timeout_seconds"],
                         "open_until": utc_isoformat(approval_request_expires_at)
                         if isinstance(approval_request_expires_at, datetime)
                         else None,
@@ -1613,8 +1621,8 @@ async def require_approval(
                         outcomes.append(
                             PendingApproval(
                                 request_id=str(approval_request_id),
-                                poll_interval_seconds=poll_interval,
-                                timeout_seconds=blocking_limit,
+                                poll_interval_seconds=poll["poll_interval_seconds"],
+                                timeout_seconds=poll["timeout_seconds"],
                             )
                         )
                     return json.dumps(async_response)
@@ -1907,6 +1915,7 @@ async def require_approval(
                                 if isinstance(approval_request_expires_at, datetime)
                                 else None,
                                 base_url,
+                                requested_at=requested_at,
                                 note=timeout_notice if question_default else None,
                             )
                         # A decision came first. Read it on the next pass.

@@ -18,13 +18,16 @@ to a human (unless a require_approval rule already decided).
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
+from time import monotonic
 from typing import Any, Dict, Literal, Optional, Tuple, overload
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from preloop.services.approval_polling import polling_message, seconds_until
 from preloop.utils.approval_origin import (
     AGENT_TOOL_SOURCE,
     SESSION_GRANT_MARKER,
@@ -928,6 +931,14 @@ class PermissionConfigTimeoutError(RuntimeError):
     """The initial permission configuration read timed out before evaluation."""
 
 
+# Leave 30 seconds in the 600-second host budget for transport and exit.
+# Older hooks send no budget. Their disconnect or deadline report ends the wait.
+LEGACY_HOOK_WAIT_SECONDS = 570
+# The default ingress read timeout is 3615s. Longer-lived plugin hosts
+# can use the hour, leaving 15s for the response. CLI hooks send at most 570s.
+MAX_HOOK_WAIT_SECONDS = 3600
+
+
 async def request_agent_permission(
     *,
     base_url: str,
@@ -948,6 +959,8 @@ async def request_agent_permission(
     flow_id: Optional[uuid.UUID] = None,
     flow_policy_label: Optional[str] = None,
     approval_request_id: Optional[uuid.UUID] = None,
+    hook_wait_seconds: int | None = None,
+    disconnected: Callable[[], Awaitable[bool]] | None = None,
     flow_execution_id: Optional[uuid.UUID] = None,
     call_id: Optional[str] = None,
     accepts_prompt_answers: bool = False,
@@ -1007,7 +1020,9 @@ async def request_agent_permission(
             waiting for a human. Deny rules and require-approval rules still
             win.
         approval_request_id: Id the hook proposed for an approval this call
-            creates, so the hook can expire it on its own deadline.
+            creates, so the hook can report when it stops waiting.
+        hook_wait_seconds: Native wait budget excluding HTTP headroom.
+        disconnected: Whether the host has closed its HTTP request.
         flow_execution_id: Execution named by an execution-scoped flow
             credential. Such a run is unattended: a call that needs a human
             parks the execution instead of holding the hook (see
@@ -1055,6 +1070,9 @@ async def request_agent_permission(
     Raises:
         PermissionConfigTimeoutError: The initial tool configuration read timed out.
     """
+    started = monotonic()
+    budget = min(hook_wait_seconds or LEGACY_HOOK_WAIT_SECONDS, MAX_HOOK_WAIT_SECONDS)
+
     stamps = dict(server_args or {})
     agent_args = {k: v for k, v in (tool_input or {}).items() if k not in stamps}
     if refused := argument_name_error(agent_args):
@@ -1380,11 +1398,6 @@ async def request_agent_permission(
                     db, workflow, user_id, rule_context, managed_agent_id
                 )
                 rule_context = routed or rule_context
-            from preloop.services.approval_window import agent_wait
-
-            timeout_seconds = agent_wait(
-                None, getattr(workflow, "blocking_wait_seconds", None)
-            )
             park_window_seconds: Optional[int] = None
             # Server-set, never caller-set: get_approval_status reports the
             # decision of a hook-recorded request without running it and
@@ -1623,8 +1636,7 @@ async def request_agent_permission(
         if status == "pending":
             return (
                 "pending",
-                "Still waiting for a person. This run could not pause. "
-                f"Continue with other work and check get_approval_status(request_id='{request_id}').",
+                "This run could not pause. " + polling_message(request_id, retry=True),
                 request_id,
                 False,
             )
@@ -1639,13 +1651,27 @@ async def request_agent_permission(
     # Poll with a FRESH session each iteration so the external decide() commit
     # is observed (a single long-lived session would serve a stale identity-map
     # copy and never see the decision).
-    poll_interval = 2.0
+    # Include setup and database time. A short host deadline never changes
+    # expires_at, even if a legacy hook leaves without reporting its timeout.
+    deadline = max(0.0, budget - (monotonic() - started))
+    if isinstance(expires_at, datetime):
+        deadline = min(deadline, max(0.0, seconds_until(expires_at)))
+    wait_started = monotonic()
     elapsed = 0.0
-    deadline = timeout_seconds
-    while elapsed < deadline:
-        delay = min(poll_interval, deadline - elapsed)
-        await asyncio.sleep(delay)
-        elapsed += delay
+    while True:
+        elapsed = max(elapsed, monotonic() - wait_started)
+        delay = min(2.0, max(0.0, deadline - elapsed))
+        if delay > 0:
+            await asyncio.sleep(delay)
+        elapsed = max(elapsed + delay, monotonic() - wait_started)
+        if disconnected and await disconnected():
+            async with get_async_db_session() as poll_db:
+                await ApprovalService(poll_db, base_url).expire_request(
+                    uuid.UUID(request_id),
+                    reason="hook_deadline",
+                    detail="The hook disconnected",
+                )
+            break
         async with get_async_db_session() as poll_db:
             req = await get_approval_request_async(
                 poll_db, request_id=uuid.UUID(request_id)
@@ -1653,16 +1679,13 @@ async def request_agent_permission(
             if req is None:
                 return ("deny", "Approval request not found", request_id, False)
             timeout_due = (
-                getattr(req, "timeout_decision", None) == "approve"
-                and req.expires_at is not None
-                and req.expires_at <= datetime.utcnow()
+                isinstance(req.expires_at, datetime)
+                and seconds_until(req.expires_at) <= 0
             )
             context = getattr(req, "rule_context", None)
-            if (
-                req.status == "pending"
-                and isinstance(context, dict)
-                and context.get("wait_ended_at")
-            ):
+            if isinstance(context, dict) and context.get("wait_ended_at"):
+                # The deadline endpoint already owns delivery. Do not spend
+                # a late grant if the decision landed before this poll.
                 break
             if req.status == "pending" and (timeout_due or elapsed >= deadline):
                 service = ApprovalService(poll_db, base_url)
@@ -1704,12 +1727,12 @@ async def request_agent_permission(
             return ("deny", comment or f"Approval {status}", request_id, False)
         if status == "expired":
             return ("deny", comment or "Approval expired", request_id, True)
+        if elapsed >= deadline:
+            break
 
     return (
         "pending",
-        f"Still waiting for a person. Continue with other work. This call did not run. "
-        f"Check get_approval_status(request_id='{request_id}') and retry the exact "
-        "call once in this session only after approval.",
+        polling_message(request_id, retry=True),
         request_id,
         False,
     )

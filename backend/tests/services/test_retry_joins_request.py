@@ -277,7 +277,12 @@ async def test_a_call_told_to_ask_again_is_joined_by_its_retry(
         db.commit()
     approved, said = await asyncio.wait_for(call(shop), 10)
     assert approved is False
-    first = json.loads(said)["request_id"]
+    payload = json.loads(said)
+    first = payload["request_id"]
+    assert 86000 < payload["timeout_seconds"] <= 86400
+    assert "while the request is open" in payload["message"]
+    assert "every 15 seconds" in payload["message"]
+    assert "100 seconds" not in payload["message"]
     await approve(UUID(first))
     approved, _ = await asyncio.wait_for(call(shop), 10)
     assert approved is True

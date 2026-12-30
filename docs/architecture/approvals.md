@@ -17,6 +17,18 @@ seven days and approvals to one day. Notification scheduling uses the stored
 wait ends with a handoff, a continuation or a parked flow. Only the decision
 path settles the request.
 
+The 100-second blocking limit applies to MCP. On async routes and after
+handoff, `services/approval_polling.py` derives the remaining time from
+`expires_at` and the next interval from the age of the request. An approved
+MCP call runs on a poll. A poll of a hook request only reads its decision.
+
+Native hooks send an optional `hook_wait_seconds` excluding transport
+headroom. The CLI reserves 30 seconds of its 600-second host timeout. The
+server uses 570 seconds for older hooks and caps larger advertised budgets
+at one hour to leave response time inside the default ingress timeout.
+An earlier disconnect, deadline report or answer deadline ends the wait.
+A late decision needs a retry in the original session to spend its grant.
+
 Native approval requests record the hook's originating session and turn model in
 reserved `_preloop_origin` metadata. The console list and detail, CLI pending
 list, email, and push notifications show this identity so parallel processes

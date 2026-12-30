@@ -1824,3 +1824,41 @@ func TestPermissionHookPendingStopsOnlyThisInvocation(t *testing.T) {
 		})
 	}
 }
+
+func TestPermissionCheckReportsActualWait(t *testing.T) {
+	for seconds, limit := range map[int]string{300: "5 min", 570: "9 min 30 s"} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if got := body["hook_wait_seconds"]; got != float64(seconds) {
+				t.Errorf("reported %v, want %d", got, seconds)
+			}
+			_, _ = w.Write([]byte(`{"decision":"allow"}`))
+		}))
+		defer server.Close()
+		req := permissionCheckRequest{ToolName: "Shell", ApprovalRequestID: "example"}
+		deadline := time.Duration(seconds)*time.Second + permissionCheckHTTPHeadroom
+		if _, err := callPermissionCheckWithTLS(server.URL, "example", req, deadline, 0); err != nil {
+			t.Fatal(err)
+		}
+		line := approvalWaitNotice("https://example.com", req, deadline)
+		if !strings.Contains(line, "up to "+limit) {
+			t.Error(line)
+		}
+	}
+}
+
+func TestHookDeadlineKeepsPollingUntilDecided(t *testing.T) {
+	message := pendingHookMessage("example")
+	for _, text := range []string{"get_approval_status", "while the request is open",
+		"every 15 seconds", "every 5 minutes", "between checks", "after approval"} {
+		if !strings.Contains(message, text) {
+			t.Errorf("missing %q in %q", text, message)
+		}
+	}
+	if strings.Contains(message, "100") {
+		t.Errorf("unexpected polling cutoff in %q", message)
+	}
+}

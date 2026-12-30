@@ -33,12 +33,11 @@ requiring user interaction), while approval routes can give people days to respo
    ``PRELOOP_PERMISSION_PROMPT_WAIT_SECONDS``) — comfortably inside Claude's
    30s window.
 2. If still undecided, return ``behavior: "deny"`` whose ``message`` starts
-   with :data:`PENDING_MARKER` and explicitly tells the model this is NOT a
-   rejection and to retry the same tool call.
+   with :data:`PENDING_MARKER`. The caller checks the status while the request
+   is open and repeats the exact call only after approval.
 3. On retry, the identical ``(tool_name, input)`` fingerprint re-attaches to
    the still-pending approval request instead of creating (and re-notifying)
-   a new one. Successive retries therefore cover the full workflow timeout
-   without spamming approvers.
+   a new one.
 4. A human decision that lands between retries is picked up by the next call:
    resolved requests stay consumable for
    :data:`CONSUMABLE_RESOLUTION_TTL_SECONDS` and are marked consumed
@@ -174,12 +173,13 @@ def _deny(message: str) -> Dict[str, Any]:
 
 
 def _pending_deny(request_id: str, waited: float) -> Dict[str, Any]:
+    from preloop.services.approval_polling import polling_message
+
     return _deny(
         f"{PENDING_MARKER}: approval request {request_id} is still awaiting a "
         f"human decision in Preloop (waited {int(waited)}s; the approver has "
-        "been notified). This is NOT a rejection. Continue with other work. "
-        f"Check get_approval_status(request_id='{request_id}') and retry the exact "
-        "same tool call only after approval."
+        "been notified). This is NOT a rejection. "
+        + polling_message(request_id, retry=True)
     )
 
 
@@ -306,8 +306,20 @@ async def _poll_for_decision(
                 # Report expiry; the next identical call skips dead pending
                 # rows and raises a fresh approval.
                 return _map_terminal("expired", comment, tool_input, request_id)
-        if elapsed >= budget:
-            return _pending_deny(request_id, elapsed)
+            if elapsed >= budget:
+                from preloop.models.crud.approval_request import mark_wait_ended
+                from preloop.services.approval_service import ApprovalService
+
+                if (request.rule_context or {}).get("wait_ended_at"):
+                    return _pending_deny(request_id, elapsed)
+                pending = await mark_wait_ended(db, request.id)
+                if pending is None:
+                    # A decision won the lock. Read and deliver it now.
+                    continue
+                await ApprovalService(db, "")._broadcast_approval_update(
+                    pending, "updated", webhook=False
+                )
+                return _pending_deny(request_id, elapsed)
         await asyncio.sleep(POLL_INTERVAL_SECONDS)
         elapsed += POLL_INTERVAL_SECONDS
 

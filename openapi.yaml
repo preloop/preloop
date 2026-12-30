@@ -63702,6 +63702,15 @@ components:
       description: Extracted agent name.
     AgentPermissionCheckRequest:
       properties:
+        hook_wait_seconds:
+          anyOf:
+          - type: integer
+            maximum: 86400.0
+            minimum: 1.0
+          - type: 'null'
+          title: Hook Wait Seconds
+          description: Remaining native hook wait, excluding HTTP headroom. Does not
+            set the answer deadline.
         tool_name:
           type: string
           title: Tool Name

@@ -124,3 +124,26 @@ async def test_nobody_else_reads_it(
     caller = _caller(**caller_values)
     request = _request(caller, **request_values)
     assert not await _can_poll_approval(None, caller, request)
+
+
+@pytest.mark.parametrize(
+    ("age", "remaining", "interval"),
+    [(10, 86400, 15), (301, 86099, 60), (3601, 604800, 300), (7210, 8, 8)],
+)
+def test_status_interval_follows_request_age_and_deadline(
+    age: int, remaining: int, interval: int
+) -> None:
+    """The schedule survives a repeat and includes the end of the window."""
+    from datetime import UTC, datetime, timedelta
+
+    from preloop.services.approval_polling import polling_fields
+
+    now = datetime.now(UTC)
+    result = polling_fields(
+        uuid4(),
+        requested_at=now - timedelta(seconds=age),
+        expires_at=now + timedelta(seconds=remaining),
+    )
+    assert result["timeout_seconds"] == remaining
+    assert result["poll_interval_seconds"] == interval
+    assert "every 5 minutes" in result["message"]

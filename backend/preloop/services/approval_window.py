@@ -296,6 +296,11 @@ def timeout_approval_notice(request: Any) -> str:
     if has_timeout_default(request):
         return person_notice(request)
     deadline = f"{request.expires_at:%Y-%m-%d %H:%M:%S} UTC"
+    if context.get("wait_ended_at"):
+        return (
+            f"Will be approved automatically at {deadline} unless declined. "
+            "Approval alone does not run the call."
+        )
     if context.get("mcp_execution") == "poll":
         return f"Will be approved automatically at {deadline} unless declined. The call then runs when the agent asks again."
     return f"Will run automatically at {deadline} unless declined."

@@ -116,6 +116,7 @@ type permissionCheckRequest struct {
 	// ApprovalRequestID is the id the hook proposes for an approval this call
 	// creates, so it can report when the hook stops waiting.
 	ApprovalRequestID string `json:"approval_request_id,omitempty"`
+	HookWaitSeconds   int    `json:"hook_wait_seconds,omitempty"`
 	// AcceptsPromptAnswers says this CLI reads prompt_answered_by, so a setting
 	// may answer Claude Code's own prompt without a person.
 	AcceptsPromptAnswers bool `json:"accepts_prompt_answers,omitempty"`
@@ -681,18 +682,32 @@ func startApprovalWaitNotice(baseURL string, req permissionCheckRequest, deadlin
 	return func() { timer.Stop() }
 }
 
-// approvalWaitNotice is the waiting line: the tool, the approval link and the
-// time left before the hook stops waiting.
+// approvalWaitNotice reports the budget sent on this attempt. The route may
+// close sooner, and the HTTP and process margins are not decision time.
 func approvalWaitNotice(baseURL string, req permissionCheckRequest, deadline time.Duration) string {
-	seconds := int((deadline - permissionCheckHTTPHeadroom - approvalWaitNoticeDelay) / time.Second)
-	if seconds < 1 {
-		seconds = 1
+	seconds := req.HookWaitSeconds
+	if seconds <= 0 {
+		seconds = hookWaitSeconds(deadline)
 	}
-	ending := fmt.Sprintf("This call stops waiting after %s. You can still answer while the request is open", approvalWaitDuration(seconds))
 	return fmt.Sprintf(
-		"Preloop: %s is waiting for approval. Approve or deny it at %s/console/approval/%s. %s.",
-		strings.TrimSpace(req.ToolName), strings.TrimRight(baseURL, "/"), req.ApprovalRequestID, ending,
+		"Preloop: %s is waiting for approval. Approve or deny it at %s/console/approval/%s. This call waits up to %s. It stops waiting sooner if the request closes. You can still answer while the request is open.",
+		strings.TrimSpace(req.ToolName), strings.TrimRight(baseURL, "/"), req.ApprovalRequestID, approvalWaitDuration(seconds),
 	)
+}
+
+// Round up fractional seconds so building the request does not cost a second.
+func hookWaitSeconds(deadline time.Duration) int {
+	remaining := deadline - permissionCheckHTTPHeadroom
+	return max(1, min(int((remaining+time.Second-1)/time.Second), claudeCodeHookHostTimeoutCapSeconds-approvalHookProcessHeadroomSeconds))
+}
+
+// pendingHookMessage mirrors the server instructions when only the deadline
+// report reached us. A status read cannot execute a native call.
+func pendingHookMessage(id string) string {
+	return fmt.Sprintf("Still waiting for a person. Keep checking get_approval_status(request_id='%s') while the request is open. "+
+		"Poll every 15 seconds for the first 5 minutes after the request, every minute until 1 hour, then every 5 minutes. "+
+		"Continue with other work between checks if there is any. Check once at the deadline if still pending. "+
+		"This call did not run. Only after approval, retry the exact same tool call once in this session.", id)
 }
 
 // approvalWaitDuration renders a wait as seconds under two minutes, else minutes.
@@ -700,7 +715,10 @@ func approvalWaitDuration(seconds int) string {
 	if seconds < 120 {
 		return fmt.Sprintf("%d s", seconds)
 	}
-	return fmt.Sprintf("%d min", (seconds+30)/60)
+	if seconds%60 != 0 {
+		return fmt.Sprintf("%d min %d s", seconds/60, seconds%60)
+	}
+	return fmt.Sprintf("%d min", seconds/60)
 }
 
 // approvalDecidedMessage tells the terminal who decided a held approval.
@@ -755,7 +773,7 @@ func hookDeadlineDecision(baseURL, token string, req permissionCheckRequest, raw
 	expired := expireApprovalOnServer(base, token, approvalID, waited, "", req.AcceptsUpdatedInput)
 	switch expired.Status {
 	case "pending":
-		message := fmt.Sprintf("Still waiting for a person. Continue with other work. Check get_approval_status(request_id='%s') and retry this exact call only after approval.", approvalID)
+		message := pendingHookMessage(approvalID)
 		return hookDecision{Behavior: "deny", Reason: message, SystemMessage: message, Pending: true}, false
 	case "approved", "declined":
 		// Answered just before the expiry: the decision wins.
@@ -1271,10 +1289,6 @@ func callPermissionCheck(
 }
 
 func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckRequest, timeout, tlsTimeout time.Duration) (permissionCheckResponse, error) {
-	body, err := json.Marshal(req)
-	if err != nil {
-		return permissionCheckResponse{}, fmt.Errorf("failed to encode request: %w", err)
-	}
 	if timeout <= 0 {
 		timeout = permissionCheckTimeoutFor(permissionHookCredential{})
 	}
@@ -1297,6 +1311,11 @@ func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckReques
 	var resp *http.Response
 	busyRetries := 0
 	for attempt := 1; ; attempt++ {
+		req.HookWaitSeconds = hookWaitSeconds(time.Until(deadline))
+		body, err := json.Marshal(req)
+		if err != nil {
+			return permissionCheckResponse{}, fmt.Errorf("failed to encode request: %w", err)
+		}
 		var phase permissionAttempt
 		trace := phase.trace(func() func() { return startApprovalWaitNotice(baseURL, req, time.Until(deadline)) })
 		httpReq, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodPost, endpoint, bytes.NewReader(body))

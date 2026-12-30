@@ -174,7 +174,7 @@ func (route permissionRoute) resolveClaudePrompt(raw []byte) hookDecision {
 	// A decision that landed before the handoff still counts.
 	last := expireApprovalOnServer(baseURL, cred.Token, req.ApprovalRequestID, waited, local.id(), req.AcceptsUpdatedInput)
 	if last.Status == "pending" {
-		message := "Still waiting for a person. Continue with other work. Check get_approval_status(request_id='" + req.ApprovalRequestID + "') before retrying."
+		message := pendingHookMessage(req.ApprovalRequestID)
 		return hookDecision{Behavior: "deny", Pending: true, Reason: message, SystemMessage: message}
 	}
 	if last.ApprovalOutcome != nil && (last.Status == "approved" || last.Status == "declined") {
@@ -609,10 +609,10 @@ func writeClaudePromptRoute(out io.Writer, client *api.Client, baseURL, agentID 
 		return
 	}
 	timeout := route.TimeoutSeconds
-	if timeout <= 0 {
-		timeout = 300
+	window := "inherited"
+	if timeout > 0 {
+		window = approvalWaitDuration(timeout)
 	}
-	window := approvalWaitDuration(timeout)
 	if timeout >= 7200 && timeout%3600 == 0 {
 		window = fmt.Sprintf("%d h", timeout/3600)
 	}
@@ -620,14 +620,14 @@ func writeClaudePromptRoute(out io.Writer, client *api.Client, baseURL, agentID 
 	if route.Prompts == "rules" {
 		asked = "The rest is asked in Preloop."
 	}
-	say(asked+" Approval route: %s, timeout %s. After that the approval expires and Claude Code asks in the terminal.", firstNonEmptyString(name, id), window)
+	say(asked+" Approval route: %s, timeout %s. The hook waits up to %s or until the request closes.", firstNonEmptyString(name, id), window, approvalWaitDuration(claudePromptWaitSeconds))
 	if route.Prompts != "" {
 		say("Why: %s. Change %s", decides, change)
 	}
 	if !*route.Enforced {
 		say("Native approvals are off. That still approves other calls automatically and does not affect these prompts.")
 	}
-	say("Until then a background agent's prompt can be answered only in Preloop, not in the terminal.")
+	say("Answer a background prompt only in Preloop. If the hook has returned, the agent must ask again after approval.")
 	say("Change the timeout at %s/console/inbox/approval-routes?edit_workflow=%s (12 hours = 43200 seconds). It applies to every approval on that route.", base, url.QueryEscape(id))
 }
 

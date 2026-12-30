@@ -316,10 +316,11 @@ def with_approval(tool_func: Callable) -> Callable:
                                 update_db, approval_request_id
                             )
                         if pending:
-                            return (
-                                "Still waiting for a person. Continue with other work. "
-                                f"Check get_approval_status(request_id='{approval_request_id}')."
+                            from preloop.services.approval_polling import (
+                                polling_message,
                             )
+
+                            return polling_message(approval_request_id)
                         continue
 
                     # Send progress update every 10 seconds via Context

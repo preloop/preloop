@@ -834,10 +834,9 @@ class DynamicMCPServer:
                         handoff_db, approval_request_id
                     )
                 if pending:
-                    return (
-                        "Still waiting for a person. Continue with other work. "
-                        f"Check get_approval_status(request_id='{approval_request_id}')."
-                    )
+                    from preloop.services.approval_polling import polling_message
+
+                    return polling_message(approval_request_id)
                 # A decision may have won the row lock at the deadline.
                 async with get_async_db_session() as outcome_db:
                     from preloop.models.crud.approval_request import (

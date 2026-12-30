@@ -339,7 +339,7 @@ REQUEST_APPROVAL_TOOL: Dict[str, Any] = {
                     "Your maximum wait in seconds. Long waits return early or park a flow. "
                     "People have seven days by default, subject to flow, route, account "
                     "and cap. Your wait can extend that window but never shorten it. "
-                    "If still open, continue with other work and use get_approval_status."
+                    "While open, keep polling get_approval_status at the returned interval."
                 ),
             },
             "publication_candidates": {
@@ -438,7 +438,7 @@ ASK_USER_TOOL: Dict[str, Any] = {
                     "Your maximum wait in seconds. Long waits return early or park a flow. "
                     "People have seven days by default, subject to flow, route, account "
                     "and cap. Your wait can extend that window but never shorten it. "
-                    "If still open, continue with other work and use get_approval_status."
+                    "While open, keep polling get_approval_status at the returned interval."
                 ),
             },
             "default_option": {
@@ -469,7 +469,8 @@ PERMISSION_PROMPT_TOOL: Dict[str, Any] = {
         'as a JSON string: {"behavior": "allow", "updatedInput": {...}} '
         'or {"behavior": "deny", "message": "..."}. A deny message '
         "starting with PRELOOP_APPROVAL_PENDING means the human has not "
-        "decided yet: retry the same tool call to keep waiting. Intended for "
+        "decided yet. Follow the polling instructions and retry the same tool "
+        "call only after approval. Intended for "
         "headless runs (claude -p --permission-prompt-tool "
         "mcp__preloop__permission_prompt); not for direct agent use."
     ),

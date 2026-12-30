@@ -2873,14 +2873,21 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     response.setdefault("message", approval_request.execution_notice)
                     return json.dumps(response)
 
-                # Add remaining time for pending requests
-                if approval_request.status == "pending" and approval_request.expires_at:
-                    from datetime import datetime
+                if approval_request.status == "pending" and not is_dismissed(
+                    approval_request
+                ):
+                    from preloop.services.approval_polling import polling_fields
 
-                    remaining = (
-                        approval_request.expires_at - datetime.utcnow()
-                    ).total_seconds()
-                    response["remaining_seconds"] = max(0, int(remaining))
+                    poll = polling_fields(
+                        request_id,
+                        requested_at=getattr(approval_request, "requested_at", None),
+                        expires_at=approval_request.expires_at,
+                    )
+                    if "timeout_seconds" in poll:
+                        response["remaining_seconds"] = poll["timeout_seconds"]
+                    if response.get("message"):
+                        poll["message"] += f" {response['message']}"
+                    response.update(poll)
 
                 # Add vote counts if responses exist
                 if approval_request.responses:

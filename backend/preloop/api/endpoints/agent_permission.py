@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Header, HTTPException, Response, status
+from fastapi import APIRouter, Header, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
@@ -766,6 +766,12 @@ class AgentPermissionRepository(BaseModel):
 class AgentPermissionCheckRequest(BaseModel):
     """A native tool-call permission check from an onboarded agent."""
 
+    hook_wait_seconds: int | None = Field(
+        None,
+        ge=1,
+        le=86400,
+        description="Remaining native hook wait, excluding HTTP headroom. Does not set the answer deadline.",
+    )
     tool_name: str = Field(..., description="Native tool name, e.g. 'Bash'")
     tool_origin: Optional[Literal["native", "mcp"]] = Field(
         None, description="Tool origin observed by the harness hook."
@@ -1065,6 +1071,7 @@ def _audit_permission_denial(
 async def agent_permission_check(
     payload: AgentPermissionCheckRequest,
     authorization: Optional[str] = Header(None),
+    request: Request = None,  # type: ignore[assignment]
 ) -> AgentPermissionCheckResponse:
     """Decide whether an onboarded agent's native tool call may proceed."""
     from preloop.services.denial_audit import reason_for_detail
@@ -1075,7 +1082,7 @@ async def agent_permission_check(
         else ""
     )
     try:
-        result = await _agent_permission_check(payload, authorization)
+        result = await _agent_permission_check(payload, authorization, request)
     except PermissionConfigTimeoutError:
         logger.warning("Permission check tool configuration lookup timed out")
         raise HTTPException(
@@ -1318,7 +1325,9 @@ def _self_answer_denial(
 
 
 async def _agent_permission_check(
-    payload: AgentPermissionCheckRequest, authorization: Optional[str]
+    payload: AgentPermissionCheckRequest,
+    authorization: Optional[str],
+    request: Request | None = None,
 ) -> AgentPermissionCheckResponse:
     """Authenticate and evaluate a native call; the public wrapper audits refusals."""
     if not authorization or not authorization.lower().startswith("bearer "):
@@ -1553,6 +1562,8 @@ async def _agent_permission_check(
         flow_id=identity.flow_id,
         flow_policy_label=flow_policy_label,
         approval_request_id=payload.approval_request_id,
+        hook_wait_seconds=payload.hook_wait_seconds,
+        disconnected=request.is_disconnected if request is not None else None,
         flow_execution_id=identity.flow_execution_id,
         call_id=call_id,
         accepts_prompt_answers=payload.accepts_prompt_answers,

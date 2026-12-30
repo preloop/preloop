@@ -645,6 +645,7 @@ export class PreloopOpenClawPlugin {
     }
     const requestBody: Record<string, unknown> = {
       source: "openclaw",
+      hook_wait_seconds: timeoutSeconds - PERMISSION_HTTP_HEADROOM_SECONDS,
       tool_name: event.toolName,
       tool_input: params,
       session_id: sessionId,

@@ -2841,7 +2841,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
               <sl-icon name="info-circle"></sl-icon>
               ${
                 isQuestion
-                  ? 'An automated agent asked this question and is paused until it gets an answer.'
+                  ? 'An automated agent asked this question.'
                   : request.rule_context?.runner_flow
                     ? 'The flow run is queued and starts on this runner only if you approve.'
                     : modelHold
@@ -2932,7 +2932,9 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
               : isQuestion
                 ? defaultApplied(request)
                   ? `Nobody answered in time, so ${requester} went ahead with its default`
-                  : `${requester} is waiting on your answer before it continues`
+                  : request.execution_notice
+                    ? `${requester} asked for your answer`
+                    : `${requester} is waiting on your answer before it continues`
                 : runnerFlow
                   ? isPending
                     ? 'Decide whether this flow may run on your runner'
@@ -3129,6 +3131,12 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
         ? 'Answer saved, awaiting pickup.'
         : 'Answer saved.';
     }
+    if (
+      request.execution_notice &&
+      !callerStoppedWaiting(request) &&
+      (request.status === 'pending' || request.status === 'approved')
+    )
+      return request.execution_notice;
     if (callRunsWhenAsked(request))
       return request.status === 'approved'
         ? `Approved. ${NOT_RUN_YET}`

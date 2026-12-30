@@ -600,6 +600,15 @@ describe('ApprovalView in the new console', () => {
     );
   });
 
+  it('explains why a late approval needs another hook call', async () => {
+    const notice =
+      'The agent has stopped waiting. Approval alone does not run the call. The agent must ask again in the same session.';
+    stubFetch(request({ execution_notice: notice }), caseOf());
+    const { frame } = await mount();
+    expect(frame.note).to.equal(notice);
+    expect(text(frame.shadowRoot)).to.include(notice);
+  });
+
   describe('when the agent already has the answer pending', () => {
     const POLL = { mcp_execution: 'poll' };
     const NOT_YET =

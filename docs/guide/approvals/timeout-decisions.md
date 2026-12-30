@@ -133,8 +133,9 @@ person's decision.
 
 Claude Code and Codex block the current command while approval is pending.
 Their hooks have a bounded wait even if a route allows days to respond.
-When the hook returns a pending message, continue with other work. Look up
-the request ID with `get_approval_status`. After approval, retry the same
+The CLI normally waits up to 9 minutes 30 seconds. After a pending message,
+keep polling `get_approval_status` at the [returned interval](async-approvals.md#2-agent-polls-for-decision).
+Do other work between checks if available. After approval, retry the same
 command in the same session. A late grant covers that call once for up to
 one hour after the decision. Changes to the arguments or rule require review.
 
@@ -146,8 +147,8 @@ shorten it. The route's `blocking_wait_seconds` and a 100 second server
 limit bound inline waits. A flow can park and release its runtime.
 
 A `question_open` or `pending_approval` result means the person can still
-answer. Continue with other work. The answer can arrive on the next turn.
-Use `get_approval_status` with the returned ID to collect it. Checking the
+answer. Keep polling `get_approval_status` with the returned ID while the
+request is open. Do other work between checks if available. Checking the
 status of an approved, replayable tool call can run that call. Repeating an
 open question from the same agent rejoins it without another alert.
 
