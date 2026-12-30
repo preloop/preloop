@@ -1162,3 +1162,55 @@ async def test_submit_review_returns_the_reviewed_commit(retry):
         pr_number="1", body="ok", event="APPROVE", comments=comments
     )
     assert result["commit_id"] == "f" * 40
+
+
+def _own_pull_request_refusal(verb: str) -> TrackerResponseError:
+    return TrackerResponseError(
+        'GitHub API error: 422 - {"message":"Unprocessable Entity",'
+        f'"errors":["Review Can not {verb} your own pull request"]}}',
+        status_code=422,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("event", "verb"),
+    [("REQUEST_CHANGES", "request changes on"), ("APPROVE", "approve")],
+)
+@pytest.mark.parametrize("bad_lines", [False, True])
+async def test_submit_review_on_own_pull_request_becomes_a_comment(
+    event, verb, bad_lines
+):
+    """A refused verdict keeps its body and inline comments as a COMMENT."""
+    tracker = GitHubTracker(
+        str(uuid4()), "api-key", {"owner": "testowner", "repo": "testrepo"}
+    )
+    sent = []
+    outcomes = [_own_pull_request_refusal(verb)]
+    if bad_lines:
+        outcomes.append(TrackerResponseError("422 Line could not be resolved"))
+    outcomes.append({"id": 1, "state": "COMMENTED", "user": {"login": "author"}})
+
+    async def request(method, path, data):
+        sent.append(dict(data))
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    tracker._request = request
+
+    result = await tracker.submit_pull_request_review(
+        pr_number="1",
+        body="Findings",
+        event=event,
+        comments=[{"path": "a.py", "line": 1, "body": "x"}],
+    )
+
+    assert [data["event"] for data in sent] == [event] + ["COMMENT"] * (1 + bad_lines)
+    assert sent[1]["body"] == "Findings"
+    assert sent[1]["comments"] == sent[0]["comments"]
+    assert ("comments" in sent[-1]) is not bad_lines
+    assert result["downgraded_from"] == event
+    assert "submitted as a comment" in result["warning"]
+    assert ("inline comment(s)" in result["warning"]) is bad_lines

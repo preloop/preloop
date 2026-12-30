@@ -52,21 +52,39 @@ const STEPS = ['Cause', 'Fix', 'Review', 'Receipt'] as const;
 const STALE = 'This changed since you opened it. Compare again.';
 
 /**
- * Pick the branch the cause points to; prompt when unknown. A limit comes
+ * Identify a suggested fix from the stored cause. A limit comes
  * first: "token limit" is not a sign-in.
  */
-export function branchFor(
+export function suggestedRepair(
   category: string | null | undefined,
   limit: RunLimit | null = null
-): RepairBranch {
+): RepairBranch | null {
   if (limit?.setting) return limitAtMax(limit) ? 'prompt' : 'limit';
   // Another model has another hosted limit. Nothing on the flow changes the rest.
   if (limit) return limit.key === 'limit_hosted' ? 'prompt' : 'external';
   const value = (category || '').toLowerCase();
-  if (/(auth|credential|token|sign|permission|forbidden|tracker)/.test(value))
+  if (/^(limit_|budget_|default_limit)/.test(value)) return 'external';
+  if (
+    /^(model_config|model_policy|result_schema_invalid|context_truncated_suspected|agent_tool_loop|agent_no_progress|prompt|invalid_prompt)/.test(
+      value
+    )
+  )
+    return 'prompt';
+  if (
+    /(auth|credential|sign_in|signin|permission|forbidden|tracker|repository_access)/.test(
+      value
+    )
+  )
     return 'signin';
   if (/(policy|rule|denied|blocked|approval)/.test(value)) return 'rule';
-  return 'prompt';
+  return null;
+}
+
+export function branchFor(
+  category: string | null | undefined,
+  limit: RunLimit | null = null
+): RepairBranch {
+  return suggestedRepair(category, limit) ?? 'prompt';
 }
 
 @customElement('run-repair')
@@ -285,6 +303,8 @@ export class RunRepair extends LitElement {
   }
   disconnectedCallback(): void {
     ++this.generation;
+    this.admissionBlockers = [];
+    this.checkingAdmission = false;
     this.unbind?.();
     super.disconnectedCallback();
   }
@@ -403,7 +423,42 @@ export class RunRepair extends LitElement {
       if (this.requestId) {
         this.pending = true;
         void this.reconcile();
-      } else if (this.canEditFlows) void this.loadFlow();
+      } else {
+        if (this.canEditFlows) void this.loadFlow();
+        if (this.step === 0) void this.checkAdmission();
+      }
+    }
+  }
+
+  @state() private admissionBlockers: string[] = [];
+  @state() private checkingAdmission = false;
+
+  /** Check common retry guards before asking for edits or contacting a tracker. */
+  private async checkAdmission(): Promise<void> {
+    const generation = this.generation;
+    this.checkingAdmission = true;
+    try {
+      const plan = await previewRepair(this.executionId, {}, 'external');
+      if (generation !== this.generation) return;
+      if (
+        plan.execution_id !== this.executionId ||
+        plan.flow_id !== this.flowId
+      ) {
+        this.revoke();
+        return;
+      }
+      this.admissionBlockers = plan.blockers;
+    } catch (error) {
+      if (generation !== this.generation) return;
+      if (
+        error instanceof RepairApiError &&
+        [401, 403, 404].includes(error.status)
+      ) {
+        this.revoke();
+      }
+      // Preview and apply both enforce admission if this early read fails.
+    } finally {
+      if (generation === this.generation) this.checkingAdmission = false;
     }
   }
 
@@ -421,6 +476,8 @@ export class RunRepair extends LitElement {
 
   private reset(): void {
     ++this.generation;
+    this.admissionBlockers = [];
+    this.checkingAdmission = false;
     this.busy =
       this.pending =
       this.stale =
@@ -625,7 +682,7 @@ export class RunRepair extends LitElement {
     }
   }
 
-  /** After "Change saved. Run did not start.": retry the run alone. */
+  /** Discard the draft and preview a retry with the current settings. */
   private async retryOnly(): Promise<void> {
     this.planKey = this.requestId = '';
     this.branch = 'external';
@@ -650,6 +707,7 @@ export class RunRepair extends LitElement {
       >`;
     return html`<div class="stack">
       <p><b>${cause}</b></p>
+      ${this.admissionBlockers.map((reason) => html`<p role="alert">${reason}</p>`)}
       ${this.renderLimitNote()}
       <p class="meta">
         The failed run stays as it is. A new attempt is linked to it.
@@ -911,6 +969,16 @@ export class RunRepair extends LitElement {
         plan.blockers.length
           ? html`<div role="alert">
               ${plan.blockers.map((blocker) => html`<p>${blocker}</p>`)}
+              ${
+                plan.changes.length
+                  ? html`<sl-button
+                      @pointerdown=${pressConsoleLink}
+                      ?disabled=${this.busy}
+                      @click=${() => void this.retryOnly()}
+                      >Run without this change</sl-button
+                    >`
+                  : nothing
+              }
             </div>`
           : this.stale
             ? nothing
@@ -1004,6 +1072,8 @@ export class RunRepair extends LitElement {
       primary = html`<sl-button
         @pointerdown=${pressConsoleLink}
         variant="primary"
+        ?loading=${this.checkingAdmission}
+        ?disabled=${this.checkingAdmission || this.admissionBlockers.length > 0}
         @click=${() => (this.step = 1)}
         >Continue</sl-button
       >`;
