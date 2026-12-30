@@ -2968,6 +2968,19 @@ export class PreloopFlowForm extends LitElement {
         'labels',
         'customImage',
       ].some(control);
+    // Saving agent_config replaces the whole object. A dispatch-only edit
+    // must not normalize untouched runtime defaults such as a queue fallback.
+    if (!runtime && changed('agent_config')) {
+      const previous = this.parseAgentConfig(before.flow.agent_config);
+      const current = this.parseAgentConfig(after.flow.agent_config);
+      if (
+        current.dispatch &&
+        JSON.stringify({ ...previous, dispatch: current.dispatch }) ===
+          JSON.stringify(current)
+      ) {
+        payload.agent_config = current;
+      }
+    }
     const trigger = control('triggerType') || changed('trigger_event_source');
     return Object.fromEntries(
       Object.entries(payload).filter(([key]) => {
@@ -4335,6 +4348,76 @@ export class PreloopFlowForm extends LitElement {
     }
     this.flow = { ...this.flow, agent_config: next };
     this.requestUpdate();
+  }
+
+  /** Show the operator's policy only for flows with a dispatch block. */
+  private renderTriageDispatch(): TemplateResult | typeof nothing {
+    const config = this.parseAgentConfig(this.flow.agent_config);
+    const raw = config.dispatch;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return nothing;
+    const dispatch = raw as Record<string, unknown>;
+    const label = dispatch.label === undefined ? 'agent-ready' : dispatch.label;
+    // Match TriageDispatch defaults only when the whole policy is omitted.
+    const policy =
+      dispatch.policy === undefined
+        ? {
+            readiness: ['readiness:ready'],
+            risk: ['risk:low'],
+            complexity: ['complexity:low', 'complexity:medium'],
+          }
+        : dispatch.policy;
+    if (
+      typeof label !== 'string' ||
+      !label ||
+      !policy ||
+      typeof policy !== 'object' ||
+      Array.isArray(policy)
+    )
+      return nothing;
+    const requirements: string[] = [];
+    for (const [scheme, labels] of Object.entries(policy)) {
+      if (
+        !['readiness', 'risk', 'complexity'].includes(scheme) ||
+        !Array.isArray(labels) ||
+        !labels.every((item) => typeof item === 'string')
+      )
+        return nothing;
+      requirements.push(
+        labels.length ? labels.join(' or ') : `${scheme} (no labels allowed)`
+      );
+    }
+    return html`
+      <div>
+        <sl-switch
+          data-field="triage-dispatch"
+          .checked=${dispatch.enabled === true}
+          @sl-change=${(event: Event) => {
+            this.flow = {
+              ...this.flow,
+              agent_config: {
+                ...config,
+                dispatch: {
+                  ...dispatch,
+                  enabled: (event.currentTarget as HTMLInputElement).checked,
+                },
+              },
+            };
+          }}
+          >Apply <code>${label}</code> after triage</sl-switch
+        >
+        <p class="notifications-help">
+          ${
+            requirements.length
+              ? html`Verified triage must match every condition
+                (${requirements.join(' · ')}).`
+              : 'Every verified triage qualifies.'
+          }
+          To start Automated Issue Implementation, enable that flow for the same
+          project. Choose Issue Labeled and set the Labels filter to
+          <code>${label}</code>.
+        </p>
+      </div>
+    `;
   }
 
   private renderSessionSummarySetting() {
@@ -7897,7 +7980,7 @@ export class PreloopFlowForm extends LitElement {
             @sl-input=${(e: Event) =>
               this.handleInputChange('prompt_template', e)}
           ></sl-textarea>
-          ${this.renderReviewInstructionsField()}
+          ${this.renderTriageDispatch()} ${this.renderReviewInstructionsField()}
           ${this.renderDeliveryUpgrade()}
         </sl-card>
 
