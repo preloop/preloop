@@ -121,6 +121,7 @@ from preloop.services.mcp_tool_collisions import (
 from preloop.models.db.session import get_db_session as get_db
 from preloop.api.endpoints.tools import BUILTIN_TOOLS, TOOL_NAME_ALIASES
 from preloop.tools.builtin_defs import (
+    WRITE_NOTE,
     BUILTIN_TOOL_ANNOTATIONS,
     BRIDGE_SCHEMAS,
     CODE_MODE,
@@ -4763,6 +4764,8 @@ async def proxied_tool_wrapper({params_str}):
                 and _rule_workflow_id_var.get(None)
                 and snapshot is None
                 and name not in ASKING_TOOLS
+                # Its wrapper adds the locked review base to the same route.
+                and name != WRITE_NOTE
             ):
                 from preloop.services.approval_helper import (
                     consume_last_approval_meta,

@@ -26,6 +26,12 @@ def policy_review(
     context = getattr(request, "rule_context", None)
     if not isinstance(context, dict):
         return None
+    if context.get("connection_note_review") is True:
+        return Review(
+            "Replace the note for all agents on their next connection?",
+            "Note for agents",
+            "A tool manager must review the full change in the console.",
+        )
     source = context.get("source")
     if source not in ("model_io_rule", "sensitive_data_rule"):
         return None

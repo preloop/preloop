@@ -756,7 +756,7 @@ def dismiss_inbox_items(
         raise HTTPException(403, "Only a person can dismiss an item")
 
     async def authorize_request(service: Any, row: models.ApprovalRequest) -> None:
-        await approval_requests._bind_plan_vote(service, request, current_user, row)
+        await approval_requests._bind_console_vote(service, request, current_user, row)
 
     async def closed(row: models.ApprovalRequest) -> None:
         await approval_requests._advance_security_maintenance(db, row)

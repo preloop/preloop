@@ -38,6 +38,7 @@ from ..exceptions import (
 )
 from .base import BaseTracker
 from .utils import (
+    request_failure,
     async_retry,
     GITHUB_DEFAULT_PAGE_SIZE,
     HTTP_STATUS_OK,
@@ -2374,8 +2375,7 @@ class GitHubTracker(BaseTracker):
             }
 
         except Exception as e:
-            logger.error(f"Error getting pull request {pr_number}: {type(e).__name__}")
-            raise TrackerResponseError(f"Failed to get pull request: {e}")
+            raise request_failure("get pull request", pr_number, e, logger)
 
     async def get_pull_request_engagement(self, pr_number: str) -> Dict[str, Any]:
         """Read PR identity and bounded engagement without files or CI checks.
@@ -2778,8 +2778,7 @@ class GitHubTracker(BaseTracker):
             }
 
         except Exception as e:
-            logger.error(f"Error updating pull request {pr_number}: {type(e).__name__}")
-            raise TrackerResponseError(f"Failed to update pull request: {e}")
+            raise request_failure("update pull request", pr_number, e, logger)
 
     async def create_pull_request(
         self,
