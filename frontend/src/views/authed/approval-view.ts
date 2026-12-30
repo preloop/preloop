@@ -95,6 +95,7 @@ import {
   CALL_END,
   CALL_RUNNING,
   callerStoppedWaiting,
+  liveRuleContext,
   callRunsWhenAsked,
   NOT_RUN_YET,
   NOT_RUN_YET_LABEL,
@@ -1204,7 +1205,10 @@ export class ApprovalView extends AuthedElement {
           'auto_approved_reason' in message
             ? message.auto_approved_reason
             : this.approvalRequest.auto_approved_reason,
-        rule_context: message.rule_context ?? this.approvalRequest.rule_context,
+        rule_context: liveRuleContext(
+          message,
+          this.approvalRequest.rule_context
+        ),
         resolved_at: message.resolved_at || this.approvalRequest.resolved_at,
       };
 

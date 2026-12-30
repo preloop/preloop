@@ -175,6 +175,11 @@ Only the console decision routes can commit a reviewed change. They lock the
 account policy, repeat validation and commit the rules, status and audit entry
 together. Delivery links carry no decision token.
 
+The approval expiry job locks one due proposal at a time, skips locked rows
+and commits the reminder claim before delivery. It checks chat and webhook
+receipts by ID and records accepted and failed deliveries per channel.
+Only the delivery indicator appears in proposal responses.
+
 An individual tool proposal binds the selected tool identities, ordered rules,
 defaults and approval routes. A caller proposal also compares saved and proposed
 access for that caller. The preview includes all rules. New conditional

@@ -46607,10 +46607,11 @@ paths:
       description: "Preview Fix and run again without writing anything.\n\nThe preview\
         \ names the failed call, the exact fields that change against\nthe current\
         \ flow revision, the original trigger and what a new attempt\nmay repeat.\
-        \ Its ``plan_digest`` and ``revision`` bind the later apply:\nany change to\
-        \ the flow, its scope or the draft makes the apply refuse.\n\nArgs:\n    db:\
-        \ Database session.\n    response: For private cache controls.\n    execution_id:\
-        \ The failed run.\n    body: Draft edit.\n    current_user: Caller.\n\nReturns:\n\
+        \ Edits are bound to the reviewed revision, scope and draft.\nWithout edits,\
+        \ a retry uses the current flow and original event. Tracker\nand rule findings\
+        \ appear in the effects and do not prevent that retry.\n\nArgs:\n    db: Database\
+        \ session.\n    response: For private cache controls.\n    execution_id: The\
+        \ failed run.\n    body: Draft edit.\n    current_user: Caller.\n\nReturns:\n\
         \    HTTP 200 with the plan, its blockers and earlier repairs of this run.\n\
         \    A blocked plan has ``can_retry=false``. Applying it while still blocked\n\
         \    returns HTTP 409 without saving or starting a run.\n\nRaises:\n    HTTPException:\
@@ -46713,10 +46714,10 @@ paths:
       - Flows
       summary: Apply Run Repair
       description: "Save a previewed change, then start one new attempt of the run.\n\
-        \nEvery check of the preview runs again here, with the caller's current\n\
-        rights: access revoked after the preview refuses the apply. The plan is\n\
-        stored once per caller and ``request_id``. A resubmitted id returns the\n\
-        stored receipt instead of saving or starting another run. The save is\nconditional\
+        \nAdmission and any proposed edit are checked again with the caller's\ncurrent\
+        \ rights. A retry without edits uses the current flow. The plan is\nstored\
+        \ once per caller and ``request_id``. A resubmitted id returns the\nstored\
+        \ receipt instead of saving or starting another run. The save is\nconditional\
         \ on the previewed revision; a failed save never enqueues a run,\nand a failed\
         \ start leaves the saved revision in place, reported as\n``retry_failed``\
         \ so the caller can retry the run alone.\n\nArgs:\n    db: Database session.\n\
@@ -92596,6 +92597,9 @@ components:
             - console
             - mobile
             - slack
+            - mattermost
+            - discord
+            - teams
             - email
             - cli
             - terminal
@@ -92904,6 +92908,9 @@ components:
             - console
             - mobile
             - slack
+            - mattermost
+            - discord
+            - teams
             - email
             - cli
             - terminal

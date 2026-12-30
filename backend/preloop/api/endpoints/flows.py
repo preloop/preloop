@@ -5512,6 +5512,7 @@ RESERVED_TRIGGER_KEYS = frozenset(
         "_children_prompt",
         "_stop_coverage",
         "_feedback_prompt",
+        "_trigger_payload",
         "_ci_failure",
         "_workspace_file_paths",
         "_subject",
@@ -6160,6 +6161,18 @@ def _require_terminal(original: Any) -> None:
         )
 
 
+def _controller_retry(original: Any) -> bool:
+    """Only stopped controller repairs may request a new controller attempt."""
+    details = cast(dict[str, Any] | None, original.trigger_event_details) or {}
+    resume = details.get("_resume")
+    return (
+        isinstance(resume, dict)
+        and bool(resume.get("thread_id"))
+        and details.get("type") == "implementation_feedback"
+        and original.status in {"FAILED", "TIMED_OUT"}
+    )
+
+
 def _retry_trigger_data(
     original: Any, *, manual_repair: bool = False
 ) -> Dict[str, Any]:
@@ -6171,7 +6184,7 @@ def _retry_trigger_data(
 
     Args:
         original: The execution to run again.
-        manual_repair: Only direct retry can ask the controller for a new attempt.
+        manual_repair: Ask the controller for a new attempt without editing.
 
     Returns:
         A copy of the original trigger without its routing record.
@@ -6266,16 +6279,7 @@ async def retry_flow_execution(
     from preloop.models.crud.flow_feedback import RepairRetryConflictError
     from preloop.services.flow_trigger_service import FlowTriggerService
 
-    # Only the stored execution can opt into controller revalidation. Guided
-    # editing always uses the standalone guard and cannot replay a repair.
-    details = cast(dict[str, Any] | None, original.trigger_event_details) or {}
-    resume = details.get("_resume")
-    repair = (
-        isinstance(resume, dict)
-        and bool(resume.get("thread_id"))
-        and details.get("type") == "implementation_feedback"
-        and original.status in {"FAILED", "TIMED_OUT"}
-    )
+    repair = _controller_retry(original)
     trigger_data = _retry_trigger_data(original, manual_repair=repair)
 
     trigger_service = FlowTriggerService(db)
@@ -6400,6 +6404,12 @@ def _repair_digest(
     import hashlib
     import json
 
+    # A retry with no edit uses the current flow, just like POST /retry.
+    # Bind the confirmation to the actor, event and choice, never advisory data.
+    if not changes:
+        return review_checks.digest(
+            str(user.id), str(original.id), str(flow.id), trigger, evidence["check"]
+        )
     payload = {
         "actor": str(user.id),
         "evidence": evidence,
@@ -6418,8 +6428,6 @@ def _repair_digest(
 def _repair_target_blockers(flow: Any, trigger: Dict[str, Any]) -> List[str]:
     """Explain why the original event no longer fits the flow, if it does not."""
     blockers: List[str] = []
-    if is_retired(flow):
-        blockers.append(FLOW_RETIRED_MESSAGE)
     project = trigger.get("project_id")
     scope = [str(item) for item in (flow.trigger_project_ids or [])]
     if project and scope and str(project) not in scope:
@@ -6437,6 +6445,41 @@ def _repair_target_blockers(flow: Any, trigger: Dict[str, Any]) -> List[str]:
             "The flow now listens to a different tracker. Wait for a fresh event."
         )
     return blockers
+
+
+def _check_repair(
+    db: Session,
+    user: User,
+    flow: models.Flow,
+    original: models.FlowExecution,
+    trigger: Dict[str, Any],
+    body: RepairPreviewRequest,
+    blockers: List[str],
+    notes: List[str] | None = None,
+) -> dict[str, Any]:
+    """Apply common retry guards and verify the target of any proposed fix."""
+    from preloop.tools.utils import run_async
+
+    if is_retired(flow):
+        blockers.append(FLOW_RETIRED_MESSAGE)
+    editing = bool(body.changes.sent())
+    findings = blockers if editing else notes
+    if findings is not None:
+        findings.extend(_repair_target_blockers(flow, trigger))
+    # No provider read on an ordinary retry or when applying advisory checks.
+    verify = editing or body.check in {"signin", "rule"}
+    return run_async(
+        review_checks.repair_check(
+            db,
+            user,
+            flow,
+            trigger,
+            blockers,
+            check=body.check,
+            target_issues=findings if verify else None,
+            stored_binding=original.ci_review_binding,
+        )
+    )
 
 
 def _is_uuid(value: Any) -> bool:
@@ -6546,8 +6589,9 @@ def preview_run_repair(
 
     The preview names the failed call, the exact fields that change against
     the current flow revision, the original trigger and what a new attempt
-    may repeat. Its ``plan_digest`` and ``revision`` bind the later apply:
-    any change to the flow, its scope or the draft makes the apply refuse.
+    may repeat. Edits are bound to the reviewed revision, scope and draft.
+    Without edits, a retry uses the current flow and original event. Tracker
+    and rule findings appear in the effects and do not prevent that retry.
 
     Args:
         db: Database session.
@@ -6566,7 +6610,6 @@ def preview_run_repair(
     """
     from preloop.api.auth.permissions import has_permission
     from preloop.models.crud import review_scope, run_repair
-    from preloop.tools.utils import run_async
 
     response.headers["Cache-Control"] = "private, no-store"
 
@@ -6577,14 +6620,14 @@ def preview_run_repair(
     trigger: Dict[str, Any] = {}
     try:
         _require_terminal(original)
-        trigger = _retry_trigger_data(original)
+        trigger = _retry_trigger_data(
+            original, manual_repair=not changes and _controller_retry(original)
+        )
     except HTTPException as exc:
         blockers.append(str(exc.detail))
-    blockers.extend(_repair_target_blockers(flow, trigger))
-    evidence = run_async(
-        review_checks.repair_check(
-            db, current_user, flow, trigger, blockers, check=body.check
-        )
+    notes: List[str] = []
+    evidence = _check_repair(
+        db, current_user, flow, original, trigger, body, blockers, notes
     )
     can_save = has_permission(current_user, "edit_flows", db)
     if changes and not can_save:
@@ -6646,7 +6689,8 @@ def preview_run_repair(
         "effects": [
             REPAIR_EFFECT
             if diff
-            else "Running again uses the original event and can post another comment."
+            else "Running again uses the original event and can post another comment.",
+            *(note.removesuffix(" Wait for a fresh event.") for note in notes),
         ],
         "can_save": can_save,
         "can_retry": not blockers,
@@ -6713,8 +6757,8 @@ def apply_run_repair(
 ) -> Dict[str, Any]:
     """Save a previewed change, then start one new attempt of the run.
 
-    Every check of the preview runs again here, with the caller's current
-    rights: access revoked after the preview refuses the apply. The plan is
+    Admission and any proposed edit are checked again with the caller's
+    current rights. A retry without edits uses the current flow. The plan is
     stored once per caller and ``request_id``. A resubmitted id returns the
     stored receipt instead of saving or starting another run. The save is
     conditional on the previewed revision; a failed save never enqueues a run,
@@ -6737,6 +6781,7 @@ def apply_run_repair(
     """
     from preloop.api.auth.permissions import has_permission
     from preloop.models.crud import run_repair
+    from preloop.models.crud.flow_feedback import RepairRetryConflictError
     from preloop.services.flow_trigger_service import FlowTriggerService
     from preloop.tools.utils import run_async
 
@@ -6759,17 +6804,15 @@ def apply_run_repair(
             status_code=403, detail="Saving this change needs flow edit access."
         )
     _require_terminal(original)
-    trigger = _retry_trigger_data(original)
-    blockers = _repair_target_blockers(flow, trigger)
-    evidence = run_async(
-        review_checks.repair_check(
-            db, current_user, flow, trigger, blockers, check=body.check
-        )
+    trigger = _retry_trigger_data(
+        original, manual_repair=not changes and _controller_retry(original)
     )
+    blockers: List[str] = []
+    evidence = _check_repair(db, current_user, flow, original, trigger, body, blockers)
     if blockers:
         raise HTTPException(status_code=409, detail=blockers[0])
     revision = int(getattr(flow, "config_revision", 0) or 0)
-    if revision != body.revision:
+    if changes and revision != body.revision:
         raise HTTPException(status_code=412, detail=REPAIR_STALE)
     if (
         not filter_viewable(db, current_user, VISIBLE_FLOW, [flow])
@@ -6876,12 +6919,10 @@ def apply_run_repair(
         # bind insertion to the revision under the trigger service's share lock.
         if not has_permission(current_user, "execute_flows", db):
             raise PermissionError("Run access was revoked.")
-        if evidence["target"] or body.check == "signin":
+        if changes and (evidence["target"] or body.check == "signin"):
             after: list[str] = []
-            confirmed = run_async(
-                review_checks.repair_check(
-                    db, current_user, flow, trigger, after, check=body.check
-                )
+            confirmed = _check_repair(
+                db, current_user, flow, original, trigger, body, after
             )
             if after or confirmed != evidence:
                 raise PermissionError(after[0] if after else REPAIR_STALE)
@@ -6891,11 +6932,10 @@ def apply_run_repair(
             raise PermissionError("Run access was revoked.")
         result = run_async(
             trigger_service.trigger_flow(
-                expected_revision=parse_if_match(
-                    flow_etag(
-                        revision_after if revision_after is not None else revision
-                    )
-                ),
+                expected_revision=parse_if_match(flow_etag(revision_after))
+                if revision_after is not None
+                else None,
+                manual_repair=not changes and _controller_retry(original),
                 flow_id=flow.id,
                 test_mode=False,
                 trigger_event_data=trigger,
@@ -6914,7 +6954,7 @@ def apply_run_repair(
         error = review_checks.REPAIR_READ_ONLY
     except RunnerCapabilityError:
         error = review_checks.REPAIR_RUNNER_UNAVAILABLE
-    except TriageControllerError as exc:
+    except (TriageControllerError, RepairRetryConflictError, FlowRetiredError) as exc:
         error = str(exc)
     except ModelCredentialsRejectedError as exc:
         detail = exc.to_detail()

@@ -230,13 +230,21 @@ _RANKING_WINDOW_MAX_UNRESOLVED = 500
 _RANKING_SMALL_SESSION_LIMIT = 500
 
 
-def _private_aliases(db: Session, account_id: Any, target_id: Any = None) -> list[Any]:
+def _private_aliases(
+    db: Session,
+    account_id: Any,
+    target_id: Any = None,
+    *,
+    target_ids: Optional[Sequence[Any]] = None,
+) -> list[Any]:
     """Apply the authenticated owner restriction before legacy list paging."""
     from .agent_settings import private_aliases
 
     return [
         ~RuntimeSession.id.in_(query)
-        for query in private_aliases(db, account_id, target_id=target_id)
+        for query in private_aliases(
+            db, account_id, target_id=target_id, target_ids=target_ids
+        )
     ]
 
 
@@ -1630,7 +1638,8 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         as the returned usage figures.
         """
         session_query = db.query(self.model).filter(
-            self.model.account_id == account_id, *_private_aliases(db, account_id)
+            self.model.account_id == account_id,
+            *_private_aliases(db, account_id, target_ids=session_ids),
         )
         if owner_user_id is not None:
             # Source ownership wins over a conflicting principal before a
@@ -2369,8 +2378,9 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             )
             .filter(
                 self.model.account_id == account_id,
-                ordinary_session_id(self.model.id, account_id),
-                self.model.id.in_(runtime_session_ids),
+                ordinary_session_id(
+                    self.model.id, account_id, target_ids=runtime_session_ids
+                ),
             )
             .all()
         )

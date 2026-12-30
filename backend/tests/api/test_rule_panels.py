@@ -356,7 +356,7 @@ def test_defaults_only_review(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """Apply just the reviewed defaults, preserving workflows and file versions."""
-    from tests.api.test_console_inbox import workflow
+    from tests.api.console_inbox_support import workflow
 
     route = workflow(db_session, test_user, users=[test_user.id])
     db_session.commit()

@@ -1074,12 +1074,22 @@ async def expire_stale_approvals() -> int:
         """Run the synchronous sweep with its own session."""
         db = next(get_db_session())
         try:
+            from datetime import UTC, datetime
             from time import time
 
             from preloop.models.crud import placeholders
+            from preloop.services.policy_proposal_delivery import sweep
 
             expired = crud_approval_request.expire_stale_pending(db)
             placeholders.purge(db, now=time())
+            try:
+                sweep(db, datetime.now(UTC))
+            except Exception as error:
+                db.rollback()
+                logger.error(
+                    "Could not reconcile proposal notifications (%s)",
+                    type(error).__name__,
+                )
             return expired
         finally:
             db.close()

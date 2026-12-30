@@ -696,7 +696,7 @@ def test_unpriced_inbox_keeps_all_unresolved_models(
     """A missing price survives the selected period until the last gap closes."""
     from preloop.models.crud.console_inbox import InboxAccess, read_counts
 
-    from tests.api.test_console_inbox import page
+    from tests.api.console_inbox_support import page
 
     when = NOW - timedelta(days=95)
     rows = [

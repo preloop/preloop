@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -113,8 +114,12 @@ def test_list_performs_no_write_and_projects_expiry(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("approval_db_engine")
+@pytest.mark.parametrize("proposal_failure", [False, True])
 async def test_periodic_sweep_writes_expiry(
-    db_session: Session, requests: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    db_session: Session,
+    requests: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    proposal_failure: bool,
 ) -> None:
     """The scheduled task stores the expired status the read projected."""
 
@@ -137,8 +142,20 @@ async def test_periodic_sweep_writes_expiry(
         "preloop.models.db.session.get_async_engine", reject_global_pool
     )
 
+    if proposal_failure:
+        error = Mock()
+        monkeypatch.setattr(tasks.logger, "error", error)
+        monkeypatch.setattr(
+            "preloop.services.policy_proposal_delivery.sweep",
+            Mock(side_effect=ValueError("private proposal data")),
+        )
+
     assert "expire_stale_approvals" in tasks.DISPATCHABLE_TASKS
     assert await tasks.expire_stale_approvals() >= 1
+    if proposal_failure:
+        error.assert_called_once_with(
+            "Could not reconcile proposal notifications (%s)", "ValueError"
+        )
 
     db_session.refresh(requests["stale"])
     db_session.refresh(requests["live"])

@@ -25,7 +25,7 @@ from preloop.services import inbox_dismissal
 from preloop.services.approval_service import ApprovalService
 from preloop.services.external_approval import agent_visible_comment
 from preloop.utils.approval_closure import DISMISSED_MESSAGE, closed_by, closed_reason
-from tests.api.test_console_inbox import person, request, workflow
+from tests.api.console_inbox_support import person, request, workflow
 from tests.api.test_console_inbox_workers import add, key, parent
 
 __all__ = ["add", "parent"]

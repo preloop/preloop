@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from preloop.agents.codex import CodexAgent
+from preloop.agents.npm_install import NPM_RETRY_FUNCTION
 from preloop.agents.codex_native_hook import (
     _LAUNCHER,
     AGENT_LAUNCHER_PATH,
@@ -98,6 +99,8 @@ npm() { touch cli; }
 chgrp() { test "$1" = preloop-agent; }
 PRELOOP_AS_AGENT=launcher
 """
+            + NPM_RETRY_FUNCTION
+            + "\n"
             + install
             + "\ntouch private\n"
             + setup,

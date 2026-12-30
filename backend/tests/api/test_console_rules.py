@@ -24,7 +24,7 @@ from preloop.models.crud import (
 from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
 from preloop.plugins import account_hooks
 from preloop.utils import permissions
-from tests.api.test_console_inbox import page, person, request, workflow
+from tests.api.console_inbox_support import page, person, request, workflow
 from tests.api.test_effective_access import _agent, _counts, _server
 from tests.api.test_tool_inventory import seed
 

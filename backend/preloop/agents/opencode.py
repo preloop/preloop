@@ -52,6 +52,7 @@ from .images import (
     default_agent_image,
 )
 from .kubernetes import detect_kubernetes_environment
+from .npm_install import NPM_RETRY_FUNCTION, retried_npm_install
 from .opencode_conversation import SOURCE_ROOT
 
 logger = logging.getLogger(__name__)
@@ -514,8 +515,9 @@ fi
             )
             if self.environment_profile
             else (
+                f"{NPM_RETRY_FUNCTION}\n"
                 f'case "$(opencode --version 2>/dev/null)" in {"|".join(accepted)}) ;; '
-                f"*) npm install -g opencode-ai@{accepted[0]} ;; esac"
+                f"*) {retried_npm_install(f'-g opencode-ai@{accepted[0]}')} ;; esac"
             )
         )
         init_commands = self._prepare_init_commands(execution_context)

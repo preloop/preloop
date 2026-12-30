@@ -449,7 +449,20 @@ You can run a finished execution again from the executions list or the run page.
 
 **From the UI:**
 
-Choose **Run again** after a success or **Retry run** after another finished status.
+On a failed run, choose **Run again** to repeat the original event with the
+current flow settings. Confirm only if it is safe to post another review or
+comment. In the executions list and Classic, the same action is **Retry run**
+after a failure and **Run again** after a success.
+
+Choose **Fix and run again** to change the prompt, model or limit, reconnect a
+tracker, or check a rule first. The run page puts this action first when it
+can offer a fix for the recorded cause. Otherwise **Run again** comes first.
+
+If you already fixed the problem, choose **Already fixed elsewhere**. Tracker
+and rule findings are advisory when you retry without saving changes. If a
+repository check blocks an edit, choose **Run without this change** to drop
+the draft and review a retry with the current settings. The usual permissions,
+runner requirements and spending limits still apply.
 
 **From the API:**
 

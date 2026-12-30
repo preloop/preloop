@@ -231,6 +231,12 @@ describe('FlowExecutionView in the new console', () => {
         const method = (init?.method || 'GET').toUpperCase();
         const special = extra?.(url, method);
         if (special) return special;
+        if (url.endsWith('/repair-preview'))
+          return json({
+            execution_id: 'exec-1',
+            flow_id: 'flow-1',
+            blockers: [],
+          });
         if (url.endsWith('/api/v1/cases/run/exec-1'))
           return typeof data === 'number'
             ? json({ detail: 'x' }, data)
@@ -1145,8 +1151,8 @@ describe('FlowExecutionView in the new console', () => {
     const actions = view.shadowRoot!.querySelectorAll(
       'work-case > [slot="actions"]'
     );
-    expect(actions).to.have.length(1);
-    expect(actions[0]!.textContent!.trim()).to.equal('Fix and run again');
+    expect(actions).to.have.length(2);
+    expect(actions[0]!.textContent!.trim()).to.equal('Run again');
     expect(
       text(frame.shadowRoot!.querySelector('[data-step="cost"]'))
     ).to.include('for this attempt');
@@ -1159,11 +1165,102 @@ describe('FlowExecutionView in the new console', () => {
     ]);
   });
 
-  it('opens the repair sheet and runs again only on confirmation', async () => {
+  for (const [category, expected] of [
+    ['tracker_auth', 'Fix and run again'],
+    ['policy_denied', 'Fix and run again'],
+    ['prompt_invalid', 'Fix and run again'],
+    ['limit_turns', 'Fix and run again'],
+    ['model_transient', 'Run again'],
+    ['runner_error', 'Run again'],
+    ['unknown', 'Run again'],
+  ]) {
+    it('offers one primary action for ' + category, async () => {
+      stubFetch(
+        execution({
+          failure_category: category,
+          stop_limit:
+            category === 'limit_turns'
+              ? {
+                  key: category,
+                  label: 'Turn limit reached',
+                  setting: 'max_iterations',
+                  allowed: 40,
+                  instance_default: false,
+                }
+              : null,
+        }),
+        runCase()
+      );
+      const { view } = await mount();
+      const primary = view.shadowRoot!.querySelectorAll(
+        'work-case > [slot="actions"][variant="primary"]'
+      );
+      expect(primary).to.have.length(1);
+      expect(primary[0].textContent!.trim()).to.equal(expected);
+    });
+  }
+
+  it('offers neither action without execute_flows', async () => {
+    stubFetch(execution(), runCase(), undefined, ['view_flows']);
+    const { view } = await mount();
+    expect(text(view.shadowRoot)).not.to.match(/Run again|Fix and run again/);
+  });
+
+  it('opens the list confirmation directly with the repeat posting warning', async () => {
     stubFetch(execution(), runCase());
     const { view } = await mount();
     view
       .shadowRoot!.querySelector<HTMLElement>('work-case > [slot="actions"]')!
+      .click();
+    expect(text((await dialog()).shadowRoot)).to.include(
+      'may post its results again'
+    );
+    expect(view.shadowRoot!.querySelector('run-repair[open]')).not.to.exist;
+  });
+
+  it('shows the npm failure instead of its log footer on Cause', async () => {
+    const message = 'npm error 404 Not Found - GET https://example.com/package';
+    stubFetch(
+      execution({
+        error_message:
+          'npm error A complete log of this run can be found in: debug.log',
+      }),
+      runCase(),
+      undefined,
+      null,
+      (url) =>
+        url.includes('/logs')
+          ? Promise.resolve(
+              json({
+                logs: [
+                  {
+                    execution_id: 'exec-1',
+                    type: 'log',
+                    timestamp: new Date().toISOString(),
+                    payload: { message },
+                  },
+                ],
+                source: 'database',
+              })
+            )
+          : null
+    );
+    const { view } = await mount();
+    view
+      .shadowRoot!.querySelector<HTMLElement>('[data-testid="fix-run"]')!
+      .click();
+    await waitUntil(() =>
+      view
+        .shadowRoot!.querySelector('run-repair')
+        ?.shadowRoot?.textContent?.includes(message)
+    );
+  });
+
+  it('opens the repair sheet and runs again only on confirmation', async () => {
+    stubFetch(execution(), runCase());
+    const { view } = await mount();
+    view
+      .shadowRoot!.querySelector<HTMLElement>('[data-testid="fix-run"]')!
       .click();
     await waitUntil(() => view.shadowRoot!.querySelector('run-repair[open]'));
     const repair = view.shadowRoot!.querySelector('run-repair')!;
@@ -1612,7 +1709,7 @@ describe('FlowExecutionView in the new console', () => {
       view
         .shadowRoot!.querySelector('work-case > [slot="actions"]')
         ?.textContent?.trim()
-    ).to.equal('Fix and run again');
+    ).to.equal('Run again');
   });
 
   it('requests a failed run case even with a mixed-case route id', async () => {
@@ -1738,12 +1835,15 @@ describe('FlowExecutionView in the new console', () => {
         () => recoverButton(view).getAttribute('slot') === 'actions',
         'recovery did not become the primary'
       );
+      expect(text(view.shadowRoot)).to.include(
+        'This read-only review requires'
+      );
       expect(text(view.shadowRoot)).not.to.include('Fix and run again');
     });
 
     it('keeps Fix and run again primary and recovery beside it when both apply', async () => {
       stubRecovery(
-        recoverable({ status: 'FAILED' }),
+        recoverable({ status: 'FAILED', failure_category: 'tracker_auth' }),
         runCase({ status: 'FAILED' })
       );
       const { view } = await mountRecovery();
