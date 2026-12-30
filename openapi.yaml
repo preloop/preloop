@@ -58127,12 +58127,16 @@ paths:
       tags:
       - Invitations
       summary: Create Invitation
-      description: "Create a new user invitation.\n\nArgs:\n    invitation_data: Invitation\
-        \ data with email, optional role IDs, and optional team IDs\n    current_user:\
-        \ Current authenticated user\n    db: Database session\n\nReturns:\n    InvitationResponse:\
-        \ Created invitation data\n\nRaises:\n    HTTPException: If user already exists,\
-        \ invitation already pending, or\n        the account has no seat left on\
-        \ its plan (402)."
+      description: "Create a new user invitation.\n\nWhen an extra person would increase\
+        \ the subscription, HTTP 402 with\n``seat_confirmation_required`` gives the\
+        \ recurring cost and confirmation.\nShow the message to a billing manager\
+        \ and retry only with their approval.\nA pending invitation reserves capacity.\
+        \ Billing begins on acceptance,\nor at trial end if later.\n\nArgs:\n    invitation_data:\
+        \ Invitation data with email, optional role IDs, and optional team IDs\n \
+        \   current_user: Current authenticated user\n    db: Database session\n\n\
+        Returns:\n    InvitationResponse: Created invitation data\n\nRaises:\n   \
+        \ HTTPException: If user already exists, invitation already pending, or\n\
+        \        the account has no seat left on its plan (402)."
       operationId: create_invitation_api_v1_invitations_post
       security:
       - bearerAuth: []
@@ -61916,6 +61920,14 @@ components:
             maxLength: 255
           - type: 'null'
           title: Full Name
+        seat_confirmation:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Seat Confirmation
+          description: Send the reviewed seat_confirmation_required quote to approve
+            this membership cost.
         password:
           type: string
           maxLength: 72
@@ -62109,6 +62121,14 @@ components:
       description: Response schema for role data attached to admin user responses.
     AdminUserUpdate:
       properties:
+        seat_confirmation:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Seat Confirmation
+          description: Send the reviewed seat_confirmation_required quote to approve
+            this membership cost.
         username:
           anyOf:
           - type: string
@@ -75802,6 +75822,14 @@ components:
         \    unknown: No revision reported yet."
     ClaudeSeatInvite:
       properties:
+        seat_confirmation:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Seat Confirmation
+          description: After reviewing a seat_confirmation_required response, send
+            its confirmation to approve the quoted recurring cost for this invitation.
         email:
           type: string
           format: email
@@ -93860,6 +93888,14 @@ components:
       description: Schema for accepting an invitation.
     InvitationCreate:
       properties:
+        seat_confirmation:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Seat Confirmation
+          description: After reviewing a seat_confirmation_required response, send
+            its confirmation to approve the quoted recurring cost for this invitation.
         email:
           type: string
           format: email
@@ -109183,6 +109219,14 @@ components:
         time.
     ReviewedInvitationCreate:
       properties:
+        seat_confirmation:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Seat Confirmation
+          description: After reviewing a seat_confirmation_required response, send
+            its confirmation to approve the quoted recurring cost for this invitation.
         email:
           type: string
           format: email

@@ -98,6 +98,7 @@ def reactivate_membership(
     account_id: UUID,
     user_id: UUID,
     actor: models.User | None = None,
+    seat_confirmation: str | None = None,
     commit: bool = False,
 ) -> models.User:
     """Re-enable the membership only; revoked credentials stay revoked.
@@ -107,6 +108,7 @@ def reactivate_membership(
         account_id: Account that owns the membership.
         user_id: Membership to reactivate.
         actor: Member of ``account_id`` (or a platform superuser) acting, if any.
+        seat_confirmation: Cost approval for this specific membership.
         commit: Commit here instead of leaving the transaction to the caller.
 
     Returns:
@@ -116,6 +118,7 @@ def reactivate_membership(
         ValueError: The membership, its account or its person is unavailable,
             or the actor belongs to another account.
     """
+    from preloop.models.crud.capacity import reviewed_membership
     from preloop.models.crud.membership_lifecycle import lock_for_reactivation
     from preloop.services.multiuser import enforce_seat_available
 
@@ -124,8 +127,17 @@ def reactivate_membership(
     try:
         user = lock_for_reactivation(db, account_id=account_id, user_id=user_id)
         if not user.is_active:
-            enforce_seat_available(db, account_id)
-            crud_user.update(db, db_obj=user, obj_in={"is_active": True}, commit=False)
+            approval = enforce_seat_available(
+                db,
+                account_id,
+                inviter=actor,
+                membership_subject=f"reactivate:{user.id}",
+                seat_confirmation=seat_confirmation,
+            )
+            with reviewed_membership(db, str(account_id), approval):
+                crud_user.update(
+                    db, db_obj=user, obj_in={"is_active": True}, commit=False
+                )
             # The marker means "offboarded and not since reactivated". Leaving
             # it set would turn a later removal into a no-op and leave keys
             # issued after the return active.

@@ -611,6 +611,11 @@ class ApprovalRequest(Base):
     def execution_notice(self) -> Optional[str]:
         """Describe how the caller can act on a human decision."""
         context = self.rule_context or {}
+        if context.get("connection_note_review") is True:
+            if self.status == "pending":
+                return "Approval applies the note even if the agent disconnects."
+            if self.status == "approved" and self.tool_result:
+                return self.tool_result.get("_error") or self.tool_result.get("message")
         if context.get("caller_stopped_at"):
             if self.status == "approved":
                 return "Approved, not executed: agent stopped."

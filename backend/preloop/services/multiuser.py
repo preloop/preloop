@@ -6,6 +6,7 @@ do everything in it. Installed plugins supply optional services through
 PluginManager, so disabling proprietary plugins leaves no dependency on them:
 
 - ``multiuser_seat_gate``: hosted seat policy before a membership is added.
+- ``multiuser_invitation_gate``: optional price review and redemption.
 - ``multiuser_billing_service``: subscription housekeeping after changes.
 - ``multiuser_membership``: canonical identity membership linking.
 - ``multiuser_access_control``: roles, owner protection and other access
@@ -66,9 +67,28 @@ def enforce_seat_available(
     additional_seats: int = 1,
     include_details: bool = True,
     invitation_email: str | None = None,
-) -> None:
+    inviter: models.User | None = None,
+    seat_confirmation: str | None = None,
+    invitation: models.UserInvitation | None = None,
+    membership_subject: str | None = None,
+) -> dict[str, Any] | None:
     """Apply a registered hosted seat policy before adding a colleague."""
-    gate = get_plugin_manager().get_service("multiuser_seat_gate")
+    manager = get_plugin_manager()
+    if inviter is not None or invitation is not None:
+        policy = manager.get_service("multiuser_invitation_gate")
+        if policy is not None:
+            return policy(
+                db,
+                account_id,
+                additional_seats=additional_seats,
+                include_details=include_details,
+                invitation_email=invitation_email,
+                inviter=inviter,
+                seat_confirmation=seat_confirmation,
+                invitation=invitation,
+                membership_subject=membership_subject,
+            )
+    gate = manager.get_service("multiuser_seat_gate")
     if gate is not None:
         invitation_context = (
             {"invitation_email": invitation_email}
@@ -82,6 +102,8 @@ def enforce_seat_available(
             include_details=include_details,
             **invitation_context,
         )
+
+    return None
 
 
 def get_billing_service(db: Session) -> Any:

@@ -786,6 +786,29 @@ describe('ApprovalView', () => {
   }
 
   for (const modern of [true, false]) {
+    it(`shows a failed note change after a vote (new console: ${modern})`, async () => {
+      setNewConsoleForTest(modern);
+      try {
+        const notice = 'The note changed during review. Read it and ask again.';
+        const view = await renderRequest(
+          pendingRequest({
+            status: 'approved',
+            tool_name: 'update_connection_note',
+            tool_args: {
+              current_note: 'Old',
+              note: 'New',
+              reason: 'Correct it',
+            },
+            rule_context: { connection_note_review: true },
+            execution_notice: notice,
+          })
+        );
+        expect(view.shadowRoot!.textContent).to.contain(notice);
+      } finally {
+        resetConsolePreferencesForTest();
+      }
+    });
+
     it(`shows the complete note change as plain text (new console: ${modern})`, async () => {
       setNewConsoleForTest(modern);
       try {
@@ -801,6 +824,7 @@ describe('ApprovalView', () => {
           })
         );
         const review = view.shadowRoot!.querySelector('.note-review')!;
+        expect(review.textContent).to.contain('even if the agent disconnects');
         expect(review.textContent).to.contain('Correct the instructions');
         expect(review.querySelector('del')!.textContent).to.contain(
           'Old guidance'

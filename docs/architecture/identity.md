@@ -49,7 +49,8 @@ legacy invitation metadata likewise does not advertise commercial role grants.
 Team membership labels remain descriptive and grant no account privileges.
 
 `preloop.services.multiuser` resolves optional services through PluginManager:
-`multiuser_seat_gate`, `multiuser_billing_service`, `multiuser_membership` and
+`multiuser_seat_gate`, `multiuser_invitation_gate`, `multiuser_billing_service`,
+`multiuser_membership` and
 `multiuser_access_control`. The last implements the `AccessControl` protocol
 (`validate_invitation_roles`, `apply_invitation_roles`,
 `ensure_can_remove_member`). Moved controllers import no proprietary packages.
@@ -60,6 +61,22 @@ and all access control: roles and role assignment (`/users/{id}/roles`,
 on the core endpoints. They register only their additional routes, never a
 second copy of a core route. Invitation context includes the invitee email so
 the overlay can recognize an existing seat across its account tree.
+
+The optional `multiuser_invitation_gate` receives the authenticated `inviter`,
+the address and any `seat_confirmation` returned after reviewing the quoted
+cost. The policy checks billing authority and current terms while holding
+the account lock. It returns approved terms only for a paid claim. A client
+receiving HTTP 402 with `seat_confirmation_required` must present the cost
+and wait for explicit approval before retrying. Core stores the returned
+terms as a completed `seat_consent` billing operation keyed by account and
+`invitation:<id>` in the same transaction as the invitation. Redemption passes
+the locked `invitation` and zero additional reservations to the policy so it
+can verify the receipt before activating a member.
+
+Direct creation and reactivation use `membership_subject` to bind a quote
+to the action and person. An approved claim covers one membership write in
+that transaction. Automated provisioning has no implicit billing authority.
+Without the review service, core continues to consult `multiuser_seat_gate`.
 
 Preloop Cloud and Preloop Enterprise also retain resource rules and sharing,
 team budgets, subaccount hierarchy, pooled billing, SSO/SAML/SCIM, fleet

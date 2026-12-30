@@ -3001,6 +3001,7 @@ export interface InvitationEmailDelivery {
 }
 
 export interface InvitationCreate {
+  seat_confirmation?: string;
   tool_set_id?: string;
   workflow_id?: string;
   no_tools?: boolean;

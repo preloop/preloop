@@ -100,6 +100,10 @@ export function applyPricingCatalog(
         ? 'By agreement'
         : format(value);
   };
+  const extraUsers = (p: BillingPlan) =>
+    p.seat_addon
+      ? `${money(p.seat_addon.price_per_user_monthly)}/month or ${money(p.seat_addon.price_per_user_annually)}/year per extra person, up to ${p.seat_addon.max_users} total`
+      : false;
   const planRows = [
     row('Users included', (p) =>
       feature(p, 'max_users', (n) => (n === 1 ? '1' : `Up to ${n}`))
@@ -127,11 +131,7 @@ export function applyPricingCatalog(
             ? `${days / 365} ${days === 365 ? 'year' : 'years'}`
             : `${days} days`;
     }),
-    row('Extra users', (p) =>
-      p.seat_addon
-        ? `${money(p.seat_addon.price_per_user_monthly)}/user/mo or ${money(p.seat_addon.price_per_user_annually)}/user/yr, up to ${p.seat_addon.max_users}`
-        : false
-    ),
+    row('Extra users', extraUsers),
   ];
   const capabilityRows = Object.entries(CAPABILITIES)
     .filter(([key]) => cloudPlans.some((p) => p.capabilities?.includes(key)))
@@ -179,7 +179,9 @@ export function applyPricingCatalog(
               ? `One person, ${agentPhrase}.`
               : entry.id === 'enterprise'
                 ? `Self-hosted, or a dedicated instance run by us. Up to ${users} users.`
-                : `Up to ${users} people, ${agentPhrase}.`,
+                : entry.seat_addon
+                  ? `${users} people included, ${agentPhrase}. ${extraUsers(entry)}.`
+                  : `Up to ${users} people, ${agentPhrase}.`,
         cta_text: isContact
           ? 'Contact us'
           : entry.id === 'free'

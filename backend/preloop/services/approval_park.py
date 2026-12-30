@@ -219,6 +219,13 @@ def answer_from_request(
         "answered_by": outcome.decided_by if outcome else None,
         "answered_at": resolved_at.isoformat() if resolved_at else None,
     }
+    if (
+        status == "approved"
+        and (getattr(request, "rule_context", None) or {}).get("connection_note_review")
+        is True
+        and request.execution_notice
+    ):
+        answer["note_result"] = request.execution_notice
     if outcome is not None:
         answer["approval_outcome"] = outcome.model_dump()
     if getattr(request, "auto_approved_reason", None) == "question_default":
@@ -381,6 +388,8 @@ def answers_prompt_block(
             "was applied. No person approved it: go ahead with that option only, "
             "and say in your result that nobody answered."
         )
+    elif status == "approved" and answer.get("note_result"):
+        header += " " + answer["note_result"]
     elif status == "approved" and answer.get("registry_route"):
         header += (
             " This MCP route is approved. Retry your own original tool call "

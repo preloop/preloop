@@ -115,6 +115,7 @@ def invite_seat(
     email: str,
     *,
     actor: models.User | None = None,
+    seat_confirmation: str | None = None,
 ) -> InvitationEmailDelivery:
     """Skip ineligible seats before locking, then validate against concurrent writes."""
     from preloop.api.endpoints.invitations import issue_invitation
@@ -124,6 +125,8 @@ def invite_seat(
     billing.lock_account(db, str(connection.account_id))
     db.refresh(connection)
     inviter, data = _prepare_invitation(db, connection, email, actor=actor)
+    if actor is not None:
+        data.seat_confirmation = seat_confirmation
     created = issue_invitation(db, inviter, data, connection_id=connection.id)
     return InvitationEmailDelivery(
         email_sent=created.email_sent, email_error=created.email_error
