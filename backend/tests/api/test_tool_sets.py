@@ -1075,22 +1075,24 @@ async def test_set_decisions_before_builtin_dispatch(
         (True, "require_approval", "approved"),
         (True, "require_approval", "declined"),
         (True, "deny", None),
+        (True, None, "approved"),
+        (True, None, "declined"),
         (False, "require_approval", "approved"),
         (False, "require_approval", "declined"),
     ],
 )
 async def test_builtin_set_approval(
     wrapper: bool,
-    action: str,
+    action: str | None,
     decision: str | None,
     approval_db_engine: Engine,
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The client sees one decision for a builtin, with or without a wrapper gate."""
+    """Validate a builtin decision through the SDK with and without a tool set."""
     from fastmcp import Client
 
-    name = "get_issue"
+    name = "add_comment" if action is None else "get_issue"
 
     from preloop.api.endpoints import mcp
     from preloop.models.crud import crud_approval_request, crud_approval_workflow
@@ -1119,7 +1121,7 @@ async def test_builtin_set_approval(
             },
         )
         user_id = user.id
-        if action == "require_approval":
+        if decision is not None:
             grant_permission(db, user, "decide_approvals")
         workflow = crud_approval_workflow.create(
             db,
@@ -1141,22 +1143,23 @@ async def test_builtin_set_approval(
                 is_enabled=True,
             ),
         )
-        tool_sets.save(
-            db,
-            account_id,
-            user_id,
-            None,
-            name="Support",
-            slug="support",
-            enabled=True,
-            description="",
-            include_builtins=True,
-            members=set(),
-            rules={(None, name): action},
-        )
         caller = UserContext(str(user_id), str(account_id), "member", has_tracker=True)
-        caller.tool_set_slug = "support"
-        caller.tool_surface = tool_sets.resolve(db, account_id, None, "support")
+        if action is not None:
+            tool_sets.save(
+                db,
+                account_id,
+                user_id,
+                None,
+                name="Support",
+                slug="support",
+                enabled=True,
+                description="",
+                include_builtins=True,
+                members=set(),
+                rules={(None, name): action},
+            )
+            caller.tool_set_slug = "support"
+            caller.tool_surface = tool_sets.resolve(db, account_id, None, "support")
 
     async def decide(service: ApprovalService, row: models.ApprovalRequest) -> None:
         """Answer each new request before the first poll, including duplicates."""
@@ -1180,13 +1183,23 @@ async def test_builtin_set_approval(
         "preloop.services.approval_summary.generate_approval_summary",
         AsyncMock(return_value=None),
     )
-    read = AsyncMock()
-    read.return_value.model_dump_json = MagicMock(return_value='{"title":"Example"}')
-    monkeypatch.setattr(mcp, "get_issue", read)
+    operation = AsyncMock()
+    payload = (
+        '{"comment_id":"42","status":"created","message":"Example"}'
+        if name == "add_comment"
+        else '{"title":"Example"}'
+    )
+    operation.return_value.model_dump_json = MagicMock(return_value=payload)
+    monkeypatch.setattr(mcp, name, operation)
     progress = AsyncMock()
-    args = {"issue": "42"}
+    args = (
+        {"issue": "42"}
+        if name == "get_issue"
+        else {"target": "42", "comment": "Example"}
+    )
     async with Client(server, progress_handler=progress) as client:
-        result = await client.call_tool_mcp(name, args)
+        await client.session.list_tools()
+        result = await client.session.call_tool(name, args, progress_callback=progress)
     with Session(approval_db_engine) as db:
         requests = crud_approval_request.get_multi_by_account(
             db, account_id=str(account_id)
@@ -1197,7 +1210,15 @@ async def test_builtin_set_approval(
         assert not requests
     else:
         assert len(requests) == 1, text
-        assert requests[0].rule_context["tool_set"] == "Support"
+        if action is not None:
+            assert requests[0].rule_context["tool_set"] == "Support"
+        else:
+            assert not result.is_error
+            assert result.structured_content["result"] == text
+            assert (
+                result.structured_content["approval_outcomes"]
+                == result.meta["preloop.dev/approval-outcomes"]
+            )
         request_id = str(requests[0].id)
         assert requests[0].status == decision
         assert any(
@@ -1211,12 +1232,15 @@ async def test_builtin_set_approval(
         if decision == "declined":
             assert "declined" in text
         else:
-            assert "Example" in text
+            assert text == payload
             assert result.structured_content["result"] == text
     if decision == "approved":
-        read.assert_awaited_once_with("42", include=None)
+        if name == "get_issue":
+            operation.assert_awaited_once_with("42", include=None)
+        else:
+            operation.assert_awaited_once()
     else:
-        read.assert_not_awaited()
+        operation.assert_not_awaited()
 
 
 @pytest.mark.parametrize("read_only", [None, frozenset()])
