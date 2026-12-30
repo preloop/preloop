@@ -1,11 +1,17 @@
 """Regression coverage for publication to self-hosted GitLab instances."""
 
+import json
+import os
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from preloop.agents.container import ContainerAgentExecutor
+from preloop.agents.container import (
+    ContainerAgentExecutor,
+    provenance_failure_exit_shell,
+)
 from tests.agents.test_capture_shell_nounset import _markers, _run
 
 
@@ -70,11 +76,11 @@ def test_gitlab_publication_preserves_instance_url(
         token_ref="${TOKEN}",
         tracker_type="gitlab",
         host_kind=None,
-        repo_url=f"{base}/example/subgroup/app.git",
+        repo_url=f"{base}/example/subgroup.gitlab/app.git",
         safe_target="preloop/issue-1",
         safe_source="main",
     )
-    api_url = f"{base}/api/v4/projects/example%2Fsubgroup%2Fapp/merge_requests"
+    api_url = f"{base}/api/v4/projects/example%2Fsubgroup.gitlab%2Fapp/merge_requests"
     assert api_url in script
     assert f"{api_url}?state=opened&source_branch=preloop/issue-1" in script
     assert f"{api_url}/" in script  # Existing MR provenance update.
@@ -83,8 +89,10 @@ def test_gitlab_publication_preserves_instance_url(
     # Run only the capture block, with the same fake REST responses as the
     # strict-shell regression suite. An HTTP URL must survive extraction too.
     capture = script[script.index("    # Initialised here") :]
-    url = f"{base}/example/subgroup/app/-/merge_requests/5"
-    response = '{"iid":5,"web_url":"' + url + '"}'
+    url = f"{base}/example/subgroup.gitlab/app/-/merge_requests/5"
+    response = json.dumps(
+        {"iid": 5, "source_branch": "preloop/issue-1", "web_url": url}
+    )
     completed = _run(
         tmp_path,
         capture,
@@ -96,3 +104,136 @@ def test_gitlab_publication_preserves_instance_url(
     assert _markers(completed.stdout) == [
         {"url": url, "branch": "preloop/issue-1", "provider": "gitlab"}
     ]
+
+
+@pytest.mark.parametrize(
+    "scenario,attempts,success",
+    [
+        ("lag", 2, True),
+        ("missing", 3, False),
+        ("invalid", 1, False),
+        ("duplicate", 1, True),
+        ("wrong", 1, False),
+        ("fork", 1, False),
+        ("other_base", 1, False),
+        ("timeout", 1, False),
+        ("ambiguous", 1, False),
+    ],
+)
+def test_gitlab_push_and_publish(
+    tmp_path: Path, scenario: str, attempts: int, success: bool
+) -> None:
+    """Compare every POST with the branch actually pushed to a bare origin."""
+    branch = "preloop/issue-42-abc12345"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    evidence = tmp_path / "workspace/evidence"
+    evidence.mkdir(parents=True)
+    (evidence / "pr-lookup.json").write_text(
+        '[{"web_url":"https://example.com/merge_requests/9"}]'
+    )
+    env = dict(
+        os.environ,
+        HOME=str(tmp_path),
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        PRELOOP_DISABLE_TELEMETRY="true",
+        PATH=f"{tmp_path}:{os.environ['PATH']}",
+        TOKEN="synthetic",
+        SCENARIO=scenario,
+    )
+
+    def git(*args: str) -> str:
+        """Run an isolated local Git command."""
+        return subprocess.check_output(
+            ["git", *args], cwd=repo, env=env, text=True
+        ).strip()
+
+    git("init", "-b", "main")
+    git("config", "user.name", "Jane Doe")
+    git("config", "user.email", "jane@example.com")
+    git("commit", "--allow-empty", "-m", "Seed")
+    git("clone", "--bare", ".", "../origin")
+    git("remote", "add", "origin", "../origin")
+    git("checkout", "-b", branch)
+    git("commit", "--allow-empty", "-m", "Implement change")
+    curl = tmp_path / "curl"
+    curl.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv
+out = Path(args[args.index("-o") + 1])
+scenario = os.environ["SCENARIO"]
+mr = dict(iid=7, source_branch="preloop/issue-42-abc12345", target_branch="main",
+          web_url="https://gitlab.example.com/group/app/-/merge_requests/7")
+if "POST" in args:
+    raw = Path(args[args.index("--data-binary")+1][1:]).read_bytes()
+    with Path("posts").open("ab") as stream:
+        stream.write(raw + b"\\n")
+    code, body = 400, {"message":{"source_branch":["does not exist"]}}
+    if scenario == "lag" and len(Path("posts").read_bytes().splitlines()) > 1:
+        code, body = 201, mr
+    elif scenario == "invalid":
+        body = {"message":{"target_branch":["does not exist"]}}
+    elif scenario == "timeout":
+        sys.exit(28)
+    elif scenario in ("duplicate", "wrong", "fork", "other_base", "ambiguous"):
+        code, body = 409, {"message":"already exists"}
+    out.write_text(json.dumps(body))
+    print(code, end="")
+else:
+    if scenario == "wrong":
+        mr["source_branch"] = "other"
+    if scenario == "fork":
+        mr.update(source_project_id=1, target_project_id=2)
+    if scenario == "other_base":
+        mr["target_branch"] = "release"
+    if scenario == "timeout":
+        sys.exit(28)
+    rows = [mr] if scenario in ("duplicate", "wrong", "fork", "other_base") else []
+    out.write_text(json.dumps([mr, mr] if scenario == "ambiguous" else rows))
+""")
+    curl.chmod(0o755)
+    executor = ContainerAgentExecutor("codex", {}, "test-image")
+    script = executor._build_git_push_shell(branch, resume_rebase=False)
+    script += "\nCOMMIT_COUNT=1\nsleep() { :; }\n"
+    script += executor._build_pr_or_mr_create_shell(
+        execution_context={},
+        git_config={},
+        token_ref="${TOKEN}",
+        tracker_type="gitlab",
+        host_kind=None,
+        repo_url="https://gitlab.example.com/group/app.git",
+        safe_target=branch,
+        safe_source="main",
+    )
+    script += provenance_failure_exit_shell()
+    script = script.replace("/workspace", str(tmp_path / "workspace")).replace(
+        "/tmp/preloop-", str(tmp_path / "preloop-")
+    )
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert git("ls-remote", "origin", f"refs/heads/{branch}").split()[0] == git(
+        "rev-parse", "HEAD"
+    )
+    posts = (repo / "posts").read_bytes().splitlines()
+    assert posts == [(evidence / "pr-payload.json").read_bytes()] * attempts
+    for attempt in range(1, attempts):
+        rejection = json.loads((evidence / f"mr-rejected-{attempt}.json").read_bytes())
+        assert rejection == {"message": {"source_branch": ["does not exist"]}}
+    payload = json.loads(posts[0])
+    assert payload["source_branch"] == branch
+    assert payload["target_branch"] == "main"
+    assert payload["title"] == "Implement change"
+    assert (result.returncode == 0) == success, result.stdout + result.stderr
+    assert len(_markers(result.stdout)) == int(success)
+    if not success:
+        from preloop.agents.publication_failure import scan_publication_failure
+
+        failure = scan_publication_failure(result.stdout)
+        assert failure and "GitLab did not confirm" in failure[1]
