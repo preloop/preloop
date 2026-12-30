@@ -17,7 +17,7 @@ from preloop.models.crud import (
 from preloop.models.crud.agent_control_command import COMMAND_RESULT_ENVELOPE_KEY
 from preloop.services.agent_control_dispatch import command_delivery_state
 
-from tests.endpoints.test_agent_control_persistence import (
+from tests.endpoints.agent_control_support import (
     _persist_command,
     _setup_controllable_agent,
 )

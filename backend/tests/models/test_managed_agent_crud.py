@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from preloop.models.crud import crud_managed_agent
 from preloop.models.crud.managed_agent import CONTROL_REACHABLE_SESSION_IDS_CAP
 
-from tests.endpoints.test_agent_control_persistence import _setup_controllable_agent
+from tests.endpoints.agent_control_support import _setup_controllable_agent
 
 
 def _touch(db_session, agent, reachable):

@@ -10,7 +10,7 @@ from preloop.models.crud import (
     crud_runtime_session,
 )
 
-from tests.endpoints.test_agent_control_persistence import _setup_controllable_agent
+from tests.endpoints.agent_control_support import _setup_controllable_agent
 
 
 def _live_terminal_agent(client, db_session, test_user, source_id):

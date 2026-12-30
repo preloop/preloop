@@ -1309,7 +1309,7 @@ def test_session_paging(
 ) -> None:
     """Page five summaries and recheck the newest target outside the current filter."""
     from datetime import UTC, datetime, timedelta
-    from tests.endpoints.test_agent_control_persistence import (
+    from tests.endpoints.agent_control_support import (
         _mark_agent_control_configured,
     )
     from tests.endpoints.test_agent_sessions import _session

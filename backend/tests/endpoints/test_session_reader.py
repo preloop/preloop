@@ -12,7 +12,7 @@ from preloop.models.crud import crud_runtime_session, crud_user
 from sqlalchemy import String, case, cast, func, insert, literal, select, text
 from sqlalchemy.orm import Session
 
-from tests.endpoints.test_agent_control_persistence import _setup_controllable_agent
+from tests.endpoints.agent_control_support import _setup_controllable_agent
 from tests.endpoints.test_agent_sessions import _session
 from tests.endpoints.test_session_saved_search_api import (
     SAVED_URL,
