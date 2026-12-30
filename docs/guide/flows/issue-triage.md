@@ -52,9 +52,17 @@ null `risk_label` or `readiness_label` leaves that family untouched.
 
 ## Dispatch: starting implementation from triage tags
 
-A flow can trigger on the tags triage applies, so no human label is needed to
-hand an issue to an implementation flow. The triage flow opts in with a
-`dispatch` block in its `agent_config`:
+When you create or edit an **Issue Triage Assistant** flow in the console,
+turn on **Apply `agent-ready` after triage** below the prompt. The preset
+leaves this switch off by default. To receive matching issues, enable
+**Automated Issue Implementation** for the same project, choose **Issue Labeled**
+and set its **Labels** filter to `agent-ready`.
+
+The switch appears on flows with an `agent_config.dispatch` block and changes
+only `enabled`. The label and policy stay in that block. If you use a custom
+label, the switch shows it and the implementation flow's filter must match it.
+
+The following configuration enables dispatch with the default policy.
 
 ```yaml
 agent_config:

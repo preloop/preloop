@@ -2681,6 +2681,84 @@ describe('FlowView flow editors', () => {
     }
   });
 
+  it('reviews only the dispatch toggle and reopens the saved triage policy', async () => {
+    const config = {
+      sandbox_type: 'exec',
+      enable_auto_lint: false,
+      reasoning_effort: 'high',
+      limits: { max_iterations: 42 },
+      extra: { retained: true },
+      harness: 'codex_cli',
+      harness_fallback: 'queue',
+      execution_path: 'ephemeral',
+      dispatch: {
+        enabled: false,
+        label: 'implement',
+        policy: { readiness: ['approved'], complexity: ['small'] },
+      },
+    };
+    const expected = {
+      agent_config: {
+        ...config,
+        dispatch: { ...config.dispatch, enabled: true },
+      },
+    };
+    const previews: unknown[] = [];
+    let saved = {};
+    fetch = stubApi({
+      flow: () => json({ ...FLOW, agent_config: config, ...saved }),
+      preview: (init) => {
+        previews.push(JSON.parse(String(init.body)).changes);
+        return json({
+          ...REVIEW,
+          changes: [
+            {
+              field: 'agent_config.dispatch',
+              before: config.dispatch,
+              after: expected.agent_config.dispatch,
+              kind: 'changed',
+            },
+          ],
+        });
+      },
+      save: (init) => {
+        saved = JSON.parse(String(init.body));
+        return json({ ...FLOW, ...saved, revision: 5 });
+      },
+    });
+    const selector = '[data-field=triage-dispatch]';
+    const el = await mount('?edit=true');
+    await waitUntil(() => !!(q(el, 'preloop-flow-form') as any)?.formSnapshot);
+    const form = q(el, 'preloop-flow-form')!;
+    const toggle = q(form, selector) as HTMLInputElement;
+    expect(toggle).to.exist;
+    expect(toggle.checked).false;
+    expect(toggle.parentElement!.textContent)
+      .contains('implement')
+      .and.contains('approved')
+      .and.not.contains('agent-ready');
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('sl-change'));
+    q(form, 'sl-button[type=submit]')!.click();
+    await waitUntil(() => !!q(el, '[data-testid=edit-save]'));
+    expect(previews[0]).deep.equal(expected);
+    expect(text(q(q(el, 'flow-edit-review')!, '[data-testid=edit-changes]')))
+      .contains('Dispatch › Enabled')
+      .and.contains('No')
+      .and.contains('Yes');
+    q(el, '[data-testid=edit-save]')!.click();
+    await waitUntil(() => !!q(el, '[data-edit-step="3"]'));
+    expect(saved).deep.equal(expected);
+    el.remove();
+    const again = await mount('?edit=true');
+    await waitUntil(
+      () => !!(q(again, 'preloop-flow-form') as any)?.formSnapshot
+    );
+    expect(
+      (q(q(again, 'preloop-flow-form')!, selector) as HTMLInputElement).checked
+    ).true;
+  });
+
   it('keeps the saved filter out of unrelated edits, then reviews, saves and reopens IDs', async () => {
     const previews: Record<string, unknown>[] = [];
     let saved: Record<string, unknown> = {};

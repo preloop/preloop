@@ -2,7 +2,7 @@ import { expect, fixture, html, oneEvent } from '@open-wc/testing';
 import './flow-edit-review';
 import type { FlowEditReviewStep } from './flow-edit-review';
 import type { FlowEditReview } from '../flow-edit-api';
-import { fieldLabel, valueText } from '../flow-edit-api';
+import { describeSettingChange, fieldLabel, valueText } from '../flow-edit-api';
 
 function preview(outcome: string, key: string, detail: string) {
   return {
@@ -74,6 +74,16 @@ const review: FlowEditReview = {
 };
 
 describe('flow-edit-review', () => {
+  it('keeps the full dispatch comparison when the policy also changes', () => {
+    const change = {
+      field: 'agent_config.dispatch',
+      before: { enabled: false, policy: { risk: ['low'] } },
+      after: { enabled: true, policy: { risk: ['low', 'medium'] } },
+      kind: 'changed' as const,
+    };
+    expect(describeSettingChange(change)).deep.equal(change);
+  });
+
   it('lists each changed setting, removed keys and hidden secrets', async () => {
     const el = await fixture<FlowEditReviewStep>(
       html`<flow-edit-review .review=${review}></flow-edit-review>`
