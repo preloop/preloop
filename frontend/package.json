@@ -11,6 +11,7 @@
     "static-eval": "^2.1.0",
     "minimist": "^1.2.8",
     "koa": "^2.16.4",
+    "ua-parser-js": "1.0.42",
     "fast-xml-parser": "^5.5.7",
     "fast-xml-builder": "^1.1.7",
     "picomatch": "^4.0.4",
