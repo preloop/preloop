@@ -79,8 +79,12 @@ def gitlab_api(monkeypatch: pytest.MonkeyPatch) -> tuple[dict, list]:
 @pytest.mark.parametrize(
     ("author_id", "decision"), [(2, "APPROVED"), ("3", None), (None, None)]
 )
+@pytest.mark.parametrize("verdict", [{"approvals_left": 0}, {"approved": True}])
 async def test_open_merge_requests(
-    gitlab_api: tuple[dict, list], author_id: object, decision: str | None
+    verdict: dict[str, Any],
+    gitlab_api: tuple[dict, list],
+    author_id: object,
+    decision: str | None,
 ) -> None:
     """Map all four attention reasons, approvals, and claim timestamps."""
     routes, calls = gitlab_api
@@ -142,7 +146,7 @@ async def test_open_merge_requests(
     )
     routes[("/merge_requests/13/approvals", 1)] = (
         200,
-        {"approvals_left": 0, "approved_by": [{"user": {"id": 3}}]},
+        {**verdict, "approved_by": [{"user": {"id": 3}}]},
         {},
     )
 

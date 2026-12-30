@@ -65,25 +65,40 @@ def _gitlab_user_id(value: object) -> str | None:
     return None
 
 
-def independent_approvals_met(
-    mr: dict[str, Any], approvals: dict[str, Any], minimum: int
-) -> bool:
-    """Check provider and configured minima using distinct non-author voters."""
-    required = approvals.get("approvals_required", 0)
-    if (
-        type(required) is not int
-        or required < 0
-        or approvals.get("approvals_left") != 0
-    ):
-        return False
-    minimum = max(minimum, required)
-    if minimum == 0:
-        return True
+def gitlab_review_wait_reason(
+    mr: dict[str, Any], approvals: dict[str, Any], minimum: int | None
+) -> str | None:
+    """Return None only when GitLab and the independent vote floor agree.
+
+    GitLab can expose a boolean verdict without either counter. That verdict
+    alone cannot establish independence or an explicit zero-vote requirement.
+    """
+    unknown = "review_requirements_unknown"
+    pending = "independent_review_pending"
+    if not isinstance(approvals, dict):
+        return unknown
+    for key in ("approvals_required", "approvals_left"):
+        if key in approvals and (type(approvals[key]) is not int or approvals[key] < 0):
+            return unknown
+    if minimum is not None and (type(minimum) is not int or minimum < 0):
+        return unknown
+    approved = approvals.get("approved")
+    if "approved" in approvals and type(approved) is not bool:
+        return unknown
+    left = approvals.get("approvals_left")
+    if approved is False or (left is not None and left > 0):
+        return pending
+    if left is None and approved is not True:
+        return unknown
+
+    required = approvals.get("approvals_required")
+    if left == 0 and required == 0 and minimum in (None, 0):
+        return None
     author = mr.get("author")
     author_id = _gitlab_user_id(author.get("id") if isinstance(author, dict) else None)
     votes = approvals.get("approved_by")
     if not author_id or not isinstance(votes, list):
-        return False
+        return unknown
     voters = {
         actor
         for vote in votes
@@ -92,7 +107,10 @@ def independent_approvals_met(
         and (actor := _gitlab_user_id(user.get("id")))
         and actor != author_id
     }
-    return len(voters) >= minimum
+    if not voters and required is None and not minimum and approved is None:
+        return unknown
+    floor = max(minimum or 1, required or 1)
+    return None if len(voters) >= floor else pending
 
 
 def _discussion_notes(discussion: Any) -> List[Any]:

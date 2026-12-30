@@ -48,7 +48,7 @@ from preloop.sync.exceptions import (
     TrackerRateLimitError,
     TrackerResponseError,
 )
-from preloop.sync.trackers.gitlab import GitLabTracker, independent_approvals_met
+from preloop.sync.trackers.gitlab import GitLabTracker, gitlab_review_wait_reason
 from preloop.sync.trackers.utils import ConditionalResponse
 
 _PAGE_SIZE = 100
@@ -355,7 +355,7 @@ class GitLabPrecheckReader:
             approvals = await self._object(
                 f"{path}/approvals", request_ceiling=request_ceiling
             )
-            if independent_approvals_met(row, approvals, minimum=1):
+            if gitlab_review_wait_reason(row, approvals, minimum=1) is None:
                 decision = "APPROVED"
 
         unresolved = 0
