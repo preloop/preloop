@@ -470,6 +470,12 @@ fi
         )
         if native:
             blocks.update(native)
+            # The image may already export the checkpoint XDG_DATA_HOME.
+            # Isolate both setup probes until restore exports the session home.
+            blocks["probe_home"] = (
+                "XDG_DATA_HOME=$(mktemp -d /tmp/preloop-probe.XXXXXXXX)\n"
+                "export XDG_DATA_HOME"
+            )
         return blocks
 
     def _build_opencode_script(self, execution_context: Dict[str, Any]) -> str:
@@ -701,6 +707,7 @@ echo ""
 git config --global --add safe.directory '*'
 
 # Install OpenCode CLI
+{session_blocks.get("probe_home", "")}
 {cli_install_command}
 echo "PRELOOP_HARNESS_VERSION opencode $(opencode --version)"
 echo "Agent working directory: $(pwd)"
