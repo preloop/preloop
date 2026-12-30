@@ -45,6 +45,7 @@ export interface PolicyProposal {
   rule_unavailable?: boolean;
   reopen_rule?: ReopenRule;
   proposer_name?: string;
+  reviewer_notified?: boolean | null;
   decided_by?: string;
   effect?: RuleEffect;
   current_effect?: RuleEffect;

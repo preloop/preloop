@@ -35,6 +35,7 @@ def display(
     result = dict(
         id=str(row.id),
         kind="policy_change",
+        reviewer_notified=(row.delivery or {}).get("reviewer_notified"),
         status=row.status,
         expires_at=row.expires_at.isoformat(),
         console_url=f"{(settings.preloop_url or '').rstrip('/')}/console/policies?proposal={row.id}",
@@ -198,8 +199,7 @@ def review_change(
         review=review,
         expires_at=datetime.now(UTC) + timedelta(hours=24),
     )
-    result = display(row)
     from preloop.services.policy_proposal_delivery import notify
 
-    notify(db, row, result["console_url"])
-    return result
+    notify(db, row, display(row)["console_url"])
+    return display(row)

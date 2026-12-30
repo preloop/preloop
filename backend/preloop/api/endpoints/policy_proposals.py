@@ -17,7 +17,7 @@ from preloop.api.endpoints.policies import (
 )
 from preloop.models import models
 from preloop.models.crud import policy_proposal as queue
-from preloop.models.crud import approval_readiness, crud_user, crud_user_role, tool_sets
+from preloop.models.crud import approval_readiness, crud_user, tool_sets
 from preloop.models.db.session import get_db_session
 from preloop.route_fields import RouteFields
 from preloop.schemas.management_tools import Change, RuleOperation
@@ -521,7 +521,7 @@ def decline(
     pid: UUID, db: Db, current_user: Human, body: DeclineReason | None = None
 ) -> dict[str, Any]:
     """Decline without touching any policy objects."""
-    from preloop.services.policy_proposal_delivery import notify_decline
+    from preloop.services.policy_proposal_delivery import notify
 
     row = locked(db, current_user, pid, allow_conflict=True)
     if row.status == "conflict" and (
@@ -531,8 +531,7 @@ def decline(
     if body:
         row.review = {**row.review, "reason": body.reason.strip()}
     queue.finish(db, row, "declined", current_user.id)
-    if body:
-        notify_decline(db, row)
+    notify(db, row, display(row)["console_url"])
     return display(row)
 
 
@@ -773,13 +772,7 @@ def _apply_scoped(
         # The scoped digest below now guards the selected schemas and rules.
         change.original_revision = None
     if personal:
-        is_owner = reviewer.id == account.primary_user_id or any(
-            role.is_system_role
-            and role.name == "owner"
-            and role.account_id in (None, account.id)
-            for role in crud_user_role.get_user_roles(db, user_id=reviewer.id)
-        )
-        if not is_owner or reviewer.id == change.member_id:
+        if not queue.is_owner(db, account, reviewer) or reviewer.id == change.member_id:
             queue.record_attempt(db, account.id, reviewer.id, row.id)
             raise HTTPException(
                 403, "A different account owner must approve this proposal."
