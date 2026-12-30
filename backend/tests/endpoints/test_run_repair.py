@@ -76,11 +76,13 @@ class _Starter:
         self.calls = []
         self.error = error
 
-    def __call__(self, _db: Session, *, dispatch_from_worker: bool) -> MagicMock:
-        assert dispatch_from_worker
+    def __call__(
+        self, _db: Session, *, dispatch_from_worker: bool = False
+    ) -> MagicMock:
         service = MagicMock()
 
-        async def trigger_flow(**kwargs):
+        async def trigger_flow(**kwargs: Any) -> dict[str, str]:
+            assert dispatch_from_worker == ("expected_revision" in kwargs)
             self.calls.append(kwargs)
             if self.error is not None:
                 raise self.error
@@ -452,11 +454,12 @@ def test_a_changed_target_needs_a_fresh_event(client, db_session, flow, starter)
     db_session.add(flow)
     db_session.flush()
 
-    plan = _preview(client, execution)
+    changes = {"prompt_template": "updated"}
+    plan = _preview(client, execution, changes)
 
     assert plan["can_retry"] is False
     assert "fresh event" in plan["blockers"][0]
-    assert _apply(client, execution, plan).status_code == 409
+    assert _apply(client, execution, plan, changes).status_code == 409
 
 
 def test_the_simple_retry_keeps_its_guards(client, db_session, flow, starter):
@@ -628,7 +631,8 @@ def test_repair_rechecks_remote_target_before_saving(
         path = f"/api/v1/flows/executions/{run.id}/repair-preview"
         checked = client.post(path, json={"check": "rule"}).json()
         assert checked["samples"][1]["preview"]["outcome"] == "blocked"
-        assert not checked["can_retry"]
+        assert checked["can_retry"]
+        assert any("rule" in note.lower() for note in checked["effects"])
         assert _apply(client, run, plan, changes).status_code == 409
         assert not starter.calls
         return
@@ -644,7 +648,7 @@ def test_repair_rechecks_remote_target_before_saving(
             }[drift]
         )
     assert _apply(client, run, plan, changes).status_code == 409
-    blocked = _preview(client, run)
+    blocked = _preview(client, run, changes)
     assert not blocked["can_retry"]
     assert not starter.calls and flow.prompt_template != "updated"
     assert adapter.get_pull_request.await_count == 3
@@ -774,3 +778,170 @@ def test_halt_or_denied_edit_after_claim_never_starts(
     ):
         assert _apply(client, execution, plan, changes).status_code == 403
     assert not starter.calls and flow.prompt_template != "updated"
+
+
+@pytest.mark.parametrize("kind", ["github", "gitlab"])
+@pytest.mark.parametrize(
+    "case", ["id", "path", "partial", "ambiguous", "inactive", "foreign", "reused"]
+)
+def test_ci_repair(
+    client: TestClient,
+    db_session: Session,
+    flow: models.Flow,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    starter: _Starter,
+    kind: str,
+    case: str,
+) -> None:
+    """Bind edits to one local repository, leaving unchanged retries independent."""
+    from unittest.mock import AsyncMock
+    from tests.endpoints.test_review_setup import _project, _tracker
+
+    tracker = _tracker(db_session, test_user, kind)
+    project = _project(db_session, tracker)
+    project.identifier = "42"
+    for owner in (test_user, test_viewer_user):
+        other = _project(db_session, _tracker(db_session, owner, kind))
+        other.slug = project.slug
+        other.identifier = "42"
+    github = kind == "github"
+    event = "pull_request_opened" if github else "merge_request_opened"
+    flow.trigger_event_source = str(tracker.id)
+    flow.trigger_event_types = [event]
+    flow.allowed_mcp_tools = ["get_pull_request", "update_pull_request"]
+    url = f"https://example.com/{project.slug}/{'pull' if github else '-/merge_requests'}/7"
+    repo: dict[str, Any] = {
+        "full_name" if github else "path_with_namespace": project.slug
+    }
+    if case not in {"path", "ambiguous"}:
+        repo["id"] = 42
+    if case in {"ambiguous", "id"}:
+        _project(db_session, tracker).slug = project.slug
+    if case == "inactive":
+        tracker.is_active = False
+    if case in {"foreign", "reused"}:
+        project.identifier = "43"
+    if case == "foreign":
+        project.slug = "other/path"
+    payload = (
+        {
+            "repository": repo,
+            "pull_request": {"number": 7, "html_url": url, "head": {"sha": "a" * 40}},
+        }
+        if github
+        else {
+            "project": repo,
+            "object_attributes": {
+                "iid": 7,
+                "url": url,
+                "last_commit": {"id": "a" * 40},
+            },
+        }
+    )
+    details: dict[str, Any] = {
+        "source": kind,
+        "type": event,
+        "ci": {"provider": kind},
+        "account_id": str(test_viewer_user.account_id),
+        "payload": {
+            **payload,
+            "tracker_id": str(other.organization.tracker_id),
+            "project_id": str(other.id),
+        },
+    }
+    if case == "partial":
+        details["project_id"] = str(project.id)
+    run = _execution(db_session, flow, details=details)
+    adapter = AsyncMock()
+    method = adapter.get_pull_request if github else adapter.get_merge_request
+    method.return_value = {"url": url, "head_sha": "a" * 40, "state": "open"}
+    with patch(
+        "preloop.api.common.get_tracker_client", AsyncMock(return_value=adapter)
+    ) as connect:
+        changes = {"prompt_template": "updated"}
+        plan = _preview(client, run, changes)
+        if case in {"id", "path", "partial"}:
+            assert plan["can_retry"], plan["blockers"]
+            assert connect.await_args.args[1] == project.id
+            assert _apply(client, run, plan, changes).json()["child_execution_id"]
+        else:
+            assert not plan["can_retry"]
+            assert {"inactive": "inactive", "ambiguous": "more than one"}.get(
+                case, "repository"
+            ) in plan["blockers"][0].lower()
+            connect.assert_not_awaited()
+        unchanged = _preview(client, run)
+        assert unchanged["can_retry"], unchanged["blockers"]
+        assert _apply(client, run, unchanged).json()["child_execution_id"]
+        assert (
+            client.post(f"/api/v1/flows/executions/{run.id}/retry").status_code == 200
+        )
+        assert (
+            starter.calls[-1]["trigger_event_data"]
+            == starter.calls[-2]["trigger_event_data"]
+            == details
+        )
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        {"source": "manual"},
+        {"source": "schedule"},
+        {"type": "push", "tracker_id": str(uuid.uuid4())},
+        {"source": "github", "type": "pull_request_updated", "payload": {}},
+        {
+            "source": "gitlab",
+            "type": "merge_request_opened",
+            "project_id": str(uuid.uuid4()),
+        },
+        {"type": "implementation_feedback", "_resume": {"thread_id": "thread"}},
+    ],
+)
+def test_unchanged_retry_parity(
+    client: TestClient,
+    db_session: Session,
+    flow: models.Flow,
+    starter: _Starter,
+    details: dict[str, Any],
+) -> None:
+    """The same run can go through either route, even after a flow edit."""
+    run = _execution(db_session, flow, details=details)
+    response = client.post(f"/api/v1/flows/executions/{run.id}/retry")
+    assert response.status_code == 200
+    plan = _preview(client, run)
+    assert plan["can_retry"], plan["blockers"]
+    if details.get("tracker_id"):
+        assert any("different tracker" in note for note in plan["effects"])
+    flow.description = "edited elsewhere"
+    db_session.flush()
+    assert _apply(client, run, plan).json()["child_execution_id"]
+    direct, guided = starter.calls
+    for key in (
+        "trigger_event_data",
+        "manual_repair",
+        "retry_of_execution_id",
+        "flow_id",
+    ):
+        assert direct[key] == guided[key]
+
+
+def test_retry_routes_require_execute(
+    client: TestClient, db_session: Session, flow: models.Flow, starter: _Starter
+) -> None:
+    """Losing execution rights blocks every route including a confirmed plan."""
+    from fastapi import HTTPException
+
+    run = _execution(db_session, flow)
+    plan = _preview(client, run)
+    path = f"/api/v1/flows/executions/{run.id}"
+    with patch(
+        "preloop.api.endpoints.flows.ensure_permission_in_oss",
+        side_effect=HTTPException(403),
+    ) as check:
+        assert client.post(f"{path}/retry").status_code == 403
+        assert client.post(f"{path}/repair-preview", json={}).status_code == 403
+        assert _apply(client, run, plan).status_code == 403
+    assert all(call.args[2] == "execute_flows" for call in check.call_args_list)
+    assert not starter.calls

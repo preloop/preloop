@@ -137,6 +137,8 @@ describe('Fix and run again', () => {
       (b) => b.textContent?.trim() === text
     );
   async function click(el: RunRepair, text: string) {
+    if (text === 'Continue')
+      await waitUntil(() => !button(el, text)?.hasAttribute('loading'));
     const target = button(el, text);
     expect(target, text).to.exist;
     target!.click();
@@ -332,7 +334,7 @@ describe('Fix and run again', () => {
       .exist;
     await click(el, 'Recheck');
     await waitUntil(() => root(el).textContent!.includes('Step 3 of 4'));
-    expect(posts[0]!.body.changes).to.deep.equal({});
+    expect(posts.at(-1)!.body.changes).to.deep.equal({});
   });
 
   it('sends sign-in repairs to the owning dialog with a return marker', async () => {
@@ -357,17 +359,44 @@ describe('Fix and run again', () => {
       json(
         plan({
           can_retry: false,
-          blockers: [
-            'The flow no longer covers the repository of the original event. Wait for a fresh event.',
-          ],
+          blockers: ['Runs are halted for this account.'],
         })
       );
     const el = await open();
-    await choose(el, 'Already fixed elsewhere');
-    await toReview(el);
-    expect(root(el).textContent).to.include('fresh event');
+    await waitUntil(() => root(el).textContent?.includes('Runs are halted'));
+    expect(root(el).textContent).to.include('Step 1');
     expect(root(el).querySelector('sl-checkbox')).to.be.null;
-    expect(button(el, 'Run again')!.hasAttribute('disabled')).to.equal(true);
+    expect(button(el, 'Continue')?.hasAttribute('disabled')).to.equal(true);
+  });
+
+  it('can drop a blocked edit and review an unchanged retry', async () => {
+    const el = await open();
+    await choose(el, 'Prompt or model');
+    reply['flows/executions/run/repair-preview'] = () =>
+      json(
+        Object.keys(posts.at(-1)!.body.changes).length
+          ? plan({
+              can_retry: false,
+              blockers: ['Repository missing.'],
+              changes: [
+                {
+                  field: 'prompt_template',
+                  label: 'Prompt',
+                  before: 'Review it',
+                  after: 'Edited',
+                },
+              ],
+            })
+          : plan()
+      );
+    await toReview(el, 'Edited');
+    await click(el, 'Run without this change');
+    await waitUntil(() => !!root(el).querySelector('sl-checkbox'));
+    expect(posts.at(-1)!.body).to.deep.equal({
+      check: 'external',
+      changes: {},
+    });
+    expect(applies()).to.be.empty;
   });
 
   it('binds the selected check and displays the reviewed destination and revision', async () => {
@@ -389,7 +418,7 @@ describe('Fix and run again', () => {
     const el = await open({ canEditRules: false });
     await choose(el, 'A rule');
     await toReview(el);
-    expect(posts[0]!.body.check).to.equal('rule');
+    expect(posts.at(-1)!.body.check).to.equal('rule');
     expect(root(el).textContent).to.include('Check PR reviewer on this run.');
     expect(root(el).textContent).to.include('example/api #7');
     expect(root(el).textContent).to.include('abcdef');
@@ -400,17 +429,17 @@ describe('Fix and run again', () => {
   });
 
   it('discards a late check when the case changes', async () => {
+    const el = await open();
     let finish!: () => void;
     reply['flows/executions/run/repair-preview'] = () =>
       new Promise((resolve) => {
         finish = () => resolve(json(plan()));
       });
-    const el = await open();
     await choose(el, 'Tracker sign-in');
     await click(el, 'Continue');
     await click(el, 'Recheck');
     await waitUntil(() => !!finish);
-    expect(posts[0]!.body.check).to.equal('signin');
+    expect(posts.at(-1)!.body.check).to.equal('signin');
     el.executionId = 'different';
     await el.updateComplete;
     finish();
@@ -521,8 +550,8 @@ describe('Fix and run again', () => {
       false
     );
     await click(el, 'Check change');
-    await waitUntil(() => posts.length === 1);
-    expect(posts[0].body.changes).to.deep.equal({ max_budget: 0.01 });
+    await waitUntil(() => posts.length === 2);
+    expect(posts.at(-1)!.body.changes).to.deep.equal({ max_budget: 0.01 });
   });
 
   it('offers another way out when the limit cannot be raised', async () => {
@@ -549,8 +578,8 @@ describe('Fix and run again', () => {
     expect(field(el).value).to.equal('200');
     expect(root(el).textContent).to.contain('already allows 200 turns');
     await click(el, 'Check change');
-    await waitUntil(() => posts.length === 1);
-    expect(posts[0].body.changes).to.deep.equal({});
+    await waitUntil(() => posts.length === 2);
+    expect(posts.at(-1)!.body.changes).to.deep.equal({});
   });
 
   it('offers no flow limit for a limit that is not on the flow', async () => {

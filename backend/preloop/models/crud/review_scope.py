@@ -11,6 +11,39 @@ from sqlalchemy.orm import Query, Session, load_only
 from preloop.models import models
 
 
+def repository_candidates(
+    db: Session, account_id: UUID, tracker_id: UUID, identifier: str, path: str
+) -> list[UUID]:
+    """Find up to two matches so callers can reject ambiguous repositories.
+
+    Args:
+        db: Request session.
+        account_id: Authorized account.
+        tracker_id: Flow's tracker.
+        identifier: Immutable provider ID, when recorded.
+        path: Full repository path, used only without an ID.
+
+    Returns:
+        Candidate project IDs before visibility and flow scope checks.
+    """
+    project, org, tracker = models.Project, models.Organization, models.Tracker
+    rows = (
+        db.query(project.id)
+        .join(org, org.id == project.organization_id)
+        .join(tracker, tracker.id == org.tracker_id)
+        .filter(
+            tracker.account_id == account_id,
+            tracker.id == tracker_id,
+            project.identifier == identifier
+            if identifier
+            else func.lower(project.slug) == path.lower(),
+        )
+        .limit(2)
+        .all()
+    )
+    return [row.id for row in rows]
+
+
 def for_projects(
     db: Session, account_id: UUID, tracker_id: UUID, project_ids: Iterable[UUID]
 ) -> list[models.ReviewScope]:

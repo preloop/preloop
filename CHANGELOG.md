@@ -827,6 +827,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Failed runs offer Run again directly, and guided fixes can find the repository for earlier CI runs.
+
 - **The classic Agents page stays fast with hundreds of agents (#3749).** Each
   **Load more agents** click froze the list and cards for longer than the last,
   about 6 seconds at 1,000 agents. The list and cards now draw only the agents
