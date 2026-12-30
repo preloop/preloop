@@ -1590,6 +1590,7 @@ export class ConsoleNavigation extends LitElement {
 /** The phone bar: Home, Inbox, Find or ask, Menu. */
 @customElement('console-bottom-bar')
 export class ConsoleBottomBar extends LitElement {
+  @property({ type: Boolean }) findOnly = false;
   @property({ attribute: false }) owner: NavEntryId | null = null;
   @property({ type: Number }) waiting = 0;
   @property({ type: Boolean }) partial = false;
@@ -1702,7 +1703,7 @@ export class ConsoleBottomBar extends LitElement {
         @click=${(e: Event) => this._emit('console-find-open', e)}
       >
         <sl-icon name="search" aria-hidden="true"></sl-icon
-        ><span>Find or ask</span>
+        ><span>${this.findOnly ? 'Find' : 'Find or ask'}</span>
       </button>
       <button
         type="button"
