@@ -16,9 +16,17 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from preloop.models.crud import crud_project, crud_tracker
+from preloop.services.project_discovery import repository_web_host
 from preloop.sync.trackers.factory import tracker_hosts_issues
 
 CODE_HOSTS = frozenset({"github", "gitlab", "bitbucket"})
+_PUBLIC_HOSTS = {
+    "github": "github.com",
+    "gitlab": "gitlab.com",
+    "bitbucket": "bitbucket.org",
+}
+# Upper bound on the projects of one issue tracker checked for a binding.
+_MAX_BINDING_PROJECTS = 1000
 
 FEEDBACK_REPOSITORY_UNAVAILABLE = "feedback_repository_unavailable"
 FEEDBACK_DOCS_URL = (
@@ -38,18 +46,25 @@ class ConfiguredRepository:
         provider: Code host name (``github``, ``gitlab`` or ``bitbucket``).
         tracker_id: Tracker that receives the repository's webhooks.
         repository: Shaped like the code host's webhook ``repository`` object.
+        hosts: Web hosts of the repository: the tracker's own, and the one in
+            the repository's synced web address when that differs.
     """
 
     provider: str
     tracker_id: str
     repository: dict[str, Any]
+    hosts: frozenset[str]
 
     def owns(self, pr_url: str) -> bool:
         """Whether ``pr_url`` is a pull request of this repository."""
         from preloop.services.jira_pr_writeback import split_pull_request_url
 
         _, path, number = split_pull_request_url(pr_url)
-        return bool(number) and path.lower() == self.repository["full_name"].lower()
+        return (
+            bool(number)
+            and path.lower() == self.repository["full_name"].lower()
+            and repository_web_host(pr_url) in self.hosts
+        )
 
 
 def _uuid(value: Any) -> str | None:
@@ -124,6 +139,11 @@ def configured_repository(db: Session, flow: Any) -> ConfiguredRepository:
         raise FeedbackRepositoryError(
             "its repository has no stored provider id; sync the tracker again"
         )
+    metadata = project.meta_data if isinstance(project.meta_data, dict) else {}
+    hosts = (
+        repository_web_host(tracker.url or _PUBLIC_HOSTS[provider]),
+        repository_web_host(metadata.get("url")),
+    )
     return ConfiguredRepository(
         provider=provider,
         tracker_id=str(tracker.id),
@@ -132,6 +152,37 @@ def configured_repository(db: Session, flow: Any) -> ConfiguredRepository:
             "uuid": identifier,
             "id": identifier,
         },
+        hosts=frozenset(host for host in hosts if host),
+    )
+
+
+def _has_repository_binding(db: Session, flow: Any, tracker_id: str | None) -> bool:
+    """Whether an issue of this flow's tracker can lead to a bound repository.
+
+    The flow's own binding applies to every issue. Otherwise one bound project
+    among those the flow listens to is enough.
+    """
+    from preloop.services.flow_feedback import bound_repository
+
+    trigger = {"tracker_id": tracker_id, "source": flow.trigger_event_source}
+    if bound_repository(db, flow, trigger) is not None:
+        return True
+    project_ids = list(getattr(flow, "trigger_project_ids", None) or [])
+    if not project_ids and tracker_id:
+        project_ids = [
+            project.id
+            for project in crud_project.get_for_tracker(
+                db,
+                tracker_id=tracker_id,
+                account_id=str(flow.account_id),
+                limit=_MAX_BINDING_PROJECTS,
+            )
+            if (project.settings or {}).get("repository_bindings")
+        ]
+    return any(
+        bound_repository(db, flow, {**trigger, "project_id": str(project_id)})
+        is not None
+        for project_id in project_ids
     )
 
 
@@ -139,9 +190,10 @@ def feedback_config_warnings(db: Session, flow: Any) -> list[dict[str, Any]]:
     """Say when enabled review feedback cannot reach a flow's pull requests.
 
     A flow triggered by a code host is bound by its events. One triggered by an
-    issue tracker or by a person, without a repository of its own, gets one from
-    its repository binding or from the run. Everything else needs the configured
-    repository.
+    issue tracker, without a repository of its own, needs a repository binding.
+    Everything else needs the configured repository. A manual flow without one
+    gets no warning: whoever starts a run can pass a code host event, which then
+    names the repository, and that is not known when the flow is saved.
 
     Args:
         db: Database session.
@@ -156,7 +208,8 @@ def feedback_config_warnings(db: Session, flow: Any) -> list[dict[str, Any]]:
     if not source or feedback_policy(flow) is None:
         return []
     kind = source
-    if tracker_id := _uuid(source):
+    tracker_id = _uuid(source)
+    if tracker_id:
         tracker = crud_tracker.get_by_id_and_account(
             db, id=tracker_id, account_id=str(flow.account_id)
         )
@@ -165,9 +218,16 @@ def feedback_config_warnings(db: Session, flow: Any) -> list[dict[str, Any]]:
         return []
     config = getattr(flow, "git_clone_config", None)
     has_repositories = isinstance(config, dict) and bool(config.get("repositories"))
-    if not has_repositories and (kind == "manual" or tracker_hosts_issues(kind)):
+    if not has_repositories and kind == "manual":
         return []
     try:
+        if not has_repositories and tracker_hosts_issues(kind):
+            if _has_repository_binding(db, flow, tracker_id):
+                return []
+            raise FeedbackRepositoryError(
+                "it has no configured repository, and neither the flow nor a "
+                "project it listens to has a working repository binding"
+            )
         configured_repository(db, flow)
     except FeedbackRepositoryError as exc:
         return [

@@ -8766,8 +8766,13 @@ trap _preloop_publication_cleanup EXIT
         - GitHub PR: payload.pull_request.head.sha
         - GitLab MR: payload.object_attributes.last_commit.id or .sha
         - GitLab MR note: payload.merge_request.last_commit.id or .sha
+
+        A review follow-up names no commit. Its payload repeats the event of
+        the first run, whose head is older than the published branch.
         """
         try:
+            if trigger_data.get("type") == "implementation_feedback":
+                return None
             payload = trigger_data.get("payload", trigger_data)
             if not isinstance(payload, dict):
                 return None

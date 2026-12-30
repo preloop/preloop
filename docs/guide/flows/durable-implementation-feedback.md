@@ -66,8 +66,10 @@ another repository is not followed. A follow-up run starts from the published
 branch and gets the first run's payload in its prompt again.
 
 With several repositories, or a repository that is not synced, follow-up cannot
-work. The saved flow then lists `feedback_repository_unavailable` in
-`config_warnings`, with the reason.
+work. The same holds for a flow on an issue tracker such as Jira that has neither
+a repository nor a working repository binding. The saved flow then lists `feedback_repository_unavailable` in
+`config_warnings`, with the reason. A manual flow without a repository gets no
+warning, because the caller can pass a code host event that names one.
 
 For an existing PR, open the finished execution that published it and choose
 **Manage PR follow-up**, then **Enable follow-up for this PR** in the dialog.

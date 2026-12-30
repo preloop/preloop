@@ -21,6 +21,7 @@ from preloop.services.flow_config_warnings import flow_config_warnings
 from preloop.services.flow_continuation_adoption import _load_source
 from preloop.services.flow_feedback import (
     _reconcile,
+    _repair_event,
     ingest_feedback,
     resolve_native_checkpoint,
 )
@@ -260,17 +261,64 @@ def test_payload_cannot_choose_the_repository_or_tracker(
     assert thread.context["original_issue"] == {}
 
 
+@pytest.mark.parametrize(
+    "pr_url",
+    [
+        "https://github.com/example/other/pull/7",
+        # The same path and number on another host.
+        "https://gitlab.com/example/shop/-/merge_requests/7",
+        "https://github.example.com/example/shop/pull/7",
+    ],
+)
 def test_a_pull_request_opened_elsewhere_is_not_bound(
-    db_session: Session, configured: SimpleNamespace
+    db_session: Session, configured: SimpleNamespace, pr_url: str
 ) -> None:
     """Its number would name another change in the configured repository."""
     execution = _execution(db_session, configured.flow)
 
-    record_opened_pr(
-        db_session, execution.id, "https://github.com/example/other/pull/7", BRANCH
-    )
+    record_opened_pr(db_session, execution.id, pr_url, BRANCH)
 
     assert _threads(db_session, configured.flow) == []
+
+
+@pytest.mark.parametrize(
+    ("tracker_type", "tracker_url", "project_url", "pr_url"),
+    [
+        ("github", "https://api.github.com", None, PR_URL),
+        ("github", None, None, PR_URL),
+        (
+            "github",
+            "https://github.example.com/api/v3",
+            None,
+            "https://github.example.com/example/shop/pull/7",
+        ),
+        # Reached on an internal name, published under the public one.
+        (
+            "gitlab",
+            "http://gitlab.internal:8080",
+            "https://gitlab.example.com/example/shop",
+            "https://gitlab.example.com/example/shop/-/merge_requests/7",
+        ),
+    ],
+)
+def test_the_web_address_of_the_tracker_or_project_is_accepted(
+    db_session: Session,
+    tracker_type: str,
+    tracker_url: str | None,
+    project_url: str | None,
+    pr_url: str,
+) -> None:
+    account = _account(db_session)
+    tracker, project = _project(db_session, account, tracker_type=tracker_type)
+    tracker.url = tracker_url
+    project.meta_data = {"url": project_url}
+    flow = _flow(db_session, account, [_entry(tracker, project)])
+    execution = _execution(db_session, flow)
+
+    record_opened_pr(db_session, execution.id, pr_url, BRANCH)
+
+    (thread,) = _threads(db_session, flow)
+    assert thread.tracker_id == tracker.id
 
 
 def test_repository_of_another_account_is_not_bound(db_session: Session) -> None:
@@ -304,7 +352,6 @@ def _feedback_warnings(db: Session, flow: models.Flow) -> list[str]:
 def test_warnings_say_when_feedback_cannot_work(db_session: Session) -> None:
     account = _account(db_session)
     tracker, project = _project(db_session, account)
-    jira, _ = _project(db_session, account, slug="SHOP", tracker_type="jira")
     azure, board = _project(db_session, account, tracker_type="azure_devops")
     one = [_entry(tracker, project)]
 
@@ -320,10 +367,43 @@ def test_warnings_say_when_feedback_cannot_work(db_session: Session) -> None:
 
     assert warned(one) == ""
     assert warned(one, source="schedule") == ""
-    # The event or the repository binding names the repository of these.
+    # The event names the repository of these.
     assert warned(one * 2, source=str(tracker.id)) == ""
-    assert warned([], source=str(jira.id)) == ""
     assert warned([], source="manual") == ""
+
+
+def test_an_issue_tracker_flow_needs_a_repository_or_a_binding(
+    db_session: Session,
+) -> None:
+    account = _account(db_session)
+    tracker, project = _project(db_session, account)
+    jira, board = _project(db_session, account, slug="SHOP", tracker_type="jira")
+    binding = {"tracker_id": str(tracker.id), "repository": "example/shop"}
+
+    def warned(**config: Any) -> str:
+        flow = _flow(
+            db_session, account, config.pop("repositories", []), source=str(jira.id)
+        )
+        flow.trigger_project_ids = config.pop("projects", None)
+        flow.git_clone_config = {**flow.git_clone_config, **config}
+        db_session.flush()
+        return " ".join(_feedback_warnings(db_session, flow))
+
+    unbound = "neither the flow nor a project it listens to"
+    assert unbound in warned()
+    assert unbound in warned(projects=[str(board.id)])
+    # A binding to a repository that is not synced cannot carry feedback.
+    assert unbound in warned(
+        repository_bindings=[{**binding, "repository": "example/gone"}]
+    )
+    assert warned(repository_bindings=[binding]) == ""
+    assert warned(repositories=[_entry(tracker, project)]) == ""
+
+    board.settings = {"repository_bindings": [binding]}
+    db_session.flush()
+    assert warned() == ""
+    assert warned(projects=[str(board.id)]) == ""
+    assert unbound in warned(projects=[str(project.id)])
 
 
 def test_no_warning_without_feedback(db_session: Session) -> None:
@@ -506,3 +586,46 @@ async def test_a_review_continues_the_published_branch(
     )
     assert _git(workspace, "rev-parse", "HEAD") == published
     assert _git(workspace, "rev-parse", "--abbrev-ref", "HEAD") == BRANCH
+
+
+def _merge_request(**attributes: Any) -> dict[str, Any]:
+    return {
+        "object_kind": "merge_request",
+        "project": {"id": 4242, "path_with_namespace": "example/shop"},
+        "object_attributes": {"iid": 3, "title": "Cart", **attributes},
+    }
+
+
+@pytest.mark.parametrize("head", [{"last_commit": {"id": "f" * 40}}, {"sha": "f" * 40}])
+def test_a_repair_of_a_merge_request_ignores_the_first_head(
+    db_session: Session, head: dict[str, Any]
+) -> None:
+    """The stored event still names the commit the first run started from."""
+    account = _account(db_session)
+    tracker, project = _project(db_session, account, tracker_type="gitlab")
+    entry = _entry(tracker, project, branch="main")
+    flow = _flow(db_session, account, [entry], source=str(tracker.id))
+    payload = _merge_request(**head)
+    execution = _execution(
+        db_session, flow, payload, source="gitlab", tracker_id=str(tracker.id)
+    )
+    record_opened_pr(
+        db_session,
+        execution.id,
+        "https://gitlab.com/example/shop/-/merge_requests/7",
+        BRANCH,
+    )
+    (thread,) = _threads(db_session, flow)
+    agent = CodexAgent({})
+    # The event itself does check out its commit.
+    first = execution.trigger_event_details
+    assert agent._extract_commit_sha_from_trigger(first) == "f" * 40
+
+    repair = _repair_event(thread, execution, FeedbackState("head"), [])
+
+    assert repair["payload"]["object_attributes"] == payload["object_attributes"]
+    assert agent._extract_commit_sha_from_trigger(repair) is None
+    source = agent._repository_source_branch(
+        entry, 0, None, repair, only_repository=True
+    )
+    assert source == BRANCH
