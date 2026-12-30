@@ -2893,6 +2893,53 @@ describe('FlowView flow editors', () => {
     return () => saved;
   }
 
+  it('reviews and saves only the edited spend limit on a GitLab flow', async () => {
+    const flow = {
+      ...tracked,
+      max_budget: 50,
+      agent_config: { limits: { max_usd: 50, max_turns: 20 } },
+    };
+    const previews: unknown[] = [];
+    const writes: unknown[] = [];
+    fetch = stubApi({
+      flow,
+      trackers: [gitlab],
+      preview: (init) => {
+        previews.push(JSON.parse(String(init.body)).changes);
+        return json({
+          ...REVIEW,
+          changes: [
+            { field: 'max_budget', before: 50, after: 0.7, kind: 'changed' },
+          ],
+        });
+      },
+      save: (init) => {
+        writes.push(JSON.parse(String(init.body)));
+        return json({ ...flow, max_budget: 0.7, revision: 5 });
+      },
+    });
+    const el = await mount('?edit=true');
+    const form = await classicForm(el);
+    change(form, '[data-field=max_budget]', '0.70');
+    await form.updateComplete;
+    q(form, 'sl-button[type=submit]')!.click();
+    await waitUntil(
+      () =>
+        !!q(el, 'flow-edit-review')?.shadowRoot?.querySelector(
+          '[data-testid=edit-changes]'
+        )
+    );
+    expect(text(q(q(el, 'flow-edit-review')!, '[data-testid=edit-changes]')))
+      .contains('Spend limit')
+      .and.contains('0.7');
+    expect(writes).empty;
+    q(el, '[data-testid=edit-save]')!.click();
+    await waitUntil(() => !!q(el, '[data-edit-step="3"]'));
+    const draft = { max_budget: 0.7 };
+    expect(previews).deep.equal([draft, draft]);
+    expect(writes).deep.equal([draft]);
+  });
+
   it('omits untouched checkout defaults, keeps Access out of Edit and blocks a no-op', async () => {
     let sent: Record<string, unknown> = {};
     fetch = stubApi({

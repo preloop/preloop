@@ -7698,6 +7698,11 @@ def preview_flow_edit(
         if k in body.changes.model_fields_set
         or k in {"trigger_event_types", "schedule_config"}
     }
+    # FlowUpdate excludes the public limit fields from serialization. Keep
+    # explicit edits (including clears) without treating the merged config
+    # as a replacement supplied by the editor.
+    for field in FLOW_LIMIT_FIELDS.keys() & body.changes.model_fields_set:
+        sent[field] = getattr(draft, field)
     review = review_edit(
         db,
         account_id=current_user.account_id,
