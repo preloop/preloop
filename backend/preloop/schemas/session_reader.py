@@ -147,6 +147,12 @@ class SessionRow(BaseModel):
     execution_id: UUID | None = None
     flow_id: UUID | None = None
     title: str
+    owner_name: str | None = None
+    controller_name: str | None = None
+    machine: str | None = None
+    same_owner_as_parent: bool = False
+    same_controller_as_parent: bool = False
+    same_machine_as_parent: bool = False
     display_title: str
     terminal_location: TabLabel | None = None
     source: str

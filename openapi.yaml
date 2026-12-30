@@ -64742,6 +64742,33 @@ components:
         title:
           type: string
           title: Title
+        owner_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Owner Name
+        controller_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Controller Name
+        machine:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Machine
+        same_owner_as_parent:
+          type: boolean
+          title: Same Owner As Parent
+          default: false
+        same_controller_as_parent:
+          type: boolean
+          title: Same Controller As Parent
+          default: false
+        same_machine_as_parent:
+          type: boolean
+          title: Same Machine As Parent
+          default: false
         display_title:
           type: string
           title: Display Title
@@ -117513,6 +117540,33 @@ components:
         title:
           type: string
           title: Title
+        owner_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Owner Name
+        controller_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Controller Name
+        machine:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Machine
+        same_owner_as_parent:
+          type: boolean
+          title: Same Owner As Parent
+          default: false
+        same_controller_as_parent:
+          type: boolean
+          title: Same Controller As Parent
+          default: false
+        same_machine_as_parent:
+          type: boolean
+          title: Same Machine As Parent
+          default: false
         display_title:
           type: string
           title: Display Title

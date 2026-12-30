@@ -21,6 +21,7 @@ from preloop.models.crud.work_case import SessionUsageTotals
 from preloop.plugins.account_hooks import (
     VISIBLE_FLOW,
     VISIBLE_MANAGED_AGENT,
+    VISIBLE_RUNNER,
     AuthorizationContext,
     authorize,
     filter_viewable,
@@ -47,6 +48,7 @@ from preloop.services.agent_control_dispatch import (
 )
 from preloop.services.agent_control_presence import control_heartbeat_is_fresh
 from preloop.services.member_scope import own_work_user_id
+from preloop.services.runner_service import derive_execution_runner
 from preloop.services.runtime_session_visibility import can_search_session_content
 from preloop.utils.permissions import ensure_permission_in_oss, user_holds_permission
 from sqlalchemy.orm import Session
@@ -180,6 +182,98 @@ def _control(row: Any, facts: dict[str, Any], scope: ReaderScope) -> SessionCont
     return control
 
 
+def _label(value: str | None) -> str | None:
+    """Keep email addresses and terminal control characters out of labels."""
+    clean = re.sub(
+        r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", "", value or ""
+    ).strip()
+    return clean if clean and "@" not in clean and clean != "unknown-host" else None
+
+
+def _add_labels(
+    db: Session,
+    user: models.User,
+    scope: ReaderScope,
+    rows: list[Any],
+    facts: dict[str, dict[str, Any]],
+) -> None:
+    """Resolve names after pagination so permissions cannot change counts."""
+    if not rows:
+        return
+    context = AuthorizationContext(account_id=scope.account, db=db, user=user)
+
+    def may(permission: str) -> bool:
+        """Apply both the role grant and the account policy."""
+        return (
+            user_holds_permission(db, user, permission)
+            and authorize(context, permission).allowed
+        )
+
+    targets = {row.id: row for row in rows}
+    for fact in facts.values():
+        if parent := fact.get("parent"):
+            targets.setdefault(parent.id, parent)
+    agents = may("view_agents")
+    results = session_collection.session_labels(
+        db,
+        scope,
+        list(targets.values()),
+        members=may("view_users"),
+        agents=agents,
+        desktops=agents
+        and scope.control
+        and authorize(context, "control_managed_agent").allowed,
+        flows=may("view_flows"),
+    )
+    candidates = {
+        r.visible_runner.id: r.visible_runner for r in results if r.visible_runner
+    }
+    runners = {
+        r.id: _label(r.name)
+        for r in filter_viewable(db, user, VISIBLE_RUNNER, list(candidates.values()))
+    }
+    machines: dict[str, str | None] = {}
+    for r in results:
+        row = targets[r.key]
+        place = None
+        if row.conversation_id or row.source == "flow_execution":
+            if r.flow_id and (scope.flow_ids is None or r.flow_id in scope.flow_ids):
+                assignment = derive_execution_runner(
+                    runner_id=r.runner_id,
+                    agent_session_reference=r.agent_session_reference,
+                )
+                if assignment["kind"] == "hosted":
+                    place = assignment["name"]
+                elif assignment["kind"] == "private":
+                    place = runners.get(assignment["id"])
+        elif agents:
+            place = _label(r.worker) or _label(r.desktop) or _label(row.enrolled)
+        machines[r.key] = place
+    by_id = {r.key: r for r in results}
+    for row in rows:
+        r = by_id[row.id]
+        fact = facts[row.target]
+        parent = fact.get("parent")
+        owner = "You" if row.owner else _label(r.owner)
+        controller = "You" if row.holder == scope.user else _label(r.holder)
+        fact["labels"] = dict(
+            owner_name=owner,
+            controller_name=controller,
+            machine=machines[row.id],
+            same_owner_as_parent=bool(
+                parent and owner and row.owner_id == parent.owner_id
+            ),
+            same_controller_as_parent=bool(
+                parent
+                and (controller if row.holder else owner)
+                and (row.holder or row.owner_id) == (parent.holder or parent.owner_id)
+            ),
+            same_machine_as_parent=bool(
+                parent and machines[row.id] == machines[parent.id]
+            ),
+        )
+
+
 def _project(
     row: Any, facts: dict[str, Any], scope: ReaderScope, now: datetime
 ) -> SessionRow:
@@ -197,6 +291,7 @@ def _project(
     started = _utc(row.started)
     until = _utc(row.ended or row.activity) if row.state != "live" else now
     return SessionRow(
+        **facts.get("labels", {}),
         id=row.id,
         runtime_session_id=row.runtime_id,
         conversation_id=row.conversation_id,
@@ -320,6 +415,7 @@ def _read_page(
         and request.include_snippet_text
         and not names_only,
     )
+    _add_labels(db, user, scope, rows, facts)
     page = SessionPage(
         cost_withheld=not scope.costs,
         items=[_project(row, facts[row.target], scope, now) for row in rows],

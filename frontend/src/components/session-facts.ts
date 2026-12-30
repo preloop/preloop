@@ -6,6 +6,7 @@ import type {
   SessionSearchSnippet,
 } from '../types';
 import type { SessionRow } from '../session-reader-api';
+import { sessionOwner } from '../utils/session-labels';
 import { sessionTitle } from '../utils/session-title';
 import {
   sessionCaseHref,
@@ -43,7 +44,19 @@ export function sessionFacts(
     ['Last exchange', formatAbsoluteTime(row.last_exchange_at) || 'Unreported'],
     ['Requests', row.request_count],
     ['Cost', permitted ? sessionPrice(row) : null],
-    ['Owner', c.owner ? 'You' : 'Another member or unassigned'],
+    ['Owner', row.same_owner_as_parent ? null : sessionOwner(row)],
+    [
+      'In control',
+      row.same_controller_as_parent || row.controller_name === sessionOwner(row)
+        ? null
+        : row.controller_name,
+    ],
+    [
+      row.conversation_id || row.source === 'flow_execution'
+        ? 'Runner'
+        : 'Machine',
+      row.same_machine_as_parent ? null : row.machine || 'Not reported',
+    ],
     ['Queued prompts', c.queued_prompts],
     [
       'Delivery',

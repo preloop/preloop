@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Sessions show who has control and which machine or runner the session uses.
+
 - **An unanswered question can end with a default.** An agent can pass
   `default_option` to `ask_user`: the option it goes ahead with when nobody
   answers within `timeout_seconds`. The console, email, push and chat messages

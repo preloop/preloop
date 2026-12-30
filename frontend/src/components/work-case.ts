@@ -86,6 +86,7 @@ export class WorkCase extends LitElement {
   @property() chip = '';
   @property() chipTone: ChipTone = '';
   @property({ attribute: false }) facts: string[] = [];
+  @property({ attribute: false }) condensedFact = '';
   /** Why it failed or stopped. The chain that says so is further down. */
   @property() cause = '';
   /** What the state means for the person, under the heading at every width. */
@@ -256,6 +257,10 @@ export class WorkCase extends LitElement {
       }
       .no-access-link {
         color: var(--console-link-color);
+      }
+      .facts > span,
+      .condensed-fact {
+        overflow-wrap: anywhere;
       }
       .facts {
         display: flex;
@@ -925,6 +930,13 @@ export class WorkCase extends LitElement {
           </div>
           ${below ? nothing : actions}
         </header>
+        ${
+          this.condensed && this.condensedFact
+            ? html`<div class="facts condensed-fact">
+                ${this.condensedFact}
+              </div>`
+            : nothing
+        }
         ${this.renderTabs()}
       </div>
       ${

@@ -1012,6 +1012,7 @@ describe('session-case-view', () => {
   });
 
   it('arrives on a phone with the task, the state and the way to the rest', async () => {
+    summary = () => json(row({ machine: 'workstation' }));
     await setViewport({ width: 390, height: 844 });
     const el = await mount();
     const root = frame(el)!.shadowRoot!;
@@ -1020,6 +1021,10 @@ describe('session-case-view', () => {
       root.querySelector(selector)?.checkVisibility() ?? false;
     expect(visible('h1')).to.equal(true);
     expect(visible('.facts sl-badge')).to.equal(true);
+    expect(visible('.condensed-fact')).to.equal(true);
+    expect(root.querySelector('.condensed-fact')!.textContent).to.equal(
+      'You · workstation'
+    );
     expect(visible('.details-toggle')).to.equal(true);
     expect(visible('.page-tabs')).to.equal(true);
     expect(visible('.page-crumb')).to.equal(false);
