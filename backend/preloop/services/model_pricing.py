@@ -500,6 +500,25 @@ def _estimate_litellm_cost(
             usage_details=usage_details,
             observed_at=observed_at,
         )
+    # A stream ending without provider usage can leave a zero-filled Chat
+    # or Responses envelope alongside locally estimated counts. LiteLLM
+    # prices that envelope at zero. Use the scalar counts for these rows,
+    # including when repricing, without discarding real cache usage.
+    if (
+        usage_details
+        and usage_details.get("total_tokens") == 0
+        and not any(
+            usage_details.get(key)
+            for key in (
+                "prompt_tokens",
+                "completion_tokens",
+                "input_tokens",
+                "output_tokens",
+            )
+        )
+        and not any(extract_token_details(usage_details).values())
+    ):
+        usage_details = None
     for candidate in _iter_litellm_model_candidates(ai_model):
         if usage_details:
             try:

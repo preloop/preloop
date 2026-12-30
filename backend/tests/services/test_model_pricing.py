@@ -1430,3 +1430,34 @@ def test_cached_price_inheritance(cached_rate: float | None, expected: float) ->
         )
         == expected
     )
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens_details": {"reasoning_tokens": 0},
+        },
+    ],
+)
+def test_catalog_prices_estimated_stream_tokens(usage: dict[str, Any]) -> None:
+    """Zero-filled stream usage must not erase a local token estimate."""
+    load_catalog(force=True)
+    model = AIModel(
+        provider_name="bedrock",
+        model_identifier="eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+    )
+    estimate = estimate_ai_model_usage_cost_detailed(
+        model,
+        prompt_tokens=10_000,
+        completion_tokens=100,
+        total_tokens=10_100,
+        usage_details=usage,
+    )
+    assert estimate.source == "catalog"
+    assert estimate.cost == pytest.approx(0.01155)
