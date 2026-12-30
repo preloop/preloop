@@ -316,6 +316,14 @@ describe('Home Briefing sections', () => {
     expect(Boolean(button('compliance'))).to.equal(false);
     expect(Boolean(row('compliance').querySelector('.mark'))).to.equal(false);
     // See cause opens the row where it stands, for this visit only.
+    const figures = row('activity').querySelector('.figure')!.textContent!;
+    expect(figures).to.include('3 calls');
+    expect(figures).to.include('100 model requests');
+    expect(
+      row('activity')
+        .querySelector('.sentence')!
+        .textContent!.match(/60 requests failed/g)
+    ).to.have.length(1);
     expect(button('gateway')).not.to.exist;
     button('activity')!.click();
     await waitUntil(

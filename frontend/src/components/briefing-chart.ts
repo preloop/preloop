@@ -7,6 +7,7 @@ export interface Lane {
   name: string;
   values: Values;
   danger?: boolean;
+  strip?: boolean;
   partial?: Values;
   failures?: Values;
   format?: (value: number) => string;
@@ -26,6 +27,7 @@ export function failureLanes(
         n && failed[i] != null ? failed[i]! / n : null
       ),
       danger: true,
+      strip: true,
       format: (n) =>
         n.toLocaleString(undefined, {
           style: 'percent',
@@ -41,7 +43,8 @@ export function briefingChart(
   data: BriefingSection<object, object>,
   lanes: Lane[],
   label: string,
-  key = ''
+  key = '',
+  extra: Lane[] = []
 ) {
   const count = lanes[0]?.values.length;
   if (!count) return nothing;
@@ -58,7 +61,7 @@ export function briefingChart(
       data.buckets[i]
         ? date.format(new Date(data.buckets[i])) + ' UTC'
         : String(i + 1),
-      ...lanes.map(
+      ...[...lanes, ...extra].map(
         (l) =>
           l.name +
           ' ' +
@@ -101,7 +104,7 @@ export function briefingChart(
             preserveAspectRatio="none"
             role="img"
             aria-label=${lanes.length === 1 ? label : l.name}
-            class=${l.danger ? 'danger' : ''}
+            class=${l.strip ? 'danger strip' : l.danger ? 'danger' : ''}
           >
             ${l.values.map((n, i) => {
               if (n == null) return nothing;
@@ -162,6 +165,9 @@ export const chartStyles = css`
     color: var(--sl-color-primary-500);
     fill: currentColor;
     border-bottom: 1px solid var(--sl-color-neutral-300);
+  }
+  .plot svg.strip {
+    height: 22px;
   }
   .plot svg.danger {
     color: var(--sl-color-danger-500);

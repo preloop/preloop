@@ -363,6 +363,7 @@ export class BriefingUsage extends LitElement {
               </p>`
             : nothing
         }
+        ${!budgets.length && data.coverage.budgets !== 'unavailable' ? html`<p class="note">No account limit.</p>` : nothing}
       </div>
       <div>
         ${
@@ -404,9 +405,7 @@ export class BriefingUsage extends LitElement {
                       </p>`
                     : nothing
                 }`
-            : data.coverage.budgets === 'unavailable'
-              ? nothing
-              : html`<p class="note">No account limit.</p>`
+            : nothing
         }
         <div class="bar foot">
           ${d.scoped_budgets ? html`<span class="meta">${plural(d.scoped_budgets, 'scoped budget')}</span>` : nothing}

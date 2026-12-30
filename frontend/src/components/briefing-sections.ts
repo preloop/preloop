@@ -839,11 +839,16 @@ export class BriefingSections extends LitElement {
           headline: read.visible
             ? feed.headline
             : plural(model.requests, 'request'),
+          sub: read.visible
+            ? plural(model.requests, 'model request')
+            : undefined,
           sentence: [
             feed.action ? feed.sentence : '',
             model.failed
               ? summary.sentence
-              : plural(model.requests, 'model request') + '.',
+              : feed.action
+                ? ''
+                : 'No model requests failed.',
           ]
             .join(' ')
             .trim(),

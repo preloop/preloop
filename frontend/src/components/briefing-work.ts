@@ -594,6 +594,24 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
     // Activity only (Delivery keeps its own rhythm): room between the
     // filters, the histogram and the feed, and readable row height.
     css`
+      @container (width > 48rem) {
+        .chart-grid {
+          grid-template-rows: auto 1fr;
+          row-gap: var(--sl-spacing-small);
+        }
+        .chart-grid > figure {
+          grid-area: 1 / 2 / 3 / 3;
+        }
+        .events {
+          grid-area: 2 / 1;
+          min-width: 0;
+        }
+      }
+      @container (max-width: 48rem) {
+        .chart-grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
       .bar {
         margin-bottom: var(--sl-spacing-medium);
       }
@@ -938,6 +956,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
     const model = this.gateway?.details.planes?.model;
     const tool = this.gateway?.details.planes?.tool;
     const series: Lane[] = [];
+    const extra: Lane[] = [];
     // Rolling windows start a few milliseconds apart. Compare UTC buckets,
     // including the partial first bucket, rather than request timestamps.
     const precision = { month: 7, day: 10, hour: 13 }[granularity(read.range)];
@@ -982,7 +1001,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
         if (!counts?.calls && histogram.total && this.kind !== 'session')
           series.push({ name: 'Cases', values: histogram.total });
         if (histogram.failed_runs?.some((n) => n))
-          series.push({
+          extra.push({
             name: 'Failed runs',
             values: histogram.failed_runs,
             danger: true,
@@ -997,171 +1016,171 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
         : undefined;
     const list = !digest || this.every;
     return html`<div class="chart-grid">
-        <div>
-          <div class="bar">
-            <select
-              aria-label="Show"
-              .value=${this.filter}
-              @change=${(e: Event) => {
-                this.filter = (e.target as HTMLSelectElement).value as
-                  'all' | 'work' | 'errors';
-                void this.reread();
-              }}
-            >
-              <option value="all" ?selected=${this.filter === 'all'}>
-                All
-              </option>
-              <option value="errors" ?selected=${this.filter === 'errors'}>
-                Errors
-              </option>
-              <option value="work" ?selected=${this.filter === 'work'}>
-                Work
-              </option>
-            </select>
-            <select
-              aria-label="Kind"
-              .value=${this.kind}
-              @change=${(e: Event) => {
-                this.kind = (e.target as HTMLSelectElement).value;
-                void this.reread();
-              }}
-            >
-              ${KIND_OPTIONS.map(
-                ([value, label]) =>
-                  html`<option value=${value} ?selected=${value === this.kind}>
-                    ${label}
-                  </option>`
-              )}
-            </select>
+      <div>
+        <div class="bar">
+          <select
+            aria-label="Show"
+            .value=${this.filter}
+            @change=${(e: Event) => {
+              this.filter = (e.target as HTMLSelectElement).value as
+                'all' | 'work' | 'errors';
+              void this.reread();
+            }}
+          >
+            <option value="all" ?selected=${this.filter === 'all'}>All</option>
+            <option value="errors" ?selected=${this.filter === 'errors'}>
+              Errors
+            </option>
+            <option value="work" ?selected=${this.filter === 'work'}>
+              Work
+            </option>
+          </select>
+          <select
+            aria-label="Kind"
+            .value=${this.kind}
+            @change=${(e: Event) => {
+              this.kind = (e.target as HTMLSelectElement).value;
+              void this.reread();
+            }}
+          >
+            ${KIND_OPTIONS.map(
+              ([value, label]) =>
+                html`<option value=${value} ?selected=${value === this.kind}>
+                  ${label}
+                </option>`
+            )}
+          </select>
+          ${
+            this.agents.size || this.agentCount || this.agent
+              ? html`<select
+                  aria-label="Agent"
+                  .value=${this.agent}
+                  aria-busy=${this.loadingAgents}
+                  @change=${this.chooseAgent}
+                >
+                  <option value="" ?selected=${!this.agent}>All agents</option>
+                  ${[...this.agents].map(
+                    ([id, name]) =>
+                      html`<option value=${id} ?selected=${id === this.agent}>
+                        ${name}
+                      </option>`
+                  )}
+                  ${this.agentTrail.length ? html`<option value=":previous">Previous agents…</option>` : nothing}
+                  ${this.directory?.next_cursor || (!this.directory && this.agentCount > this.agents.size) ? html`<option value=":more">Browse more agents…</option>` : nothing}
+                </select>`
+              : nothing
+          }
+          ${this.filtering ? pinControl('activity', { ...this.filters, range: this.range }) : nothing}
+          ${this.loadingAgents ? html`<span role="status">Loading agents…</span>` : this.agentError ? html`<button class="link" @click=${() => this.browseAgents([])}>Retry agents</button>` : nothing}
+          <span class="meta">
             ${
-              this.agents.size || this.agentCount || this.agent
-                ? html`<select
-                    aria-label="Agent"
-                    .value=${this.agent}
-                    aria-busy=${this.loadingAgents}
-                    @change=${this.chooseAgent}
-                  >
-                    <option value="" ?selected=${!this.agent}>
-                      All agents
-                    </option>
-                    ${[...this.agents].map(
-                      ([id, name]) =>
-                        html`<option value=${id} ?selected=${id === this.agent}>
-                          ${name}
-                        </option>`
-                    )}
-                    ${this.agentTrail.length ? html`<option value=":previous">Previous agents…</option>` : nothing}
-                    ${this.directory?.next_cursor || (!this.directory && this.agentCount > this.agents.size) ? html`<option value=":more">Browse more agents…</option>` : nothing}
-                  </select>`
+              counts
+                ? html`${this.filtering && counts.total != null ? plural(counts.total, 'event') + ' · ' : ''}${plural(counts.calls, 'call')}
+                  · ${errorText(counts)} · ${formatCount(counts.work)} work`
                 : nothing
             }
-            ${this.filtering ? pinControl('activity', { ...this.filters, range: this.range }) : nothing}
-            ${this.loadingAgents ? html`<span role="status">Loading agents…</span>` : this.agentError ? html`<button class="link" @click=${() => this.browseAgents([])}>Retry agents</button>` : nothing}
-            <span class="meta">
-              ${
-                counts
-                  ? html`${this.filtering && counts.total != null ? plural(counts.total, 'event') + ' · ' : ''}${plural(counts.calls, 'call')}
-                    · ${errorText(counts)} · ${formatCount(counts.work)} work`
-                  : nothing
-              }
-              ·
-              ${RANGE_LABEL[read.range]}${
-                read.details.personal ? ' · Only your activity' : ''
-              }</span
-            >
-          </div>
-          ${tool && (this.filtering || read.details.personal || tool.failed !== counts?.errors || tool.requests !== counts?.calls) ? html`<p class="meta">Account · ${plural(tool.requests, 'tool call')} · ${plural(tool.failed, 'failure')}</p>` : nothing}
-          ${model ? html`<p class="meta">Account · ${plural(model.requests, 'model request')} · ${plural(model.failed, 'failure')}${model.rate_limited ? html` · ${plural(model.rate_limited, 'rate-limited request')}` : nothing}</p>` : nothing}
-          ${this.gateway && model?.failures?.length ? html`<briefing-gateway traffic .data=${this.gateway}></briefing-gateway>` : nothing}
+            ·
+            ${RANGE_LABEL[read.range]}${
+              read.details.personal ? ' · Only your activity' : ''
+            }</span
+          >
         </div>
-        ${briefingChart(read, series, 'Activity per ' + granularity(read.range), 'Blank means not measured.')}
+        ${tool && (this.filtering || read.details.personal || tool.failed !== counts?.errors || tool.requests !== counts?.calls) ? html`<p class="meta">Account · ${plural(tool.requests, 'tool call')} · ${plural(tool.failed, 'failure')}</p>` : nothing}
+        ${model ? html`<p class="meta">Account · ${plural(model.requests, 'model request')} · ${plural(model.failed, 'failure')}${model.rate_limited ? html` · ${plural(model.rate_limited, 'rate-limited request')}` : nothing}</p>` : nothing}
+        ${this.gateway && model?.failures?.length ? html`<briefing-gateway traffic .data=${this.gateway}></briefing-gateway>` : nothing}
       </div>
-      <div class=${this.loading ? 'busy' : ''} aria-busy=${this.loading}>
-        ${
-          this.failedRead
-            ? html`<p class="error" role="alert">
-                This list could not load.
-                <button class="link" @click=${() => this.retry()}>Retry</button>
-              </p>`
-            : nothing
-        }
-        ${digest ? this.digest(read, digest) : nothing}
-        ${
-          !list
-            ? nothing
-            : shown.length
-              ? html`<ul class="feed all">
-                  ${repeat(
-                    shown,
-                    (item) => item.kind + ':' + item.id,
-                    (item) => this.row(item, read)
-                  )}
-                </ul>`
-              : this.failedRead
-                ? nothing
-                : this.loading
-                  ? html`<p class="note" role="status">Loading activity…</p>`
-                  : html`<p class="note">
-                      Nothing matches these filters ${inRange(read.range)}.
-                      ${
-                        this.filtering
-                          ? html`<button
-                              class="link"
-                              @click=${() => {
-                                this.filter = 'all';
-                                this.kind = '';
-                                this.agent = '';
-                                void this.reread();
-                              }}
-                            >
-                              Clear filters
-                            </button>`
-                          : nothing
-                      }
-                    </p>`
-        }
-      </div>
-      <div class="bar" style="margin: var(--sl-spacing-small) 0 0">
-        <span class="meta">
+      ${briefingChart(read, series, 'Activity per ' + granularity(read.range), 'Blank means not measured.', extra)}
+      <div class="events">
+        <div class=${this.loading ? 'busy' : ''} aria-busy=${this.loading}>
           ${
-            list && read.coverage.fold_capped
-              ? 'Folded counts stop at 500 events. '
+            this.failedRead
+              ? html`<p class="error" role="alert">
+                  This list could not load.
+                  <button class="link" @click=${() => this.retry()}>
+                    Retry
+                  </button>
+                </p>`
               : nothing
-          }${
-            record?.decided != null && record.sessions != null
-              ? html`${this.totals && record.total != null ? html`${plural(record.total, 'event')} · ` : nothing}${plural(record.decided, 'decision')}
-                ·
-                ${plural(record.sessions, 'session')}${audit && record.audit != null ? ' · ' + plural(record.audit, 'audit event') : ''}${this.totals ? html` · as of ${new Date(this.totals.until).toLocaleString()}` : nothing}`
-              : !list
-                ? digest
-                  ? `From the newest ${plural(digest.events, 'event')}.`
-                  : nothing
-                : this.current?.details.totals_deferred
-                  ? html`${this.totalsError ? html`<span role="alert">Could not load event totals.</span>` : nothing}
-                      <button
-                        class="link"
-                        ?disabled=${this.loading || !!this.totalsRequest}
-                        @click=${this.showTotals}
-                      >
-                        ${this.totalsRequest ? 'Counting…' : 'Count decisions, sessions and audit events'}
-                      </button>`
-                  : 'Decided approvals, sessions and audit events stay in the record.'
           }
-        </span>
-        <span class="end">
-          ${list ? this.navigation() : nothing}
+          ${digest ? this.digest(read, digest) : nothing}
           ${
-            audit
-              ? html`<a
-                  href=${auditHref({ since: read.since, until: read.until })}
-                  >Open audit log</a
-                >`
-              : available('sessions', 'sessions')
-                ? html`<a href="/console/sessions">Open sessions</a>`
-                : nothing
+            !list
+              ? nothing
+              : shown.length
+                ? html`<ul class="feed all">
+                    ${repeat(
+                      shown,
+                      (item) => item.kind + ':' + item.id,
+                      (item) => this.row(item, read)
+                    )}
+                  </ul>`
+                : this.failedRead
+                  ? nothing
+                  : this.loading
+                    ? html`<p class="note" role="status">Loading activity…</p>`
+                    : html`<p class="note">
+                        Nothing matches these filters ${inRange(read.range)}.
+                        ${
+                          this.filtering
+                            ? html`<button
+                                class="link"
+                                @click=${() => {
+                                  this.filter = 'all';
+                                  this.kind = '';
+                                  this.agent = '';
+                                  void this.reread();
+                                }}
+                              >
+                                Clear filters
+                              </button>`
+                            : nothing
+                        }
+                      </p>`
           }
-        </span>
-      </div>`;
+        </div>
+        <div class="bar" style="margin: var(--sl-spacing-small) 0 0">
+          <span class="meta">
+            ${
+              list && read.coverage.fold_capped
+                ? 'Folded counts stop at 500 events. '
+                : nothing
+            }${
+              record?.decided != null && record.sessions != null
+                ? html`${this.totals && record.total != null ? html`${plural(record.total, 'event')} · ` : nothing}${plural(record.decided, 'decision')}
+                  ·
+                  ${plural(record.sessions, 'session')}${audit && record.audit != null ? ' · ' + plural(record.audit, 'audit event') : ''}${this.totals ? html` · as of ${new Date(this.totals.until).toLocaleString()}` : nothing}`
+                : !list
+                  ? digest
+                    ? `From the newest ${plural(digest.events, 'event')}.`
+                    : nothing
+                  : this.current?.details.totals_deferred
+                    ? html`${this.totalsError ? html`<span role="alert">Could not load event totals.</span>` : nothing}
+                        <button
+                          class="link"
+                          ?disabled=${this.loading || !!this.totalsRequest}
+                          @click=${this.showTotals}
+                        >
+                          ${this.totalsRequest ? 'Counting…' : 'Count decisions, sessions and audit events'}
+                        </button>`
+                    : 'Decided approvals, sessions and audit events stay in the record.'
+            }
+          </span>
+          <span class="end">
+            ${list ? this.navigation() : nothing}
+            ${
+              audit
+                ? html`<a
+                    href=${auditHref({ since: read.since, until: read.until })}
+                    >Open audit log</a
+                  >`
+                : available('sessions', 'sessions')
+                  ? html`<a href="/console/sessions">Open sessions</a>`
+                  : nothing
+            }
+          </span>
+        </div>
+      </div>
+    </div>`;
   }
 }
 

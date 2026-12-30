@@ -189,12 +189,13 @@ describe('Home Activity and Delivery bodies', () => {
     };
     const data = activity([], {
       details: {
-        counts: { calls: 10, errors: 1, work: 0 },
+        counts: { calls: 10, errors: 1, work: 0, failed_runs: 2 },
         histogram: {
           calls: [2, 8],
           errors: [1, 0],
           work: [0, 0],
           sessions: [null, 0],
+          failed_runs: [2, 0],
         },
       },
     });
@@ -206,7 +207,24 @@ describe('Home Activity and Delivery bodies', () => {
     );
     const root = el.shadowRoot!;
     const slider = root.querySelector('input[type=range]') as HTMLInputElement;
-    expect(root.querySelectorAll('svg.danger')).to.have.length(2);
+    expect(root.querySelectorAll('figure svg:not(.strip)')).to.have.length(3);
+    const strips = root.querySelectorAll('svg.danger.strip');
+    expect(strips).to.have.length(2);
+    for (const strip of strips)
+      expect(strip.getBoundingClientRect().height).to.be.within(20, 24);
+    el.style.cssText = 'display:block;width:1100px';
+    const events = root.querySelector('.events')!;
+    const chart = root.querySelector('figure')!;
+    expect(events.getBoundingClientRect().right).to.be.at.most(
+      chart.getBoundingClientRect().left
+    );
+    expect(events.getBoundingClientRect().top).to.be.below(
+      chart.getBoundingClientRect().bottom
+    );
+    el.style.width = '390px';
+    expect(events.getBoundingClientRect().top).to.be.at.least(
+      chart.getBoundingClientRect().bottom
+    );
     expect(slider.getAttribute('aria-valuetext')).to.include('Sessions 0');
     slider.focus();
     slider.value = '0';
@@ -215,6 +233,7 @@ describe('Home Activity and Delivery bodies', () => {
     expect(reading).to.include('Model requests 60 · Failed 1');
     expect(reading).to.include('Tool call failure rate 50%');
     expect(reading).to.include('Sessions Not measured');
+    expect(reading).to.include('Failed runs 2');
     expect(root.querySelector('output')!.textContent).to.equal(reading);
     expect(
       root.querySelector('rect')!.getBoundingClientRect().width

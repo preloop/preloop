@@ -54,6 +54,12 @@ describe('Home Usage and Gateway bodies', () => {
     const el = await fixture<BriefingUsage>(
       html`<briefing-usage .data=${usage({ current: facts })}></briefing-usage>`
     );
+    expect(
+      el.shadowRoot!.querySelector('.grid > :first-child')!.textContent
+    ).to.contain('No account limit.');
+    expect(
+      el.shadowRoot!.querySelector('.grid > :last-child')!.textContent
+    ).not.to.contain('No account limit.');
     const select = el.shadowRoot!.querySelector<HTMLSelectElement>(
       'select[aria-label="Unit"]'
     )!;
