@@ -442,9 +442,14 @@ async def hydrate_host_exec_job(db: Session, job: Dict[str, Any]) -> Dict[str, A
     from preloop.services.read_only_review import HOST_READ_ONLY_LEASE_KEY
     from preloop.services.repository_binding import RepositoryBindingError
 
-    execution, flow, hydrated, publishes, continuation, read_only = (
-        await run_db_off_loop(partial(_prepare_host_lease, db, job), session=db)
-    )
+    (
+        execution,
+        flow,
+        hydrated,
+        publishes,
+        continuation,
+        read_only,
+    ) = await run_db_off_loop(partial(_prepare_host_lease, db, job), session=db)
 
     clone = flow.git_clone_config
     if isinstance(clone, dict) and clone.get("enabled"):
