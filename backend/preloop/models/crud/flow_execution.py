@@ -1695,6 +1695,26 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         # so it does not stay RESUMING after the child is terminal.
         terminal_status = update_data.get("status")
         if terminal_status in self.PARK_PARENT_CLOSE_STATUSES:
+            # Alert only once the decision links and report are durable together.
+            result = update_data.get("result")
+            if isinstance(result, dict) and (
+                result.get("follow_ups") or result.get("reopen_requests")
+            ):
+                from .notification_delivery import publish
+
+                flow = db.get(Flow, db_obj.flow_id)
+                if (
+                    flow
+                    and (flow.agent_config or {}).get("report_kind")
+                    == "delivery_report"
+                ):
+                    publish(
+                        db,
+                        flow.account_id,
+                        f"delivery_report:{db_obj.id}",
+                        "report_review",
+                        phase=str(db_obj.id),
+                    )
             self.close_parked_parent_for_resume(
                 db,
                 resume_execution_id=db_obj.id,
@@ -3554,6 +3574,26 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 model_output_summary=summary,
             ),
         )
+        if document.get("governor"):
+            from datetime import timedelta
+            from .flow_governor_policy import crud_flow_governor_policy
+            from .notification_delivery import publish
+            from preloop.models import models
+
+            flow = db.get(models.Flow, flow_id)
+            policy = crud_flow_governor_policy.get_for_account(
+                db, account_id=flow.account_id
+            )
+            if policy and policy.enabled and policy.escalate_after_hours:
+                publish(
+                    db,
+                    flow.account_id,
+                    f"governor-hold:{flow_id}",
+                    "governor",
+                    phase=str(execution.id),
+                    due=moment.replace(tzinfo=None)
+                    + timedelta(hours=policy.escalate_after_hours),
+                )
         db.commit()
         db.refresh(execution)
         return execution

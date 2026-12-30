@@ -1133,6 +1133,8 @@ describe('console-header bell approvals', () => {
       const url = typeof input === 'string' ? input : input.toString();
       let body: unknown = [];
       if (url.includes('/users/me')) body = USER;
+      else if (url.includes('/desktop-delivery'))
+        body = !url.includes('/muted/');
       else if (url.includes('/approval-requests')) {
         approvalReads++;
         if (gate) await gate;
@@ -1427,7 +1429,7 @@ describe('console-header bell approvals', () => {
         expect(notice.called).to.be.false;
         expect(names(el)).not.to.include(event.tool_name);
         emit({ ...event, account_id: 'current' });
-        expect(notice.calledOnce).to.be.true;
+        await waitUntil(() => notice.calledOnce, 'no approved desktop alert');
         window.dispatchEvent(new Event('auth-change'));
         expect(close.calledOnce).to.be.true;
         expect(el['shownApprovalNotifications'].size).to.equal(0);
@@ -1436,6 +1438,27 @@ describe('console-header bell approvals', () => {
       }
     });
   }
+
+  it('checks personal switches before showing desktop alerts', async () => {
+    await header();
+    const notice = Object.assign(sinon.stub(), { permission: 'granted' });
+    notice.prototype.close = sinon.spy();
+    const stub = sinon.stub(window, 'Notification').value(notice);
+    try {
+      for (const id of ['muted', 'allowed']) {
+        emit({
+          type: 'approval_created',
+          approval_request_id: id,
+          tool_name: 'inspect',
+        });
+      }
+      await waitUntil(() => notice.called, 'no desktop alert');
+      expect(notice.callCount).to.equal(1);
+      expect(notice.firstCall.args[1].tag).to.equal('approval-allowed');
+    } finally {
+      stub.restore();
+    }
+  });
 
   it('closes the old browser question notification when a console answer settles it', async () => {
     const close = sinon.spy();
@@ -1457,6 +1480,7 @@ describe('console-header bell approvals', () => {
         allow_free_text: false,
       });
       await el.updateComplete;
+      await waitUntil(() => FakeNotification.calledOnce, 'no question alert');
       expect(FakeNotification.firstCall.args[0]).to.equal('Agent question');
 
       emit({

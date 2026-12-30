@@ -470,6 +470,12 @@ export class LoginView extends LitElement {
     }
   }
 
+  private _continueSso(): void {
+    // The SPA router intercepts even the anchor inside an sl-button with href.
+    // Load the validated discovery URL as a document so the browser sends Referer.
+    if (this.ssoUrl) window.location.assign(this.ssoUrl);
+  }
+
   private _renderEmailFirst() {
     return html`
       ${this.successMessage ? html`<div class="success-message" role="status">${this.successMessage}</div>` : nothing}
@@ -493,7 +499,7 @@ export class LoginView extends LitElement {
             style="box-sizing:border-box;width:100%;font:inherit;padding:0.75rem;border:1px solid var(--console-hairline);border-radius:var(--sl-border-radius-small);background:var(--console-page);color:var(--sl-color-neutral-900);"
           />
         </div>
-        ${this.ssoUrl ? html`<sl-button id="continue-sso" rel="noopener" href=${this.ssoUrl} variant="primary" style="width:100%">Continue with SSO</sl-button>` : html`<sl-button type="submit" variant="primary" style="width:100%" ?loading=${this.discovering}>Continue</sl-button>`}
+        ${this.ssoUrl ? html`<sl-button id="continue-sso" type="button" @click=${this._continueSso} variant="primary" style="width:100%">Continue with SSO</sl-button>` : html`<sl-button type="submit" variant="primary" style="width:100%" ?loading=${this.discovering}>Continue</sl-button>`}
       </form>
       <sl-button
         id="other-sign-in-methods"

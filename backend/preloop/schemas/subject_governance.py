@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
+from preloop.models.notification_policy import NotificationPolicy
+
 from pydantic import BaseModel, Field
 
 from preloop.route_fields import RouteFields
@@ -169,6 +171,7 @@ class AccountGovernanceDefaults(RouteFields):
             "absent falls back to the account's default route."
         ),
     )
+    notification_policy: NotificationPolicy | None = None
     question_defaults_on_timeout: Optional[bool] = Field(
         None,
         description=(

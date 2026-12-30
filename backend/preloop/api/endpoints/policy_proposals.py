@@ -392,9 +392,19 @@ def pending(
         str(u.id): member_name(u)
         for u in approval_readiness.members(db, account_id=current_user.account_id)
     }
+    from preloop.models.crud import notification_delivery
+
+    receipts = notification_delivery.receipts(
+        db,
+        current_user.account_id,
+        current_user.id,
+        [f"policy_proposal:{row.id}" for row in rows],
+    )
     results = []
     for row in rows:
         item = display(row)
+        if records := receipts.get(f"policy_proposal:{row.id}"):
+            item["delivery"] = records
         item["can_withdraw"] = row.status == "pending" and row.proposer.get(
             "user_id"
         ) == str(current_user.id)

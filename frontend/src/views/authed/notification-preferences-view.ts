@@ -1,3 +1,5 @@
+import '../../components/question-defaults-setting';
+import '../../components/approval-readiness';
 import { hasPermission } from '../../permissions';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
@@ -27,7 +29,14 @@ import {
 } from '../../services/chat-api';
 import { relativeTime } from '../../utils/relative-time';
 import { customElement, state } from 'lit/decorators.js';
-import { AuthedElement, getFeatures, getUserProfile } from '../../api';
+import type { WebhookEndpoint } from '../../types';
+import {
+  AuthedElement,
+  getFeatures,
+  getUserProfile,
+  getWebhookEndpoints,
+  sendWebhookTest,
+} from '../../api';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -129,6 +138,57 @@ export class NotificationPreferencesView extends AuthedElement {
 
   @state()
   private isAdmin = false;
+
+  @state() private checks: Record<string, string> = {};
+  @state() private endpoints: WebhookEndpoint[] = [];
+  @state() private canManageHooks = false;
+
+  private async checkChannel(channel: string, hook?: WebhookEndpoint) {
+    const generation = this.generation;
+    const id = hook?.id ?? channel;
+    this.checks = { ...this.checks, [id]: 'Testing…' };
+    let result = 'Test failed. Check this connection.';
+    try {
+      if (hook) {
+        const outcome = await sendWebhookTest(hook.id);
+        if (outcome.queued) result = 'Queued. Check Webhooks for the result.';
+      } else {
+        const data = await this.fetchData(
+          REST_API_PREFIX +
+            '/notification-preferences/me/test-channel?channel=' +
+            channel,
+          { method: 'POST' }
+        );
+        if (data?.sent) result = 'Test accepted by the provider.';
+      }
+    } catch {
+      result =
+        channel === 'email'
+          ? 'Check your verified email address and mail service.'
+          : 'Could not send the test. Check the connection.';
+    }
+    if (this.generation === generation)
+      this.checks = { ...this.checks, [id]: result };
+  }
+
+  private testButton(
+    channel: string,
+    label: string,
+    connected: boolean,
+    hook?: WebhookEndpoint
+  ) {
+    const result = this.checks[hook?.id ?? channel];
+    return html`<div>
+      <sl-button
+        size="small"
+        ?disabled=${!connected}
+        ?loading=${result === 'Testing…'}
+        @click=${() => this.checkChannel(channel, hook)}
+        >Test ${label}</sl-button
+      >
+      ${result ? html`<p class="preference-description" role="status">${result}</p>` : nothing}
+    </div>`;
+  }
 
   @state()
   private isSendingTest: 'approval' | 'question' | null = null;
@@ -483,6 +543,9 @@ export class NotificationPreferencesView extends AuthedElement {
     this.chatPager?.disconnect();
     this.chatPager = undefined;
     this.clearChatLink();
+    this.checks = {};
+    this.endpoints = [];
+    this.canManageHooks = false;
     this.chatAvailable = this.isAdmin = false;
     this.chatTestResults = {};
     this.chatError = '';
@@ -597,7 +660,7 @@ export class NotificationPreferencesView extends AuthedElement {
     }
   }
 
-  /** Test sends are admin-only for now; hide the controls for everyone else. */
+  /** Only admins can see detailed device diagnostics. */
   private async fetchAdminStatus() {
     try {
       const generation = this.generation;
@@ -608,6 +671,14 @@ export class NotificationPreferencesView extends AuthedElement {
         'decide_approvals'
       );
       this.isAdmin = user?.is_superuser || false;
+      const permissions =
+        currentConsoleSession()?.permissions ?? user?.permissions;
+      this.canManageHooks = hasPermission(permissions, 'manage_policies');
+      if (this.canManageHooks) {
+        const endpoints = await getWebhookEndpoints().catch(() => []);
+        if (generation === this.generation && Array.isArray(endpoints))
+          this.endpoints = endpoints;
+      }
     } catch {
       this.isAdmin = false;
     }
@@ -1130,7 +1201,7 @@ export class NotificationPreferencesView extends AuthedElement {
                 ? 'Slack is connected, but messages are not being sent. The chat worker of this install is not running. Requests still reach your Inbox and email.'
                 : history?.last_failure
               : connection.linked && !connection.approval_notifications
-                ? 'Off. An approval route that sends to approvers’ direct messages still reaches you here.'
+                ? 'Off. Routes can still post in shared channels. You won’t get approval messages in this direct chat.'
                 : 'Requests you can decide arrive as a direct message from Preloop. You decide there.';
     return html`<div class="preference-row">
       <div class="preference-label" style="min-width:0;overflow-wrap:anywhere">
@@ -1443,8 +1514,8 @@ export class NotificationPreferencesView extends AuthedElement {
         isNewConsole()
           ? html`<view-header headerText="Notifications">
               <p slot="description">
-                Choose where to receive approval requests. Chat changes take
-                effect separately.
+                Choose where to receive requests. Chat changes take effect
+                separately.
                 ${this.chatAvailable ? html`<a class="chat-shortcut" href=${consoleHref('/console/settings/chat')}>Chat connections</a>` : nothing}
               </p>
               <sl-button
@@ -1459,7 +1530,7 @@ export class NotificationPreferencesView extends AuthedElement {
             >`
           : html`<div class="header">
               <h1>Notifications</h1>
-              <p>Manage how you receive approval request notifications</p>
+              <p>Choose where to receive requests and test your connections.</p>
               ${this.chatAvailable ? html`<a href=${consoleHref('/console/settings/chat')}>Chat connections</a>` : ''}
             </div>`
       }
@@ -1506,7 +1577,9 @@ export class NotificationPreferencesView extends AuthedElement {
                   ${Object.keys(this.pending).length ? html`<p role="status">Changes pending</p>` : ''}
                   ${!this.preferences ? html`<sl-button @click=${() => this.loadPreferences()}>Retry</sl-button>` : ''}
                 `
-              : ''
+              : html`<div class="preference-row">
+                  <browser-alerts></browser-alerts>
+                </div>`
           }
 
           <div class="preference-row">
@@ -1519,9 +1592,10 @@ export class NotificationPreferencesView extends AuthedElement {
                 >Email notifications</sl-switch
               >
               <div class="preference-description">
-                ${this.noMail ? 'This server cannot send email.' : 'Receive approval requests via email'}
+                ${this.noMail ? 'This server cannot send email.' : 'Send requests to your account email.'}
               </div>
             </div>
+            ${this.testButton('email', 'email', !!this.preferences && !this.noMail)}
           </div>
 
           ${this.loadingChat ? html`<sl-skeleton style="display:block;height:84px" aria-label="Loading chat connections"></sl-skeleton>` : nothing}
@@ -1549,11 +1623,25 @@ export class NotificationPreferencesView extends AuthedElement {
                 >Mobile push notifications</sl-switch
               >
               <div class="preference-description">
-                Receive approval requests on your mobile device
+                ${this.preferences?.mobile_device_tokens?.length ? 'Device connected. Test delivery to your devices.' : 'No device connected. Register a device below.'}
               </div>
             </div>
+            ${this.testButton('mobile_push', 'push', !!this.preferences?.mobile_device_tokens?.length)}
           </div>
-
+          ${this.endpoints.map(
+            (hook, index) =>
+              html`<div class="preference-row">
+                <div class="preference-label">
+                  <a href=${consoleHref('/console/settings/webhooks')}
+                    >${hook.description || 'Webhook ' + (index + 1)}</a
+                  >
+                  <div class="preference-description">
+                    ${!hook.active ? 'Off' : hook.consecutive_failures || hook.circuit_open ? 'Delivery failed' : hook.last_delivery_at ? 'Last delivery accepted' : 'No delivery yet'}
+                  </div>
+                </div>
+                ${hook.source === 'approval_workflow' || hook.restricted_ci ? html`<span class="preference-description">Managed by the route</span>` : this.testButton('webhook', 'webhook', hook.active, hook)}
+              </div>`
+          )}
           ${!this.chatAvailable || this.chatPager ? nothing : this.chatConnections.map((connection) => this.renderChatPreference(connection))}
           ${
             this.chatError
@@ -1584,8 +1672,9 @@ export class NotificationPreferencesView extends AuthedElement {
                         >Quiet duplicate alerts</sl-switch
                       >
                       <div class="preference-description">
-                        When push or a chat message is on, delay email until an
-                        approval has waited a minute.
+                        Give push or chat a head start. Email follows after up
+                        to a minute unless your route sets another delay. An
+                        answer stops later alerts.
                       </div>
                     </div>
                   </div>
@@ -1594,6 +1683,14 @@ export class NotificationPreferencesView extends AuthedElement {
           }
         </sl-card>
 
+        ${
+          this.canManageHooks
+            ? html`<sl-card>
+                <question-defaults-setting></question-defaults-setting>
+                <approval-readiness compact></approval-readiness>
+              </sl-card>`
+            : nothing
+        }
         ${isNewConsole() ? this.renderTestSendSection() : ''}
         <sl-card>
           ${

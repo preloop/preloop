@@ -1817,23 +1817,22 @@ def test_control_request_queues_workflow_webhook(
     )
     h.db.add(workflow)
     h.db.commit()
+    from preloop.models.crud import notification_preferences
+
+    grant_permission(h.db, two_admins, "view_approvals")
+    notification_preferences.create(
+        h.db,
+        two_admins.id,
+        enable_mobile_push=True,
+        enable_email=True,
+        stagger_email=False,
+        mobile_device_tokens=[{"platform": "ios", "token": "test-device"}],
+    )
+    h.db.commit()
     # Only external per-user delivery is stubbed. Keep the webhook shim,
     # delivery outbox and notification audit on the real database session.
-    monkeypatch.setattr(
-        ApprovalService,
-        "_partition_approvers_for_stagger",
-        AsyncMock(
-            return_value={
-                "push_capable": [two_admins.id],
-                "email_only": [two_admins.id],
-                "both_immediate": [],
-                "both_stagger": [],
-                "all_email": [two_admins.id],
-            }
-        ),
-    )
-    push = AsyncMock(return_value={"success": True})
-    email = AsyncMock(return_value={"success": True})
+    push = AsyncMock(return_value={"success": True, "sent": 1})
+    email = AsyncMock(return_value={"success": True, "sent": 1})
     monkeypatch.setattr(ApprovalService, "_send_push_notification", push)
     monkeypatch.setattr(ApprovalService, "_send_email_notification", email)
 
@@ -1861,10 +1860,16 @@ def test_control_request_queues_workflow_webhook(
             assert workflow.approval_config["webhook_secret"]
             assert h.db.is_active
             push.assert_awaited_once_with(
-                push.await_args.args[0], workflow, user_ids=[two_admins.id]
+                push.await_args.args[0],
+                workflow,
+                user_ids=[two_admins.id],
+                escalated=False,
             )
             email.assert_awaited_once_with(
-                email.await_args.args[0], workflow, user_ids=[two_admins.id]
+                email.await_args.args[0],
+                workflow,
+                user_ids=[two_admins.id],
+                escalated=False,
             )
             jobs = crud_chat.work.get_multi(h.db, connection_id=connection.id)
             assert [

@@ -271,7 +271,28 @@ async def distribute_report(
     link = report_url(getattr(execution, "id", ""))
     sent: List[str] = []
     failed: List[str] = []
+    from preloop.services.notification_dispatch import record_subscription
+    from preloop.models.crud import notification_preferences
+
+    def record(uid: Any, state: str, attempts: int) -> None:
+        """Write one report receipt alongside its distribution."""
+        record_subscription(
+            db,
+            account_id,
+            uid,
+            f"delivery_report:{execution.id}",
+            "report",
+            "email",
+            "initial",
+            state,
+            attempts,
+        )
+
     for user in recipients:
+        prefs = notification_preferences.get_by_user(db, user.id)
+        if prefs and not prefs.enable_email:
+            record(user.id, "off", 0)
+            continue
         unsubscribe = opt_out_url(
             user_id=user.id, account_id=account_id, email=user.email
         )
@@ -295,29 +316,35 @@ async def distribute_report(
             subject, text, body = render_email(
                 report, link=link, opt_out=unsubscribe, include_cost=include
             )
-        try:
-            delivered = await asyncio.to_thread(
-                send_email,
-                user.email,
-                subject,
-                text,
-                body,
-                timeout=SEND_TIMEOUT_SECONDS,
-                headers={
-                    "List-Unsubscribe": f"<{unsubscribe}>",
-                    "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-                },
-            )
-            if not delivered:
-                return {
-                    "status": "not_configured",
-                    "sent_to": sent,
-                    "failed": failed,
-                    "at": stamp,
-                }
-            sent.append(str(user.id))
-        except EmailError:
-            logger.warning("Could not email the delivery report")
+        for attempts in (1, 2):
+            try:
+                delivered = await asyncio.to_thread(
+                    send_email,
+                    user.email,
+                    subject,
+                    text,
+                    body,
+                    timeout=SEND_TIMEOUT_SECONDS,
+                    headers={
+                        "List-Unsubscribe": f"<{unsubscribe}>",
+                        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+                    },
+                )
+                if not delivered:
+                    record(user.id, "disconnected", attempts)
+                    return {
+                        "status": "not_configured",
+                        "sent_to": sent,
+                        "failed": failed,
+                        "at": stamp,
+                    }
+                record(user.id, "sent", attempts)
+                sent.append(str(user.id))
+                break
+            except EmailError:
+                logger.warning("Could not email the delivery report")
+        else:
+            record(user.id, "failed", attempts)
             failed.append(str(user.id))
     return {
         "status": "failed" if failed else "sent",

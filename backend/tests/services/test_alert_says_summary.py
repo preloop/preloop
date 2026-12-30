@@ -286,8 +286,10 @@ async def _sent(
         patch.object(service, "_still_awaiting_decision", AsyncMock(return_value=True)),
         patch.object(service, "_record_event", AsyncMock()),
     ):
-        await getattr(service, method)(
-            request, models.ApprovalWorkflow(approver_user_ids=[user_id])
+        await service._send_push_notification(
+            request,
+            models.ApprovalWorkflow(approver_user_ids=[user_id]),
+            escalated=method == "_send_escalation_notifications",
         )
     if transport == "apns":
         payload = apns.send_notification.await_args.kwargs["payload"]

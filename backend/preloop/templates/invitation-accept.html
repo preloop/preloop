@@ -822,7 +822,12 @@
                     body: JSON.stringify({ token }),
                 });
                 if (!accepted.ok) throw new Error(await acceptanceError(accepted));
-                window.location.assign(url.href);
+                // The start guard needs our origin. Keep no-referrer everywhere
+                // else and never send the invitation path or query.
+                const link = document.createElement('a');
+                link.href = url.href;
+                link.referrerPolicy = 'strict-origin';
+                link.click();
             } catch (error) {
                 showToast('danger', 'exclamation-octagon', [document.createTextNode(error.message)], 5000);
                 setButtonLoading(ssoButton, false);

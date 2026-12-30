@@ -88,13 +88,28 @@ export class BrowserAlerts extends LitElement {
     }
   }
 
+  @state() private testMessage = '';
+  private testBrowser(): void {
+    try {
+      const alert = new Notification('Preloop notification test', {
+        body: 'No action is needed.',
+      });
+      alert.onerror = () => {
+        this.testMessage = 'The browser could not show the alert.';
+      };
+      this.testMessage = 'Test requested in this browser.';
+    } catch {
+      this.testMessage = 'Check notification permissions in this browser.';
+    }
+  }
+
   render(): unknown {
     if (this.offer && (this.answered || this.permission !== 'default'))
       return nothing;
     return html`<div class="row" data-permission=${this.permission}>
       <div>
         Browser alerts
-        <p role="status">${this.description}</p>
+        <p role="status">${this.description} ${this.testMessage}</p>
       </div>
       ${
         this.permission === 'default'
@@ -104,7 +119,11 @@ export class BrowserAlerts extends LitElement {
               >
               ${this.offer ? html`<sl-button size="small" variant="text" data-later @click=${this.putAway}>Not now</sl-button>` : nothing}
             </div>`
-          : nothing
+          : !this.offer && this.permission === 'granted'
+            ? html`<sl-button size="small" @click=${this.testBrowser}
+                >Test browser</sl-button
+              >`
+            : nothing
       }
     </div>`;
   }
