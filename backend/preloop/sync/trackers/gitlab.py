@@ -2387,6 +2387,21 @@ class GitLabTracker(BaseTracker):
             )
             raise TrackerResponseError(f"Failed to get MR discussions: {e}")
 
+    async def create_mr_note(self, mr_iid: str, body: str) -> Dict[str, Any]:
+        """Post a non-resolvable note directly to a merge request.
+
+        Args:
+            mr_iid: Merge request IID within the configured project.
+            body: Review notice or summary.
+
+        Returns:
+            The created note's ID for the publication receipt.
+        """
+        project = await self._make_request(self.gl.projects.get, self._get_project_id())
+        mr = await self._make_request(project.mergerequests.get, mr_iid)
+        note = await self._make_request_no_retry(mr.notes.create, {"body": body})
+        return {"id": str(note.id)}
+
     async def update_mr_note(
         self, mr_iid: str, note_id: str, body: str
     ) -> Dict[str, Any]:

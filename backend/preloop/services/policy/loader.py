@@ -1721,7 +1721,6 @@ class PolicyApplier:
                 for key in (
                     "name",
                     "description",
-                    "timeout_seconds",
                     "require_reason",
                     "is_default",
                     "workflow_type",
@@ -1753,6 +1752,12 @@ class PolicyApplier:
                     **(existing.approval_config or {} if existing else {}),
                     **external_options,
                 }
+            if (
+                "timeout_seconds" in item.model_fields_set
+                or existing is None
+                or self.restoring
+            ):
+                data["timeout_seconds"] = item.timeout_seconds
             if "blocking_wait_seconds" in item.model_fields_set or existing is None:
                 data["blocking_wait_seconds"] = item.blocking_wait_seconds
             if "close_on_decline" in item.model_fields_set or existing is None:
@@ -2261,15 +2266,15 @@ def _export_rest_api(db: Session, server: Any) -> Optional[Dict[str, Any]]:
 
 
 #: Approval timeout bounds the policy schema accepts, in seconds.
-_WORKFLOW_TIMEOUT_MIN = 30
-_WORKFLOW_TIMEOUT_MAX = 86400
+_WORKFLOW_TIMEOUT_MIN = 300
+_WORKFLOW_TIMEOUT_MAX = 2592000
 
 
 def _export_workflow_timeout(workflow: Any) -> Optional[int]:
     """Return a workflow timeout the policy schema accepts.
 
     Workflows created through the configuration API before the policy
-    schema bounded ``timeout_seconds`` can hold values outside 30s-24h.
+    schema bounded ``timeout_seconds`` can hold values outside five minutes to 30 days.
     Exporting them verbatim produced a document that failed validation,
     so export -> validate -> apply could not round-trip. The value is
     clamped to the nearest valid bound here, on read, with a warning; the

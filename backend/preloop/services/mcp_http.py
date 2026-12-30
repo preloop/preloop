@@ -619,9 +619,22 @@ async def mcp_http_streaming_endpoint(
                 )
                 try:
                     # Wait for approval
-                    await server._request_and_wait_for_approval(
+                    pending = await server._request_and_wait_for_approval(
                         user_ctx, tool_name, tool_args
                     )
+                    if isinstance(pending, str):
+                        return Response(
+                            content=json.dumps(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": body.get("id", 1),
+                                    "result": {
+                                        "content": [{"type": "text", "text": pending}]
+                                    },
+                                }
+                            ),
+                            media_type="application/json",
+                        )
                     logger.info(
                         f"Tool {tool_name} approved - proceeding with execution"
                     )

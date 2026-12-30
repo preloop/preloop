@@ -5,6 +5,31 @@ import type { ToolCard } from './tool-card';
 import sinon from 'sinon';
 
 describe('tool-card approval dialog', () => {
+  it('submits the saved short window and blocks a different short value', async () => {
+    const element = await fixture<ToolCard>(
+      html`<tool-card
+        .tool=${{ name: 'search', source: 'builtin' }}
+        .policies=${[{ id: 'route', timeout_seconds: 90 }]}
+      ></tool-card>`
+    );
+    const state = element as any;
+    const updated = sinon.spy();
+    element.addEventListener('update-policy', updated);
+    Object.assign(state, {
+      isCreatingPolicy: true,
+      editingPolicyId: 'route',
+      newPolicyType: 'standard',
+      newPolicyName: 'Edited',
+      newPolicyTimeoutSeconds: 120,
+    });
+    state.handleConfirmPolicy();
+    expect(updated.called).to.equal(false);
+    state.newPolicyTimeoutSeconds = 90;
+    state.handleConfirmPolicy();
+    expect(updated.firstCall.args[0].detail.policy.timeout_seconds).to.equal(
+      90
+    );
+  });
   it('sends "Manage in Approvals" to the route directory', async () => {
     const element = await fixture<ToolCard>(
       html`<tool-card

@@ -3378,27 +3378,29 @@ async def _change_gitlab_approval(
         ) from None
 
 
-async def _post_gitlab_review_discussion(
-    tracker: Any, mr_iid: str, body: str
+async def _post_gitlab_review_note(
+    tracker: Any, mr_iid: str, body: str, *, discussion: bool = False
 ) -> dict[str, Any]:
-    """Keep ambiguous discussion failures from prompting a replay of the vote."""
+    """Post ordinary notices or resolvable findings without replaying the vote."""
     from preloop.sync.exceptions import (
         TrackerAuthenticationError,
         TrackerError,
         TrackerPermissionError,
     )
 
+    kind = "discussion" if discussion else "review note"
+    post = tracker.create_mr_discussion if discussion else tracker.create_mr_note
     try:
-        return await tracker.create_mr_discussion(mr_iid=mr_iid, body=body)
+        return await post(mr_iid=mr_iid, body=body)
     except (TrackerAuthenticationError, TrackerPermissionError):
         raise GitLabApprovalDenied(
-            "GitLab denied the discussion. Check the connected account's API "
+            f"GitLab denied the {kind}. Check the connected account's API "
             "permissions and inspect the MR for earlier writes. Do not replay "
             "the whole review."
         ) from None
     except TrackerError:
         raise GitLabApprovalDenied(
-            "GitLab discussion delivery was not confirmed. Check the MR for "
+            f"GitLab {kind} delivery was not confirmed. Check the MR for "
             "partial publication and permissions. Do not replay this review.",
             status_code=502,
         ) from None
@@ -3759,7 +3761,7 @@ async def update_pull_request(
                     )
                     result_id = approval_result.get("id")
                     if review_body:
-                        await _post_gitlab_review_discussion(
+                        await _post_gitlab_review_note(
                             tracker_client, mr_iid=pr_number, body=review_body
                         )
                     logger.info(f"Successfully approved MR {pr_number}")
@@ -3773,8 +3775,9 @@ async def update_pull_request(
 
                     # Add a comment explaining the change request
                     if review_body:
-                        await _post_gitlab_review_discussion(
+                        await _post_gitlab_review_note(
                             tracker_client,
+                            discussion=True,
                             mr_iid=pr_number,
                             body=f"**Changes Requested**\n\n{review_body}",
                         )
@@ -3788,16 +3791,12 @@ async def update_pull_request(
                             detail="review_action='comment' requires either review_body "
                             "or review_comments to be provided.",
                         )
-                    # Add a comment
+                    # Findings in review_comments get their own threads below.
                     if review_body:
-                        logger.info(f"Adding comment to GitLab MR {pr_number}")
-                        discussion_result = await _post_gitlab_review_discussion(
-                            tracker_client,
-                            mr_iid=pr_number,
-                            body=review_body,
+                        note = await _post_gitlab_review_note(
+                            tracker_client, mr_iid=pr_number, body=review_body
                         )
-                        result_id = discussion_result.get("id")
-                        logger.info(f"Successfully added comment to MR {pr_number}")
+                        result_id = note.get("id")
                 else:
                     raise HTTPException(
                         status_code=400,
@@ -3816,8 +3815,9 @@ async def update_pull_request(
                         "(inline diff positioning not available)"
                     )
                     for comment in review_comments:
-                        await _post_gitlab_review_discussion(
+                        await _post_gitlab_review_note(
                             tracker_client,
+                            discussion=True,
                             mr_iid=pr_number,
                             body=f"**{comment['path']}:{comment['line']}**\n\n"
                             f"{comment['body']}",

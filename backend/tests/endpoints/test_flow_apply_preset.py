@@ -71,6 +71,19 @@ def preset(db_session: Session, test_user: Any) -> Any:
     return row
 
 
+def test_edit_flow_preserves_short_legacy_window(
+    client: TestClient, db_session: Session, flow: Any
+) -> None:
+    """An existing short window can be echoed, but no new one can be set."""
+    flow.approval_window_seconds = 91
+    db_session.commit()
+    url = f"{FLOWS}/{flow.id}"
+    result = client.put(url, json={"name": "New name", "approval_window_seconds": 91})
+    assert result.status_code == 200, result.text
+    assert result.json()["approval_window_seconds"] == 91
+    assert client.put(url, json={"approval_window_seconds": 120}).status_code == 422
+
+
 def test_dry_run_returns_diff_and_changes_nothing(
     client: TestClient, db_session: Session, flow: Any, preset: Any
 ) -> None:

@@ -552,7 +552,11 @@ async def test_create_approval_request_stores_the_snapshot_on_the_row():
         rule_context=context,
     )
 
-    assert request.rule_context == context
+    assert request.rule_context == {
+        **context,
+        "answer_window_source": "default",
+        "answer_window_seconds": 86400,
+    }
     added = [call.args[0] for call in db.add.call_args_list]
     assert added[0] is request
     assert any(
@@ -561,8 +565,8 @@ async def test_create_approval_request_stores_the_snapshot_on_the_row():
 
 
 @pytest.mark.asyncio
-async def test_create_approval_request_defaults_to_no_snapshot():
-    """Callers that evaluated no rule leave the column NULL, not empty-ish."""
+async def test_create_approval_request_records_window_without_rule() -> None:
+    """Even without a matching rule the request names its answer window."""
     from preloop.services.approval_service import ApprovalService
 
     db = MagicMock()
@@ -581,7 +585,10 @@ async def test_create_approval_request_defaults_to_no_snapshot():
         tool_args={"operation": "deploy"},
     )
 
-    assert request.rule_context is None
+    assert request.rule_context == {
+        "answer_window_source": "default",
+        "answer_window_seconds": 86400,
+    }
 
 
 # --------------------------------------------------------------------------

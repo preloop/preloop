@@ -171,6 +171,7 @@ type FetchLike = (
 
 export type PermissionDecision = {
   decision: "allow" | "deny";
+  reason_code?: string;
   reason?: string;
   request_id?: string;
   /**
@@ -1939,6 +1940,9 @@ export class PreloopOpenCodePlugin {
     }
     const decision = await pending;
     if (decision.decision === "deny") {
+      if (decision.reason_code === "approval_pending") {
+        throw new Error(decision.reason ?? "Approval pending in Preloop.");
+      }
       const reason = decision.reason ?? "Denied in Preloop.";
       this.log(`Preloop denied ${toolName}: ${reason}`);
       throw new Error(`Preloop denied ${toolName}: ${reason}`);
@@ -2148,7 +2152,14 @@ export class PreloopOpenCodePlugin {
             "content-type": "application/json",
             authorization: `Bearer ${config.bearer_token}`,
           },
-          body: JSON.stringify(body),
+          body: JSON.stringify({
+            ...body,
+            // Reserve the same response margin as the default 310s HTTP timeout.
+            hook_wait_seconds: Math.max(
+              1,
+              Math.min(86400, Math.floor(timeoutMs / 1000) - 10),
+            ),
+          }),
           signal: controller.signal,
         }).then(async (response) => {
           if (!response.ok) {

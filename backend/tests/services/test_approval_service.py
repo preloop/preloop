@@ -367,8 +367,8 @@ class TestCreateApprovalRequest:
             tool_args={},
         )
 
-        # Should use default 300 seconds timeout
-        assert mock_db.add.called
+        row = mock_db.add.call_args_list[0].args[0]
+        assert abs((row.expires_at - row.requested_at).total_seconds() - 86400) < 2
 
 
 class TestGetApprovalRequest:

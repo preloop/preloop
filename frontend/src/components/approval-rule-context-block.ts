@@ -1,3 +1,4 @@
+import { windowDuration } from './answer-window';
 import { visibleLine, visibleText } from '../utils/visible-text';
 import { consoleHref } from '../console-route-aliases';
 import { LitElement, html, css, nothing } from 'lit';
@@ -194,10 +195,25 @@ export class ApprovalRuleContextBlock extends LitElement {
 
   render() {
     const context = this.ruleContext;
-    if (!context || !context.rule_name) {
-      // No recorded reason. Say nothing rather than guess.
-      return nothing;
-    }
+    const names: Record<string, string> = {
+      account: 'account setting',
+      workflow: 'approval route',
+      flow: 'flow',
+      default: 'built-in default',
+      tool_argument: 'extended by the agent',
+      desktop: 'desktop view',
+      plan: 'plan validity',
+      live_call: 'live call',
+    };
+    const window =
+      context?.answer_window_seconds && !this.compact
+        ? html`<p>
+            Time to answer · ${windowDuration(context.answer_window_seconds)}
+            (${names[context.answer_window_source ?? ''] ?? 'request'}).
+            ${context.answer_window_reason ?? ''}
+          </p>`
+        : nothing;
+    if (!context?.rule_name) return window;
 
     if (this.compact) {
       return this.renderCompact(context);
@@ -207,6 +223,7 @@ export class ApprovalRuleContextBlock extends LitElement {
     const alsoMatched = context.also_matched_rule_ids ?? [];
 
     return html`
+      ${window}
       <div class="rule-block" part="block">
         <div class="rule-heading">
           <sl-icon name="funnel"></sl-icon>

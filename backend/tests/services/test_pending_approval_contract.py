@@ -7,13 +7,24 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
+import jsonschema
 import pytest
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent
 
-from preloop.services.approval_outcome import PendingApproval
-from preloop.services.dynamic_fastmcp import _with_approval_outcomes
+from preloop.services.approval_outcome import ApprovalOutcome, PendingApproval
+from preloop.services.dynamic_fastmcp import (
+    _segment_redacted_result,
+    _with_approval_outcomes,
+)
 from preloop.services.initialize_mcp import _can_poll_approval
+
+STRING_SCHEMA = {
+    "type": "object",
+    "properties": {"result": {"type": "string"}},
+    "required": ["result"],
+    "x-fastmcp-wrap-result": True,
+}
 
 PENDING = PendingApproval(
     request_id="8f14e45f-0000-4000-8000-000000000000",
@@ -49,9 +60,47 @@ def test_a_pending_call_says_so_where_decisions_are_put() -> None:
 
 def test_a_pending_builtin_keeps_its_declared_result() -> None:
     """Clients check a built-in result against its schema: ``result`` stays."""
-    after = _with_approval_outcomes(_result({"result": "{}"}), [PENDING])
+    after = _with_approval_outcomes(
+        _result({"result": "{}"}), [PENDING], output_schema=STRING_SCHEMA
+    )
     assert after.structured_content["result"] == "{}"
     assert after.structured_content["approval_outcomes"][0]["status"] == "pending"
+
+
+def test_closed_output_keeps_operation_fields_and_metadata() -> None:
+    """A tool may own approval_outcomes and forbid all additional properties."""
+    schema = {
+        "type": "object",
+        "properties": {"approval_outcomes": {"type": "string"}},
+        "required": ["approval_outcomes"],
+        "additionalProperties": False,
+    }
+    original = {"approval_outcomes": "operation value"}
+    result = ToolResult(
+        content="Example", structured_content=original, meta={"operation": "lookup"}
+    )
+    decision = ApprovalOutcome(request_id=PENDING.request_id, status="approved")
+    wire = _with_approval_outcomes(
+        result, [decision], output_schema=schema
+    ).to_mcp_result()
+    jsonschema.validate(wire.structured_content, schema)
+    assert wire.structured_content == original
+    assert wire.meta["operation"] == "lookup"
+    assert wire.meta["preloop.dev/approval-outcomes"] == [decision.model_dump()]
+    assert decision.request_id in wire.content[-1].text
+
+
+def test_wrapped_result_uses_only_released_text_after_redaction() -> None:
+    """A segment replacement must survive validation without leaking the original."""
+    before = ToolResult(content="private", structured_content={"result": "private"})
+    released = _segment_redacted_result(before, "example")
+    decision = ApprovalOutcome(request_id=PENDING.request_id, status="approved")
+    wire = _with_approval_outcomes(
+        released, [decision], output_schema=STRING_SCHEMA
+    ).to_mcp_result()
+    jsonschema.validate(wire.structured_content, STRING_SCHEMA)
+    assert wire.structured_content["result"] == "[REDACTED:example]"
+    assert "private" not in wire.model_dump_json()
 
 
 def _caller(**values: Any) -> Any:
@@ -124,3 +173,26 @@ async def test_nobody_else_reads_it(
     caller = _caller(**caller_values)
     request = _request(caller, **request_values)
     assert not await _can_poll_approval(None, caller, request)
+
+
+@pytest.mark.parametrize(
+    ("age", "remaining", "interval"),
+    [(10, 86400, 15), (301, 86099, 60), (3601, 604800, 300), (7210, 8, 8)],
+)
+def test_status_interval_follows_request_age_and_deadline(
+    age: int, remaining: int, interval: int
+) -> None:
+    """The schedule survives a repeat and includes the end of the window."""
+    from datetime import UTC, datetime, timedelta
+
+    from preloop.services.approval_polling import polling_fields
+
+    now = datetime.now(UTC)
+    result = polling_fields(
+        uuid4(),
+        requested_at=now - timedelta(seconds=age),
+        expires_at=now + timedelta(seconds=remaining),
+    )
+    assert result["timeout_seconds"] == remaining
+    assert result["poll_interval_seconds"] == interval
+    assert "every 5 minutes" in result["message"]

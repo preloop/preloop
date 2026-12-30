@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import HTTPException
 
+from preloop.utils.platform_review_marker import review_marker
 from preloop.api.endpoints import mcp
 from preloop.models.crud import (
     crud_flow,
@@ -110,6 +111,20 @@ async def test_ordinary_comment_needs_no_receipt(
             ],
             {},
             [{"id": "123", "author": "reviewer[bot]", "state": "APPROVED"}],
+        ),
+        # An incomplete review Preloop posted is not a review of this head.
+        (
+            [
+                {
+                    "id": 124,
+                    "commit_id": HEAD,
+                    "user": {"login": "reviewer[bot]", "type": "Bot"},
+                    "state": "COMMENTED",
+                    "body": review_marker("e1", HEAD, "f" * 32, incomplete=True),
+                }
+            ],
+            {},
+            [],
         ),
         ([], {"Link": '<page2>; rel="next"'}, None),
         ([{}], {}, None),

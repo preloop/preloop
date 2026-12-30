@@ -595,7 +595,7 @@
   decide_request_api_v1_approval_requests__request_id__decide_post
 - H POST /api/v1/approval-requests/{request_id}/decline
   decline_request_api_v1_approval_requests__request_id__decline_post
-- W POST /api/v1/approval-requests/{request_id}/desktop-delivery
+- H POST /api/v1/approval-requests/{request_id}/desktop-delivery
   desktop_delivery_api_v1_approval_requests__request_id__desktop_delivery_post
 - R GET /api/v1/approval-requests/{request_id}/edit-form
   get_approval_edit_form_api_v1_approval_requests__request_id__edit_form_get closed

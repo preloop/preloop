@@ -853,6 +853,34 @@ def test_proposal(
         call.assert_not_called()
 
 
+@pytest.mark.parametrize("seconds", [None, 90])
+def test_routing_inherit_or_preserve_legacy(
+    editor: TestClient, db_session: Session, test_user: models.User, seconds: int | None
+) -> None:
+    """The preview and save agree on legacy and inherited windows."""
+    route = workflow(db_session, test_user, users=[test_user.id])
+    route.timeout_seconds = 90
+    db_session.commit()
+    data: dict[str, Any] = {
+        "workflow_id": str(route.id),
+        "settings": {
+            "name": "Updated",
+            "approval_type": "standard",
+            "timeout_seconds": seconds,
+        },
+    }
+    preview = editor.post(ROOT + "/routing", json=data)
+    assert preview.status_code == 200, preview.text
+    result = editor.post(
+        ROOT + "/routing", json=dict(data, revision=preview.json()["revision"])
+    )
+    assert result.status_code == 200, result.text
+    db_session.refresh(route)
+    assert route.name == "Updated" and route.timeout_seconds == seconds
+    data["settings"]["timeout_seconds"] = 120
+    assert editor.post(ROOT + "/routing", json=data).status_code == 422
+
+
 def test_routing_confirmation(
     editor: TestClient, db_session: Session, test_user: models.User
 ) -> None:

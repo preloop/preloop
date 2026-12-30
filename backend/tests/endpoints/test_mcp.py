@@ -3286,6 +3286,7 @@ async def test_update_pull_request_approve_gitlab(
         mock_tracker.tracker_type = "gitlab"
         mock_tracker.approve_merge_request = AsyncMock(return_value={"id": 123})
         mock_tracker.create_mr_discussion = AsyncMock()
+        mock_tracker.create_mr_note = AsyncMock()
         mock_get_tracker.return_value = mock_tracker
 
         response = await mcp.update_pull_request(
@@ -3296,12 +3297,13 @@ async def test_update_pull_request_approve_gitlab(
 
     assert response.status == "updated"
     mock_tracker.approve_merge_request.assert_called_once_with("10")
+    mock_tracker.create_mr_discussion.assert_not_awaited()
     if review_body:
-        mock_tracker.create_mr_discussion.assert_awaited_once_with(
+        mock_tracker.create_mr_note.assert_awaited_once_with(
             mr_iid="10", body=review_body
         )
     else:
-        mock_tracker.create_mr_discussion.assert_not_awaited()
+        mock_tracker.create_mr_note.assert_not_awaited()
 
 
 @pytest.mark.asyncio
