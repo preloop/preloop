@@ -3,7 +3,7 @@
 import uuid
 from typing import TYPE_CHECKING, Dict, List, Optional
 
-from sqlalchemy import ForeignKey, String, Text, text
+from sqlalchemy import Boolean, ForeignKey, String, Text, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -38,6 +38,14 @@ class MCPServer(Base):
 
     owner_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+
+    runner_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("flow_runner.id", ondelete="SET NULL")
+    )
+    runner_generation: Mapped[str | None] = mapped_column(String(64))
+    runner_shared: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
     )
 
     # Server configuration

@@ -10,7 +10,11 @@ from preloop.models import models
 
 
 def inventory(
-    db: Session, account_id: UUID, tool_ids: list[UUID] | None = None
+    db: Session,
+    account_id: UUID,
+    tool_ids: list[UUID] | None = None,
+    *,
+    viewer_id: UUID | None = None,
 ) -> Iterator[tuple[models.MCPTool, str, UUID]]:
     """Read only active, unshadowed MCP routes owned by this account."""
     server, tool = models.MCPServer, models.MCPTool
@@ -20,11 +24,17 @@ def inventory(
         .where(
             server.account_id == account_id,
             server.status == "active",
-            server.transport.in_(("http-streaming", "sse")),
+            server.transport.in_(("http-streaming", "sse", "runner")),
             tool.shadowed.is_(False),
             tool.annotations.contains({"readOnlyHint": True}),
         )
     )
+    if viewer_id is not None:
+        statement = statement.where(
+            (server.transport != "runner")
+            | server.runner_shared
+            | (server.owner_user_id == viewer_id)
+        )
     if tool_ids is not None:
         if not tool_ids:
             return

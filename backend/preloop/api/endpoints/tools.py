@@ -1098,7 +1098,13 @@ def _list_tools(
         if has_shared_servers
         else crud_mcp_server.get_active_by_account
     )
-    mcp_servers = list_servers(db, account_id=str(account.id))
+    from preloop.services.runner_mcp import can_use
+
+    mcp_servers = [
+        s
+        for s in list_servers(db, account_id=str(account.id))
+        if can_use(s, current_user)
+    ]
     list_tools = (
         crud_mcp_tool.get_by_visible_servers_for_account
         if has_shared_servers

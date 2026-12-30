@@ -205,6 +205,8 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
     ) -> models.MCPServer:
         """Create with OAuth material protected by the existing secret backend."""
         values = dict(obj_in)
+        if values.get("transport") == "runner" and not values.get("runner_generation"):
+            raise MCPServerAuthConfigError("Register local servers from the runner.")
         rest = check_rest_settings(
             values.get("transport"), values.get("auth_type"), values.get("auth_config")
         )
@@ -278,6 +280,23 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             else server.auth_config
         )
         changes = dict(obj_in)
+        if server.transport == "runner":
+            immutable = {
+                "transport",
+                "url",
+                "auth_type",
+                "auth_config",
+                "connection_mode",
+                "runner_id",
+                "owner_user_id",
+                "runner_generation",
+            }
+            if any(
+                changes[k] != getattr(server, k) for k in changes.keys() & immutable
+            ):
+                raise MCPServerAuthConfigError("A runner binding cannot be changed.")
+        elif changes.get("transport") == "runner" or "runner_shared" in changes:
+            raise MCPServerAuthConfigError("Register local servers from the runner.")
         old_mode = server.connection_mode
         old_header = server.agent_key_header
         mode = changes.get("connection_mode", old_mode)
@@ -646,6 +665,37 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         )
         return own + [server for server in shared if server.id not in own_ids]
 
+    def runner_machines(
+        self, db: Session, *, account_id: UUID, server_ids: list[UUID]
+    ) -> dict[UUID, models.FlowRunner]:
+        """Resolve current runner bindings for a visible page in one query."""
+        if not server_ids:
+            return {}
+        from preloop.services.runner_mcp import generation
+
+        server, runner, owner = self.model, models.FlowRunner, models.User
+        rows = db.execute(
+            select(server.id, server.runner_generation, runner)
+            .select_from(server)
+            .join(runner, server.runner_id == runner.id)
+            .join(owner, server.owner_user_id == owner.id)
+            .where(
+                server.id.in_(server_ids),
+                server.account_id == account_id,
+                server.transport == "runner",
+                owner.account_id == account_id,
+                owner.is_active.is_(True),
+                runner.account_id == account_id,
+                runner.registered_by_user_id == owner.id,
+                runner.retired_at.is_(None),
+            )
+        )
+        return {
+            key: row
+            for key, digest, row in rows
+            if row.token_hash and generation(row.token_hash) == digest
+        }
+
     def get_active_visible_routes(
         self, db: Session, *, account_id: str
     ) -> Sequence[Row[Any]]:
@@ -672,6 +722,10 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             self.model.tool_prefix,
             self.model.connection_mode,
             self.model.auth_type,
+            self.model.transport,
+            self.model.account_id,
+            self.model.owner_user_id,
+            self.model.runner_shared,
         ).where(self.model.status == "active")
         order = (self.model.created_at, self.model.id)
         own = db.execute(

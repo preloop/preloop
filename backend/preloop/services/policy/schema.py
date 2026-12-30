@@ -162,6 +162,7 @@ class MCPServerTransport(str, Enum):
     STREAMABLE_HTTP = "streamable-http"
     STDIO = "stdio"
     SSE = "sse"
+    RUNNER = "runner"
     REST_API = "rest-api"
 
 
@@ -179,6 +180,7 @@ class MCPServerDefinition(RouteFields):
     name: str = Field(..., description="Unique name for this MCP server")
     url: str = Field(..., description="Server URL endpoint")
     server_id: Optional[UUID] = None
+    runner_id: UUID | None = None
     tool_prefix: Optional[str] = None
 
     @field_validator("tool_prefix")
@@ -214,6 +216,20 @@ class MCPServerDefinition(RouteFields):
     @model_validator(mode="after")
     def validate_rest_api(self) -> "MCPServerDefinition":
         """Keep the operations with the transport that can call them."""
+        if self.transport == "runner":
+            if (
+                self.url
+                or not self.server_id
+                or not self.runner_id
+                or self.auth_config
+                or self.auth_type != "none"
+                or self.connection_mode != "shared"
+            ):
+                raise ValueError(
+                    "A runner policy needs an existing binding and no URL or credentials."
+                )
+        elif self.runner_id:
+            raise ValueError("Only runner servers have a runner ID.")
         if (self.transport == MCPServerTransport.REST_API.value) != (
             self.rest_api is not None
         ):

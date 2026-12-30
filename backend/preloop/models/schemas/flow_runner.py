@@ -175,6 +175,7 @@ class RunnerRegisterRequest(BaseModel):
     """Register or resume a runner for the logged-in account."""
 
     flow_execution_consent: Optional[FlowExecutionConsent] = None
+    mcp_proxy_version: Optional[Literal[1]] = None
     model_proxy_version: Optional[Literal[1]] = None
 
     name: Optional[str] = Field(None, max_length=200)

@@ -1369,6 +1369,7 @@ def export_policy(
         account_id=account.id,
         policy_name=policy_name,
         include_mcp_servers=include_mcp_servers,
+        viewer=current_user,
     )
 
     # Get account name for header comment
