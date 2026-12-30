@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_flow, crud_flow_execution
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
+from preloop.services.audit import get_audit_service
 from preloop.services.flow_deletion import (
     REASON_ACTIVE_EXECUTIONS,
     FlowDeleteRefusedError,
@@ -124,8 +125,12 @@ def test_run_started_during_the_delete_is_not_created(
 
 
 def test_second_delete_reports_the_flow_gone_and_audits_once(
-    db_engine: Engine, committed_flow: tuple[UUID, UUID]
+    db_engine: Engine,
+    committed_flow: tuple[UUID, UUID],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # An app that shut down in an earlier test leaves the shared service off.
+    monkeypatch.setattr(get_audit_service(), "enabled", True)
     account_id, flow_id = committed_flow
     with Session(db_engine) as second:
         # The second request resolved the flow before the first one finished.
