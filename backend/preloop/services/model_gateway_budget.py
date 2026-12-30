@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import logging
 import math
 from typing import Any, Dict, Optional
 
@@ -221,12 +222,20 @@ class ModelGatewayBudgetService:
             """Check compatibility only for priced, enforced hosted requests."""
             if not pricing_available:
                 return False
-            meter = get_plugin_manager().get_service("hosted_spend")
-            covers = getattr(meter, "covers_included_limit", None)
-            return (
-                callable(covers)
-                and covers(self.db, self.auth_context.account_id, ai_model) is True
-            )
+            try:
+                meter = get_plugin_manager().get_service("hosted_spend")
+                covers = getattr(meter, "covers_included_limit", None)
+                return (
+                    callable(covers)
+                    and covers(self.db, self.auth_context.account_id, ai_model) is True
+                )
+            except Exception:
+                # A plugin may raise its own error type. Avoid logging
+                # exception text, which could contain account data.
+                logging.getLogger(__name__).warning(
+                    "Hosted meter capability unavailable, retaining usage guard"
+                )
+                return False
 
         # 2. Check trial mode limitation
         subscription = crud_subscription.get_active_for_account(

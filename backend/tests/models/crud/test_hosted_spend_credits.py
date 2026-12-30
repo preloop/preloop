@@ -914,3 +914,27 @@ def test_trial_allowance_in_use_without_a_pack(
         with pytest.raises(spend.HostedCreditHeldError) as caught:
             reserve(db, account_id, amount="1", included_window=window)
         assert caught.value.allowance_held == Decimal("1")
+
+
+def test_trial_without_wallet_counts_full_settlement(
+    db_engine: Engine, account_id: UUID
+) -> None:
+    """An unsplit overrun consumes the trial cap even across a month boundary."""
+    now = datetime.now(UTC)
+    window = (now - timedelta(days=1), now + timedelta(days=1), Decimal("4"))
+    with Session(db_engine) as db:
+        row = reserve(db, account_id, amount="1", monthly="10", included_window=window)
+        assert row.price_multiplier is None
+        spend.settle(db, account_id=account_id, reservation_id=row.id, actual="4")
+        assert spend.included_usage(
+            db, account_id=account_id, start=window[0], end=window[1]
+        ) == (Decimal("4"), 0)
+        with pytest.raises(spend.HostedSpendExceededError, match="Trial"):
+            reserve(
+                db,
+                account_id,
+                amount="1",
+                monthly="10",
+                now=NOW + timedelta(days=31),
+                included_window=window,
+            )

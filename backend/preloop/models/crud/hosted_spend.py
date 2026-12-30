@@ -175,9 +175,13 @@ def included_usage(
     """Return included dollars spent and held in a bounded subscription window."""
     row = models.HostedSpendReservation
     settled = row.status == "settled"
+    # Match settle(): only split reservations cap the included share at
+    # the original hold. Without a wallet an overrun is all included spend.
+    split = row.price_multiplier.is_not(None) | (row.credit_reserved > ZERO)
+    included = case((split, func.least(row.actual, row.reserved)), else_=row.actual)
     used, held = db.execute(
         select(
-            func.sum(case((settled, func.least(row.actual, row.reserved)), else_=ZERO)),
+            func.sum(case((settled, included), else_=ZERO)),
             func.sum(
                 case(
                     (row.status.notin_(("settled", "released")), row.reserved),

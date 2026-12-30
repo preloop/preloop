@@ -1067,3 +1067,30 @@ def test_prepaid_meter_owns_included_limit(
     result = service.preflight_check(model, {"model": "openai/gpt-5", "input": "Hi"})
     assert not result.hard_limit_exceeded
     meter.covers_included_limit.assert_called_once()
+
+
+@pytest.mark.parametrize("trial", [True, False])
+def test_meter_failure_keeps_usage_guard(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    trial: bool,
+) -> None:
+    """Unverified plugin capability cannot waive the default cap."""
+    from preloop.services import billing_enforcement
+
+    if trial:
+        _trial(db_session, test_user)
+    services = billing_enforcement.get_plugin_manager()._services
+    monkeypatch.setitem(services, "hosted_refusals", lambda _: True)
+    meter = Mock()
+    meter.covers_included_limit.side_effect = RuntimeError("unavailable")
+    monkeypatch.setitem(services, "hosted_spend", meter)
+    service = ModelGatewayBudgetService(
+        db_session, ModelGatewayAuthContext(token="synthetic", user=test_user)
+    )
+    result = service.preflight_check(
+        _hosted_model(db_session, test_user), {"model": "openai/gpt-5", "input": "Hi"}
+    )
+    meter.covers_included_limit.assert_called_once()
+    assert result.hard_limit_exceeded
