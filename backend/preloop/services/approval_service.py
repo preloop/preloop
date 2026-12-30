@@ -3153,7 +3153,7 @@ class ApprovalService:
     _LINKED_TOOLS = frozenset(
         {DESKTOP_CONTROL_TOOL, "owner_consent", "security_maintenance"}
     )
-    _LINKED_CONTEXT = ("agent_plan", "registry_entry_id")
+    _LINKED_CONTEXT = ("agent_plan", "registry_entry_id", "connection_note_review")
 
     async def dismiss_plain_requests(
         self,

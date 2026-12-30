@@ -6,13 +6,13 @@ the console. No CLI is required.
 
 ## Set up a dedicated policy assistant
 
-1. In **Tools**, enable only the management tools you need. All six start off
-   and have independent switches. The usual approval routes and tool rules
+1. In **Tools**, enable only the management tools you need. Each starts off
+   and has its own switch. The usual approval routes and tool rules
    still apply to each call.
 2. Create a [tool set](tool-sets.md) named **Policy assistant**, with slug
    `policy-assistant`. Turn off **Include built-in tools** and add the selected
-   tools individually. Leave out `propose_policy_change` for an investigation-only
-   assistant. A read-only set also excludes that tool.
+   tools individually. For an investigation-only assistant, leave out
+   `propose_policy_change` and `update_connection_note`.
 3. Bind a dedicated administrator-owned MCP key or connected sign-in client to
    the set. Use the remote endpoint
    `https://example.com/mcp/v1/sets/policy-assistant`, replacing the origin with
@@ -31,6 +31,8 @@ the console. No CLI is required.
 | `propose_policy_change` | Supply either complete `yaml` or ordered `operations`. Returns `id`, the diff, checks, simulation, risk summary, expiry and `console_url`. It never applies a change. |
 | `get_policy_proposal` | Pass `proposal_id` to read one of your proposals and its status. |
 | `list_policy_proposals` | Your proposals, newest first. Optional `offset` and `limit` (1–100). Includes your console requests and proposals made with the current credential. |
+| `get_connection_note` | No arguments. Reads the [note for agents](external-mcp.md#write-a-note-for-agents) and its character limit. Requires `view_tools`. |
+| `update_connection_note` | Supply the full `note` and a short `reason`. Requires `manage_tools` and a tool manager's approval for each change, even on Allow. |
 
 For example, find approval decisions for a tool and an exact stored rule
 description. A decision and the eventual outcome can be separate events.
