@@ -24,6 +24,7 @@ Mapping notes:
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -36,6 +37,7 @@ from preloop.schemas.mcp import (
     UpdateCommentResponse,
     UpdatePullRequestResponse,
 )
+from preloop.sync.exceptions import TrackerError, TrackerResponseError
 from preloop.sync.trackers.bitbucket import BitbucketTracker
 from preloop.utils.bitbucket import user_name
 
@@ -471,14 +473,52 @@ async def update_pull_request(
         result_id = str(created.get("id", "")) or None
         result_url = _href(created)
 
-    if action == "approve":
-        await client.set_approval(number, True, repo_full_name=repo_full_name)
-    elif action == "unapprove":
-        await client.set_approval(number, False, repo_full_name=repo_full_name)
-    elif action == "request_changes":
-        await client.set_changes_requested(number, True, repo_full_name=repo_full_name)
-    elif action == "remove_request_changes":
-        await client.set_changes_requested(number, False, repo_full_name=repo_full_name)
+    try:
+        if action == "approve":
+            await client.set_approval(number, True, repo_full_name=repo_full_name)
+        elif action == "unapprove":
+            await client.set_approval(number, False, repo_full_name=repo_full_name)
+        elif action == "request_changes":
+            await client.set_changes_requested(
+                number, True, repo_full_name=repo_full_name
+            )
+        elif action == "remove_request_changes":
+            await client.set_changes_requested(
+                number, False, repo_full_name=repo_full_name
+            )
+    except TrackerError as exc:
+        if not (review_comments or review_body):
+            raise
+        # A failed verdict must still fail the tool and require normal approval
+        # on retry. Matching comment text cannot identify a previous attempt.
+        posted = []
+        if review_comments:
+            posted.append(f"{len(review_comments)} inline comment(s)")
+            tasks = sum(1 for rc in review_comments if rc.get("task"))
+            if tasks:
+                posted.append(
+                    f"{tasks - tasks_skipped} task(s) ({tasks_skipped} skipped)"
+                )
+        if review_body:
+            posted.append(
+                f"summary comment {result_id}" if result_id else "summary comment"
+            )
+        metadata = (
+            "Metadata changes were not attempted. Submit them separately. "
+            if title is not None or description is not None
+            else ""
+        )
+        raise TrackerResponseError(
+            f"Already posted on PR {number}: {', '.join(posted)}. "
+            f"{action} was not confirmed. {exc} "
+            f"{metadata}Do not resend review_body or review_comments. "
+            "Check the current PR head and verdict before retrying. "
+            "If still needed, call update_pull_request on the same pull_request "
+            "with normal approval and only these additional fields. "
+            f"Retry fields: {json.dumps({'review_action': action})}",
+            status_code=getattr(exc, "status_code", None),
+            retry_after=getattr(exc, "retry_after", None),
+        ) from exc
     if action:
         actions.append(f"review ({action})")
 

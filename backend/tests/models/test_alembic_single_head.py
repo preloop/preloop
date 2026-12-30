@@ -1070,6 +1070,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270319_proposal_notices",
         "20270320_note_revision",
         "20270319_runner_mcp",
+        "20270319_notification_delivery",
         # Small indexes on the keys that name a run, built without blocking writes.
         "20270321_run_reference_idx",
     ):

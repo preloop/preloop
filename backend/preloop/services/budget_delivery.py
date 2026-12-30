@@ -181,6 +181,23 @@ def drain(
         if row is None:
             return
         mail, mobile = _deliver(db, row)
+        if row.user_id:
+            from preloop.services.notification_dispatch import record_subscription
+
+            for channel, outcome in (("email", mail), ("mobile_push", mobile)):
+                record_subscription(
+                    db,
+                    row.account_id,
+                    row.user_id,
+                    f"limit-test:{row.id}"
+                    if row.kind.startswith("test:")
+                    else f"limit:{row.policy_id}",
+                    "budget",
+                    channel,
+                    str(row.id),
+                    outcome,
+                    row.attempts,
+                )
         budget_notice.finish(db, row, mail, mobile)
 
 

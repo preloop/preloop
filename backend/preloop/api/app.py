@@ -639,10 +639,14 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             service_role,
         )
 
+    notification_worker = None
     budget_delivery = None
     if not is_testing and is_api_role:
         from preloop.services.budget_delivery import deliver_notices
 
+        from preloop.services.notification_dispatch import recover
+
+        notification_worker = asyncio.create_task(recover())
         budget_delivery = asyncio.create_task(deliver_notices())
 
     # Start the webhook delivery worker (skip in testing mode). Outbound
@@ -922,6 +926,9 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     else:
         logger.info("Skipping MCP shutdown for %s role.", service_role)
 
+    if notification_worker:
+        notification_worker.cancel()
+        await asyncio.gather(notification_worker, return_exceptions=True)
     if budget_delivery:
         budget_delivery.cancel()
         await asyncio.gather(budget_delivery, return_exceptions=True)

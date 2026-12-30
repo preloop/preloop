@@ -314,7 +314,12 @@ def active_keys(db: Session, account: UUID) -> set[str]:
 def publish(db: Session, row: models.DiscoveryReview) -> None:
     """Store the event in the same transaction. No file text or external send."""
     db.flush()
+    from .notification_delivery import publish as send_review
+
     db.add(models.DiscoveryNotice(review_id=row.id))
+    send_review(
+        db, row.account_id, f"review:{row.id}", "review", recipient=row.recipient_id
+    )
 
 
 def close(row: models.DiscoveryReview, state: str, actor: UUID | None = None) -> None:
@@ -421,6 +426,10 @@ def refresh(
         if not excluded:
             new_notices.append(models.DiscoveryNotice(review_id=row.id))
     db.flush()
+    from .notification_delivery import publish as send_review
+
+    for notice in new_notices:
+        send_review(db, account, f"review:{notice.review_id}", "review")
     db.add_all(new_notices)
     db.flush()
 
@@ -473,6 +482,7 @@ def inbox(
     limit: int = 50,
     count: bool = False,
     clear: bool = False,
+    review_id: UUID | None = None,
 ) -> Any:
     """Use one authorized predicate for counts, Home and stable queue cursors."""
     from .console_inbox import (
@@ -507,6 +517,8 @@ def inbox(
         .join(n, n.review_id == r.id)
         .where(r.account_id == user.account_id, or_(*filters), r.state == state)
     )
+    if review_id is not None:
+        q = q.where(r.id == review_id)
     if search:
         q = q.where(
             or_(

@@ -716,3 +716,43 @@ async def test_mcp_client_for_managed_grant_without_plugin_fails_closed(
     with pytest.raises(TrackerAuthenticationError, match="no managed-provider plugin"):
         await mcp_bitbucket.get_pull_request(client, 7, include_diff=False)
     assert fake.requests == []
+
+
+@pytest.mark.parametrize("skipped", [True, False])
+async def test_partial_review_reports_inline_work_and_pending_metadata(
+    skipped: bool,
+) -> None:
+    """Recover a denied verdict without reposting inline work or losing edits."""
+    verdict = ("POST", "/request-changes")
+    fake = FakeBitbucket({verdict: httpx.Response(403, json={"error": {}})})
+    if skipped:
+        fake.overrides[("POST", "/tasks")] = httpx.Response(403, json={"error": {}})
+    with pytest.raises(TrackerResponseError) as failed:
+        await mcp_bitbucket.update_pull_request(
+            client_for(fake),
+            7,
+            review_action="request_changes",
+            review_comments=[{"path": "a.py", "line": 1, "body": "Fix", "task": True}],
+            title="Updated",
+        )
+    detail, _, retry = str(failed.value).partition("Retry fields: ")
+    assert failed.value.status_code == 403
+    assert "1 inline comment" in detail
+    assert f"{int(not skipped)} task(s) ({int(skipped)} skipped)" in detail
+    assert "summary comment" not in detail
+    assert "Metadata changes were not attempted" in detail
+    assert json.loads(retry) == {"review_action": "request_changes"}
+    fake.overrides.clear()
+    await mcp_bitbucket.update_pull_request(client_for(fake), 7, **json.loads(retry))
+    assert fake.calls() == [("POST", "/comments"), ("POST", "/tasks"), verdict, verdict]
+
+
+async def test_denial_without_content_does_not_claim_partial_completion() -> None:
+    """A verdict alone has no comment to recover."""
+    fake = FakeBitbucket({("POST", "/approve"): httpx.Response(403, json={})})
+    with pytest.raises(TrackerResponseError) as denied:
+        await mcp_bitbucket.update_pull_request(
+            client_for(fake), 7, review_action="approve"
+        )
+    assert "Already posted" not in str(denied.value)
+    assert fake.calls() == [("POST", "/approve")]

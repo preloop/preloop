@@ -37,6 +37,7 @@ import { consoleMoves } from '../utils/console-moves';
 import './console-frame-switch';
 import './user-avatar.ts';
 import * as api from '../api';
+import { REST_API_PREFIX } from '../api-path';
 import { LOCATION_CHANGED, Router } from '../router';
 import {
   ConnectionState,
@@ -1586,7 +1587,7 @@ export class ConsoleHeader extends LitElement {
             else if (!this.newFrame)
               this._pendingApprovals = [newApproval, ...this._pendingApprovals];
             // Show desktop notification for new approval request
-            this.showApprovalNotification(newApproval);
+            void this.showApprovalNotification(newApproval);
           }
         }
 
@@ -1788,7 +1789,9 @@ export class ConsoleHeader extends LitElement {
   /**
    * Show desktop notification when an approval is requested.
    */
-  private showApprovalNotification(approval: ApprovalRequest): void {
+  private async showApprovalNotification(
+    approval: ApprovalRequest
+  ): Promise<void> {
     if (!('Notification' in window) || Notification.permission !== 'granted') {
       return;
     }
@@ -1798,6 +1801,27 @@ export class ConsoleHeader extends LitElement {
       return;
     }
 
+    const scope = this.inboxScope;
+    const generation = this.runnerNoticeGeneration;
+    const record = async (action: 'claim' | 'sent' | 'failed') => {
+      try {
+        const response = await api.fetchWithAuth(
+          `${REST_API_PREFIX}/approval-requests/${encodeURIComponent(approval.id)}/desktop-delivery?action=${action}`,
+          { method: 'POST' }
+        );
+        return response.ok && (await response.json()) === true;
+      } catch {
+        return false;
+      }
+    };
+    if (
+      !(await record('claim')) ||
+      !this.isConnected ||
+      scope !== this.inboxScope ||
+      generation !== this.runnerNoticeGeneration ||
+      this.resolvedApprovals.has(approval.id)
+    )
+      return;
     try {
       const question = isApprovalQuestion(approval);
       const body = question
@@ -1817,12 +1841,14 @@ export class ConsoleHeader extends LitElement {
       );
 
       this.shownApprovalNotifications.set(approval.id, notification);
+      void record('sent');
       notification.onclick = () => {
         window.focus();
         Router.go(approvalDetailUrl(approval));
         notification.close();
       };
     } catch (error) {
+      void record('failed');
       console.error('Failed to show approval notification:', error);
     }
   }

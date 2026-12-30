@@ -1,3 +1,4 @@
+import type { PersonalDelivery } from './components/notification-receipts';
 import {
   type AccessRule,
   fetchWithAuth,
@@ -40,7 +41,7 @@ export interface ReopenRule {
   member_decides: boolean;
 }
 
-export interface PolicyProposal {
+export interface PolicyProposal extends PersonalDelivery {
   rule_changed?: boolean;
   rule_unavailable?: boolean;
   reopen_rule?: ReopenRule;

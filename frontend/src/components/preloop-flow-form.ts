@@ -1,3 +1,5 @@
+import './notification-policy';
+import './approval-readiness';
 import './repository-context-preview';
 import './flow-choice-list';
 import { canBindRepository } from './jira-repository-binding';
@@ -2867,6 +2869,8 @@ export class PreloopFlowForm extends LitElement {
           saved.on_success?.comment_on_trigger_issue === true,
       },
     };
+    if (saved.notification_policy)
+      notifications.notification_policy = saved.notification_policy;
     const threshold = saved.on_failure?.alert_after_consecutive_failures;
     if (typeof threshold === 'number' && Number.isFinite(threshold)) {
       notifications.on_failure = {
@@ -8308,6 +8312,20 @@ export class PreloopFlowForm extends LitElement {
                 )}
               </sl-select>
             </div>
+            <notification-policy
+              scope="flow"
+              .value=${this.flow.notifications?.notification_policy ?? null}
+              @policy-change=${(e: CustomEvent) => {
+                this.flow = {
+                  ...this.flow,
+                  notifications: {
+                    ...this.flow.notifications,
+                    notification_policy: e.detail,
+                  },
+                };
+              }}
+            ></notification-policy>
+            <approval-readiness compact></approval-readiness>
             <p class="approval-window-help">
               How long a human has to answer a question or approval this flow
               raises (1 minute to 30 days). While the question is outstanding

@@ -336,8 +336,10 @@ async def test_escalation_removes_dead_tokens() -> None:
             AsyncMock(return_value={"success": False, "should_prune": True}),
         ),
     ):
-        result = await service._send_escalation_notifications(request, workflow)
-    assert (result["push_sent"], result["push_failed"]) == (1, 2)
+        result = await service._send_push_notification(
+            request, workflow, escalated=True
+        )
+    assert (result["sent"], result["invalid_tokens_removed"]) == (1, 2)
     assert loop.run_in_executor.await_args.args[1:] == (
         dead_tokens.remove_dead_tokens,
         [(user_id, IPAD), (user_id, ANDROID)],
@@ -369,7 +371,7 @@ async def test_escalation_behind_the_proxy() -> None:
         patch.object(push_proxy, "is_push_proxy_configured", return_value=True),
         patch.object(push_proxy, "send_push_via_proxy", proxy),
     ):
-        await service._send_escalation_notifications(request, workflow)
+        await service._send_push_notification(request, workflow, escalated=True)
     ios = proxy.await_args_list[0].kwargs
     assert ios["category"]
     assert ios["thread_id"] == "approval-requests"
@@ -388,7 +390,11 @@ def test_flow_failure_opens_the_newest_run(ids: list[str], url: str) -> None:
     flow = SimpleNamespace(id=uuid.uuid4(), account_id=uuid.uuid4(), name="Nightly")
     streak = flow_failure_alerts.FailureStreak(count=2, execution_ids=ids)
     with (
-        patch.object(delivery, "policy_owners", return_value=[]),
+        patch.object(
+            delivery,
+            "policy_owners",
+            return_value=[SimpleNamespace(id=uuid.uuid4(), email="member@example.com")],
+        ),
         patch.object(delivery, "send_push_to_owners", return_value=0) as push,
     ):
         flow_failure_alerts.deliver_failure_alert(

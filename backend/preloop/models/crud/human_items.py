@@ -247,6 +247,18 @@ def upsert_answer_row(
     answer.acked_at = None
     answer.expired_at = None
     answer.expires_at = _aware(now + ttl)
+    if user_id:
+        from .notification_delivery import publish
+
+        publish(
+            db,
+            row.account_id,
+            f"pickup:{row.id}",
+            "pickup",
+            recipient=user_id,
+            due=_aware(now).replace(tzinfo=None) + timedelta(minutes=5),
+            phase=_aware(now).isoformat(),
+        )
     db.commit()
     db.refresh(answer)
     return answer

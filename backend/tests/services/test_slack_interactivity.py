@@ -189,6 +189,9 @@ async def test_slack_button_to_console_audit(
     )
     with_dm = decision == "approve" and required == 1
     if with_dm:
+        crud_chat.identities.update(
+            f.db, db_obj=f.identity, obj_in={"approval_notifications": True}
+        )
         crud_user.set_passkey_only(f.db, user=f.user, enabled=True, end_sessions=True)
     destination = {
         "connection_id": str(f.connection.id),
