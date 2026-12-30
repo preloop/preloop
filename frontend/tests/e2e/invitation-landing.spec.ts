@@ -123,3 +123,53 @@ for (const [name, joined, signIn, landing] of [
     ).toEqual(signIn === 200 ? ['access', 'refresh'] : [null, null]);
   });
 }
+}
+
+test('only the SSO start receives an origin-only referrer after redemption', async ({
+  page,
+}) => {
+  const origin = 'https://example.com';
+  const start = '/api/v1/auth/sso/00000000-0000-4000-8000-000000000001/start';
+  const requests: [string, string, string | undefined][] = [];
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === '/invitations/accept')
+      return route.fulfill({ contentType: 'text/html', body: template });
+
+    const headers = await request.allHeaders();
+    requests.push([request.method(), request.url(), headers.referer]);
+    switch (url.pathname) {
+      case '/api/v1/invitations/public/synthetic':
+        return route.fulfill({
+          json: {
+            email: 'member@example.com',
+            is_valid: true,
+            sso_available: true,
+          },
+        });
+      case '/api/v1/auth/sso/discover':
+        return route.fulfill({ json: { sso_url: start } });
+      case '/api/v1/invitations/accept/sso':
+        expect(request.postDataJSON()).toEqual({ token: 'synthetic' });
+        return route.fulfill({ status: 201, json: {} });
+      case start:
+        if (headers.origin !== undefined) expect(headers.origin).toBe(origin);
+        return route.fulfill({ contentType: 'text/html', body: 'SSO' });
+      default:
+        return route.abort();
+    }
+  });
+
+  await page.goto(origin + '/invitations/accept?token=synthetic#private');
+  await expect(page).toHaveURL(origin + '/invitations/accept');
+  await page.locator('#accept-sso').click();
+  await expect(page).toHaveURL(origin + start);
+  expect(requests).toEqual([
+    ['GET', origin + '/api/v1/invitations/public/synthetic', undefined],
+    ['POST', origin + '/api/v1/auth/sso/discover', undefined],
+    ['POST', origin + '/api/v1/invitations/accept/sso', undefined],
+    ['GET', origin + start, origin + '/'],
+  ]);
+});
