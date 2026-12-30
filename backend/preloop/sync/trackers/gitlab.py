@@ -23,6 +23,7 @@ from preloop.services.tracker_probe import probe_timeout
 
 from .base import BaseTracker
 from .utils import (
+    request_failure,
     is_not_found_error,
     is_authentication_error,
     is_conflict_error,
@@ -1797,8 +1798,7 @@ class GitLabTracker(BaseTracker):
             }
 
         except Exception as e:
-            logger.error(f"Error getting merge request {mr_iid}: {type(e).__name__}")
-            raise TrackerResponseError(f"Failed to get merge request: {e}")
+            raise request_failure("get merge request", mr_iid, e, logger)
 
     async def list_merge_requests(
         self,
@@ -2064,8 +2064,7 @@ class GitLabTracker(BaseTracker):
             }
 
         except Exception as e:
-            logger.error(f"Error updating merge request {mr_iid}: {type(e).__name__}")
-            raise TrackerResponseError(f"Failed to update merge request: {e}")
+            raise request_failure("update merge request", mr_iid, e, logger)
 
     async def create_merge_request(
         self,

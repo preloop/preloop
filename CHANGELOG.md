@@ -863,6 +863,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first asked whether the agent may ask, then asked. The person now gets only
   the question. Deny rules still refuse it.
 
+- **A pull or merge request the tracker cannot find is answered as not found.**
+  Reading or updating one returned a server error and reported a product error.
+  The tools now return 404 with the repository and number, and say that it may
+  not exist or the connected account may not have access to it.
+
 - **Flow lifecycle stream: no silent gaps after a burst.** When a burst of large
   updates fills the buffer of `/api/v1/ws/flows/{flow_id}/lifecycle`, the viewer
   is told to read the run again (`resync_required`). Output of other flows no
