@@ -391,6 +391,25 @@ describe('Start: What should Preloop do first?', () => {
       expect(cards(view)).to.have.length(5);
     });
 
+    for (const [status, guidance] of Object.entries({
+      unpriced: 'price and token limits',
+      ambiguous: 'Choose one default',
+    })) {
+      it(
+        'explains a default marked ' + status + ' even after retry',
+        async () => {
+          access.model_status = status;
+          const view = await mount();
+          await waitUntil(() => !!setup(view));
+          expect(setup(view)!.textContent).to.contain(guidance);
+          await click(view, 'Check default');
+          await waitUntil(() => !!setup(view)?.textContent?.includes('Still'));
+          expect(setup(view)!.textContent).to.contain(guidance);
+          expect(setup(view)!.textContent).not.to.contain('credentials');
+        }
+      );
+    }
+
     it('explains an invalid default and lets the owner proceed manually', async () => {
       access.model_status = 'incompatible';
       const view = await mount();

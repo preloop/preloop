@@ -66,6 +66,21 @@ import {
   TEAM_STEPS,
 } from '../../utils/plan-catalogue';
 
+function modelGuidance(status?: string): string {
+  switch (status) {
+    case 'missing':
+      return 'The agent needs a default language model.';
+    case 'unpriced':
+      return 'Check the default model’s price and token limits.';
+    case 'ambiguous':
+      return 'Multiple models are marked as default. Choose one default language model.';
+    case 'incompatible':
+      return 'The agent can’t use the current default. Check its credentials and gateway routing.';
+    default:
+      return 'The agent needs a usable default language model.';
+  }
+}
+
 /** The six team steps in plan order, from the page's own words. */
 const TEAM_ORDER = Object.keys(TEAM_STEPS);
 
@@ -143,7 +158,7 @@ export class StartView extends LitElement {
   /** Why the agent takes no message today. Null until the server has said. */
   @state() private agentClosed: string | null = null;
   @state() private modelSetup?: {
-    invalid?: boolean;
+    status?: string;
     ready?: boolean;
     message: string;
   };
@@ -745,7 +760,6 @@ export class StartView extends LitElement {
     if (!findWords('')) window.open(DOCS_SITE, '_blank', 'noopener,noreferrer');
   }
 
-  /** The panel is there, and this is still the session it was drawn for. */
   /** The server resolves account defaults and any usable system fallback. */
   private async checkDefault(): Promise<void> {
     const { signal } = this.abort;
@@ -773,9 +787,9 @@ export class StartView extends LitElement {
         this.modelSetup = undefined;
       } else if (access.reason === 'no_model' && access.available === false) {
         this.modelSetup = {
-          invalid: access.model_status !== 'missing',
+          status: access.model_status,
           message: this.modelSetup
-            ? 'Still no usable default. Check the model and its credentials in Models.'
+            ? 'Still no usable default. Review the settings in Models.'
             : '',
         };
       } else if (
@@ -825,8 +839,7 @@ export class StartView extends LitElement {
         setup.ready
           ? nothing
           : html`<p>
-                ${setup.invalid ? 'The agent can’t use the current default. Check its credentials and gateway routing.' : 'The agent needs a default language model.'}
-                In Models,
+                ${modelGuidance(setup.status)} In Models,
                 ${hasPermission(currentConsoleSession()?.permissions, 'create_ai_models') ? 'choose or add' : 'choose'}
                 an account LLM with a provider key and gateway routing enabled.
                 For a new default, choose <strong>Set default</strong>. Then
@@ -863,6 +876,7 @@ export class StartView extends LitElement {
     </section>`;
   }
 
+  /** The panel is there, and this is still the session it was drawn for. */
   private agentHere(): boolean {
     const session = currentConsoleSession();
     return !!session?.enabled && !!session.agentOffered;
