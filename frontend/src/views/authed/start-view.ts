@@ -46,6 +46,9 @@ import { acceptedReader, sameReader } from '../../utils/console-reader';
 import { disclose } from '../../console-motion';
 import { enterConsolePage } from '../../console-transition';
 import { Router } from '../../router';
+import { isSelfHosted } from '../../brand-config';
+import type { AgentAccess } from '../../components/preloop-agent-panel';
+import { recordRead } from './record-list';
 import { agentSetupHelp } from '../../components/agent-setup-help';
 import { agentDayNotice } from '../../components/agent-day';
 import {
@@ -139,6 +142,13 @@ export class StartView extends LitElement {
   /** Why the agent takes no words today. */
   /** Why the agent takes no message today. Null until the server has said. */
   @state() private agentClosed: string | null = null;
+  @state() private modelSetup?: {
+    invalid?: boolean;
+    ready?: boolean;
+    message: string;
+  };
+  @state() private checkingModel = false;
+  @state() private skippedModel = false;
   private checkingDay = false;
   private previewAbort?: AbortController;
   private abort = new AbortController();
@@ -360,6 +370,14 @@ export class StartView extends LitElement {
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
       }
+      .model-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-medium);
+        margin-top: var(--sl-spacing-medium);
+        font-size: var(--console-text-body);
+      }
       .ask-row {
         display: flex;
         align-items: flex-end;
@@ -484,6 +502,9 @@ export class StartView extends LitElement {
   }
 
   private clearPlan(): void {
+    this.modelSetup = undefined;
+    this.skippedModel = false;
+    this.checkingModel = false;
     this.pending = undefined;
     this.ownerEmail = '';
     this.saveError = '';
@@ -573,6 +594,7 @@ export class StartView extends LitElement {
       return;
     }
     this.outcomes = outcomes;
+    void this.checkDefault();
     if (outcomes.can_edit) {
       this.selected = new Set(draft.filter((choice) => !this.chosen(choice)));
       if (outcomes.landing === 'start' && reader.is_account_owner)
@@ -644,6 +666,7 @@ export class StartView extends LitElement {
       const outcomes = await fetchOutcomes(signal);
       if (signal.aborted) return;
       this.outcomes = outcomes;
+      void this.checkDefault();
       if (outcomes.landing === 'start' && outcomes.can_edit) {
         const profile = await getUserProfile().catch(() => null);
         if (
@@ -723,6 +746,123 @@ export class StartView extends LitElement {
   }
 
   /** The panel is there, and this is still the session it was drawn for. */
+  /** The server resolves account defaults and any usable system fallback. */
+  private async checkDefault(): Promise<void> {
+    const { signal } = this.abort;
+    const session = currentConsoleSession();
+    if (
+      signal.aborted ||
+      this.checkingModel ||
+      !this.agentHere() ||
+      !isSelfHosted() ||
+      !this.outcomes?.can_edit
+    )
+      return;
+    this.checkingModel = true;
+    const current = (): boolean =>
+      !signal.aborted &&
+      this.agentHere() &&
+      currentConsoleSession()?.cache === session?.cache;
+    try {
+      const access = await recordRead<AgentAccess & { model_status?: string }>(
+        '/agent/eligibility',
+        signal
+      );
+      if (!current()) return;
+      if (!access.enabled || !access.can_manage || !access.can_choose_model) {
+        this.modelSetup = undefined;
+      } else if (access.reason === 'no_model' && access.available === false) {
+        this.modelSetup = {
+          invalid: access.model_status !== 'missing',
+          message: this.modelSetup
+            ? 'Still no usable default. Check the model and its credentials in Models.'
+            : '',
+        };
+      } else if (
+        this.modelSetup &&
+        access.available &&
+        access.reason === 'available'
+      ) {
+        this.modelSetup = {
+          ready: true,
+          message: `${access.model || 'The default model'} is available. Send the test message in the agent panel to verify the connection. Usage charges may apply.`,
+        };
+      } else {
+        this.modelSetup = undefined;
+      }
+    } catch {
+      if (current() && this.modelSetup)
+        this.modelSetup = {
+          ...this.modelSetup,
+          message: 'Could not check the default. Try again or continue below.',
+        };
+    } finally {
+      if (!signal.aborted) this.checkingModel = false;
+    }
+  }
+
+  private renderModelSetup(): unknown {
+    const setup = this.modelSetup;
+    if (!setup || !this.agentHere() || !this.outcomes?.can_edit) return nothing;
+    const toggle = this.scoped(() => {
+      if (setup.ready) {
+        this.modelSetup = undefined;
+        return;
+      }
+      this.skippedModel = !this.skippedModel;
+    });
+    if (this.skippedModel)
+      return html`<div data-testid="model-setup">
+        <sl-button size="small" variant="text" @click=${toggle}
+          >Resume model setup</sl-button
+        >
+      </div>`;
+    return html`<section class="ask first" data-testid="model-setup">
+      <h2>
+        ${setup.ready ? 'Test the Preloop agent' : 'Set up the Preloop agent (optional)'}
+      </h2>
+      ${
+        setup.ready
+          ? nothing
+          : html`<p>
+                ${setup.invalid ? 'The agent can’t use the current default. Check its credentials and gateway routing.' : 'The agent needs a default language model.'}
+                In Models,
+                ${hasPermission(currentConsoleSession()?.permissions, 'create_ai_models') ? 'choose or add' : 'choose'}
+                an account LLM with a provider key and gateway routing enabled.
+                For a new default, choose <strong>Set default</strong>. Then
+                return here.
+              </p>
+              <p>
+                Flows that use the account default will also use this model.
+                Start never shares your key with other accounts. Your provider
+                may charge for tests and conversations.
+              </p>`
+      }
+      <div role="status">${setup.message}</div>
+      <div class="model-actions">
+        ${
+          setup.ready
+            ? agentSetupHelp(
+                'Reply with OK to confirm the connection. Do not use any tools.',
+                'Test in agent'
+              )
+            : html` <a href="/console/models" target="_blank" rel="noopener"
+                  >Open Models in a new tab</a
+                >
+                <sl-button
+                  size="small"
+                  ?loading=${this.checkingModel}
+                  @click=${this.scoped(this.checkDefault)}
+                  >Check default</sl-button
+                >`
+        }
+        <sl-button size="small" variant="text" @click=${toggle}
+          >${setup.ready ? 'Done' : 'Skip for now'}</sl-button
+        >
+      </div>
+    </section>`;
+  }
+
   private agentHere(): boolean {
     const session = currentConsoleSession();
     return !!session?.enabled && !!session.agentOffered;
@@ -774,7 +914,8 @@ export class StartView extends LitElement {
 
   /** The person's own words, for a need that is not one of the cards. */
   private renderAsk(): unknown {
-    if (!this.agentHere()) return nothing;
+    if (!this.agentHere() || (this.modelSetup && !this.modelSetup.ready))
+      return nothing;
     return html`<section
       class=${this.allChosen ? 'ask first' : 'ask'}
       data-testid="start-ask"
@@ -986,7 +1127,7 @@ export class StartView extends LitElement {
           <h1 tabindex="-1">What should Preloop do first?</h1>
           <div class="state">Choose one or more. You can come back later.</div>
           ${
-            this.outcomes?.landing === 'start'
+            this.outcomes?.landing === 'start' && !this.modelSetup
               ? agentSetupHelp(
                   'Help me get started with Preloop. Which setup steps should I take first?',
                   'Ask the Preloop agent for setup help'
@@ -996,7 +1137,7 @@ export class StartView extends LitElement {
         </div>
         ${denied ? nothing : next('beside')}
       </header>
-      ${this.allChosen ? this.renderAsk() : nothing}
+      ${this.renderModelSetup()} ${this.allChosen ? this.renderAsk() : nothing}
       ${
         denied
           ? html`<div class="denied" role="status">

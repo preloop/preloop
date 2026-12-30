@@ -55,6 +55,7 @@ describe('Start: What should Preloop do first?', () => {
   let go: sinon.SinonStub;
   let read: Record<string, unknown>;
   let save: (body: { choices: string[] }) => Response;
+  let eligibility: () => Response;
   let preview: () => Promise<Response> | Response;
   const sent: { method: string; path: string; body?: unknown }[] = [];
 
@@ -78,6 +79,7 @@ describe('Start: What should Preloop do first?', () => {
     localStorage.setItem('accessToken', 'test-only');
     sent.length = 0;
     read = outcomes();
+    eligibility = () => json({});
     preview = () => json({});
     save = (body) =>
       json(
@@ -96,6 +98,7 @@ describe('Start: What should Preloop do first?', () => {
       const method = init?.method ?? 'GET';
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       sent.push({ method, path: url.pathname, body });
+      if (url.pathname.endsWith('/agent/eligibility')) return eligibility();
       if (url.pathname.endsWith('/console/outcomes/dismiss'))
         return json(outcomes({ welcome_dismissed: true, landing: 'briefing' }));
       if (url.pathname.endsWith('/console/outcomes'))
@@ -301,6 +304,146 @@ describe('Start: What should Preloop do first?', () => {
     });
     return cache;
   };
+
+  describe('self-hosted agent model setup', () => {
+    let access: Record<string, unknown>;
+    let brand: unknown;
+    const setup = (view: StartView) =>
+      root(view).querySelector<HTMLElement>('[data-testid=model-setup]');
+    const click = async (view: StartView, label: string): Promise<void> => {
+      const button = [
+        ...setup(view)!.querySelectorAll<HTMLElement>('sl-button'),
+      ].find((el) => el.textContent?.trim() === label);
+      expect(button, label).to.exist;
+      button!.click();
+      await view.updateComplete;
+    };
+
+    beforeEach(() => {
+      brand = Reflect.get(window, 'BRAND_CONFIG');
+      Reflect.set(window, 'BRAND_CONFIG', { edition: 'selfhosted' });
+      access = {
+        enabled: true,
+        available: false,
+        reason: 'no_model',
+        can_manage: true,
+        can_choose_model: true,
+        model_status: 'missing',
+      };
+      eligibility = () => json(access);
+      setConsoleSession({
+        enabled: true,
+        agentOffered: true,
+        cache: newSession(),
+        permissions: ['manage_account', 'view_ai_models', 'edit_ai_models'],
+      });
+    });
+
+    afterEach(() => {
+      Reflect.set(window, 'BRAND_CONFIG', brand);
+      takePendingAsk('');
+      setConsoleSession(null);
+    });
+
+    it('keeps choices through skip, resume and an explicit gateway test draft', async () => {
+      const view = await mount();
+      await waitUntil(() => !!setup(view));
+      expect(setup(view)!.querySelector('a')!.getAttribute('href')).to.equal(
+        '/console/models'
+      );
+      expect(setup(view)!.textContent).to.contain('provider');
+      expect(root(view).querySelector('textarea')).to.equal(null);
+      cards(view)[0].click();
+      await click(view, 'Skip for now');
+      expect(continueButton(view)!.disabled).to.be.false;
+      await click(view, 'Resume model setup');
+      access = {
+        ...access,
+        available: true,
+        reason: 'available',
+        model_source: 'own',
+        model: 'Example LLM',
+      };
+      await click(view, 'Check default');
+      await waitUntil(
+        () => !!setup(view)?.textContent?.includes('Example LLM')
+      );
+      await click(view, 'Test in agent');
+      const draft = takePendingAsk('account');
+      expect(draft?.text).to.contain('Reply');
+      expect(draft?.send).not.to.be.true;
+      await click(view, 'Done');
+      expect(setup(view)).to.equal(null);
+      expect(root(view).querySelector('textarea')).to.exist;
+      expect(sent.every((c) => c.method === 'GET')).to.be.true;
+      expect(cards(view)[0].getAttribute('aria-pressed')).to.equal('true');
+    });
+
+    it('keeps setup available after a failed check and drops it on permission loss', async () => {
+      const view = await mount();
+      await waitUntil(() => !!setup(view));
+      eligibility = () => json({}, 503);
+      await click(view, 'Check default');
+      await waitUntil(() => !!setup(view)?.textContent?.includes('Try again'));
+      eligibility = () => json({ ...access, can_manage: false });
+      await click(view, 'Check default');
+      await waitUntil(() => !setup(view));
+      expect(cards(view)).to.have.length(5);
+    });
+
+    it('explains an invalid default and lets the owner proceed manually', async () => {
+      access.model_status = 'incompatible';
+      const view = await mount();
+      await waitUntil(() => !!setup(view));
+      expect(setup(view)!.textContent).to.contain('credentials');
+      await click(view, 'Check default');
+      await waitUntil(() => !!setup(view)?.textContent?.includes('Still'));
+      await click(view, 'Skip for now');
+      cards(view)[1].click();
+      await view.updateComplete;
+      continueButton(view)!.click();
+      await waitUntil(() => go.called);
+      expect(
+        sent.filter((c) => c.method !== 'GET').map((c) => c.path)
+      ).to.deep.equal(['/api/v1/console/outcomes']);
+    });
+
+    for (const [label, change] of Object.entries({
+      member: { can_manage: false },
+      'no model edit permission': { can_choose_model: false },
+      disabled: { enabled: false, reason: 'account_off' },
+      'system fallback': {
+        available: true,
+        reason: 'available',
+        model_source: 'built_in',
+      },
+      'own default': {
+        available: true,
+        reason: 'available',
+        model_source: 'own',
+      },
+    })) {
+      it('leaves Start alone for ' + label, async () => {
+        Object.assign(access, change);
+        const view = await mount();
+        await waitUntil(() =>
+          sent.some((c) => c.path.endsWith('/agent/eligibility'))
+        );
+        await nextFrame();
+        expect(setup(view)).to.equal(null);
+      });
+    }
+
+    it('does not probe Cloud or an instance without the agent', async () => {
+      Reflect.set(window, 'BRAND_CONFIG', { edition: 'saas' });
+      expect(setup(await mount())).to.equal(null);
+      Reflect.set(window, 'BRAND_CONFIG', { edition: 'selfhosted' });
+      newSession();
+      expect(setup(await mount())).to.equal(null);
+      expect(sent.some((c) => c.path.endsWith('/agent/eligibility'))).to.be
+        .false;
+    });
+  });
 
   it('offers setup help as an editable draft only while starting', async () => {
     const cache = newSession();
