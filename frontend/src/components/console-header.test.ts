@@ -1358,6 +1358,28 @@ describe('console-header bell approvals', () => {
     expect(sent).to.include({ approved: true, selected_option: 'Dark green' });
   });
 
+  it('reads the list for a live event that arrived without details', async () => {
+    const el = await header();
+    approvals = [
+      {
+        id: 'large-1',
+        tool_name: 'large_tool',
+        tool_args: {},
+        status: 'pending',
+        requested_at: new Date().toISOString(),
+      },
+    ];
+    const before = approvalReads;
+    emit({
+      type: 'approval_created',
+      approval_request_id: 'large-1',
+      tool_name: 'large_tool',
+      details_omitted: true,
+    });
+    await waitUntil(() => approvalReads > before, 'the list was not read');
+    await waitUntil(() => names(el).includes('large_tool'));
+  });
+
   it('opens a form question from a live event without showing approval buttons', async () => {
     const el = await header();
     emit({

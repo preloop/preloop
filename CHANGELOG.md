@@ -854,6 +854,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#3750).** It now reads every loaded agent again, so the list keeps its
   length and the reader their place.
 
+- **A very large held call still shows up live.** An approval update larger
+  than the message broker accepts was dropped. It is now sent without the call's
+  details and marked `details_omitted`; the web console reads them from the API.
+
 - **A question reaches a person once.** With a tool set bound to the key, a
   route or a rule that requires approval on `ask_user` or `request_approval`
   first asked whether the agent may ask, then asked. The person now gets only
