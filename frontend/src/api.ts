@@ -6660,6 +6660,72 @@ export async function getFlowSummaries(
   return Array.isArray(rows) ? rows.map(withSafeIcon) : rows;
 }
 
+/** What the server narrows a list of flows by. */
+export interface FlowListFilters {
+  search?: string;
+  /** Source preset ids and/or `custom`. */
+  types?: readonly string[];
+  statuses?: readonly string[];
+  /** Start of the window that statistics and the `failing` status count. */
+  statsSince?: string;
+}
+
+function flowListParams(filters: FlowListFilters): URLSearchParams {
+  const params = new URLSearchParams();
+  const search = filters.search?.trim();
+  if (search) params.set('search', search);
+  for (const type of filters.types ?? []) params.append('type', type);
+  for (const status of filters.statuses ?? []) params.append('status', status);
+  if (filters.statsSince) params.set('stats_since', filters.statsSince);
+  return params;
+}
+
+export const FLOW_COST_REFUSED = 'Cost access required';
+
+/**
+ * One page of the flows list with its statistics, filtered and sorted by the
+ * server, and how many flows match in all. `limit: 0` only counts.
+ */
+export async function getFlowSummaryPage(
+  options: FlowListFilters & {
+    /** Column ids, `-` first for descending; later ones break ties. */
+    sort?: readonly string[];
+    skip: number;
+    limit: number;
+    signal: AbortSignal;
+  }
+): Promise<{ flows: FlowSummary[]; total: number }> {
+  const params = flowListParams(options);
+  params.set('include_stats', String(options.limit > 0));
+  params.set('skip', String(options.skip));
+  params.set('limit', String(options.limit));
+  for (const key of options.sort ?? []) params.append('sort', key);
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/flows/summary?${params}`,
+    { signal: options.signal, passive: true }
+  );
+  if (!response.ok) {
+    // Refusing an order by spend leaves the list itself readable.
+    const detail =
+      response.status === 403
+        ? (await response.json().catch(() => null))?.detail
+        : null;
+    throw new ApiError(
+      detail === FLOW_COST_REFUSED
+        ? FLOW_COST_REFUSED
+        : 'Failed to fetch flow summaries',
+      response.status
+    );
+  }
+  const rows = await response.json();
+  if (!Array.isArray(rows)) throw new Error('Failed to fetch flows');
+  const total = Number(response.headers.get('X-Total-Count') ?? NaN);
+  return {
+    flows: rows.map(withSafeIcon),
+    total: Number.isFinite(total) ? total : options.skip + rows.length,
+  };
+}
+
 /**
  * The account's flows.
  *
@@ -6746,26 +6812,19 @@ async function pageFlows<T extends { id?: unknown }>(
 
 /**
  * Every flow in the account as summaries (id, name, agent, model, preset
- * flag), paging past one request's limit of 500. `includeStats` adds the run
- * counts and spend since `statsSince`, for a list that shows them.
+ * flag), paging past one request's limit of 500.
  *
  * Pickers that only name flows use this instead of `getAllFlows`: the full
  * `/flows` rows carry every configuration plus execution statistics, which
  * made Flows > New wait 5.9 s on prod for a list of names (#1662).
  */
 export async function getAllFlowSummaries(
-  options: {
-    includeStats?: boolean;
-    statsSince?: string;
-    pageSize?: number;
-    signal?: AbortSignal;
-  } = {}
+  options: { pageSize?: number; signal?: AbortSignal } = {}
 ): Promise<{ flows: FlowSummary[]; truncated: boolean }> {
   return pageFlows(
     (skip, limit) =>
       getFlowSummaries({
-        includeStats: options.includeStats ?? false,
-        statsSince: options.statsSince,
+        includeStats: false,
         skip,
         limit,
         signal: options.signal,
@@ -6781,15 +6840,25 @@ export interface FlowChoice {
   source_preset_id?: string | null;
   ci_project_ids?: string[];
   shared?: boolean;
+  is_enabled?: boolean;
+  agent_type?: string;
 }
 
-/** Never offer a partial set of bindings or infer that a preset is missing. */
+/**
+ * Never offer a partial set of bindings or infer that a preset is missing.
+ *
+ * `select` names every flow the list shows for the same filters, with what a
+ * bulk action has to know about each and nothing more.
+ */
 export async function getFlowChoices(
-  purpose: 'ci' | 'chat'
+  purpose: 'ci' | 'chat' | 'select',
+  filters: FlowListFilters & { signal?: AbortSignal } = {}
 ): Promise<FlowChoice[]> {
+  const params = flowListParams(filters).toString();
   const result = await pageFlows<FlowChoice>(async (skip, limit) => {
     const response = await fetchWithAuth(
-      `${REST_API_PREFIX}/flows/lookup?purpose=${purpose}&skip=${skip}&limit=${limit}`
+      `${REST_API_PREFIX}/flows/lookup?purpose=${purpose}&skip=${skip}&limit=${limit}${params && `&${params}`}`,
+      filters.signal ? { signal: filters.signal } : undefined
     );
     if (!response.ok)
       throw new ApiError('Failed to load flow choices', response.status);

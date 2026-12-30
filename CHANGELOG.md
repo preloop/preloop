@@ -831,9 +831,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The classic Flows page lists every flow (#3761).** It stopped at the 100
   oldest and counted them as all, so newer flows were missing and search,
-  filters and sorting never saw them. It now reads every flow and draws the
-  ones near the screen. The browser's own find only sees flows near the screen;
-  the search on the page covers every flow.
+  filters and sorting never saw them. It now loads 50 flows at a time as you
+  scroll, while search, filters, sorting and the count cover the whole account.
+  "Select all" selects every matching flow, also those not loaded yet. The
+  browser's own find only sees flows near the screen.
 
 - **Opening one session no longer checks every session of the account.** On an
   account with a built-in agent, the session page decided which sessions are

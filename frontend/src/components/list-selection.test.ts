@@ -629,6 +629,50 @@ describe('ListSelectionController', () => {
     expect(element.selection.selectedIds).to.eql(['a']);
   });
 
+  describe('Select all in a list that loads as it scrolls', () => {
+    function partial(loadAll: () => Promise<typeof rows | null>) {
+      const element = document.createElement('div') as unknown as SelectionHost;
+      Object.assign(element, { addController() {}, requestUpdate() {} });
+      const selection = new ListSelectionController<(typeof rows)[number]>(
+        element,
+        { idOf: (row) => row.id, total: () => rows.length, loadAll }
+      );
+      selection.setItems(rows.slice(0, 2));
+      return selection;
+    }
+
+    it('takes the rows that are not loaded', async () => {
+      const selection = partial(async () => rows);
+      selection.toggleAll(true);
+      expect(selection.allSelected, 'only the loaded rows').to.equal(false);
+      expect(selection.someSelected).to.equal(true);
+      const all = selection.selectAll();
+      expect(selection.selectingAll).to.equal(true);
+      await all;
+      expect(selection.selectingAll).to.equal(false);
+      expect(selection.selectedIds).to.have.members(['a', 'b', 'c', 'd']);
+      expect(selection.allSelected).to.equal(true);
+      expect(selection.someSelected).to.equal(false);
+    });
+
+    it('keeps the selection when the rows cannot be read', async () => {
+      const selection = partial(async () => null);
+      selection.toggle('b');
+      await selection.selectAll();
+      expect(selection.selectedIds).to.eql(['b']);
+      expect(selection.selectingAll).to.equal(false);
+    });
+
+    it('reads nothing when every row is loaded', async () => {
+      let reads = 0;
+      const selection = partial(async () => (reads++, rows));
+      selection.setItems(rows);
+      await selection.selectAll();
+      expect(reads).to.equal(0);
+      expect(selection.count).to.equal(4);
+    });
+  });
+
   it('routes the checkbox event through the model', async () => {
     const element = await host();
     const checkbox = element.shadowRoot!.querySelector<HTMLElement>(

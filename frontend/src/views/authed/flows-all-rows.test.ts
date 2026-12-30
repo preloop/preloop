@@ -2,8 +2,10 @@ import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
+import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
+import { flowListResponse } from '../../test-helpers/flow-list-server';
 import { reachMenu } from '../../test-helpers/reach-menu';
-import { bulkCountText } from '../../utils/test-bulk-bar';
+import { bulkActionButton, bulkCountText } from '../../utils/test-bulk-bar';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import type { FlowsView } from './flows-view';
 import './flows-view';
@@ -29,15 +31,18 @@ function exampleFlow(index: number) {
 }
 type Flow = ReturnType<typeof exampleFlow>;
 
-describe('Classic Flows page with more than 100 flows (#3761)', () => {
-  let fetchStub: sinon.SinonStub;
+describe('Classic Flows page with more flows than it loads (#3761)', () => {
   let viewport: { width: number; height: number };
   let page: HTMLElement;
   let el: FlowsView;
   let root: ShadowRoot;
   let fleet: Flow[];
+  /** Reads of the list, without those that only count. */
   let reads: URL[];
-  let refuse: (url: URL) => boolean;
+  let lookups: URL[];
+  let writes: Array<{ method: string; id: string }>;
+  /** Holds or refuses a read before the server answers it. */
+  let meet: (url: URL) => Promise<Response | void> | Response | void;
 
   before(loadShoelaceTokens);
 
@@ -46,24 +51,42 @@ describe('Classic Flows page with more than 100 flows (#3761)', () => {
     viewport = { width: innerWidth, height: innerHeight };
     await setViewport({ width: 1440, height: 900 });
     reads = [];
-    refuse = () => false;
-    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+    lookups = [];
+    writes = [];
+    meet = () => {};
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = new URL(String(input), location.origin);
-      if (url.pathname !== '/api/v1/flows/summary') return Response.json([]);
-      reads.push(url);
-      if (refuse(url)) return new Response('{}', { status: 500 });
-      // The server's own default and maximum.
-      const limit = Number(url.searchParams.get('limit') ?? 100);
-      if (limit > 500) return new Response('{}', { status: 422 });
-      const skip = Number(url.searchParams.get('skip') ?? 0);
-      return Response.json(fleet.slice(skip, skip + limit), {
-        headers: { 'X-Total-Count': String(fleet.length) },
-      });
+      const method = init?.method ?? 'GET';
+      const path = url.pathname.replace('/api/v1/flows/', '');
+      if (method !== 'GET') {
+        writes.push({ method, id: path });
+        if (method === 'DELETE') fleet = fleet.filter(({ id }) => id !== path);
+        else {
+          const change = JSON.parse(String(init!.body));
+          fleet = fleet.map((flow) =>
+            flow.id === path ? { ...flow, ...change } : flow
+          );
+        }
+        return Response.json({});
+      }
+      if (path === 'groups')
+        return Response.json({
+          items: [
+            { key: 'none', label: 'No preset' },
+            { key: 'preset-late', label: 'Late preset' },
+          ],
+          next_cursor: null,
+        });
+      if (path !== 'summary' && path !== 'lookup') return Response.json([]);
+      if (path === 'lookup') lookups.push(url);
+      else if (url.searchParams.get('limit') !== '0') reads.push(url);
+      return (await meet(url)) ?? flowListResponse(fleet, url);
     });
   });
 
   afterEach(async () => {
-    fetchStub.restore();
+    resetConfirmDialogForTests();
+    sinon.restore();
     localStorage.clear();
     invalidateApiCaches();
     history.replaceState(null, '', location.pathname);
@@ -81,208 +104,487 @@ describe('Classic Flows page with more than 100 flows (#3761)', () => {
     el = page.querySelector('flows-view')!;
     root = el.shadowRoot!;
     await waitUntil(() => !el['isLoading'], 'loaded', { timeout: 5000 });
-    await el.updateComplete;
+    await settle();
   }
 
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 3; i++) {
+      await el.updateComplete;
+      await root.querySelector('data-table')?.updateComplete;
+      await nextFrame();
+    }
+  }
   const count = () => root.querySelector('[slot="count"]')?.textContent?.trim();
   const names = () => el.visibleRows.map((row) => row.name);
-  async function filter(change: object): Promise<void> {
-    el['filters'] = { ...el['filters'], ...change };
+  const skips = () =>
+    reads.map(({ searchParams: q }) => `${q.get('skip')}+${q.get('limit')}`);
+  const idle = () =>
+    waitUntil(() => el['rowsCurrent'] && !el['loadingMoreFlows']);
+  async function change(update: () => void): Promise<void> {
+    update();
     await el.updateComplete;
+    await idle();
+    await settle();
   }
+  const filter = (next: object) =>
+    change(() => (el['filters'] = { ...el['filters'], ...next }));
+  async function toEnd(): Promise<void> {
+    for (let i = 0; i < 60; i++) {
+      page.scrollTop = page.scrollHeight;
+      await settle();
+      await idle();
+      await settle();
+      if (!root.querySelector('.load-more')) break;
+    }
+    page.scrollTop = page.scrollHeight;
+    await settle();
+  }
+  const item = (index: number) =>
+    root.querySelector<HTMLElement>(`[data-selection-id="flow-${index}"]`);
+  const ticked = (index: number) =>
+    item(index)?.querySelector('list-select-checkbox')?.checked;
+  const bar = () => root.querySelector('list-bulk-bar')!;
+  const header = () =>
+    root.querySelector<HTMLElement & Record<string, boolean>>(
+      'thead list-select-checkbox'
+    )!;
+  async function selectAll(): Promise<void> {
+    el['selection'].toggle('flow-0');
+    await settle();
+    bar()
+      .shadowRoot!.querySelector<HTMLElement>('[data-action="select-all"]')!
+      .click();
+    await waitUntil(() => !el['selection'].selectingAll);
+    await settle();
+  }
+  const selected = () => el['selection'].count;
 
-  it('lists every flow and counts them all', async () => {
-    await mount(250);
-    expect(names()).to.have.length(250);
-    expect(names()).to.include('Example flow 0249');
-    expect(count()).to.equal('250 flows');
-    expect(reads, 'one request is enough').to.have.length(1);
-    expect(reads[0].searchParams.get('include_stats')).to.equal('true');
-    expect(reads[0].searchParams.get('stats_since')).to.exist;
+  describe('loading', () => {
+    it('starts with 50 flows and counts them all', async () => {
+      await mount(250);
+      expect(names()).to.have.length(50);
+      expect(count()).to.equal('250 flows');
+      expect(skips()).to.deep.equal(['0+50']);
+      const query = reads[0].searchParams;
+      expect(query.get('include_stats')).to.equal('true');
+      expect(query.getAll('sort')).to.deep.equal(['-last_run', 'flow']);
+    });
+
+    for (const [view, total] of [
+      ['list', 600],
+      ['cards', 250],
+    ] as const)
+      it(`reaches the last of ${total} flows by scrolling in ${view}`, async () => {
+        await mount(total, view);
+        await toEnd();
+        expect(names()).to.deep.equal(fleet.map((flow) => flow.name));
+        expect(item(total - 1)).to.exist;
+        expect(reads).to.have.length(total / 50);
+        const windows = reads.map((url) => url.searchParams.get('stats_since'));
+        expect(new Set(windows), 'one window for all pages').to.have.length(1);
+      });
+
+    it('searches, filters and sorts flows it has not loaded', async () => {
+      await mount(600);
+      await filter({ query: 'flow 0555' });
+      expect(names()).to.deep.equal(['Example flow 0555']);
+      expect(count()).to.equal('1 of 600 flows');
+
+      await filter({ query: '', statuses: ['paused'] });
+      expect(count()).to.equal('120 of 600 flows');
+      await filter({ statuses: [], presets: ['preset-late'] });
+      expect(names()).to.deep.equal(['Example flow 0420']);
+
+      await filter({ presets: [] });
+      await change(() => el.table.setSorting([{ id: 'runs', desc: true }]));
+      expect(names()[0]).to.equal('Example flow 0599');
+      expect(names()).to.have.length(50);
+    });
+
+    it('waits for a pause in typing before it asks', async () => {
+      await mount(250);
+      reads = [];
+      for (const value of ['0', '02', '020']) {
+        root
+          .querySelector('list-toolbar')!
+          .dispatchEvent(
+            new CustomEvent('search-change', { detail: { value } })
+          );
+        await el.updateComplete;
+      }
+      expect(names(), 'the flows stay meanwhile').to.have.length(50);
+      await idle();
+      expect(reads.map((url) => url.searchParams.get('search'))).to.deep.equal([
+        '020',
+      ]);
+    });
+
+    it('ignores a late answer to an older search', async () => {
+      await mount(250);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      meet = (url) =>
+        url.searchParams.get('search') === 'flow 0001' ? held : undefined;
+      el['filters'] = { ...el['filters'], query: 'flow 0001' };
+      await waitUntil(() => reads.length === 2);
+      await filter({ query: 'flow 0002' });
+      release();
+      await settle();
+      expect(names()).to.deep.equal(['Example flow 0002']);
+    });
+
+    it('says that no flow matches, not that there are none', async () => {
+      await mount(250);
+      await filter({ query: 'nothing like this' });
+      const state = root.querySelector('table-state')!;
+      expect(state.getAttribute('kind')).to.equal('no-results');
+      expect(count()).to.equal('0 of 250 flows');
+      expect(root.querySelector('list-toolbar'), 'the way back').to.exist;
+      await filter({ query: '' });
+      expect(names()).to.have.length(50);
+    });
+
+    it('offers the types of flows it has not loaded', async () => {
+      await mount(600);
+      const types = () =>
+        [...root.querySelectorAll('.preset-filter sl-option')].map((option) =>
+          option.textContent!.trim()
+        );
+      expect(types()).to.deep.equal(['Custom flow']);
+      root
+        .querySelector('.preset-filter')!
+        .dispatchEvent(new CustomEvent('sl-show'));
+      await waitUntil(() => types().length === 2);
+      expect(types()).to.deep.equal(['Late preset', 'Custom flow']);
+      await filter({ presets: ['preset-late'] });
+      expect(types(), 'a filter keeps the other types').to.have.length(2);
+    });
+
+    it('offers to try again when the next flows fail to load', async () => {
+      await mount(250);
+      meet = () => Response.json({}, { status: 500 });
+      page.scrollTop = page.scrollHeight;
+      await waitUntil(() => el['moreFlowsFailed']);
+      await settle();
+      expect(names(), 'the loaded flows stay').to.have.length(50);
+      const more = root.querySelector('.load-more')!;
+      expect(more.textContent).to.contain('Could not load more flows.');
+      const failed = reads.length;
+      await settle();
+      expect(reads, 'it does not keep asking').to.have.length(failed);
+      meet = () => {};
+      more.querySelector('sl-button')!.click();
+      await waitUntil(() => names().length === 100);
+    });
+
+    it('shows an error instead of the flows of another search', async () => {
+      await mount(250);
+      meet = () => Response.json({}, { status: 500 });
+      el['filters'] = { ...el['filters'], query: 'flow 0001' };
+      await waitUntil(() => el['loadError']);
+      await settle();
+      expect(names()).to.have.length(0);
+      expect(root.textContent).to.contain('Could not load your flows');
+      meet = () => {};
+      root.querySelector<HTMLElement>('.empty-cta-btn')!.click();
+      await waitUntil(() => names().length === 1);
+    });
+
+    it('reads the loaded flows again on a live update', async () => {
+      await mount(600);
+      page.scrollTop = page.scrollHeight;
+      await waitUntil(() => names().length === 100);
+      await settle();
+      const top = page.scrollTop;
+      reads = [];
+      fleet[70] = { ...fleet[70], description: 'Changed elsewhere' };
+      await el['refreshSummaryStats']();
+      await settle();
+      expect(skips()).to.deep.equal(['0+100']);
+      expect(names()).to.have.length(100);
+      expect(el.visibleRows[70].description).to.equal('Changed elsewhere');
+      expect(page.scrollTop).to.equal(top);
+    });
+
+    it('keeps flows that load while a live update is under way', async () => {
+      await mount(250);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      meet = (url) => (url.searchParams.get('skip') === '0' ? held : undefined);
+      const update = el['refreshSummaryStats']();
+      await el['loadMoreFlows']();
+      expect(names()).to.have.length(100);
+      release();
+      await update;
+      await settle();
+      expect(names()).to.deep.equal(
+        fleet.slice(0, 100).map((flow) => flow.name)
+      );
+    });
+
+    it('starts a change of range from the first flows', async () => {
+      await mount(250);
+      await el['loadMoreFlows']();
+      reads = [];
+      el['range'] = 'week';
+      await el['loadRangeStats']();
+      expect(skips()).to.deep.equal(['0+50']);
+      expect(count()).to.equal('250 flows');
+    });
+
+    it('shows a flow created in an account that already has 100', async () => {
+      await mount(100);
+      fleet.push(exampleFlow(100));
+      await el['loadData']();
+      await toEnd();
+      expect(names()).to.include('Example flow 0100');
+      expect(count()).to.equal('101 flows');
+    });
   });
 
-  it('reads on past the largest page the server gives', async () => {
-    await mount(600);
-    expect(names()).to.have.length(600);
-    expect(count()).to.equal('600 flows');
-    expect(reads.map((url) => url.searchParams.get('skip'))).to.deep.equal([
-      '0',
-      '500',
-    ]);
-    const windows = reads.map((url) => url.searchParams.get('stats_since'));
-    expect(windows[0], 'the same window on every page').to.equal(windows[1]);
-  });
+  describe('Select all', () => {
+    for (const view of ['list', 'cards'])
+      it(`selects flows before they load in ${view}`, async () => {
+        await mount(250, view);
+        await selectAll();
+        expect(selected()).to.equal(250);
+        expect(names(), 'without loading their rows').to.have.length(50);
+        expect(bulkCountText(bar())).to.contain('250 selected');
+        expect(lookups).to.have.length(1);
 
-  it('searches, filters and sorts all of them', async () => {
-    await mount(600);
-    await filter({ query: 'flow 0555' });
-    expect(names()).to.deep.equal(['Example flow 0555']);
-    expect(count()).to.equal('1 of 600 flows');
+        await toEnd();
+        expect(ticked(249)).to.equal(true);
+        item(249)!
+          .querySelector('list-select-checkbox')!
+          .dispatchEvent(
+            new CustomEvent('selection-toggle', {
+              detail: { id: 'flow-249', checked: false, range: false },
+            })
+          );
+        await settle();
+        expect(selected()).to.equal(249);
+        expect(ticked(249)).to.equal(false);
+      });
 
-    await filter({ query: '', statuses: ['paused'] });
-    expect(names()).to.have.length(120);
-    expect(names()).to.include('Example flow 0599');
+    it('works from the header, which is full only when all are selected', async () => {
+      await mount(250);
+      const toggle = (checked: boolean) =>
+        header().dispatchEvent(
+          new CustomEvent('selection-toggle', {
+            detail: { id: null, checked, range: false },
+          })
+        );
+      for (const row of el.visibleRows) el['selection'].toggle(row.id);
+      await settle();
+      expect(header().checked, 'only the loaded ones').to.equal(false);
+      expect(header().indeterminate).to.equal(true);
+      toggle(true);
+      await waitUntil(() => selected() === 250);
+      await settle();
+      expect(header().checked).to.equal(true);
+      expect(header().indeterminate).to.equal(false);
+      toggle(false);
+      await settle();
+      expect(selected()).to.equal(0);
+    });
 
-    await filter({ statuses: [], presets: ['preset-late'] });
-    expect(names()).to.deep.equal(['Example flow 0420']);
+    it('keeps the selection through another order and a live update', async () => {
+      await mount(250);
+      await selectAll();
+      await change(() => el.table.setSorting([{ id: 'runs', desc: true }]));
+      expect(selected()).to.equal(250);
+      expect(ticked(249)).to.equal(true);
+      fleet.push(exampleFlow(250));
+      await el['refreshSummaryStats']();
+      await settle();
+      expect(selected(), 'not the flow that came later').to.equal(250);
+      expect(ticked(250)).to.equal(false);
+    });
 
-    await filter({ presets: [] });
-    el.table.setSorting([{ id: 'runs', desc: true }]);
-    await el.updateComplete;
-    expect(names()[0]).to.equal('Example flow 0599');
-  });
+    it('selects only what the filters match', async () => {
+      await mount(600);
+      await filter({ statuses: ['paused'] });
+      el['selection'].toggle('flow-4');
+      await settle();
+      await el['selection'].selectAll();
+      expect(selected()).to.equal(120);
+      expect(lookups[0].searchParams.getAll('status')).to.deep.equal([
+        'paused',
+      ]);
+    });
 
-  it('keeps every flow on a live update and on a change of range', async () => {
-    await mount(600);
-    fleet[580] = { ...fleet[580], name: 'Renamed flow' };
-    await el['refreshSummaryStats']();
-    await el.updateComplete;
-    expect(names()).to.have.length(600);
-    expect(names()).to.include('Renamed flow');
+    it('lets go of flows that a new filter leaves out or has not loaded', async () => {
+      await mount(250);
+      await selectAll();
+      el['filters'] = { ...el['filters'], statuses: ['enabled'] };
+      await el.updateComplete;
+      expect(el['bulkActions'], 'none until the rows are there').to.be.empty;
+      await idle();
+      await settle();
+      expect(count()).to.equal('200 of 250 flows');
+      expect(selected()).to.be.lessThan(51);
+      expect(
+        el['selection'].selectedItems.every((row) => row.status !== 'paused')
+      ).to.equal(true);
+    });
 
-    el['range'] = 'week';
-    await el['loadRangeStats']();
-    await el.updateComplete;
-    expect(names()).to.have.length(600);
-    expect(count()).to.equal('600 flows');
-  });
+    it('leaves the selection alone when the flows cannot be read', async () => {
+      await mount(250);
+      meet = (url) =>
+        url.pathname.endsWith('/lookup')
+          ? Response.json({}, { status: 500 })
+          : undefined;
+      await selectAll();
+      expect(selected()).to.equal(1);
+    });
 
-  it('does not pass off a part of the flows as all of them', async () => {
-    await mount(600);
-    refuse = (url) => url.searchParams.get('skip') === '500';
-    await el['loadData']();
-    await el.updateComplete;
-    expect(names(), 'the flows on screen stay').to.have.length(600);
-    expect(el['loadError']).to.exist;
+    it('does not select after the reader cleared or filtered meanwhile', async () => {
+      await mount(250);
+      let release!: () => void;
+      meet = (url) =>
+        url.pathname.endsWith('/lookup')
+          ? new Promise<void>((resolve) => (release = resolve))
+          : undefined;
+      el['selection'].toggle('flow-0');
+      let all = el['selection'].selectAll();
+      await settle();
+      const button = bar().shadowRoot!.querySelector<
+        HTMLElement & { disabled: boolean }
+      >('[data-action="select-all"]')!;
+      expect(button.disabled, 'while it reads').to.equal(true);
+      el['selection'].clear();
+      release();
+      await all;
+      expect(selected()).to.equal(0);
 
-    page.remove();
-    localStorage.removeItem('preloop.flows.view_mode');
-    await mount(600);
-    expect(names(), 'a first visit').to.have.length(0);
-    expect(root.textContent).to.contain('Failed to fetch flow summaries');
-  });
+      all = el['selection'].selectAll();
+      await waitUntil(() => lookups.length === 2);
+      await filter({ statuses: ['paused'] });
+      release();
+      await all;
+      expect(selected()).to.equal(0);
+    });
 
-  it('shows a flow created in an account that already has 100', async () => {
-    await mount(100);
-    fleet.push(exampleFlow(100));
-    await el['loadData']();
-    await el.updateComplete;
-    expect(names()).to.include('Example flow 0100');
-    expect(count()).to.equal('101 flows');
-  });
+    async function run(action: string, message: string): Promise<void> {
+      const before = writes.length;
+      (await bulkActionButton(bar(), action))!.click();
+      await waitUntil(() => document.querySelector('confirm-dialog'));
+      const dialog = document.querySelector('confirm-dialog')!;
+      await dialog.updateComplete;
+      expect(dialog.shadowRoot!.textContent).to.contain(message);
+      [...dialog.shadowRoot!.querySelectorAll('sl-button')]
+        .find(
+          (button) =>
+            button.textContent!.trim() === message.split(' ')[0] + ' flows'
+        )!
+        .click();
+      await waitUntil(() => writes.length > before);
+      await waitUntil(() => !el['selection'].running, 'done', {
+        timeout: 8000,
+      });
+      await idle();
+      await settle();
+    }
 
-  it('says so when there are more flows than it reads', async () => {
-    await mount(3);
-    el['flowsTruncated'] = true;
-    await el.updateComplete;
-    expect(count()).to.equal('3+ flows');
-    await filter({ query: 'flow 0001' });
-    expect(count()).to.equal('1 of 3+ flows');
+    it('offers what suits every selected flow, loaded or not', async () => {
+      await mount(120);
+      await selectAll();
+      expect(el['bulkActions'].map(({ id }) => id)).to.deep.equal(['delete']);
+      el['selection'].clear();
+      await filter({ statuses: ['enabled'] });
+      await el['selection'].selectAll();
+      expect(el['bulkActions'].map(({ id }) => id)).to.deep.equal([
+        'pause',
+        'delete',
+      ]);
+    });
+
+    it('pauses and deletes flows that were never loaded', async () => {
+      await mount(120);
+      await filter({ statuses: ['enabled'] });
+      el['selection'].toggle('flow-0');
+      await el['selection'].selectAll();
+      await settle();
+      await run('pause', 'Pause 96 flows?');
+      expect(writes.filter(({ method }) => method === 'PUT')).to.have.length(
+        96
+      );
+      expect(fleet.every((flow) => !flow.is_enabled)).to.equal(true);
+      expect(count(), 'none is enabled now').to.equal('0 of 120 flows');
+
+      await filter({ statuses: [] });
+      await selectAll();
+      await run('delete', 'Delete 120 flows?');
+      expect(fleet).to.be.empty;
+      expect(root.textContent).to.contain('No flows yet');
+    });
+
+    it('goes on with the next flows after deleting the loaded ones', async () => {
+      await mount(120);
+      for (const row of el.visibleRows) el['selection'].toggle(row.id);
+      await settle();
+      await run('delete', 'Delete 50 flows?');
+      expect(names()).to.have.length(50);
+      expect(names()[0]).to.equal('Example flow 0050');
+      expect(count()).to.equal('70 flows');
+    });
   });
 
   describe('drawing only what is near the screen', () => {
     const drawn = () => [
       ...root.querySelectorAll<HTMLElement>('[data-selection-id]'),
     ];
-    const item = (index: number) =>
-      root.querySelector<HTMLElement>(`[data-selection-id="flow-${index}"]`);
     const onScreen = (node: HTMLElement) => {
       const box = node.getBoundingClientRect();
       const port = page.getBoundingClientRect();
       return box.bottom > port.top && box.top < port.bottom;
     };
-    async function settle(): Promise<void> {
-      for (let i = 0; i < 3; i++) {
-        await el.updateComplete;
-        await root.querySelector('data-table')?.updateComplete;
-        await nextFrame();
-      }
-    }
-    async function scrollTo(top: number): Promise<void> {
-      page.scrollTop = top;
-      await settle();
-    }
-    /** By name, so that flow 0 comes first and the last one last. */
-    async function open(
-      count: number,
-      view: string,
-      width = 1400
-    ): Promise<void> {
-      await mount(count, view);
-      page.style.width = `${width}px`;
-      el.table.setSorting([{ id: 'flow', desc: false }]);
-      await settle();
-    }
     const elements = () => {
-      let count = 0;
+      let total = 0;
       const walk = (node: Element | ShadowRoot) => {
         for (const child of node.querySelectorAll('*')) {
-          count++;
+          total++;
           if (child.shadowRoot) walk(child.shadowRoot);
         }
       };
       walk(root);
-      return count;
+      return total;
     };
 
     for (const view of ['list', 'cards'])
-      describe(view, () => {
-        it('stays as small with 600 flows as with 100', async () => {
-          await open(50, view);
-          expect(drawn(), 'a short list is drawn whole').to.have.length(50);
-          await open(100, view);
-          const few = elements();
-          await open(600, view);
-          expect(drawn().length).to.be.lessThan(70);
-          expect(elements()).to.be.lessThan(few * 1.2);
-        });
-
-        it('reaches the last flow by scrolling, without a blank part', async () => {
-          await open(600, view);
-          for (const part of [0.2, 0.6, 1, 1, 0.4]) {
-            await scrollTo(page.scrollHeight * part);
-            const spacers = [
-              ...root.querySelectorAll<HTMLElement>('[aria-hidden="true"]'),
-            ].filter((node) => node.style.overflowAnchor === 'none');
-            expect(spacers.some(onScreen), `blank at ${part}`).to.equal(false);
-            if (part === 1) expect(item(599)).to.exist;
-          }
-          // The page scrolls, not a box in it.
-          for (
-            let node = drawn()[0] as HTMLElement | null;
-            node && node !== el;
-            node = node.parentElement
-          )
-            expect(node.scrollHeight, node.className).to.be.at.most(
-              node.clientHeight + 1
-            );
-        });
-
-        it('selects flows that are not drawn', async () => {
-          await open(600, view);
-          expect(item(599)).to.equal(null);
-          el['selection'].toggleAll(true);
+      it(`stays small with 300 flows loaded in ${view}`, async () => {
+        await mount(50, view);
+        expect(drawn(), 'a short list is drawn whole').to.have.length(50);
+        const few = elements();
+        page.remove();
+        await mount(300, view);
+        await toEnd();
+        expect(names()).to.have.length(300);
+        expect(drawn().length).to.be.lessThan(70);
+        expect(elements()).to.be.lessThan(few * 1.5);
+        for (const part of [0.2, 0.6, 1]) {
+          page.scrollTop = page.scrollHeight * part;
           await settle();
-          expect(el['selection'].selectedIds).to.have.length(600);
-          expect(
-            bulkCountText(root.querySelector('list-bulk-bar')!)
-          ).to.contain('600 selected');
-          expect(
-            el['selection'].selectedItems.some((row) => row.id === 'flow-599')
-          ).to.equal(true);
-          await scrollTo(page.scrollHeight);
-          await scrollTo(page.scrollHeight);
-          expect(
-            item(599)!.querySelector('list-select-checkbox')!.checked
-          ).to.equal(true);
-        });
+          const spacers = [
+            ...root.querySelectorAll<HTMLElement>('[aria-hidden="true"]'),
+          ].filter((node) => node.style.overflowAnchor === 'none');
+          expect(spacers.some(onScreen), `blank at ${part}`).to.equal(false);
+        }
+        // The page scrolls, not a box in it.
+        for (
+          let node = drawn()[0] as HTMLElement | null;
+          node && node !== el;
+          node = node.parentElement
+        )
+          expect(node.scrollHeight, node.className).to.be.at.most(
+            node.clientHeight + 1
+          );
       });
 
     it('opens the row menu of a flow far down the list', async () => {
-      await open(600, 'list');
-      await scrollTo(page.scrollHeight);
-      await scrollTo(page.scrollHeight);
-      const actions = item(599)!.querySelector('resource-actions')!;
+      await mount(200);
+      await toEnd();
+      const actions = item(199)!.querySelector('resource-actions')!;
       await reachMenu(actions);
       expect(
         [...actions.shadowRoot!.querySelectorAll('sl-menu-item')].map((entry) =>
@@ -291,22 +593,27 @@ describe('Classic Flows page with more than 100 flows (#3761)', () => {
       ).to.include('Edit');
     });
 
-    it('moves through every flow with the keyboard', async () => {
-      await open(600, 'list');
+    it('moves through the loaded flows with the keyboard', async () => {
+      await mount(200);
+      await toEnd();
+      page.scrollTop = 0;
+      await settle();
       item(0)!.focus();
       await sendKeys({ press: 'End' });
-      await waitUntil(() => root.activeElement === item(599));
+      await waitUntil(() => root.activeElement === item(199));
       await sendKeys({ press: 'ArrowUp' });
-      await waitUntil(() => root.activeElement === item(598));
+      await waitUntil(() => root.activeElement === item(198));
       await sendKeys({ press: 'Home' });
       await waitUntil(() => root.activeElement === item(0));
     });
 
     it('draws only the cards near the screen on a phone', async () => {
       await setViewport({ width: 390, height: 844 });
-      await open(600, 'list', 390);
+      await mount(150);
+      page.style.width = '390px';
+      await toEnd();
       expect(root.querySelector('.flows-grid')).to.exist;
-      await scrollTo(page.scrollHeight * 0.5);
+      expect(names()).to.have.length(150);
       expect(drawn().length).to.be.within(3, 40);
     });
   });
