@@ -118,7 +118,7 @@ async def test_default_workflow_chat_member_receives_default_email(
     service = ApprovalService(AsyncMock(), "https://app.example.com")
 
     # Resolve the current account settings and unnamed workspace membership.
-    from preloop.schemas.notification_policy import NotificationPolicy
+    from preloop.models.notification_policy import NotificationPolicy
 
     service.db.run_sync.side_effect = [NotificationPolicy(), [member]]
 

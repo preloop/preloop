@@ -6,7 +6,7 @@ from uuid import UUID
 
 from .route_credentials import public_approval_config, public_channel_configs
 
-from preloop.schemas.notification_policy import NotificationPolicy
+from preloop.models.notification_policy import NotificationPolicy
 
 from pydantic import ConfigDict, Field, field_serializer, model_validator
 

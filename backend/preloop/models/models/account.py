@@ -93,6 +93,7 @@ class Account(Base):
     )
 
     # Sent to every MCP client that connects to this account. Not a secret.
+    mcp_note_revision: Mapped[uuid.UUID | None] = mapped_column(UUID, nullable=True)
     mcp_connection_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     weekly_report_enabled: Mapped[bool] = mapped_column(

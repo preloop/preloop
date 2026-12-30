@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
 import httpx
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -246,9 +248,13 @@ def send(attempt: models.NotificationDelivery, base_url: str) -> dict[str, Any]:
             config = provider_config(connection)
             external = identity.external_user_id
             stored = identity.provider_state or {}
+            connection_id = connection.id
+            identity_id = identity.id
     if attempt.channel == "email":
         sent = send_email(address, title, text, timeout=10)
         return {"sent": int(sent), "not_configured": not sent}
+
+    receipt: dict[str, str] = {}
 
     async def post() -> str:
         async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
@@ -258,8 +264,31 @@ def send(attempt: models.NotificationDelivery, base_url: str) -> dict[str, Any]:
                 text,
                 delivery_id=str(attempt.id),
                 client=client,
+                receipt=receipt,
                 service_url=stored.get("service_url", ""),
                 conversation_id=stored.get("conversation_id", ""),
             )
 
-    return {"sent": int(bool(asyncio.run(post())))}
+    try:
+        return {"sent": int(bool(asyncio.run(post())))}
+    except httpx.HTTPError:
+        # The provider may have accepted the post before the response was lost.
+        return {"sent": 0, "unconfirmed": True}
+    finally:
+        if attempt.channel.startswith("teams:") and receipt and receipt != stored:
+            try:
+                with get_session_factory()() as db:
+                    linked = crud_chat.identity(
+                        db, connection_id, external_user_id=external
+                    )
+                    if (
+                        linked
+                        and linked.id == identity_id
+                        and linked.user_id == attempt.user_id
+                        and (linked.provider_state or {}) == stored
+                    ):
+                        crud_chat.remember_delivery_state(
+                            db, connection_id, external, receipt
+                        )
+            except SQLAlchemyError:
+                logging.getLogger(__name__).warning("Could not save Teams conversation")

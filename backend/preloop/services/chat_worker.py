@@ -119,7 +119,11 @@ async def _personal_approval_due(
     if reason is None and not row.provider_message_id and request and user:
         from preloop.models.crud.approval_bypass import crud_approval_bypass
 
-        if crud_approval_bypass.get_active_for_user(
+        from preloop.services.notification_dispatch import allowed_note_reviewer
+
+        if not allowed_note_reviewer(db, request, user):
+            reason = "Approver no longer eligible"
+        elif crud_approval_bypass.get_active_for_user(
             db,
             account_id=request.account_id,
             user_id=user.id,

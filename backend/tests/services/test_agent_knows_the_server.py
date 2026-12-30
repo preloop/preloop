@@ -35,7 +35,7 @@ from preloop.services.instance_service import HOSTED_ENV
 from preloop.services.policy.schema import ModelIORule
 from preloop.services.server_switches import SWITCHES
 
-from .test_agent_acting import Desk, desk  # noqa: F401
+from .agent_acting_support import Desk, desk  # noqa: F401
 from .test_agent_guiding import ASSESS, GUIDE, LOOKUP, _guide, _issues, _open, _step
 
 QUESTION = (

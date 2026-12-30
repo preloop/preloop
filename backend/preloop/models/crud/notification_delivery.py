@@ -87,8 +87,13 @@ def claim(
     if row is None:
         end_read_transaction(db)
         return None
-    if row.attempts >= 2:
-        row.state, row.reason, row.due = "failed", "lease_expired", None
+    ambiguous = row.state == "sending" and ":" in row.channel
+    if row.attempts >= 2 or ambiguous:
+        row.state, row.reason, row.due = (
+            "failed",
+            "unconfirmed" if ambiguous else "lease_expired",
+            None,
+        )
         advance(db, row.account_id, row.item, row.user_id, now, row.phase)
         end_read_transaction(db)
         return None
@@ -157,7 +162,7 @@ def finish(
 ) -> None:
     """Retry a refused channel once, never a successful sibling."""
     due = None
-    if state == "failed" and attempt.attempts < 2:
+    if state == "failed" and reason != "unconfirmed" and attempt.attempts < 2:
         wait = timedelta(seconds=3)
         if attempt.expires:
             wait = min(wait, (attempt.expires - now) / 3)

@@ -817,3 +817,32 @@ def test_private_queue_failure_does_not_skip_other_links(
     states = {row["channel"]: row["state"] for row in records}
     assert states[f.connection.provider] == "failed"
     assert states["discord"] == "pending"
+
+
+def test_route_dm_honors_personal_opt_out(
+    fixture_db: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared post remains eligible when a member switches off private alerts."""
+    f = fixture_db
+    request = default_request(f)
+    crud_chat.identities.update(
+        f.db, db_obj=f.identity, obj_in={"approval_notifications": False}
+    )
+    monkeypatch.setattr(
+        chat_worker, "get_session_factory", lambda: sessionmaker(f.engine)
+    )
+    assert (
+        chat_worker.enqueue_approval_notifications(
+            f.account.id,
+            request.id,
+            [f.user.id],
+            destination={
+                "connection_id": str(f.connection.id),
+                "channel_id": "CEXAMPLE",
+                "dms": True,
+            },
+        )
+        == 1
+    )
+    rows = crud_chat.work.get_multi(f.db, account_id=str(f.account.id))
+    assert [row.event_id for row in rows] == [f"approval:{request.id}:channel"]

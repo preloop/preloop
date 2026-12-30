@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
-from preloop.schemas.notification_policy import NotificationPolicy
+from preloop.models.notification_policy import NotificationPolicy
 
 from pydantic import BaseModel, Field
 

@@ -274,7 +274,7 @@ def sanitize_account_governance_defaults(defaults: dict[str, Any]) -> dict[str, 
     follow = defaults.get("follow_new_releases")
     sanitized["follow_new_releases"] = follow if isinstance(follow, bool) else None
     if defaults.get("notification_policy") is not None:
-        from preloop.schemas.notification_policy import NotificationPolicy
+        from preloop.models.notification_policy import NotificationPolicy
 
         sanitized["notification_policy"] = NotificationPolicy.model_validate(
             defaults["notification_policy"]

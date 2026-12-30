@@ -118,7 +118,7 @@ def test_stop_on_answer_or_recipient_change(
 
 def test_override_precedence_and_no_late_steps() -> None:
     """Flow wins over route and account, except for personal opt-outs."""
-    from preloop.schemas.notification_policy import NotificationPolicy
+    from preloop.models.notification_policy import NotificationPolicy
 
     rules = NotificationPolicy.resolve(
         {"delays": {"email": 300, "slack": 30}},
@@ -756,3 +756,71 @@ def test_interrupted_chat_send_releases_siblings_without_reposting(
             "reason": "unconfirmed",
         } in receipts
         assert ledger.claim(replica, datetime.utcnow(), item=item).channel == "email"
+
+
+def test_teams_ambiguous_post_is_not_replayed(
+    fixture_db: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Save the conversation but do not repeat a possibly accepted activity."""
+    from unittest.mock import AsyncMock
+    from sqlalchemy.orm import sessionmaker
+    from preloop.api.endpoints import chat
+    from preloop.services import inbox_notifications, teams_auth
+
+    f = fixture_db
+    f.connection.provider = "teams"
+    f.identity.approval_notifications = True
+    f.identity.provider_state = {}
+    item = f"server-request:{uuid4()}"
+    ledger.schedule(
+        f.db,
+        f.account.id,
+        f.user.id,
+        item,
+        "connection",
+        f"teams:{f.connection.id}",
+        datetime.utcnow(),
+    )
+    f.db.commit()
+    monkeypatch.setattr(
+        inbox_notifications, "get_session_factory", lambda: sessionmaker(f.engine)
+    )
+    monkeypatch.setattr(inbox_notifications, "eligible", lambda *args: True)
+    monkeypatch.setattr(
+        chat,
+        "provider_config",
+        lambda _: SimpleNamespace(
+            provider="teams", bot_user_id="bot", workspace_id="workspace"
+        ),
+    )
+    monkeypatch.setattr(teams_auth, "bot_token", AsyncMock(return_value="unused"))
+    post = AsyncMock(side_effect=[(201, {}, {"id": "conversation"}), (503, {}, {})])
+    monkeypatch.setattr(teams_auth, "request_json", post)
+    attempt = ledger.claim(f.db, datetime.utcnow(), item=item)
+    result = inbox_notifications.send(attempt, "https://example.com")
+    state, reason = dispatch.outcome(result)
+    ledger.finish(f.db, attempt, state, reason, datetime.utcnow())
+    assert (state, reason) == ("failed", "unconfirmed")
+    assert (
+        ledger.claim(f.db, datetime.utcnow() + timedelta(minutes=2), item=item) is None
+    )
+    f.db.refresh(f.identity)
+    assert f.identity.provider_state["conversation_id"] == "conversation"
+    assert post.await_count == 2
+
+
+def test_connection_note_requires_tool_management(
+    stored: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The new account note review has the same management gate as a vote."""
+    from preloop.services import connection_note
+
+    s = stored
+    s.request.rule_context = {"connection_note_review": True}
+    s.f.db.commit()
+    assert dispatch.approval_kind(s.request) == "note"
+    monkeypatch.setattr(connection_note, "permitted_account", lambda *args: None)
+    assert (
+        dispatch.current(s.f.db, s.request, s.f.user.id, "email") == "no_longer_needed"
+    )

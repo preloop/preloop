@@ -22,7 +22,7 @@ from preloop.models.crud import (
 )
 from preloop.models.db.session import end_read_transaction, get_async_db_session
 from preloop.utils.permissions import user_holds_permission
-from preloop.schemas.notification_policy import NotificationPolicy
+from preloop.models.notification_policy import NotificationPolicy
 
 if TYPE_CHECKING:
     from preloop.services.approval_service import ApprovalService
@@ -200,6 +200,8 @@ def approval_kind(request: models.ApprovalRequest) -> str:
         "sensitive_data_rule": "sensitive",
         "registry": "tool_review",
     }.get(context.get("source"))
+    if context.get("connection_note_review") is True:
+        return "note"
     if category:
         return category
     if is_own_tool(args, context):
@@ -381,6 +383,19 @@ async def start(
     return results
 
 
+def allowed_note_reviewer(
+    db: Session, request: models.ApprovalRequest, user: models.User
+) -> bool:
+    """Match the tool manager check for signed-in account note votes."""
+    from preloop.services.connection_note import permitted_account
+
+    context = request.rule_context or {}
+    return (
+        context.get("connection_note_review") is not True
+        or permitted_account(db, user, "manage_tools") is not None
+    )
+
+
 def current(
     db: Session, request: models.ApprovalRequest, uid: UUID, channel: str
 ) -> str | None:
@@ -389,7 +404,7 @@ def current(
     from preloop.models.crud.approval_bypass import crud_approval_bypass
 
     user = ledger.destination_member(db, request.account_id, uid)
-    if not user:
+    if not user or not allowed_note_reviewer(db, request, user):
         return "no_longer_needed"
     if crud_approval_bypass.get_active_for_user(
         db,
@@ -484,6 +499,8 @@ async def deliver(
 
 def outcome(result: dict[str, Any]) -> tuple[str, str | None]:
     """Normalize provider results for both inline and replica deliveries."""
+    if result.get("unconfirmed"):
+        return "failed", "unconfirmed"
     if result.get("sent"):
         state, reason = "sent", None
     elif (

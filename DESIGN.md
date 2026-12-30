@@ -38,7 +38,6 @@ Tool-call audit metadata records `agent_owned` or `key_owned` and
 `credential_kind` of `key`. Policy exports include the header name and exclude
 caller credentials.
 
-
 ## Personal notifications
 
 New and Classic use the same channel controls. Keep the saved switch, the
@@ -56,3 +55,18 @@ Show receipts below the question or call, before the detailed history.
 Use short text labels so a reader can distinguish pending, accepted, failed,
 off and disconnected without relying on color. Only the viewer sees their
 personal destinations. Account owners can see when nobody was reached.
+
+## Reviewing a note for all agents
+
+In New and Classic, the request page shows the account-wide effect first,
+then the agent's reason and both complete notes. The reason and note are
+untrusted plain text. The comparison uses the console's line diff and
+makes hidden direction controls visible. Removed lines have a minus sign
+and inserted lines have a plus sign. Unchanged lines stay in both versions.
+An empty replacement says explicitly that it removes the note.
+
+The review belongs to one open MCP call. Slack and email link to the
+signed-in request. A vote requires a routed member with permission to
+manage tools. The call checks the note's original revision under the account
+lock before writing. A concurrent change requires a fresh review, even if
+the note has since been restored.

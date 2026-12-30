@@ -262,7 +262,7 @@ describe('upstream code protection preview', () => {
         ...held,
         requests: [],
         complete: false,
-        reason: 'Unknown HTTP method',
+        reason: 'computed call on line 4',
         preview: { ...preview, outcome: 'allowed', controlling: null },
       })
     );
@@ -271,7 +271,9 @@ describe('upstream code protection preview', () => {
     await p.select(0);
     await p.script(4);
     p.test();
-    await waitUntil(() => p.text().includes('Unknown HTTP method'));
+    await waitUntil(() =>
+      p.text().includes('Could not read: computed call on line 4.')
+    );
     expect(p.text()).to.contain('unverified code');
     window.dispatchEvent(new CustomEvent('auth-change'));
     await p.el.updateComplete;

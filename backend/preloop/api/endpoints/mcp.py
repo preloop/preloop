@@ -907,20 +907,59 @@ def _normalize_url(url: str) -> str:
     return normalized
 
 
+def _tracker_not_found(
+    error: Exception, action: str, target: str
+) -> Optional[HTTPException]:
+    """The refusal for a provider 404, or None for any other failure.
+
+    Providers answer 404 both for something that does not exist and for
+    something the connected account may not see, so the caller is told both.
+
+    Args:
+        error: The failure of the provider call.
+        action: What was attempted, for the log and the error detail.
+        target: The repository acted on, and the number if ``action`` has none.
+
+    Returns:
+        A 404 to raise, or None when the provider did not answer 404.
+    """
+    from preloop.sync.exceptions import TrackerResponseError
+
+    if not isinstance(error, TrackerResponseError) or error.status_code != 404:
+        return None
+    logger.warning(f"Not found on the tracker: could not {action} {target}")
+    return HTTPException(
+        status_code=404,
+        detail=(
+            f"Failed to {action} {target}: not found. Check the repository and "
+            "number; it may not exist, or the connected account may not have "
+            f"access to it. {error}"
+        ),
+    )
+
+
 async def _run_bitbucket(
-    action: str, call: Awaitable[_ToolResult], provider: str = "Bitbucket"
+    action: str,
+    call: Awaitable[_ToolResult],
+    provider: str = "Bitbucket",
+    *,
+    repository: Optional[str] = None,
 ) -> _ToolResult:
     """Await a Bitbucket MCP handler and map provider errors to HTTP errors.
 
     Args:
         action: Short description used in logs and error details.
         call: The handler coroutine.
+        provider: Name of the provider for logs and error details.
+        repository: Repository of the pull request the call reads or updates.
+            A provider 404 is then answered as not found.
 
     Returns:
         The handler result.
 
     Raises:
-        HTTPException: Re-raised as is, or 502 for provider failures.
+        HTTPException: Re-raised as is, 404 for a pull request the provider
+            cannot find, or 502 for other provider failures.
     """
     try:
         return await call
@@ -929,6 +968,10 @@ async def _run_bitbucket(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
+        if repository and (
+            refusal := _tracker_not_found(e, action, f"in {repository} on {provider}")
+        ):
+            raise refusal from e
         logger.error(f"{provider}: failed to {action}: {type(e).__name__}")
         raise HTTPException(
             status_code=502,
@@ -3089,6 +3132,7 @@ async def get_pull_request(
                 include_diff=include_diff,
             ),
             "Azure DevOps",
+            repository=project_path,
         )
     if (tracker_client.tracker_type or "").lower() == "bitbucket":
         return await _run_bitbucket(
@@ -3099,6 +3143,7 @@ async def get_pull_request(
                 include_comments=include_comments,
                 include_diff=include_diff,
             ),
+            repository=project_path,
         )
 
     # Determine platform from tracker if not yet known
@@ -3173,6 +3218,10 @@ async def get_pull_request(
             )
 
     except Exception as e:
+        if refusal := _tracker_not_found(
+            e, "get pull request/merge request", f"{project_path}#{pr_number}"
+        ):
+            raise refusal from e
         logger.error(
             f"Error getting pull request/merge request {pr_number}: {type(e).__name__}"
         )
@@ -3334,6 +3383,7 @@ async def update_pull_request(
             f"read pull request {pr_number}",
             tracker_client.get_pull_request(pr_number),
             "Azure DevOps" if provider == "azure_devops" else "Bitbucket",
+            repository=project_path,
         )
         if title == current.get("title"):
             title = None
@@ -3405,6 +3455,7 @@ async def update_pull_request(
                 remove_reaction=remove_reaction,
             ),
             "Azure DevOps",
+            repository=project_path,
         )
         if (review_action or "").lower() in REVIEW_RECEIPT_ACTIONS:
             posted_id = getattr(azure_result, "pull_request_id", None)
@@ -3434,6 +3485,7 @@ async def update_pull_request(
                 add_reaction=add_reaction,
                 remove_reaction=remove_reaction,
             ),
+            repository=project_path,
         )
         if (review_action or "").lower() in REVIEW_RECEIPT_ACTIONS:
             # ``pull_request_id`` carries the summary comment id when one was
@@ -3937,6 +3989,10 @@ async def update_pull_request(
     except HTTPException:
         raise
     except Exception as e:
+        if refusal := _tracker_not_found(
+            e, "update pull request/merge request", f"{project_path}#{pr_number}"
+        ):
+            raise refusal from e
         logger.error(
             f"Error updating pull request/merge request {pr_number}: {type(e).__name__}"
         )

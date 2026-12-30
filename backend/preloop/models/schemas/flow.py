@@ -6,7 +6,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from preloop.schemas.notification_policy import NotificationPolicy
+from preloop.models.notification_policy import NotificationPolicy
 
 from pydantic import (
     AliasChoices,

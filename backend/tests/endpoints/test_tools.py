@@ -104,6 +104,8 @@ class TestListAllTools:
             t["name"] for t in tools.BUILTIN_TOOLS if not t.get("default_enabled", True)
         }
         assert default_disabled == {
+            "get_connection_note",
+            "update_connection_note",
             "search_audit_log",
             "propose_policy_change",
             "simulate_policy",

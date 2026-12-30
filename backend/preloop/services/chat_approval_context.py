@@ -264,7 +264,12 @@ def approval_context(
             ]
             requests = shorten("\n".join(lines), 2900)
             if not inspection["complete"]:
-                requests += "\nThe code could not be fully read."
+                reason = inspection.get("reason")
+                requests += (
+                    f"\nCould not read: {_display(reason)}."
+                    if reason
+                    else "\nThe code could not be fully read."
+                )
             rows.append(("Requests", requests))
             rows.append(("Code", "hidden, open in Preloop"))
     else:

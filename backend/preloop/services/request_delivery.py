@@ -20,7 +20,7 @@ from preloop.models.crud import (
     notification_delivery as ledger,
 )
 from preloop.services import notification_dispatch as dispatch
-from preloop.schemas.notification_policy import NotificationPolicy
+from preloop.models.notification_policy import NotificationPolicy
 from preloop.models.db.session import end_read_transaction
 from preloop.services.policy_notice_delivery import send_push_to_owners
 from preloop.utils.email import send_email

@@ -21,7 +21,7 @@ from preloop.services import (
 )
 from sqlalchemy import select
 
-from .test_agent_acting import Desk, _flow, _reader, desk  # noqa: F401
+from .agent_acting_support import Desk, _flow, _reader, desk  # noqa: F401
 from .test_agent_guiding import (
     ASSESS,
     GUIDE,

@@ -204,7 +204,7 @@ Disabling a tool set leaves its callers bound and gives them an empty tool list.
 
 ## Policy assistant
 
-See [Manage policy over remote MCP](management.md) for all six opt-in management tools, credential binding, audit search, simulation and human review.
+See [Manage policy over remote MCP](management.md) for the opt-in management tools, credential binding, audit search, simulation and human review.
 
 ## Who signs in to an upstream server?
 
