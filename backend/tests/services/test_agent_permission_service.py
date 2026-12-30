@@ -2299,19 +2299,53 @@ async def test_first_native_read_evaluates_scoped_rules() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("warning", [None, "No mobile or chat destination"])
 @pytest.mark.parametrize(
-    "status,decision", [("approved", "allow"), ("declined", "deny")]
+    "status,decision,after,budget",
+    [
+        ("approved", "allow", 200, None),
+        ("approved", "allow", 200, 570),
+        ("declined", "deny", 2, None),
+        ("pending", "pending", 570, None),
+        ("pending", "pending", 3600, 86400),
+        ("approved", "allow", 610, 900),
+        ("disconnected", "pending", 4, None),
+        ("deadline", "pending", 4, 570),
+        ("pending", "pending", 300, 300),
+        ("pending", "pending", 30, 30),
+    ],
 )
 async def test_pending_native_approval_waits_for_console_decision(
     warning: str | None,
     status: str,
     decision: str,
+    after: int,
+    budget: int | None,
 ) -> None:
     """An inherited Enforce policy waits with and without a notification channel."""
-    workflow = models.ApprovalWorkflow(id=uuid.uuid4(), timeout_seconds=300)
+    workflow = models.ApprovalWorkflow(
+        id=uuid.uuid4(), timeout_seconds=None, blocking_wait_seconds=100
+    )
     config = MagicMock(id=uuid.uuid4(), is_enabled=True)
     approval = models.ApprovalRequest(id=uuid.uuid4(), status="pending")
+    if status == "deadline":
+        from datetime import UTC, datetime, timedelta
+
+        approval.expires_at = datetime.now(UTC) + timedelta(seconds=after)
+        status = "pending"
     decided = models.ApprovalRequest(id=approval.id, status=status)
+
+    def check_session_call(request: models.ApprovalRequest) -> bool:
+        """The poll session rolls back and detaches the row on exit."""
+        assert request is decided
+        assert session.return_value.__aenter__.await_count > (
+            session.return_value.__aexit__.await_count
+        )
+        return False
+
     with (
+        patch(
+            "preloop.services.session_grant.is_session_call",
+            side_effect=check_session_call,
+        ),
         patch(
             "preloop.services.agent_permission_service.get_async_db_session"
         ) as session,
@@ -2338,7 +2372,7 @@ async def test_pending_native_approval_waits_for_console_decision(
         ),
         patch(
             "preloop.models.crud.approval_request.get_approval_request_async",
-            new=AsyncMock(return_value=decided),
+            new=AsyncMock(side_effect=[approval] * (after // 2 - 1) + [decided]),
         ) as poll,
         patch("preloop.services.approval_service.ApprovalService") as service,
         patch(
@@ -2347,12 +2381,28 @@ async def test_pending_native_approval_waits_for_console_decision(
     ):
         session.return_value.__aenter__.return_value = AsyncMock()
         service.return_value.create_and_notify = AsyncMock(return_value=approval)
-        result = await request_agent_permission(
-            **_permission_kwargs(tool_name="Agent", tool_input={})
+        service.return_value.get_approval_request_for_update = AsyncMock(
+            return_value=approval
         )
+        service.return_value.expire_request = AsyncMock(return_value=approval)
+        kwargs = _permission_kwargs(tool_name="Agent", tool_input={})
+        if budget is not None:
+            kwargs["hook_wait_seconds"] = budget
+        if status == "disconnected":
+            kwargs["disconnected"] = AsyncMock(side_effect=[False, True])
+        result = await request_agent_permission(**kwargs)
     assert result[0] == decision and result[2] == str(approval.id)
-    sleep.assert_awaited_once()
-    poll.assert_awaited_once()
+    service.return_value.create_and_notify.assert_awaited_once()
+    service.return_value.send_notifications.assert_not_called()
+    assert sleep.await_count == after // 2
+    assert poll.await_count == sleep.await_count - int(status == "disconnected")
+    if decision == "pending":
+        service.return_value.expire_request.assert_awaited_once()
+        assert "Continue with other work" in result[1] and result[3] is False
+        assert "get_approval_status" in result[1]
+        assert "every 15 seconds" in result[1]
+        assert "while the request is open" in result[1]
+        assert "100" not in result[1].replace(str(approval.id), "")
     args = service.return_value.create_and_notify.await_args.kwargs["server_args"]
     assert args.get("_preloop_native_delivery_warning") == warning
 

@@ -148,6 +148,11 @@ def test_timeout_decision_requires_workflow_permission_for_apply_and_rollback(
     register_authorizer(authorizer)
     try:
         assert _upload(client, document).status_code == 403
+        for seconds in (None, 300):
+            document["approval_workflows"] = [
+                {"name": "Shell review", "timeout_seconds": seconds}
+            ]
+            assert _upload(client, document).status_code == 403
         rollback = client.post(
             f"/api/v1/policies/versions/{snapshot['id']}/rollback",
             json={"preview_only": False},

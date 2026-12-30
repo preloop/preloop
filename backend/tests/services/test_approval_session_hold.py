@@ -53,6 +53,7 @@ class SessionLedger:
 
             session = MagicMock()
             session.execute = AsyncMock()
+            session.get = AsyncMock(return_value=None)
             session.run_sync = AsyncMock(
                 side_effect=lambda callback: {"tools"} if ledger.halted else set()
             )
@@ -292,12 +293,16 @@ class TestWithApprovalDecisionPaths:
 
         assert result == "Tool execution cancelled"
 
-    async def test_expired_returns_timeout_message(self, mock_user_context):
+    async def test_expired_returns_timeout_message(self, mock_user_context) -> None:
         ledger = SessionLedger()
         pending = make_request("pending")
         poll_state = {"pending": pending, "current": pending}
 
-        fake_sleep = ledger.make_sleep()
+        async def expire(_: float) -> None:
+            ledger.at_sleep.append(ledger.held)
+            poll_state["current"] = make_request("expired")
+
+        fake_sleep = expire
         result = await run_with_approval(
             ledger,
             poll_state,
@@ -306,8 +311,7 @@ class TestWithApprovalDecisionPaths:
             fake_sleep,
         )
 
-        assert result.startswith("Approval timeout:")
-        assert "expired" in result
+        assert "window closed unanswered" in result
         assert max(ledger.at_sleep) == 0
 
 

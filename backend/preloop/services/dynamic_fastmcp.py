@@ -6861,11 +6861,67 @@ async def proxied_tool_wrapper({params_str}):
                             scoped=getattr(caller, "tool_surface", None) is not None,
                         )
                     )
-                    return (
-                        None
-                        if enabled
-                        else "Access denied: approved builtin is disabled"
+                    if not enabled:
+                        return "Access denied: approved builtin is disabled"
+                    # Reading an answer has no side effect. A deferred action
+                    # must still satisfy the current account and subject rules.
+                    request_id = _approved_id_var.get(None)
+                    if client_name in ASKING_TOOLS:
+                        return None
+                    if not request_id:
+                        return "Access denied: approval replay has no grant"
+                    request = await get_approval_request_async(
+                        db, request_id=request_id
                     )
+                    if (
+                        request is None
+                        or request.status != "approved"
+                        or str(request.account_id) != account_id
+                        or request.tool_name != client_name
+                    ):
+                        return "Access denied: approval replay grant is invalid"
+                    from preloop.models.crud.approval_request import same_approval_rule
+
+                    decision = await evaluate_policy_async(
+                        db,
+                        account_id=uuid.UUID(account_id),
+                        tool_name=client_name,
+                        tool_args=arguments,
+                        tool_source="builtin",
+                        record=False,
+                        user_id=uuid.UUID(caller.user_id) if caller.user_id else None,
+                        execution_id=getattr(caller, "flow_execution_id", None),
+                        defer_note_scope=True,
+                        subject_context={
+                            key: getattr(caller, key, None)
+                            for key in (
+                                "api_key_id",
+                                "flow_id",
+                                "managed_agent_id",
+                                "runtime_session_id",
+                                "runtime_principal_type",
+                                "runtime_principal_id",
+                                "runtime_principal_name",
+                            )
+                        },
+                    )
+                    if (
+                        decision.action == "deny"
+                        or decision.source == "rule_evaluation_error"
+                    ):
+                        return "Access denied: current policy blocks approval replay"
+                    if (
+                        decision.action == "require_approval"
+                        and decision.approval_workflow_id
+                        and str(decision.approval_workflow_id)
+                        != str(request.approval_workflow_id)
+                    ):
+                        return "Access denied: approval route changed"
+                    if not same_approval_rule(
+                        request.rule_context, decision.rule_context
+                    ):
+                        return "Access denied: approval rule changed"
+                    return None
                 request_id = _approved_id_var.get(None)
                 if request_id is None:
                     return "Access denied: approval replay has no grant"
@@ -7070,6 +7126,13 @@ async def proxied_tool_wrapper({params_str}):
                     decision.approval_workflow_id
                 ) != str(request.approval_workflow_id):
                     return "Access denied: approval route changed"
+                from preloop.models.crud.approval_request import same_approval_rule
+
+                if not same_approval_rule(
+                    getattr(request, "rule_context", None),
+                    getattr(decision, "rule_context", None),
+                ):
+                    return "Access denied: approval rule changed"
                 _approved_identity.set(approved_identity)
                 _approved_mcp_route.set((server_id, config.upstream_name))
         except Exception:

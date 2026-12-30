@@ -10,6 +10,25 @@ For setup and usage, see [Timeout decisions](../guide/approvals/timeout-decision
 
 Tool configuration records which tools are enabled and whether they need a human in the loop. This chapter covers approval routes, the permission-check path for native tools, and `ask_user`.
 
+`services/approval_window.py` resolves the person's deadline from the flow,
+route, account and built-in defaults, in that order. Questions default to
+seven days and approvals to one day. Notification scheduling uses the stored
+`expires_at`. An agent can extend this window within the cap. Its separate
+wait ends with a handoff, a continuation or a parked flow. Only the decision
+path settles the request.
+
+The 100-second blocking limit applies to MCP. On async routes and after
+handoff, `services/approval_polling.py` derives the remaining time from
+`expires_at` and the next interval from the age of the request. An approved
+MCP call runs on a poll. A poll of a hook request only reads its decision.
+
+Native hooks send an optional `hook_wait_seconds` excluding transport
+headroom. The CLI reserves 30 seconds of its 600-second host timeout. The
+server uses 570 seconds for older hooks and caps larger advertised budgets
+at one hour to leave response time inside the default ingress timeout.
+An earlier disconnect, deadline report or answer deadline ends the wait.
+A late decision needs a retry in the original session to spend its grant.
+
 Native approval requests record the hook's originating session and turn model in
 reserved `_preloop_origin` metadata. The console list and detail, CLI pending
 list, email, and push notifications show this identity so parallel processes
@@ -322,7 +341,7 @@ graph TD
 - `GET /approval/{id}/data` - Public endpoint for getting approval request details (token-based; includes the same timeline without actor identities)
 - `POST /approval/{id}/decide` - Public endpoint for approval responses (token-based)
 - `POST /approval/{id}/approve` and `/decline` - Token-based decision with the path naming the decision; the generic webhook payload carries these as `decision.approve_url` and `decision.decline_url`
-- `POST /api/v1/approvals/{id}/expire` - Runtime-bearer endpoint the CLI hook calls when its own deadline passes (reason `hook_deadline`). Only the agent or key that raised the approval may expire it. A pending request becomes `expired` and is broadcast, so no surface keeps offering Approve or Deny; a decision that landed first is returned with `decided_by` and wins. The hook's deadline is always below the host hook timeout (capped for Claude Code's 600 s default), and its deny reason names the timeout, never a transport failure.
+- `POST /api/v1/approvals/{id}/expire` records that the authenticated hook stopped waiting. An outstanding request remains pending until its own deadline. A decision already recorded wins.
 - `POST /api/v1/agents/permission-check` - Lets an onboarded agent raise an approval for one of its **native/built-in** tool calls (not just MCP tools), authenticated with the agent's managed-runtime credential. It uses `ApprovalService.create_and_notify` and polls the request until decided, returning `{"decision":"allow"|"deny","reason","request_id","timed_out","decided_by"}` (deny is the safe default). The response also includes `approval_outcome` for a resolved approval. `decided_by` carries the approver's display label or `AI review` for the CLI. Automatic policy approvals retain the `policy` label. The request may carry `approval_request_id`, an id the hook proposes for the approval this call creates (ignored when taken), so the hook can name the approval while the call is still held. `timed_out: true` marks an expired approval. It remains a deny in CLI and runtime adapters, including with fail-open enabled; it must not become a local prompt that could bypass a required central approval. Transport failures and timeouts fail closed by default. Timeouts always block. Explicit fail-open applies only to other eligible transport failures and HTTP 5xx responses. Pinned profiles always fail closed. HTTP 4xx, malformed replies, and invalid configuration always block. A local `preloop agents pause` (time-limited, max 24h, stored in `~/.preloop/approvals-pause.json`) makes the CLI hook skip this endpoint and return no decision until it expires or `preloop agents resume` runs; it is not audited server-side yet. The request's non-sensitive originating adapter travels as a `_preloop_source` marker inside `tool_args` so approver surfaces can distinguish e.g. a Cursor-originated `Write` from a Claude Code one without a schema migration. A client `deny` is honoured before native access rules so a Preloop allow cannot widen the host agent's policy. Rules then run before the hook's `client_decision` allow is honoured, and a matching rule wins (a blocked tool is denied without creating an approval). Only scoped rules whose stored `source` is `agent` or absent are honoured, so per-agent MCP rules named like native tools do not fire.
 
 The deprecated `/api/v1/approval-workflows` paths keep their original operation IDs.
@@ -475,16 +494,12 @@ field denies. The refusal record uses `approval_handed_back` instead of
 
 **Agent questions (`ask_user`).** Beyond allow/deny gating, the built-in `ask_user` MCP tool lets an agent ask the operator a question with multiple-choice `options` and/or a free-text answer, routed through the same approval route, notification, and audit pipeline. The question payload (`is_question`, `question`, `options`, `allow_free_text`) rides in the approval request's `tool_args` JSONB (no schema migration) and is surfaced on `ApprovalRequestResponse` as computed fields. The operator's reply is submitted via the same decision endpoints, where `ApprovalDecision` now accepts `selected_option`/`answer_text` (precedence: `answer_text` > `selected_option` > `comment`); the resulting text is returned to the agent as the tool result. Mobile/watch render options as buttons plus an answer field. When the question was resolved through a synchronous approval, `ask_user`'s return carries an approval audit trailer (`[approval_id: ...; answered_by: ...; answered_at: ...; status: ...]`) so an agent transcribing the human's decision (e.g. interactive waiver collection in the security-audit presets) can cite the governed approval record instead of asserting one. `answered_by` is resolved to the approver's display name, with an unidentified-approver label if the account user is unavailable; the metadata is scoped to the current `require_approval` call (cleared on entry, consumed once) so a stale approval can never be misattributed to a later question, and runs without an approval record keep the legacy return format unchanged.
 
-**Approval window and parked executions.** How long a human has is a
-setting, not a constant. `resolve_approval_window` (`services/approval_window.py`)
-picks the most specific of: the `timeout_seconds` argument passed to
-`ask_user` / `request_approval`, the running flow's `approval_window_seconds`,
-the approval route's `timeout_seconds`, and
-`settings.approval_default_window_seconds` (300, unchanged for interactive tool
-calls). Every candidate is clamped to at least 60 seconds and at most the
-account cap (`account.meta_data["approval_window_max_seconds"]`, which may only
-tighten the 30 day deployment ceiling), and the resulting `expires_at` follows
-it.
+**Approval window and parked executions.** `resolve_approval_window` in
+`services/approval_window.py` checks the flow, route and account in order.
+A null override inherits. Defaults are seven days for built-in questions and
+one day for approvals. The agent can extend the result up to the account cap.
+The server stores `expires_at` before notification. A bounded agent wait can
+end with a polling handoff or a continuation while the request remains open.
 
 A window measured in days cannot be waited out in a container. When
 `should_park` is already true at request creation (the window is longer than

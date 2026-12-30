@@ -146,6 +146,7 @@ async def test_allow_decision_returns_none() -> None:
     assert result is None
     assert captured["url"].endswith("/api/v1/agents/permission-check")
     assert captured["body"]["source"] == "hermes"
+    assert captured["body"]["hook_wait_seconds"] == 86400
     assert captured["body"]["tool_name"] == "terminal"
     assert captured["body"]["tool_input"] == {"command": "ls"}
     assert captured["body"]["session_id"] == "sess_1"

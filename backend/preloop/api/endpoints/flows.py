@@ -7256,6 +7256,12 @@ def prepare_flow_update(
     Only the input model is modified. Callers decide whether to persist it.
     """
     from preloop.services.flow_conversations import interactive_settings
+    from preloop.services.approval_window import APPROVAL_WINDOW_MIN_SECONDS
+
+    window = flow_in.approval_window_seconds
+    if window is not None and window < APPROVAL_WINDOW_MIN_SECONDS:
+        if window != flow.approval_window_seconds:
+            raise HTTPException(422, "Choose at least five minutes or inherit.")
 
     try:
         interactive_settings(

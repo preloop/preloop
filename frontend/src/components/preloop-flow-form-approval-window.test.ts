@@ -37,6 +37,7 @@ describe('PreloopFlowForm approval window', () => {
     const element = await fixture<PreloopFlowForm>(
       html`<preloop-flow-form
         .flow=${{
+          id: 'existing',
           name: 'Release security audit',
           prompt_template: 'Audit it',
           agent_type: 'codex',
@@ -89,6 +90,13 @@ describe('PreloopFlowForm approval window', () => {
     });
   });
 
+  it('keeps exact short seconds on unrelated edits', async () => {
+    const element = await mount(91);
+    expect((element as any).composedApprovalWindowSeconds()).to.equal(91);
+    expect((element as any).validApprovalWindow(91)).to.equal(true);
+    expect((element as any).validApprovalWindow(120)).to.equal(false);
+  });
+
   it('renders the saved window in the unit it was set in', async () => {
     const element = await mount(259200);
 
@@ -96,12 +104,12 @@ describe('PreloopFlowForm approval window', () => {
     expect(unitSelect(element).value).to.equal('days');
   });
 
-  it('offers the deployment default when no window is saved', async () => {
+  it('offers route inheritance when no window is saved', async () => {
     const element = await mount(null);
 
     expect(amountInput(element).value).to.equal('');
     expect(amountInput(element).getAttribute('placeholder')).to.contain(
-      '5 minutes'
+      'Inherit'
     );
   });
 

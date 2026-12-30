@@ -59,6 +59,48 @@ describe('question defaults', () => {
     };
   }
 
+  it('saves a question override and clears the approval override', async () => {
+    stored = { approval_window_seconds: 900 };
+    const el = await fixture<HTMLElement>(
+      html`<answer-window scope="account" editable></answer-window>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('sl-button'));
+    const [question, approval] = Array.from(root.querySelectorAll('sl-input'));
+    question.value = '7200';
+    approval.value = '';
+    root.querySelector('sl-button')!.click();
+    await waitUntil(() => root.textContent!.includes('Saved'));
+    expect(saves()[0].body).to.deep.equal({
+      question_window_seconds: 7200,
+      approval_window_seconds: null,
+    });
+    expect(root.textContent).to.contain('2 hours (account)');
+    expect(root.textContent).to.contain('1 day (built-in default)');
+  });
+
+  it('inherits account windows and shows route expirations', async () => {
+    stored = { question_window_seconds: 7200 };
+    const dialog = await fixture<any>(
+      html`<approval-workflow-dialog
+        open
+        .policy=${{ id: 'route-1', name: 'Review', approval_type: 'standard', expired_unanswered_30d: 4 }}
+      ></approval-workflow-dialog>`
+    );
+    const root = dialog.shadowRoot!;
+    const info = root.querySelector('answer-window')!;
+    await waitUntil(() => info.shadowRoot!.textContent!.includes('account'));
+    expect(root.textContent).to.contain('4 expired');
+    expect(
+      root.querySelector('[aria-label="Timeout in seconds"]').value
+    ).to.equal('');
+    await dialog._handleSave();
+    expect(
+      calls.find((c) => c.method === 'PUT' && c.url.includes('route-1'))!.body
+        .timeout_seconds
+    ).to.equal(null);
+  });
+
   it('is off until a person switches it on for the account', async () => {
     const { el, field } = await setting();
     expect(field.checked).to.equal(false);

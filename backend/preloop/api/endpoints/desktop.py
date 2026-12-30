@@ -791,6 +791,7 @@ async def _request_control_approval(
                 approval_workflow_id=workflow.id,
                 tool_name=_control_tool(),
                 tool_args=create["tool_args"],
+                timeout_workflow=workflow,
                 desktop_view_id=uuid.UUID(view_pk),
                 desktop_requester_id=user.id,
                 agent_reasoning=reason,

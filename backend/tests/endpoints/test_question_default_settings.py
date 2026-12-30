@@ -33,6 +33,25 @@ def _route(client: TestClient, **values: Any) -> dict[str, Any]:
     return dict(created.json())
 
 
+def test_answer_window_settings(client: TestClient) -> None:
+    """An account can choose both windows and clear route overrides."""
+    settings = {"question_window_seconds": 7200, "approval_window_seconds": 600}
+    saved = client.put(ACCOUNT, json=settings)
+    assert saved.status_code == 200, saved.text
+    for key, value in settings.items():
+        assert client.get(ACCOUNT).json()["defaults"][key] == value
+        assert client.put(ACCOUNT, json={key: 299}).status_code == 422
+    route = _route(client)
+    path = f"{ROUTES}/{route['id']}"
+    assert route["timeout_seconds"] is None
+    assert client.put(path, json={"timeout_seconds": 299}).status_code == 422
+    assert client.put(path, json={"timeout_seconds": 300}).status_code == 200
+    assert client.get(path).json()["timeout_seconds"] == 300
+    assert client.get(path).json()["expired_unanswered_30d"] == 0
+    assert client.put(path, json={"timeout_seconds": None}).status_code == 200
+    assert client.get(path).json()["timeout_seconds"] is None
+
+
 def test_the_account_setting_is_off_and_audited(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
@@ -184,3 +203,13 @@ def test_only_an_allowed_question_has_a_default(changed: dict[str, Any]) -> None
     """Every other request is described and settled as before."""
     assert question_defaults.has_timeout_default(_question())
     assert not question_defaults.has_timeout_default(_question(**changed))
+
+
+def test_policy_without_timeout_preserves_route(client: TestClient) -> None:
+    """An omitted field leaves an override alone, an explicit null clears it."""
+    route = _route(client, timeout_seconds=900)
+    path = f"{ROUTES}/{route['id']}"
+    assert _upload(client, _document()).status_code == 200
+    assert client.get(path).json()["timeout_seconds"] == 900
+    assert _upload(client, _document(timeout_seconds=None)).status_code == 200
+    assert client.get(path).json()["timeout_seconds"] is None
