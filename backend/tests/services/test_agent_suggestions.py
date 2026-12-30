@@ -22,7 +22,7 @@ from preloop.services import builtin_conversation as agent
 from preloop.utils import permissions
 from preloop.services.agent_suggestions import Suggestion, suggest
 
-from tests.services.test_agent_injection import (  # noqa: F401 - fixture import
+from tests.services.agent_test_support import (  # noqa: F401 - fixture import
     INJECTION,
     Fixture,
     rig,

@@ -27,7 +27,7 @@ from preloop.services.execution_concurrency import (
 from sqlalchemy.orm import Session
 
 from tests.services.test_agent_acting import _flow
-from tests.services.test_agent_injection import (  # noqa: F401 - fixture import
+from tests.services.agent_test_support import (  # noqa: F401 - fixture import
     Fixture,
     rig,
 )

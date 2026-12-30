@@ -30,7 +30,7 @@ from preloop.services.openai_gateway import OpenAIGatewayService
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
-from tests.services.test_agent_injection import Fixture, rig  # noqa: F401
+from tests.services.agent_test_support import Fixture, rig  # noqa: F401
 
 PRICED = {
     "provider_runtime": {"ambient_credentials": True},

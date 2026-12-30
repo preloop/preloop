@@ -32,7 +32,7 @@ from preloop.services.contribution_status import monitor_check
 from preloop.utils import encryption
 from preloop.utils.sentry_filters import event_scrubber, sentry_before_send
 from tests.services.contribution_case import BASE, FILE, LOGIN, SECRET, WORDS, Case
-from tests.services.test_agent_injection import Fixture, rig  # noqa: F401
+from tests.services.agent_test_support import Fixture, rig  # noqa: F401
 
 ISSUES = "/repos/preloop/preloop/issues"
 

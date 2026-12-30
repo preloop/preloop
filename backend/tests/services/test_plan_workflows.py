@@ -30,9 +30,9 @@ from preloop.tools.builtin_defs import CALL_OPERATION
 from tests.api.test_access_requests import member
 from tests.endpoints.test_approval_decision_routing import api as api_fixture
 from tests.permission_helpers import grant_permission
-from tests.services import test_agent_injection
+from tests.services import agent_test_support
 from tests.services.test_action_plans import dry, path_for
-from tests.services.test_agent_injection import Fixture, PAUSE, rig  # noqa: F401
+from tests.services.agent_test_support import Fixture, PAUSE, rig  # noqa: F401
 from tests.services.test_agent_panel import _flow, _undo, panel as panel_fixture
 
 panel = panel_fixture
@@ -62,7 +62,7 @@ def workflow_schema() -> Iterator[None]:
             return deepcopy(schemas[routes])
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(test_agent_injection, "FastAPI", WorkflowApp)
+        patch.setattr(agent_test_support, "FastAPI", WorkflowApp)
         yield
 
 
@@ -78,7 +78,7 @@ def test_workflow_schema_isolation(mocker: MockerFixture) -> None:
 
     # Mutate both the first result and a cache hit before reading the next copy.
     for _ in range(3):
-        app = test_agent_injection.FastAPI()
+        app = agent_test_support.FastAPI()
         app.include_router(router)
         operation = app.openapi()["paths"]["/probe"]["get"]
         assert operation["responses"]
@@ -388,7 +388,7 @@ async def test_mixed_workflow(
     """An independently held second row gates the ordinary first row and Undo."""
     from preloop.api.endpoints import invitations
     from preloop.models.crud import crud_user_invitation
-    from tests.services.test_agent_injection import INVITE
+    from tests.services.agent_test_support import INVITE
 
     monkeypatch.setattr(invitations, "send_invitation_email", lambda **_: None)
     voter = reviewer(panel)
@@ -593,7 +593,7 @@ async def test_separate_routes(
     panel: Fixture, approval_api: TestClient, first_approved: bool
 ) -> None:
     """Each routed reviewer sees only their own rows. A single denial ends both."""
-    from tests.services.test_agent_injection import INVITE
+    from tests.services.agent_test_support import INVITE
 
     first, second = reviewer(panel), reviewer(panel)
     pause = route(panel, [first])
@@ -648,7 +648,7 @@ async def test_dismissal_ends_the_review(
     from preloop.models.db.session import SyncApprovalSession
     from preloop.services.approval_service import ApprovalService
     from preloop.utils.approval_closure import is_dismissed
-    from tests.services.test_agent_injection import INVITE
+    from tests.services.agent_test_support import INVITE
 
     first, second = reviewer(panel), reviewer(panel)
     pause = route(panel, [first])
@@ -687,7 +687,7 @@ async def test_changed_access_and_single_call(
     panel: Fixture, approval_api: TestClient
 ) -> None:
     """A previous quorum cannot authorize a different call or changed access."""
-    from tests.services.test_agent_injection import INVITE
+    from tests.services.agent_test_support import INVITE
     from tests.services.test_agent_panel import _held_invite
     from tests.api.test_effective_access import _server
 
