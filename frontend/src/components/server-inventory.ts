@@ -2075,15 +2075,7 @@ export class ServerInventory extends LitElement {
                         ? 'Check the tools and sign-in for this server.'
                         : uncovered
                           ? 'No enabled explicit rule applies. Account defaults still matter.'
-                          : html`Check the rules and sign-in for each server.
-                            ${
-                              this.can('create_mcp_servers')
-                                ? html`<details>
-                                    <summary>Use a local MCP server</summary>
-                                    ${runnerSetup}
-                                  </details>`
-                                : nothing
-                            }`
+                          : 'Check the rules and sign-in for each server.'
                 }
               </div>
             </div>
@@ -2139,6 +2131,14 @@ export class ServerInventory extends LitElement {
           </header>
           ${this.server ? this.detailTabs() : all ? nothing : tabs('Servers', this.warmSets)}
         </div>
+        ${
+          !this.server && !all && this.can('create_mcp_servers')
+            ? html`<details>
+                <summary>Use a local MCP server</summary>
+                ${runnerSetup}
+              </details>`
+            : nothing
+        }
         <slot name="connection-status"></slot>
         ${this.server && row ? this.contactNotice(row) : nothing}
         ${!this.server && !all && !this.can('create_mcp_servers') ? html`<server-asks></server-asks>` : nothing}

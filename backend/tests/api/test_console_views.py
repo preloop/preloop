@@ -78,7 +78,7 @@ def test_decided_filters_follow_approval_visibility(
 ) -> None:
     """Save distinct structured history views and hide them after access loss."""
     _save(client, new_console=True)
-    from tests.api.test_console_inbox import request, workflow
+    from tests.api.console_inbox_support import request, workflow
 
     request(
         db_session,

@@ -149,12 +149,14 @@ def build_host_exec_checkout(context: Dict[str, Any]) -> Optional[Dict[str, Any]
                 index,
                 context.get("_git_explicit_source_branch", source_branch),
                 trigger_data,
+                only_repository=len(repositories) == 1,
             )
             entry["branch"] = agent._resolve_repository_clone_branch(
                 repo_config,
                 commit_sha=commit_sha,
                 source_branch=repo_source,
                 trigger_data=trigger_data,
+                only_repository=len(repositories) == 1,
             )
             if commit_sha:
                 entry["commit"] = commit_sha

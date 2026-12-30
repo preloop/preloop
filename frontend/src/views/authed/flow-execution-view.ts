@@ -108,6 +108,7 @@ import { RUNNING_STATUSES, executionDurationText } from '../../utils/execution';
 import { actionsFor } from '../../actions';
 import {
   canRetryExecution,
+  retryUnavailableReason,
   executionFlowUrl,
   isManualRepair,
 } from '../../actions/flow-execution-actions';
@@ -190,7 +191,7 @@ import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
-import '../../components/run-repair';
+import { suggestedRepair } from '../../components/run-repair';
 import { limitCauseLine, type RunLimit } from '../../utils/run-limit';
 import {
   BILLING_NOT_RECORDED,
@@ -3766,6 +3767,20 @@ export class FlowExecutionView extends LitElement {
     const limited = limitCauseLine(execution.stop_limit);
     if (limited) return limited;
     const message = execution.error_message;
+    // npm ends with a pointer to a local debug file. Prefer its actual
+    // diagnostic from this run's visible logs, never unrelated output.
+    if (/npm (?:error|ERR!) A complete log of this run/i.test(message ?? '')) {
+      for (let i = this.logs.length - 1; i >= 0; i--) {
+        const { payload } = this.logs[i];
+        const text =
+          typeof payload === 'string'
+            ? payload
+            : (payload?.message ?? payload?.line ?? payload?.content);
+        if (typeof text !== 'string') continue;
+        const line = text.match(/^npm (?:error|ERR!) 404 Not Found\b.*/im);
+        if (line) return firstErrorLine(line[0]);
+      }
+    }
     // The controller's timeout diagnosis includes the call and what to change.
     if (
       message &&
@@ -7037,7 +7052,7 @@ ${execution.resolved_input_prompt}</pre>
       .executionId=${execution.id}
       .flowId=${execution.flow_id}
       .errorLine=${errorLine}
-      .failureCategory=${execution.failure_category ?? ''}
+      .failureCategory=${execution.failure_category ?? this.runCase?.failure_category ?? ''}
       .limit=${execution.stop_limit ?? null}
       .canEditFlows=${this.canEditFlows}
       .canEditRules=${this.canEditRules}
@@ -7208,7 +7223,7 @@ ${text}</pre>`;
       { id: 'input', label: 'Input' },
     ];
     const subjectUrl = executionSubjectUrl(execution);
-    const failed = ['FAILED', 'TIMEOUT', 'TIMED_OUT'].includes(
+    const failed = ['FAILED', 'ERROR', 'TIMEOUT', 'TIMED_OUT'].includes(
       execution.status
     );
     // The server says whether this person may execute; the shared predicate
@@ -7223,6 +7238,50 @@ ${text}</pre>`;
         location.origin + consoleHref(`/console/runs/${execution.id}`),
         'Link copied'
       );
+    const unavailable =
+      failed && !checkingAccess && !canRetry && this.flow && this.retryAllowed()
+        ? this.flow.retired_at
+          ? 'This flow is retired.'
+          : retryUnavailableReason(
+              execution,
+              this.flow.git_clone_config?.publication_mode === 'read_only'
+            )
+        : undefined;
+    const showRetry =
+      failed && canRetry && !(execution.status === 'ERROR' && recoverable);
+    const suggestion = suggestedRepair(
+      execution.failure_category ?? data?.failure_category,
+      execution.stop_limit
+    );
+    const fixFirst =
+      suggestion === 'signin'
+        ? this.canEditTrackers
+        : suggestion === 'rule'
+          ? this.canEditRules
+          : (suggestion === 'limit' || suggestion === 'prompt') &&
+            this.canEditFlows;
+    const retryButton = (fix: boolean) =>
+      html`<sl-button
+        slot="actions"
+        size="small"
+        data-testid=${fix ? 'fix-run' : 'retry-run'}
+        variant=${manual || fix === fixFirst ? 'primary' : 'default'}
+        ?disabled=${this.isRetrying || this.recovery !== 'idle' || this.repairOpen}
+        @pointerdown=${pressConsoleLink}
+        @click=${() => {
+          if (
+            this.execution !== execution ||
+            this.runCase !== data ||
+            this.isRetrying ||
+            this.recovery !== 'idle' ||
+            !this.canRetryCase(execution)
+          )
+            return;
+          if (!fix) void this.retryExecution();
+          else if (this.canGuideRepair(execution)) this.repairOpen = true;
+        }}
+        >${manual ? 'Retry run' : fix ? 'Fix and run again' : 'Run again'}</sl-button
+      >`;
     const primary =
       running && data?.can_stop
         ? html`<sl-button
@@ -7235,26 +7294,10 @@ ${text}</pre>`;
             }}
             >Stop</sl-button
           >`
-        : failed && canRetry
-          ? html`<sl-button
-              slot="actions"
-              size="small"
-              variant="primary"
-              ?disabled=${this.isRetrying || this.recovery !== 'idle' || this.repairOpen}
-              @pointerdown=${pressConsoleLink}
-              @click=${() => {
-                if (
-                  this.execution !== execution ||
-                  this.runCase !== data ||
-                  this.isRetrying ||
-                  this.recovery !== 'idle'
-                )
-                  return;
-                if (manual) void this.retryExecution();
-                else if (this.canGuideRepair(execution)) this.repairOpen = true;
-              }}
-              >${manual ? 'Retry run' : 'Fix and run again'}</sl-button
-            >`
+        : showRetry
+          ? manual
+            ? retryButton(false)
+            : html`${retryButton(fixFirst)}${retryButton(!fixFirst)}`
           : recoverable
             ? this.renderRecoveryButton(execution, true)
             : verified && subjectUrl && isSafeSubjectUrl(subjectUrl)
@@ -7391,6 +7434,7 @@ ${text}</pre>`;
           this.selectCaseTab(event.detail.tab)}
       >
         ${primary}
+        ${unavailable ? html`<p role="status">${unavailable}</p>` : nothing}
         <div class="case-tab-panel">${panel}</div>
         <div slot="side" class="case-side">
           ${
@@ -7422,7 +7466,7 @@ ${text}</pre>`;
                   >`
                 : nothing
             }
-            ${recoverable && failed && canRetry ? this.renderRecoveryButton(execution, false) : nothing}
+            ${recoverable && showRetry ? this.renderRecoveryButton(execution, false) : nothing}
             ${this.codeTimeline(execution)}
             <sl-button size="small" @click=${copyLink}>Copy link</sl-button>
             ${

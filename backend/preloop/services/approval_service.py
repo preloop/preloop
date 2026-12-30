@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Optional, Dict, Any, Callable, List, Sequence, Set
 from urllib.parse import urljoin
 
+from nats.errors import MaxPayloadError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -86,6 +87,23 @@ logger = logging.getLogger(__name__)
 DESKTOP_CONTROL_TOOL = "desktop_control"
 
 _LOCAL_PRESENCE_WINDOW = timedelta(seconds=20)
+
+
+# Fields of an approval update that grow with the held call. An update the broker
+# refuses is sent without them, and clients read the request from the API.
+_UNBOUNDED_UPDATE_FIELDS = frozenset(
+    {
+        "agent_reasoning",
+        "argument_changes",
+        "question",
+        "question_items",
+        "question_options",
+        "question_schema",
+        "rule_context",
+        "summary",
+        "tool_args",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -913,9 +931,27 @@ class ApprovalService:
 
             # Publish to NATS subject for approval updates
             subject = "approval-updates"
-            await task_publisher.nc.publish(
-                subject, json.dumps(update_data, default=str).encode()
-            )
+            try:
+                await task_publisher.nc.publish(
+                    subject, json.dumps(update_data, default=str).encode()
+                )
+            except MaxPayloadError:
+                slim_data = {
+                    key: value
+                    for key, value in update_data.items()
+                    if key not in _UNBOUNDED_UPDATE_FIELDS
+                }
+                slim_data["details_omitted"] = True
+                # Whether the agent still waits decides what an approval does,
+                # so clients get it even without the rest of ``rule_context``.
+                context = approval_request.rule_context or {}
+                slim_data["caller_state"] = {
+                    key: context.get(key)
+                    for key in ("caller_left_at", "caller_stopped_at")
+                }
+                await task_publisher.nc.publish(
+                    subject, json.dumps(slim_data, default=str).encode()
+                )
 
             logger.info(
                 f"Broadcasted approval {event_type} for request {approval_request.id}"

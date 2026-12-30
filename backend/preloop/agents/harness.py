@@ -19,6 +19,7 @@ from preloop.utils.execve_limits import (
 from .container import ContainerAgentExecutor, KUBERNETES_AVAILABLE
 from .images import default_agent_image
 from .kubernetes import detect_kubernetes_environment
+from .npm_install import NPM_RETRY_FUNCTION, retried_npm_install
 
 
 class ExtensionHarnessAgent(ContainerAgentExecutor):
@@ -154,11 +155,18 @@ class ExtensionHarnessAgent(ContainerAgentExecutor):
         # install to writable /tmp; no root permission or global npm install.
         executable = "pi" if self.harness == "pi" else "dsh"
         version = package.rsplit("@", 1)[1]
-        plugin_install = "npm install --ignore-scripts --no-audit --no-fund --prefix /tmp/preloop-harness-tools @preloop-ai/harness-plugin@0.1.0"
-        runtime_install = f"npm install --ignore-scripts --no-audit --no-fund --prefix /tmp/preloop-harness-tools {package}"
+        options = (
+            "--ignore-scripts --no-audit --no-fund --prefix /tmp/preloop-harness-tools"
+        )
+        plugin_install = retried_npm_install(
+            f"{options} @preloop-ai/harness-plugin@0.1.0"
+        )
+        runtime_install = retried_npm_install(f"{options} {package}")
+        retry_function = NPM_RETRY_FUNCTION
         if self.environment_profile:
             plugin_install = "echo PRELOOP_SETUP_FAILED missing_harness_plugin; exit 78"
             runtime_install = "echo PRELOOP_SETUP_FAILED environment_harness_version_mismatch; exit 78"
+            retry_function = ""
         init = self._prepare_init_commands(context)
         workspace = self._primary_workspace_path(
             context, context.get("git_clone_config") or {}
@@ -244,6 +252,7 @@ umask 077
 mkdir -p /tmp/preloop-home
 export npm_config_cache=/tmp/preloop-npm-cache
 export PATH="/tmp/preloop-harness-tools/node_modules/.bin:$PATH"
+{retry_function}
 PRELOOP_PLUGIN_DIR=/opt/preloop-harness
 if [ ! -f "$PRELOOP_PLUGIN_DIR/bootstrap.mjs" ]; then
     {plugin_install}

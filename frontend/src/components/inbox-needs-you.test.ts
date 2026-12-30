@@ -353,7 +353,16 @@ describe('Needs you and the Inbox badge', () => {
       awaiting_poll: false,
       rule_context: { caller_stopped_at: '2026-01-01T10:00:00Z' },
     };
-    live(stopped);
+    // A large request's news: the broker refused it with the call's details.
+    live({
+      ...stopped,
+      rule_context: undefined,
+      details_omitted: true,
+      caller_state: {
+        caller_left_at: null,
+        caller_stopped_at: '2026-01-01T10:00:00Z',
+      },
+    });
     await waitUntil(() =>
       said(first).includes(
         'The agent stopped waiting, so this call will not run'

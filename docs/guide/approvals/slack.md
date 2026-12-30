@@ -198,7 +198,7 @@ request is ready for human review, alongside any email or mobile push delivery.
 | Platform | What the bot sends and how to respond |
 | --- | --- |
 | Slack | A private message with **Approve**, **Review and approve**, **Deny**, or **Answer** buttons. The question dialog accepts an option number or typed answer. |
-| Mattermost | A private approval post with **Approve**, **Decline**, and **Open in Preloop** links. Open **Decline** to focus the optional comment field in Preloop, then confirm the decision. For questions, reply `answer REQUEST_ID ANSWER` or use the displayed `/preloop /answer` command on a legacy slash-command connection. |
+| Mattermost | Choose **Approve** or **Deny** on the private tool-call post, even when it shows a summary. **Open in Preloop** shows the full request. On instances with an HTTP or loopback URL, **Approve** and **Decline** links open Preloop for confirmation. For questions, reply `answer REQUEST_ID ANSWER` or use the displayed `/preloop /answer` command on a legacy slash-command connection. |
 | Discord | A private message with commands. Run the server's `/preloop` command with `/approve REQUEST_ID`, `/deny REQUEST_ID`, or `/answer REQUEST_ID ANSWER` in the `message` field. The bot acknowledges privately. |
 | Microsoft Teams | A personal Adaptive Card with **Approve**, **Decline**, and **Open in Preloop**. You can also reply `approve REQUEST_ID`, `deny REQUEST_ID`, or `answer REQUEST_ID ANSWER`. |
 

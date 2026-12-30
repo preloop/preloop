@@ -1028,6 +1028,28 @@ describe('ApprovalsView', () => {
       });
     }
 
+    it('reads the list instead of showing a created event without details', async () => {
+      const { element, state } = await renderFailedList([
+        baseRequest({ id: 'arrived', tool_args: { path: '/tmp/example' } }),
+      ]);
+      state.fail = false;
+      (element as any).loadError = null;
+
+      (element as any).handleWebSocketMessage({
+        type: 'approval_created',
+        approval_request_id: 'arrived',
+        tool_name: 'example_tool',
+        details_omitted: true,
+      });
+
+      await waitUntil(() =>
+        (element as any).approvalRequests.some(
+          (row: { tool_args?: { path?: string } }) =>
+            row.tool_args?.path === '/tmp/example'
+        )
+      );
+    });
+
     it('keeps the error while the reload still fails', async () => {
       const { element } = await renderFailedList([]);
 

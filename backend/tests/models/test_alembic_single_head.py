@@ -1067,6 +1067,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270318_tool_placeholder",
         # One small partial index on receipts, built without blocking writes.
         "20270318_run_principal_idx",
+        "20270319_proposal_notices",
         "20270319_runner_mcp",
     ):
         assert script.get_revision(name).down_revision == parent

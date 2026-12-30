@@ -48,6 +48,19 @@ Each user can configure delivery in **Settings → Notifications**.
 
 Each linked chat connection has its own approval switch, delivery history, and test button.
 
+**Rule proposals** use these same private chat switches, email and mobile push
+settings. You can receive a Slack direct message even when the default route
+has no webhook. A configured default route webhook also gets the review link.
+Preloop contacts policy editors other than the proposer, checking additional
+permissions for tool sets, approval routes and personal rules.
+
+The notice shows the proposer, rule counts, access risk and expiry. Open the
+link to review the change in the signed-in console. You cannot decide from
+the message. Preloop reminds reviewers once after 12 hours if the proposal
+is still pending. When it is applied, declined, withdrawn or expires after
+24 hours, Preloop follows up on the channels that reached reviewers and
+sends the proposer the result through their own enabled channels.
+
 **Who decides a member's Ask calls?** An account owner can open a member's
 **Access** tab in **People** (in Classic, **Settings → Users**), then turn on
 **Let this member decide their own Ask calls**. Only a signed-in owner can
@@ -191,8 +204,12 @@ publication permissions, and the time limit.
 
 Connect a Slack bot to receive interactive decisions in channels and approvers’ DMs. [Slack: approvals and chat](slack.md)
 
-A connected Mattermost bot sends approvers a private message with **Approve** and
-**Deny** buttons. [Set up Mattermost](../../chat-connections.md#mattermost-setup)
+A connected Mattermost bot sends ordinary tool calls in a private message with
+**Approve** and **Deny** buttons. If a value is hidden or shortened, or the call
+has more than eight arguments, the message names the affected arguments and
+labels the post as a summary. Both buttons still act on the full call. Choose
+**Open in Preloop** to review the request before voting.
+[Set up Mattermost](../../chat-connections.md#mattermost-setup)
 
 Configure via `channel_configs` on the route, in policy YAML:
 
@@ -285,7 +302,15 @@ There are two kinds of URL in the payload:
 
 `summary` is the one-line ask to show a person. It is never null: when no model summary is available it is built from the tool name and its redacted arguments.
 
-When the request is decided, the timeline records the channel it came through: `slack` (a linked Slack user), `api` (an API key or a service authenticated with one), `cli` (the `preloop` CLI signed in with a user session), `token_url` (the `decision` URLs above, or a review link opened without signing in), `mobile` (the mobile app) or `console` (a signed-in browser, including the page a Slack or Mattermost Review button opens). A CLI authenticated with an API key is recorded as `api`, because the credential decides the channel before the CLI's User-Agent is considered.
+The timeline records where the decision was made. Decisions made through a
+linked bot use `slack`, `mattermost`, `discord` or `teams`. New decisions also
+use those names in `answered_via`. If you follow a chat link and decide in a
+signed-in browser, the channel is `console`.
+
+Other timeline channels include `api` for API keys, `cli` for the CLI signed in
+with a user session, `token_url` for decision URLs or review links used without
+signing in, and `mobile` for the mobile app. The CLI uses `api` when you
+authenticate with an API key.
 
 Sensitive argument values are [redacted](../../security/redaction.md). The token in these URLs decides the request, so treat the payload as a secret.
 

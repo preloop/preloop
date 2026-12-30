@@ -58,6 +58,7 @@ import {
   pendingDeclineMessage,
   approvalStatusVariant,
   callerStoppedWaiting,
+  liveRuleContext,
   decisionOutcome,
   isResolvedStatus,
   isExpiringSoon,
@@ -1072,7 +1073,8 @@ export class ApprovalsView extends AuthedElement {
       this.refreshStatsSoon();
       // The server owns the text search; a row it has not matched is not
       // pushed into a searched list, the list is asked again instead.
-      if (this.searchQuery.trim()) {
+      // An event too large for the broker arrives without the call's details.
+      if (this.searchQuery.trim() || message.details_omitted) {
         void this.loadApprovalRequests();
         return;
       }
@@ -1096,7 +1098,7 @@ export class ApprovalsView extends AuthedElement {
           ? {
               ...r,
               execution_notice: message.execution_notice,
-              rule_context: message.rule_context ?? r.rule_context,
+              rule_context: liveRuleContext(message, r.rule_context),
             }
           : r
       );

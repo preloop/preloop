@@ -555,7 +555,9 @@ async def process_one(db: Session, app: Any) -> bool:
                     elif row.payload.get("conversation_watch"):
                         await broker.poll_conversation(row)
                         return True
-                    elif row.payload.get("conversation_notice"):
+                    elif row.payload.get("conversation_notice") or row.payload.get(
+                        "policy_proposal"
+                    ):
                         reply = text
                     elif row.payload.get("flow_watch"):
                         from preloop.services.chat_flows import watch_run
@@ -769,6 +771,14 @@ async def process_one(db: Session, app: Any) -> bool:
                     db, row, "cancelled", last_error="Identity revoked"
                 )
                 return True
+            if row.payload.get("policy_proposal"):
+                from preloop.services.policy_proposal_delivery import chat_due
+
+                if not chat_due(db, row, user):
+                    crud_chat.transition(
+                        db, row, "cancelled", last_error="Proposal notice no longer due"
+                    )
+                    return True
             if row.payload.get("flow_notice") or row.run_execution_id:
                 execution_id = row.payload.get("flow_notice") or str(
                     row.run_execution_id

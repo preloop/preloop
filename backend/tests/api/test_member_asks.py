@@ -15,7 +15,7 @@ from preloop.services.console_rules import RuleChange
 from preloop.services.policy.schema import PolicyDocument
 from preloop.services.policy_evaluator import evaluate_policy, evaluate_policy_async
 from preloop.services.subject_governance import set_subject_governance
-from tests.api.test_console_inbox import person, workflow
+from tests.api.console_inbox_support import person, workflow
 from tests.permission_helpers import grant_permission
 
 

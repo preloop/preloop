@@ -35,7 +35,6 @@ TERMINAL_ANSWERS_KEY = "human_items_terminal_answers"
 ITEM_KINDS = ("decide", "act", "provide")
 URGENCIES = ("now", "today", "whenever")
 CONTINUATION_MODES = ("waiting", "resume", "record")
-ANSWERED_VIA = ("console", "mobile", "slack", "email", "cli", "terminal", "default")
 
 #: A waiter that read the item this recently is still at the terminal.
 WAITING_SIGNAL_SECONDS = 45
@@ -469,15 +468,16 @@ _CHANNEL_TO_SURFACE = {
     "cli": "cli",
     "api": "cli",
     "slack": "slack",
-    "mattermost": "slack",
-    "discord": "slack",
-    "teams": "slack",
+    "mattermost": "mattermost",
+    "discord": "discord",
+    "teams": "teams",
     "email": "email",
     "link": "email",
     "token": "email",
     "terminal": "terminal",
     "default": "default",
 }
+ANSWERED_VIA = tuple(dict.fromkeys(_CHANNEL_TO_SURFACE.values()))
 
 
 def answered_via_for_channel(channel: Optional[str]) -> Optional[str]:

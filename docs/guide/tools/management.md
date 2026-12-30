@@ -113,6 +113,13 @@ proposed values, schema checks, available examples and replay summary.
 **May loosen access** flags weaker actions, removals and changed conditions,
 including changes whose effect cannot be proven from the sample.
 
+Preloop asks eligible reviewers other than the proposer through their
+[approval notification channels](../approvals/notifications.md#per-user-preferences).
+If the proposal says **No reviewer was notified**, share the review link with
+a reviewer directly. The management tools return `reviewer_notified` as
+`false` when no delivery succeeded, `true` after a channel accepts the notice,
+or `null` while delivery is unconfirmed or for older proposals.
+
 Approval email and chat links lead back to the console. Only an interactive
 session with policy edit permission can apply or decline. Applying tool set
 changes also requires account management permission. Route changes require

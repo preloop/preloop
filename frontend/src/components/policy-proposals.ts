@@ -50,6 +50,7 @@ type Submission = Pick<
   | 'expires_at'
   | 'status'
   | 'summary'
+  | 'reviewer_notified'
   | 'can_withdraw'
   | 'rule_changed'
   | 'rule_unavailable'
@@ -922,6 +923,10 @@ export class PolicyProposals extends LitElement {
       (this.prefix && this.rows.length === 1) ||
       (new URLSearchParams(location.search).get('review') === 'next' &&
         row === this.rows[0]);
+    const notice =
+      active && row.reviewer_notified === false
+        ? html`<div>No reviewer was notified. Ask a reviewer directly.</div>`
+        : nothing;
     if ('targets' in row)
       return html`<details ?open=${expanded}>
         <summary>
@@ -930,6 +935,7 @@ export class PolicyProposals extends LitElement {
           <div class="meta">
             Submitted ${formatRelativeTime(row.submitted_at)} · ${status}
           </div>
+          ${notice}
         </summary>
         ${row.reason ? html`<p>Reason · ${row.reason}</p>` : nothing}
         <details>
@@ -961,6 +967,7 @@ export class PolicyProposals extends LitElement {
           >${status}</span
         >
         <div class="meta">${people(row)}</div>
+        ${notice}
       </summary>
       <div class="headline">
         <strong>${sentence(row)}</strong>
