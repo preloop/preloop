@@ -1591,6 +1591,15 @@ async def test_native_repair_resolves_encrypted_workspace_and_selected_session(
             resume=resume,
         )
         assert native["session_id"] == sid
+        for field in ("source_branch", "pr_url"):
+            with pytest.raises(ValueError, match="published branch binding mismatch"):
+                resolve_native_checkpoint(
+                    db,
+                    account_id=thread.account_id,
+                    flow_id=thread.flow_id,
+                    execution_id=repair.id,
+                    resume={**resume, field: "other"},
+                )
         context = {
             "account_id": str(thread.account_id),
             "flow_id": str(thread.flow_id),

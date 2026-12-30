@@ -706,6 +706,7 @@ def build_gitlab_mr_capture_shell(
     branch: str,
     execution_link: str = "",
     scheme: str = "https",
+    expected_url: str = "",
 ) -> str:
     """GitLab counterpart of :func:`build_github_pr_capture_shell`."""
 
@@ -713,6 +714,35 @@ def build_gitlab_mr_capture_shell(
         'grep -o \'"web_url"[[:space:]]*:[[:space:]]*"[^"]*/merge_requests/[0-9]*"\''
     )
     sed_url = r"""sed -E 's/.*"(https?:\/\/[^"]*)"$/\1/'"""
+    initial = (
+        f"MR_URL=$({grep_mr} {PR_RESPONSE_FILE} 2>/dev/null | head -1 | {sed_url})"
+        " || true"
+    )
+    lookup = (
+        f"MR_URL=$({grep_mr} {PR_LOOKUP_FILE} 2>/dev/null | head -1 | {sed_url})"
+        " || true"
+    )
+    lookup_failure = 'echo "MR lookup by source branch failed"'
+    if expected_url:
+        lookup_failure = "exit 1"
+        # A reserved repair can update only its existing MR. Ignore any
+        # previous create response and verify the lookup before writing.
+        initial = f"MR_URL=; rm -f {PR_LOOKUP_FILE} || exit 1"
+        args = shlex.join([PR_LOOKUP_FILE, expected_url, branch])
+        lookup = f"""python3 - {args} <<'PRELOOP_VERIFY_MR' || exit 1
+import json, sys
+with open(sys.argv[1], "rb") as stream:
+    raw = stream.read({pr_metadata.MAX_ARTIFACT_BYTES + 1})
+if len(raw) > {pr_metadata.MAX_ARTIFACT_BYTES}:
+    raise SystemExit("Merge request lookup response too large")
+rows = json.loads(raw)
+if (not isinstance(rows, list) or len(rows) != 1
+        or rows[0].get("web_url") != sys.argv[2]
+        or not sys.argv[2].endswith("/merge_requests/" + str(rows[0].get("iid")))
+        or rows[0].get("source_branch") != sys.argv[3]):
+    raise SystemExit("Feedback merge request binding mismatch")
+PRELOOP_VERIFY_MR
+      MR_URL={shlex.quote(expected_url)}"""
     return f"""
     # Initialised here, not only in the lookup fallback: the happy path
     # (URL in the create response) reads these under ``set -u``. The harness
@@ -720,15 +750,15 @@ def build_gitlab_mr_capture_shell(
     # end the block before the fallback (``|| true`` on each capture).
     PRELOOP_PROVENANCE_FAILED=
     PRELOOP_BODY_UPDATED=
-    MR_URL=$({grep_mr} {PR_RESPONSE_FILE} 2>/dev/null | head -1 | {sed_url}) || true
+    {initial}
     if [ -z "$MR_URL" ]; then
-      echo "No MR URL in the create response; looking it up by source branch"
+      echo "Looking up the open MR by source branch"
       curl -sS \\
         -H "PRIVATE-TOKEN: {token_ref}" \\
         -o {PR_LOOKUP_FILE} \\
         "{scheme}://{gitlab_host}/api/v4/projects/{encoded_path}/merge_requests?state=opened&source_branch={branch}" \\
-        || echo "MR lookup by source branch failed"
-      MR_URL=$({grep_mr} {PR_LOOKUP_FILE} 2>/dev/null | head -1 | {sed_url}) || true
+        || {lookup_failure}
+      {lookup}
       {_existing_pr_failure_update_shell(kind="gitlab", api_url=f"{scheme}://{gitlab_host}/api/v4/projects/{encoded_path}/merge_requests", authorization=f"PRIVATE-TOKEN: {token_ref}", branch=branch, execution_link=execution_link)}
     fi
     if [ -n "${{PRELOOP_PROVENANCE_FAILED:-}}" ] && [ -z "${{PRELOOP_BODY_UPDATED:-}}" ]; then
@@ -7458,12 +7488,14 @@ true
       fi
     fi
 """
+        expected_url = execution_context.get("feedback_pr_url") or ""
         return (
             prepare
-            + curl_cmd
+            + ("" if expected_url else curl_cmd)
             + build_gitlab_mr_capture_shell(
                 token_ref=token_ref,
                 gitlab_host=gitlab_host,
+                expected_url=expected_url,
                 scheme=scheme,
                 encoded_path=encoded_path,
                 branch=safe_target,
