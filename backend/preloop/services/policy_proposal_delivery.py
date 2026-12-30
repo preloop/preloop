@@ -67,7 +67,17 @@ def chat_due(db: Session, work: models.ChatWork, user: models.User) -> bool:
     if not row:
         return False
     phase = work.payload["phase"]
+    from preloop.services.inbox_notifications import muted
+    from preloop.services.notification_dispatch import alerts_enabled, settings_for
+
+    if muted(db, user):
+        return False
     if phase in PROMPTS:
+        workflow = crud_approval_workflow.get_default(
+            db, account_id=str(row.account_id)
+        )
+        if not alerts_enabled(settings_for(db, row.account_id, workflow), "proposal"):
+            return False
         if (
             row.status != "pending"
             or row.expires_at <= datetime.now(UTC)
@@ -162,6 +172,27 @@ def _webhook(
     db.commit()
 
 
+def content(
+    row: models.PolicyProposal, phase: str, proposer: models.User | None
+) -> tuple[str, str, str]:
+    """Build the same safe summary on admission and after a delayed claim."""
+    prompt = phase in PROMPTS
+    name = member_name(proposer) if proposer else "A former member"
+    # Avoid mentions, markup, links and fallback email addresses on shared routes.
+    name = re.sub(r"[^\w '\-]", "", name.split("@")[0])[:40].strip() or "A member"
+    title, counts = message(row.review["summary"])
+    if not prompt:
+        title = f"Rule proposal {phase}"
+    elif phase == "reminder":
+        title = f"Reminder · {title}"
+    deadline = row.expires_at.astimezone(UTC).strftime("%d %b %Y %H:%M UTC")
+    body = f"Proposed by {name}\n{counts}"
+    if prompt:
+        body += f"\nExpires {deadline}"
+    link = "Review in the console" if prompt else "View in the console"
+    return title, body, link
+
+
 def _deliver(db: Session, row: models.PolicyProposal, batch: Batch, url: str) -> None:
     """Fan out a fixed summary, with feedback only in the author's private email."""
     prompt = batch.phase in PROMPTS
@@ -170,20 +201,8 @@ def _deliver(db: Session, row: models.PolicyProposal, batch: Batch, url: str) ->
         return
     author = row.proposer["user_id"]
     members = approval_readiness.members(db, account_id=row.account_id)
-    proposer = next((u for u in members if str(u.id) == author), None)
-    name = member_name(proposer) if proposer else "A former member"
-    # Avoid mentions, markup, links and fallback email addresses on shared routes.
-    name = re.sub(r"[^\w '\-]", "", name.split("@")[0])[:40].strip() or "A member"
-    title, counts = message(row.review["summary"])
-    if not prompt:
-        title = f"Rule proposal {batch.phase}"
-    elif batch.phase == "reminder":
-        title = f"Reminder · {title}"
-    deadline = row.expires_at.astimezone(UTC).strftime("%d %b %Y %H:%M UTC")
-    body = f"Proposed by {name}\n{counts}"
-    if prompt:
-        body += f"\nExpires {deadline}"
-    link = "Review in the console" if prompt else "View in the console"
+    proposer = next((user for user in members if str(user.id) == author), None)
+    title, body, link = content(row, batch.phase, proposer)
     reached = set((row.delivery or {}).get("reached", []))
 
     def wanted(user: str, channel: str) -> bool:
@@ -192,7 +211,11 @@ def _deliver(db: Session, row: models.PolicyProposal, batch: Batch, url: str) ->
             return queue.still_pending(db, row.account_id, row.id)
         return user == author or f"{user}:{channel}" in reached
 
-    if wanted("", "webhook"):
+    from preloop.services.notification_dispatch import settings_for, alerts_enabled
+
+    workflow = crud_approval_workflow.get_default(db, account_id=str(row.account_id))
+    rules = settings_for(db, row.account_id, workflow)
+    if wanted("", "webhook") and (not prompt or alerts_enabled(rules, "proposal")):
         try:
             _webhook(db, row, batch, title, body, url, link)
         except Exception:
@@ -203,7 +226,8 @@ def _deliver(db: Session, row: models.PolicyProposal, batch: Batch, url: str) ->
         db,
         batch,
         account_id=row.account_id,
-        kind="policy_proposal",
+        expires=row.expires_at.astimezone(UTC).replace(tzinfo=None) if prompt else None,
+        rules=rules,
         request_id=row.id,
         members=members,
         eligible=lambda user: (
@@ -214,9 +238,6 @@ def _deliver(db: Session, row: models.PolicyProposal, batch: Batch, url: str) ->
         body=body,
         link=link,
         url=url,
-        feedback={author: row.review["reason"]}
-        if batch.phase == "declined" and row.review.get("reason")
-        else {},
     )
 
 

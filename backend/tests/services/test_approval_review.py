@@ -366,19 +366,15 @@ async def test_policy_hold_escalation_delivers_escalated_notifications(
     workflow.escalation_user_ids = [recipient]
     service = approval_service.ApprovalService(db, "https://app.example.com")
     monkeypatch.setattr(service, "_record_event", AsyncMock())
-    email = AsyncMock(return_value={"success": True})
-    push = AsyncMock(return_value={"success": True, "sent": 1})
-    monkeypatch.setattr(service, "_send_email_notification", email)
-    monkeypatch.setattr(service, "_send_push_notification", push)
-
+    send = AsyncMock(return_value={"mobile_push": {"sent": 1}})
+    monkeypatch.setattr(service, "send_notifications", send)
     result = await service._send_escalation_notifications(request_row, workflow)
-
     assert result["push_sent"] == 1
-    email.assert_awaited_once_with(
-        request_row, workflow, user_ids=[recipient], escalated=True
-    )
-    push.assert_awaited_once_with(
-        request_row, workflow, user_ids=[recipient], escalated=True
+    send.assert_awaited_once_with(
+        request_row,
+        workflow,
+        recipient_user_ids=[recipient],
+        delivery_phase="escalation",
     )
 
 

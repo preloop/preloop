@@ -45,6 +45,17 @@ describe('Rule proposals', () => {
     },
   };
 
+  it('shows the signed-in reviewer their own channels', async () => {
+    const row = {
+      ...proposal,
+      delivery: [{ channel: 'slack', state: 'sent', reason: null }],
+    };
+    const view = await fixture<PolicyProposals>(
+      html`<policy-proposals .proposal=${row}></policy-proposals>`
+    );
+    expect(view.shadowRoot!.textContent).to.contain('Slack · sent');
+  });
+
   it('shows a failed delivery on the closed proposal summary', async () => {
     const row = {
       ...proposal,

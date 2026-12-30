@@ -93,6 +93,8 @@ export const INBOX_KINDS: ReadonlyArray<readonly [InboxKind, string]> = [
 
 /** One row as `GET /console/inbox` projects it for the caller. */
 export interface InboxRow {
+  delivery?: { channel: string; state: string; reason: string | null }[];
+  unreachable?: boolean;
   id: string;
   kind: InboxKind;
   priority: number;

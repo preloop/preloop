@@ -1,10 +1,11 @@
 """API endpoints for notification preferences."""
 
+import asyncio
 import html as html_module
 import logging
 import os
 from datetime import datetime, UTC
-from typing import Any, Optional
+from typing import Any, Optional, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
@@ -284,6 +285,49 @@ async def unregister_mobile_device(
     db.refresh(prefs)
 
     return prefs
+
+
+@router.post("/me/test-channel")
+async def test_my_channel(
+    channel: Literal["email", "mobile_push"],
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, bool]:
+    """Send only to the caller. Never return addresses or provider diagnostics."""
+    from preloop.models.db.session import get_async_db_session
+    from preloop.services.push_notifications.test_send import send_test_push
+    from preloop.utils.email import send_email, EmailError
+
+    if vars(current_user).get("_auth_api_key") is not None:
+        raise HTTPException(403, "Sign in to test personal notifications.")
+    await _enforce_test_push_rate_limit(str(current_user.id))
+    if channel == "email":
+        if not current_user.email or not current_user.email_verified:
+            raise HTTPException(409, "Verify your email address first.")
+        address = current_user.email
+        try:
+            sent = await asyncio.to_thread(
+                send_email,
+                address,
+                "Preloop notification test",
+                "This is a test. No action is needed.",
+                timeout=10,
+            )
+        except (EmailError, OSError):
+            sent = False
+        return {"sent": sent}
+    uid = current_user.id
+    async with get_async_db_session() as db:
+        prefs = await db.run_sync(
+            lambda sync: notification_preferences.get_by_user(sync, uid)
+        )
+        devices = list(prefs.mobile_device_tokens or []) if prefs else []
+    if not devices:
+        raise HTTPException(409, "Connect a mobile device first.")
+    account_id = str(current_user.account_id)
+    report = await send_test_push(
+        devices=devices, kind="approval", account_id=account_id
+    )
+    return {"sent": bool(report.sent)}
 
 
 @router.post("/me/test-push", response_model=TestPushResponse)

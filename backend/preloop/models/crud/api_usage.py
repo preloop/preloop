@@ -981,6 +981,17 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         is_overhead = usage_purpose == REPLAY_VALIDATION_PURPOSE or (
             isinstance(usage_purpose, str) and usage_purpose.startswith("governance_")
         )
+        if (
+            account_id
+            and not internal
+            and not is_overhead
+            and (total_tokens or 0) > 0
+            and cost_source != "subscription"
+            and estimated_cost in (None, 0)
+        ):
+            from .notification_delivery import price_observed
+
+            price_observed(db, db_obj)
         # A subscription call has no metered price. Its API-equivalent estimate
         # reaches only the budgets whose basis is that estimate.
         equivalent = (
