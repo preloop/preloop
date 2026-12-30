@@ -360,6 +360,87 @@ def create_thread(db: Session) -> models.FlowThread:
     )
 
 
+@pytest.mark.parametrize(
+    ("resume_costs", "expected"),
+    [((), 0.55), ((0.125,), 0.675), ((0.125, 0.05), 0.725)],
+)
+def test_finish_active_charges_only_current_retry_and_its_resumes(
+    database: Engine, resume_costs: tuple[float, ...], expected: float
+) -> None:
+    """Budget and report the same cumulative spend after a manual repair."""
+    with Session(database) as db:
+        thread = create_thread(db)
+        original = db.get(models.FlowExecution, thread.latest_execution_id)
+        assert original is not None
+        original.estimated_cost = 0.10
+        previous = models.FlowExecution(
+            id=uuid.uuid4(),
+            flow_id=thread.flow_id,
+            status="FAILED",
+            retry_of_execution_id=original.id,
+            estimated_cost=0.20,
+        )
+        db.add(previous)
+        db.flush()
+        retry = models.FlowExecution(
+            id=uuid.uuid4(),
+            flow_id=thread.flow_id,
+            status="RUNNING",
+            retry_of_execution_id=previous.id,
+            estimated_cost=0.25,
+            trigger_event_details={"_resume": {"resume_root": str(original.id)}},
+        )
+        db.add(retry)
+        db.flush()
+        parent = retry
+        for cost in resume_costs:
+            child = models.FlowExecution(
+                id=uuid.uuid4(),
+                flow_id=thread.flow_id,
+                status="SUCCEEDED",
+                estimated_cost=cost,
+            )
+            db.add(child)
+            db.flush()
+            parent.resume_execution_id = child.id
+            parent = child
+
+        thread.latest_execution_id = previous.id
+        thread.active_execution_id = retry.id
+        thread.cost = 0.30
+        thread.policy = {"max_cost": 0.60}
+        if resume_costs:
+            retry.status = "RESUMING"
+        [(thread_id, token)] = crud_flow_feedback.claim_due(db, now=NOW)
+        assert not crud_flow_feedback.finish_active(db, thread)
+        assert thread.cost == 0.30 and thread.active_execution_id == retry.id
+        retry.status = "SUCCEEDED"
+        db.commit()
+        assert crud_flow_feedback.finish_active(db, thread)
+        assert crud_flow_feedback.update(db, thread_id, token, changes={}, now=NOW)
+        assert crud_flow_feedback.finish_active(db, thread)
+        assert thread.cost == pytest.approx(expected)
+        assert (
+            thread.latest_execution_id == retry.id
+            and thread.active_execution_id is None
+        )
+        assert retry.estimated_cost == 0.25
+        assert retry.result["continuation"]["estimated_cost"] == pytest.approx(expected)
+        for manual in (False, True):
+            outcome = decide(
+                thread,
+                FeedbackState("head"),
+                [SimpleNamespace(kind="review", head_sha="head")],
+                now=NOW,
+                manual_retry=manual,
+            )
+            assert outcome == (
+                ("stopped", "cost_budget_exhausted")
+                if resume_costs
+                else ("repair", None)
+            )
+
+
 def event(key: str, head: str = "head") -> dict[str, Any]:
     return {
         "event_key": key,
