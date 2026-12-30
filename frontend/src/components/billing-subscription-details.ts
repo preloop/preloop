@@ -168,19 +168,29 @@ export class BillingSubscriptionDetails extends LitElement {
   private _renderSeats(seats: SeatSummary | null) {
     if (!seats || seats.included_users === null) return '';
     const addon = seats.seat_addon;
+    const extra = Math.max(0, seats.active_users - seats.included_users);
+    const rate = (interval: 'month' | 'year') => {
+      if (!addon) return '';
+      const price =
+        interval === 'year'
+          ? addon.price_per_user_annually
+          : addon.price_per_user_monthly;
+      return `${formatUsd(price * Math.max(1, extra))} per ${interval}`;
+    };
     const agentLimit = this._billingSummary?.plan?.features?.max_agents;
     return html`
       <div class="date">
-        ${seats.active_users} of ${seats.included_users} included
+        ${Math.min(seats.active_users, seats.included_users)} of
+        ${seats.included_users} included
         ${seats.included_users === 1 ? 'user' : 'users'} in use.
         ${agentLimit === -1 ? 'Agents are unlimited.' : typeof agentLimit === 'number' ? `Agent allowance: ${agentLimit}.` : ''}
         ${
-          seats.over_included && addon
-            ? html`<span class="seat-warning"
-                >Extra users are
-                ${html`<span title=${formatUsdExact(addon.price_per_user_monthly)}>${formatUsd(addon.price_per_user_monthly)}</span>`}
-                each per month, up to ${addon.max_users}.</span
-              >`
+          addon
+            ? html`<div>
+                ${extra ? `${extra} extra ${extra === 1 ? 'person' : 'people'} cost${extra === 1 ? 's' : ''}` : 'Each extra person costs'}
+                ${seats.interval ? rate(seats.interval) : `${rate('month')} or ${rate('year')}`}.
+                Up to ${addon.max_users} people total.
+              </div>`
             : seats.over_included
               ? html`<span class="seat-warning"
                   >You are over the included seats. Upgrade to add more.</span

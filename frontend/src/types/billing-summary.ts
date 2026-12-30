@@ -30,6 +30,7 @@ export interface IngestionQuota {
 
 /** Seat usage against the plan's included bracket. */
 export interface SeatSummary {
+  interval?: 'month' | 'year' | null;
   active_users: number;
   included_users: number | null;
   max_users: number | null;

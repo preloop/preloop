@@ -23,6 +23,14 @@ MAX_INVITATION_IDS = 13
 class InvitationCreate(RouteFields):
     """Schema for creating a user invitation."""
 
+    seat_confirmation: str | None = Field(
+        default=None,
+        max_length=128,
+        description=(
+            "After reviewing a seat_confirmation_required response, send its "
+            "confirmation to approve the quoted recurring cost for this invitation."
+        ),
+    )
     email: EmailStr
     role_ids: Optional[List[UUID]] = Field(
         default_factory=list, max_length=MAX_INVITATION_IDS

@@ -10634,7 +10634,8 @@ export async function createInvitation(
     'tool_set_id' in invitationData ||
     'no_tools' in invitationData ||
     'workflow_id' in invitationData;
-  const current = reviewed ? reviewedWriteCurrent() : undefined;
+  const owner = reviewedWriteCurrent();
+  const current = reviewed ? owner : undefined;
   if (current && (!current() || options.isCurrent?.() === false))
     throw new ApiError('Access changed. Review access again.', 409);
   const path = reviewed ? '/invitations/reviewed/create' : '/invitations';
@@ -10653,6 +10654,31 @@ export async function createInvitation(
     const data = await response.json().catch(() => null);
     const detail = data?.detail;
     const code = detail?.code;
+    if (
+      response.status === 402 &&
+      code === 'seat_confirmation_required' &&
+      typeof detail.message === 'string' &&
+      typeof detail.confirmation === 'string' &&
+      !invitationData.seat_confirmation &&
+      owner() &&
+      options.isCurrent?.() !== false
+    ) {
+      const { confirmSeat } = await import('./components/seat-confirmation');
+      if (
+        !(await confirmSeat(
+          invitationData.email,
+          detail.message,
+          () => owner() && options.isCurrent?.() !== false
+        ))
+      )
+        throw new ApiError('Invitation cancelled. No charge was added.', 409);
+      if (!owner() || options.isCurrent?.() === false)
+        throw new ApiError('Access changed. Review access again.', 409);
+      return createInvitation(
+        { ...invitationData, seat_confirmation: detail.confirmation },
+        options
+      );
+    }
     // Older servers only identified the gate and suggested the next tier.
     const teamRequired =
       response.status === 402 &&

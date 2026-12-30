@@ -380,9 +380,8 @@ def create_user(
     invitation = _reviewed_invitation(db, current_user, user_data)
     # Seat cap. No-ops without the billing plugin. A pending invitation
     # already holds the seat its person takes.
-    enforce_seat_available(
-        db, current_user.account_id, additional_seats=0 if invitation else 1
-    )
+    if invitation is None:
+        enforce_seat_available(db, current_user.account_id)
     tool_set_id = _chosen_tool_set(db, current_user, user_data, invitation)
 
     # Check if username already exists
