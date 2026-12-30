@@ -34,7 +34,8 @@ GITHUB_201 = (
     '"head":{"repo":{"html_url":"https://github.com/acme/app"}}}'
 )
 GITLAB_201 = (
-    '{"id":1,"iid":5,"author":{"web_url":"https://gitlab.com/someone"},'
+    '{"id":1,"iid":5,"source_branch":"preloop/issue-951-0976028b",'
+    '"author":{"web_url":"https://gitlab.com/someone"},'
     '"web_url":"https://gitlab.com/acme/app/-/merge_requests/5"}'
 )
 BRANCH = "preloop/issue-951-0976028b"

@@ -1,10 +1,8 @@
-"""Explain a refused post-run push as a publication failure.
+"""Explain a refused push or unresolved merge request as a publication failure.
 
 The post-run publication script prints ``PRELOOP_PUBLICATION_FAILED
-reason=<reason>`` after a failed ``git push`` (see
-``ContainerAgentExecutor._classified_push``). This module owns that marker,
-the reasons, and the sentence an execution reports for each, so the console
-shows what was refused and how to fix it instead of an arbitrary log line.
+reason=<reason>`` after a failed push or unresolved GitLab merge request.
+This module maps each reason to an explanation and recovery advice.
 """
 
 from __future__ import annotations
@@ -19,6 +17,7 @@ PUSH_REASON_APP_WORKFLOWS = "github_app_workflows_permission"
 PUSH_REASON_TOKEN_WORKFLOW = "github_token_workflow_scope"
 #: Any other rejected push.
 PUSH_REASON_REJECTED = "push_rejected"
+MR_REASON_UNRESOLVED = "gitlab_mr_unresolved"
 
 #: Every execution message for a refused push starts with this.
 PUBLICATION_FAILED_PREFIX = "Publication failed:"
@@ -42,16 +41,21 @@ def _workflow_path(logs_text: str) -> Optional[str]:
 
 
 def publication_failure_message(reason: str, logs_text: str = "") -> str:
-    """Return the execution message for a refused push.
+    """Return the execution message for a publication failure.
 
     Args:
-        reason: One of the ``PUSH_REASON_*`` values.
+        reason: The reason from the publication marker.
         logs_text: The run's log text, used to name the refused file.
 
     Returns:
-        A sentence that starts with ``PUBLICATION_FAILED_PREFIX``, names the
-        missing permission and how to grant it, and says where the work is.
+        A message with the publication failure prefix and recovery advice.
     """
+    if reason == MR_REASON_UNRESOLVED:
+        return (
+            f"{PUBLICATION_FAILED_PREFIX} GitLab did not confirm an open merge "
+            "request for the pushed branch. Check the project and branch in "
+            "GitLab and the API response in the execution evidence before retrying."
+        )
     path = _workflow_path(logs_text)
     changed = f"changed {path}" if path else "changed a file under .github/workflows/"
     if reason == PUSH_REASON_APP_WORKFLOWS:
@@ -79,14 +83,13 @@ def publication_failure_message(reason: str, logs_text: str = "") -> str:
 
 
 def scan_publication_failure(logs_text: str) -> Optional[tuple[str, str]]:
-    """Find the last refused-push marker in the logs.
+    """Find the last publication failure marker in the logs.
 
     Args:
         logs_text: Full runtime log text.
 
     Returns:
-        ``(reason, message)`` for the last marker, or None when the push was
-        not refused.
+        ``(reason, message)`` for the last marker, or None if absent.
     """
     matches = _MARKER_RE.findall(logs_text)
     if not matches:
