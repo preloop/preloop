@@ -174,7 +174,11 @@ from .approval_request import (
 )
 from .approval_event import ApprovalEvent
 from .tool_access_rule import ToolAccessRule
-from .notification_delivery import NotificationDelivery, NotificationEvent
+from .notification_delivery import (
+    NotificationDelivery,
+    NotificationEvent,
+    NotificationSummary,
+)
 from .notification_preferences import NotificationPreferences
 from .briefing_snapshot import BriefingSnapshot
 from .console_preference import ConsoleAccountPreference, ConsolePreference
@@ -527,6 +531,7 @@ __all__ = [
     "ToolAccessRule",
     "NotificationDelivery",
     "NotificationEvent",
+    "NotificationSummary",
     "NotificationPreferences",
     "BriefingSnapshot",
     "ConsoleAccountPreference",

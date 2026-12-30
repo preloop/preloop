@@ -53,8 +53,20 @@ ends the remaining alerts. A message accepted by a provider can still
 arrive after the decision. An automatic decision does not start a new
 delivery sequence.
 
+Preloop collects new reviews, pricing gaps, assignments, overdue flow holds
+and undelivered answers for 30 seconds. Each person gets at most one
+summary per category and UTC day on each enabled channel. For example,
+**12 extensions need review** opens Discoveries in the Inbox. Later items
+appear in the Inbox immediately and join the next day's summary if they
+still need attention. Opening the Inbox doesn't trigger a reminder.
+Approvals, questions (including worker questions), sign-ins and access or
+connection requests keep their individual delivery schedules.
+
 Open a request or expand its Inbox row to see **Notifications for you**.
 A queued alert is still waiting. A sent alert was accepted by the provider.
+**Sent in summary** means the provider accepted a message that included
+this item in its count. **Queued for summary** means the item will be
+checked again before the summary goes out.
 A disconnected destination needs setup. The owner can see a warning when
 all personal channels failed or were skipped. Other reviewers' individual
 settings remain private.

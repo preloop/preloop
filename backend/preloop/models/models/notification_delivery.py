@@ -23,9 +23,26 @@ class NotificationDelivery(Base):
             name="uq_notification_destination",
         ),
         Index(
-            "ix_notification_due", "due", "id", postgresql_where=text("due IS NOT NULL")
+            "ix_notification_members",
+            "summary_id",
+            "channel",
+            postgresql_where=text("summary_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_notification_due",
+            "due",
+            "id",
+            postgresql_where=text("due IS NOT NULL AND summary_id IS NULL"),
+        ),
+        Index(
+            "ix_notification_lane",
+            "channel",
+            "due",
+            "id",
+            postgresql_where=text("due IS NOT NULL AND summary_id IS NULL"),
         ),
     )
+    summary_id: Mapped[UUID | None]
     account_id: Mapped[UUID] = mapped_column(
         ForeignKey("account.id", ondelete="CASCADE")
     )
@@ -46,6 +63,7 @@ class NotificationEvent(Base):
 
     __tablename__ = "notification_event"
     __table_args__ = (
+        Index("ix_notification_event_category", "account_id", "kind", "due"),
         Index("ix_notification_event_due", "due", "id"),
         UniqueConstraint("account_id", "item", "phase", name="uq_notification_event"),
     )
@@ -58,3 +76,28 @@ class NotificationEvent(Base):
     due: Mapped[datetime]
     cursor: Mapped[UUID | None]
     recipient: Mapped[UUID | None]
+
+
+class NotificationSummary(Base):
+    """One open collection window and UTC daily limit per personal category."""
+
+    __tablename__ = "notification_summary"
+    __table_args__ = (
+        UniqueConstraint(
+            "account_id", "user_id", "kind", name="uq_notification_summary"
+        ),
+        Index(
+            "ix_notification_summary_due",
+            "due",
+            "id",
+            postgresql_where=text("due IS NOT NULL"),
+        ),
+    )
+    account_id: Mapped[UUID] = mapped_column(
+        ForeignKey("account.id", ondelete="CASCADE")
+    )
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("user.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(48))
+    batch_id: Mapped[UUID]
+    due: Mapped[datetime | None]
+    available_at: Mapped[datetime]

@@ -188,6 +188,17 @@ phase. Personal offsets come from the flow, route and account, per key.
 They are compressed against the stored expiry. Neither the originating
 client nor a background worker chooses a new deadline.
 
+For grouped Inbox categories, `notification_summary` keeps a 30-second
+window and the next UTC day per account, member and category. A router
+waits for outstanding events through the cutoff, locks the window and
+schedules one delivery per destination. Later arrivals join a fresh batch.
+Only new events start a batch. Each send rechecks its members, omits
+closed or inaccessible items and copies the transport outcome only to
+included receipts. Plugins can register a filter, fixed titles and an
+authorization predicate with `inbox_notifications.register_category`.
+
+Routing, email, mobile push and other destinations run independently,
+with one consumer per lane on each API replica.
 The API worker claims due rows with `FOR UPDATE SKIP LOCKED`, commits a
 lease and releases the connection before provider I/O. Only the matching
 attempt can finish the lease. A refusal advances the other pending

@@ -37,6 +37,15 @@ export function notificationReceipts(row: PersonalDelivery) {
     failed: 'failed',
     sending: 'sending',
   };
+  const summary: Record<string, string> = {
+    sent: 'sent in summary',
+    pending: 'queued for summary',
+    sending: 'sending summary',
+  };
+  const status = (state: string, reason: string | null) => {
+    if (reason === 'summary' && summary[state]) return summary[state];
+    return labels[state] ?? reasons[reason ?? ''] ?? 'skipped';
+  };
   if (!row.delivery?.length && !row.unreachable) return nothing;
   return html`<div class="delivery" role="status">
     ${row.unreachable ? html`<strong>No reviewer was reached. Check the route and personal channels.</strong>` : nothing}
@@ -46,7 +55,7 @@ export function notificationReceipts(row: PersonalDelivery) {
             <ul
               style="display:flex;flex-wrap:wrap;gap:8px 20px;list-style:none;padding:0"
             >
-              ${row.delivery.map((record) => html`<li>${names[record.channel] ?? record.channel} · ${labels[record.state] ?? reasons[record.reason ?? ''] ?? 'skipped'}</li>`)}
+              ${row.delivery.map((record) => html`<li>${names[record.channel] ?? record.channel} · ${status(record.state, record.reason)}</li>`)}
             </ul>`
         : nothing
     }

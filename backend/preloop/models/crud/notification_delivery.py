@@ -2,9 +2,9 @@
 
 from collections import defaultdict
 from datetime import datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import ColumnElement, Insert, Update, case, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -12,6 +12,7 @@ from preloop.models import models
 from preloop.models.db.session import end_read_transaction
 
 Row = models.NotificationDelivery
+SUMMARY_PREFIX = "inbox-summary:"
 
 
 def schedule(
@@ -26,6 +27,7 @@ def schedule(
     reason: str | None = None,
     expires: datetime | None = None,
     phase: str = "initial",
+    summary_id: UUID | None = None,
 ) -> UUID | None:
     """Insert once in the caller's transaction, including disabled channels."""
     if phase.startswith("edit:"):
@@ -51,6 +53,7 @@ def schedule(
             kind=kind,
             channel=channel,
             phase=phase,
+            summary_id=summary_id,
             reason=reason,
             expires=expires,
             state="skipped" if reason else "pending",
@@ -59,6 +62,138 @@ def schedule(
         .on_conflict_do_nothing(constraint="uq_notification_destination")
         .returning(Row.id)
     )
+
+
+def collect(db: Session, account: UUID, user: UUID, kind: str, now: datetime) -> UUID:
+    """Join the open batch under the same row lock used to close it."""
+    summary = models.NotificationSummary
+    due = now + timedelta(seconds=30)
+    statement = insert(summary).values(
+        account_id=account,
+        user_id=user,
+        kind=kind,
+        batch_id=uuid4(),
+        due=due,
+        available_at=now,
+    )
+    return db.execute(
+        statement.on_conflict_do_update(
+            constraint="uq_notification_summary",
+            set_={
+                "due": func.coalesce(
+                    summary.due, func.greatest(summary.available_at, due)
+                )
+            },
+        ).returning(summary.batch_id)
+    ).scalar_one()
+
+
+def close_summary(db: Session, now: datetime) -> bool:
+    """Freeze a single audience before any transport can claim its message.
+
+    Wait for all pages of events published during the window, including rows
+    locked by another router. Later arrivals cannot extend the window forever.
+    """
+    summary, event = models.NotificationSummary, models.NotificationEvent
+    outstanding = (
+        select(event.id)
+        .where(
+            event.account_id == summary.account_id,
+            event.kind == summary.kind,
+            event.due <= summary.due,
+        )
+        .exists()
+    )
+    group = db.scalar(
+        select(summary)
+        .where(summary.due <= now, ~outstanding)
+        .order_by(summary.due, summary.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
+    if group is None:
+        return False
+    # Preserve the latest requested offset when flows have different policies.
+    destinations = db.execute(
+        select(Row.channel, func.max(Row.due))
+        .where(Row.summary_id == group.batch_id)
+        .group_by(Row.channel)
+    ).all()
+    for channel, due in destinations:
+        schedule(
+            db,
+            group.account_id,
+            group.user_id,
+            f"{SUMMARY_PREFIX}{group.batch_id}",
+            group.kind,
+            channel,
+            max(now, due),
+        )
+    if destinations:
+        # A channel offset can carry this batch across midnight.
+        group.available_at = datetime.combine(
+            max(now, *(due for _, due in destinations)).date() + timedelta(days=1),
+            datetime.min.time(),
+        )
+    group.due = None
+    group.batch_id = uuid4()
+    db.commit()
+    return True
+
+
+def _members(attempt: models.NotificationDelivery) -> tuple[ColumnElement[bool], ...]:
+    """Scope a transport's receipts to the frozen batch and destination."""
+    return (
+        Row.summary_id == UUID(attempt.item.split(":", 1)[1]),
+        Row.channel == attempt.channel,
+        Row.account_id == attempt.account_id,
+        Row.user_id == attempt.user_id,
+        Row.state != "skipped",
+    )
+
+
+def summary_items(
+    db: Session, attempt: models.NotificationDelivery
+) -> list[models.NotificationDelivery]:
+    """Read only the items covered by this lease, including on retry."""
+    return list(
+        db.scalars(
+            select(Row).where(
+                *_members(attempt),
+                Row.attempts == attempt.attempts,
+                Row.state == "sending",
+            )
+        )
+    )
+
+
+def skip_members(
+    db: Session, attempt: models.NotificationDelivery, ids: list[UUID], reason: str
+) -> None:
+    """Keep excluded items out of both this outcome and any retry."""
+    if ids:
+        db.execute(
+            update(Row)
+            .where(
+                *_members(attempt),
+                Row.id.in_(ids),
+                Row.attempts == attempt.attempts,
+                Row.state == "sending",
+            )
+            .values(state="skipped", reason=reason, due=None)
+        )
+
+
+def _project(db: Session, row: models.NotificationDelivery) -> None:
+    """Reflect the leased summary outcome only on its included receipts."""
+    if row.item.startswith(SUMMARY_PREFIX):
+        db.execute(
+            update(Row)
+            .where(*_members(row))
+            .values(
+                attempts=row.attempts, state=row.state, reason=row.reason, due=row.due
+            )
+        )
 
 
 def claim(
@@ -70,9 +205,14 @@ def claim(
     account_id: UUID | None = None,
     channel: str | None = None,
     user_id: UUID | None = None,
+    lane: str | None = None,
 ) -> models.NotificationDelivery | None:
     """Take a due attempt. The attempt number fences stale workers."""
-    stmt = select(Row).where(Row.due <= now)
+    stmt = select(Row).where(Row.due <= now, Row.summary_id.is_(None))
+    if lane == "other":
+        stmt = stmt.where(Row.channel.not_in(("email", "mobile_push")))
+    elif lane:
+        stmt = stmt.where(Row.channel == lane)
     if item is not None:
         stmt = stmt.where(Row.item == item)
     if account_id is not None:
@@ -94,12 +234,15 @@ def claim(
             "unconfirmed" if ambiguous else "lease_expired",
             None,
         )
+        _project(db, row)
         advance(db, row.account_id, row.item, row.user_id, now, row.phase)
         end_read_transaction(db)
         return None
     row.attempts += 1
     row.due = now + timedelta(seconds=90)
     row.state = "sending"
+    row.reason = None
+    _project(db, row)
     db.flush()
     db.expunge(row)
     end_read_transaction(db)
@@ -176,8 +319,10 @@ def finish(
             Row.state == "sending",
         )
         .values(state=state, reason=reason, due=due)
-        .returning(Row.id)
+        .returning(Row)
     )
+    if changed:
+        _project(db, changed)
     if changed and (state == "failed" or reason in {"disconnected", "off"}):
         advance(
             db, attempt.account_id, attempt.item, attempt.user_id, now, attempt.phase
@@ -204,7 +349,9 @@ def receipts(
                     state="retrying"
                     if row.state == "failed" and row.due
                     else row.state,
-                    reason=row.reason,
+                    reason="summary"
+                    if row.summary_id and not row.reason
+                    else row.reason,
                 )
             )
     return dict(results)
@@ -459,14 +606,17 @@ def observe(
 
 def price_observed(db: Session, usage: models.ApiUsage) -> None:
     """Coalesce new pricing observations at the unique Inbox key."""
+    if usage.account_id is None:
+        return
     if usage.estimated_cost is None:
         item = "price:" + (usage.model_alias or "unknown")
     else:
-        if usage.status_code == 499 or not (usage.model_alias or usage.provider_name):
+        alias = usage.model_alias or usage.provider_name
+        if usage.status_code == 499 or not alias:
             return
         from .console_inbox_usage import zero_price_item_id
 
-        item = zero_price_item_id(usage.model_alias or usage.provider_name)
+        item = zero_price_item_id(alias)
     publish(db, usage.account_id, item, "pricing")
 
 
@@ -531,6 +681,7 @@ def desktop(
     phase = (
         f"edit:{request.arguments_version}" if request.arguments_version else "initial"
     )
+    stmt: Insert | Update
     if action == "claim":
         # A tab can vanish without a callback. Keep an unconfirmed attempt
         # distinct from both a provider success and a scheduled server job.

@@ -7,7 +7,7 @@ import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Mapping, cast
 from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -22,6 +22,7 @@ from preloop.models.crud import (
 )
 from preloop.models.db.session import end_read_transaction, get_async_db_session
 from preloop.utils.permissions import user_holds_permission
+from preloop.models.models.notification_preferences import NotificationSwitch
 from preloop.models.notification_policy import NotificationPolicy
 
 if TYPE_CHECKING:
@@ -39,7 +40,7 @@ class Policy:
     """A category's push switch and whether a reply can cancel later sends."""
 
     actionable: bool = True
-    switch: str = "notify_when_needed"
+    switch: NotificationSwitch = "notify_when_needed"
 
 
 INBOX = {
@@ -167,7 +168,8 @@ def plan(
         return Plan(None, "closed")
     delay = 0
     if policy.actionable:
-        delay = rules.delays.get(
+        delays = cast(Mapping[str, int], rules.delays)
+        delay = delays.get(
             channel, EMAIL_DELAY if channel == "email" and stagger else 0
         )
         if item.expires:
@@ -199,7 +201,7 @@ def approval_kind(request: models.ApprovalRequest) -> str:
         "model_io_rule": "model_hold",
         "sensitive_data_rule": "sensitive",
         "registry": "tool_review",
-    }.get(context.get("source"))
+    }.get(context.get("source", ""))
     if context.get("connection_note_review") is True:
         return "note"
     if category:
@@ -240,9 +242,12 @@ def settings_for(
     if execution_id:
         run = crud_flow_execution.get(db, id=execution_id, account_id=str(account_id))
         if run:
-            flow = crud_flow.get(db, id=run.flow_id, account_id=str(account_id))
+            flow = crud_flow.get(
+                db, id=cast(UUID, run.flow_id), account_id=str(account_id)
+            )
             if flow:
-                flow_settings = (flow.notifications or {}).get("notification_policy")
+                notifications = cast(dict[str, Any] | None, flow.notifications)
+                flow_settings = (notifications or {}).get("notification_policy")
     return NotificationPolicy.resolve(
         defaults.get("notification_policy"),
         getattr(workflow, "notification_policy", None),
@@ -333,15 +338,13 @@ async def start(
         if action.reason:
             continue
         attempt = await service.db.run_sync(
-            lambda db, uid=uid, channel=channel: ledger.claim(
-                db,
-                datetime.utcnow(),
-                account_id=request.account_id,
-                item=key,
-                user_id=uid,
-                channel=channel,
-                phase=phase,
-            )
+            ledger.claim,
+            datetime.utcnow(),
+            account_id=request.account_id,
+            item=key,
+            user_id=uid,
+            channel=channel,
+            phase=phase,
         )
         if attempt is None:
             if action.due and action.due > now:
@@ -459,7 +462,7 @@ async def deliver(
         )
         workflow = request.approval_workflow if request else None
     uid, channel = attempt.user_id, attempt.channel
-    reason = "no_longer_needed"
+    reason: str | None = "no_longer_needed"
     if (
         request
         and request.account_id == attempt.account_id
@@ -546,7 +549,11 @@ async def perform(
 
 
 async def run_one(
-    *, account: UUID | None = None, item: str | None = None, base_url: str | None = None
+    *,
+    account: UUID | None = None,
+    item: str | None = None,
+    base_url: str | None = None,
+    lane: str | None = None,
 ) -> tuple[str, dict[str, Any]] | None:
     """Claim one job with a fresh session and record only safe outcome codes."""
     from preloop.services.approval_service import ApprovalService
@@ -554,7 +561,7 @@ async def run_one(
     async with get_async_db_session() as db:
         attempt = await db.run_sync(
             lambda sync: ledger.claim(
-                sync, datetime.utcnow(), item=item, account_id=account
+                sync, datetime.utcnow(), item=item, account_id=account, lane=lane
             )
         )
         if attempt is None:
@@ -582,18 +589,29 @@ async def run_one(
         return attempt.channel, result
 
 
-async def recover() -> None:
-    """Resume due alerts on any API replica without sleeping on a connection."""
+async def _recover_lane(lane: str) -> None:
+    """Use one independent session at a time in each transport lane."""
     from preloop.services.inbox_notifications import route
 
     while True:
         try:
-            delivered = await run_one()
-            if await asyncio.to_thread(route) or delivered:
+            if lane == "route":
+                if await asyncio.to_thread(route):
+                    continue
+            elif await run_one(lane=lane):
                 continue
         except Exception as exc:
-            logger.warning("Could not resume a notification (%s)", type(exc).__name__)
+            logger.warning(
+                "Could not resume %s notification (%s)", lane, type(exc).__name__
+            )
         await asyncio.sleep(1)
+
+
+async def recover() -> None:
+    """Keep slow email and chat providers out of push and audience resolution."""
+    async with asyncio.TaskGroup() as workers:
+        for lane in ("route", "mobile_push", "email", "other"):
+            workers.create_task(_recover_lane(lane))
 
 
 def inform(
