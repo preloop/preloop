@@ -123,7 +123,6 @@ for (const [name, joined, signIn, landing] of [
     ).toEqual(signIn === 200 ? ['access', 'refresh'] : [null, null]);
   });
 }
-}
 
 test('only the SSO start receives an origin-only referrer after redemption', async ({
   page,
