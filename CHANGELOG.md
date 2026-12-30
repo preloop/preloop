@@ -829,6 +829,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Failed runs offer Run again directly, and guided fixes can find the repository for earlier CI runs.
+
 - **A review of your own GitHub pull request is now posted.** GitHub refuses
   approve and request changes from the pull request's author, so
   `update_pull_request` failed. The review and its inline comments are now

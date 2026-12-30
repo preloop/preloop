@@ -156,7 +156,7 @@ export function retryConfirmDetail(options: RetryConfirmOptions): string {
   }
   const harness = options.agent_type || 'default harness';
   const model = options.model_name || 'default model';
-  const base = `The retry will run with ${harness} using ${model}, re-resolved from the current flow definition.`;
+  const base = `The retry will run with ${harness} using ${model}, re-resolved from the current flow definition. It may post its results again, such as a second review or comment.`;
   const category = (options.failure_category || '').trim().toLowerCase();
   if (!NON_TRANSIENT_FAILURE_CATEGORIES.has(category)) return base;
   const cause = runCause(options);
@@ -282,7 +282,7 @@ export function retryChildId(
   return encodeURIComponent(id);
 }
 
-function retryUnavailableReason(
+export function retryUnavailableReason(
   execution: FlowExecutionActionResource,
   readOnlyReview?: boolean
 ): string | undefined {

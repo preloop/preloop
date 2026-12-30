@@ -15,9 +15,14 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import crud_account, crud_tracker
+from preloop.models.crud import crud_account, crud_tracker, review_scope
 from preloop.models.crud.tracker import visible_project
 from preloop.schemas.ai_model_pricing import AIModelPricingResponse
+from preloop.schemas.ci_execution import (
+    CiReviewBinding,
+    ci_review_event,
+    parse_stored_review_binding,
+)
 from preloop.services import effective_access as access
 from preloop.services.action_catalogue import definitions
 from preloop.services.flow_execution_limits import parse_execution_limits
@@ -266,14 +271,42 @@ async def _metadata(client: Any, kind: str, repo: str, number: str) -> dict[str,
     }
 
 
+def _matches_ci_repository(
+    binding: CiReviewBinding,
+    flow: models.Flow,
+    event: dict[str, Any],
+) -> bool:
+    """Check a server-owned CI snapshot against the current dedicated clone."""
+    config = flow.git_clone_config or {}
+    repositories = config.get("repositories") or []
+    if not isinstance(repositories, list) or len(repositories) != 1:
+        return False
+    repo = repositories[0]
+    return (
+        binding.flow_id == flow.id
+        and binding.account_id == flow.account_id
+        and flow.trigger_event_source
+        in (None, "", "manual", "webhook", str(binding.tracker_id))
+        and flow.trigger_project_ids == [str(binding.project_id)]
+        and config.get("enabled") is True
+        and isinstance(repo, dict)
+        and repo.get("tracker_id") == str(binding.tracker_id)
+        and repo.get("project_id") == str(binding.project_id)
+        and not repo.get("repository_url")
+        and all(event.get(k) == v for k, v in ci_review_event(binding).items())
+    )
+
+
 async def repair_check(
     db: Session,
     user: models.User,
     flow: models.Flow,
     event: dict[str, Any],
-    blockers: list[str],
+    admission_blockers: list[str],
     *,
     check: str,
+    target_issues: list[str] | None,
+    stored_binding: Any,
 ) -> dict[str, Any]:
     """Verify the original tracked destination and return safe, digestible evidence."""
     from preloop.api.common import get_tracker_client
@@ -298,32 +331,54 @@ async def repair_check(
     if get_authorizer() is not None:
         context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
         if not authorize(context, ACTION_FLOW_RUN, flow).allowed:
-            blockers.append("Run access was revoked.")
+            admission_blockers.append("Run access was revoked.")
     if flows_halted(db, user.account_id):
-        blockers.append("Runs are halted for this account.")
+        admission_blockers.append("Runs are halted for this account.")
+    if flow.agent_type == "mcp_code":
+        admission_blockers.append("Start a new run from the reviewed Code Mode flow.")
     if getattr(flow, "builtin_agent", False) is True:
-        blockers.append("Open the original conversation to continue.")
+        admission_blockers.append("Open the original conversation to continue.")
     try:
         reject_human_read_only_trigger(flow)
         validate_runner_capabilities(db, flow, {"trigger_event_data": event})
     except RunnerCapabilityError:
-        blockers.append(REPAIR_RUNNER_UNAVAILABLE)
+        admission_blockers.append(REPAIR_RUNNER_UNAVAILABLE)
     except ReadOnlyHumanTriggerError:
-        blockers.append(REPAIR_READ_ONLY)
+        admission_blockers.append(REPAIR_READ_ONLY)
+    result: dict[str, Any] = {"check": check, "samples": [], "target": None}
+    if admission_blockers or target_issues is None or target_issues:
+        return result
+    # Only edits require verified evidence. A sign-in or rule simulation
+    # without edits reports its findings alongside the effects of retrying.
+    blockers = target_issues
     kind = str(event.get("source") or "").lower()
-    event_type = event.get("type") or event.get("event_type") or ""
+    event_type = str(event.get("type") or event.get("event_type") or "")
     payload = event.get("payload") or {}
+    fields = payload if isinstance(payload, dict) else {}
+    attrs = fields.get("object_attributes")
     is_pr = (
-        str(event_type).startswith(("pull_request", "merge_request"))
-        or any(payload.get(k) for k in ("pull_request", "pullrequest"))
+        event_type.startswith(("pull_request", "merge_request"))
+        or any(fields.get(k) for k in ("pull_request", "pullrequest"))
         or bool(
-            (payload.get("object_attributes") or {}).get("iid")
+            isinstance(attrs, dict)
+            and attrs.get("iid")
             and kind == "gitlab"
             and "merge" in event_type
         )
     )
-    result: dict[str, Any] = {"check": check, "samples": [], "target": None}
-    if blockers or not (is_pr or check in {"signin", "rule"}):
+    if not (is_pr or check in {"signin", "rule"}):
+        return result
+    if not isinstance(payload, dict) or any(
+        payload.get(key) and not isinstance(payload[key], dict)
+        for key in (
+            "pull_request",
+            "pullrequest",
+            "object_attributes",
+            "project",
+            "repository",
+        )
+    ):
+        blockers.append("The original event has no usable repository details.")
         return result
     if not all(
         has_permission(user, key, db)
@@ -332,24 +387,80 @@ async def repair_check(
         blockers.append("Ask a tracker owner to verify the original repository.")
         return result
     stale = "The original repository or pull request changed. Wait for a fresh event."
-    try:
-        tid, pid = (
-            UUID(str(event.get("tracker_id"))),
-            UUID(str(event.get("project_id"))),
-        )
-    except ValueError:
-        blockers.append(
-            "The original tracker or repository is unknown. Wait for a fresh event."
-        )
+    binding = parse_stored_review_binding(stored_binding) if stored_binding else None
+    if isinstance(binding, CiReviewBinding):
+        # Restricted CI selects the dedicated clone, independently of webhook
+        # filters. The event alone cannot opt into this path.
+        if not _matches_ci_repository(binding, flow, event):
+            blockers.append(stale)
+            return result
+        tid = binding.tracker_id
+    else:
+        try:
+            tid = UUID(str(flow.trigger_event_source))
+        except ValueError:
+            blockers.append("This flow has no repository tracker. Connect one first.")
+            return result
+    if event.get("tracker_id") and str(event["tracker_id"]) != str(tid):
+        blockers.append(stale)
         return result
     tracker = crud_tracker.get(db, id=tid, account_id=str(user.account_id))
+    if not tracker or not tracker.is_active or not tracker.is_valid:
+        blockers.append(
+            "The flow’s tracker is missing or inactive. Reconnect it first."
+        )
+        return result
+    recorded = payload.get("project" if kind == "gitlab" else "repository") or {}
+    recorded_repo = recorded.get("path_with_namespace") or recorded.get("full_name")
+    if recorded_repo and not isinstance(recorded_repo, str):
+        blockers.append("The original repository path is invalid.")
+        return result
+    if kind in {"github", "gitlab"} and (
+        not event.get("tracker_id")
+        or not event.get("project_id")
+        or recorded.get("id") is not None
+    ):
+        identifier = recorded.get("id")
+        path = recorded_repo if isinstance(recorded_repo, str) else ""
+        if identifier is not None and (
+            type(identifier) not in (str, int) or not str(identifier).strip()
+        ):
+            blockers.append("The original repository ID is invalid.")
+            return result
+        if identifier is None and not path:
+            blockers.append("The event is missing the repository ID and full path.")
+            return result
+        candidates = review_scope.repository_candidates(
+            db,
+            user.account_id,
+            tid,
+            str(identifier) if identifier is not None else "",
+            path,
+        )
+        if len(candidates) != 1:
+            blockers.append(
+                "More than one repository matches this event on the flow’s tracker."
+                if candidates
+                else "The original repository was not found on the flow’s tracker."
+            )
+            return result
+        pid = candidates[0]
+        if event.get("project_id") and str(event["project_id"]) != str(pid):
+            blockers.append(stale)
+            return result
+    else:
+        try:
+            pid = UUID(str(event.get("project_id")))
+        except ValueError:
+            blockers.append("The original repository ID is missing or invalid.")
+            return result
     project = visible_project(db, user.account_id, tid, pid)
     if (
-        not tracker
-        or not project
-        or not tracker.is_active
-        or not tracker.is_valid
-        or str(flow.trigger_event_source) != str(tid)
+        not project
+        or (
+            flow.trigger_project_ids
+            and str(pid) not in map(str, flow.trigger_project_ids)
+        )
         or kind
         != str(getattr(tracker.tracker_type, "value", tracker.tracker_type)).lower()
         or (
@@ -361,8 +472,7 @@ async def repair_check(
         return result
     target = event_identity(event)
     repo = repository_name(project)
-    recorded = payload.get("project" if kind == "gitlab" else "repository") or {}
-    recorded_repo = recorded.get("path_with_namespace") or recorded.get("full_name")
+    result["project_id"] = str(pid)
     recorded_number = (
         (payload.get("pull_request") or {}).get("number")
         or (payload.get("object_attributes") or {}).get("iid")

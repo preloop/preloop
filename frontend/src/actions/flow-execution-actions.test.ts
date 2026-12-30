@@ -316,7 +316,7 @@ describe('flowExecutionActions', () => {
       failure_category: 'model_transient',
     });
     expect(detail).to.equal(
-      'The retry will run with codex using gpt-5, re-resolved from the current flow definition.'
+      'The retry will run with codex using gpt-5, re-resolved from the current flow definition. It may post its results again, such as a second review or comment.'
     );
   });
 
