@@ -510,7 +510,9 @@ def main(directory: Path, stack: ExitStack) -> None:
     assert any(row.action == "policy_allow" for row in audit)
     assert secret not in str([vars(row) for row in [runner, *servers, *audit, *tools]])
     for file in ("events", "frames"):
-        assert secret.encode() not in (directory / file).read_bytes()
+        captured = (directory / file).read_bytes()
+        assert secret.encode() not in captured
+        assert b"synthetic-child-stderr" not in captured
     # Inspect the complete disposable database without logging its contents.
     url = urlsplit(os.environ["DATABASE_URL"])
     dump = subprocess.run(
@@ -535,7 +537,7 @@ def main(directory: Path, stack: ExitStack) -> None:
 if __name__ == "__main__":
     if sys.argv[1:2] == ["child"]:
         print("diagnostic", flush=True)
-        print(os.environ["SYNTHETIC_SECRET"], file=sys.stderr)
+        print("synthetic-child-stderr", file=sys.stderr, flush=True)
 
         def answer(line: str) -> None:
             if response := rpc(json.loads(line)):

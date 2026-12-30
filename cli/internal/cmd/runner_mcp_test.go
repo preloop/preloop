@@ -20,7 +20,7 @@ func TestRunnerMCPChild(t *testing.T) {
 		return
 	}
 	fmt.Println("junk")
-	fmt.Fprintln(os.Stderr, os.Getenv("SECRET"))
+	fmt.Fprintln(os.Stderr, "synthetic-child-stderr")
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		var r struct {

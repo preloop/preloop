@@ -1055,7 +1055,7 @@ class _RunnerSession:
     protocol_version = "2025-06-18"
     server_capabilities = types.ServerCapabilities(tools=types.ToolsCapability())
 
-    def __init__(self, target: RunnerTarget) -> None:
+    def __init__(self, target: "RunnerTarget") -> None:
         self.target = target
         self.pages = 0
         self.count = 0
@@ -1087,7 +1087,7 @@ class _RunnerSession:
 class _RunnerClient(MCPClient):
     """Reuse the normal live schema, read and pre-dispatch checks."""
 
-    def __init__(self, target: RunnerTarget) -> None:
+    def __init__(self, target: "RunnerTarget") -> None:
         super().__init__("", transport="runner")
         self.target = target
         self._connected = True
@@ -1148,7 +1148,7 @@ class MCPClientPool:
         connection_id: str | None = None,
         connection_version: int | None = None,
         grant_revision: UUID | None = None,
-        runner_target: RunnerTarget | None = None,
+        runner_target: "RunnerTarget | None" = None,
     ) -> MCPClient:
         """Get or create an MCP client for a server.
 

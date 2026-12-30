@@ -36,13 +36,13 @@ func initializeMCP(ctx context.Context, send mcpTransport) bool {
 	result := send(ctx, mcpRPC{"2.0", 1, "initialize", map[string]any{
 		"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": "preloop", "version": "1"},
 	}})
-	var init struct {
+	var handshake struct {
 		Protocol     string `json:"protocolVersion"`
 		Capabilities struct {
 			Tools *struct{} `json:"tools"`
 		}
 	}
-	if json.Unmarshal(result, &init) != nil || init.Capabilities.Tools == nil || (init.Protocol != "2025-06-18" && init.Protocol != "2025-11-25" && init.Protocol != "2025-03-26") {
+	if json.Unmarshal(result, &handshake) != nil || handshake.Capabilities.Tools == nil || (handshake.Protocol != "2025-06-18" && handshake.Protocol != "2025-11-25" && handshake.Protocol != "2025-03-26") {
 		return false
 	}
 	return send(ctx, mcpRPC{"2.0", 0, "notifications/initialized", nil}) != nil
