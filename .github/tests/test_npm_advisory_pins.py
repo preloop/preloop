@@ -1,8 +1,10 @@
-"""Lockfiles stay off the December 2026 minimatch, ws, and tar advisories.
+"""Lockfiles stay off the December 2026 minimatch, ws, tar, and js-yaml advisories.
 
 Dependabot alerts 493, 494, and 499 were minimatch 11.0.3 in the Pi
 harness install. Alert 674 is minimatch 11.0.10 in that same install.
 Alert 498 was ws 8.21.3 in the DeepSeek harness install.
+Alerts 676-678 and 680-685 are ws 7.5.14, 8.23.0, and 8.23.1.
+Alert 679 is js-yaml 4.3.2 in the DeepSeek harness install.
 Alert 495 was tar 7.5.22 in the ClawHub publish CLI. The frontend dev
 server also resolved ws 7.5.13, which is the same ws advisory.
 Alert 651 was @stablelib/ed25519 1.0.3 in the Pi harness install.
@@ -42,14 +44,26 @@ def _vulnerable_minimatch(version: tuple[int, ...]) -> bool:
 
 
 def _vulnerable_ws(version: tuple[int, ...]) -> bool:
-    # GHSA-37g9-w4hg-h9qr. Fixed in 5.2.8, 6.2.7, 7.5.14, and 8.23.0.
-    if version < (5, 2, 8):
+    # GHSA-37g9-w4hg-h9qr fixed in 5.2.8, 6.2.7, 7.5.14, and 8.23.0.
+    # GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr fixed in 5.2.9, 6.2.8,
+    # 7.5.15, and 8.23.2.
+    if version < (5, 2, 9):
         return True
-    if (6, 0, 0) <= version < (6, 2, 7):
+    if (6, 0, 0) <= version < (6, 2, 8):
         return True
-    if (7, 0, 0) <= version < (7, 5, 14):
+    if (7, 0, 0) <= version < (7, 5, 15):
         return True
-    if (8, 0, 0) <= version < (8, 23, 0):
+    if (8, 0, 0) <= version < (8, 23, 2):
+        return True
+    return False
+
+
+def _vulnerable_js_yaml(version: tuple[int, ...]) -> bool:
+    # GHSA-2xrw-5p2q-h55j. Fixed in 3.15.3 and 4.3.3. The 5.x default
+    # configuration is outside the reported scope.
+    if (3, 0, 0) <= version < (3, 15, 3):
+        return True
+    if (4, 0, 0) <= version < (4, 3, 3):
         return True
     return False
 
@@ -80,8 +94,9 @@ def test_lockfiles_resolve_patched_minimatch() -> None:
 
 
 def test_lockfiles_resolve_patched_ws() -> None:
-    """protects=ws stays on a release that bounds automatic pong replies;
-    fails_when=a lockfile resolves 8.21.3 or 7.5.13 again.
+    """protects=ws stays on a release that bounds fragment buffers and
+    rejects the uncaught frame-parser TypeError;
+    fails_when=a lockfile resolves 8.23.1 or 7.5.14 again.
     """
     found = _lockfile_versions("ws")
     assert found, "no lockfile depends on ws"
@@ -89,6 +104,20 @@ def test_lockfiles_resolve_patched_ws() -> None:
         f"{path} resolves ws {version}"
         for path, version in found
         if _vulnerable_ws(_version(version))
+    ]
+    assert vulnerable == []
+
+
+def test_lockfiles_resolve_patched_js_yaml() -> None:
+    """protects=js-yaml stays off the alias-key heap amplification in 4.3.2;
+    fails_when=the DeepSeek harness lock resolves 4.3.2 again.
+    """
+    found = _lockfile_versions("js-yaml")
+    assert found, "no lockfile depends on js-yaml"
+    vulnerable = [
+        f"{path} resolves js-yaml {version}"
+        for path, version in found
+        if _vulnerable_js_yaml(_version(version))
     ]
     assert vulnerable == []
 

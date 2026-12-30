@@ -1770,6 +1770,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Runtime plugin and frontend lockfiles resolve `ws` 8.23.4, or 7.5.16
+  where `@web/dev-server-core` still requires the 7.x line. 8.23.2 and
+  7.5.15 fix GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr (Dependabot
+  #676-#678 and #680-#685). The DeepSeek harness install resolves
+  `js-yaml` 4.3.3 instead of 4.3.2, which fixes GHSA-2xrw-5p2q-h55j
+  (Dependabot #679).
+
 - The Pi harness install resolves `minimatch` 11.0.31 instead of 11.0.10.
   11.0.25 fixes GHSA-p9q2-3w37-w9wr (Dependabot #674): compiling a glob
   could take superlinear CPU in `mergeRows`. The override also pins
