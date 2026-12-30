@@ -472,7 +472,7 @@ class ApprovalRequest(Base):
     answered_via: Mapped[Optional[str]] = mapped_column(
         String(16),
         nullable=True,
-        comment="console | mobile | slack | email | cli | terminal | default",
+        comment="Where the decision was recorded, including the chat provider",
     )
     dialog_shown: Mapped[Optional[bool]] = mapped_column(
         Boolean, nullable=True, comment="A terminal dialog showed the question"

@@ -201,6 +201,7 @@ async def test_button_decides_and_closes_the_post(
     assert fields["amount"] == "25"
     assert "[this](" not in fields["note"], "agent text must not become a link"
     assert "@channel" not in json.dumps(post["attachments"]) + post["text"]
+    assert "text" not in attachment
     assert list(buttons(f)) == ["Approve", "Deny"]
 
     response = await press(f, real_app, buttons(f)[name])
@@ -212,6 +213,7 @@ async def test_button_decides_and_closes_the_post(
     assert await chat_worker.process_one(f.db, real_app)
     f.db.refresh(request)
     assert request.status == status
+    assert request.answered_via == "mattermost"
     votes = [e for e in request.events if e.actor_id == f.user.id]
     assert any("mattermost" in event.detail.lower() for event in votes)
 
@@ -366,34 +368,51 @@ async def test_failed_decision_returns_the_buttons(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "tool_args",
-    [{"body": "keep-private", "count": 2}, {"details": "x" * 2000}],
+    ("tool_args", "label", "names"),
+    [
+        ({"text": "keep-private"}, "Not shown here", "text"),
+        ({"command": "x" * 300 + "keep-private"}, "Shortened", "command"),
+        ({"details": "🌐" * 151}, "Shortened", "details"),
+        (
+            {**{f"arg{i}": i for i in range(8)}, "arg8": "keep-private", "arg9": 99},
+            "Not shown here",
+            "arg8, arg9",
+        ),
+    ],
 )
-async def test_hidden_values_must_be_opened_to_approve(
-    mattermost: SimpleNamespace, real_app: FastAPI, tool_args: dict[str, Any]
+async def test_summary_can_be_approved(
+    mattermost: SimpleNamespace,
+    real_app: FastAPI,
+    tool_args: dict[str, Any],
+    label: str,
+    names: str,
 ) -> None:
-    """Approve is not offered on facts the post does not show."""
+    """A summary names missing details and still accepts a signed approval."""
     f = mattermost
-    await deliver(f, real_app, make_request(f, tool_args))
-    assert "keep-private" not in json.dumps(f.posts, default=str)
-    assert list(buttons(f)) == ["Deny"]
-    (attachment,) = f.posts[-1]["attachments"]
-    assert "Open the request in Preloop" in attachment["text"]
-    # A signature for Approve would verify, so the stored card decides.
-    config = chat_worker.provider_config(f.connection)
-    deny = buttons(f)["Deny"]
-    receipt = deny["integration"]["context"]["receipt"]
-    response = await press(
-        f,
-        real_app,
-        deny,
-        context={
-            "action": "approve",
-            "signature": mattermost_approvals._signature(config, receipt, "approve"),
-        },
+    request = make_request(f, tool_args)
+    await deliver(f, real_app, request)
+    post = f.posts[-1]
+    assert "keep-private" not in json.dumps(post, default=str)
+    assert f"({PUBLIC_URL}/console/approval/{request.id})" in post["text"]
+    assert list(buttons(f)) == ["Approve", "Deny"]
+    (attachment,) = post["attachments"]
+    assert attachment["text"] == (
+        "This is a summary. Open the request in Preloop to see everything."
     )
-    assert response.status_code == 400
-    assert decisions(f) == []
+    fields = {field["title"]: field["value"] for field in attachment["fields"]}
+    assert set(fields[label].split(", ")) == set(names.split(", "))
+    if label == "Shortened":
+        assert fields[names].endswith("…")
+    else:
+        assert fields.keys().isdisjoint(names.split(", "))
+
+    response = await press(f, real_app, buttons(f)["Approve"])
+    assert response.status_code == 200
+    make_due(f)
+    assert await chat_worker.process_one(f.db, real_app)
+    f.db.refresh(request)
+    assert request.status == "approved"
+    assert request.answered_via == "mattermost"
 
 
 @pytest.mark.asyncio
@@ -413,6 +432,21 @@ async def test_first_of_two_votes_keeps_the_request_open(
     (attachment,) = f.edits[-1]["attachments"]
     assert "actions" not in attachment
     assert "Waiting for other approvers" in attachment["text"]
+
+
+def test_nested_and_redacted_arguments_are_named() -> None:
+    """The card identifies partial values without revealing their contents."""
+    request = models.ApprovalRequest(
+        id=uuid4(),
+        account_id=uuid4(),
+        tool_name="sample_tool",
+        tool_args={"options": {"body": "keep-private"}, "password": "keep-private"},
+    )
+    _, attachment, summary = mattermost_approvals.approval_card(request)
+    assert summary
+    assert "keep-private" not in json.dumps(attachment)
+    fields = {field["title"]: field["value"] for field in attachment["fields"]}
+    assert fields["Not shown here"] == "options, password"
 
 
 def test_other_members_names_are_literal_text() -> None:
