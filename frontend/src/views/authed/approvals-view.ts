@@ -1072,7 +1072,8 @@ export class ApprovalsView extends AuthedElement {
       this.refreshStatsSoon();
       // The server owns the text search; a row it has not matched is not
       // pushed into a searched list, the list is asked again instead.
-      if (this.searchQuery.trim()) {
+      // An event too large for the broker arrives without the call's details.
+      if (this.searchQuery.trim() || message.details_omitted) {
         void this.loadApprovalRequests();
         return;
       }

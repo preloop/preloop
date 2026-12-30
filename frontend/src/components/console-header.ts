@@ -1579,7 +1579,11 @@ export class ConsoleHeader extends LitElement {
             this.isUnexpiredPendingApproval(newApproval)
           ) {
             // The new preview accepts only the recipient-filtered server rows.
-            if (!this.newFrame)
+            // An event too large for the broker arrives without the call's
+            // details, so the list is read again instead.
+            if (!this.newFrame && message.details_omitted)
+              void this.loadPendingApprovals();
+            else if (!this.newFrame)
               this._pendingApprovals = [newApproval, ...this._pendingApprovals];
             // Show desktop notification for new approval request
             this.showApprovalNotification(newApproval);
