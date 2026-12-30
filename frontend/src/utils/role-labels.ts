@@ -27,20 +27,21 @@ export const ROLE_LABELS: readonly RoleLabel[] = [
     id: 'developer',
     name: 'Developer',
     meaning:
-      'Connects and manages their own agents and reports device inventory.',
+      'Connects and manages their own agents and reports device inventory. Cannot run flows or decide approvals.',
     assignment: 'Own agents',
   },
   {
     id: 'member',
     name: 'Member',
     meaning:
-      'Uses assigned tools and sees their own activity. Cannot change rules.',
-    assignment: 'Assigned tools',
+      'Executor access. Uses assigned tools, runs flows, views costs and controls managed agents. Can decide requests routed to them or their team and those where no people or teams are named.',
+    assignment: 'Executor',
   },
   {
     id: 'approver',
     name: 'Approver',
-    meaning: 'A Member who also decides on held calls routed to them.',
+    meaning:
+      'Same Executor permissions as Member. Accepting the invite also adds them to the selected approval route.',
     assignment: 'Named route',
   },
   {
