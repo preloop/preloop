@@ -1,3 +1,4 @@
+import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import { heldCallNews } from '../utils/approvals';
 import { setUndoWindowForTest } from '../approval-hold';
 import { ConsoleReadCache } from '../console-read-cache';
@@ -97,6 +98,69 @@ describe('inbox-decision', () => {
     fixture<InboxDecision>(
       html`<inbox-decision .row=${value}></inbox-decision>`
     );
+
+  it('keeps reference and non-input lists out of both Inbox summaries', async () => {
+    const args = { items: [{ amount: 45, currency: 'USD' }] };
+    for (const evidence of [
+      { arguments: args, has_tool_arguments: false },
+      { arguments: { ...args, _preloop_reference: true } },
+    ]) {
+      const value = row(evidence);
+      expect(requestLine(value)).not.to.include('Highest');
+      const el = await mount(value);
+      expect(el.shadowRoot!.querySelector('[data-batch]')).to.be.null;
+    }
+  });
+
+  it('bounds long batches above the phone decision controls', async () => {
+    await loadShoelaceTokens();
+    await setViewport({ width: 390, height: 844 });
+    try {
+      const items = Array.from({ length: 30 }, (_, i) => ({
+        amount: String(i + 1) + '0'.repeat(100),
+        currency: 'USD',
+      }));
+      const el = await fixture<InboxDecision>(
+        html`<inbox-decision
+          compact
+          .row=${row({ arguments: { items } })}
+        ></inbox-decision>`
+      );
+      el.parentElement!.style.cssText = 'position:fixed;inset:0;padding:16px';
+      await new Promise(requestAnimationFrame);
+      const root = el.shadowRoot!;
+      const summary = root.querySelector<HTMLElement>('.said')!;
+      expect(summary.scrollHeight).to.be.greaterThan(summary.clientHeight);
+      expect(getComputedStyle(summary).overflowY).to.equal('auto');
+      const buttons = root.querySelectorAll('.actions sl-button');
+      expect(buttons.length).to.be.greaterThan(1);
+      for (const button of buttons)
+        expect(button.getBoundingClientRect().bottom).to.be.at.most(844);
+    } finally {
+      await setViewport({ width: 1280, height: 900 });
+    }
+  });
+
+  it('summarises the entire batch beside the decision', async () => {
+    const args = {
+      body: {
+        memo: 'Adjustment '.repeat(60),
+        currency: 'USD',
+        items: [32, 45, 91, 120, 840, 180, 90, 4200].map((amount) => ({
+          amount,
+        })),
+      },
+    };
+    expect(requestLine(row({ arguments: args }))).to.include('Total 5598 USD');
+    const card = await mount(
+      row({ arguments: { command: 'review', ...args } })
+    );
+    const line = card.shadowRoot!.querySelector('[data-batch]')?.textContent;
+    expect(line)
+      .to.include('Total 5598 USD')
+      .and.include('Highest 4200 USD')
+      .and.include('32 USD');
+  });
 
   it('excludes internal keys from the facts and consequence without losing arguments', async () => {
     const args = {

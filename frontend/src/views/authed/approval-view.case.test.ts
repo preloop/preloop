@@ -1,3 +1,4 @@
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { setUndoWindowForTest } from '../../approval-hold';
 import {
   dropLive,
@@ -1153,8 +1154,10 @@ describe('ApprovalView in the new console', () => {
     classic: boolean,
     width: number,
     queue: string,
-    hidden?: 'memo' | 'item' | 'amount' | 'placeholder'
+    hidden?: 'memo' | 'item' | 'amount' | 'placeholder',
+    distinct = false
   ): Promise<HTMLElement | null> {
+    await loadShoelaceTokens();
     const height = width === 390 ? 844 : 900;
     await setViewport({ width, height });
     setNewConsoleForTest(!classic);
@@ -1162,7 +1165,13 @@ describe('ApprovalView in the new console', () => {
     const items = Array.from({ length: 8 }, (_, i) => ({
       order: 'uxr2-' + i,
       action: i === 7 ? 'full refund' : 'credit',
-      amount: i !== 7 ? 45 : hidden === 'amount' ? '[REDACTED:number]' : 4200,
+      amount: distinct
+        ? [32, 45, 91, 120, 840, 180, 90, 4200][i]
+        : i !== 7
+          ? 45
+          : hidden === 'amount'
+            ? '[REDACTED:number]'
+            : 4200,
       ...(hidden === 'item' && i === 7 ? { email: '[REDACTED:email]' } : {}),
     }));
     const memo =
@@ -1171,6 +1180,7 @@ describe('ApprovalView in the new console', () => {
         : 'uxr2 adjustment '.repeat(30);
     const tool_args = {
       body: {
+        ...(distinct ? { currency: 'USD' } : {}),
         memo: hidden === 'memo' ? memo + '[REDACTED:email]' : memo,
         items,
       },
@@ -1200,19 +1210,46 @@ describe('ApprovalView in the new console', () => {
     await waitUntil(() =>
       root.querySelector(classic ? '.decision-buttons' : 'sl-button.approve')
     );
-    view.parentElement!.style.cssText = `padding:16px;box-sizing:border-box;overflow-y:auto;height:${height}px`;
+    view.parentElement!.style.cssText = `position:fixed;inset:0;padding:16px;box-sizing:border-box;overflow-y:auto;height:${height}px`;
     return root.querySelector<HTMLElement>('[data-material]');
   }
 
   for (const classic of [false, true]) {
     const mode = classic ? 'Classic' : 'New';
+    for (const hidden of [undefined, 'memo'] as const) {
+      it(`shows eight distinct amounts beside Approve in ${mode} with ${hidden ?? 'no'} masking`, async () => {
+        const summary = (await refundBatch(
+          classic,
+          390,
+          'priority',
+          hidden,
+          true
+        ))!;
+        const root = summary.getRootNode() as ShadowRoot;
+        const approve = root.querySelector<HTMLElement>('sl-button.approve')!;
+        await new Promise(requestAnimationFrame);
+        const line = summary.querySelector<HTMLElement>('[data-batch]')!;
+        expect(text(line))
+          .to.include('Total 5598 USD')
+          .and.include('Highest 4200 USD');
+        for (const amount of [32, 45, 91, 120, 840, 180, 90, 4200])
+          expect(text(line)).to.include(amount + ' USD');
+        expect(line.getBoundingClientRect().bottom).to.be.at.most(
+          summary.getBoundingClientRect().bottom
+        );
+        expect(approve.hasAttribute('disabled')).to.equal(false);
+        expect(approve.getBoundingClientRect().bottom).to.be.at.most(844);
+        expect(approve.getBoundingClientRect().top).to.be.at.least(0);
+        await setViewport({ width: 1440, height: 900 });
+      });
+    }
     for (const queue of ['priority', 'retail']) {
       it(`exposes the nested ${queue} refund in ${mode}`, async () => {
         const summary = await refundBatch(classic, 390, queue);
         expect(text(summary))
           .to.include('8 items')
           .and.include('4200')
-          .and.include('7 × amount 45');
+          .and.include('7 × 45');
         expect(text(summary)).not.to.match(/USD|EUR|\$|hidden|unreadable/);
         const item = summary!.querySelector<HTMLElement>('summary')!;
         expect(text(item)).to.include('Item 8');
@@ -1231,7 +1268,7 @@ describe('ApprovalView in the new console', () => {
           const words = text(summary);
           expect(words)
             .to.include('8 items')
-            .and.include('7 × amount 45')
+            .and.include('7 × 45')
             .and.include('Some values are hidden');
           const item = summary!.querySelector('summary')!;
           expect(item.getBoundingClientRect().right).to.be.at.most(width);
