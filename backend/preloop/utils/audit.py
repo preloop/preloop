@@ -58,6 +58,7 @@ def log_config_change(
     old_value: Optional[Any] = None,
     new_value: Optional[Any] = None,
     request: Optional[Request] = None,
+    commit: bool = True,
 ) -> None:
     """Log a configuration change to the audit trail.
 
@@ -72,6 +73,7 @@ def log_config_change(
         old_value: Serialisable previous state (optional).
         new_value: Serialisable new state (optional).
         request: FastAPI request for IP / user-agent extraction (optional).
+        commit: Set false to include the audit in the caller’s transaction.
     """
     audit_service = _get_audit_service()
     if audit_service is None:
@@ -89,8 +91,11 @@ def log_config_change(
             old_value=redact_dict(old_value) if old_value is not None else None,
             new_value=redact_dict(new_value) if new_value is not None else None,
             request=request,
+            **({} if commit else {"commit": False}),
         )
     except Exception:
+        if not commit:
+            raise
         logger.debug("Audit log_configuration_change failed", exc_info=True)
 
 

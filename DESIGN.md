@@ -47,8 +47,13 @@ makes hidden direction controls visible. Removed lines have a minus sign
 and inserted lines have a plus sign. Unchanged lines stay in both versions.
 An empty replacement says explicitly that it removes the note.
 
-The review belongs to one open MCP call. Slack and email link to the
-signed-in request. A vote requires a routed member with permission to
-manage tools. The call checks the note's original revision under the account
-lock before writing. A concurrent change requires a fresh review, even if
-the note has since been restored.
+Slack opens both texts and the reason in its approval form. Decline works
+directly. Other linked chats keep their usual actions. Summaries link to the
+full request. Shared messages without identity and incoming webhooks only
+link. A vote requires a routed member who can manage tools.
+
+The server applies the proposal when the last required vote arrives, even
+after a disconnect. The account and request locks cover the revision check,
+the write, the audit and the stored result. A concurrent change requires a
+fresh review, even if the note has since been restored. The reviewer and
+agent see the same outcome.

@@ -171,6 +171,7 @@ async def _personal_approval_due(
         return False
     if connection.provider == "slack":
         return True
+    assert request is not None
     if status != "pending" or (voted and not row.payload.get("prompt_closed")):
         final = (
             "automatically approved at timeout"
@@ -192,6 +193,12 @@ async def _personal_approval_due(
                 " by "
                 + escape_chat_markdown(outcome.decided_by).replace("@", "@\u200b")[:160]
             )
+        if (
+            status == "approved"
+            and (request.rule_context or {}).get("connection_note_review") is True
+            and request.execution_notice
+        ):
+            final += ". " + request.execution_notice.rstrip(".")
         text = (
             f"Preloop approval {request_id}: {final}."
             if status != "pending"
@@ -344,8 +351,17 @@ def _approval_prompt(
         for label, value in rows
         if label not in {"Agent", "Tool", "API key"}
     ]
+    note = (data.get("rule_context") or {}).get("connection_note_review") is True
+    if note:
+        from preloop.services.approval_review import note_fields
+
+        headline = "Summary. Replace the note for all agents? Open the full comparison."
+        rows = [
+            (label, shorten(value, 4000))
+            for label, value in note_fields(data.get("tool_args") or {})
+        ]
     lines = [headline, *(f"{label}: {value}" for label, value in rows)]
-    if connection.provider in {"mattermost", "discord"}:
+    if note or connection.provider in {"mattermost", "discord"}:
         lines = [
             f"**{escape_chat_markdown(headline)}**",
             *(
@@ -364,8 +380,9 @@ def _approval_prompt(
     if connection.provider in {"mattermost", "discord"}:
         notice = escape_chat_markdown(notice).replace("@", "@\u200b")
     deadline = f"{notice}\n" if notice else ""
-    if connection.provider == "mattermost":
+    if note or connection.provider == "mattermost":
         lines = [line.replace("@", "@\u200b") for line in lines]
+    if connection.provider == "mattermost":
         # Private links use the signed-in approver's credentials.
         actions = (
             f"[Approve]({link}?action=approve) · [Decline]({link}?action=decline) · "

@@ -1,15 +1,19 @@
 """Opt-in MCP tools for the account's connection note."""
 
+import asyncio
+import json
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from pydantic import ValidationError, WithJsonSchema
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import (
+    crud_account_halt,
     crud_approval_request,
     crud_approval_workflow,
     crud_user,
@@ -18,7 +22,12 @@ from preloop.models.crud.tool_configuration import get_tool_config_for_route
 from preloop.schemas.connection_note import AgentNoteUpdate, ConnectionNoteResponse
 from preloop.services import dynamic_fastmcp_http
 from preloop.services.approval_helper import _last_approval_meta_var, require_approval
-from preloop.services.connection_note import permitted_account, replace_note
+from preloop.services.approval_service import mcp_call_digest
+from preloop.services.connection_note import (
+    NoteChangedError,
+    permitted_account,
+    replace_note,
+)
 from preloop.services.db_executor import run_db_async
 from preloop.services.dynamic_fastmcp import (
     DynamicFastMCP,
@@ -68,6 +77,134 @@ def _authorize(
     return user, account, config
 
 
+def _proposal_binding(
+    caller: UserContext, revision: UUID | None, arguments: dict[str, Any]
+) -> dict[str, Any]:
+    """Bind the normalized text to the authenticated proposer, outside tool args."""
+    return {
+        "revision": str(revision) if revision else None,
+        "digest": mcp_call_digest(caller.account_id, arguments),
+        "caller": {
+            key: str(value)
+            for key in (
+                "user_id",
+                "api_key_id",
+                "api_key_name",
+                "managed_agent_id",
+                "runtime_principal_id",
+                "runtime_principal_name",
+                "oauth_client_id",
+                "flow_id",
+                "runtime_session_id",
+            )
+            if (value := getattr(caller, key, None))
+        },
+        "endpoint": caller.tool_set_slug,
+        "oauth_token_id": str(caller.oauth_token_id) if caller.oauth_token_id else None,
+    }
+
+
+async def apply_approved_note(
+    session: AsyncSession, review: models.ApprovalRequest
+) -> dict[str, Any]:
+    """Stage the replacement under the vote locks, before the decision commits.
+
+    Args:
+        session: The transaction holding the account and request locks.
+        review: Pending request whose human votes just reached quorum.
+
+    Returns:
+        The durable result for the voter, waiter and subsequent status reads.
+    """
+    from preloop.services.tool_set_access import recheck_after_approval
+
+    binding = (review.edit_binding or {}).get("note_proposal")
+    args = review.tool_args or {}
+    invalid = {
+        "_error": "The proposal cannot be verified. Read the note and ask again."
+    }
+    if (
+        review.tool_name != WRITE_NOTE
+        or not binding
+        or not binding.get("caller", {}).get("user_id")
+        or binding.get("digest") != mcp_call_digest(review.account_id, args)
+        or review.auto_approved_reason
+        or review.decided_by_ai
+        or not any(
+            v.get("decision") == "approved"
+            and v.get("user_id") not in (None, "anonymous")
+            for v in review.responses or []
+        )
+    ):
+        return invalid
+    try:
+        proposal = AgentNoteUpdate(note=args["note"], reason=args["reason"])
+        revision = UUID(binding["revision"]) if binding["revision"] else None
+        caller = UserContext(
+            account_id=str(review.account_id), username="", **binding["caller"]
+        )
+        caller.tool_set_slug = binding["endpoint"]
+        if binding.get("oauth_token_id"):
+            caller.oauth_token_id = UUID(binding["oauth_token_id"])
+    except (ValueError, KeyError, TypeError):
+        return invalid
+    if args != {"current_note": args.get("current_note"), **proposal.model_dump()}:
+        return invalid
+
+    if not await asyncio.to_thread(
+        recheck_after_approval, caller, WRITE_NOTE, "builtin", None, None, args
+    ):
+        return {"_error": "Note unchanged. The tool or caller is no longer enabled."}
+
+    def apply(db: Session) -> dict[str, Any]:
+        if "tools" in crud_account_halt.active_scopes(db, account_id=review.account_id):
+            return {
+                "_error": "The note was not changed. The account kill switch is active."
+            }
+        try:
+            user, _, _ = _authorize(db, caller, WRITE_NOTE)
+        except ToolError as exc:
+            return {"_error": f"The note was not changed. {exc}"}
+        actor = {
+            key: str(value)
+            for key in (
+                "managed_agent_id",
+                "runtime_principal_id",
+                "oauth_client_id",
+                "flow_id",
+                "runtime_session_id",
+            )
+            if (value := getattr(caller, key, None))
+        }
+        if caller.api_key_id:
+            actor["agent_key_id"] = caller.api_key_id
+        actor.update(
+            approval_id=str(review.id),
+            reason=proposal.reason,
+            agent=review.managed_agent_name
+            or caller.runtime_principal_name
+            or caller.api_key_name
+            or "MCP client",
+        )
+        try:
+            note = replace_note(
+                db,
+                user,
+                proposal,
+                reviewed=(args["current_note"], revision),
+                attribution=actor,
+                commit=False,
+            )
+        except NoteChangedError as exc:
+            return {"_error": str(exc)}
+        return {
+            "note": note,
+            "message": "Agents receive this note on their next connection.",
+        }
+
+    return await session.run_sync(apply)
+
+
 def register_note_tools(mcp: DynamicFastMCP) -> None:
     """Keep reading separate so a read-only tool set cannot propose changes."""
 
@@ -101,7 +238,7 @@ def register_note_tools(mcp: DynamicFastMCP) -> None:
         reason: Annotated[str, WithJsonSchema(_FIELDS["reason"])],
         ctx: Context | None = None,
     ) -> dict[str, Any]:
-        """Only the live call retains the exact reviewed proposal and revision."""
+        """Submit a durable replacement and return its pending or final result."""
         caller = _caller(WRITE_NOTE)
         if _bypass_approval_var.get(False):
             raise ToolError("Note changes cannot be replayed. Please ask again.")
@@ -146,9 +283,17 @@ def register_note_tools(mcp: DynamicFastMCP) -> None:
                 "connection_note_review": True,
                 "approval_behavior": "every_call",
             },
-            original_call_only=True,
+            note_proposal=_proposal_binding(caller, revision, arguments),
         )
         if not approved:
+            if message and message.startswith("{"):
+                pending: dict[str, Any] = json.loads(message)
+                if pending.get("status") in {"pending_approval", "parked_for_human"}:
+                    pending["message"] = (
+                        "Preloop applies the note even if you disconnect. "
+                        + pending["message"]
+                    )
+                    return pending
             raise ToolError(message or "A tool manager must approve this change.")
 
         decision = _last_approval_meta_var.get(None)
@@ -156,62 +301,14 @@ def register_note_tools(mcp: DynamicFastMCP) -> None:
             raise ToolError("A fresh human approval is required. Please ask again.")
         approval_id = UUID(decision["request_id"])
 
-        def apply(db: Session) -> str:
-            user, _, _ = _authorize(db, caller, WRITE_NOTE)
-            # Recheck the stored decision as well as the live call. A generic
-            # approval or a redacted argument copy cannot authorize this write.
+        def result(db: Session) -> dict[str, Any]:
             review = crud_approval_request.get(
                 db, id=approval_id, account_id=caller.account_id
             )
-            if (
-                not review
-                or review.status != "approved"
-                or review.tool_name != WRITE_NOTE
-                or (review.rule_context or {}).get("connection_note_review") is not True
-                or review.tool_args != arguments
-                or review.auto_approved_reason
-                or review.decided_by_ai
-                or not any(
-                    v.get("decision") == "approved"
-                    and v.get("user_id") not in (None, "anonymous")
-                    for v in review.responses or []
-                )
-            ):
-                raise ToolError(
-                    "This note needs a fresh human review. Please ask again."
-                )
-            actor = {
-                key: str(value)
-                for key in (
-                    "managed_agent_id",
-                    "runtime_principal_id",
-                    "oauth_client_id",
-                    "flow_id",
-                    "runtime_session_id",
-                )
-                if (value := getattr(caller, key, None))
-            }
-            if caller.api_key_id:
-                actor["agent_key_id"] = str(caller.api_key_id)
-            actor["approval_id"] = str(approval_id)
-            actor["agent"] = (
-                review.managed_agent_name
-                or caller.runtime_principal_name
-                or caller.api_key_name
-                or "MCP client"
-            )
-            try:
-                return replace_note(
-                    db,
-                    user,
-                    proposal,
-                    reviewed=(before, revision),
-                    attribution={**actor, "reason": proposal.reason},
-                )
-            except ValueError as exc:
-                raise ToolError(str(exc)) from exc
+            if not review or not review.tool_result:
+                raise ToolError("Note result unavailable. Check the approval status.")
+            if error := review.tool_result.get("_error"):
+                raise ToolError(error)
+            return review.tool_result
 
-        return {
-            "note": await run_db_async(apply),
-            "message": "Agents receive this note on their next connection.",
-        }
+        return await run_db_async(result)

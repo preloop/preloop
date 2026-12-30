@@ -844,6 +844,10 @@ def approval_words(
         ) + person_line(comment, typed=typed, hidden=hidden)
         if not approved:
             closing = "The call did not run. Do not run it. Continue without it."
+        elif (getattr(request, "rule_context", None) or {}).get(
+            "connection_note_review"
+        ) is True and request.execution_notice:
+            closing = request.execution_notice
         elif granted:
             from preloop.services.approval_edit import repeat_words
 
