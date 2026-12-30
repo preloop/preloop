@@ -76,6 +76,26 @@ const catalog = () => ({
 });
 
 describe('Public pricing from billing catalog', () => {
+  it('shows both extra seat rates and total capacity on the card and in comparison', () => {
+    const data = catalog();
+    Object.assign(data.plans[2], {
+      seat_addon: {
+        price_per_user_monthly: 37,
+        price_per_user_annually: 370,
+        max_users: 14,
+      },
+    });
+    const result = applyPricingCatalog(config, data);
+    const row = result.comparison!.groups[0].rows.find(
+      (r) => r.label === 'Extra users'
+    )!;
+    for (const copy of [row.values.team, result.plans[2].tagline]) {
+      expect(copy).to.contain('$37');
+      expect(copy).to.contain('$370');
+      expect(copy).to.contain('14');
+    }
+  });
+
   it('replaces stale brand prices and history with exact catalog values', () => {
     const result = applyPricingCatalog(config, catalog());
     expect(result.plans[1].price_monthly).to.equal(10);
