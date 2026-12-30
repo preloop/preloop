@@ -48,6 +48,19 @@ Each user can configure delivery in **Settings → Notifications**.
 
 Each linked chat connection has its own approval switch, delivery history, and test button.
 
+**Rule proposals** use these same private chat switches, email and mobile push
+settings. You can receive a Slack direct message even when the default route
+has no webhook. A configured default route webhook also gets the review link.
+Preloop contacts policy editors other than the proposer, checking additional
+permissions for tool sets, approval routes and personal rules.
+
+The notice shows the proposer, rule counts, access risk and expiry. Open the
+link to review the change in the signed-in console. You cannot decide from
+the message. Preloop reminds reviewers once after 12 hours if the proposal
+is still pending. When it is applied, declined, withdrawn or expires after
+24 hours, Preloop follows up on the channels that reached reviewers and
+sends the proposer the result through their own enabled channels.
+
 **Who decides a member's Ask calls?** An account owner can open a member's
 **Access** tab in **People** (in Classic, **Settings → Users**), then turn on
 **Let this member decide their own Ask calls**. Only a signed-in owner can

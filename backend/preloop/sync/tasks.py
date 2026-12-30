@@ -1080,6 +1080,14 @@ async def expire_stale_approvals() -> int:
 
             expired = crud_approval_request.expire_stale_pending(db)
             placeholders.purge(db, now=time())
+            from datetime import UTC, datetime
+            from preloop.services.policy_proposal_delivery import sweep
+
+            try:
+                sweep(db, datetime.now(UTC))
+            except Exception:
+                db.rollback()
+                logger.exception("Could not reconcile proposal notifications")
             return expired
         finally:
             db.close()

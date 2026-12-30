@@ -28,6 +28,7 @@ from preloop.schemas.management_tools import MANAGEMENT_NAMES, AuditSearch
 from preloop.services import management_tools as mcp
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.policy import export_current_policy
+from preloop.services.policy_proposal_delivery import notify as original_notify
 from preloop.utils.permissions import members_have_full_access
 
 NAMES = {
@@ -505,6 +506,7 @@ def test_card() -> None:
 @pytest.mark.parametrize("channel", ["slack", "teams"])
 def test_delivery(
     channel: str,
+    policy_reviewer: models.User,
     db_session: Session,
     test_user: models.User,
     monkeypatch: pytest.MonkeyPatch,
@@ -526,11 +528,12 @@ def test_delivery(
         expires_at=datetime.now(UTC) + timedelta(days=1),
     )
     mail = Mock()
-    enqueue = Mock()
-    monkeypatch.setattr(delivery, "send_email", mail)
-    monkeypatch.setattr(delivery, "policy_owners", lambda *_: [test_user])
+    enqueue = Mock(return_value=Mock(delivery_ids=[uuid4()]))
+    monkeypatch.setattr("preloop.services.request_delivery.send_email", mail)
     monkeypatch.setattr(
-        delivery.notification_preferences, "get_by_user", lambda *_: None
+        policy_proposal,
+        "receipt_statuses",
+        lambda db, account, pending: {key: "delivered" for key in pending},
     )
     monkeypatch.setattr(
         delivery.crud_approval_workflow, "get_default", lambda *a, **kw: object()
@@ -550,7 +553,7 @@ def test_delivery(
     )
     assert {e.action for e in events} == {
         "policy_proposal_proposed",
-        "policy_proposal_notification_requested",
+        "policy_proposal_notification",
     }
     initial_key = enqueue.call_args.kwargs["natural_key"]
     policy_proposal.finish(db_session, row, "withdrawn", test_user.id)
@@ -1741,8 +1744,11 @@ def test_review_effect_and_feedback(
     [stale] = client.get(ROOT).json()
     assert stale["status"] == "conflict"
     assert stale["current_effect"]["recipient"] != effect["recipient"]
+    from preloop.services import policy_proposal_delivery as delivery
+
     sent = Mock()
-    monkeypatch.setattr("preloop.services.policy_proposal_delivery.send_email", sent)
+    monkeypatch.setattr("preloop.services.request_delivery.send_email", sent)
+    monkeypatch.setattr(delivery, "notify", original_notify)
     reason = "Please check <reviewers>."
     assert (
         client.post(f"{ROOT}/{pid}/decline", json={"reason": "  "}).status_code == 422
@@ -1756,6 +1762,7 @@ def test_review_effect_and_feedback(
     [feedback] = client.get(ROOT + "/mine", params={"proposal": pid}).json()
     assert feedback["reason"] == reason and "diff" not in feedback
     assert feedback["can_resubmit"] and client.get(ROOT + "/mine").json() == [feedback]
+    monkeypatch.setattr(delivery, "notify", lambda *_: None)
     resubmit = f"{ROOT}/{pid}/resubmit"
     replacement = client.post(resubmit)
     assert replacement.status_code == 201, replacement.text
