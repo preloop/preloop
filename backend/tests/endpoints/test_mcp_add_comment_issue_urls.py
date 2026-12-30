@@ -208,3 +208,26 @@ async def test_uncertain_note_creation_never_retries(
     assert exc.value.status_code == 502
     create.assert_called_once()
     other.get.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["issues", "%2D/issues", "%2D/work_items"])
+@pytest.mark.parametrize("same_host", [True, False])
+async def test_gitlab_issue_url_host_after_parsing(
+    db_session: Session, test_user: models.User, route: str, same_host: bool
+) -> None:
+    """Legacy and encoded URL forms must match the configured GitLab host."""
+    _issue(db_session, test_user, "group/project#12")
+    client = _client()
+    host = HOST if same_host else "https://other.example.com"
+    target = f"{host}/group/project/{route}/12"
+    if same_host:
+        await _comment(db_session, test_user, target, client)
+        project = client.gl.projects.get.return_value
+        project.issues.get.assert_called_once_with("12")
+        project.mergerequests.get.assert_not_called()
+    else:
+        with pytest.raises(HTTPException) as exc:
+            await _comment(db_session, test_user, target, client)
+        assert exc.value.status_code == 404
+        client.gl.projects.get.assert_not_called()

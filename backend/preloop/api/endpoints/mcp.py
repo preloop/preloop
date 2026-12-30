@@ -26,7 +26,7 @@ from typing import (
     Union,
 )
 from sqlalchemy.orm import Session
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import unquote, urlparse, urlunparse
 from sqlalchemy.exc import SQLAlchemyError
 
 from fastapi import HTTPException
@@ -1124,8 +1124,6 @@ def _validate_gitlab_issue_target(issue: Issue, target: str) -> None:
     """Check the synced issue against the URL before reading or writing it."""
     from preloop.services.issue_lookup import _tracker_host
 
-    if "/-/" not in urlparse(target).path:
-        return
     parsed = parse_issue_url(target)
     if (
         not parsed
@@ -1135,7 +1133,9 @@ def _validate_gitlab_issue_target(issue: Issue, target: str) -> None:
         return
     tracker = issue.project.organization.tracker
     if tracker.tracker_type != "gitlab":
-        raise IssueNotFoundError("Expected a GitLab issue project.")
+        if "/-/" in unquote(urlparse(target).path):
+            raise IssueNotFoundError("Expected a GitLab issue project.")
+        return
     root = _relative_url_root(tracker)
     root = f"/{root}".removesuffix("/api/v4").strip("/")
     project = (issue.project.slug or issue.project.identifier).casefold()
