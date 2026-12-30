@@ -17,7 +17,7 @@ from preloop.models.crud import (
     console_inbox,
     tool_sets,
 )
-from tests.api.test_console_inbox import request, workflow
+from tests.api.console_inbox_support import request, workflow
 from tests.api.test_tool_sets import server
 from tests.permission_helpers import grant_permission
 

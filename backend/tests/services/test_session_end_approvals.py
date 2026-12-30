@@ -16,7 +16,7 @@ from preloop.services import native_flow_park, session_end_approvals
 from preloop.services.approval_service import ApprovalService
 from preloop.utils.approval_closure import closed_reason
 from preloop.utils.approval_origin import EXTERNAL_GRANT_MARKER, TOOL_ORIGIN_MARKER
-from tests.api.test_console_inbox import request, workflow
+from tests.api.console_inbox_support import request, workflow
 
 NATIVE = {TOOL_ORIGIN_MARKER: "native", "command": "make example"}
 

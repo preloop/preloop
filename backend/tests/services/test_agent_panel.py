@@ -565,7 +565,7 @@ async def test_independent_workflow_cannot_be_replaced_by_owner(panel: Fixture) 
     """A newly required workflow invalidates review and stays independent."""
     from preloop.models import schemas
     from preloop.models.crud import crud_tool_configuration
-    from tests.api.test_console_inbox import workflow
+    from tests.api.console_inbox_support import workflow
 
     path, card = await _held_invite(panel)
     assert card["can_approve"] and not card["workflow_required"]

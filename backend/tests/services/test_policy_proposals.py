@@ -1699,7 +1699,7 @@ def test_review_effect_and_feedback(
     """Compare real tool access and notify the proposer after a route change."""
     from preloop.models.crud import crud_approval_workflow
     from tests.api.test_effective_access import _server
-    from tests.api.test_console_inbox import workflow
+    from tests.api.console_inbox_support import workflow
     from tests.api.test_console_rules import _grant
 
     # Rerouting to the reviewer needs a reviewer who may decide approvals.
@@ -2059,7 +2059,7 @@ def test_scoped_ask_effect(
     """Evaluate the actual caller against an account that already asks."""
     from preloop.models.crud import crud_account
     from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
-    from tests.api.test_console_inbox import workflow
+    from tests.api.console_inbox_support import workflow
     from tests.api.test_effective_access import _agent, _server
 
     vars(test_user)["_auth_session_digest"] = "console"
