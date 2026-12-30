@@ -98,18 +98,43 @@ export function dailyCapCopy(access: AgentAccess): {
 }
 
 /**
- * Why the agent takes no message today, for a place that would hand it one.
- *
- * @returns The sentence to show, or nothing when it does or nobody can say.
+ * Use the server's membership decision, including rollouts open to everyone.
+ * A daily limit still leaves history, and admins can finish account setup.
  */
-export async function agentDayNotice(signal?: AbortSignal): Promise<string> {
+export async function agentOffer(signal?: AbortSignal): Promise<{
+  offered: boolean;
+  notice: string;
+} | null> {
   try {
     const access = await recordRead<AgentAccess>('/agent/eligibility', signal);
-    if (!closedForToday(access)) return '';
-    const { title, body } = dailyCapCopy(access);
-    return `${title} ${body}`;
-  } catch {
-    // The panel says why it cannot answer. A failed read refuses nothing.
-    return '';
+    if (closedForToday(access)) {
+      const { title, body } = dailyCapCopy(access);
+      return { offered: true, notice: `${title} ${body}` };
+    }
+    const denied =
+      access.available === false &&
+      ([
+        'admins_only',
+        'rollout',
+        'no_access',
+        'instance_off',
+        'old_console',
+      ].includes(access.reason) ||
+        (access.reason === 'account_off' && access.can_manage === false) ||
+        (access.reason === 'no_model' &&
+          access.can_choose_model === false &&
+          !access.can_manage));
+    return { offered: !denied, notice: '' };
+  } catch (error) {
+    // The eligibility endpoint rejects non-personal sessions with 403.
+    if ((error as { status?: number })?.status === 403)
+      return { offered: false, notice: '' };
+    // A failed read says nothing about membership. The panel can retry.
+    return null;
   }
+}
+
+/** Why the agent takes no message today. */
+export async function agentDayNotice(signal?: AbortSignal): Promise<string> {
+  return (await agentOffer(signal))?.notice ?? '';
 }

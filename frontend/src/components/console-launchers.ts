@@ -1118,6 +1118,7 @@ export class ConsoleFindDialog extends LitElement {
   @property() account = '';
   /** Account and identity; a change drops matches of the previous one. */
   @property() scope = '';
+  @property({ type: Boolean }) findOnly = false;
   /** Offer Ask the Preloop agent; the panel explains when it cannot answer. */
   @property({ type: Boolean }) ask = false;
   /** Why Ask is not offered here, shown instead of the Ask row. */
@@ -1667,7 +1668,7 @@ export class ConsoleFindDialog extends LitElement {
       @click=${(e: Event) => void this.open(e.currentTarget as HTMLElement)}
     >
       <sl-icon name="search" aria-hidden="true"></sl-icon>
-      <span class="grow">Find or ask</span>
+      <span class="grow">${this.findOnly ? 'Find' : 'Find or ask'}</span>
       <span class="kbd" aria-hidden="true">${mac ? '⌘K' : 'Ctrl K'}</span>
     </button>`;
   }
