@@ -1352,6 +1352,7 @@ export class PreloopFlowForm extends LitElement {
    * trigger the user edited from one they never touched.
    */
   private savedTrigger?: {
+    approvalWindow?: number | null;
     flowId: string;
     fingerprint: string;
     schedule: string;
@@ -1427,6 +1428,7 @@ export class PreloopFlowForm extends LitElement {
       const flowId = this.flow?.id;
       if (flowId && this.savedTrigger?.flowId !== flowId) {
         this.savedTrigger = {
+          approvalWindow: this.flow.approval_window_seconds,
           flowId,
           fingerprint: this.triggerFingerprint(),
           schedule: JSON.stringify(this.flow?.schedule_config ?? null),
@@ -2210,8 +2212,26 @@ export class PreloopFlowForm extends LitElement {
     ).unit;
   }
 
+  private validApprovalWindow(seconds: number | null): boolean {
+    return (
+      seconds === null ||
+      (Number.isInteger(seconds) &&
+        seconds <= APPROVAL_WINDOW_MAX_SECONDS &&
+        (seconds >= APPROVAL_WINDOW_MIN_SECONDS ||
+          (this.savedTrigger?.flowId === this.flow.id &&
+            seconds === this.savedTrigger?.approvalWindow)))
+    );
+  }
+
   /** Seconds to send, or null to clear the override and use the default. */
   private composedApprovalWindowSeconds(): number | null {
+    // The minutes display may round a value saved in seconds.
+    if (
+      this._approvalWindowAmount === undefined &&
+      this._approvalWindowUnit === undefined
+    ) {
+      return this.flow.approval_window_seconds ?? null;
+    }
     const amount = this.approvalWindowAmount;
     if (amount == null || !Number.isFinite(amount) || amount <= 0) return null;
     const unit = APPROVAL_WINDOW_UNITS.find(
@@ -3130,12 +3150,7 @@ export class PreloopFlowForm extends LitElement {
     }
 
     const approvalWindowSeconds = this.composedApprovalWindowSeconds();
-    if (
-      approvalWindowSeconds !== null &&
-      (!Number.isInteger(approvalWindowSeconds) ||
-        approvalWindowSeconds < APPROVAL_WINDOW_MIN_SECONDS ||
-        approvalWindowSeconds > APPROVAL_WINDOW_MAX_SECONDS)
-    ) {
+    if (!this.validApprovalWindow(approvalWindowSeconds)) {
       await this.failField(
         'sl-input[name="approval_window_amount"]',
         'Approval window must be between 5 minutes and 30 days, or blank for ' +

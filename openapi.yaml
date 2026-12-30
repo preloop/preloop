@@ -68217,9 +68217,10 @@ components:
           anyOf:
           - type: integer
             maximum: 2592000.0
-            minimum: 300.0
+            minimum: 1.0
           - type: 'null'
           title: Timeout Seconds
+          description: Use at least 300 seconds unless keeping a saved shorter value.
         require_reason:
           anyOf:
           - type: boolean
@@ -89555,15 +89556,10 @@ components:
           anyOf:
           - type: integer
             maximum: 2592000.0
-            minimum: 300.0
+            minimum: 60.0
           - type: 'null'
           title: Approval Window Seconds
-          description: 'How long a human has to answer an approval or question raised
-            by an execution of this flow, in seconds (5 minutes to 30 days). Leave
-            unset to use the approval route''s timeout, then the account setting.
-            While the request is outstanding the execution is parked (WAITING_FOR_HUMAN):
-            it holds no container and no runner, and the decision resumes it, so a
-            window measured in days costs calendar time only.'
+          description: Use at least 300 seconds unless keeping a saved shorter value.
         notifications:
           anyOf:
           - $ref: '#/components/schemas/FlowNotifications'

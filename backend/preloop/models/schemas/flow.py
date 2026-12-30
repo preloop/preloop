@@ -2585,6 +2585,12 @@ class FlowCreate(FlowBase):
 
 
 class FlowUpdate(FlowBase):
+    approval_window_seconds: Optional[int] = Field(
+        None,
+        ge=60,
+        le=2592000,
+        description="Use at least 300 seconds unless keeping a saved shorter value.",
+    )
     # No default: an omitted harness means "keep the stored one". Inheriting
     # FlowBase's "openhands" made partial updates validate as OpenHands.
     agent_type: Optional[str] = None

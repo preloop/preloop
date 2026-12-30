@@ -128,13 +128,6 @@ audited content reads are covered there, with
 [content contract](docs/guide/agent-discovery-reporting.md#extension-content)
 and [session identity](docs/architecture/gateway.md#runtime-session-identity).
 
-`services/approval_window.py` resolves the person's deadline from the flow,
-route, account and built-in defaults, in that order. Questions default to
-seven days and approvals to one day. Notification scheduling uses the stored
-`expires_at`. An agent can extend this window within the cap. Its separate
-wait ends with a handoff, a continuation or a parked flow. Only the decision
-path settles the request.
-
 Unmatched MCP tool calls read account policy defaults. With approve-once enabled,
 the account-owned `tool_registry_entry` records a decision per proxy server UUID
 or direct-hook server label and exposed tool name. CRUD serializes first sightings

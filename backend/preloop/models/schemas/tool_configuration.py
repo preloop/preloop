@@ -247,7 +247,19 @@ class ApprovalWorkflowCreate(ApprovalWorkflowBase):
 class ApprovalWorkflowUpdate(ApprovalWorkflowBase):
     """Schema for updating approval route."""
 
-    timeout_seconds: int | None = Field(None, strict=True, ge=300, le=2592000)
+    timeout_seconds: int | None = Field(
+        None,
+        strict=True,
+        ge=1,
+        le=2592000,
+        description="Use at least 300 seconds unless keeping a saved shorter value.",
+    )
+
+    def validate_window(self, saved: int | None) -> None:
+        """Permit an unchanged legacy override in a full settings update."""
+        seconds = self.timeout_seconds
+        if seconds is not None and seconds != saved and seconds < 300:
+            raise ValueError("Choose at least five minutes or inherit.")
 
 
 class ApprovalWorkflowResponse(ApprovalWorkflowBase):

@@ -37,6 +37,7 @@ describe('PreloopFlowForm approval window', () => {
     const element = await fixture<PreloopFlowForm>(
       html`<preloop-flow-form
         .flow=${{
+          id: 'existing',
           name: 'Release security audit',
           prompt_template: 'Audit it',
           agent_type: 'codex',
@@ -87,6 +88,13 @@ describe('PreloopFlowForm approval window', () => {
       expect(splitApprovalWindow(null).amount).to.equal(null);
       expect(splitApprovalWindow(undefined).amount).to.equal(null);
     });
+  });
+
+  it('keeps exact short seconds on unrelated edits', async () => {
+    const element = await mount(91);
+    expect((element as any).composedApprovalWindowSeconds()).to.equal(91);
+    expect((element as any).validApprovalWindow(91)).to.equal(true);
+    expect((element as any).validApprovalWindow(120)).to.equal(false);
   });
 
   it('renders the saved window in the unit it was set in', async () => {

@@ -10,6 +10,13 @@ For setup and usage, see [Timeout decisions](../guide/approvals/timeout-decision
 
 Tool configuration records which tools are enabled and whether they need a human in the loop. This chapter covers approval routes, the permission-check path for native tools, and `ask_user`.
 
+`services/approval_window.py` resolves the person's deadline from the flow,
+route, account and built-in defaults, in that order. Questions default to
+seven days and approvals to one day. Notification scheduling uses the stored
+`expires_at`. An agent can extend this window within the cap. Its separate
+wait ends with a handoff, a continuation or a parked flow. Only the decision
+path settles the request.
+
 Native approval requests record the hook's originating session and turn model in
 reserved `_preloop_origin` metadata. The console list and detail, CLI pending
 list, email, and push notifications show this identity so parallel processes

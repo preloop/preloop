@@ -2287,6 +2287,10 @@ async def update_approval_workflow(
         )
 
     # Update fields
+    try:
+        workflow_update.validate_window(workflow.timeout_seconds)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     update_data = workflow_update.model_dump(exclude_unset=True)
     from starlette.concurrency import run_in_threadpool
     from preloop.utils.permissions import ensure_permission_in_oss

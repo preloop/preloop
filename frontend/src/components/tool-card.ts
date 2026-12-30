@@ -1,4 +1,4 @@
-import './answer-window';
+import { validRouteWindow } from './answer-window';
 import { memberName } from '../utils/member-name';
 import { routeChoiceLabel } from '../utils/approval-route-choice';
 import { approvalRouteLabel } from '../utils/approval-route-label';
@@ -1082,8 +1082,17 @@ export class ToolCard extends LitElement {
     this.newPolicyEscalationWorkflowId = '';
   }
 
+  private get validPolicyWindow(): boolean {
+    const saved = this.policies.find((p) => p.id === this.editingPolicyId);
+    return validRouteWindow(
+      this.newPolicyTimeoutSeconds,
+      saved?.timeout_seconds
+    );
+  }
+
   private handleConfirmPolicy() {
     if (this.isCreatingPolicy) {
+      if (!this.validPolicyWindow) return;
       // Validate form
       if (!this.newPolicyName.trim()) {
         alert('Route name is required');
@@ -2385,7 +2394,7 @@ DENY if:
                               <sl-input
                                 aria-label="Timeout in seconds"
                                 type="number"
-                                min="300"
+                                min=${this.policies.some((p) => p.id === this.editingPolicyId && p.timeout_seconds === this.newPolicyTimeoutSeconds) ? Math.min(300, this.newPolicyTimeoutSeconds ?? 300) : 300}
                                 max="2592000"
                                 placeholder="Use account setting"
                                 .value=${String(this.newPolicyTimeoutSeconds ?? '')}
@@ -2564,7 +2573,8 @@ DENY if:
           @click=${this.handleConfirmPolicy}
           ?disabled=${
             this.isCreatingPolicy
-              ? !this.newPolicyName.trim() ||
+              ? !this.validPolicyWindow ||
+                !this.newPolicyName.trim() ||
                 (this.newPolicyType !== 'standard' &&
                   this.newPolicyType !== 'ai_driven' &&
                   !this.newPolicyWebhookUrl.trim()) ||

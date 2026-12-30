@@ -8,7 +8,7 @@ import {
   type Destination,
 } from './rule-matches';
 import { currentConsoleSession } from '../console-session';
-import './answer-window';
+import { validRouteWindow } from './answer-window';
 import { confirmDialog } from './confirm-dialog';
 import { savedBesideDraft } from './saved-beside-draft';
 import { FormDraft } from '../controllers/form-draft';
@@ -814,12 +814,7 @@ export class ApprovalWorkflowDialog extends LitElement {
 
   private _isFormValid(): boolean {
     if (!this._name.trim()) return false;
-    if (
-      this._timeoutSeconds != null &&
-      (!Number.isInteger(this._timeoutSeconds) ||
-        this._timeoutSeconds < 300 ||
-        this._timeoutSeconds > 2592000)
-    )
+    if (!validRouteWindow(this._timeoutSeconds, this.policy?.timeout_seconds))
       return false;
 
     switch (this._approvalType) {
@@ -1674,7 +1669,7 @@ DENY if:
               <sl-input
                 aria-label="Timeout in seconds"
                 type="number"
-                min="300"
+                min=${this._timeoutSeconds === this.policy?.timeout_seconds ? Math.min(300, this._timeoutSeconds ?? 300) : 300}
                 max="2592000"
                 placeholder="Use account setting"
                 .value=${String(this._timeoutSeconds ?? '')}

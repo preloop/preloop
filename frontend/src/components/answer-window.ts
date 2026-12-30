@@ -12,6 +12,20 @@ import { getConsoleReaderIdentity } from '../utils/console-auth-identity';
 const fields = ['question_window_seconds', 'approval_window_seconds'] as const;
 type Field = (typeof fields)[number];
 
+/** An unrelated edit may keep the exact saved value of a legacy route. */
+export function validRouteWindow(
+  seconds: number | null,
+  saved?: number | null
+): boolean {
+  return (
+    seconds === null ||
+    (Number.isInteger(seconds) &&
+      seconds > 0 &&
+      seconds <= 2592000 &&
+      (seconds >= 300 || seconds === saved))
+  );
+}
+
 export function windowDuration(value: number): string {
   for (const [unit, scale] of [
     ['day', 86400],
