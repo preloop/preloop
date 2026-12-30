@@ -1,18 +1,18 @@
 import type { ConsoleRouteShape } from '../../components/console-route-skeleton';
+import { currentConsoleSession } from '../../console-session';
 import { hasPermission } from '../../permissions';
 import { getNavigation } from '../../utils/console-preferences';
 
 /** Keep the directory, its loading state and the team list on the same tabs. */
 export function peopleTabs(
-  permissions: string[] | null
+  permissions: string[] | null,
+  access = currentConsoleSession()?.peopleAccess ??
+    hasPermission(permissions, 'manage_account'),
+  mask = getNavigation()
 ): { label: string; href: string }[] {
-  const mask = getNavigation();
   const allowed = (key: string, permission: string): boolean =>
     hasPermission(permissions, permission) &&
     (!mask || !!mask.children.people?.includes(key));
-  const access =
-    allowed('grants', 'manage_account') ||
-    (mask && allowed('grants', 'manage_users'));
   return [
     ...(allowed('members', 'view_users')
       ? [{ label: 'Members', href: '/console/people' }]
@@ -23,7 +23,9 @@ export function peopleTabs(
     ...(allowed('roles', 'view_users')
       ? [{ label: 'Roles', href: '/console/people/roles' }]
       : []),
-    ...(access ? [{ label: 'Access', href: '/console/people/access' }] : []),
+    ...(access && (!mask || mask.children.people?.includes('grants'))
+      ? [{ label: 'Access', href: '/console/people/access' }]
+      : []),
   ];
 }
 
@@ -99,13 +101,17 @@ export function peopleShape(
   };
 }
 
-export function rolesShape(permissions: string[] | null): ConsoleRouteShape {
+export function rolesShape(
+  permissions: string[] | null,
+  enforced: boolean
+): ConsoleRouteShape {
   return {
     heading: 'Roles',
     state: 'Compare roles and the access each one grants.',
-    action: hasPermission(permissions, 'assign_roles')
-      ? { label: 'Assign role', href: '/console/people/roles?dialog=assign' }
-      : undefined,
+    action:
+      enforced && hasPermission(permissions, 'assign_roles')
+        ? { label: 'Assign role', href: '/console/people/roles?dialog=assign' }
+        : undefined,
     tabs: peopleTabs(permissions),
     filters: ['Search roles'],
     columns: [

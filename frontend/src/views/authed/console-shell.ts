@@ -101,6 +101,7 @@ import {
   navOwner,
   navigationFoot,
   navigationTree,
+  showPeopleAccess,
   type NavAccess,
   type NavEntry,
 } from '../../components/console-navigation';
@@ -1508,6 +1509,7 @@ export class ConsoleShell extends LitElement {
     setConsoleSession({
       enabled: this._newFrame,
       agentOffered: this._agentOffered(),
+      peopleAccess: showPeopleAccess(this._navAccess()),
       mcpCodeMode: this.features.mcp_code_mode === true,
       permissions: this._permissions ?? null,
       waiting:
