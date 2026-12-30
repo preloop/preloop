@@ -2392,6 +2392,8 @@ async def test_pending_native_approval_waits_for_console_decision(
             kwargs["disconnected"] = AsyncMock(side_effect=[False, True])
         result = await request_agent_permission(**kwargs)
     assert result[0] == decision and result[2] == str(approval.id)
+    service.return_value.create_and_notify.assert_awaited_once()
+    service.return_value.send_notifications.assert_not_called()
     assert sleep.await_count == after // 2
     assert poll.await_count == sleep.await_count - int(status == "disconnected")
     if decision == "pending":

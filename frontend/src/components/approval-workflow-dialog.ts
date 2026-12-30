@@ -1,3 +1,6 @@
+import './approval-readiness';
+import './notification-policy';
+import type { NotificationPolicy } from '../types';
 import { approvalRouteLabel } from '../utils/approval-route-label';
 import { focusTitle } from './tool-directory';
 import {
@@ -22,7 +25,7 @@ import {
   listSlackChannels,
   type ChatConnection,
 } from '../services/chat-api';
-import { LitElement, html, css, type PropertyValues } from 'lit';
+import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
   ApiError,
@@ -87,6 +90,7 @@ export interface ApprovalWorkflow {
   /** False while nobody chose timeout_decision and it is only the default. */
   timeout_decision_set?: boolean;
   /** Unset follows the account. */
+  notification_policy?: NotificationPolicy | null;
   question_defaults_on_timeout?: boolean | null;
   escalation_user_ids?: string[];
   escalation_team_ids?: string[];
@@ -138,6 +142,7 @@ interface TypedRoute {
   timeout: number | null;
   unanswered: 'decline' | 'approve';
   questions: QuestionDefaults;
+  alerts?: NotificationPolicy | null;
   isDefault: boolean;
   isAsync: boolean;
   users: string[];
@@ -168,6 +173,7 @@ const routeFacts = (route: ApprovalWorkflow | null): string =>
         route.timeout_seconds,
         route.timeout_decision,
         route.question_defaults_on_timeout ?? null,
+        route.notification_policy ?? null,
         !!route.is_default,
         !!route.async_approval_enabled,
         !!route.close_on_decline,
@@ -229,6 +235,7 @@ export class ApprovalWorkflowDialog extends LitElement {
       timeout: this._timeoutSeconds,
       unanswered: this._timeoutDecision,
       questions: this._questionDefaults,
+      alerts: this._alerts,
       isDefault: this._isDefault,
       isAsync: this._asyncApprovalEnabled,
       users: this._approverUserIds,
@@ -272,6 +279,7 @@ export class ApprovalWorkflowDialog extends LitElement {
   @state() private _approvalType = 'standard';
   @state() private _timeoutSeconds: number | null = null;
   @state() private _timeoutDecision: 'decline' | 'approve' = 'decline';
+  @state() private _alerts: NotificationPolicy | null = null;
   @state() private _questionDefaults: QuestionDefaults = 'account';
   @state() private _isDefault = false;
   @state() private _asyncApprovalEnabled = false;
@@ -552,6 +560,7 @@ export class ApprovalWorkflowDialog extends LitElement {
     this._approvalType = typed.type;
     this._timeoutSeconds = typed.timeout;
     this._timeoutDecision = typed.unanswered;
+    this._alerts = typed.alerts ?? null;
     this._questionDefaults = typed.questions ?? 'account';
     this._isDefault = typed.isDefault;
     this._asyncApprovalEnabled = typed.isAsync;
@@ -752,6 +761,7 @@ export class ApprovalWorkflowDialog extends LitElement {
       this._slackDms = destination?.dms ?? true;
       this._timeoutSeconds = this.policy.timeout_seconds ?? null;
       this._timeoutDecision = this.policy.timeout_decision ?? 'decline';
+      this._alerts = this.policy.notification_policy ?? null;
       this._questionDefaults = questionDefaults(this.policy);
       this._isDefault = this.policy.is_default || false;
       this._asyncApprovalEnabled = this.policy?.async_approval_enabled ?? false;
@@ -789,6 +799,7 @@ export class ApprovalWorkflowDialog extends LitElement {
     this._slackDms = true;
     this._timeoutSeconds = null;
     this._timeoutDecision = 'decline';
+    this._alerts = null;
     this._questionDefaults = 'account';
     this._isDefault = false;
     this._asyncApprovalEnabled = false;
@@ -869,6 +880,7 @@ export class ApprovalWorkflowDialog extends LitElement {
           this._approvalType === 'slack_bot' ? 'standard' : this._approvalType,
         timeout_seconds: this._timeoutSeconds,
         timeout_decision: this._timeoutDecision,
+        notification_policy: this._alerts,
         question_defaults_on_timeout:
           this._questionDefaults === 'account'
             ? null
@@ -1715,6 +1727,21 @@ DENY if:
             </sl-select>
           </div>
 
+          <notification-policy
+            .value=${this._alerts}
+            @policy-change=${(event: CustomEvent<NotificationPolicy>) => {
+              this._alerts = event.detail;
+            }}
+          ></notification-policy>
+          ${
+            this.open && this.policy?.id && this._hasGrant('view_policies')
+              ? html` <approval-readiness
+                  compact
+                  .workflowPreview=${true}
+                  .workflowId=${this.policy.id}
+                ></approval-readiness>`
+              : nothing
+          }
           <div class="form-field" data-question-defaults>
             <sl-select
               label="If nobody answers a question that has a default"

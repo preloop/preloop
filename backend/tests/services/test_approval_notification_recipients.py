@@ -30,33 +30,14 @@ async def test_recipient_override_reaches_every_per_user_channel(
     expected = [requester] if override is None else override
     resolve = AsyncMock(wraps=service._get_all_approver_user_ids)
     mute = AsyncMock(return_value=None)
-    push = AsyncMock(return_value={"success": True})
-    email = AsyncMock(return_value={"success": True})
     chat = Mock(return_value=1)
     monkeypatch.setattr(service, "_get_all_approver_user_ids", resolve)
     monkeypatch.setattr(service, "_resolve_bypass", mute)
-    monkeypatch.setattr(service, "_send_push_notification", push)
-    monkeypatch.setattr(service, "_send_email_notification", email)
-    monkeypatch.setattr(service, "_audit_notification_result", AsyncMock())
     monkeypatch.setattr(chat_worker, "enqueue_approval_notifications", chat)
-    monkeypatch.setattr(
-        service,
-        "_partition_approvers_for_stagger",
-        AsyncMock(
-            return_value={
-                "push_capable": [],
-                "email_only": expected,
-                "both_immediate": [],
-                "both_stagger": [],
-                "all_email": expected,
-            }
-        ),
-    )
-
+    start = AsyncMock(return_value={})
+    monkeypatch.setattr("preloop.services.notification_dispatch.start", start)
     await service.send_notifications(request, workflow, recipient_user_ids=override)
-
-    push.assert_awaited_once_with(request, workflow, user_ids=expected)
-    email.assert_awaited_once_with(request, workflow, user_ids=expected)
+    assert start.await_args.args[3] == expected
     assert chat.call_args.args[2] == expected
     assert mute.await_args.kwargs["recipient_user_ids"] == override
     assert workflow.approver_user_ids == [requester]
@@ -127,8 +108,6 @@ async def test_default_workflow_chat_member_receives_default_email(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A chat-only route still has an email recipient when push is unavailable."""
-    from preloop.models.crud import notification_preferences
-    from preloop.models.db import session
     from preloop.services import chat_worker
 
     member = uuid.uuid4()
@@ -138,6 +117,11 @@ async def test_default_workflow_chat_member_receives_default_email(
     )
     service = ApprovalService(AsyncMock(), "https://app.example.com")
 
+    # Resolve the current account settings and unnamed workspace membership.
+    from preloop.models.notification_policy import NotificationPolicy
+
+    service.db.run_sync.side_effect = [NotificationPolicy(), [member]]
+
     def queue(
         *args: object, queued_recipients: set[uuid.UUID], **kwargs: object
     ) -> int:
@@ -146,75 +130,7 @@ async def test_default_workflow_chat_member_receives_default_email(
 
     monkeypatch.setattr(chat_worker, "enqueue_approval_notifications", queue)
     monkeypatch.setattr(service, "_resolve_bypass", AsyncMock(return_value=None))
-    monkeypatch.setattr(service, "_audit_notification_result", AsyncMock())
-    monkeypatch.setattr(session, "get_db_session", lambda: iter([Mock()]))
-    monkeypatch.setattr(
-        notification_preferences, "get_by_user", Mock(return_value=None)
-    )
-    push = AsyncMock(return_value={"no_devices": True})
-    email = AsyncMock(return_value={"success": True, "sent": 1})
-    monkeypatch.setattr(service, "_send_push_notification", push)
-    monkeypatch.setattr(service, "_send_email_notification", email)
-
+    start = AsyncMock(return_value={})
+    monkeypatch.setattr("preloop.services.notification_dispatch.start", start)
     await service.send_notifications(request, workflow)
-    email.assert_awaited_once_with(request, workflow, user_ids=[member])
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "quiet,queued,push",
-    [
-        (True, True, False),
-        (False, True, False),
-        (True, False, False),
-        (True, True, True),
-    ],
-)
-async def test_chat_email_timing(
-    monkeypatch: pytest.MonkeyPatch, quiet: bool, queued: bool, push: bool
-) -> None:
-    """Only queued personal chat defers quiet email when push fails."""
-    from preloop.models.crud import notification_preferences
-    from preloop.models.db import session
-    from preloop.services import chat_worker
-
-    member = uuid.uuid4()
-    workflow = models.ApprovalWorkflow(approver_user_ids=[member])
-    request = models.ApprovalRequest(
-        id=uuid.uuid4(), account_id=uuid.uuid4(), requested_at=datetime.utcnow()
-    )
-    service = ApprovalService(AsyncMock(), "https://example.com")
-
-    def queue(
-        *args: object, queued_recipients: set[uuid.UUID], **kwargs: object
-    ) -> int:
-        if queued:
-            queued_recipients.add(member)
-        return int(queued)
-
-    monkeypatch.setattr(chat_worker, "enqueue_approval_notifications", queue)
-    monkeypatch.setattr(service, "_resolve_bypass", AsyncMock(return_value=None))
-    monkeypatch.setattr(service, "_audit_notification_result", AsyncMock())
-    monkeypatch.setattr(session, "get_db_session", lambda: iter([Mock()]))
-    prefs = Mock(enable_email=True, enable_mobile_push=push, stagger_email=quiet)
-    prefs.get_device_tokens.return_value = ["device"] if push else []
-    monkeypatch.setattr(
-        notification_preferences, "get_by_user", Mock(return_value=prefs)
-    )
-    monkeypatch.setattr(
-        service, "_send_push_notification", AsyncMock(return_value={"success": False})
-    )
-    email = AsyncMock()
-    monkeypatch.setattr(service, "_send_email_notification", email)
-    delayed = AsyncMock()
-    monkeypatch.setattr(service_module, "_send_delayed_approval_email", delayed)
-    result = await service.send_notifications(
-        request, workflow, recipient_user_ids=[member]
-    )
-    if quiet and queued:
-        email.assert_not_awaited()
-        assert result["email_delayed"] == {"scheduled": 1, "delay_seconds": 60}
-        assert delayed.call_args.kwargs["user_ids"] == [member]
-    else:
-        email.assert_awaited_once_with(request, workflow, user_ids=[member])
-        delayed.assert_not_called()
+    assert start.await_args.args[3] == [member]

@@ -321,6 +321,22 @@ def read_inbox(
         )
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+    from preloop.models.crud import crud_account, notification_delivery
+
+    if items:
+        keys = [item["id"] for item in items]
+        receipts = notification_delivery.receipts(db, user.account_id, user.id, keys)
+        account = crud_account.get(db, id=user.account_id)
+        unreachable = (
+            notification_delivery.unreachable(db, user.account_id, keys)
+            if (account and account.primary_user_id == user.id)
+            else set()
+        )
+        for item in items:
+            if records := receipts.get(item["id"]):
+                item["delivery"] = records
+            if item["id"] in unreachable and item.get("state") == "waiting":
+                item["unreachable"] = True
     return InboxPage(
         scope=console_preference.scope_key(user, _operator),
         items=items,
@@ -668,6 +684,23 @@ def answer_worker(
         # Recorded only: no prompt or note holds the words, so the row does.
         stored["answer"] = answer
     record(continuation_workers.answer_fingerprint(outcome.id, stored))
+    if receipt.command_id:
+        from preloop.models.crud import notification_delivery
+        from datetime import timezone
+
+        saved = session_supervision.worker_answers(
+            db, str(account_id), item_ids=[item]
+        ).get(item)
+        if saved and saved.note and saved.note.expires_at:
+            notification_delivery.publish(
+                db,
+                current_user.account_id,
+                item,
+                "worker_pickup",
+                phase=f"lost:{outcome.id}:{saved.note.id}",
+                due=saved.note.expires_at.astimezone(timezone.utc).replace(tzinfo=None),
+            )
+            db.commit()
     emit_account_event(
         build_account_event(
             account_id=account_id,

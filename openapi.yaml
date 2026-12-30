@@ -21449,6 +21449,56 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/approval-requests/{request_id}/desktop-delivery:
+    post:
+      tags:
+      - Approval Requests
+      - approval_requests
+      summary: Desktop Delivery
+      description: Authorize a browser alert for the caller and record its local outcome.
+      operationId: desktop_delivery_api_v1_approval_requests__request_id__desktop_delivery_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      - name: action
+        in: query
+        required: true
+        schema:
+          enum:
+          - claim
+          - sent
+          - failed
+          type: string
+          title: Action
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: boolean
+                title: Response Desktop Delivery Api V1 Approval Requests  Request
+                  Id  Desktop Delivery Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/approval-requests/{request_id}:
     get:
       tags:
@@ -26971,6 +27021,49 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NotificationPreferencesResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/notification-preferences/me/test-channel:
+    post:
+      tags:
+      - Notification Preferences
+      summary: Test My Channel
+      description: Send only to the caller. Never return addresses or provider diagnostics.
+      operationId: test_my_channel_api_v1_notification_preferences_me_test_channel_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: channel
+        in: query
+        required: true
+        schema:
+          enum:
+          - email
+          - mobile_push
+          type: string
+          title: Channel
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Test My Channel Api V1 Notification Preferences Me
+                  Test Channel Post
         '422':
           description: Validation Error
           content:
@@ -61269,6 +61362,10 @@ components:
             minimum: 300.0
           - type: 'null'
           title: Approval Window Seconds
+        notification_policy:
+          anyOf:
+          - $ref: '#/components/schemas/NotificationPolicy'
+          - type: 'null'
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -67139,6 +67236,19 @@ components:
         status:
           type: string
           title: Status
+        delivery:
+          items:
+            additionalProperties:
+              anyOf:
+              - type: string
+              - type: 'null'
+            type: object
+          type: array
+          title: Delivery
+        unreachable:
+          type: boolean
+          title: Unreachable
+          default: false
         chat_delivery_status:
           anyOf:
           - type: string
@@ -67834,6 +67944,10 @@ components:
           title: Timeout Decision
           description: Decision when the approval window closes unanswered
           default: decline
+        notification_policy:
+          anyOf:
+          - $ref: '#/components/schemas/NotificationPolicy'
+          - type: 'null'
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -68065,6 +68179,10 @@ components:
           title: Timeout Decision
           description: Decision when the approval window closes unanswered
           default: decline
+        notification_policy:
+          anyOf:
+          - $ref: '#/components/schemas/NotificationPolicy'
+          - type: 'null'
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -68329,6 +68447,10 @@ components:
           title: Timeout Decision
           description: Decision when the approval window closes unanswered
           default: decline
+        notification_policy:
+          anyOf:
+          - $ref: '#/components/schemas/NotificationPolicy'
+          - type: 'null'
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -88599,6 +88721,10 @@ components:
         model.
     FlowNotifications:
       properties:
+        notification_policy:
+          anyOf:
+          - $ref: '#/components/schemas/NotificationPolicy'
+          - type: 'null'
         on_failure:
           $ref: '#/components/schemas/FlowFailureNotifications'
           description: Actions to take when the execution fails or times out.
@@ -99220,6 +99346,34 @@ components:
       - cases
       title: NodeOut
       description: 'The drawer read: node, neighbours page, held requests and cases.'
+    NotificationPolicy:
+      properties:
+        delays:
+          additionalProperties:
+            type: integer
+            maximum: 3600.0
+            minimum: 0.0
+          propertyNames:
+            enum:
+            - email
+            - mobile_push
+            - slack
+            - mattermost
+            - discord
+            - teams
+          type: object
+          title: Delays
+        alerts:
+          additionalProperties:
+            type: boolean
+          type: object
+          maxProperties: 64
+          title: Alerts
+      additionalProperties: false
+      type: object
+      title: NotificationPolicy
+      description: Seconds from admission, with equal offsets meaning simultaneous
+        delivery.
     NotificationPreferencesResponse:
       properties:
         preferred_channel:

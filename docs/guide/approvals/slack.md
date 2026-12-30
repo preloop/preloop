@@ -120,11 +120,12 @@ message shortens or omits arguments. Content such as prompts and file bodies
 stays hidden. Use **Open case** to inspect it or to decide when the full
 request cannot fit in Slack. The message updates when another approver acts.
 
-A route can still send direct messages when your personal switch is off.
-If both routes apply, you get one direct message. A separate channel copy
-is identified in your message when its name is known. With **Quiet duplicate
-alerts** on, queued private messages delay email for one minute even if push
-is unavailable. A decision during that minute skips the email.
+Turning off private alerts stops direct messages even if the route requests
+them. Shared channel posts are separate. If both the route and your personal
+settings request a direct message, you receive one copy per connection.
+With **Quiet duplicate alerts** on, a queued private message normally delays
+email by up to one minute. A short deadline reduces that delay. A decision
+stops pending alerts, and a delivery failure brings them forward.
 
 An administrator can choose **Send test message** for their linked DM, or enter
 a channel ID to test channel delivery. Copy the ID from the bottom of the

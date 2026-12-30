@@ -443,8 +443,16 @@ def normalize_event_type(
                 normalized = "merge_request_reopened"
             elif action == "merge":
                 normalized = "merge_request_merged"
+            # Individual votes are distinct from changes to the MR's
+            # overall approval state. Only "approved" stamps approval time.
+            elif action == "approval":
+                normalized = "merge_request_approval"
+            elif action == "unapproval":
+                normalized = "merge_request_unapproval"
             elif action == "approved":
                 normalized = "merge_request_approved"
+            elif action == "unapproved":
+                normalized = "merge_request_unapproved"
 
         return normalized or raw_event_type
 

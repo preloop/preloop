@@ -320,6 +320,19 @@ class ApprovalWorkflow(Base):
         }
 
     @property
+    def notification_policy(self) -> dict | None:
+        """Overrides for this route, inheriting omitted settings."""
+        return (self.workflow_config or {}).get("notification_policy")
+
+    @notification_policy.setter
+    def notification_policy(self, value: dict | None) -> None:
+        config = dict(self.workflow_config or {})
+        config.pop("notification_policy", None)
+        if value:
+            config["notification_policy"] = value
+        self.workflow_config = config
+
+    @property
     def question_defaults_on_timeout(self) -> Optional[bool]:
         """Whether unanswered questions here may end with their default.
 

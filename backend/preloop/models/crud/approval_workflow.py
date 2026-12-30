@@ -656,11 +656,14 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
 
         # Create the workflow
         close_on_decline = obj_data.pop("close_on_decline", True)
+        policy = obj_data.pop("notification_policy", None)
         question_defaults = obj_data.pop("question_defaults_on_timeout", None)
         if "timeout_decision" in obj_data:
             obj_data["timeout_decision_set"] = True
         db_obj = self.model(**obj_data)
         db_obj.close_on_decline = close_on_decline
+        if policy:
+            db_obj.notification_policy = policy
         if question_defaults is not None:
             db_obj.question_defaults_on_timeout = question_defaults
         db.add(db_obj)

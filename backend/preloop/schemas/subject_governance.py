@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
+from preloop.models.notification_policy import NotificationPolicy
+
 from pydantic import BaseModel, Field
 
 from preloop.route_fields import RouteFields
@@ -171,6 +173,7 @@ class AccountGovernanceDefaults(RouteFields):
     )
     question_window_seconds: int | None = Field(None, strict=True, ge=300, le=2592000)
     approval_window_seconds: int | None = Field(None, strict=True, ge=300, le=2592000)
+    notification_policy: NotificationPolicy | None = None
     question_defaults_on_timeout: Optional[bool] = Field(
         None,
         description=(

@@ -300,10 +300,10 @@ def _send_emails(db: Session, owners: List[Any], message: Dict[str, str]) -> int
         if prefs is not None and not prefs.enable_email:
             continue
         try:
-            send_email(
+            if send_email(
                 owner.email, message["subject"], message["text"], message["html"]
-            )
-            sent += 1
+            ):
+                sent += 1
         except Exception:  # noqa: BLE001 - one bad address must not stop the rest
             logger.warning("Flow failure alert email failed")
     return sent
@@ -350,18 +350,21 @@ def deliver_failure_alert(
     except Exception:  # noqa: BLE001 - never let recipient lookup raise
         logger.warning("Flow failure alert recipient lookup failed")
         return result
-    result["recipients"] = len(owners)
+    from preloop.services.notification_dispatch import inform
+    from preloop.models.crud.notification_delivery import failure_item
 
-    try:
-        if not skip_email:
-            result["email"] = _send_emails(db, owners, message)
-    except Exception:  # noqa: BLE001 - one channel must not stop the others
-        logger.warning("Flow failure alert email channel failed")
     newest = next(iter(streak.execution_ids), "")
-    try:
-        result["push"] = send_push_to_owners(
+    result = inform(
+        db,
+        flow.account_id,
+        failure_item(db, flow.account_id, flow.id, newest),
+        "failure",
+        owners,
+        phase=str(newest),
+        email=None if skip_email else lambda user: _send_emails(db, [user], message),
+        push=lambda user: send_push_to_owners(
             db,
-            owners,
+            [user],
             title=message["subject"],
             body=message["text"],
             data={
@@ -373,9 +376,9 @@ def deliver_failure_alert(
             },
             thread_id="flow-failures",
             preference="notify_flow_failures",
-        )
-    except Exception:  # noqa: BLE001 - never let a transport raise
-        logger.warning("Flow failure alert push channel failed")
+        ),
+    )
+    db.commit()
     return result
 
 
@@ -476,16 +479,20 @@ def _alert_allowance_used(
         status="success",
         details={"period": period, "execution_id": run_id},
     )
-    emails = pushes = 0
-    try:
-        if not skip_email:
-            emails = _send_emails(db, owners, message)
-    except Exception:  # noqa: BLE001 - one channel must not stop the others
-        logger.warning("Flow allowance email channel failed")
-    try:
-        pushes = send_push_to_owners(
+    from preloop.services.notification_dispatch import inform
+    from preloop.models.crud.notification_delivery import failure_item
+
+    result = inform(
+        db,
+        flow.account_id,
+        failure_item(db, flow.account_id, flow.id, run_id),
+        "failure",
+        owners,
+        phase=str(run_id),
+        email=None if skip_email else lambda user: _send_emails(db, [user], message),
+        push=lambda user: send_push_to_owners(
             db,
-            owners,
+            [user],
             title=message["subject"],
             body=scrub_secrets(detail) or detail,
             data={
@@ -497,9 +504,10 @@ def _alert_allowance_used(
             },
             thread_id="flow-failures",
             preference="notify_flow_failures",
-        )
-    except Exception:  # noqa: BLE001 - never let a transport raise
-        logger.warning("Flow allowance push channel failed")
+        ),
+    )
+    db.commit()
+    emails, pushes = result["email"], result["push"]
     return FailureAlertOutcome(
         alerted=True,
         recipients=len(owners),

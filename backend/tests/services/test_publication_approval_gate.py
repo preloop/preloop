@@ -17,8 +17,14 @@ from sqlalchemy.orm import Session
 
 os.environ["PRELOOP_DISABLE_TELEMETRY"] = "true"
 
-from preloop.models import models
-from preloop.models.crud import crud_flow, crud_flow_execution
+from preloop.models import models, schemas
+from preloop.models.crud import (
+    crud_approval_request,
+    crud_approval_workflow,
+    crud_flow,
+    crud_flow_execution,
+    crud_tool_configuration,
+)
 from preloop.models.crud.flow_runner import crud_flow_runner
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
@@ -76,43 +82,43 @@ def _store_approval(
     expires_at: datetime | None = None,
     auto_approved_reason: str | None = None,
 ) -> models.ApprovalRequest:
-    workflow = models.ApprovalWorkflow(
-        account_id=user.account_id, name=f"publication-gate-{uuid4()}"
+    """Store a synthetic decision using the approval service's naive UTC convention."""
+    account_id = str(user.account_id)
+    workflow = crud_approval_workflow.create(
+        db, account_id=account_id, obj_in={"name": f"publication-gate-{uuid4()}"}
     )
-    # One account-wide configuration per tool (NULLS NOT DISTINCT scope).
-    tool = (
-        db.query(models.ToolConfiguration)
-        .filter_by(
-            account_id=user.account_id,
-            tool_name="isolated_publication",
-            tool_source="builtin",
-        )
-        .first()
-    ) or models.ToolConfiguration(
-        account_id=user.account_id,
-        tool_name="isolated_publication",
-        tool_source="builtin",
+    tool = crud_tool_configuration.get_by_tool_name_and_source(
+        db, account_id, "isolated_publication", "builtin"
+    ) or crud_tool_configuration.create(
+        db,
+        config_in=schemas.ToolConfigurationCreate(
+            account_id=account_id, tool_name="isolated_publication"
+        ),
     )
-    db.add_all([workflow, tool])
-    db.flush()
-    row = models.ApprovalRequest(
-        account_id=user.account_id,
-        tool_configuration_id=tool.id,
-        approval_workflow_id=workflow.id,
-        execution_id=str(execution_id),
-        tool_name="isolated_publication",
-        tool_args={
-            "action": "isolated_publication",
-            "candidates": candidates,
+    # PostgreSQL casts aware inputs to session-local time for these naive columns.
+    if expires_at is not None and expires_at.tzinfo is not None:
+        expires_at = expires_at.astimezone(timezone.utc).replace(tzinfo=None)
+    requested_at = (
+        expires_at - timedelta(minutes=10)
+        if expires_at is not None
+        else datetime.now(timezone.utc).replace(tzinfo=None)
+    )
+    return crud_approval_request.create(
+        db,
+        obj_in={
+            "account_id": user.account_id,
+            "tool_configuration_id": tool.id,
+            "approval_workflow_id": workflow.id,
+            "execution_id": str(execution_id),
+            "tool_name": "isolated_publication",
+            "tool_args": {"action": "isolated_publication", "candidates": candidates},
+            "status": status,
+            "decided_by_ai": decided_by_ai,
+            "auto_approved_reason": auto_approved_reason,
+            "requested_at": requested_at,
+            "expires_at": expires_at,
         },
-        status=status,
-        decided_by_ai=decided_by_ai,
-        auto_approved_reason=auto_approved_reason,
-        expires_at=expires_at,
     )
-    db.add(row)
-    db.commit()
-    return row
 
 
 def _private_case(
@@ -357,24 +363,29 @@ async def test_private_swapped_pairs_never_mint(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("decided_by_ai", [False, True], ids=["expired", "ai"])
 async def test_private_expired_and_ai_approvals_never_mint(
-    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    decided_by_ai: bool,
 ) -> None:
+    """Reject expired human decisions and unexpired AI decisions independently."""
     case = _private_case(db_session, test_user, monkeypatch, publication_approval=True)
-    _store_approval(
+    expires_at = datetime.now(timezone.utc) + timedelta(
+        minutes=1 if decided_by_ai else -1
+    )
+    approval = _store_approval(
         db_session,
         test_user,
         case.execution.id,
         [_candidate(case.policy.repository_url, MANIFEST["head_sha"])],
-        expires_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+        expires_at=expires_at.astimezone(timezone(timedelta(hours=3))),
+        decided_by_ai=decided_by_ai,
     )
-    _store_approval(
-        db_session,
-        test_user,
-        case.execution.id,
-        [_candidate(case.policy.repository_url, MANIFEST["head_sha"])],
-        decided_by_ai=True,
-    )
+    expected = expires_at.replace(tzinfo=None)
+    assert approval.requested_at == expected - timedelta(minutes=10)
+    assert approval.expires_at == expected
     verified = await _verified(case)
     with pytest.raises(PublicationError, match="human platform approval"):
         await case.controller.handle(verified)
@@ -404,15 +415,23 @@ async def test_private_empty_or_whitespace_auto_approved_reason_never_mints(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("with_expiry", [False, True])
 async def test_private_matching_candidate_approval_mints_write_lease(
-    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    with_expiry: bool,
 ) -> None:
+    """Allow a matching human decision with a future or absent deadline."""
     case = _private_case(db_session, test_user, monkeypatch, publication_approval=True)
     _store_approval(
         db_session,
         test_user,
         case.execution.id,
         [_candidate(case.policy.repository_url, MANIFEST["head_sha"])],
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5)
+        if with_expiry
+        else None,
     )
     verified = await _verified(case)
     reply = await case.controller.handle(verified)

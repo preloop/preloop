@@ -1,3 +1,4 @@
+import { notificationReceipts } from '../../components/notification-receipts';
 import { pageFrameStyles } from '../../styles/page-frame';
 import { disclose, motionSettled } from '../../console-motion';
 import '../../components/browser-alerts';
@@ -780,6 +781,14 @@ export class InboxView extends LitElement {
     policyReviewStyles,
     reducedMotionStyles,
     css`
+      .delivery {
+        margin-block: var(--sl-spacing-medium);
+        font-size: var(--console-text-meta, 13px);
+      }
+      .delivery strong {
+        color: var(--sl-color-warning-600);
+      }
+
       :host {
         display: block;
       }
@@ -4268,7 +4277,7 @@ export class InboxView extends LitElement {
           @click=${() => this.toggle(row)}
         ></sl-icon>
       </div>
-      ${disclose(open, () => html`<div class=${this.selecting ? 'body picking' : 'body'} id=${bodyId} ?inert=${this.dismissing.has(row.id)}>${this.renderBody(row)}</div>`)}
+      ${disclose(open, () => html`<div class=${this.selecting ? 'body picking' : 'body'} id=${bodyId} ?inert=${this.dismissing.has(row.id)}>${this.renderBody(row)}${notificationReceipts(row)}</div>`)}
     </article>`;
   }
 

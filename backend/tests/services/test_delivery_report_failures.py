@@ -337,7 +337,7 @@ async def test_report_failure_streak_keeps_push_and_skips_only_email() -> None:
 
     orchestrator = object.__new__(FlowExecutionOrchestrator)
     orchestrator.flow = SimpleNamespace(
-        id=uuid4(), agent_config={"report_kind": "delivery_report"}
+        id=uuid4(), account_id=uuid4(), agent_config={"report_kind": "delivery_report"}
     )
     orchestrator.execution_log = failed_execution()
     with patch(
