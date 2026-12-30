@@ -101,6 +101,13 @@ def test_activity(
         "failed_runs",
         "sessions",
     }
+    bars = lean["details"]["histogram"]
+    assert 0 in bars["sessions"] and None in bars["sessions"]
+    assert all(
+        sessions == 0
+        for calls, sessions in zip(bars["calls"], bars["sessions"], strict=True)
+        if calls
+    )
     assert lean["items"] == data["items"][:1]
     # The presentation option does not change membership or invalidate cursors.
     assert client.get(path, params={"cursor": lean["next_cursor"]}).status_code == 200

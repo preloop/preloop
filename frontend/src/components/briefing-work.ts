@@ -182,10 +182,6 @@ const listStyles = css`
   .evidence .meta {
     flex-basis: 100%;
   }
-  pulse-histogram {
-    display: block;
-    margin-bottom: var(--sl-spacing-small);
-  }
   @media (max-width: 767px) {
     .item {
       grid-template-columns: minmax(0, 1fr) auto;
@@ -601,9 +597,6 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
       .bar {
         margin-bottom: var(--sl-spacing-medium);
       }
-      pulse-histogram {
-        margin-bottom: var(--sl-spacing-large);
-      }
       h3 {
         margin: var(--sl-spacing-medium) 0 var(--sl-spacing-x-small);
         font-size: var(--console-text-meta);
@@ -977,7 +970,10 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
       } else if (this.filter === 'work')
         series.push({ name: 'Work', values: histogram.work });
       else {
-        if (counts?.calls || (!this.filtering && tool))
+        if (
+          (!this.kind || this.kind === 'tool') &&
+          (counts?.calls || (!this.filtering && tool))
+        )
           series.push(
             ...failureLanes('Tool calls', histogram.calls, histogram.errors)
           );

@@ -1011,7 +1011,9 @@ def _call_chart(read: Read) -> Result | None:
                 .group_by(bucket)
             ).all()
         )
-        histogram["sessions"] = [sessions.get(t) for t in window.starts]
+        histogram["sessions"] = [
+            sessions.get(t, 0 if t in by_time else None) for t in window.starts
+        ]
     # The first paint must not say "0 errors" while runs are failing.
     failed = _failed_runs(read)
     counts["failed_runs"] = sum(failed.values())

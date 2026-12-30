@@ -221,6 +221,46 @@ describe('Home Activity and Delivery bodies', () => {
     ).to.be.at.most(21.1);
   });
 
+  it('omits tool lanes when the selection is sessions even with an account tool plane', async () => {
+    fetch.callsFake(async () =>
+      json(
+        activity([], {
+          details: {
+            counts: { calls: 0, errors: 0, work: 0, total: 3 },
+            histogram: {
+              calls: [0, 0],
+              errors: [0, 0],
+              work: [0, 0],
+              sessions: [1, 2],
+              total: [1, 2],
+            },
+          },
+        })
+      )
+    );
+    const gateway = {
+      ...base,
+      details: { planes: { tool: { requests: 14, failed: 1 } } },
+    };
+    const el = await fixture<BriefingActivity>(
+      html`<briefing-activity
+        .data=${activity([])}
+        .gateway=${gateway}
+      ></briefing-activity>`
+    );
+    const root = el.shadowRoot!;
+    const kind = root.querySelector<HTMLSelectElement>('[aria-label=Kind]')!;
+    kind.value = 'session';
+    kind.dispatchEvent(new Event('change'));
+    await waitUntil(() =>
+      root.querySelector('figure title')?.textContent?.includes('Sessions 1')
+    );
+    expect(root.querySelectorAll('figure svg')).to.have.length(1);
+    expect(root.querySelector('figure')!.textContent).not.to.contain(
+      'Tool call'
+    );
+  });
+
   const leanActivity = () =>
     activity([item({})], {
       details: {
