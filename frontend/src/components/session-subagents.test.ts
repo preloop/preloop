@@ -177,7 +177,7 @@ describe('session-subagents', () => {
       expect(details.textContent).to.include(label);
     const old = await fixture(
       html`<div>
-        ${sessionFacts(row('c', 'Old', { source: 'codex' }), undefined, false)}
+        ${sessionFacts({ ...row('c', 'Old', { source: 'codex' }), control: null } as unknown as SessionRow, undefined, false)}
       </div>`
     );
     expect(old.textContent).to.include('Not reported');

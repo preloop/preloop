@@ -1022,7 +1022,7 @@ describe('session-case-view', () => {
     expect(visible('h1')).to.equal(true);
     expect(visible('.facts sl-badge')).to.equal(true);
     expect(visible('.condensed-fact')).to.equal(true);
-    expect(root.querySelector('.condensed-fact')!.textContent).to.equal(
+    expect(root.querySelector('.condensed-fact')!.textContent?.trim()).to.equal(
       'You · workstation'
     );
     expect(visible('.details-toggle')).to.equal(true);

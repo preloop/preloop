@@ -57,17 +57,17 @@ export function sessionFacts(
         : 'Machine',
       row.same_machine_as_parent ? null : row.machine || 'Not reported',
     ],
-    ['Queued prompts', c.queued_prompts],
+    ['Queued prompts', c?.queued_prompts],
     [
       'Delivery',
-      c.delivery === 'queue'
+      c?.delivery === 'queue'
         ? 'Can queue'
-        : c.delivery === 'send'
+        : c?.delivery === 'send'
           ? 'Can continue'
           : 'Read only',
     ],
-    ['Offline', offlineReasonText(c.offline_reason)],
-    ['Turns remaining', c.remaining_turns],
+    ['Offline', offlineReasonText(c?.offline_reason)],
+    ['Turns remaining', c?.remaining_turns],
     ['Source', row.source.replace(/_/g, ' ')],
     ['Workspace', more?.terminal_location?.workspace_label],
     ['Directory', more?.cwd],
