@@ -17,6 +17,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import aggregate_order_by, array
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import aliased
 
 from preloop.models.crud.model_alias import usage_alias
 from preloop.models.crud.member_display import member_label
@@ -39,7 +40,6 @@ from preloop.models.crud.console_briefing import Read, Result, StalePageError
 from preloop.models.crud.managed_agent import crud_managed_agent
 from preloop.models.crud.spend_visibility import (
     _direct,
-    ordinary_usage,
     ordinary_sessions,
     report_sessions,
 )
@@ -263,8 +263,37 @@ def _usage(read: Read, tab: str, selected: Any = None) -> Any:
     if tab == "flows":
         # The list names every flow this person can see. Their own work scope
         # decides whose figures stand beside the names, as on the Flows page.
-        scope = and_(scope, U.flow_id.in_(select(F.id).where(read.flows())))
-        query = query.where(scope, ordinary_usage(read.account, scope))
+        # Join on the page's text identity so PostgreSQL cannot use the
+        # all-age flow UUID index to supply merge ordering.
+        flows = select(F.id.cast(String)).where(read.flows())
+        if selected is not None:
+            flows = flows.where(F.id.cast(String).in_(select(selected.c.id)))
+        # Keep every input to the direct verdict. Repeated receipts on the
+        # same links can be priced together before checking visibility.
+        links = (
+            U.flow_id,
+            U.runtime_session_id,
+            U.api_key_id,
+            U.flow_execution_id,
+            U.runtime_principal_type,
+            U.runtime_principal_id,
+        )
+        grouped = (
+            query.where(U.flow_id.cast(String).in_(flows))
+            .add_columns(*links, *_metrics())
+            .group_by(*links)
+            .offset(0)  # Keep direct checks above the aggregate.
+            .subquery()
+        )
+        link = aliased(U, grouped)
+        groups = (
+            select(grouped, grouped.c.flow_id.cast(String).label("key"))
+            .where(
+                or_(link.runtime_session_id.is_not(None), _direct(read.account, link))
+            )
+            .cte()
+        )
+        return _session_totals(read, groups, include_model=False)
     if tab == "agents" and selected is None:
         # Linked receipts have already passed the same direct checks as
         # part of their session's all-age history. Only unlinked rows need
@@ -279,12 +308,10 @@ def _usage(read: Read, tab: str, selected: Any = None) -> Any:
                 else_=U.runtime_session_id.in_(approved),
             )
         )
-    identity: Any = U.flow_id.cast(String)
+    # Only registered UUIDs can join a Models directory row.
+    identity: Any = U.ai_model_id.cast(String)
     if tab == "models":
-        identity = func.coalesce(
-            U.ai_model_id.cast(String),
-            "alias-" + func.md5(usage_alias(read.db, read.account)),
-        )
+        query = query.where(U.ai_model_id.is_not(None))
     if tab in ("people", "agents"):
         # A missing principal falls back to the lowest account-local agent
         # id for the session, chosen before applying viewer permissions.
@@ -368,12 +395,16 @@ def _metrics() -> tuple[Any, ...]:
 
 
 def _agent_totals(read: Read, query: Any, keys: Any) -> Any:
-    """Collapse receipts by typed principal and session before authorization."""
-    source = (U.runtime_principal_id, U.runtime_principal_type, U.runtime_session_id)
-    query = query.add_columns(*source, *_metrics()).where(
-        case(
-            (U.runtime_session_id.is_(None), _direct(read.account, U)),
-            else_=True,
+    """Price only receipts matching a typed identity on the visible page."""
+    key = keys.c.id.cast(String)
+    query = (
+        query.join(keys, _matches_agent(keys, U))
+        .add_columns(key.label("key"), U.runtime_session_id, *_metrics())
+        .where(
+            case(
+                (U.runtime_session_id.is_(None), _direct(read.account, U)),
+                else_=True,
+            )
         )
     )
     if "models" in read.rights:
@@ -388,13 +419,12 @@ def _agent_totals(read: Read, query: Any, keys: Any) -> Any:
             ]
         ).collate("C")
         query = query.add_columns(func.max(latest).label("latest"))
-    grouped = query.group_by(*source).subquery()
-    # Restrict the ancestry check to visible agents represented on this page.
-    groups = (
-        select(grouped, keys.c.id.cast(String).label("key"))
-        .join(keys, _matches_agent(keys, grouped.c))
-        .cte()
-    )
+    groups = query.group_by(key, U.runtime_session_id).cte()
+    return _session_totals(read, groups, include_model="models" in read.rights)
+
+
+def _session_totals(read: Read, groups: Any, *, include_model: bool) -> Any:
+    """Check all-age links once per session, including ancestor vetoes."""
     g = groups.c
     sessions = select(g.runtime_session_id).where(g.runtime_session_id.is_not(None))
     visible = ordinary_sessions(read.account, sessions, report=True, scope_history=True)
@@ -406,16 +436,19 @@ def _agent_totals(read: Read, query: Any, keys: Any) -> Any:
         func.sum(g.unpriced).cast(BigInteger).label("unpriced"),
         func.sum(g.covered).cast(BigInteger).label("covered"),
     ).where(or_(g.runtime_session_id.is_(None), g.runtime_session_id.in_(visible)))
-    if "models" in read.rights:
+    if include_model:
         result = result.add_columns(func.max(g.latest)[3].label("model"))
     return result.group_by(g.key).subquery()
 
 
-def _rows(read: Read, tab: str, selected: Any = None) -> Any:
+def _rows(
+    read: Read, tab: str, selected: Any = None, *, defer_usage: bool = False
+) -> Any:
     obj = selected if selected is not None else _base(read, tab).subquery()
     query = select(obj)
     if (
-        tab in ("agents", "models", "flows", "people")
+        not defer_usage
+        and tab in ("agents", "models", "flows", "people")
         and "cost" in read.rights
         and (tab != "people" or "agents" in read.rights)
     ):
@@ -423,7 +456,7 @@ def _rows(read: Read, tab: str, selected: Any = None) -> Any:
         query = query.outerjoin(usage, obj.c.id == usage.c.key).add_columns(
             *(col for col in usage.c if col.key != "key")
         )
-    if tab == "flows":
+    if tab == "flows" and selected is None:
         run: Any = models.FlowExecution
         recent = (
             select(
@@ -565,8 +598,11 @@ def page(read: Read, tab: str, sort: str | None, direction: str | None) -> Resul
     direction = direction or ("asc" if sort == "name" else "desc")
     # For an identity sort the visible page is known before aggregating
     # receipts. Keep the lookahead and page in one database snapshot.
-    page_first = tab == "agents" and sort == "last-active" and "cost" in read.rights
-    data = _base(read, tab).subquery() if page_first else _rows(read, tab)
+    page_first = "cost" in read.rights and (
+        (tab == "agents" and sort in ("last-active", "name"))
+        or (tab == "flows" and sort != "spend")
+    )
+    data = _rows(read, tab, defer_usage=page_first)
     col = data.c[sort.replace("-", "_")]
     asc = direction == "asc"
     query = select(data).order_by(
@@ -586,7 +622,7 @@ def page(read: Read, tab: str, sort: str | None, direction: str | None) -> Resul
     if page_first:
         selected = query.cte()
         data = _rows(read, tab, selected)
-        col = data.c.last_active
+        col = data.c[sort.replace("-", "_")]
         query = select(data).order_by(
             (col.asc() if asc else col.desc()).nulls_last(), data.c.id
         )
