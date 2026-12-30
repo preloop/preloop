@@ -1135,7 +1135,7 @@ async def test_add_comment_threaded_reply_gitlab(db_session: Session, test_user:
         mock_get_tracker.return_value = mock_tracker
 
         response = await mcp.add_comment(
-            target="group/project#5",
+            target="group/project!5",
             comment="Thanks for the feedback",
             in_reply_to="discussion-123",
         )
