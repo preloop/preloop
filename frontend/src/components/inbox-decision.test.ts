@@ -98,6 +98,27 @@ describe('inbox-decision', () => {
       html`<inbox-decision .row=${value}></inbox-decision>`
     );
 
+  it('summarises the entire batch beside the decision', async () => {
+    const args = {
+      body: {
+        memo: 'Adjustment '.repeat(60),
+        currency: 'USD',
+        items: [32, 45, 91, 120, 840, 180, 90, 4200].map((amount) => ({
+          amount,
+        })),
+      },
+    };
+    expect(requestLine(row({ arguments: args }))).to.include('Total 5598 USD');
+    const card = await mount(
+      row({ arguments: { command: 'review', ...args } })
+    );
+    const line = card.shadowRoot!.querySelector('[data-batch]')?.textContent;
+    expect(line)
+      .to.include('Total 5598 USD')
+      .and.include('Highest 4200 USD')
+      .and.include('32 USD');
+  });
+
   it('excludes internal keys from the facts and consequence without losing arguments', async () => {
     const args = {
       _preloop_source: 'internal',

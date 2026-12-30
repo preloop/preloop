@@ -566,3 +566,96 @@ def test_slack_separate_requester() -> None:
     assert message["text"].splitlines()[1] == (
         "Asked by Example client, signed in as Member A"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "delivery"), DELIVERIES)
+async def test_batch_summary_before_argument_preview(
+    provider: str, delivery: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Summarize permitted amounts without recovering withheld message content."""
+    message = await render(
+        provider,
+        delivery,
+        {
+            "tool_name": "refund",
+            "tool_args": {
+                "currency": "USD",
+                "items": [
+                    {"amount": amount, "memo": "Adjustment " * 40}
+                    for amount in [32, 45, 91, 120, 840, 180, 90, 4200]
+                ],
+                "body": {"items": [{"amount": 9999}]},
+            },
+        },
+        monkeypatch,
+    )
+    visible = body(provider, delivery, message)
+    assert "8 items" in visible
+    assert "Total 5598 USD" in visible
+    assert "Highest 4200 USD" in visible
+    for amount in [32, 45, 91, 120, 840, 180, 90, 4200]:
+        assert f"{amount} USD" in visible
+    assert "9999" not in visible
+
+
+def test_chat_batch_amounts() -> None:
+    """Keep decimal precision, field identity, extrema and omission counts."""
+    from preloop.services.chat_approval_context import approval_context
+
+    def summary(items: list[dict[str, Any]]) -> str:
+        _, rows = approval_context(
+            tool_name="refund", tool_args={"currency": "USD", "items": items}
+        )
+        return dict(rows)["Batch amounts"]
+
+    items = [{"amount_minor": i} for i in range(1, 32)]
+    line = summary(items[:30])
+    assert "amount_minor" in line and "Total 465 USD" in line
+    assert "not listed" not in line
+    line = summary(items)
+    assert "Total 496 USD" in line and "Highest 31 USD" in line
+    assert "Lowest 1 USD" in line and "1 distinct amount not listed" in line
+    line = summary([{"amount": 0.1}, {"amount": "0.10"}, {"amount": 0.2}])
+    assert "2 × 0.10 USD" in line and "Total 0.40 USD" in line
+    for other in ({"amount": 40, "currency": "EUR"}, {"amount_minor": 40}):
+        assert "Total" not in summary([{"amount": 5}, other])
+    line = summary(
+        [
+            {"amount": 45, "currency": "USD", "unit": "cents"},
+            {"amount": 45, "currency": "USD", "unit": "dollars"},
+        ]
+    )
+    assert "cents" in line and "dollars" in line and "Total" not in line
+    line = summary([{"amount": 5}, {"amount": "[REDACTED:number]"}, {}])
+    assert "2 items have no readable amount" in line and "Total" not in line
+
+
+def test_no_chat_batch_from_withheld_arguments() -> None:
+    """Only content allowed on the channel can feed the amount summary."""
+    from preloop.services.chat_approval_context import approval_context
+
+    for context in ({"reference_only": True}, {"tool_args_redacted": True}):
+        _, rows = approval_context(
+            tool_name="refund",
+            rule_context=context,
+            tool_args={"items": [{"amount": 45}], "Batch amounts": "untrusted"},
+        )
+        assert "Batch amounts" not in dict(rows)
+
+
+def test_chat_batch_uses_whole_labels_within_budget() -> None:
+    """Preserve both ends of a long list and count every omitted value."""
+    from preloop.services.approval_batches import chat_batch_summary
+
+    items = [{"amount": str(i) + "0" * 40} for i in range(1, 31)]
+    line = chat_batch_summary({"currency": "USD", "items": items})
+    assert len(line) <= 1000
+    assert "Total " in line and "Highest " in line and "Lowest " in line
+    labels = [
+        part
+        for part in line.split(" · ")
+        if part[:1].isdigit() and part.endswith(" USD")
+    ]
+    assert f"{30 - len(labels)} distinct amounts not listed" in line
+    assert labels[-1] == items[0]["amount"] + " USD"

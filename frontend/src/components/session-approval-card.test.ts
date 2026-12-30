@@ -50,6 +50,24 @@ describe('inline session decisions', () => {
       ></session-approval-card>`
     );
   }
+  it('summarises the entire batch beside the decision', async () => {
+    const args = {
+      body: {
+        memo: 'Adjustment '.repeat(60),
+        currency: 'USD',
+        items: [32, 45, 91, 120, 840, 180, 90, 4200].map((amount) => ({
+          amount,
+        })),
+      },
+    };
+    const card = await mount(request({ tool_args: args }));
+    const line = card.shadowRoot!.querySelector('[data-batch]')?.textContent;
+    expect(line)
+      .to.include('Total 5598 USD')
+      .and.include('Highest 4200 USD')
+      .and.include('32 USD');
+  });
+
   it('shows what an approver changed before it approves that version', async () => {
     const el = await mount(
       request({

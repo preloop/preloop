@@ -1,3 +1,5 @@
+import { batchLines } from '../utils/approval-batches';
+import { approvalTarget } from '../utils/approval-question';
 import { visibleText } from '../utils/visible-text';
 import { callLabel } from '../utils/tool-label';
 import { consoleHref } from '../console-route-aliases';
@@ -354,6 +356,14 @@ export class SessionApprovalCard extends LitElement {
       </article>`;
     }
     const command = commandOf(r.tool_args);
+    const args = visibleApprovalArguments(r.tool_args);
+    const batches =
+      r.is_question ||
+      r.rule_context?.reference_only ||
+      r.rule_context?.runner_flow ||
+      approvalTarget(r)
+        ? []
+        : batchLines(args);
     return html`<article
       aria-label=${`Approval for ${callLabel(r)}`}
       tabindex=${keyboardChoices ? '0' : nothing}
@@ -401,10 +411,11 @@ export class SessionApprovalCard extends LitElement {
         <summary>Arguments</summary>
         <approval-request-content
           outline
-          .args=${visibleApprovalArguments(r.tool_args ?? {})}
+          .args=${args}
           .inspection=${argumentInspection(r.rule_context)}
         ></approval-request-content>
       </details>
+      ${batches.map((line) => html`<p data-batch>${line}</p>`)}
       ${
         enabled
           ? html` ${
