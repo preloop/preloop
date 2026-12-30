@@ -17,6 +17,7 @@ from preloop.models.crud import (
     crud_review_publication_receipt,
 )
 from preloop.models.models import Organization, Project, Tracker
+from preloop.models.models.user import User
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
 
@@ -676,3 +677,44 @@ def test_prior_approval_ignores_newer_reviews_from_other_flows(
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_bitbucket_retry_after_denied_approval(
+    db_session: Session, test_user: User
+) -> None:
+    """Retry only the denied verdict and record only the successful approval."""
+    import json
+
+    import httpx
+
+    from tests.endpoints.test_mcp_bitbucket import FakeBitbucket, client_for
+
+    _project(db_session, test_user, tracker_type="bitbucket")
+    execution_id = _execution(db_session, test_user)
+    approve = ("POST", "/approve")
+    fake = FakeBitbucket({approve: httpx.Response(403, json={"error": {}})})
+    original = {"review_action": "approve", "review_body": "Looks good."}
+    with pytest.raises(HTTPException) as denied:
+        await _call(db_session, test_user, client_for(fake), execution_id, **original)
+    assert denied.value.status_code == 502
+    assert "403" in denied.value.detail
+    assert not _receipts(db_session, test_user, execution_id)
+
+    # Without recovery instructions a caller would repeat the full request.
+    detail, _, retry = denied.value.detail.partition("Retry fields: ")
+    fake.overrides.clear()
+    result = await _call(
+        db_session,
+        test_user,
+        client_for(fake),
+        execution_id,
+        **(json.loads(retry) if retry else original),
+    )
+    assert fake.calls() == [("POST", "/comments"), approve, approve]
+    assert "summary comment 101" in detail
+    assert "approve was not confirmed" in detail
+    assert result.status == "updated"
+    [receipt] = _receipts(db_session, test_user, execution_id)
+    assert receipt.review_action == "approve"
+    assert receipt.provider_review_id is None

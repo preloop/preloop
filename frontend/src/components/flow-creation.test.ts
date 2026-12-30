@@ -48,6 +48,19 @@ const trackerPreset = {
   ...preset,
   id: 'triage',
   name: 'Triage',
+  agent_config: {
+    sandbox_type: 'exec',
+    enable_auto_lint: false,
+    dispatch: {
+      enabled: false,
+      label: 'agent-ready',
+      policy: {
+        readiness: ['readiness:ready'],
+        risk: ['risk:low'],
+        complexity: ['complexity:low', 'complexity:medium'],
+      },
+    },
+  },
   trigger_event_source: null,
   trigger_event_types: ['issue_opened'],
   schedule_config: null,
@@ -595,6 +608,7 @@ describe('New flow', () => {
       '[data-field=disable-session-summaries]'
     ) as HTMLInputElement;
     expect(summaries.checked).true;
+    expect(q(form, '[data-field=triage-dispatch]')).not.to.exist;
     expect(q(form, '[data-field=require-zdr]')).to.exist;
     expect(drafts).empty;
     expect(writes).empty;
@@ -646,6 +660,36 @@ describe('New flow', () => {
     expect(urls.some((url) => url.pathname.includes('/review-setup/'))).false;
     expect(writes).empty;
   });
+  it('opts into triage dispatch before preview and creates the reviewed policy', async () => {
+    const wizard = await start(
+      '?preset_id=triage&trackerId=gitlab&project=repo'
+    );
+    const form = await editor(wizard);
+    const toggle = q(form, '[data-field=triage-dispatch]') as HTMLInputElement;
+    expect(toggle).to.exist;
+    expect(toggle.checked).false;
+    const help = toggle.parentElement!.textContent!;
+    for (const term of [
+      'agent-ready',
+      'Automated Issue Implementation',
+      ...Object.values(trackerPreset.agent_config.dispatch.policy).flat(),
+    ]) {
+      expect(help).contains(term);
+    }
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('sl-change'));
+    await review(wizard);
+    const config = trackerPreset.agent_config;
+    expect(config.dispatch.enabled).false;
+    expect(drafts[0].agent_config).deep.equal({
+      ...config,
+      dispatch: { ...config.dispatch, enabled: true },
+    });
+    next(wizard);
+    await waitUntil(() => writes.length === 1);
+    expect(writes[0].flow).deep.equal(drafts[0]);
+  });
+
   it('does not preselect repositories and returns from Connect with the same edited draft', async () => {
     const wizard = await start('?preset_id=triage');
     const form = await editor(wizard);

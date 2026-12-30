@@ -70,6 +70,9 @@ def submit(
         .returning(row)
     )
     assert created is not None
+    from .notification_delivery import publish
+
+    publish(db, user.account_id, f"server-request:{created.id}", "connection")
     return created, True
 
 

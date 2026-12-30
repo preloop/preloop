@@ -25,8 +25,6 @@ from .base import BaseTracker
 from .utils import (
     request_failure,
     is_not_found_error,
-    is_authentication_error,
-    is_conflict_error,
     async_retry,
     HTTP_STATUS_UNAUTHORIZED,
     HTTP_STATUS_NOT_FOUND,
@@ -943,11 +941,15 @@ class GitLabTracker(BaseTracker):
         return issue_list_with_comments
 
     async def register_project_webhook(
-        self, db: Session, project: Project, webhook_url: str, secret: str
+        self,
+        db: Session,
+        project: Project,
+        webhook_url: str,
+        secret: str,
+        *,
+        repair_existing: bool = True,
     ) -> bool:
-        """
-        Register a webhook for the given GitLab project.
-        """
+        """Register a project webhook, reserving event repairs for explicit checks."""
         hook_attrs = {
             "url": webhook_url,
             "token": secret,
@@ -962,25 +964,32 @@ class GitLabTracker(BaseTracker):
         }
 
         try:
-            gitlab_project = await self._make_request(
+            gitlab_project = await self._make_request_no_retry(
                 self.gl.projects.get, project.identifier
             )
-            existing_hooks = await self._make_request(
+            existing_hooks = await self._make_request_no_retry(
                 gitlab_project.hooks.list, all=True
             )
             for h in existing_hooks:
                 if h.url == webhook_url:
-                    if any(
+                    if repair_existing and any(
                         getattr(h, key, None) is False
                         for key in hook_attrs
                         if key.endswith("_events")
                     ):
-                        await self._make_request(
+                        await self._make_request_no_retry(
                             gitlab_project.hooks.update, h.id, hook_attrs
                         )
                     return True
 
-            hook = await self._make_request(gitlab_project.hooks.create, hook_attrs)
+            try:
+                hook = await self._make_request_no_retry(
+                    gitlab_project.hooks.create, hook_attrs
+                )
+            except TrackerResponseError as exc:
+                if exc.status_code == HTTP_STATUS_CONFLICT:
+                    return True
+                raise
             crud_webhook.create(
                 db,
                 obj_in={
@@ -1001,14 +1010,10 @@ class GitLabTracker(BaseTracker):
             )
             return True
         except TrackerResponseError as e:
-            if str(HTTP_STATUS_CONFLICT) in str(e):  # Conflict
-                logger.warning(
-                    "GitLab project webhook already exists: project_id=%s",
-                    project.identifier,
-                )
-                return True
             logger.error(
-                f"Failed to create project webhook for GitLab project '{project.identifier}': {type(e).__name__}"
+                "GitLab webhook registration failed for project %s (HTTP %s)",
+                project.identifier,
+                e.status_code,
             )
             return False
         except Exception as e:
@@ -1056,7 +1061,7 @@ class GitLabTracker(BaseTracker):
                 "Retrieving GitLab group for webhook: org_id=%s",
                 organization.identifier,
             )
-            group = await self._make_request(
+            group = await self._make_request_no_retry(
                 self.gl.groups.get, organization.identifier
             )
 
@@ -1072,15 +1077,16 @@ class GitLabTracker(BaseTracker):
                             organization.identifier,
                         )
                         return True
-            except Exception as e:
-                # Check if this is a 404 error indicating group hooks not supported
-                if is_not_found_error(e):
+            except TrackerResponseError as e:
+                if e.status_code == HTTP_STATUS_NOT_FOUND:
                     logger.info(
                         f"Listing group hooks for GitLab group '{organization.identifier}' failed with 404. Assuming group hooks are not supported (e.g., GitLab CE)."
                     )
                     return "group_hooks_not_supported"
                 logger.error(
-                    f"Error listing group hooks for GitLab group '{organization.identifier}': {type(e).__name__}"
+                    "Failed to list hooks for GitLab group %s (HTTP %s)",
+                    organization.identifier,
+                    e.status_code,
                 )
                 return False  # Other errors during list are a failure
 
@@ -1112,29 +1118,17 @@ class GitLabTracker(BaseTracker):
                     },
                 )
                 return True
-            except Exception as e:
-                # Check for various error conditions
-                if is_conflict_error(e):  # Conflict
-                    logger.warning(
-                        "GitLab group webhook already exists: org_id=%s",
-                        organization.identifier,
-                    )
+            except TrackerResponseError as e:
+                if e.status_code == HTTP_STATUS_CONFLICT:
                     return True
-                elif is_not_found_error(e):  # Not Found on create
-                    logger.warning(
-                        f"Creating group hook for GitLab group '{organization.identifier}' failed with 404. Assuming group hooks are not supported (e.g., GitLab CE)."
-                    )
+                if e.status_code == HTTP_STATUS_NOT_FOUND:
                     return "group_hooks_not_supported"
-                elif is_authentication_error(e):
-                    logger.error(
-                        f"GitLab authentication failed (401) creating group hook for '{organization.identifier}'."
-                    )
-                    raise TrackerAuthenticationError("GitLab authentication failed")
-                else:
-                    logger.error(
-                        f"Failed to create group webhook for GitLab group '{organization.identifier}': {type(e).__name__}"
-                    )
-                    return False
+                logger.error(
+                    "Failed to create webhook for GitLab group %s (HTTP %s)",
+                    organization.identifier,
+                    e.status_code,
+                )
+                return False
 
         except TrackerAuthenticationError:
             raise

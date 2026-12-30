@@ -474,58 +474,35 @@ class TestSendPushNotification:
             in publish_kwargs["message"]
         )
 
-    async def test_send_notifications_triggers_push(
+    @pytest.mark.parametrize("configured", [["email"], ["mobile_push"]])
+    async def test_send_notifications_plans_personal_push(
         self,
-        approval_service,
-        sample_approval_request,
-        sample_approval_workflow,
-        mock_apns_service,
-    ):
-        """Test that send_notifications triggers push notification when mobile_push is in channels."""
-        # Ensure policy has mobile_push in channels
-        sample_approval_workflow.notification_channels = ["mobile_push"]
+        approval_service: ApprovalService,
+        sample_approval_request: models.ApprovalRequest,
+        sample_approval_workflow: models.ApprovalWorkflow,
+        configured: list[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Personal delivery does not depend on the legacy route channel list."""
+        from preloop.services import notification_dispatch, chat_worker
 
-        # Mock push notification method
-        with patch.object(
-            approval_service,
-            "_send_push_notification",
-            new=AsyncMock(return_value={"success": True, "sent": 1}),
-        ) as mock_send_push:
-            await approval_service.send_notifications(
-                sample_approval_request, sample_approval_workflow
-            )
-
-            # Verify _send_push_notification was called
-            mock_send_push.assert_called_once()
-
-    async def test_send_notifications_always_attempts_push(
-        self, approval_service, sample_approval_request, mock_apns_service
-    ):
-        """Test that push is always attempted (filtering happens based on user preferences)."""
-        # Create policy - notification_channels no longer controls push behavior
-        policy = MagicMock(spec=models.ApprovalWorkflow)
-        policy.id = uuid.uuid4()
-        policy.notification_channels = ["email"]  # Doesn't affect push anymore
-        policy.approval_type = "standard"
-
-        # Mock email notification method
-        with patch.object(
-            approval_service,
-            "_send_email_notification",
-            new=AsyncMock(return_value={"success": True}),
-        ):
-            # Mock push notification method
-            with patch.object(
-                approval_service,
-                "_send_push_notification",
-                new=AsyncMock(return_value={"success": True, "sent": 0}),
-            ) as mock_send_push:
-                await approval_service.send_notifications(
-                    sample_approval_request, policy
-                )
-
-                # Push is always attempted - filtering is internal based on user prefs
-                mock_send_push.assert_called_once()
+        workflow = sample_approval_workflow
+        workflow.notification_channels = configured
+        workflow.approver_team_ids = []
+        monkeypatch.setattr(
+            approval_service, "_resolve_bypass", AsyncMock(return_value=None)
+        )
+        monkeypatch.setattr(
+            chat_worker, "enqueue_approval_notifications", lambda *a, **k: 0
+        )
+        start = AsyncMock(return_value={"mobile_push": {"sent": 1}})
+        monkeypatch.setattr(notification_dispatch, "start", start)
+        result = await approval_service.send_notifications(
+            sample_approval_request, workflow
+        )
+        start.assert_awaited_once()
+        assert set(start.await_args.args[3]) == set(workflow.approver_user_ids)
+        assert result["mobile_push"]["sent"] == 1
 
     async def test_send_push_notification_handles_exceptions(
         self,

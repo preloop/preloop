@@ -22,7 +22,6 @@ from preloop.services.flow_failure_alerts import _send_emails
 from preloop.services.policy_notice_delivery import (
     _base_url,
     policy_owners,
-    send_push_to_owners,
 )
 from preloop.utils.secret_scrubbing import scrub_secrets
 
@@ -178,28 +177,28 @@ def deliver_rejection_notice(
         account_id: Account of the credential.
         data: The payload from :func:`rejection_notice_data`.
     """
-    owners = policy_owners(db, account_id)
-    if not is_codex_sign_in(data):
-        _send_emails(db, owners, build_credential_rejection_message(data))
-        return
-    from preloop.models.crud import crud_flow_execution
+    from preloop.models.crud import notification_delivery
+    from preloop.services.notification_dispatch import inform
 
-    waiting = crud_flow_execution.flows_waiting_for_sign_in(
-        db, account_id=account_id, agent_type="codex"
-    )
-    _send_emails(db, owners, build_credential_rejection_message(data, waiting=waiting))
-    send_push_to_owners(
-        db,
-        owners,
-        title=codex_sign_in_title(waiting),
-        body="Sign in again to continue.",
-        data={
-            "type": "codex_sign_in",
-            "url": "/console/settings/subscriptions",
-            "account_id": str(account_id),
-        },
-        thread_id="codex-sign-in",
-    )
+    key = data["reference_id"]
+    phase = str(data["first_rejected_at"])
+    if is_codex_sign_in(data):
+        notification_delivery.publish(
+            db, account_id, f"sign_in:{key}", "sign_in", phase=phase
+        )
+    else:
+        owners = policy_owners(db, account_id)
+        message = build_credential_rejection_message(data)
+        inform(
+            db,
+            account_id,
+            f"credential:{key}",
+            "credential",
+            owners,
+            phase=phase,
+            email=lambda user: _send_emails(db, [user], message),
+        )
+    db.commit()
 
 
 def enqueue_credential_rejection_notice(

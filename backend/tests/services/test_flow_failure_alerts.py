@@ -877,7 +877,7 @@ class TestAllowanceUsed:
     def test_a_failed_email_channel_still_sends_the_push(self) -> None:
         outcome, _ = self._run([self._refused()], mail_error=RuntimeError("db"))
         assert outcome.alerted and outcome.emails_sent == 0
-        self.push.assert_called_once()
+        assert self.push.call_count == 2  # One retry after a refused push.
 
     def test_the_push_is_scrubbed_like_the_email(self) -> None:
         secret = "sk-" + "a1B2" * 12

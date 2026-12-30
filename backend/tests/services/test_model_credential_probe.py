@@ -129,6 +129,7 @@ def test_owner_email_is_deferred_and_respects_existing_delivery_helper() -> None
 
     data: dict[str, Any] = {
         "model_name": "Review model",
+        "reference_id": "00000000-0000-4000-8000-000000000001",
         "provider": "openrouter",
         "message": "User not found.",
         "first_rejected_at": "2030-01-01T00:00:00Z",
@@ -137,7 +138,7 @@ def test_owner_email_is_deferred_and_respects_existing_delivery_helper() -> None
     with (
         patch.object(alerts, "_EXECUTOR") as executor,
         patch.object(alerts, "get_session_factory"),
-        patch.object(alerts, "policy_owners", return_value=[object()]),
+        patch.object(alerts, "policy_owners", return_value=[MagicMock()]),
         patch.object(alerts, "_send_emails") as send,
     ):
         alerts.enqueue_credential_rejection_notice(account_id="synthetic", data=data)
