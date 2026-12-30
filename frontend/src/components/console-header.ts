@@ -14,7 +14,7 @@ import { onLiveReturn } from '../utils/live-return';
 import './live-notice';
 import { tabPoll } from '../services/tab-poll';
 import { afterPageReads } from '../utils/after-page-reads';
-import { ActivityRefresh } from '../utils/activity-refresh';
+import { ActivityRefresh, PROMPT_FLOOR_MS } from '../utils/activity-refresh';
 import { currentConsoleSession } from '../console-session';
 import { randomUuid } from '../utils/random-uuid';
 import { getBrandConfig, hasBrandConfig } from '../brand-config';
@@ -196,6 +196,7 @@ export class ConsoleHeader extends LitElement {
     void this.refreshCount(true);
     if (this.reviewing && this.inboxScope) void this.loadPendingApprovals();
   });
+  private lastCreation = -Infinity;
   private countTimer?: ReturnType<typeof setTimeout>;
 
   /** The first count of this visit is due, or was read already. */
@@ -294,8 +295,13 @@ export class ConsoleHeader extends LitElement {
       const expiry = result.next_expiry && Date.parse(result.next_expiry);
       if (expiry && Number.isFinite(expiry)) {
         this.countTimer = setTimeout(
-          () => this.refreshPendingApprovals(),
-          Math.min(Math.max(expiry - Date.now(), 1000), 2147483647)
+          () => {
+            // Clock skew or clustered deadlines can keep returning the same
+            // expiry. Share the live-event floor even for overdue responses.
+            this.expireCount();
+            this.activity.prompt();
+          },
+          Math.min(Math.max(expiry - Date.now(), 0), 2147483647)
         );
       }
     } catch {
@@ -1105,6 +1111,7 @@ export class ConsoleHeader extends LitElement {
     this.forgetHeldCount();
     this.cancelCount();
     this.activity.reset();
+    this.lastCreation = -Infinity;
     this.closeReview();
     this.closeApprovalNotifications();
     super.disconnectedCallback();
@@ -1156,6 +1163,7 @@ export class ConsoleHeader extends LitElement {
       this._runningExecutions = [];
       this.runsRequest++;
       this.activity.reset();
+      this.lastCreation = -Infinity;
       if (this.newFrame) {
         void this.loadPendingApprovals();
         if (this.reviewing) void this.loadRunningExecutions();
@@ -1541,7 +1549,16 @@ export class ConsoleHeader extends LitElement {
         // An event can affect any page, including a request never in the bell.
         if (this.newFrame) {
           this.expireCount();
-          this.activity.prompt();
+          const created = message.type === 'approval_created';
+          const now = Date.now();
+          const first = created && now - this.lastCreation >= PROMPT_FLOOR_MS;
+          if (created) this.lastCreation = now;
+          // Ask the server for the first recipient-filtered count immediately.
+          // Further arrivals in a burst share the next scheduled read.
+          if (first && !this.counting && !document.hidden) {
+            this.countNow();
+            void this.loadPendingApprovals();
+          } else this.activity.prompt();
         }
 
         // Handle new approval request

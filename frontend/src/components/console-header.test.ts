@@ -649,6 +649,55 @@ describe('console-header in the new frame', () => {
     const pause = (ms: number) =>
       new Promise((resolve) => setTimeout(resolve, ms));
 
+    it('reads the first creation immediately and coalesces the burst', async () => {
+      let send: (message: any) => void = () => {};
+      const subscription = sinon.stub(unifiedWebSocketManager, 'subscribe');
+      subscription.callsFake((topic, callback) => {
+        if (topic === 'approvals') send = callback;
+        return () => {};
+      });
+      try {
+        await mount();
+        const create = (id: string) =>
+          send({ type: 'approval_created', approval_request_id: id });
+        create('first');
+        await waitUntil(() => counts === 1, 'first approval', { timeout: 300 });
+        create('second');
+        await pause(400);
+        expect(counts).to.equal(1);
+      } finally {
+        subscription.restore();
+      }
+    });
+
+    it('coalesces repeated overdue deadlines with live refreshes', async () => {
+      window.fetch = async (input, init) => {
+        if (!String(input).endsWith('/console/inbox/count'))
+          return original(input, init);
+        counts++;
+        return Response.json({
+          scope: 'one',
+          count: 1,
+          waiting: 1,
+          next_expiry: new Date(Date.now() - 500).toISOString(),
+        });
+      };
+      await mount();
+      const clock = sinon.useFakeTimers({
+        now: Date.now(),
+        toFake: ['Date', 'setTimeout', 'clearTimeout'],
+      });
+      try {
+        done!();
+        await clock.tickAsync(2_500);
+        expect(counts).to.equal(1);
+        await clock.tickAsync(5_000);
+        expect(counts).to.equal(2);
+      } finally {
+        clock.restore();
+      }
+    });
+
     it('waits for the page', async () => {
       await mount();
       await pause(400);

@@ -448,6 +448,25 @@ def _routed_to_me(db: Session, user: models.User) -> Any:
     return or_(and_(private, owner), _named_route(db, user))
 
 
+def _own_key(user: models.User) -> Any:
+    """Check the referenced key without building a set of all historical keys."""
+    row = models.ApprovalRequest
+    # Credentials may expire long before a request leaves history. Match
+    # only its issuing key, including revoked keys, within this account.
+    return (
+        select(models.ApiKey.id)
+        .where(
+            models.ApiKey.id == row.api_key_id,
+            models.ApiKey.account_id == user.account_id,
+            models.ApiKey.user_id == user.id,
+        )
+        .correlate(row)
+        .limit(1)
+        .scalar_subquery()
+        .is_not(None)
+    )
+
+
 def _approval_access(
     db: Session, user: models.User, access: InboxAccess
 ) -> tuple[Any, Any, Any]:
@@ -474,10 +493,7 @@ def _approval_access(
         ),
         else_=_routed(db, user) if access.decide_approvals else literal(False),
     )
-    keys = select(models.ApiKey.id).where(
-        models.ApiKey.user_id == user.id, models.ApiKey.account_id == user.account_id
-    )
-    own_key = and_(row.api_key_id.is_not(None), row.api_key_id.in_(keys))
+    own_key = and_(row.api_key_id.is_not(None), _own_key(user))
     key = vars(user).get("_auth_api_key")
     digest = vars(user).get("_auth_session_digest")
     same = (
@@ -2324,6 +2340,7 @@ def _grouped(
     search: str | None,
     now: datetime,
     coverage: InboxCoverage | None = None,
+    reuse_usage: bool = False,
 ) -> list[InboxEntry]:
     sources = {
         "discoveries": _discovery_entries,
@@ -2352,7 +2369,9 @@ def _grouped(
     if kind in (None, "failures", "limits"):
         entries.extend(
             entry
-            for entry in notice_entries(db, user, access, now, coverage)
+            for entry in notice_entries(
+                db, user, access, now, coverage, reuse_usage=reuse_usage
+            )
             if kind is None or entry.kind == kind
         )
     if kind in (None, "limits"):
@@ -3264,7 +3283,14 @@ def read_counts(
     if grouped is None:
         coverage = InboxCoverage()
         notices: Sequence[InboxEntry] = _grouped(
-            db, user, access, kind=None, search=search, now=moment, coverage=coverage
+            db,
+            user,
+            access,
+            kind=None,
+            search=search,
+            now=moment,
+            coverage=coverage,
+            reuse_usage=now is None and not search,
         )
     else:
         notices, coverage = grouped
