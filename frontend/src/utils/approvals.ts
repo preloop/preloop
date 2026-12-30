@@ -239,6 +239,32 @@ export function callRunsWhenAsked(
   );
 }
 
+/** A live approval message, of which the broker may have refused the details. */
+export interface LiveApprovalContext {
+  rule_context?: ApprovalRequest['rule_context'];
+  details_omitted?: boolean;
+  caller_state?: {
+    caller_left_at?: string | null;
+    caller_stopped_at?: string | null;
+  } | null;
+}
+
+/**
+ * The rule context after a live message. A message too large for the broker
+ * carries only the caller's state, which renews that part of what is known.
+ */
+export function liveRuleContext(
+  message: LiveApprovalContext,
+  known?: ApprovalRequest['rule_context']
+): ApprovalRequest['rule_context'] {
+  if (!message.details_omitted) return message.rule_context ?? known;
+  if (!message.caller_state) return known;
+  return {
+    ...known,
+    ...message.caller_state,
+  } as ApprovalRequest['rule_context'];
+}
+
 /** What a live message says about a held call, as the server recorded it. */
 export interface HeldCallNews {
   id: string;
@@ -257,25 +283,27 @@ export interface HeldCallNews {
 /** News of a call handed back to its agent, left by it, started or ended. */
 export function heldCallNews(message: unknown): HeldCallNews | null {
   const news = message as
-    | (Pick<ApprovalRequest, 'status' | 'tool_name' | 'rule_context'> & {
-        type?: string;
-        approval_request_id?: string;
-        awaiting_poll?: boolean;
-        call_state?: string;
-      })
+    | (Pick<ApprovalRequest, 'status' | 'tool_name'> &
+        LiveApprovalContext & {
+          type?: string;
+          approval_request_id?: string;
+          awaiting_poll?: boolean;
+          call_state?: string;
+        })
     | null;
   if (news?.type !== 'approval_updated' || !news.approval_request_id)
     return null;
+  const rule_context = liveRuleContext(news);
+  const call = { ...news, rule_context };
   return {
     id: `approval:${news.approval_request_id}`,
     evidence: {
       awaiting_poll: !!news.awaiting_poll,
       caller_left:
         !!news.awaiting_poll &&
-        !!(news.rule_context as { caller_left_at?: unknown } | null)
-          ?.caller_left_at,
-      caller_stopped: callerStoppedWaiting(news),
-      did_not_run: approvedButDidNotRun(news),
+        !!(rule_context as { caller_left_at?: unknown } | null)?.caller_left_at,
+      caller_stopped: callerStoppedWaiting(call),
+      did_not_run: approvedButDidNotRun(call),
     },
     ended: CALL_END[news.call_state ?? ''],
   };

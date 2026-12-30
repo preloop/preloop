@@ -58,6 +58,7 @@ import {
   pendingDeclineMessage,
   approvalStatusVariant,
   callerStoppedWaiting,
+  liveRuleContext,
   decisionOutcome,
   isResolvedStatus,
   isExpiringSoon,
@@ -1097,7 +1098,7 @@ export class ApprovalsView extends AuthedElement {
           ? {
               ...r,
               execution_notice: message.execution_notice,
-              rule_context: message.rule_context ?? r.rule_context,
+              rule_context: liveRuleContext(message, r.rule_context),
             }
           : r
       );

@@ -942,6 +942,13 @@ class ApprovalService:
                     if key not in _UNBOUNDED_UPDATE_FIELDS
                 }
                 slim_data["details_omitted"] = True
+                # Whether the agent still waits decides what an approval does,
+                # so clients get it even without the rest of ``rule_context``.
+                context = approval_request.rule_context or {}
+                slim_data["caller_state"] = {
+                    key: context.get(key)
+                    for key in ("caller_left_at", "caller_stopped_at")
+                }
                 await task_publisher.nc.publish(
                     subject, json.dumps(slim_data, default=str).encode()
                 )
