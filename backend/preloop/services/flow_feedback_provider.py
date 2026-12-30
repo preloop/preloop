@@ -19,7 +19,7 @@ from preloop.models.crud.oauth_app_installation import crud_oauth_app_installati
 from preloop.services.managed_credentials import tracker_credential_source
 from preloop.services.review_publication import is_review_start_notice
 from preloop.sync.trackers import create_tracker_client
-from preloop.sync.trackers.gitlab import independent_approvals_met
+from preloop.sync.trackers.gitlab import gitlab_review_wait_reason
 from preloop.sync.exceptions import TrackerPermissionError, TrackerResponseError
 from preloop.utils.platform_review_marker import is_incomplete_platform_review
 from sqlalchemy.orm import Session
@@ -178,6 +178,7 @@ class FeedbackState:
     # never invite a code repair; the scheduler retries them a bounded number of
     # times and then escalates with an explicit reason.
     infra_failures: list[dict[str, Any]] = field(default_factory=list)
+    review_wait_reason: str | None = None
 
 
 def bounded_text(value: Any) -> str:
@@ -1100,9 +1101,15 @@ class FeedbackProvider:
             or jobs_truncated
         ):
             state.blocked_reason = "provider_page_limit"
-        state.reviews_passed = independent_approvals_met(
-            mr, approvals, minimum=int(self.thread.policy.get("required_approvals", 0))
-        ) and bool(mr.get("blocking_discussions_resolved", False))
+        state.review_wait_reason = gitlab_review_wait_reason(
+            mr, approvals, minimum=self.thread.policy.get("required_approvals")
+        )
+        if (
+            state.review_wait_reason is None
+            and mr.get("blocking_discussions_resolved") is not True
+        ):
+            state.review_wait_reason = "review_discussions_pending"
+        state.reviews_passed = state.review_wait_reason is None
         await self._gitlab_traces(get, repo, failed)
         state.feedback = self._comments(notes, "comment", sha) + [
             receipt("ci", item, head_sha=sha) for item in failed
