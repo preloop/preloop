@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, Index, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, Index, text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -45,6 +45,11 @@ class DeliveryReceipt(Base):
 
     __tablename__ = "delivery_receipt"
     __table_args__ = (
+        Index(
+            "ix_delivery_receipt_execution_id",
+            "execution_id",
+            postgresql_where=text("execution_id IS NOT NULL"),
+        ),
         UniqueConstraint("schedule_id", "due_at", "recipient_id"),
         Index("ix_report_recipient", "recipient_id", "due_at"),
     )

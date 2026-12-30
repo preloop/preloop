@@ -3,7 +3,7 @@
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, JSON, String, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, JSON, String, text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -14,6 +14,11 @@ class IssueLifecycle(Base):
 
     __tablename__ = "issue_lifecycle"
     __table_args__ = (
+        Index(
+            "ix_issue_lifecycle_execution_id",
+            "execution_id",
+            postgresql_where=text("execution_id IS NOT NULL"),
+        ),
         UniqueConstraint(
             "account_id",
             "issue_id",

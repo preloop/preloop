@@ -93,10 +93,12 @@ def remove_unclaimed_report_flows(
 
     Returns:
         One entry per system-created Delivery Report flow: removed (or
-        ``would_remove``), kept with the reason, or refused by the delete path.
+        ``would_remove``), kept with the reason, refused by the delete path, or
+        skipped because another request had already deleted it.
     """
     from preloop.services.flow_deletion import (
         FlowDeleteRefusedError,
+        FlowGoneError,
         delete_flow_checked,
     )
 
@@ -122,6 +124,10 @@ def remove_unclaimed_report_flows(
         actor = SimpleNamespace(id=None, account_id=flow.account_id)
         try:
             delete_flow_checked(db, flow=flow, account_id=flow.account_id, actor=actor)
+        except FlowGoneError:
+            entry.action = "skipped"
+            entry.reason = "already deleted"
+            continue
         except FlowDeleteRefusedError as refused:
             entry.action = "refused"
             entry.reason = refused.detail

@@ -829,6 +829,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Deleting a flow with many runs is much faster. The database removes the runs
+  together instead of one at a time, and the server no longer loads them first.
+  Usage records and their costs are still kept. A run that starts while its flow
+  is being deleted can no longer be deleted while it is running, and a second
+  delete of the same flow answers 404.
+
 - **Opening one session no longer checks every session of the account.** On an
   account with a built-in agent, the session page decided which sessions are
   private for the whole account, and could exceed the statement timeout. It now
