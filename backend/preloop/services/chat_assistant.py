@@ -1064,7 +1064,7 @@ class ChatBroker:
             return "Answer recorded."
         if command in {"/approve", "/deny"} and len(parts) == 2:
             request_id = str(UUID(parts[1]))
-            await self.request(
+            decision = await self.request(
                 "POST",
                 f"/api/v1/approval-requests/{request_id}/decide",
                 "decide_approvals",
@@ -1073,6 +1073,13 @@ class ChatBroker:
                     "comment": f"Human chat decision ({correlation_id})",
                 },
             )
+            if (
+                isinstance(decision, dict)
+                and (decision.get("rule_context") or {}).get("connection_note_review")
+                is True
+                and decision.get("execution_notice")
+            ):
+                return str(decision["execution_notice"])
             return "Decision recorded. Existing approval rules still apply."
         if command == "/note" and len(parts) >= 3:
             session_id = str(UUID(parts[1]))

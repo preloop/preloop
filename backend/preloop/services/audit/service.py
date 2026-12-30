@@ -619,6 +619,7 @@ class AuditService:
         old_value: Optional[Any] = None,
         new_value: Optional[Any] = None,
         request: Optional[Request] = None,
+        commit: bool = True,
     ) -> None:
         """Log a configuration change.
 
@@ -631,6 +632,7 @@ class AuditService:
             old_value: Previous value
             new_value: New value
             request: Optional FastAPI request for context
+            commit: Set false to include the audit in the caller’s transaction.
         """
         if not self.enabled:
             return
@@ -659,9 +661,12 @@ class AuditService:
                 status="success",
                 ip_address=self._get_client_ip(request) if request else None,
                 user_agent=self._get_user_agent(request) if request else None,
+                commit=commit,
                 details=details,
             )
         except Exception as e:
+            if not commit:
+                raise
             logger.error(f"Failed to log configuration change: {type(e).__name__}")
 
     def log_tool_call(
