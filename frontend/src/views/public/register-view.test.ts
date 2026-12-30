@@ -10,6 +10,9 @@ import {
   registerFieldErrors,
 } from './register-view';
 import { invalidateApiCaches } from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
+import { readOwnerSetup } from '../../utils/first-owner-setup';
 import { startupRetry } from '../../utils/startup-retry';
 import { Router } from '../../router';
 import { resetPricingContentForTests } from '../../utils/pricing-content';
@@ -363,6 +366,75 @@ describe('RegisterView', () => {
       ?.dispatchEvent(
         new SubmitEvent('submit', { bubbles: true, cancelable: true })
       );
+  }
+
+  for (const [first, redirect, expected] of [
+    [true, '', 'models'],
+    [false, '', null],
+    [true, '/console/authorize', null],
+  ] as const) {
+    it(`gates setup after auto-login (first=${first}, return=${redirect || 'Home'})`, async () => {
+      const go = sinon.stub(Router, 'go');
+      try {
+        (window as any).BRAND_CONFIG.edition = 'selfhosted';
+        if (redirect) localStorage.setItem('loginRedirect', redirect);
+        invalidateApiCaches();
+        fetchStub.callsFake(async (input: RequestInfo | URL) => {
+          const path = String(input);
+          if (path.endsWith('/features'))
+            return Response.json({
+              features: { first_account_pending: first },
+            });
+          if (path.endsWith('/auth/token/json'))
+            return Response.json({ access_token: 'test-token' });
+          if (path.endsWith('/auth/users/me'))
+            return Response.json({
+              id: 'p',
+              account_id: 'a',
+              permissions: null,
+              is_account_owner: true,
+            });
+          if (path.endsWith('/agent/eligibility'))
+            return Response.json({
+              enabled: false,
+              available: false,
+              reason: 'account_off',
+              can_manage: true,
+              can_choose_model: true,
+              model_status: 'missing',
+            });
+          return Response.json({});
+        });
+        element = await fixture(html`<register-view></register-view>`);
+        fillAndSubmit({
+          username: 'testuser',
+          email: 'test@example.com',
+          password: 'password123',
+        });
+        await waitUntil(() => go.called);
+        expect(go.firstCall.args[0]).to.equal(redirect || '/console');
+        setConsoleSession({
+          enabled: true,
+          permissions: null,
+          agentOffered: true,
+          cache: new ConsoleReadCache({
+            scope: 'one',
+            person: 'p',
+            effectivePerson: 'p',
+            account: 'a',
+            accessRevision: '1',
+          }),
+        });
+        expect(await readOwnerSetup(new AbortController().signal)).to.equal(
+          expected
+        );
+      } finally {
+        go.restore();
+        setConsoleSession(null);
+        localStorage.removeItem('accessToken');
+        localStorage.removeItem('loginRedirect');
+      }
+    });
   }
 
   it('asks for email verification instead of "please sign in" when the auto-login is refused as unverified', async () => {

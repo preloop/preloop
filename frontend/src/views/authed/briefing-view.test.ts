@@ -247,6 +247,21 @@ describe('Home in the new frame', () => {
       }
     });
 
+    it('retains the offer through renewal but drops it on sign-out', async () => {
+      const view = await mount();
+      const offer = (): Element | null =>
+        view.shadowRoot!.querySelector('.owner-setup');
+      await waitUntil(offer);
+      window.dispatchEvent(
+        new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+      );
+      await view.updateComplete;
+      expect(offer()).to.exist;
+      window.dispatchEvent(new Event('auth-change'));
+      await view.updateComplete;
+      expect(offer()).not.to.exist;
+    });
+
     it('ignores a late reply on sign-out', async () => {
       let release!: (response: Response) => void;
       stub()

@@ -415,7 +415,11 @@ export class BriefingView extends LitElement {
   private startHome(): void {
     this.ownerSetup = null;
     this.abort = new AbortController();
-    this.cleanup.push(onApiCachesInvalidated(() => (this.ownerSetup = null)));
+    this.cleanup.push(
+      onApiCachesInvalidated((reason) => {
+        if (reason !== 'refresh') this.ownerSetup = null;
+      })
+    );
     const cache = currentConsoleSession()?.cache;
     if (cache)
       this.cleanup.push(
