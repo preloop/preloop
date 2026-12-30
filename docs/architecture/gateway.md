@@ -275,7 +275,13 @@ minted for a flow run carries its `flow_execution_id`, and every gateway
 request is attributed to that execution, so before forwarding a request the
 gateway sums the run's own usage (`api_usage.action_type='model_gateway'`,
 `flow_execution_id` match) and refuses with `execution_budget_exceeded` once a
-ceiling has been reached. Only *already spent* usage is compared, never a
+ceiling has been reached. A run that parks for an approval or waits for
+children keeps the same USD, token and turn limits. Each continuation counts
+its own usage and that of its parked predecessors once, including after a
+denial or a fresh checkout. Manual retries start a new run. Delegated child
+usage stays separate from these limits.
+
+Only *already spent* usage is compared, never a
 forecast: the request that crosses a ceiling completes once so the agent can
 emit its verdict, and the next one is refused. A run whose usage is entirely
 unpriced passes the USD check, for the same reason an unpriced model passes a

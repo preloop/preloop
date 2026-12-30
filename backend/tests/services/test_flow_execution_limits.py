@@ -10,22 +10,27 @@ The acceptance criteria these pin:
 """
 
 from datetime import datetime, timezone
+from uuid import uuid4
 
 import pytest
 from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.crud import (
     crud_api_usage,
     crud_flow,
     crud_flow_execution,
+    flow_conversation,
 )
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
+from preloop.services import approval_park
 from preloop.services.flow_execution_limits import (
     DEFAULT_LIMIT_ENV_VARS,
     ExecutionBudgetExceededError,
     ExecutionLimits,
     ExecutionUsage,
+    describe_execution_limits,
     enforce_execution_limits_for_id,
     evaluate_execution_limits,
     parse_execution_limits,
@@ -242,6 +247,99 @@ def test_flow_without_limits_is_never_refused_when_defaults_are_disabled(
     assert execution.failure_category is None
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_denied_approval_keeps_run_budget(
+    db_session: Session, test_user: models.User, nested: bool
+) -> None:
+    """A continuation may finish the crossing request only, even after two parks."""
+    flow = _create_flow(db_session, test_user, limits={"max_usd": 0.69})
+    run = _create_execution(db_session, flow, status="RESUMING")
+    costs = [0.50, 0.1895] if nested else [0.6895]
+    for index, cost in enumerate(costs):
+        _log_usage(
+            db_session, test_user, flow, run, estimated_cost=cost, cost_source="catalog"
+        )
+        details = approval_park.build_resume_details(
+            run,
+            {
+                "request_id": str(uuid4()),
+                "status": "denied",
+                "answered_at": "2026-01-01T00:00:00Z",
+            },
+            resume_mode=approval_park.RESUME_FRESH_CHECKOUT
+            if index
+            else approval_park.RESUME_NATIVE,
+        )
+        child = crud_flow_execution.create(
+            db_session,
+            FlowExecutionCreate(
+                flow_id=flow.id,
+                status="RUNNING" if index == len(costs) - 1 else "RESUMING",
+                trigger_event_details=details,
+            ),
+        )
+        assert crud_flow_execution.mark_park_resumed(
+            db_session, execution_id=run.id, resume_execution_id=child.id
+        )
+        run = child
+
+    enforce_execution_limits_for_id(db_session, execution_id=run.id)
+    _log_usage(
+        db_session, test_user, flow, run, estimated_cost=0.001, cost_source="catalog"
+    )
+    db_session.commit()
+    with pytest.raises(ExecutionBudgetExceededError):
+        enforce_execution_limits_for_id(db_session, execution_id=run.id)
+    db_session.refresh(run)
+    assert run.failure_category == FAILURE_CATEGORY_BUDGET_EXCEEDED
+    _, usage = describe_execution_limits(db_session, run)
+    assert usage.cost_usd == pytest.approx(0.6905)
+    assert usage.turns == len(costs) + 1
+    assert usage.total_tokens == 100 * usage.turns
+
+    # A retry may copy the trigger snapshot but has no committed park link.
+    retry = crud_flow_execution.create(
+        db_session,
+        FlowExecutionCreate(
+            flow_id=flow.id,
+            status="RUNNING",
+            retry_of_execution_id=run.id,
+            trigger_event_details=run.trigger_event_details,
+        ),
+    )
+    enforce_execution_limits_for_id(db_session, execution_id=retry.id)
+    assert describe_execution_limits(db_session, retry)[1].turns == 0
+
+
+def test_park_and_conversation_overlap_counts_each_execution_once(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn recorded in both lineages consumes one turn of the budget."""
+    flow = _create_flow(db_session, test_user, limits={"max_turns": 2})
+    parent = _create_execution(db_session, flow, status="RESUMING")
+    child = crud_flow_execution.create(
+        db_session,
+        FlowExecutionCreate(
+            flow_id=flow.id,
+            status="RUNNING",
+            trigger_event_details={
+                "_conversation_id": str(uuid4()),
+                "_answers": {"resumed_from_execution_id": str(parent.id)},
+            },
+        ),
+    )
+    assert crud_flow_execution.mark_park_resumed(
+        db_session, execution_id=parent.id, resume_execution_id=child.id
+    )
+    monkeypatch.setattr(
+        flow_conversation, "executions", lambda db, thread: [parent.id, child.id]
+    )
+    _log_usage(db_session, test_user, flow, parent)
+    enforce_execution_limits_for_id(db_session, execution_id=child.id)
+    _log_usage(db_session, test_user, flow, child)
+    assert describe_execution_limits(db_session, child)[1].turns == 2
+
+
 def test_usd_ceiling_uses_priced_usage(db_session: Session, test_user):
     flow = _create_flow(db_session, test_user, limits={"max_usd": 5.0})
     execution = _create_execution(db_session, flow)
@@ -299,8 +397,6 @@ def test_turn_ceiling_counts_one_turn_per_gateway_request(
 def test_describe_execution_limits_reports_ceilings_and_usage(
     db_session: Session, test_user
 ):
-    from preloop.services.flow_execution_limits import describe_execution_limits
-
     flow = _create_flow(db_session, test_user, limits={"max_usd": 5.0})
     execution = _create_execution(db_session, flow)
     _log_usage(
