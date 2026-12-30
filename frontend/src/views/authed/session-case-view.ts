@@ -100,6 +100,7 @@ import {
   type SessionMode,
 } from '../../utils/session-window';
 import { serverTranscriptionAllowed } from '../../utils/speech-capture';
+import { sessionLabels } from '../../utils/session-labels';
 import { sessionDocumentTitle, sessionTitle } from '../../utils/session-title';
 import { pageTitle } from '../../utils/page-title';
 import { formatRelativeTime } from '../../utils/date';
@@ -287,6 +288,8 @@ export function sessionFacts(
   cost?: SessionCase['cost'] | null
 ): string[] {
   const facts: string[] = [];
+  const labels = sessionLabels(row);
+  if (labels) facts.push(labels);
   if (row.agent_name) facts.push(row.agent_name);
   facts.push(row.model || 'Model not reported');
   facts.push('Started ' + formatRelativeTime(row.started_at));
@@ -1903,6 +1906,7 @@ export class SessionCaseView extends LitElement {
         crumbHref="/console/sessions"
         ?compact=${this.query.window}
         ?condensed=${this.folded}
+        .condensedFact=${row ? sessionLabels(row) : ''}
         @case-expand=${() => (this.condensed = false)}
         .heading=${row ? sessionTitle(row) : ''}
         .chip=${row ? stateLabels[row.state] : ''}
