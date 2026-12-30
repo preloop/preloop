@@ -1,3 +1,8 @@
+import {
+  beginOwnerSetup,
+  readOwnerSetup,
+  visitSetupModels,
+} from '../../utils/first-owner-setup';
 import { INBOX_COUNT_EVENT } from '../../console-inbox-item';
 import {
   setConsoleFramesAvailable,
@@ -144,6 +149,157 @@ describe('Home in the new frame', () => {
     resetConsolePreferencesForTest();
     localStorage.clear();
     invalidateApiCaches();
+  });
+
+  describe('first self-hosted owner', () => {
+    const original = location.href;
+    const brand = Reflect.get(window, 'BRAND_CONFIG');
+    const access = {
+      enabled: false,
+      available: false,
+      reason: 'account_off',
+      can_manage: true,
+      can_choose_model: true,
+      model_status: 'missing',
+    };
+    const eligibility = sinon.match(/agent\/eligibility$/);
+    const stub = (): sinon.SinonStub => window.fetch as sinon.SinonStub;
+    const session = (agentOffered = true): void =>
+      setConsoleSession({
+        enabled: true,
+        permissions: null,
+        agentOffered,
+        cache: new ConsoleReadCache({
+          scope: 'one',
+          person: 'p',
+          effectivePerson: 'p',
+          account: 'a',
+          accessRevision: '1',
+        }),
+      });
+    const signal = (): AbortSignal => new AbortController().signal;
+
+    beforeEach(() => {
+      history.replaceState({}, '', '/console');
+      Object.assign(window, { BRAND_CONFIG: { edition: 'selfhosted' } });
+      session();
+      plan = { ...railPlan, kind: 'none', outcomes: [], rails: [] };
+      stub()
+        .withArgs(sinon.match(/auth\/users\/me$/))
+        .callsFake(async () =>
+          json({
+            id: 'p',
+            account_id: 'a',
+            permissions: null,
+            is_account_owner: true,
+          })
+        );
+      stub()
+        .withArgs(eligibility)
+        .callsFake(async () => json(access));
+      beginOwnerSetup();
+    });
+
+    afterEach(() => {
+      history.replaceState({}, '', original);
+      Reflect.set(window, 'BRAND_CONFIG', brand);
+    });
+
+    it('offers two explicit destinations and restores the outcome choice on skip', async () => {
+      const view = await mount();
+      const root = view.shadowRoot!;
+      await waitUntil(() => root.querySelector('.owner-setup'));
+      expect(root.querySelector('.empty')).not.to.exist;
+      expect(root.querySelector('.owner-setup [href="/console/models"]')).to
+        .exist;
+      expect(
+        root.querySelector('.owner-setup a')?.getAttribute('href')
+      ).to.equal('/console/agents/preloop_agent?tab=access');
+      expect(go.called).to.equal(false);
+      root
+        .querySelector<HTMLElement>('.owner-setup sl-button:last-child')!
+        .click();
+      await waitUntil(() => !root.querySelector('.owner-setup'));
+      expect(await readOwnerSetup(signal())).to.equal(null);
+      expect(stub().withArgs(eligibility).callCount).to.equal(1);
+    });
+
+    it('only continues to access after visiting Models and verifying an own default', async () => {
+      const ready = { ...access, model_status: 'ready', model_source: 'own' };
+      stub()
+        .withArgs(eligibility)
+        .callsFake(async () => json(ready));
+      expect(await readOwnerSetup(signal())).to.equal(null);
+      visitSetupModels();
+      expect(await readOwnerSetup(signal())).to.equal('access');
+      for (const change of [
+        { model_source: 'built_in' },
+        { enabled: true },
+        { can_manage: false },
+        { can_choose_model: false },
+        { reason: 'instance_off' },
+        { model_status: 'ambiguous' },
+      ]) {
+        stub()
+          .withArgs(eligibility)
+          .callsFake(async () => json({ ...ready, ...change }));
+        expect(await readOwnerSetup(signal())).to.equal(null);
+      }
+    });
+
+    it('ignores a late reply on sign-out', async () => {
+      let release!: (response: Response) => void;
+      stub()
+        .withArgs(eligibility)
+        .returns(
+          new Promise<Response>((resolve) => {
+            release = resolve;
+          })
+        );
+      const step = readOwnerSetup(signal());
+      await waitUntil(() => stub().calledWith(eligibility));
+      window.dispatchEvent(new Event('auth-change'));
+      release(json(access));
+      expect(await step).to.equal(null);
+    });
+
+    it('forgets setup when the console scope is replaced', async () => {
+      expect(await readOwnerSetup(signal())).to.equal('models');
+      session();
+      expect(await readOwnerSetup(signal())).to.equal(null);
+    });
+
+    it('leaves explicit Home links alone', async () => {
+      history.replaceState({}, '', '/console?range=7d');
+      const view = await mount();
+      await waitUntil(() =>
+        view.shadowRoot!.querySelector('a[href="/console/start"]')
+      );
+      expect(stub().calledWith(eligibility)).to.equal(false);
+    });
+
+    it('does not probe for Cloud, disabled operators or non-owners', async () => {
+      session(false);
+      expect(await readOwnerSetup(signal())).to.equal(null);
+      session();
+      Object.assign(window, { BRAND_CONFIG: { edition: 'saas' } });
+      beginOwnerSetup();
+      expect(await readOwnerSetup(signal())).to.equal(null);
+      Object.assign(window, { BRAND_CONFIG: { edition: 'selfhosted' } });
+      beginOwnerSetup();
+      stub()
+        .withArgs(sinon.match(/auth\/users\/me$/))
+        .resolves(
+          json({
+            id: 'p',
+            account_id: 'a',
+            permissions: null,
+            is_account_owner: false,
+          })
+        );
+      expect(await readOwnerSetup(signal())).to.equal(null);
+      expect(stub().calledWith(eligibility)).to.equal(false);
+    });
   });
 
   it('asks the owner nothing about an invitation on first-run Home', async () => {
