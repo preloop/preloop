@@ -1084,9 +1084,12 @@ async def expire_stale_approvals() -> int:
             placeholders.purge(db, now=time())
             try:
                 sweep(db, datetime.now(UTC))
-            except Exception:
+            except Exception as error:
                 db.rollback()
-                logger.error("Could not reconcile proposal notifications")
+                logger.error(
+                    "Could not reconcile proposal notifications (%s)",
+                    type(error).__name__,
+                )
             return expired
         finally:
             db.close()
