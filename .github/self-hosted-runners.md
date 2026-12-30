@@ -125,6 +125,9 @@ UNIFORM_CPUS=4
 UNIFORM_CPU_SHARES=1024
 UNIFORM_POOL=dip
 UNIFORM_LABELS=preloop-ci-uniform,preloop-ci-local,preloop-ci-postgres,preloop-ci-browser
+# Optional, see "Serving some runs first".
+UNIFORM_RUN_SLOTS=60
+UNIFORM_FOCUS_URL=http://queue.example.internal/focus
 ```
 
 Check [the picker](scripts/pick-runners.sh) on `main` for current labels.
@@ -431,6 +434,37 @@ check. Its successors can use the slot it releases, so the batch does not
 reserve two more slots for planning. GitHub does not guarantee a free slot
 when the next job starts. Test matrices still use the fresh picker snapshot.
 
+### Serving some runs first
+
+GitHub does not document which waiting job a free runner receives, and it is not
+the oldest: with many open runs, every run gets a few machines and none finishes.
+Runs can carry a label that tells them apart, so that a runner can prefer some.
+
+- With the repository variable `CI_RUN_SLOTS` set to 1–80, the picker adds
+  `ci-slot-NN` to private routes, where `NN` is the CI run number modulo that
+  count. Two open runs share a slot only when they are that many runs apart, and
+  then they are served together. Unset or invalid, the labels stay as they were.
+- `UNIFORM_RUN_SLOTS` with the same count makes the launcher register every slot.
+  Such a runner takes any job, as before.
+- `UNIFORM_FOCUS_URL` names a small private document with the runs to serve first:
+  one line, the Unix time it was written followed by two-digit slots. The launcher
+  reads it once per registration and then registers only those slots. A document
+  that is unreachable, malformed, empty or older than five minutes means every slot.
+- If a runner with a preference is still idle after two minutes, its own launcher
+  adds the other slots, and retries every minute while GitHub's API fails.
+
+So nothing depends on the program that writes the document. The slot is not a
+permission: the picker adds it only where it already chose a private route, and
+a runner has no more rights with it. Whatever orders the runs must take it from
+data outsiders cannot set, such as labels, which need triage access.
+
+Set the variable last. A job with a slot waits for a runner that has it, so first
+register every `preloop-ci` runner with all slots, including autoscaled ones, and
+add them to persistent registrations through the API. To go back, clear the
+variable and keep the slots registered until no waiting job asks for one.
+
+### Retired labels
+
 Some older PRs still request `preloop-ci-light`. Keep that legacy label
 until no open PR uses the old picker.
 
@@ -534,14 +568,17 @@ failure before canceling. Forks, Dependabot, superseded runs and further
 attempts cannot trigger recovery. Test, lint and build failures do not
 provide evidence for early cancellation.
 
-The watcher runs on hosted capacity to remain independent of private
-runner availability. Its existing private backend watch and completed-run
-listener can also recover a disk reserve, service startup or runner loss
-failure. Normal queueing on shared pool labels is left for the runners and
+Recovery runs on hosted capacity to remain independent of private
+runner availability. The completed-run listener also recovers a disk reserve,
+service startup or runner loss failure of the first attempt or the approval
+rerun. Nothing waits on a hosted runner while a run is still queued or
+executing: that watch held one for up to 30 minutes per run and in 95 watches
+never requested a retry. A lost runner is therefore handled when GitHub or the
+job's time limit ends the job. Normal queueing on shared pool labels is left for the runners and
 autoscaler. A recovery first waits for cancellation, then calls
 `rerun-failed-jobs` once. Jobs that already passed are kept. Jobs interrupted
-by cancellation lose their progress. The watcher defers to the completion
-listener during active review submission. A canceled private job with a
+by cancellation lose their progress. A dispatched recovery defers to the
+completion listener during active review submission. A canceled private job with a
 step still running and an offline runner can qualify on a failed run.
 If GitHub marks the workflow canceled too, every canceled job must
 also have a GitHub Checks timeout annotation. Manual cancellations stay canceled.

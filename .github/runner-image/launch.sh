@@ -30,6 +30,13 @@ if [[ -n ${UNIFORM_POOL:-} ]]; then
     [[ $UNIFORM_POOL =~ ^(aws|dip|local|asg)$ ]] || usage
     labels+=,preloop-ci,preloop-ci-pool-$UNIFORM_POOL
 fi
+# Every slot by default: such a runner takes any job, whatever run it belongs to.
+slots=${UNIFORM_RUN_SLOTS:-0}
+[[ $slots =~ ^(0|[1-9]|[1-7][0-9]|80)$ ]] || usage
+all_slots=
+for ((i = 0; i < slots; i++)); do
+    printf -v all_slots '%s,ci-slot-%02d' "$all_slots" "$i"
+done
 image_digest='^ghcr\.io/[a-z0-9_./-]+@sha256:[a-f0-9]{64}$'
 local_image_id='^sha256:[a-f0-9]{64}$'
 case "$mode" in
@@ -55,6 +62,54 @@ read -r image_id platform < <(docker image inspect --format '{{.Id}} {{.Os}}/{{.
 
 volume="preloop-uniform-toolcache-${image_id#sha256:}"
 "$(dirname "$0")/seed-cache.sh" "$image_id" "$volume"
+
+# One line: the time it was written, then the slots to serve first. Anything
+# old, malformed or unreachable means every slot, so the queue controller can
+# stop at any moment without stopping a runner.
+preferred_slots() {
+    local line='' slot chosen=
+    if ((slots > 0)) && [[ -n ${UNIFORM_FOCUS_URL:-} ]]; then
+        line=$(curl --silent --fail --max-time 3 --max-filesize 1024 \
+            "$UNIFORM_FOCUS_URL" 2>/dev/null) || line=
+    fi
+    if [[ $line =~ ^([0-9]{10})(\ [0-9]{2})+$ ]]; then
+        local age=$(($(date +%s) - BASH_REMATCH[1]))
+        if ((age > -60 && age < 300)); then
+            for slot in ${line#* }; do
+                ((10#$slot < slots)) && chosen+=",ci-slot-$slot"
+            done
+        fi
+    fi
+    printf '%s' "${chosen:-$all_slots}"
+}
+
+# A runner that prefers some runs and finds no work there must not stay idle.
+# This host adds the other slots itself, with the credential it already has.
+widen_when_idle() {
+    local credential runner id body
+    credential=$(<"${CREDENTIALS_DIRECTORY:?}/registration")
+    body=$(jq -cn --arg names "${all_slots#,}" '{labels: ($names | split(","))}')
+    sleep "${UNIFORM_WIDEN_AFTER:-120}"
+    while true; do
+        if runner=$(printf 'header = "Authorization: Bearer %s"\n' "$credential" |
+            curl --config - --silent --fail --max-time 30 \
+                --header 'Accept: application/vnd.github+json' \
+                "https://api.github.com/repos/$repo/actions/runners?name=$name" |
+            jq -r '.runners[0] | select(.status == "online") | "\(.id) \(.busy)"'); then
+            id=${runner% *}
+            [[ $runner == *' true' ]] && return
+            if [[ $id =~ ^[0-9]+$ ]] &&
+                printf 'header = "Authorization: Bearer %s"\n' "$credential" |
+                curl --config - --silent --fail --max-time 30 --output /dev/null \
+                    --request POST --header 'Accept: application/vnd.github+json' \
+                    --data "$body" \
+                    "https://api.github.com/repos/$repo/actions/runners/$id/labels"; then
+                return
+            fi
+        fi
+        sleep "${UNIFORM_WIDEN_RETRY:-60}"
+    done
+}
 
 run() {
     local memory=${UNIFORM_MEMORY:-8g}
@@ -89,10 +144,18 @@ mint_registration_token() {
 }
 
 if [[ $mode == manual ]]; then
+    labels+=$all_slots
     run false
 else
     # Mint before starting the runner. systemd retries after RestartSec if
     # the registration API call fails.
     registration_token=$(mint_registration_token)
+    preferred=$(preferred_slots)
+    labels+=$preferred
+    if [[ $preferred != "$all_slots" ]]; then
+        widen_when_idle &
+        widener=$!
+        trap 'kill "$widener" 2>/dev/null || true' EXIT
+    fi
     printf '%s\n' "$registration_token" | run true
 fi

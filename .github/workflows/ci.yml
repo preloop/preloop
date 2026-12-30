@@ -221,6 +221,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
+          CI_RUN_SLOTS: ${{ vars.CI_RUN_SLOTS }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
@@ -288,6 +289,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
+          CI_RUN_SLOTS: ${{ vars.CI_RUN_SLOTS }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
@@ -682,6 +684,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
+          CI_RUN_SLOTS: ${{ vars.CI_RUN_SLOTS }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
@@ -723,39 +726,6 @@ jobs:
       ci_run: ${{ github.run_id }}
     secrets:
       PRELOOP_TOKEN: ${{ secrets.PRELOOP_TOKEN }}
-
-  recover-capacity:
-    name: Start recovery only for assigned private capacity
-    # Start the bounded watch when the matrix is ready to queue.
-    needs: [changes, pick-runner, backend-plan, backend-schema]
-    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && (needs.pick-runner.outputs.private_backend == 'true' && (github.run_attempt == 1 || (needs.pick-runner.outputs.tests_only == 'true' && needs.pick-runner.outputs.attempt == github.run_attempt))) }}
-    permissions:
-      contents: read
-      actions: write
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Start bounded trusted recovery
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CI_RUN_ID: ${{ github.run_id }}
-        run: |
-          # Before this PR lands, the existing default-branch listener owns
-          # recovery. Do not dispatch an input it does not yet implement.
-          # curl, not gh: some general-pool runners have no gh CLI.
-          set -euo pipefail
-          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
-          workflow=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
-            -H 'Accept: application/vnd.github.raw' \
-            "$api/contents/.github/workflows/ci-hosted-recovery.yml?ref=main")
-          if ! grep -q 'workflow_dispatch:' <<< "$workflow"; then
-            echo '::notice::Legacy default-branch recovery listener is still active'
-            exit 0
-          fi
-          jq -n --arg run_id "$CI_RUN_ID" '{ref: "main", inputs: {run_id: $run_id}}' |
-            curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" \
-              -H 'Accept: application/vnd.github+json' --data-binary @- \
-              "$api/actions/workflows/ci-hosted-recovery.yml/dispatches"
 
   helm-lint:
     permissions:
