@@ -660,7 +660,7 @@ def _with_approval_outcomes(
     result: ToolResult,
     outcomes: list[ApprovalOutcome | PendingApproval],
     *,
-    set_builtin: bool = False,
+    output_schema: dict[str, Any] | None = None,
 ) -> ToolResult:
     """Attach approval records while retaining the original tool payload.
 
@@ -676,20 +676,32 @@ def _with_approval_outcomes(
         for outcome in outcomes
         if not isinstance(outcome, PendingApproval)
     ]
-    pending = isinstance(outcomes[-1], PendingApproval)
     decisions = [outcome.model_dump() for outcome in outcomes]
     structured = result.structured_content
-    # Some clients give the model only structuredContent when it exists.
-    # Nest the original object so arbitrary upstream keys cannot collide.
-    if (
-        (set_builtin or pending)
-        and isinstance(structured, dict)
-        and structured.keys() == {"result"}
+    # Only FastMCP's open wrapper has room for a sibling field. Other
+    # declared schemas can forbid extra properties or own the same key.
+    if output_schema is None:
+        # Undeclared upstream payloads can own any key, including approval_outcomes.
+        if structured is not None:
+            structured = {"tool_result": structured, "approval_outcomes": decisions}
+    elif (
+        output_schema.get("x-fastmcp-wrap-result") is True
+        and output_schema.keys()
+        <= {"type", "properties", "required", "x-fastmcp-wrap-result"}
+        and set(output_schema.get("properties", {})) == {"result"}
     ):
-        # FastMCP validates the required top-level result of string builtins.
-        structured = {**structured, "approval_outcomes": decisions}
-    elif structured is not None:
-        structured = {"tool_result": structured, "approval_outcomes": decisions}
+        # A segment redaction removes structured content. Only use the
+        # released text, never the pre-policy value, for a string result.
+        if (
+            structured is None
+            and not result.is_error
+            and output_schema["properties"]["result"] == {"type": "string"}
+            and len(result.content) == 1
+            and isinstance(result.content[0], TextContent)
+        ):
+            structured = {"result": result.content[0].text}
+        if isinstance(structured, dict) and structured.keys() == {"result"}:
+            structured = {**structured, "approval_outcomes": decisions}
     return result.model_copy(
         update={
             "content": [*result.content, *blocks],
@@ -4090,7 +4102,10 @@ async def proxied_tool_wrapper({params_str}):
             if invocation_tools is not None
             else await self._invocation_tools(name)
         )
-        listed = any(tool.name == name for tool in available_tools)
+        listed_tool = next(
+            (tool for tool in available_tools if tool.name == name), None
+        )
+        listed = listed_tool is not None
         if (discovery or _code_child) and not listed:
             # Do not reveal configuration or justification rules for a hidden tool.
             return await _refuse("Access denied: tool is not available")
@@ -5146,7 +5161,7 @@ async def proxied_tool_wrapper({params_str}):
         if held is not None and held.approved_request_id:
             result = await self._answer_with_changed_call(held.approved_request_id)
         return _with_approval_outcomes(
-            result, outcomes, set_builtin=builtin_approval is not None
+            result, outcomes, output_schema=getattr(listed_tool, "output_schema", None)
         )
 
     async def _answer_from_chain(

@@ -392,10 +392,12 @@ be resumed or replaced.
 
 **Approval outcomes for agents.** A completed MCP call that required approval
 appends a separately labelled text block and includes the same decision in
-`_meta["preloop.dev/approval-outcomes"]`. For an upstream result with
-`structuredContent`, the result places the original object under `tool_result`
-and the decisions under `approval_outcomes`. Clients that prefer structured
-output can read both. Asynchronous or resumed calls use
+`_meta["preloop.dev/approval-outcomes"]`. FastMCP string tools keep their
+top-level `structuredContent.result` and add `approval_outcomes` alongside it.
+Other declared output schemas keep the tool's fields unchanged. For upstream
+structured results without a declared schema, the original object appears
+under `tool_result` and the decisions under `approval_outcomes`. Asynchronous
+or resumed calls use
 `get_approval_status`, which returns `approval_outcome` alongside the existing
 status and tool result. The decision gives the request ID, terminal state,
 approver display label, UTC resolution time, and the number of seconds between

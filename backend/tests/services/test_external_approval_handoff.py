@@ -189,7 +189,9 @@ async def test_external_handoff_acceptance(
     bridge.add.side_effect = db_session.add
     for name in ("execute", "scalar", "flush", "commit", "refresh", "rollback", "get"):
         setattr(bridge, name, AsyncMock(side_effect=getattr(db_session, name)))
-    bridge.run_sync = AsyncMock(side_effect=lambda fn: fn(db_session))
+    bridge.run_sync = AsyncMock(
+        side_effect=lambda fn, *args, **kwargs: fn(db_session, *args, **kwargs)
+    )
     bridge.close = AsyncMock()
 
     @asynccontextmanager
@@ -206,7 +208,8 @@ async def test_external_handoff_acceptance(
     monkeypatch.setattr(ApprovalService, "_enqueue_approval_webhook", AsyncMock())
     monkeypatch.setattr(ApprovalService, "_release_parked_executions", AsyncMock())
     monkeypatch.setattr(
-        "preloop.services.chat_worker.enqueue_approval_notifications", lambda *args: 0
+        "preloop.services.chat_worker.enqueue_approval_notifications",
+        lambda *args, **kwargs: 0,
     )
     email = AsyncMock()
     monkeypatch.setattr("preloop.utils.email.send_approval_request_email", email)
