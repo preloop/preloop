@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_user
-from tests.endpoints.test_claude_org_devices import (  # noqa: F401
+from tests.endpoints.claude_org_device_support import (  # noqa: F401
     API,
     _claim,
     _claim_body,

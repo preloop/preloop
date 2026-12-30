@@ -38,8 +38,8 @@ from preloop.services import builtin_management as management
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.model_gateway_budget_enforcer import reserve_agent_request
 
-from tests.services.test_agent_acting import _change, _flow, _reader
-from tests.services.test_agent_injection import (  # noqa: F401 - fixture import
+from tests.services.agent_acting_support import _change, _flow, _reader
+from tests.services.agent_test_support import (  # noqa: F401 - fixture import
     Fixture,
     deployment_pays,
     rig,

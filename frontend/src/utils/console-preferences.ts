@@ -156,6 +156,7 @@ let returnTo: { from: string; to: string } | undefined;
 let agentPage: { path: string; href: string } | undefined;
 /** Going back to New at the address this person left it from. */
 let returning = false;
+const consolePath = /^\/console(?:\/|$)/;
 let comparison = consumeClassicComparison();
 const visitKey = 'preloop.classic.visit';
 let classicScope: string | null = null;
@@ -189,7 +190,7 @@ let testChoice: boolean | null = null;
 /** Consume the document's flag before the router sees it. A clean reload exits. */
 function consumeClassicComparison(): { scope?: string } | undefined {
   const { pathname, search, hash } = location;
-  if (!/^\/console(?:\/|$)/.test(pathname) || !search) return;
+  if (!consolePath.test(pathname) || !search) return;
 
   // Count encoded keys too, but accept only one literal ui=classic. Keep the
   // other fields verbatim, including repeated filters and their escaping.
@@ -202,6 +203,21 @@ function consumeClassicComparison(): { scope?: string } | undefined {
   history.replaceState(history.state, '', pathname + query + hash);
   if (keep.length + 1 === fields.length && fields.includes('ui=classic'))
     return {};
+}
+
+/** Restore a consumed comparison flag only for failed route recovery. */
+export function consoleRecoveryUrl(): string {
+  const { pathname, search, hash } = location;
+  const flag =
+    comparison && consolePath.test(pathname)
+      ? (search ? '&' : '?') + 'ui=classic'
+      : '';
+  return pathname + search + flag + hash;
+}
+
+export function reloadConsoleRoute(): void {
+  if (comparison) history.replaceState(history.state, '', consoleRecoveryUrl());
+  location.reload();
 }
 
 export function getConsolePreferences(): Readonly<ConsolePreferences> {

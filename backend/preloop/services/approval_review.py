@@ -19,6 +19,26 @@ class Review:
     reason: str
 
 
+def note_fields(
+    arguments: dict[str, Any], *, full: bool = False
+) -> list[tuple[str, str]]:
+    """Show plain note text with the same visible controls as the request page."""
+    from preloop.utils.visible_text import visible_text
+
+    fields: list[tuple[str, str]] = []
+    if full:
+        if current := arguments.get("current_note"):
+            fields.append(("Current note", visible_text(current)))
+        else:
+            fields.append(("Current note (empty)", "No note set."))
+    if note := arguments.get("note"):
+        fields.append(("Proposed note", visible_text(note)))
+    else:
+        fields.append(("Proposed removal", "Remove the note for all agents."))
+    fields.append(("Agent reason", visible_text(arguments.get("reason") or "")))
+    return fields
+
+
 def policy_review(
     request: models.ApprovalRequest, *, caller: str | None = None
 ) -> Review | None:
@@ -26,6 +46,12 @@ def policy_review(
     context = getattr(request, "rule_context", None)
     if not isinstance(context, dict):
         return None
+    if context.get("connection_note_review") is True:
+        return Review(
+            "Replace the note for all agents on their next connection?",
+            "Note for agents",
+            "A tool manager must approve. Open the request for the full comparison.",
+        )
     source = context.get("source")
     if source not in ("model_io_rule", "sensitive_data_rule"):
         return None

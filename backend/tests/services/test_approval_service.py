@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import Engine
 
 import pytest
+from nats.errors import MaxPayloadError
 from preloop.models.models import ApprovalWorkflow, ApprovalRequest
 from preloop.models.schemas.approval_request import ApprovalRequestUpdate
 
@@ -455,6 +456,7 @@ class TestBroadcastApprovalUpdate:
         req.tool_name = "test_tool"
         req.tool_args = {"arg1": "value1"}
         req.agent_reasoning = "Test reasoning"
+        req.rule_context = None
         req.status = "pending"
         req.requested_at = datetime.utcnow()
         req.resolved_at = None
@@ -478,6 +480,68 @@ class TestBroadcastApprovalUpdate:
         assert data["type"] == "approval_created"
         assert data["approval_request_id"] == str(approval_request.id)
         assert data["status"] == "pending"
+
+    @patch("preloop.services.approval_service.get_task_publisher")
+    async def test_broadcast_approval_update_over_broker_limit(
+        self, mock_get_publisher, approval_service, mock_task_publisher
+    ):
+        """An update the broker refuses is sent again without the call details."""
+        sent = []
+
+        async def publish(subject: str, payload: bytes) -> None:
+            if len(payload) > 1024 * 1024:
+                raise MaxPayloadError
+            sent.append(json.loads(payload))
+
+        mock_task_publisher.nc.publish.side_effect = publish
+        mock_get_publisher.return_value = mock_task_publisher
+        approval_request = self._make_serializable_approval_request()
+        approval_request.tool_args = {"content": "x" * (1024 * 1024)}
+        approval_request.agent_reasoning = "y" * (1024 * 1024)
+
+        await approval_service._broadcast_approval_update(approval_request, "created")
+
+        assert len(sent) == 1
+        assert sent[0]["approval_request_id"] == str(approval_request.id)
+        assert sent[0]["account_id"] == str(approval_request.account_id)
+        assert sent[0]["status"] == "pending"
+        assert sent[0]["details_omitted"] is True
+        assert "tool_args" not in sent[0]
+        assert "agent_reasoning" not in sent[0]
+        assert sent[0]["caller_state"] == {
+            "caller_left_at": None,
+            "caller_stopped_at": None,
+        }
+
+    @patch("preloop.services.approval_service.get_task_publisher")
+    async def test_broadcast_over_broker_limit_keeps_the_caller_state(
+        self, mock_get_publisher, approval_service, mock_task_publisher
+    ):
+        """Clients still learn that the agent of a large request stopped waiting."""
+        sent = []
+
+        async def publish(subject: str, payload: bytes) -> None:
+            if len(payload) > 1024 * 1024:
+                raise MaxPayloadError
+            sent.append(json.loads(payload))
+
+        mock_task_publisher.nc.publish.side_effect = publish
+        mock_get_publisher.return_value = mock_task_publisher
+        approval_request = self._make_serializable_approval_request()
+        approval_request.rule_context = {
+            "caller_stopped_at": "2026-01-01T00:00:00+00:00",
+            "code_inspection": "x" * (1024 * 1024),
+        }
+
+        await approval_service._broadcast_approval_update(approval_request, "updated")
+
+        assert len(sent) == 1
+        assert sent[0]["type"] == "approval_updated"
+        assert "rule_context" not in sent[0]
+        assert sent[0]["caller_state"] == {
+            "caller_left_at": None,
+            "caller_stopped_at": "2026-01-01T00:00:00+00:00",
+        }
 
     @patch("preloop.services.approval_service.get_task_publisher")
     async def test_broadcast_approval_update_nats_unavailable(

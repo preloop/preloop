@@ -6,6 +6,7 @@
     "@deepseek-ai/dsh": "0.1.5-rc.2"
   },
   "overrides": {
+    "hono": "4.13.28",
     "cross-spawn": "^7.1.0"
   }
 }

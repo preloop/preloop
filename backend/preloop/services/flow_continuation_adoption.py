@@ -30,6 +30,7 @@ from preloop.services.flow_feedback import (
     _repository_identity,
     payload_repository,
     bound_repository,
+    configured_publication,
     feedback_policy,
     register_thread,
 )
@@ -100,7 +101,8 @@ def _load_source(
             raise ContinuationAdoptionError(
                 "Published PR URL or source branch is too long"
             )
-        payload = details.get("payload") or {}
+        payload = details.get("payload")
+        payload = payload if isinstance(payload, dict) else {}
         provider = details.get("source")
         repository = payload_repository(provider, payload)
         tracker_ref = details.get("tracker_id") or flow.trigger_event_source
@@ -110,6 +112,10 @@ def _load_source(
             bound = bound_repository(db, flow, details)
             if bound is not None:
                 provider, tracker_ref, repository = bound
+            elif configured := configured_publication(db, flow, pr_url):
+                provider = configured.provider
+                tracker_ref = configured.tracker_id
+                repository = configured.repository
         repository_id = _repository_identity(provider, repository)
         number = urlparse(pr_url).path.rstrip("/").split("/")[-1]
         try:

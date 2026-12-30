@@ -10,7 +10,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import TYPE_CHECKING, cast, Any, AsyncIterator, Dict, List, Optional
 from uuid import UUID
 
 import anyio
@@ -31,6 +31,9 @@ from preloop.services.upstream_identity import (
     instance_id,
     upstream_mcp_identity_headers,
 )
+
+if TYPE_CHECKING:
+    from preloop.services.runner_mcp import RunnerTarget
 
 logger = logging.getLogger(__name__)
 
@@ -452,6 +455,8 @@ class MCPClient:
             auth_config: Authentication configuration
             transport: Transport protocol (default: http-streaming)
         """
+        if transport == "runner" and type(self) is MCPClient:
+            raise ValueError("A runner has no HTTP transport.")
         self.url = url.rstrip("/")
         self.auth_type = auth_type
         self.auth_config = auth_config or {}
@@ -952,6 +957,8 @@ class MCPClient:
                 break
             except Exception as e:
                 target_exc = _unwrap_exception_group(e)
+                if self.transport == "runner":
+                    raise target_exc from None
                 # Session shutdown cannot change an already received result.
                 if result is not None:
                     logger.warning(
@@ -1042,6 +1049,58 @@ class MCPClient:
         )
 
 
+class _RunnerSession:
+    """Expose just the SDK operations used by MCPClient for tools."""
+
+    protocol_version = "2025-06-18"
+    server_capabilities = types.ServerCapabilities(tools=types.ToolsCapability())
+
+    def __init__(self, target: "RunnerTarget") -> None:
+        self.target = target
+        self.pages = 0
+        self.count = 0
+
+    async def list_tools(
+        self, params: types.PaginatedRequestParams | None = None
+    ) -> types.ListToolsResult:
+        """Bound aggregate inventory as well as each RPC."""
+        self.pages += 1
+        if self.pages > 16:
+            raise MCPDiscoveryError("Too many runner tool pages")
+        result = await self.target.request(
+            "tools/list", cursor=params.cursor if params else None
+        )
+        page = types.ListToolsResult.model_validate(result)
+        self.count += len(page.tools)
+        if self.count > 1000:
+            raise MCPDiscoveryError("Too many runner tools")
+        return page
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any]
+    ) -> types.CallToolResult:
+        """Forward just the upstream name and governed arguments."""
+        result = await self.target.request("tools/call", name=name, arguments=arguments)
+        return types.CallToolResult.model_validate(result)
+
+
+class _RunnerClient(MCPClient):
+    """Reuse the normal live schema, read and pre-dispatch checks."""
+
+    def __init__(self, target: "RunnerTarget") -> None:
+        super().__init__("", transport="runner")
+        self.target = target
+        self._connected = True
+
+    @asynccontextmanager
+    async def _session_context(
+        self, **kwargs: Any
+    ) -> AsyncIterator[tuple[ClientSession, Any]]:
+        """Keep principal and generation on this invocation's handle."""
+        async with asyncio.timeout(70):
+            yield cast(ClientSession, _RunnerSession(self.target)), None
+
+
 def _client_class(transport: str) -> type[MCPClient]:
     """Choose how a server is reached: an MCP session or plain HTTP requests."""
     from preloop.models.schemas.rest_api import REST_TRANSPORT
@@ -1089,6 +1148,7 @@ class MCPClientPool:
         connection_id: str | None = None,
         connection_version: int | None = None,
         grant_revision: UUID | None = None,
+        runner_target: "RunnerTarget | None" = None,
     ) -> MCPClient:
         """Get or create an MCP client for a server.
 
@@ -1105,6 +1165,16 @@ class MCPClientPool:
         Raises:
             Exception: If connection fails
         """
+        if transport == "runner":
+            if (
+                url
+                or auth_config
+                or auth_type != "none"
+                or runner_target is None
+                or str(runner_target.server_id) != server_id
+            ):
+                raise ValueError("Missing or invalid runner binding")
+            return _RunnerClient(runner_target)
         fingerprint = mcp_client_config_fingerprint(
             url, auth_type, auth_config, transport
         )

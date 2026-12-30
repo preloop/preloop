@@ -18,7 +18,7 @@ from preloop.services import agent_answer, agent_setup, agent_source, capabiliti
 from preloop.services import flow_conversations as service
 from preloop.services import model_gateway_budget_enforcer as budget
 
-from .test_agent_acting import Desk, desk  # noqa: F401
+from .agent_acting_support import Desk, desk  # noqa: F401
 from .test_agent_guiding import ASSESS, LOOKUP, _open
 
 ROOT = Path(agent_source.__file__).resolve().parents[1]

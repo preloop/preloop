@@ -108,9 +108,11 @@ export class MemberAsks extends LitElement {
                 >Let this member decide their own Ask calls</sl-switch
               >
               <p>
-                This member can approve their own calls and their agents’ calls
-                without a second reviewer, even when a rule or default names
-                someone else.
+                ${
+                  value.enabled && value.eligible
+                    ? 'Now, this member decides their own Ask calls and their agents’ calls without a second reviewer. If disabled, the reviewers on each rule or default route decide.'
+                    : 'Now, the reviewers on each rule or default route decide. If enabled and eligible, this member decides their own Ask calls and their agents’ calls without a second reviewer.'
+                }
               </p>
               <p class="note">
                 Account-wide new tool reviews, external consent, escalation

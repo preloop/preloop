@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, Index, String
+from sqlalchemy import DateTime, ForeignKey, Index, String, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -16,6 +16,11 @@ class PolicyProposal(Base):
 
     __tablename__ = "policy_proposal"
     __table_args__ = (
+        Index(
+            "ix_policy_notice_due",
+            "notice_at",
+            postgresql_where=text("notice_at IS NOT NULL"),
+        ),
         Index("ix_policy_queue", "account_id", "status", "expires_at"),
         Index("ix_policy_author", "account_id", "author", "created_at"),
     )
@@ -32,3 +37,5 @@ class PolicyProposal(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_by: Mapped[UUID | None]
+    delivery: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    notice_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

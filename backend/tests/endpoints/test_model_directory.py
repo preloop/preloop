@@ -174,7 +174,7 @@ def test_budget_pages_and_thresholds(
         get_period_start,
         record_spend_for_request,
     )
-    from tests.api.test_console_inbox import page
+    from tests.api.console_inbox_support import page
 
     path = "/api/v1/budget"
     for period in ("daily", "monthly"):

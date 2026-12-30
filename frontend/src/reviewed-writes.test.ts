@@ -1,6 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import { createInvitation, repriceCost } from './api';
+import { createInvitation, repriceCost, updateUser, createUser } from './api';
 import { ConsoleReadCache } from './console-read-cache';
 import { setConsoleSession } from './console-session';
 import { repricePastUsage } from './spend-api';
@@ -90,6 +90,121 @@ describe('Reviewed writes during a server transition', () => {
     setConsoleSession(null);
     localStorage.clear();
     document.querySelectorAll('step-up-dialog').forEach((el) => el.remove());
+  });
+
+  const invitationsSent = () =>
+    fetchStub
+      .getCalls()
+      .filter((call) => String(call.args[0]).startsWith('/api/v1/invitations'));
+
+  for (const reviewed of [true, false]) {
+    it(`requires explicit confirmation of a paid invitation (reviewed=${reviewed})`, async () => {
+      const detail = {
+        code: 'seat_confirmation_required',
+        message: 'This adds $37 per month.',
+        confirmation: 'quote',
+      };
+      fetchStub.callsFake(async (_url, init) => {
+        if (!init?.body) return new Response(null, { status: 404 });
+        return JSON.parse(init.body).seat_confirmation
+          ? Response.json(receipt, { status: 201 })
+          : Response.json({ detail }, { status: 402 });
+      });
+      const payload = reviewed ? scope : { email };
+      const dialog = () =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('sl-dialog[open]');
+      const cancel = refused(createInvitation(payload));
+      await waitUntil(() => !!dialog());
+      expect(dialog()!.textContent).to.contain(detail.message);
+      dialog()!.querySelector<HTMLElement>('.cancel')!.click();
+      await cancel;
+      expect(invitationsSent().length).to.equal(1);
+      const approved = createInvitation(payload);
+      await waitUntil(() => !!dialog());
+      dialog()!
+        .querySelector<HTMLElement>('[data-testid=confirm-dialog-confirm]')!
+        .click();
+      await approved;
+      expect(JSON.parse(invitationsSent().at(-1)!.args[1].body)).to.deep.equal({
+        ...payload,
+        seat_confirmation: 'quote',
+      });
+    });
+  }
+
+  for (const restore of [true, false]) {
+    it(`reviews a direct paid membership (reactivate=${restore})`, async () => {
+      const detail = {
+        code: 'seat_confirmation_required',
+        message: 'This adds $37 per month.',
+        confirmation: 'quote',
+      };
+      fetchStub.callsFake(async (_url, init) => {
+        if (!init?.body) return new Response(null, { status: 404 });
+        return JSON.parse(init.body).seat_confirmation === detail.confirmation
+          ? Response.json({ is_active: true })
+          : Response.json({ detail }, { status: 402 });
+      });
+      const result = restore
+        ? updateUser('inactive', { is_active: true }, undefined, 'Member 6')
+        : createUser({ email, username: 'member', password: 'test-value' });
+      const dialog = () =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('sl-dialog[open]');
+      await waitUntil(() => !!dialog());
+      expect(dialog()!.textContent).to.contain(detail.message);
+      expect(dialog()!.textContent).to.contain(restore ? 'Member 6' : email);
+      dialog()!
+        .querySelector<HTMLElement>('[data-testid=confirm-dialog-confirm]')!
+        .click();
+      expect((await result).is_active).to.equal(true);
+    });
+  }
+
+  it('reviews each extra recipient in a batch and never resends a declined invitation', async () => {
+    fetchStub.callsFake(async (_url, init) => {
+      if (!init?.body) return new Response(null, { status: 404 });
+      const body = JSON.parse(init.body);
+      if (body.seat_confirmation)
+        return Response.json(
+          { ...receipt, email: body.email },
+          { status: 201 }
+        );
+      return Response.json(
+        {
+          detail: {
+            code: 'seat_confirmation_required',
+            message: 'This adds $37 per month.',
+            confirmation: body.email,
+          },
+        },
+        { status: 402 }
+      );
+    });
+    const batch = Promise.allSettled(
+      [email, 'second@example.com'].map((address) =>
+        createInvitation({ email: address })
+      )
+    );
+    for (const [address, selector] of [
+      [email, '.cancel'],
+      ['second@example.com', '[data-testid=confirm-dialog-confirm]'],
+    ]) {
+      const dialog = () =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('sl-dialog[open]');
+      await waitUntil(() => !!dialog()?.textContent?.includes(address));
+      dialog()!.querySelector<HTMLElement>(selector)!.click();
+    }
+    expect((await batch).map((result) => result.status)).to.deep.equal([
+      'rejected',
+      'fulfilled',
+    ]);
+    expect(invitationsSent().length).to.equal(3);
   });
 
   it('requires a receipt for the exact No tools, workflow and team selection', async () => {

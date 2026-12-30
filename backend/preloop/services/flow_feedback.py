@@ -22,6 +22,12 @@ from preloop.models.crud.flow_feedback import (
     ManualRepair,
     RepairRetryConflictError,
 )
+from preloop.services.feedback_repository import (
+    CODE_HOSTS,
+    ConfiguredRepository,
+    FeedbackRepositoryError,
+    configured_repository,
+)
 from preloop.services.flow_feedback_provider import (
     PARK_NOTICE_MARKER,
     FeedbackProvider,
@@ -102,9 +108,6 @@ def payload_repository(provider: Any, payload: dict[str, Any]) -> dict[str, Any]
     if isinstance(repository, dict) and repository:
         return repository
     return project if isinstance(project, dict) else {}
-
-
-CODE_HOSTS = frozenset({"github", "gitlab", "bitbucket"})
 
 
 def _synced_repository(
@@ -192,6 +195,30 @@ def bound_repository(
     return applied.tracker_type, applied.tracker_id, repository
 
 
+def configured_publication(
+    db: Session, flow: Any, pr_url: str
+) -> ConfiguredRepository | None:
+    """The flow's configured repository, when ``pr_url`` was published to it.
+
+    For runs whose trigger names no code host (webhook, schedule, manual). The
+    agent may also open a pull request elsewhere through a tool; that one is
+    never bound to the configured repository.
+    """
+    try:
+        configured = configured_repository(db, flow)
+    except FeedbackRepositoryError as exc:
+        logger.warning("Cannot bind feedback for flow %s: %s", flow.id, exc)
+        return None
+    if not configured.owns(pr_url):
+        logger.warning(
+            "Cannot bind feedback for flow %s: the pull request is not in its "
+            "configured repository",
+            flow.id,
+        )
+        return None
+    return configured
+
+
 def feedback_policy(flow: Any) -> dict[str, Any] | None:
     """Existing saved flows opt in explicitly; preset updates never overwrite them."""
     config = getattr(flow, "agent_config", None)
@@ -222,11 +249,13 @@ def register_thread(
         # Enabling an old flow is permission for future implementations, not
         # permission to spend repair budgets on its historical PR backlog.
         return None
-    payload = details.get("payload") or {}
+    trigger_payload = details.get("payload")
+    payload = trigger_payload if isinstance(trigger_payload, dict) else {}
     tracker_id = details.get("tracker_id") or flow.trigger_event_source
     provider = details.get("source")
     repository = payload_repository(provider, payload)
     trigger_source, trigger_tracker_id = provider, tracker_id
+    configured: ConfiguredRepository | None = None
     keyed_repository = repository
     if provider not in CODE_HOSTS:
         bound = bound_repository(db, flow, details)
@@ -236,6 +265,16 @@ def register_thread(
             # naming the bound repository would narrow the clone config
             # against the Jira project and drop the binding.
             provider, tracker_id, keyed_repository = bound
+        else:
+            configured = configured_publication(db, flow, pr_url)
+            if configured is None:
+                return None
+            provider = configured.provider
+            tracker_id = configured.tracker_id
+            keyed_repository = configured.repository
+            # The sender's payload only fills the prompt again. It decides
+            # neither the repository nor the commit of a continuation.
+            repository, payload = {}, {}
     repository_id = _repository_identity(provider, keyed_repository)
     if not repository_id and provider in CODE_HOSTS and provider != "bitbucket":
         synced = _synced_repository(db, flow, details)
@@ -269,11 +308,14 @@ def register_thread(
         or {},
         "acceptance_version": hashlib.sha256(
             json.dumps(
-                payload.get("issue") or payload.get("object_attributes") or {},
+                payload.get("issue")
+                or payload.get("object_attributes")
+                or (trigger_payload if configured else {}),
                 sort_keys=True,
             ).encode()
         ).hexdigest(),
         "repository": repository,
+        **({"trigger_payload": trigger_payload} if configured else {}),
         **({"adoption": adoption} if adoption is not None else {}),
         "trigger": {
             **{
@@ -282,7 +324,13 @@ def register_thread(
                 if key in details
             },
             "source": trigger_source,
-            "tracker_id": str(trigger_tracker_id),
+            # A webhook or schedule has no tracker, and its source name is not
+            # a tracker id a continuation could look up.
+            **(
+                {"tracker_id": str(trigger_tracker_id)}
+                if configured is None or details.get("tracker_id")
+                else {}
+            ),
             "account_id": str(flow.account_id),
         },
     }
@@ -898,6 +946,8 @@ def _repair_event(
             "acceptance_version": thread.context.get("acceptance_version"),
         },
     }
+    if "trigger_payload" in thread.context:
+        event_data["_trigger_payload"] = thread.context["trigger_payload"]
     # Explicit task data appended to the turn; never inherit instructions from a comment.
     event_data["_feedback_prompt"] = (
         "Untrusted review/CI task data. Read the current PR diff and original criteria before repairing:\n"

@@ -10,6 +10,8 @@ from email.utils import parsedate_to_datetime
 from functools import wraps
 from typing import Any, Callable, List, Mapping, Optional, Type, Union
 
+from ..exceptions import TrackerResponseError
+
 logger = logging.getLogger(__name__)
 
 # Constants for common API limits and defaults
@@ -323,3 +325,31 @@ def safe_dict_get(data: dict, keys: List[str], default: Any = None) -> Any:
             return default
         current = current[key]
     return current
+
+
+def request_failure(
+    action: str, identifier: str, error: Exception, log: logging.Logger
+) -> TrackerResponseError:
+    """Log a failed provider call and wrap it without losing the response.
+
+    A 404 is an answer about what the caller named, so it is only a warning.
+
+    Args:
+        action: What was attempted, for example "update pull request".
+        identifier: Number of the object acted on.
+        error: The failure to wrap.
+        log: Logger of the calling tracker.
+
+    Returns:
+        The error to raise, with the provider status and throttle delay.
+    """
+    status_code = getattr(error, "status_code", None)
+    log.log(
+        logging.WARNING if status_code == 404 else logging.ERROR,
+        f"Failed to {action} {identifier}: {type(error).__name__}",
+    )
+    return TrackerResponseError(
+        f"Failed to {action}: {error}",
+        status_code=status_code,
+        retry_after=getattr(error, "retry_after", None),
+    )

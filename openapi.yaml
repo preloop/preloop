@@ -17237,6 +17237,53 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/runner-access:
+    put:
+      tags:
+      - MCP Servers
+      summary: Set Runner Access
+      description: Only the sharing member with tool management may widen access.
+      operationId: set_runner_access_api_v1_mcp_servers__server_id__runner_access_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunnerAccess'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Set Runner Access Api V1 Mcp Servers  Server Id  Runner
+                  Access Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/mcp-servers/{server_id}:
     get:
       tags:
@@ -46607,10 +46654,11 @@ paths:
       description: "Preview Fix and run again without writing anything.\n\nThe preview\
         \ names the failed call, the exact fields that change against\nthe current\
         \ flow revision, the original trigger and what a new attempt\nmay repeat.\
-        \ Its ``plan_digest`` and ``revision`` bind the later apply:\nany change to\
-        \ the flow, its scope or the draft makes the apply refuse.\n\nArgs:\n    db:\
-        \ Database session.\n    response: For private cache controls.\n    execution_id:\
-        \ The failed run.\n    body: Draft edit.\n    current_user: Caller.\n\nReturns:\n\
+        \ Edits are bound to the reviewed revision, scope and draft.\nWithout edits,\
+        \ a retry uses the current flow and original event. Tracker\nand rule findings\
+        \ appear in the effects and do not prevent that retry.\n\nArgs:\n    db: Database\
+        \ session.\n    response: For private cache controls.\n    execution_id: The\
+        \ failed run.\n    body: Draft edit.\n    current_user: Caller.\n\nReturns:\n\
         \    HTTP 200 with the plan, its blockers and earlier repairs of this run.\n\
         \    A blocked plan has ``can_retry=false``. Applying it while still blocked\n\
         \    returns HTTP 409 without saving or starting a run.\n\nRaises:\n    HTTPException:\
@@ -46713,10 +46761,10 @@ paths:
       - Flows
       summary: Apply Run Repair
       description: "Save a previewed change, then start one new attempt of the run.\n\
-        \nEvery check of the preview runs again here, with the caller's current\n\
-        rights: access revoked after the preview refuses the apply. The plan is\n\
-        stored once per caller and ``request_id``. A resubmitted id returns the\n\
-        stored receipt instead of saving or starting another run. The save is\nconditional\
+        \nAdmission and any proposed edit are checked again with the caller's\ncurrent\
+        \ rights. A retry without edits uses the current flow. The plan is\nstored\
+        \ once per caller and ``request_id``. A resubmitted id returns the\nstored\
+        \ receipt instead of saving or starting another run. The save is\nconditional\
         \ on the previewed revision; a failed save never enqueues a run,\nand a failed\
         \ start leaves the saved revision in place, reported as\n``retry_failed``\
         \ so the caller can retry the run alone.\n\nArgs:\n    db: Database session.\n\
@@ -47939,6 +47987,54 @@ paths:
           description: Credential verification unavailable
       security:
       - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/runners/{runner_id}/mcp:
+    post:
+      tags:
+      - Runners
+      summary: Register Runner Mcp
+      description: Register one entry approved with the machine's current credential.
+      operationId: register_runner_mcp_api_v1_runners__runner_id__mcp_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runner_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Runner Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunnerMCPRegistration'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Register Runner Mcp Api V1 Runners  Runner Id  Mcp
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
       x-restricted-ci: deny
   /api/v1/runners/{runner_id}/models:
     post:
@@ -58031,12 +58127,16 @@ paths:
       tags:
       - Invitations
       summary: Create Invitation
-      description: "Create a new user invitation.\n\nArgs:\n    invitation_data: Invitation\
-        \ data with email, optional role IDs, and optional team IDs\n    current_user:\
-        \ Current authenticated user\n    db: Database session\n\nReturns:\n    InvitationResponse:\
-        \ Created invitation data\n\nRaises:\n    HTTPException: If user already exists,\
-        \ invitation already pending, or\n        the account has no seat left on\
-        \ its plan (402)."
+      description: "Create a new user invitation.\n\nWhen an extra person would increase\
+        \ the subscription, HTTP 402 with\n``seat_confirmation_required`` gives the\
+        \ recurring cost and confirmation.\nShow the message to a billing manager\
+        \ and retry only with their approval.\nA pending invitation reserves capacity.\
+        \ Billing begins on acceptance,\nor at trial end if later.\n\nArgs:\n    invitation_data:\
+        \ Invitation data with email, optional role IDs, and optional team IDs\n \
+        \   current_user: Current authenticated user\n    db: Database session\n\n\
+        Returns:\n    InvitationResponse: Created invitation data\n\nRaises:\n   \
+        \ HTTPException: If user already exists, invitation already pending, or\n\
+        \        the account has no seat left on its plan (402)."
       operationId: create_invitation_api_v1_invitations_post
       security:
       - bearerAuth: []
@@ -61798,6 +61898,14 @@ components:
             maxLength: 255
           - type: 'null'
           title: Full Name
+        seat_confirmation:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Seat Confirmation
+          description: Send the reviewed seat_confirmation_required quote to approve
+            this membership cost.
         password:
           type: string
           maxLength: 72
@@ -61991,6 +62099,14 @@ components:
       description: Response schema for role data attached to admin user responses.
     AdminUserUpdate:
       properties:
+        seat_confirmation:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Seat Confirmation
+          description: Send the reviewed seat_confirmation_required quote to approve
+            this membership cost.
         username:
           anyOf:
           - type: string
@@ -64742,6 +64858,33 @@ components:
         title:
           type: string
           title: Title
+        owner_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Owner Name
+        controller_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Controller Name
+        machine:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Machine
+        same_owner_as_parent:
+          type: boolean
+          title: Same Owner As Parent
+          default: false
+        same_controller_as_parent:
+          type: boolean
+          title: Same Controller As Parent
+          default: false
+        same_machine_as_parent:
+          type: boolean
+          title: Same Machine As Parent
+          default: false
         display_title:
           type: string
           title: Display Title
@@ -75644,6 +75787,14 @@ components:
         \    unknown: No revision reported yet."
     ClaudeSeatInvite:
       properties:
+        seat_confirmation:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Seat Confirmation
+          description: After reviewing a seat_confirmation_required response, send
+            its confirmation to approve the quoted recurring cost for this invitation.
         email:
           type: string
           format: email
@@ -92569,6 +92720,9 @@ components:
             - console
             - mobile
             - slack
+            - mattermost
+            - discord
+            - teams
             - email
             - cli
             - terminal
@@ -92877,6 +93031,9 @@ components:
             - console
             - mobile
             - slack
+            - mattermost
+            - discord
+            - teams
             - email
             - cli
             - terminal
@@ -93709,6 +93866,14 @@ components:
       description: Schema for accepting an invitation.
     InvitationCreate:
       properties:
+        seat_confirmation:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Seat Confirmation
+          description: After reviewing a seat_confirmation_required response, send
+            its confirmation to approve the quoted recurring cost for this invitation.
         email:
           type: string
           format: email
@@ -96150,6 +96315,32 @@ components:
             format: uuid
           - type: 'null'
           title: Owner User Id
+        runner_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runner Id
+        runner_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runner Name
+        runner_owner:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Runner Owner
+        runner_online:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Runner Online
+        runner_shared:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Runner Shared
         added_by:
           anyOf:
           - type: string
@@ -109006,6 +109197,14 @@ components:
         time.
     ReviewedInvitationCreate:
       properties:
+        seat_confirmation:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Seat Confirmation
+          description: After reviewing a seat_confirmation_required response, send
+            its confirmation to approve the quoted recurring cost for this invitation.
         email:
           type: string
           format: email
@@ -111769,6 +111968,21 @@ components:
       - review_action
       title: RunPublication
       description: A provider-confirmed review post.
+    RunnerAccess:
+      properties:
+        shared:
+          type: boolean
+          title: Shared
+        acknowledge_machine_access:
+          type: boolean
+          title: Acknowledge Machine Access
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - shared
+      title: RunnerAccess
+      description: Sharing requires an explicit machine-access acknowledgement.
     RunnerConcurrencyUpdate:
       properties:
         concurrency:
@@ -112317,6 +112531,28 @@ components:
         ``stranded`` (no other runner at all), ``allowed``, ``asks`` (the owner
 
         is asked per run), ``refused`` or ``unchanged``.'
+    RunnerMCPRegistration:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          pattern: ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,62}$
+          title: Name
+        proof:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Proof
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - name
+      - proof
+      title: RunnerMCPRegistration
+      description: Local consent proof, with no executable configuration fields.
     RunnerPolicy:
       properties:
         requirement:
@@ -112376,6 +112612,12 @@ components:
             - never
           - type: 'null'
           title: Flow Execution Consent
+        mcp_proxy_version:
+          anyOf:
+          - type: integer
+            const: 1
+          - type: 'null'
+          title: Mcp Proxy Version
         model_proxy_version:
           anyOf:
           - type: integer
@@ -117513,6 +117755,33 @@ components:
         title:
           type: string
           title: Title
+        owner_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Owner Name
+        controller_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Controller Name
+        machine:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Machine
+        same_owner_as_parent:
+          type: boolean
+          title: Same Owner As Parent
+          default: false
+        same_controller_as_parent:
+          type: boolean
+          title: Same Controller As Parent
+          default: false
+        same_machine_as_parent:
+          type: boolean
+          title: Same Machine As Parent
+          default: false
         display_title:
           type: string
           title: Display Title

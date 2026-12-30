@@ -2782,6 +2782,7 @@ class FlowExecutionOrchestrator:
         """
         logger.info("Resolving prompt template")
 
+        prompt_event = self._prompt_event()
         # Ensure resolvers are registered
         self._ensure_resolvers_registered()
 
@@ -2812,7 +2813,7 @@ class FlowExecutionOrchestrator:
 
         resolver_context = ResolverContext(
             db=self.db,
-            trigger_event_data=self.trigger_event_data,
+            trigger_event_data=prompt_event,
             flow_id=(str(self.flow.id) if getattr(self.flow, "id", None) else None),
             execution_id=str(self.execution_log.id) if self.execution_log else "",
             account_id=self._flow_account_id(),
@@ -2869,7 +2870,7 @@ class FlowExecutionOrchestrator:
                     )
             else:
                 # Try simple replacement from trigger_event_data for backwards compatibility
-                value = self._simple_resolve(placeholder, self.trigger_event_data)
+                value = self._simple_resolve(placeholder, prompt_event)
                 if value is not None:
                     self._stage_placeholder(
                         item,
@@ -3014,6 +3015,25 @@ class FlowExecutionOrchestrator:
         logger.info("Prompt resolution complete")
         return resolved_prompt
 
+    def _prompt_event(self) -> Any:
+        """The trigger event as the prompt template reads it.
+
+        A review follow-up of a run without a tracker event keeps the first
+        trigger's payload apart from its own, because the checkout reads the
+        event's payload. The template was written for the first one.
+        """
+        event = self.trigger_event_data
+        if (
+            not isinstance(event, Mapping)
+            or not event.get("_thread_id")
+            or "_trigger_payload" not in event
+        ):
+            return event
+        original, own = event["_trigger_payload"], event.get("payload")
+        if isinstance(original, Mapping) and isinstance(own, Mapping):
+            original = {**own, **original}
+        return {**event, "payload": original}
+
     def _webhook_payload_field(
         self, placeholders: List[Placeholder]
     ) -> Optional[Tuple[str, str]]:
@@ -3036,7 +3056,7 @@ class FlowExecutionOrchestrator:
             return None
         if config.get("pass_payload") is False:
             return None
-        event = self.trigger_event_data
+        event = self._prompt_event()
         if not isinstance(event, Mapping) or "payload" not in event:
             return None
         if any(

@@ -25,7 +25,7 @@ from preloop.services import inbox_dismissal
 from preloop.services.approval_service import ApprovalService
 from preloop.services.external_approval import agent_visible_comment
 from preloop.utils.approval_closure import DISMISSED_MESSAGE, closed_by, closed_reason
-from tests.api.test_console_inbox import person, request, workflow
+from tests.api.console_inbox_support import person, request, workflow
 from tests.api.test_console_inbox_workers import add, key, parent
 
 __all__ = ["add", "parent"]
@@ -150,6 +150,35 @@ def test_a_request_closes_without_a_decision(
         if found.event_type == "dismissed"
     ]
     assert event.actor_id == test_user.id
+
+
+@pytest.mark.parametrize("note_first", [False, True])
+def test_note_review_needs_its_own_console_vote(
+    client: TestClient, db_session: Session, test_user: models.User, note_first: bool
+) -> None:
+    """An ordinary dismissal cannot supply or inherit a note's authorization."""
+    route = workflow(db_session, test_user, users=[test_user.id])
+    # Bulk dismiss locks in id order. Exercise both orders on the same route.
+    first, last = sorted((uuid4(), uuid4()))
+    plain = request(db_session, test_user, route, id=last if note_first else first)
+    note = request(
+        db_session,
+        test_user,
+        route,
+        id=first if note_first else last,
+        tool_name="update_connection_note",
+        tool_args={"current_note": "", "note": "Check first", "reason": "Clarify"},
+        rule_context={"connection_note_review": True},
+    )
+    plain.execution_id = note.execution_id = None
+    db_session.flush()
+    shown = rows(client)
+    results = dismiss(
+        client, shown[f"approval:{plain.id}"], shown[f"approval:{note.id}"]
+    )
+    assert [item["result"] for item in results] == ["dismissed", "forbidden"]
+    db_session.refresh(note)
+    assert note.status == "pending"
 
 
 def test_a_selection_closes_together_and_one_by_one(

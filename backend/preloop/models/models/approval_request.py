@@ -472,7 +472,7 @@ class ApprovalRequest(Base):
     answered_via: Mapped[Optional[str]] = mapped_column(
         String(16),
         nullable=True,
-        comment="console | mobile | slack | email | cli | terminal | default",
+        comment="Where the decision was recorded, including the chat provider",
     )
     dialog_shown: Mapped[Optional[bool]] = mapped_column(
         Boolean, nullable=True, comment="A terminal dialog showed the question"
@@ -611,6 +611,11 @@ class ApprovalRequest(Base):
     def execution_notice(self) -> Optional[str]:
         """Describe what a human decision can do for this MCP caller."""
         context = self.rule_context or {}
+        if context.get("connection_note_review") is True:
+            if self.status == "pending":
+                return "Approval applies the note even if the agent disconnects."
+            if self.status == "approved" and self.tool_result:
+                return self.tool_result.get("_error") or self.tool_result.get("message")
         if context.get("caller_stopped_at"):
             if self.status == "approved":
                 return "Approved, not executed: agent stopped."

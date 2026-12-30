@@ -9,7 +9,7 @@ import pytest
 from preloop.models.crud import crud_runtime_session, crud_runtime_session_activity
 from preloop.services import session_progress_log
 
-from tests.endpoints.test_agent_control_persistence import _setup_controllable_agent
+from tests.endpoints.agent_control_support import _setup_controllable_agent
 
 
 @pytest.fixture(autouse=True)

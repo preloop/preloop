@@ -33,6 +33,7 @@ from preloop.models.crud import (
 from preloop.models.db.session import end_read_transaction
 from preloop.services.approval_attribution import visible_requester
 from preloop.services.approval_edit import edits_of
+from preloop.services.approval_review import note_fields
 from preloop.services.chat_approval_context import (
     CHANGED_LABEL,
     approval_arguments,
@@ -47,6 +48,7 @@ from preloop.services.chat_providers import (
     edit_private_reply,
 )
 from preloop.services.slack_approvals import console_url, ordinary_call
+from preloop.utils.redaction import CONFIG_REDACTED, REDACTED_STRING
 from sqlalchemy.orm import Session
 
 ACTIONS = {"approve": "Approve", "decline": "Deny"}
@@ -114,9 +116,11 @@ def verify_context(config: ChatProviderConfig, body: dict[str, Any]) -> None:
         raise ChatProviderError("Invalid provider signature")
 
 
-def _literal(value: str, limit: int) -> str:
+def _literal(value: str, limit: int | None = None) -> str:
     """Show agent and operator text without links, formatting or mentions."""
-    return escape_chat_markdown(shorten(value, limit)).replace("@", "@\u200b")
+    if limit is not None:
+        value = shorten(value, limit)
+    return escape_chat_markdown(value).replace("@", "@\u200b")
 
 
 def approval_card(
@@ -129,44 +133,58 @@ def approval_card(
     """Render the facts the Slack message shows, from the same builders.
 
     Returns:
-        The post text, the attachment without its buttons, and whether some
-        values are shortened or withheld so the case must be opened to approve.
+        The post text, the attachment without its buttons, and whether the
+        post summarizes the arguments.
     """
     headline, rows = approval_context_for_request(
         request, api_key_name=api_key_name, requester=requester
     )
     facts = dict(rows)
-    args = approval_arguments(request)
-    review = len(args) > _MAX_ARGUMENTS or any(a.withheld or a.shortened for a in args)
+    note = (request.rule_context or {}).get("connection_note_review") is True
+    args = [] if note else approval_arguments(request)
+    hidden: list[str] = []
+    shortened: list[str] = []
     fields: list[dict[str, Any]] = []
 
     def field(label: str, value: str, *, short: bool = False) -> None:
         fields.append({"title": label, "value": value, "short": short})
 
-    field(
-        "Tool",
-        _literal(
-            " · ".join(filter(None, [facts.get("Tool"), facts.get("Server")])), 400
-        ),
-        short=True,
-    )
+    if note:
+        for label, value in note_fields(request.tool_args or {}):
+            field(label, _literal(value, 4000))
+    else:
+        field(
+            "Tool",
+            _literal(
+                " · ".join(filter(None, [facts.get("Tool"), facts.get("Server")])), 400
+            ),
+            short=True,
+        )
     if facts.get(CHANGED_LABEL):
         field(CHANGED_LABEL, _literal(facts[CHANGED_LABEL], 900))
-    for arg in args[:_MAX_ARGUMENTS]:
-        if arg.withheld and not arg.value:
+    for index, arg in enumerate(args):
+        if index >= _MAX_ARGUMENTS:
+            hidden.append(arg.name)
             continue
-        value = _literal(arg.value, 300) or '""'
+        if arg.withheld or REDACTED_STRING in arg.value or CONFIG_REDACTED in arg.value:
+            hidden.append(arg.name)
+            if not arg.value:
+                continue
+        preview = shorten(arg.value, 300)
+        title = shorten(arg.name, 60)
+        if preview != arg.value or title != arg.name:
+            shortened.append(arg.name)
+        value = _literal(preview) or '""'
         # Field titles are rendered as plain text.
         field(
-            shorten(arg.name, 60).replace("@", "@\u200b"),
+            title.replace("@", "@\u200b"),
             value,
             short=len(value) <= 40 and "\n" not in value,
         )
-    hidden = [arg.name for arg in args if arg.withheld]
     if hidden:
-        field("Not shown here", _literal(", ".join(hidden), 300))
-    if len(args) > _MAX_ARGUMENTS:
-        field("More arguments", f"{len(args) - _MAX_ARGUMENTS} more in Preloop")
+        field("Not shown here", _literal(", ".join(hidden), 1500))
+    if shortened:
+        field("Shortened", _literal(", ".join(shortened), 1500))
     for label, limit in (
         ("Statements", 1500),
         ("Requests", 1500),
@@ -197,7 +215,7 @@ def approval_card(
     return (
         f"**{_literal(headline, 300)}** · [Open in Preloop]({link})",
         attachment,
-        review,
+        bool(note or hidden or shortened),
     )
 
 
@@ -220,7 +238,7 @@ def prepare(
         if request.api_key_id and not request.managed_agent_name
         else None
     )
-    text, attachment, review = approval_card(
+    text, attachment, summary = approval_card(
         request,
         requester=visible_requester(db, request, user),
         api_key_name=api_key.name if api_key else None,
@@ -229,7 +247,7 @@ def prepare(
     return {
         "text": text,
         "attachment": attachment,
-        "review": review,
+        "review": summary,
         # The arguments on this card. An approval of it covers no others.
         "arguments_version": len(edits_of(request)),
     }
@@ -246,8 +264,6 @@ def live_attachments(
     """Add the buttons for one delivered copy."""
     actions = []
     for action, name in ACTIONS.items():
-        if action == "approve" and card.get("review"):
-            continue
         actions.append(
             {
                 "id": action,
@@ -264,11 +280,9 @@ def live_attachments(
                 },
             }
         )
-    if card.get("review") and not notice:
-        notice = (
-            "Some values are shortened or not shown. Open the request in Preloop "
-            "to approve it."
-        )
+    if card.get("review"):
+        summary = "This is a summary. Open the request in Preloop to see everything."
+        notice = f"{notice}\n\n{summary}" if notice else summary
     return [
         {
             **card["attachment"],
@@ -322,8 +336,6 @@ def handle_action(
     except (KeyError, TypeError, ValueError) as exc:
         raise ChatProviderError("Invalid Mattermost action") from exc
     approved = context["action"] == "approve"
-    if approved and card.get("review"):
-        raise ChatProviderError("Invalid Mattermost action")
     actor = crud_chat.principal(db, connection, user_id)
     request = crud_approval_request.get(
         db, id=request_id, account_id=str(connection.account_id)

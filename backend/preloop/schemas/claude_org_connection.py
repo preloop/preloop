@@ -161,6 +161,14 @@ class ClaudeOrgSeat(BaseModel):
 class ClaudeSeatInvite(BaseModel):
     """The observed seat an admin selected."""
 
+    seat_confirmation: str | None = Field(
+        default=None,
+        max_length=128,
+        description=(
+            "After reviewing a seat_confirmation_required response, send its "
+            "confirmation to approve the quoted recurring cost for this invitation."
+        ),
+    )
     email: EmailStr
 
 

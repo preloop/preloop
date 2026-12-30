@@ -135,7 +135,7 @@ export function inboxRow(row: ProposalPreview, target: string): unknown {
 export function receipt(
   row: ReviewSummary,
   modern: boolean,
-  next?: string
+  next?: string | null
 ): unknown {
   const rules = modern ? '/console/rules' : '/console/policies';
   if (row.resubmitted_as)
@@ -150,9 +150,13 @@ export function receipt(
     <p>${sentence(row)}</p>
     ${row.reason ? html`<p>Reason · ${row.reason}</p>` : nothing}
     <a href=${rules}>View rules</a> ·
-    <a
-      href=${next ? rules + '?proposal=' + encodeURIComponent(next) : rules + '?review=next'}
-      >Review next</a
-    >
+    ${
+      next === null
+        ? 'All caught up'
+        : html`<a
+            href=${next ? rules + '?proposal=' + encodeURIComponent(next) : rules + '?review=next'}
+            >Review next</a
+          >`
+    }
   </div>`;
 }

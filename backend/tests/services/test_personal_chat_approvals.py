@@ -286,6 +286,7 @@ async def test_personal_approval_lifecycle(
         )
         f.db.expire_all()
         assert request.status == "approved"
+        assert request.answered_via == provider
         assert any(
             provider in event.detail.lower() and event.actor_id == f.user.id
             for event in request.events
@@ -538,6 +539,7 @@ async def test_private_question_can_be_answered(
     f.db.refresh(request)
     assert request.status == "approved"
     assert request.approver_comment == "Large"
+    assert request.answered_via == provider
 
 
 @pytest.mark.asyncio

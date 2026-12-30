@@ -13,12 +13,15 @@ from sqlalchemy import (
     bindparam,
     case,
     cast,
+    column,
     func,
     literal,
     or_,
     select,
+    true,
     tuple_,
     union_all,
+    values,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session, aliased
@@ -35,6 +38,8 @@ from preloop.schemas.session_reader import SessionQuery
 from .agent_settings import private_sources
 from .api_usage import unpriced_execution_condition
 from .console_search import matches_word, normalize_query, normalized
+from .flow_runner import _runner_visibility_clause
+from .member_display import member_directory
 from .runtime_session import CRUDRuntimeSession, _exclude_internal_usage_condition
 from .runtime_session_activity import (
     crud_runtime_session_activity,
@@ -264,6 +269,15 @@ def _runtime(scope: ReaderScope, snapshot: datetime, subject: str | None) -> Any
                 (Runtime.parent_session_id != Runtime.id, Runtime.parent_session_id)
             ).label("parent"),
             Runtime.subagent_role.label("role"),
+            Agent.owner_user_id.label("owner_id"),
+            Agent.enrollment_hostname.label("enrolled"),
+            Runtime.desktop_endpoint_id.label("endpoint"),
+            case(
+                (
+                    Runtime.session_source_type == "flow_execution",
+                    Runtime.session_source_id,
+                )
+            ).label("run_key"),
         )
         .select_from(Runtime)
         .outerjoin(
@@ -410,6 +424,10 @@ def _hosted(
             literal("conversation"),
             literal(None, type_=Runtime.id.type),
             literal(None, String),
+            Thread.owner_user_id,
+            literal(None, String),
+            literal(None, String),
+            cast(Thread.execution_id, String),
         )
         .select_from(Thread)
         .join(flow, and_(Thread.flow_id == flow.id, flow.account_id == scope.account))
@@ -642,7 +660,7 @@ def _filtered_sessions(
     s = sessions.c
     target = func.coalesce("thread-" + cast(s.conversation_id, String), s.id)
     query = select(sessions, target.label("target"))
-    for column, value in (
+    for field, value in (
         (s.state, filters.state),
         (s.source, filters.source),
         (s.agent_id, filters.agent_id),
@@ -650,7 +668,7 @@ def _filtered_sessions(
         (s.workspace, filters.workspace_id),
     ):
         if value is not None:
-            query = query.where(column == value)
+            query = query.where(field == value)
     if filters.model:
         metered = _metered(scope).c
         query = query.where(
@@ -1237,3 +1255,153 @@ def page_facts(
         if str(runtime_id) in facts:
             facts[str(runtime_id)]["turns"] = turns or calls
     return facts
+
+
+def _identifier(key: str | None) -> UUID | None:
+    """Parse external keys before lookup so indexes stay on UUID columns."""
+    try:
+        return UUID(key) if key else None
+    except ValueError:
+        return None
+
+
+def session_labels(
+    db: Session,
+    scope: ReaderScope,
+    rows: list[Any],
+    *,
+    members: bool,
+    agents: bool,
+    desktops: bool,
+    flows: bool,
+) -> list[Any]:
+    """Look up only visible page rows and their visible immediate parents."""
+    page = values(
+        column("key", String),
+        column("owner_id", Uuid),
+        column("holder", Uuid),
+        column("runtime_id", Uuid),
+        column("endpoint", String),
+        column("endpoint_pk", Uuid),
+        column("agent_id", Uuid),
+        column("run_id", Uuid),
+        name="session_labels",
+    ).data(
+        [
+            (
+                row.id,
+                row.owner_id if members else None,
+                row.holder if members else None,
+                row.runtime_id if agents and not row.run_key else None,
+                row.endpoint if desktops else None,
+                _identifier(row.endpoint) if desktops else None,
+                row.agent_id,
+                _identifier(row.run_key) if flows else None,
+            )
+            for row in rows
+        ]
+    )
+    # A VALUES column containing only NULLs has type text in PostgreSQL.
+    c = page.c
+
+    def member(key: Any) -> Any:
+        """Probe a single membership without account-wide name ranking."""
+        directory = member_directory([scope.account], email=False)
+        label = (
+            select(directory.c.display_name)
+            .where(directory.c.id == cast(key, Uuid))
+            .correlate(page)
+            .scalar_subquery()
+        )
+        return case((key.is_not(None), label))
+
+    spawn = models.SessionSpawn
+    worker = (
+        select(spawn.host)
+        .where(
+            spawn.account_id == scope.account,
+            spawn.runtime_session_id == cast(c.runtime_id, Uuid),
+        )
+        .order_by(spawn.created_at.desc(), spawn.id.desc())
+        .limit(1)
+        .correlate(page)
+        .scalar_subquery()
+    )
+    endpoint = models.DesktopEndpoint
+    desktop = (
+        select(endpoint.hostname)
+        .where(
+            endpoint.account_id == scope.account,
+            endpoint.runner_id.is_(None),
+            or_(
+                endpoint.managed_agent_id.is_(None),
+                endpoint.managed_agent_id == cast(c.agent_id, Uuid),
+            ),
+            or_(
+                endpoint.id == cast(c.endpoint_pk, Uuid),
+                endpoint.endpoint_id == c.endpoint,
+            ),
+        )
+        .order_by((endpoint.id == cast(c.endpoint_pk, Uuid)).desc())
+        .limit(1)
+        .correlate(page)
+        .scalar_subquery()
+    )
+    run, flow, runner = models.FlowExecution, models.Flow, models.FlowRunner
+    has_runs = flows and any(row.run_key for row in rows)
+    allowed = (
+        _runner_visibility_clause(db, scope.account) if has_runs else literal(False)
+    )
+    # Keep execution lookups on the primary key even on a mixed page.
+    execution = (
+        select(run.flow_id, run.runner_id, run.agent_session_reference)
+        .join(flow, flow.id == run.flow_id)
+        .where(
+            literal(has_runs),
+            c.run_id.is_not(None),
+            run.id == cast(c.run_id, Uuid),
+            flow.account_id == scope.account,
+        )
+        .limit(1)
+        .correlate(page)
+        .lateral()
+    )
+    # Older leases only stored runner:<uuid>:<execution>. Guard the cast:
+    # queued and malformed references must neither fail nor name a runner.
+    reference = execution.c.agent_session_reference
+    lease_id = case(
+        (
+            reference.regexp_match(
+                r"^runner:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+                r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32}):"
+            ),
+            cast(func.split_part(reference, ":", 2), Uuid),
+        )
+    )
+    assigned = func.coalesce(execution.c.runner_id, lease_id)
+    # A normal outer join can hash the whole runner fleet for 50 rows.
+    visible = (
+        select(runner)
+        .where(runner.id == assigned, allowed)
+        .limit(1)
+        .correlate(execution)
+        .lateral()
+    )
+    visible_runner = aliased(runner, visible, name="visible_runner")
+    query = (
+        select(
+            c.key,
+            member(c.owner_id).label("owner"),
+            member(c.holder).label("holder"),
+            case((c.runtime_id.is_not(None), worker)).label("worker"),
+            case((c.endpoint.is_not(None), desktop)).label("desktop"),
+            execution.c.flow_id,
+            execution.c.runner_id,
+            execution.c.agent_session_reference,
+            visible_runner,
+        )
+        .select_from(page)
+        .outerjoin(execution, true())
+        .outerjoin(visible, true())
+    )
+    return list(db.execute(query))

@@ -31,7 +31,7 @@ from tests.services.contribution_case import (
     WORDS,
     Case,
 )
-from tests.services.test_agent_injection import Fixture, rig  # noqa: F401
+from tests.services.agent_test_support import Fixture, rig  # noqa: F401
 
 LINE = "\n\n" + public.LINE
 

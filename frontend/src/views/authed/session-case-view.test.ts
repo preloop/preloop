@@ -1012,6 +1012,7 @@ describe('session-case-view', () => {
   });
 
   it('arrives on a phone with the task, the state and the way to the rest', async () => {
+    summary = () => json(row({ machine: 'workstation' }));
     await setViewport({ width: 390, height: 844 });
     const el = await mount();
     const root = frame(el)!.shadowRoot!;
@@ -1020,6 +1021,10 @@ describe('session-case-view', () => {
       root.querySelector(selector)?.checkVisibility() ?? false;
     expect(visible('h1')).to.equal(true);
     expect(visible('.facts sl-badge')).to.equal(true);
+    expect(visible('.condensed-fact')).to.equal(true);
+    expect(root.querySelector('.condensed-fact')!.textContent?.trim()).to.equal(
+      'You · workstation'
+    );
     expect(visible('.details-toggle')).to.equal(true);
     expect(visible('.page-tabs')).to.equal(true);
     expect(visible('.page-crumb')).to.equal(false);
@@ -1461,6 +1466,15 @@ describe('session-case-view', () => {
     expect(facts.join(' · ')).not.to.contain('4729h');
     expect(facts).to.include('197 days');
     expect(facts.join(' · ')).not.to.contain('Control unknown');
+    expect(facts).not.to.include('You');
+    expect(
+      sessionFacts(
+        row({
+          conversation_id: ID,
+          control: { ...row().control, controller: 'unknown' },
+        })
+      )
+    ).to.include('You');
     expect(caseDuration(26 * 3600 + 120)).to.equal('1d 2h');
     expect(caseDuration(3700)).to.equal('1h 1m');
     expect(retentionText(undefined)).not.to.equal('Retention unavailable');

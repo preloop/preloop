@@ -2997,6 +2997,7 @@ export interface InvitationEmailDelivery {
 }
 
 export interface InvitationCreate {
+  seat_confirmation?: string;
   tool_set_id?: string;
   workflow_id?: string;
   no_tools?: boolean;
@@ -3308,6 +3309,7 @@ export type ApprovalRuleContextSource =
  * this call, an expression simply evaluated true.
  */
 export interface ApprovalRuleContext {
+  connection_note_review?: boolean;
   approval_behavior?: 'every_call' | 'attended_only';
   /** The asking program puts the question to its own user when this expires. */
   asked_locally_on_expiry?: boolean;
@@ -3328,12 +3330,15 @@ export interface ApprovalRuleContext {
     statements: { kind: string; relations: string[] }[];
   };
   code_inspection?: {
+    reason?: string;
     language?: string;
     argument?: string;
     complete: boolean;
     requests: { method: string; path: string; resolved: boolean }[];
   };
   tool_args_redacted?: boolean;
+  restorations?: string[];
+  approver_view?: 'redacted' | 'original_until_decided';
   has_held_content?: boolean;
   reference_only?: boolean;
   held_spans?: Record<string, [number, number][]>;

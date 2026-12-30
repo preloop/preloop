@@ -14,6 +14,8 @@ Add external MCP servers to Preloop and wrap their tools with approval routes.
 - Third-party MCP servers (Anthropic, community, vendors)
 - Your own custom MCP servers
 
+For a server on your computer, use the [runner](runner-mcp.md). It supports stdio and loopback HTTP.
+
 An API without an MCP server can be added directly. See [REST APIs](rest-api.md).
 
 **Key benefit:** Preloop ANY tool from ANY MCP server - deployment, database, filesystem, payment, etc.
@@ -182,7 +184,7 @@ result = pay(recipient="alice@example.com", amount=1000)
 
 ### Custom MCP Server
 
-Build your own MCP server to expose custom tools. You'll need to deploy it to a publicly accessible URL (e.g., on AWS, GCP, Heroku, or your own infrastructure) so Preloop can connect to it.
+Build your own MCP server to expose custom tools. Use a [runner](runner-mcp.md) for a local server or deploy it to a URL Preloop can reach.
 
 **Example server.py:**
 
@@ -542,7 +544,40 @@ in the description of `search_tools`.
 
 To set the note through the API, send `{"note": "..."}` to
 `PUT /api/v1/account/connection-note`. Agent and runtime credentials cannot
-change it.
+change it through this endpoint.
+
+To let an agent help maintain the note, an account administrator can enable
+either built-in tool in **Tools**. Both start off, including for existing
+accounts.
+
+| Tool | Member permission | What it does |
+| --- | --- | --- |
+| `get_connection_note` | `view_tools` | Reads the current note and its character limit. |
+| `update_connection_note` | `manage_tools` | Asks a person to replace the entire note. Pass `note` and a plain-text `reason` of 1 to 200 characters. An empty note removes it. |
+
+For example, an agent can call `update_connection_note` with
+`{"note":"Check Recorder and Archive for meeting notes.","reason":"Include both sources."}`.
+
+Choose an approval route that reaches someone who can manage tools. If no
+rule or tool route applies, Preloop uses the account's default route. Without
+a route the call fails. The normal approval window applies. Preloop saves
+the request and applies it once on approval, even if the agent disconnects.
+A waiting call gets the result. If the tool returns a pending request, use
+`get_approval_status` with its `request_id` to read the result later.
+
+Even **Allow** requires human review for this edit. A web page can trick an
+agent into passing instructions to every other agent. Neither automatic
+approval nor the setting that lets members decide their own Ask calls
+grants permission to change the note. A routed tool manager must approve each
+change. In a linked Slack message, **Approve** opens a form with both notes
+and the reason. **Decline** works directly. Other linked chats keep their
+usual buttons or commands. Follow the link in a summary or email for the
+full comparison.
+
+At approval, Preloop checks that the proposer can still manage tools and
+the tool is still enabled. If someone edited the note during review, Preloop
+leaves it alone and tells both the reviewer and the agent. Read it again
+and submit a new request. Agents receive a saved edit on their next connection.
 
 ## Tool Discovery
 

@@ -14,6 +14,7 @@ import { pressConsoleLink } from '../console-transition';
 import { costLabel, type CostLabel } from '../utils/cost-label';
 import { formatEstimate } from '../work-case-api';
 import type { SessionRow } from '../session-reader-api';
+import { sessionLabels } from '../utils/session-labels';
 import { sessionTitle } from '../utils/session-title';
 import {
   openSessionWindow,
@@ -182,6 +183,7 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
 
   protected override renderCells(item: ConsoleRow, index: number): unknown {
     const row = this.rows[index];
+    const labels = sessionLabels(row);
     const label = agent(row);
     const model = row.model || 'Unreported';
     const elapsed = duration(row.duration_seconds);
@@ -198,6 +200,7 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
           @pointerenter=${warm}
         >
           <span class="title">${shortName(item.name)}</span>
+          ${labels ? html`<span class="meta context" title=${labels}>${labels}</span>` : nothing}
           <span class="meta activity"
             ><time
               datetime=${row.last_activity_at}
@@ -473,6 +476,10 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
       }
       .subject {
         padding-block: 8px;
+      }
+      .context {
+        white-space: normal;
+        overflow-wrap: anywhere;
       }
       .meta {
         line-height: 19px;

@@ -292,6 +292,12 @@ def create_invitation(
 ) -> Any:
     """Create a new user invitation.
 
+    When an extra person would increase the subscription, HTTP 402 with
+    ``seat_confirmation_required`` gives the recurring cost and confirmation.
+    Show the message to a billing manager and retry only with their approval.
+    A pending invitation reserves capacity. Billing begins on acceptance,
+    or at trial end if later.
+
     Args:
         invitation_data: Invitation data with email, optional role IDs, and optional team IDs
         current_user: Current authenticated user
@@ -372,8 +378,12 @@ def issue_invitation(
     # Seat cap: a pending invitation is a claim on a seat, so this is checked
     # before the row is written (and again on accept, since the cap can move
     # in between). No-ops without the billing plugin.
-    enforce_seat_available(
-        db, current_user.account_id, invitation_email=invitation_data.email
+    approval = enforce_seat_available(
+        db,
+        current_user.account_id,
+        invitation_email=invitation_data.email,
+        inviter=current_user,
+        seat_confirmation=invitation_data.seat_confirmation,
     )
 
     # Check if user with this email already exists in the account. Scoped
@@ -447,6 +457,9 @@ def issue_invitation(
     invitation = crud_user_invitation.create(
         db=db, obj_in=invitation_dict, commit=False
     )
+    if approval:
+        billing.record_invitation_consent(db, invitation, approval)
+
     if exact_scope:
         # Receipt of the planned scope; never the token or the link.
         crud_audit_log.log_action(
@@ -1182,6 +1195,16 @@ def _redeem(
     if locked.expires_at <= datetime.now(timezone.utc):
         raise HTTPException(status_code=400, detail="This invitation has expired")
 
+    # Also covers redemption by administrators creating a member directly.
+    # This pending invitation already holds one place.
+    enforce_seat_available(
+        db,
+        locked.account_id,
+        additional_seats=0,
+        include_details=False,
+        invitation=locked,
+    )
+
     exact = locked.scope_digest is not None
     if exact:
         if crud_user_invitation.current_digest(db, locked) != locked.scope_digest:
@@ -1336,14 +1359,6 @@ def _accept_invitation(
             raise HTTPException(status_code=400, detail="Single sign-on is unavailable")
         username = f"sso-{uuid4().hex}"
         source = "sso"
-
-    # Seat cap, re-checked at accept time: the cap can be hit between send and
-    # accept (plan downgrade, other invites accepted first). This invitation
-    # is itself pending and therefore already counted, so the seat it holds is
-    # not double-charged against the cap.
-    enforce_seat_available(
-        db, invitation.account_id, additional_seats=0, include_details=False
-    )
 
     # An address that already belongs to a verified person gets a membership
     # row of that person, without credentials of its own: the person signs in

@@ -40,6 +40,7 @@ import {
   consoleSessionResolving,
   type ConsoleSession,
 } from '../../console-session';
+import { runnerSetup } from '../../components/runner-server';
 import '../../components/server-inventory';
 import '../../components/code-read-settings';
 import './connections-view';
@@ -4484,6 +4485,7 @@ export class ToolsView extends LitElement {
       : this._getFilteredTools();
     return html`
       <tools-editor-component
+        @runner-changed=${() => void this.loadData()}
         .memberId=${this.currentUser?.id}
         .permissions=${this.permissions}
         .matchServerNames=${
@@ -5944,6 +5946,14 @@ export class ToolsView extends LitElement {
               : ''
           }
           ${retry}
+          ${
+            this._canCreateMcpServer() && !this.detailId && !connections
+              ? html`<details>
+                  <summary>Use a local MCP server</summary>
+                  ${runnerSetup}
+                </details>`
+              : nothing
+          }
           ${
             this.selectedToolSet?.enabled === false
               ? html`<p role="status">

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import console_preference, crud_account, tool_sets
-from tests.api.test_console_inbox import workflow
+from tests.api.console_inbox_support import workflow
 from tests.api.test_effective_access import _server
 
 ROOT = "/api/v1/account/agents/with-access"
@@ -1309,7 +1309,7 @@ def test_session_paging(
 ) -> None:
     """Page five summaries and recheck the newest target outside the current filter."""
     from datetime import UTC, datetime, timedelta
-    from tests.endpoints.test_agent_control_persistence import (
+    from tests.endpoints.agent_control_support import (
         _mark_agent_control_configured,
     )
     from tests.endpoints.test_agent_sessions import _session

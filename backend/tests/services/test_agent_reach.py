@@ -37,7 +37,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from tests.permission_helpers import grant_permission
-from tests.services.test_agent_injection import PAUSE, Fixture, build_rig, rig  # noqa: F401
+from tests.services.agent_test_support import PAUSE, Fixture, build_rig, rig  # noqa: F401
 from tests.services.test_agent_panel import _flow, _member, panel  # noqa: F401
 
 CHAT = "/api/v1/agent/conversations"

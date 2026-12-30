@@ -10327,14 +10327,62 @@ export async function getUser(userId: string): Promise<import('./types').User> {
   return response.json();
 }
 
+async function writeMembership(
+  path: string,
+  method: 'POST' | 'PATCH',
+  data: import('./types').UserCreate | import('./types').UserUpdate,
+  signal?: AbortSignal,
+  subject?: string
+): Promise<Response> {
+  const owner = reviewedWriteCurrent();
+  const current = () => owner() && !signal?.aborted;
+  const send = (payload: unknown) =>
+    fetchWithAuth(REST_API_PREFIX + path, {
+      method,
+      signal,
+      ...(signal ? { passive: true } : {}),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  const response = await send(data);
+  if (response.status !== 402) return response;
+  const detail = (
+    await response
+      .clone()
+      .json()
+      .catch(() => null)
+  )?.detail;
+  if (
+    detail?.code !== 'seat_confirmation_required' ||
+    typeof detail.message !== 'string' ||
+    typeof detail.confirmation !== 'string' ||
+    !current()
+  )
+    return response;
+  const { confirmSeat } = await import('./components/seat-confirmation');
+  const label =
+    method === 'POST' ? 'Approve and add' : 'Approve and reactivate';
+  if (
+    !(await confirmSeat(
+      subject || data.email || '',
+      detail.message,
+      current,
+      label,
+      signal
+    )) ||
+    !current()
+  )
+    throw new ApiError(
+      'Membership change cancelled. No charge was added.',
+      409
+    );
+  return send({ ...data, seat_confirmation: detail.confirmation });
+}
+
 export async function createUser(
   userData: import('./types').UserCreate
 ): Promise<import('./types').User> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/users', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(userData),
-  });
+  const response = await writeMembership('/users', 'POST', userData);
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     const detail = errorData?.detail;
@@ -10351,13 +10399,17 @@ export async function createUser(
 
 export async function updateUser(
   userId: string,
-  userData: import('./types').UserUpdate
+  userData: import('./types').UserUpdate,
+  signal?: AbortSignal,
+  subject?: string
 ): Promise<import('./types').User> {
-  const response = await fetchWithAuth(`${REST_API_PREFIX}/users/${userId}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(userData),
-  });
+  const response = await writeMembership(
+    `/users/${userId}`,
+    'PATCH',
+    userData,
+    signal,
+    subject || userId
+  );
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     throw new Error(extractErrorMessage(errorData, 'Failed to update user'));
@@ -10641,7 +10693,8 @@ export async function createInvitation(
     'tool_set_id' in invitationData ||
     'no_tools' in invitationData ||
     'workflow_id' in invitationData;
-  const current = reviewed ? reviewedWriteCurrent() : undefined;
+  const owner = reviewedWriteCurrent();
+  const current = reviewed ? owner : undefined;
   if (current && (!current() || options.isCurrent?.() === false))
     throw new ApiError('Access changed. Review access again.', 409);
   const path = reviewed ? '/invitations/reviewed/create' : '/invitations';
@@ -10660,6 +10713,31 @@ export async function createInvitation(
     const data = await response.json().catch(() => null);
     const detail = data?.detail;
     const code = detail?.code;
+    if (
+      response.status === 402 &&
+      code === 'seat_confirmation_required' &&
+      typeof detail.message === 'string' &&
+      typeof detail.confirmation === 'string' &&
+      !invitationData.seat_confirmation &&
+      owner() &&
+      options.isCurrent?.() !== false
+    ) {
+      const { confirmSeat } = await import('./components/seat-confirmation');
+      if (
+        !(await confirmSeat(
+          invitationData.email,
+          detail.message,
+          () => owner() && options.isCurrent?.() !== false
+        ))
+      )
+        throw new ApiError('Invitation cancelled. No charge was added.', 409);
+      if (!owner() || options.isCurrent?.() === false)
+        throw new ApiError('Access changed. Review access again.', 409);
+      return createInvitation(
+        { ...invitationData, seat_confirmation: detail.confirmation },
+        options
+      );
+    }
     // Older servers only identified the gate and suggested the next tier.
     const teamRequired =
       response.status === 402 &&

@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from preloop.services import cli_manifest
-from tests.endpoints.test_claude_org_devices import (  # noqa: F401
+from tests.endpoints.claude_org_device_support import (  # noqa: F401
     _claim,
     _claim_body,
     account_admin,

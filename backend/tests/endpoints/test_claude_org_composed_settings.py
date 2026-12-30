@@ -16,8 +16,8 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud import extension_enforcement_policy as policies
 from preloop.schemas.extension_policy import EnforcementOptions, PolicyUpdate
-from tests.endpoints import test_claude_org_devices as device_fixtures
-from tests.endpoints.test_claude_org_devices import (
+from tests.endpoints import claude_org_device_support as device_fixtures
+from tests.endpoints.claude_org_device_support import (
     API,
     _claim,
     _claim_body,

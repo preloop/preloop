@@ -45,6 +45,25 @@ describe('Rule proposals', () => {
     },
   };
 
+  it('shows a failed delivery on the closed proposal summary', async () => {
+    const row = {
+      ...proposal,
+      targets: ['lookup'],
+      submitted_at: new Date().toISOString(),
+      reviewer_notified: false,
+    };
+    const view = await fixture<PolicyProposals>(
+      html`<policy-proposals .proposal=${row}></policy-proposals>`
+    );
+    const root = view.shadowRoot!;
+    expect(root.querySelector('summary')!.textContent).to.contain(
+      'No reviewer was notified'
+    );
+    view.proposal = { ...row, reviewer_notified: true };
+    await view.updateComplete;
+    expect(root.textContent).not.to.contain('No reviewer was notified');
+  });
+
   it('uses the independent reviewer queue for attention and keeps own proposals findable', async () => {
     const row = { ...proposal, id: 'abcdef01', own_proposal: true };
     const request = sinon
@@ -672,6 +691,7 @@ describe('Rule proposals', () => {
         const root = el.shadowRoot!;
         await waitUntil(() => root.querySelector('details[open]'));
         expect(String(request.firstCall.args[0])).to.include('prefix=abcdef12');
+        expect(root.textContent).to.include('1 proposal');
         const summary = root.querySelector('summary')!.textContent!;
         for (const label of [
           'Ask',

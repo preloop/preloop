@@ -131,6 +131,7 @@ from preloop.services.mcp_tool_collisions import (
     tool_warnings_by_id,
 )
 from preloop.utils.audit import log_config_change
+from preloop.services import runner_mcp
 from preloop.utils.mcp_oauth_privacy import install_mcp_oauth_privacy
 from preloop.services.member_scope import ensure_rules_preserved
 from preloop.utils.permissions import (
@@ -208,6 +209,8 @@ def _create_mcp_server(
 ) -> MCPServerResponse:
     """Check local constraints before sending credentials, then recheck under lock."""
     ensure_permission_in_oss(db, current_user, "create_mcp_servers")
+    if server_data.transport == "runner":
+        raise HTTPException(422, "Use preloop runner mcp add on the machine.")
     if is_rest(server_data.transport):
         raise HTTPException(
             422, "Add a REST API with POST /api/v1/mcp-servers/rest-api."
@@ -575,7 +578,7 @@ def get_mcp_server_catalog_entry(
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id)
     )
-    if not server:
+    if not server or not runner_mcp.can_use(server, current_user):
         raise HTTPException(status_code=404, detail="MCP server not found")
     entry = match_catalog_server(server.url, [t.name for t in server.tools])
     if entry is None:
@@ -637,7 +640,7 @@ def apply_mcp_server_starter_rules(
     ensure_permission_in_oss(db, current_user, "manage_policies")
     account_id = str(current_user.account_id)
     server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
-    if not server:
+    if not server or not runner_mcp.can_use(server, current_user):
         raise HTTPException(status_code=404, detail="MCP server not found")
     try:
         results = apply_starter_rules(
@@ -751,7 +754,7 @@ def suggest_mcp_server_rules(
     # Sync route: FastAPI runs it in a worker thread, so neither the session
     # nor the model call sits on the event loop.
     server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
-    if not server:
+    if not server or not runner_mcp.can_use(server, current_user):
         raise HTTPException(status_code=404, detail="MCP server not found")
     service = RuleSuggestionService(db, account_id)
     plan = service.plan(
@@ -854,14 +857,8 @@ def _check_read_preset(
     }
     if discovered.keys() - disabled != expected.keys():
         raise ValueError("The enabled tools changed. Review the preset again.")
-    if not any(
-        isinstance(discovered[name].annotations, dict)
-        and isinstance(discovered[name].annotations.get("readOnlyHint"), bool)
-        for name in expected
-    ):
-        raise ValueError(
-            "The server's read-only hints changed. Review the preset again."
-        )
+    # save_rules rechecks each action against its current hint. With no
+    # positive hints, only a complete set of approval rules can pass.
     if any(rule and rule.action == "deny" for rule in expected.values()) or any(
         row.tool_name in expected
         and expected[row.tool_name] is None
@@ -905,7 +902,7 @@ def save_mcp_server_suggested_rules(
     server = crud_mcp_server.get(
         db, id=server_id, account_id=account_id, for_update=reviewed is not None
     )
-    if not server:
+    if not server or not runner_mcp.can_use(server, current_user):
         raise HTTPException(status_code=404, detail="MCP server not found")
     try:
         if reviewed is not None:
@@ -1199,6 +1196,8 @@ def check_server(
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Probe a public resource before requesting credentials. Never forward secrets."""
+    if proposal.transport == "runner":
+        raise HTTPException(422, "Register this server on the runner.")
     impact = _impact(db, current_user, proposal.name, proposal.tool_prefix)
     return from_thread.run(_check_sign_in, proposal.url, impact)
 
@@ -1258,8 +1257,61 @@ def preview_server_change(
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Preview a prefix or sign-in change without reading stored credentials."""
+    server = crud_mcp_server.get(
+        db, id=server_id, account_id=str(current_user.account_id)
+    )
+    if not server or not runner_mcp.can_use(server, current_user):
+        raise HTTPException(404, "Server unavailable")
+    if server.transport == "runner" or proposal.transport == "runner":
+        raise HTTPException(422, "Manage local connection settings on the runner.")
     impact = _impact(db, current_user, proposal.name, proposal.tool_prefix, server_id)
     return from_thread.run(_check_sign_in, proposal.url, impact)
+
+
+class RunnerAccess(BaseModel, extra="forbid"):
+    """Sharing requires an explicit machine-access acknowledgement."""
+
+    shared: bool
+    acknowledge_machine_access: bool = False
+
+
+@router.put("/mcp-servers/{server_id}/runner-access")
+@require_permission("manage_mcp_servers")
+def set_runner_access(
+    server_id: UUID,
+    body: RunnerAccess,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, bool]:
+    """Only the sharing member with tool management may widen access."""
+    from .upstream_connections import interactive
+
+    interactive(current_user)
+    ensure_permission_in_oss(db, current_user, "manage_mcp_servers")
+    server = crud_mcp_server.get(
+        db, id=server_id, account_id=str(current_user.account_id), for_update=True
+    )
+    if (
+        not server
+        or server.transport != "runner"
+        or not runner_mcp.can_use(server, current_user)
+    ):
+        raise HTTPException(404, "Runner server not found")
+    if body.shared and (
+        server.owner_user_id != current_user.id or not body.acknowledge_machine_access
+    ):
+        raise HTTPException(
+            403, "Confirm account calls will run on your machine with your access."
+        )
+    crud_mcp_server.update(db, db_obj=server, obj_in={"runner_shared": body.shared})
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="mcp_server",
+        action="updated",
+        new_value={"id": str(server_id), "runner_shared": body.shared},
+    )
+    return {"shared": body.shared}
 
 
 @router.get("/mcp-servers", response_model=List[SharedResourceRead | MCPServerResponse])
@@ -1287,7 +1339,11 @@ def list_mcp_servers(
         servers = crud_mcp_server.get_multi_by_account(
             db, account_id=str(current_user.account_id), limit=None
         )
-        servers = filter_viewable(db, current_user, VISIBLE_MCP_SERVER, servers)
+        servers = [
+            server
+            for server in filter_viewable(db, current_user, VISIBLE_MCP_SERVER, servers)
+            if runner_mcp.can_use(server, current_user)
+        ]
         logger.info(f"Found {len(servers)} MCP servers")
 
         try:
@@ -1308,6 +1364,11 @@ def list_mcp_servers(
         rest_apis = crud_rest_api.summaries(
             db, server_ids=[s.id for s in servers if is_rest(s.transport)]
         )
+        machines = crud_mcp_server.runner_machines(
+            db,
+            account_id=current_user.account_id,
+            server_ids=[s.id for s in servers if s.transport == "runner"],
+        )
         rows: List[SharedResourceRead | MCPServerResponse] = [
             *[
                 _server_response(
@@ -1319,6 +1380,7 @@ def list_mcp_servers(
                     added_by=creators.get(str(server.id)),
                     member_states=member_states,
                     rest_apis=rest_apis,
+                    machines=machines,
                 )
                 for server in servers
             ],
@@ -1375,7 +1437,9 @@ def get_mcp_server(
             detail="MCP server not found or access denied",
         )
 
-    if not filter_viewable(db, current_user, VISIBLE_MCP_SERVER, [server]):
+    if not runner_mcp.can_use(server, current_user) or not filter_viewable(
+        db, current_user, VISIBLE_MCP_SERVER, [server]
+    ):
         raise HTTPException(404, "MCP server not found or access denied")
     creators = crud_mcp_server.creators(
         db, account_id=current_user.account_id, server_ids=[server.id]
@@ -1411,6 +1475,7 @@ def _server_response(
     added_by: str | None = None,
     member_states: dict[UUID, upstream_connections.SignIn] | None = None,
     rest_apis: dict[UUID, tuple[bool, int]] | None = None,
+    machines: dict[UUID, Any] | None = None,
 ) -> MCPServerResponse:
     """Server response with its tool-collision warnings (#1135).
 
@@ -1419,6 +1484,20 @@ def _server_response(
     """
     response = MCPServerResponse.model_validate(server)
     response.added_by = added_by
+    if server.transport == "runner":
+        runner = (
+            machines.get(server.id)
+            if machines is not None
+            else runner_mcp.binding(
+                db,
+                server,
+                current_user.account_id,
+                runner_mcp.personal_id(current_user),
+            )
+        )
+        response.runner_owner = server.owner_user_id == current_user.id
+        response.runner_name = runner.name if runner else "Unavailable runner"
+        response.runner_online = bool(runner and runner_mcp.online(runner))
     if is_rest(server.transport):
         summary = (
             rest_apis
@@ -1537,7 +1616,7 @@ def _lock_server_for_edit(
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id), for_update=True
     )
-    if server is None:
+    if server is None or not runner_mcp.can_use(server, current_user):
         raise HTTPException(404, "MCP server not found or access denied")
     try:
         upstream_connections.member(db, server, current_user.id)
@@ -1747,7 +1826,7 @@ async def delete_mcp_server(
         db, id=server_id, account_id=str(current_user.account_id)
     )
 
-    if not server:
+    if not server or not runner_mcp.can_use(server, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="MCP server not found or access denied",
@@ -1845,6 +1924,8 @@ async def scan_mcp_server(
             detail="MCP server not found or access denied",
         )
 
+    if not runner_mcp.can_use(server, current_user):
+        raise HTTPException(404, "MCP server not found")
     if getattr(server, "connection_mode", None) == "per_member":
         from .upstream_connections import require_admin
 
@@ -1952,13 +2033,12 @@ async def list_mcp_server_tools(
         db, id=server_id, account_id=str(current_user.account_id)
     )
 
-    if not server or not filter_viewable(
-        db, current_user, VISIBLE_MCP_SERVER, [server]
+    if (
+        not server
+        or not runner_mcp.can_use(server, current_user)
+        or not filter_viewable(db, current_user, VISIBLE_MCP_SERVER, [server])
     ):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="MCP server not found or access denied",
-        )
+        raise HTTPException(404, "MCP server not found or access denied")
 
     try:
         tools = await get_cached_tools_for_server(server_id, db)
@@ -1994,7 +2074,7 @@ def _oauth_server(db: Session, server_id: str, current_user: User) -> MCPServer:
     except ValueError:
         raise HTTPException(404, "MCP server not found or access denied") from None
     server = crud_mcp_server.get(db, id=target, account_id=str(current_user.account_id))
-    if not server:
+    if not server or getattr(server, "transport", None) == "runner":
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="MCP server not found or access denied",
@@ -2763,6 +2843,8 @@ def disconnect_mcp_oauth(
     existing = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id)
     )
+    if getattr(existing, "transport", None) == "runner":
+        raise HTTPException(404, "OAuth server not found or unavailable")
     if getattr(existing, "connection_mode", None) == "per_member":
         from .upstream_connections import require_admin
 

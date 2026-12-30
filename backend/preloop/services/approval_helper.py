@@ -31,7 +31,7 @@ from preloop.services.approval_outcome import (
     mcp_approval_outcomes,
     read_approval_outcome,
 )
-from preloop.tools.builtin_defs import TOOL_NAME_ALIASES
+from preloop.tools.builtin_defs import TOOL_NAME_ALIASES, WRITE_NOTE
 from preloop.utils.approval_closure import DISMISSED_MESSAGE, is_dismissed
 from preloop.utils.approval_origin import ASKING_TOOLS
 
@@ -511,7 +511,7 @@ def _ends_with_caller(tool_name: str, tool_source: str, arguments: dict) -> bool
     """
     if tool_source != "builtin":
         return True
-    if tool_name == "ask_user":
+    if tool_name in {"ask_user", WRITE_NOTE}:
         return False
     return not (
         tool_name == "request_approval"
@@ -540,6 +540,7 @@ async def require_approval(
     held_content: Optional[dict] = None,
     caller_attribution: Optional[CallerAttribution] = None,
     original_call_only: bool = False,
+    note_proposal: Optional[dict[str, Any]] = None,
     question_default: bool = False,
 ) -> Tuple[bool, str]:
     """Check if tool requires approval and wait for decision with streaming.
@@ -579,6 +580,7 @@ async def require_approval(
                       approval and for accounts without human items.
         held_content: Original policy-held content for authenticated pending review.
         caller_attribution: Authenticated gateway caller, when outside MCP.
+        note_proposal: Server-only caller and revision for a note applied at quorum.
         original_call_only: The caller retains arguments omitted from the record.
         question_default: ``ask_user`` named the option to take when nobody
                       answers in time. Whether it applies is a person's setting
@@ -1154,7 +1156,7 @@ async def require_approval(
             workflow_async_enabled = not original_call_only and bool(
                 getattr(workflow, "async_approval_enabled", False)
             )
-            if original_call_only:
+            if original_call_only and note_proposal is None:
                 rule_context = {**(rule_context or {}), "original_call_only": True}
 
             blocking_limit = getattr(workflow, "blocking_wait_seconds", 100)
@@ -1197,6 +1199,13 @@ async def require_approval(
                     if isinstance(surface, ToolSurface)
                     else approval_edit.NO_PATH
                 )
+            if note_proposal is not None:
+                # The server applies this exact call at quorum. Neither corrections
+                # nor generic replay can substitute different instructions.
+                edit_binding = {
+                    **approval_edit.not_offered(approval_edit.NO_PATH),
+                    "note_proposal": note_proposal,
+                }
             # A question outside a flow run outlives the wait of this call.
             question_digest = _question_digest(
                 tool_name, tool_source, arguments, caller, filed=file_only
@@ -1250,7 +1259,11 @@ async def require_approval(
                             if workflow_async_enabled
                             else "inline",
                         }
-                    elif workflow_async_enabled and not file_only:
+                    elif (
+                        workflow_async_enabled
+                        and not file_only
+                        and note_proposal is None
+                    ):
                         # A built-in tool under this route also runs only when
                         # its agent asks again. A filed item runs nothing.
                         rule_context = {**(rule_context or {}), "mcp_execution": "poll"}
@@ -1848,6 +1861,8 @@ async def require_approval(
                         break
 
                     if bounded_wait and monotonic() - wait_started >= blocking_limit:
+                        if note_proposal is not None:
+                            return False, await pending_response()
                         from preloop.models.crud.approval_request import (
                             hand_off_pending_call,
                         )
@@ -2136,6 +2151,9 @@ async def require_approval(
                 logger.warning(
                     f"✅ Tool {tool_name} APPROVED - proceeding with execution"
                 )
+                if note_proposal is not None:
+                    # No dispatch remains. The vote already stored the outcome.
+                    return True, ""
                 if return_comment_on_approve:
                     return await approved_result(final_comment or "", fresh=True)
                 return await approved_result(fresh=True)

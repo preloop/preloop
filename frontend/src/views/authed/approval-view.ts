@@ -1,3 +1,5 @@
+import { approvalBatches } from '../../utils/approval-batches';
+import { diffLines, toDiffLines } from '../../utils/line-diff';
 import { visibleLine, visibleText } from '../../utils/visible-text';
 import { saveGovernanceChange } from '../../utils/governance-change';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
@@ -93,6 +95,7 @@ import {
   CALL_END,
   CALL_RUNNING,
   callerStoppedWaiting,
+  liveRuleContext,
   callRunsWhenAsked,
   NOT_RUN_YET,
   NOT_RUN_YET_LABEL,
@@ -416,6 +419,16 @@ export class ApprovalView extends AuthedElement {
         overflow-wrap: anywhere;
         font-size: var(--console-text-meta);
       }
+      [data-material] summary {
+        color: var(--console-link-color);
+        cursor: pointer;
+        padding-block: 0.5rem;
+      }
+      [data-material] pre {
+        margin: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
       [data-material] button {
         min-height: 44px;
         background: none;
@@ -621,6 +634,44 @@ export class ApprovalView extends AuthedElement {
       .copy-id::part(base) {
         padding: 0;
         font-size: 0.875rem;
+      }
+
+      .note-review {
+        overflow-wrap: anywhere;
+      }
+      .note-review h3 {
+        margin: 1.25rem 0 0.4rem;
+        font-size: 1rem;
+      }
+      .note-review pre {
+        margin: 0;
+        white-space: pre-wrap;
+        font: inherit;
+        line-height: 1.6;
+      }
+      .note-review pre > * {
+        display: block;
+        min-height: 1.6em;
+        padding: 0.25rem 0.75rem;
+        unicode-bidi: plaintext;
+        text-decoration: none;
+        border-left: 3px solid var(--console-hairline);
+      }
+      .note-review del {
+        border-color: var(--sl-color-danger-600);
+        background: var(--sl-color-danger-50);
+        color: var(--sl-color-danger-900);
+      }
+      .note-review ins {
+        border-color: var(--sl-color-success-600);
+        background: var(--sl-color-success-50);
+        color: var(--sl-color-success-900);
+      }
+      .note-review del::before {
+        content: '− ';
+      }
+      .note-review ins::before {
+        content: '+ ';
       }
 
       /* D27: a command block rests on the page surface, not on a third one. */
@@ -1154,7 +1205,10 @@ export class ApprovalView extends AuthedElement {
           'auto_approved_reason' in message
             ? message.auto_approved_reason
             : this.approvalRequest.auto_approved_reason,
-        rule_context: message.rule_context ?? this.approvalRequest.rule_context,
+        rule_context: liveRuleContext(
+          message,
+          this.approvalRequest.rule_context
+        ),
         resolved_at: message.resolved_at || this.approvalRequest.resolved_at,
       };
 
@@ -1725,6 +1779,12 @@ export class ApprovalView extends AuthedElement {
 
   /** An approval is not a run: say so while the call still waits. */
   private decidedMessage(updated: ApprovalRequest, usual: string): string {
+    if (
+      updated.status === 'approved' &&
+      updated.rule_context?.connection_note_review &&
+      updated.execution_notice
+    )
+      return updated.execution_notice;
     return updated.status === 'approved' && callRunsWhenAsked(updated)
       ? `Approved. ${NOT_RUN_YET}`
       : usual;
@@ -2514,7 +2574,9 @@ export class ApprovalView extends AuthedElement {
                 </details>
               </div>
             `
-          : argsSection;
+          : request.rule_context?.connection_note_review
+            ? this.renderNoteReview(storedArgs)
+            : argsSection;
     const overruling = this.canOverrule;
     const deadlineNotice = request.timeout_approval_notice
       ? html`<p role="status" data-testid="timeout-notice">
@@ -2807,6 +2869,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     if (inCase)
       return this.renderCase(request, {
         cardBody,
+        argumentsToShow,
         call: isQuestion
           ? nothing
           : html`${requestSummary}${runnerContext}${this.renderPublicationDestinations(request)}${argsBlock}`,
@@ -2961,7 +3024,12 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
               >
             </div>`
           : this.canDecide
-            ? this.renderDecisionBar(request, countdown, expiringSoon)
+            ? this.renderDecisionBar(
+                request,
+                countdown,
+                expiringSoon,
+                argumentsToShow
+              )
             : ''
       }
     `;
@@ -3163,9 +3231,11 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     const approval =
       request.status === 'pending'
         ? html`${
-            approvers.length
-              ? `${approvers.join(' or ')} can decide in Inbox.`
-              : 'Any approver can decide in Inbox.'
+            request.rule_context?.connection_note_review
+              ? 'Only a routed approver who can manage tools can decide this change.'
+              : approvers.length
+                ? `${approvers.join(' or ')} can decide in Inbox.`
+                : 'Any approver can decide in Inbox.'
           }${quorum}${
             countdown
               ? ` If nobody decides ${countdown.slice(countdown.lastIndexOf(' in ') + 1)}, ${timeout}.`
@@ -3353,60 +3423,50 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     </div>`;
   }
 
-  /** Keep original units and show the largest amount even in a long batch. */
-  private batchSummary(request: ApprovalRequest, inCase: boolean): unknown {
+  /** Summarise only arguments the approver can already read on this page. */
+  private batchSummary(
+    request: ApprovalRequest,
+    args: Record<string, unknown> | undefined,
+    inCase: boolean
+  ): unknown {
+    const target = approvalTarget(request);
+    const context = request.rule_context;
     if (
+      !args ||
       this.publicOnly ||
       request.is_question ||
-      approvalTarget(request) ||
-      request.rule_context?.reference_only ||
-      request.rule_context?.runner_flow
+      (target && target !== 'tool.args') ||
+      context?.runner_flow
     )
       return nothing;
-    const args = visibleApprovalArguments(request.tool_args);
-    const batches = Object.entries(args).filter(
-      ([, v]) => Array.isArray(v) && v.length
-    );
+    const hidden =
+      context?.tool_args_redacted ||
+      context?.restorations?.length ||
+      context?.approver_view === 'redacted';
+    const batches = approvalBatches(visibleApprovalArguments(args));
     if (!batches.length) return nothing;
     return html`<div data-material slot=${inCase ? 'actions' : nothing}>
       <strong>${callLabel(request)}</strong>
-      ${batches.map(([field, entries]) => {
-        const items = entries as unknown[];
-        const amounts = new Map<string, { count: number; magnitude: number }>();
-        for (const item of items) {
-          if (!item || typeof item !== 'object') continue;
-          const values = item as Record<string, unknown>;
-          for (const name of [
-            'amount',
-            'amount_minor',
-            'total',
-            'price',
-            'refund_amount',
-          ]) {
-            const value = values[name];
-            if (
-              typeof value !== 'number' &&
-              !(typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value))
-            )
-              continue;
-            const currency = values.currency ?? args.currency;
-            const label =
-              name +
-              ' ' +
-              value +
-              (typeof currency === 'string' ? ' ' + visibleLine(currency) : '');
-            amounts.set(label, {
-              count: (amounts.get(label)?.count ?? 0) + 1,
-              magnitude: Math.abs(Number(value)),
-            });
-          }
-        }
-        const groups = [...amounts].sort(
-          ([, a], [, b]) => b.magnitude - a.magnitude
-        );
+      ${hidden ? html`<strong> · Some values are hidden.</strong>` : nothing}
+      ${batches.map(({ path, items, amounts, unreadable }) => {
+        const first = amounts[0];
         return html`<div>
-          ${items.length}
-          ${visibleLine(field)}${groups.slice(0, 3).map(([v, { count: n }]) => ` · ${n > 1 ? n + ' × ' : ''}${v}`)}${groups.length > 3 ? ' · More amounts in arguments' : ''}
+          <strong
+            >${items.length} ${items.length === 1 ? 'item' : 'items'}</strong
+          >
+          · ${path}
+          ${unreadable ? html`<strong> · ${unreadable} ${unreadable === 1 ? 'item has' : 'items have'} no readable amount</strong>${amounts.length ? ' · Visible amounts' : ''}` : nothing}
+          ${amounts.slice(0, 3).map(({ label, count }) => ' · ' + (count > 1 ? count + ' × ' : '') + label)}
+          ${amounts.length > 3 ? ' · More amounts in arguments' : ''}
+          ${
+            first
+              ? html`<details>
+                  <summary>Item ${first.index + 1} · ${first.label}</summary>
+                  <pre>
+${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
+                </details>`
+              : nothing
+          }
         </div>`;
       })}
       ${!inCase || !this.hiddenCallLines ? html`<button type="button" @click=${this.showWholeCall}>Review arguments</button>` : nothing}
@@ -3436,6 +3496,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     request: ApprovalRequest,
     parts: {
       cardBody: unknown;
+      argumentsToShow: Record<string, unknown> | undefined;
       /** What the agent asked to run, open and bounded once. */
       call: unknown;
       question: unknown;
@@ -3505,7 +3566,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
             label: draft.blank ? RULE_FOR_TOOL : 'Create a rule from this call',
           };
     const primary = decidable
-      ? html`${this.batchSummary(request, true)}${
+      ? html`${this.batchSummary(request, parts.argumentsToShow, true)}${
           command || (this.hiddenCallLines && !isQuestion)
             ? html`<span
                 slot="actions"
@@ -4041,6 +4102,43 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     });
   }
 
+  /** Render the two complete texts, highlighting changes without parsing markup. */
+  private renderNoteReview(args: Record<string, unknown>) {
+    const { current_note: before, note: after, reason } = args;
+    if (
+      typeof before !== 'string' ||
+      typeof after !== 'string' ||
+      typeof reason !== 'string'
+    ) {
+      return html`<p>Full note unavailable. Do not approve this request.</p>`;
+    }
+    const lines = diffLines(
+      before ? toDiffLines(before) : [],
+      after ? toDiffLines(after) : []
+    );
+    const side = (current: boolean) =>
+      lines.map(({ type, text }) => {
+        const shown = visibleText(text);
+        if (type === 'context') return html`<span>${shown}</span>`;
+        if (current && type === 'removed') return html`<del>${shown}</del>`;
+        if (!current && type === 'added') return html`<ins>${shown}</ins>`;
+        return nothing;
+      });
+    return html`<section class="content-section note-review">
+      <h2>Note for all agents</h2>
+      <p>
+        Preloop applies the note on approval, even if the agent disconnects.
+        Every agent receives the new instructions on its next connection.
+      </p>
+      <h3>Agent’s reason</h3>
+      <pre>${visibleText(reason)}</pre>
+      <h3>Current note</h3>
+      ${before ? html`<pre>${side(true)}</pre>` : 'No note set.'}
+      <h3>Proposed note</h3>
+      ${after ? html`<pre>${side(false)}</pre>` : 'Remove the note for all agents.'}
+    </section>`;
+  }
+
   /**
    * Bash and friends carry a command, a file edit carries changes, anything
    * else carries arguments. The heading names what is under it.
@@ -4146,7 +4244,8 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
   private renderDecisionBar(
     request: ApprovalRequest,
     countdown: string | null,
-    expiringSoon: boolean
+    expiringSoon: boolean,
+    argumentsToShow: Record<string, unknown> | undefined
   ) {
     const requester = approvalRequesterName(
       request,
@@ -4154,7 +4253,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     );
     return html`
       <div class="decision-bar">
-        ${this.batchSummary(request, false)}
+        ${this.batchSummary(request, argumentsToShow, false)}
         <div class="decision-summary">
           <div class="decision-title" title=${this.decisionSummary(request)}>
             ${

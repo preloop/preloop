@@ -36,7 +36,9 @@ def writes(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> Iterator[SimpleNamespace]:
     """Route synthetic requests through real checks with inert persistence."""
-    user = models.User(id=uuid4(), account_id=uuid4(), username="operator")
+    user = models.User(
+        id=uuid4(), account_id=uuid4(), username="operator", is_active=True
+    )
     vars(user)["_auth_session_digest"] = "browser"
     # An app that shut down in an earlier test turns the shared service off.
     monkeypatch.setattr(get_audit_service(), "enabled", True)
@@ -56,7 +58,7 @@ def writes(
     monkeypatch.setattr(crud.crud_account, "get", MagicMock(return_value=account))
     monkeypatch.setattr(cost, "get_account_or_404", MagicMock(return_value=account))
     monkeypatch.setattr(invitations, "email_exists", MagicMock(return_value=False))
-    seats = MagicMock()
+    seats = MagicMock(return_value=None)
     monkeypatch.setattr(invitations, "enforce_seat_available", seats)
     delivery = MagicMock(
         return_value=invitations.InvitationEmailDelivery(email_sent=False)
@@ -224,6 +226,30 @@ def test_planned_receipt(writes: SimpleNamespace, empty: bool) -> None:
     assert planned["commit"] is False
     assert created["action"] == "configuration_change"
     assert created["details"]["config_type"] == "invitation"
+
+
+def test_invitation_billing_review(writes: SimpleNamespace) -> None:
+    """Persist only server-approved terms, never the request confirmation."""
+    writes.seats.return_value = {"amount_cents": 3700}
+    reply = writes.post(
+        INVITE,
+        json={
+            "email": EMAIL,
+            "no_tools": True,
+            "seat_confirmation": "reviewed",
+        },
+    )
+    assert reply.status_code == 201
+    assert writes.seats.call_args.kwargs["inviter"] is writes.user
+    assert writes.seats.call_args.kwargs["seat_confirmation"] == "reviewed"
+    assert "seat_confirmation" not in writes.store.create.call_args.kwargs["obj_in"]
+    recorded = next(
+        call.args[0]
+        for call in writes.db.add.call_args_list
+        if isinstance(call.args[0], models.BillingOperation)
+    )
+    assert recorded.operation_key == f"invitation:{reply.json()['id']}"
+    assert recorded.payload == {"amount_cents": 3700}
 
 
 def test_seat_and_scope_denials(writes: SimpleNamespace) -> None:

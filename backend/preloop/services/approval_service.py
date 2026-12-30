@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Optional, Dict, Any, Callable, List, Sequence, Set
 from urllib.parse import urljoin
 
+from nats.errors import MaxPayloadError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -86,6 +87,23 @@ logger = logging.getLogger(__name__)
 DESKTOP_CONTROL_TOOL = "desktop_control"
 
 _LOCAL_PRESENCE_WINDOW = timedelta(seconds=20)
+
+
+# Fields of an approval update that grow with the held call. An update the broker
+# refuses is sent without them, and clients read the request from the API.
+_UNBOUNDED_UPDATE_FIELDS = frozenset(
+    {
+        "agent_reasoning",
+        "argument_changes",
+        "question",
+        "question_items",
+        "question_options",
+        "question_schema",
+        "rule_context",
+        "summary",
+        "tool_args",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -696,6 +714,7 @@ class ApprovalService:
         self.db = db
         self.base_url = base_url
         self._token_bearer_id = token_bearer_id
+        self.note_voter: tuple[uuid.UUID, uuid.UUID] | None = None
         self.plan_voter: tuple[uuid.UUID, uuid.UUID, uuid.UUID] | None = None
         # A returned terminal row may belong to a competing decision. Track
         # whether this call committed the resolution, including expiry.
@@ -913,9 +932,27 @@ class ApprovalService:
 
             # Publish to NATS subject for approval updates
             subject = "approval-updates"
-            await task_publisher.nc.publish(
-                subject, json.dumps(update_data, default=str).encode()
-            )
+            try:
+                await task_publisher.nc.publish(
+                    subject, json.dumps(update_data, default=str).encode()
+                )
+            except MaxPayloadError:
+                slim_data = {
+                    key: value
+                    for key, value in update_data.items()
+                    if key not in _UNBOUNDED_UPDATE_FIELDS
+                }
+                slim_data["details_omitted"] = True
+                # Whether the agent still waits decides what an approval does,
+                # so clients get it even without the rest of ``rule_context``.
+                context = approval_request.rule_context or {}
+                slim_data["caller_state"] = {
+                    key: context.get(key)
+                    for key in ("caller_left_at", "caller_stopped_at")
+                }
+                await task_publisher.nc.publish(
+                    subject, json.dumps(slim_data, default=str).encode()
+                )
 
             logger.info(
                 f"Broadcasted approval {event_type} for request {approval_request.id}"
@@ -1171,6 +1208,12 @@ class ApprovalService:
                 stored_tool_args[SEALED_ARGS_KEY] = seal_original(held_content)
             except Exception:  # noqa: BLE001 - keep the redacted copy
                 logger.warning("Approval original could not be sealed")
+        if (rule_context or {}).get("connection_note_review") is True and (
+            stored_tool_args != tool_args or sensitive_args or reference_only
+        ):
+            raise HTTPException(
+                403, "The note cannot be reviewed in full under this policy."
+            )
         if rule_context and (
             "code_profile" in rule_context or "sql_profile" in rule_context
         ):
@@ -1241,7 +1284,8 @@ class ApprovalService:
             }
         requested_at = datetime.utcnow()
         auto_at_timeout = (
-            can_approve_on_timeout(timeout_workflow, tool_name, timeout)
+            (rule_context or {}).get("connection_note_review") is not True
+            and can_approve_on_timeout(timeout_workflow, tool_name, timeout)
             and not is_question_tool(tool_name, tool_args, rule_context)
             and not (
                 tool_args.get("input_schema")
@@ -2174,6 +2218,16 @@ class ApprovalService:
         from preloop.models.crud import crud_account
         from preloop.utils.permissions import user_holds_permission
 
+        note = (getattr(approval_request, "rule_context", None) or {}).get(
+            "connection_note_review"
+        ) is True
+        if note and (
+            user_id is None or self.note_voter != (approval_request.id, user_id)
+        ):
+            raise HTTPException(
+                403,
+                "Review this note in linked chat or a signed-in console session.",
+            )
         owner_consent = await self._require_consent_owner(approval_request, user_id)
         if approving:
             await self._require_desktop_control_approver(approval_request, user_id)
@@ -2191,6 +2245,13 @@ class ApprovalService:
             )
             if user is None:
                 raise HTTPException(403, "An active account member is required")
+            if note:
+                from preloop.services.connection_note import permitted_account
+
+                if permitted_account(db, user, "manage_tools") is None:
+                    raise HTTPException(
+                        403, "Reviewing this note requires manage_tools."
+                    )
             if owner_consent:
                 # The immutable owner binding grants only this private decision.
                 return
@@ -2609,6 +2670,11 @@ class ApprovalService:
                 code="scope_not_offered",
             )
 
+        if (approval_request.rule_context or {}).get("connection_note_review") is True:
+            from fastapi import HTTPException
+
+            if prepared is not None or scope != "once" or result is not None:
+                raise HTTPException(422, "Approve only the exact note shown, once.")
         if (approval_request.rule_context or {}).get("agent_plan"):
             from fastapi import HTTPException
 
@@ -2733,6 +2799,14 @@ class ApprovalService:
                 raise ValueError("Missing authenticated voter")
             seal_votes(approval_request, self.plan_voter[2])
         if resolves:
+            if (approval_request.rule_context or {}).get(
+                "connection_note_review"
+            ) is True:
+                from preloop.services.connection_note_tools import apply_approved_note
+
+                approval_request.tool_result = await apply_approved_note(
+                    self.db, approval_request
+                )
             # Quorum met - resolve as approved
             update = ApprovalRequestUpdate(
                 **self._item_decision_fields(approval_request, channel),
@@ -3124,7 +3198,7 @@ class ApprovalService:
     _LINKED_TOOLS = frozenset(
         {DESKTOP_CONTROL_TOOL, "owner_consent", "security_maintenance"}
     )
-    _LINKED_CONTEXT = ("agent_plan", "registry_entry_id")
+    _LINKED_CONTEXT = ("agent_plan", "registry_entry_id", "connection_note_review")
 
     async def dismiss_plain_requests(
         self,
@@ -4178,6 +4252,13 @@ class ApprovalService:
         """
         from preloop.utils.approval_origin import EXTERNAL_GRANT_MARKER
 
+        from preloop.services.external_approval import uses_external_link
+
+        note_review = (rule_context or {}).get("connection_note_review") is True
+        if note_review and uses_external_link(approval_workflow):
+            from fastapi import HTTPException
+
+            raise HTTPException(403, "Note changes require a route to a tool manager.")
         stamps = dict(server_args or {})
         stamps.pop(EXTERNAL_GRANT_MARKER, None)
         if external_grant is not None:
@@ -4214,7 +4295,18 @@ class ApprovalService:
             **({"edit_binding": edit_binding} if edit_binding is not None else {}),
         )
 
-        from preloop.services.external_approval import uses_external_link
+        if note_review:
+            # Never send the proposed instructions to a summarizer, AI decider,
+            # remembered grant or bypass. Only an interactive vote can release them.
+            approval_request = await self.update_approval_request(
+                approval_request.id,
+                ApprovalRequestUpdate(
+                    summary="Replace the note for all agents on their next connection?"
+                ),
+            )
+            await self._broadcast_pending(approval_request)
+            await self.send_notifications(approval_request, approval_workflow)
+            return approval_request
 
         if uses_external_link(approval_workflow):
             # The external service owns the question and the decision. Neither

@@ -1675,9 +1675,26 @@ export class RuleDirectory extends LitElement {
       @choose=${(e: CustomEvent) => (this.workflow = e.detail?.id || '')}
     ></rule-picker>`;
   }
+  private resultCount(): unknown {
+    const count = this.list?.totals;
+    if (!count) return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    const search = this.kind === 'rules' && this.filters.q;
+    if (!count.total) return search ? '0 saved rules' : nothing;
+    const total =
+      count.matched.toLocaleString() + ' of ' + count.total.toLocaleString();
+    if (count.rows !== undefined && count.rows < count.matched) {
+      return (
+        total +
+        (search ? ' saved rules in ' : ' rules in ') +
+        count.rows.toLocaleString() +
+        (count.rows === 1 ? ' row' : ' rows')
+      );
+    }
+    return total + (search ? ' saved rules' : '');
+  }
+
   private toolbar(): unknown {
-    const f = this.filters,
-      count = this.list?.totals;
+    const f = this.filters;
     const choice = (key: string, label: string, choices: string[][]): unknown =>
       filter(
         label,
@@ -1813,7 +1830,7 @@ export class RuleDirectory extends LitElement {
           }
         </div>
         <span class="count" data-skeleton-count aria-live="polite"
-          >${count ? (count.total ? count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() + (count.rows !== undefined && count.rows < count.matched ? ' rules in ' + count.rows.toLocaleString() + (count.rows === 1 ? ' row' : ' rows') : '') : nothing) : html`<sl-skeleton effect="none"></sl-skeleton>`}</span
+          >${this.resultCount()}</span
         >
       </div>
       ${this.native ? this.anyOf() : nothing}`;
@@ -1956,7 +1973,7 @@ export class RuleDirectory extends LitElement {
                 this.changing ? (item) => this.row(item) : this.row,
                 (order) => this.updateFilter('sort', order),
                 this.list.totals?.total
-                  ? html`No matches.
+                  ? html`${this.kind === 'rules' ? 'No saved rules match.' : 'No matches.'}
                       <sl-button
                         size="small"
                         @click=${() => this.updateFilter('', '')}

@@ -1,6 +1,6 @@
 """Resource predicates for shared flow, session and command readers."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 from uuid import UUID
 
@@ -8,8 +8,10 @@ from sqlalchemy import (
     ColumnElement,
     SQLColumnExpression,
     Select,
+    SelectBase,
     String,
     and_,
+    any_,
     cast,
     func,
     or_,
@@ -18,11 +20,32 @@ from sqlalchemy import (
     true,
     union_all,
 )
-from sqlalchemy.dialects.postgresql import array
+from sqlalchemy.dialects.postgresql import ARRAY, UUID as PG_UUID, array
 
 from preloop.models import models
 from preloop.models.models.api_usage import RUN_PRINCIPAL_PREDICATE
 from preloop.models.models.flow_execution import AGENT_CONTROL_BINDING_KEY
+
+
+def among(column: Any, ids: SelectBase | Collection[Any]) -> ColumnElement[bool]:
+    """Match an indexed id column by key, also when a subquery finds the ids.
+
+    The planner cannot tell that a recursive walk returns a few rows, and may
+    answer ``IN`` over it by reading every session of the account. An array is
+    collected first and then looked up in the index.
+
+    Args:
+        column: Indexed id column.
+        ids: Ids, or a select of one id column. An empty select matches nothing.
+
+    Returns:
+        The membership predicate.
+    """
+    if not isinstance(ids, SelectBase):
+        return column.in_(ids)
+    found = ids.subquery()
+    collected = select(func.array_agg(found.c[0])).scalar_subquery()
+    return column == any_(cast(collected, ARRAY(PG_UUID(as_uuid=True))))
 
 
 def ordinary_flow() -> ColumnElement[bool]:
@@ -103,6 +126,7 @@ def ordinary_session_id(
     account_id: UUID | str | None,
     *,
     target_id: Any = None,
+    target_ids: SelectBase | Collection[Any] | None = None,
     agent_id: Any = None,
     ancestor_ids: Select[tuple[UUID]] | None = None,
     probe_usage: bool = False,
@@ -118,8 +142,10 @@ def ordinary_session_id(
     to bound direct evidence and skip the second traversal.
 
     Pass ``target_id`` (an id or a scalar subquery) whenever one session is
-    read. Without it every session and usage row of an account that has a
-    reserved flow is evaluated to answer for that one.
+    read, or ``target_ids`` (ids or a select of them) when the sessions to be
+    read are already known. Any other session then does not match. Without
+    either, every session and usage row of an account that has a reserved flow
+    is evaluated to answer for those few.
     """
     flow = models.Flow
     run = models.FlowExecution
@@ -193,19 +219,52 @@ def ordinary_session_id(
     # constrain the history probes to that set. UNION terminates cycles.
     candidates = select(session.id).where(scoped(session.account_id))
     node: Any = session
-    if target_id is not None:
-        # Carry the compared columns, so that the checks below read these few
-        # rows. Joined back to the session table, the planner ran every check
-        # on each of the account's sessions before narrowing to the ancestors.
-        links = (
-            session.id,
-            session.parent_session_id,
-            session.root_session_id,
-            session.session_source_type,
-            session.session_source_id,
-            session.runtime_principal_type,
-            session.runtime_principal_id,
+    walked: Any = session
+    # Carry the compared columns, so that the checks below read these few
+    # rows. Joined back to the session table, the planner ran every check
+    # on each of the account's sessions before narrowing to the ancestors.
+    links = (
+        session.id,
+        session.parent_session_id,
+        session.root_session_id,
+        session.session_source_type,
+        session.session_source_id,
+        session.runtime_principal_type,
+        session.runtime_principal_id,
+    )
+    if target_ids is not None:
+        # The rule of target_id for several sessions: each row says which of
+        # them (the origin) reaches this ancestor. UNION terminates cycles.
+        lineages = (
+            select(session.id.label("origin"), *links)
+            .where(scoped(session.account_id), among(session.id, target_ids))
+            .cte(recursive=True)
         )
+        # Fetch each parent by its key and check the account afterwards.
+        # Offered both, the planner reads the account's sessions at each step.
+        parent = (
+            select(*links, session.account_id)
+            .where(
+                session.id.in_(
+                    [lineages.c.parent_session_id, lineages.c.root_session_id]
+                )
+            )
+            .correlate(lineages)
+            .offset(0)
+            .lateral()
+        )
+        lineages = lineages.union(
+            select(lineages.c.origin, *(parent.c[link.key] for link in links))
+            .select_from(lineages.join(parent, true()))
+            .where(scoped(parent.c.account_id))
+        )
+        # Check an ancestor once, however many of the sessions share it.
+        nodes = select(*(lineages.c[link.key] for link in links)).distinct().cte()
+        walked, node = nodes, nodes.c
+        ancestor_ids = select(nodes.c.id)
+        candidates = ancestor_ids
+        probe_usage = True
+    elif target_id is not None:
         ancestors = (
             select(*links)
             .where(scoped(session.account_id), session.id == target_id)
@@ -223,7 +282,7 @@ def ordinary_session_id(
             .where(scoped(session.account_id))
         )
         ancestor_ids = select(ancestors.c.id)
-        node = ancestors.c
+        walked, node = ancestors, ancestors.c
         candidates = ancestor_ids
         probe_usage = True
     elif ancestor_ids is not None:
@@ -251,7 +310,7 @@ def ordinary_session_id(
     # Bulk reports retain their set-based lookup.
     has_link = (
         linked.where(usage.runtime_session_id == node.id)
-        .correlate(ancestors if target_id is not None else session)
+        .correlate(walked)
         .offset(0)
         .exists()
         if probe_usage
@@ -268,6 +327,14 @@ def ordinary_session_id(
             cast(node.id, String).in_(dispatched),
         )
     )
+    if target_ids is not None:
+        hidden_targets = select(lineages.c.origin).where(
+            lineages.c.id.in_(direct.correlate(None))
+        )
+        return and_(
+            among(session_id, target_ids),
+            or_(~flow_ids.exists(), session_id.not_in(hidden_targets.correlate(None))),
+        )
     if target_id is not None:
         return and_(
             session_id == target_id,

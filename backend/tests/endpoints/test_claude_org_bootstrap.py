@@ -1,4 +1,4 @@
-# ruff: noqa: F811 (fixtures shared from test_claude_org_devices)
+# ruff: noqa: F811 (fixtures shared from claude_org_device_support)
 """Claude organization bootstrap exchange and inventory-only runners (#2866).
 
 Every test names its card: ``protects`` (the observable), ``fails_when`` (the
@@ -30,7 +30,7 @@ from preloop.services.runner_service import (
     runner_can_take_lease_now,
     runner_eligible_for_harness,
 )
-from tests.endpoints.test_claude_org_devices import (  # noqa: F401
+from tests.endpoints.claude_org_device_support import (  # noqa: F401
     _claim,
     _claim_body,
     _connect,

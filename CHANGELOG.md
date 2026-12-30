@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Sessions show who has control and which machine or runner the session uses.
+
 - **An unanswered question can end with a default.** An agent can pass
   `default_option` to `ask_user`: the option it goes ahead with when nobody
   answers within `timeout_seconds`. The console, email, push and chat messages
@@ -833,6 +835,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ones near the screen. The browser's own find only sees flows near the screen;
   the search on the page covers every flow.
 
+- **Opening one session no longer checks every session of the account.** On an
+  account with a built-in agent, the session page decided which sessions are
+  private for the whole account, and could exceed the statement timeout. It now
+  checks only the sessions of that family and their ancestors.
+
+- Failed runs offer Run again directly, and guided fixes can find the repository for earlier CI runs.
+
+- **A review of your own GitHub pull request is now posted.** GitHub refuses
+  approve and request changes from the pull request's author, so
+  `update_pull_request` failed. The review and its inline comments are now
+  submitted as a comment, and the response says the verdict neither approves nor
+  blocks the pull request.
+
 - **The classic Agents page stays fast with hundreds of agents (#3749).** Each
   **Load more agents** click froze the list and cards for longer than the last,
   about 6 seconds at 1,000 agents. The list and cards now draw only the agents
@@ -845,19 +860,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#3750).** It now reads every loaded agent again, so the list keeps its
   length and the reader their place.
 
+- **A very large held call still shows up live.** An approval update larger
+  than the message broker accepts was dropped. It is now sent without the call's
+  details and marked `details_omitted`; the web console reads them from the API.
+
 - **A question reaches a person once.** With a tool set bound to the key, a
   route or a rule that requires approval on `ask_user` or `request_approval`
   first asked whether the agent may ask, then asked. The person now gets only
   the question. Deny rules still refuse it.
+
+- **A pull or merge request the tracker cannot find is answered as not found.**
+  Reading or updating one returned a server error and reported a product error.
+  The tools now return 404 with the repository and number, and say that it may
+  not exist or the connected account may not have access to it.
 
 - **Flow lifecycle stream: no silent gaps after a burst.** When a burst of large
   updates fills the buffer of `/api/v1/ws/flows/{flow_id}/lifecycle`, the viewer
   is told to read the run again (`resync_required`). Output of other flows no
   longer waits in that buffer. A recovered overflow is logged as a warning.
 
+- **A run no longer fails because a package is being published.** An image
+  without the agent's CLI installs it when the run starts. A 404, a missing
+  version, a network error or a 5xx from the registry is now tried again for up
+  to six minutes. This covers Pi, DeepSeek Harness, Codex and OpenCode.
+
 - **MCP tool refusals no longer open incidents.** A tool that answers its caller
   with a 4xx status is logged as a warning. The caller gets the same text, and a
   5xx or an unexpected exception is still reported as an error.
+
+- **Review follow-up works for flows without a tracker trigger.** A flow started
+  by a webhook, a schedule or a person accepted `agent_config.feedback`, but
+  reviews and failing checks on its pull request never started a run. They now do
+  when the flow opens the pull request in its one configured repository. When
+  follow-up cannot work, the flow's configuration warnings say why.
+
+- **A follow-up run starts from the published branch.** When the flow's only
+  repository entry named a branch, a run without a restored workspace started
+  from that branch instead, and its push was refused.
 
 - **Session list on accounts with many receipts.** On an account that has a
   built-in agent, every read of `GET /api/v1/runtime-sessions` went through all
@@ -1706,6 +1745,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sets the session length (`session_max_age_seconds`).
 
 ### Security
+
+- The Pi harness install resolves `minimatch` 11.0.31 instead of 11.0.10.
+  11.0.25 fixes GHSA-p9q2-3w37-w9wr (Dependabot #674): compiling a glob
+  could take superlinear CPU in `mergeRows`. The override also pins
+  `brace-expansion` 5.1.6, which 11.0.31 requires.
 
 - **Approval route credentials are write-only.** Webhook URLs, tokens and other
   credentials in `channel_configs` and `approval_config` are shown as

@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Literal, Mapping, Optional
 from uuid import UUID, uuid4, uuid5
 
 import anyio
+import nats
 from anyio import from_thread
 from fastapi import (
     APIRouter,
@@ -118,6 +119,9 @@ from preloop.schemas.ai_model import AIModelCreate, AIModelRead
 from preloop.schemas.discovered_extension import ExtensionKind
 from preloop.models.crud import crud_ai_model
 from preloop.services.runner_model_proxy import RunnerModelConnection
+from preloop.services.runner_mcp import RunnerMCPBridge, generation
+from preloop.models.crud import crud_mcp_server
+from preloop.utils.audit import log_config_change
 from preloop.services.realtime_visibility import execution_scope
 
 FlowRunner = models.FlowRunner
@@ -132,6 +136,7 @@ logger = logging.getLogger(__name__)
 # runner_id -> live websocket (this process only)
 _live: Dict[str, WebSocket] = {}
 _model_connections: Dict[str, RunnerModelConnection] = {}
+_mcp_connections: dict[str, RunnerMCPBridge] = {}
 # Sockets closed because their credential was revoked. The session loop
 # stops reading them instead of answering on a closed channel.
 _evicted: "weakref.WeakSet[WebSocket]" = weakref.WeakSet()
@@ -193,6 +198,8 @@ async def _evict_live_runner(
     connection = _live.pop(runner_key, None)
     if connection is None:
         return False
+    if bridge := _mcp_connections.pop(runner_key, None):
+        await bridge.close()
     model_connection = _model_connections.pop(runner_key, None)
     if model_connection is not None:
         await model_connection.close()
@@ -477,6 +484,8 @@ def register_runner(
         [profile.model_dump() for profile in advertised]
     )
     capabilities["docker_available"] = body.docker_available
+    if body.mcp_proxy_version == 1:
+        capabilities["mcp_proxy_version"] = 1
     if body.model_proxy_version == 1:
         capabilities["model_proxy_version"] = 1
     # Registration is the connecting process's full advertisement and
@@ -582,6 +591,77 @@ def register_runner(
     return schemas.RunnerRegisterResponse(
         **_to_response(row, db, current_user).model_dump(by_alias=True), token=token
     )
+
+
+class RunnerMCPRegistration(BaseModel, extra="forbid"):
+    """Local consent proof, with no executable configuration fields."""
+
+    id: UUID
+    name: str = Field(pattern=r"^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,62}$")
+    proof: str = Field(pattern=r"^[0-9a-f]{64}$", repr=False)
+
+
+@router.post("/runners/{runner_id}/mcp")
+@require_permission("create_mcp_servers")
+def register_runner_mcp(
+    runner_id: UUID,
+    body: RunnerMCPRegistration,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, UUID]:
+    """Register one entry approved with the machine's current credential."""
+    ensure_permission_in_oss(db, current_user, "create_mcp_servers")
+    runner = crud_flow_runner.get(
+        db, id=runner_id, account_id=str(current_user.account_id)
+    )
+    if (
+        not runner
+        or runner.registered_by_user_id != current_user.id
+        or runner.retired_at
+        or is_inventory_only_runner(runner)
+        or not runner.token_hash
+        or not hmac.compare_digest(
+            body.proof,
+            hmac.new(
+                runner.token_hash.encode(),
+                f"mcp-v1/{runner_id}/{body.id}/{body.name}".encode(),
+                "sha256",
+            ).hexdigest(),
+        )
+    ):
+        raise HTTPException(403, "Runner owner and local consent required")
+    if (runner.capabilities or {}).get("mcp_proxy_version") != 1:
+        raise HTTPException(409, "Upgrade the runner for MCP v1.")
+    if crud_mcp_server.get_by_name(
+        db, str(current_user.account_id), body.name
+    ) or crud_mcp_server.get(db, id=body.id):
+        raise HTTPException(409, "MCP server already registered")
+    server = crud_mcp_server.create(
+        db,
+        obj_in=dict(
+            id=body.id,
+            account_id=current_user.account_id,
+            name=body.name,
+            owner_user_id=current_user.id,
+            transport="runner",
+            url="",
+            runner_id=runner.id,
+            runner_generation=generation(runner.token_hash),
+        ),
+    )
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="mcp_server",
+        action="created",
+        new_value={
+            "id": str(server.id),
+            "name": server.name,
+            "transport": "runner",
+            "runner_id": str(runner_id),
+        },
+    )
+    return {"id": server.id}
 
 
 @router.post("/runners/{runner_id}/models", response_model=AIModelRead)
@@ -1594,14 +1674,20 @@ async def runner_ws(
         await previous_models.close()
     connection_id = secrets.token_hex(32)
 
-    def claim_connection() -> tuple[UUID, bool]:
+    def claim_connection() -> tuple[UUID, bool, bool]:
         crud_flow_runner.set_publication_capabilities(
             db, runner_id=runner.id, capabilities={"connection_id": connection_id}
         )
         capabilities = getattr(runner, "capabilities", None) or {}
-        return runner.account_id, capabilities.get("model_proxy_version") == 1
+        return (
+            runner.account_id,
+            capabilities.get("model_proxy_version") == 1,
+            capabilities.get("mcp_proxy_version") == 1,
+        )
 
-    account_id, proxies_models = await run_db_off_loop(claim_connection, session=db)
+    account_id, proxies_models, proxies_mcp = await run_db_off_loop(
+        claim_connection, session=db
+    )
     model_connection = RunnerModelConnection(
         websocket,
         str(account_id),
@@ -1614,6 +1700,17 @@ async def runner_ws(
             await asyncio.wait_for(model_connection.start(), timeout=3)
         except Exception:
             logger.warning("Runner model transport unavailable")
+    if previous_mcp := _mcp_connections.pop(runner_key, None):
+        await previous_mcp.close()
+    mcp = RunnerMCPBridge(
+        websocket, account_id, runner_id, connection_id, authenticated_hash
+    )
+    if proxies_mcp:
+        try:
+            await asyncio.wait_for(mcp.start(), 3)
+        except (TimeoutError, OSError, nats.errors.Error):
+            logger.warning("Runner MCP transport unavailable")
+    _mcp_connections[runner_key] = mcp
     _model_connections[runner_key] = model_connection
     _live[runner_key] = websocket
     # One controller per job, not per socket: a runner may hold several
@@ -1686,6 +1783,10 @@ async def runner_ws(
                 # Closed by a delete or a token rotation while waiting.
                 break
             msg_type = str(raw.get("type") or "")
+            if msg_type in ("mcp_response", "mcp_ready"):
+                if _live.get(runner_key) is websocket:
+                    mcp.response(raw)
+                continue
             if msg_type == "model_response":
                 # Starts revalidate the credential and connection in CRUD;
                 # revocation/replacement closes pending calls, and heartbeats
@@ -2035,6 +2136,7 @@ async def runner_ws(
                 continue
 
             if msg_type == "going_to_sleep":
+                await mcp.close()
                 # Presence (#1506): the host is about to suspend. Stored so
                 # the drop that follows reads as asleep, not offline, and so
                 # routing stops sending it new work right away.
@@ -2059,6 +2161,9 @@ async def runner_ws(
                 "Private publication credential cleanup failed for runner %s", runner_id
             )
         finally:
+            if _mcp_connections.get(runner_key) is mcp:
+                _mcp_connections.pop(runner_key, None)
+            await mcp.close()
             if _model_connections.get(runner_key) is model_connection:
                 _model_connections.pop(runner_key, None)
             await model_connection.close()

@@ -147,6 +147,10 @@ class CatalogueServer:
     tool_prefix: Optional[str]
     connection_mode: str
     auth_type: str
+    transport: str = "http-streaming"
+    account_id: UUID | None = None
+    owner_user_id: UUID | None = None
+    runner_shared: bool = False
 
 
 @dataclass(frozen=True, slots=True)

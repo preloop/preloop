@@ -56,7 +56,9 @@ export interface ToolRoute {
   kind?: ToolOutcomeFields['kind'];
   description?: string;
 }
-export interface ServerSummary {
+import type { RunnerSummary } from './runner-server';
+export interface ServerSummary extends RunnerSummary {
+  transport?: string;
   rest_source?: 'manual' | 'url' | 'upload' | null;
   id: string;
   name: string;

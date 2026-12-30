@@ -4,12 +4,12 @@ from datetime import UTC, datetime
 from typing import Any, Sequence
 from uuid import UUID
 
-from sqlalchemy import String, and_, case, cast, false, func, or_, select, true
+from sqlalchemy import String, and_, case, cast, false, func, or_, select, true, union
 from sqlalchemy.dialects.postgresql import ARRAY, UUID as PG_UUID
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud.flow_visibility import ordinary_session_id
+from preloop.models.crud.flow_visibility import among, ordinary_session_id
 from preloop.models.crud.runtime_session_activity import (
     sessions_with_withheld_prompt,
     text_withheld,
@@ -234,27 +234,61 @@ def family_ids(
     if not session_ids:
         return [], False
     session = models.RuntimeSession
-    visible = [session.id.notin_(hidden) for hidden in private_aliases(db, account_id)]
+
+    def lineage(name: str, visible: Sequence[Any]) -> Any:
+        """Walk up from the sessions, then name that lineage and its children."""
+        ancestors = (
+            select(session.id, session.parent_session_id)
+            .where(
+                session.account_id == account_id, session.id.in_(session_ids), *visible
+            )
+            .cte(name, recursive=True)
+        )
+        # Follow each link by its index and check the account afterwards.
+        # Offered both, the planner reads every session of the account.
+        parent = (
+            select(session.id, session.parent_session_id, session.account_id)
+            .where(session.id == ancestors.c.parent_session_id, *visible)
+            .correlate(ancestors)
+            .offset(0)
+            .lateral()
+        )
+        ancestors = ancestors.union(
+            select(parent.c.id, parent.c.parent_session_id)
+            .select_from(ancestors.join(parent, true()))
+            .where(parent.c.account_id == account_id)
+        )
+        # A parent the reader may not see still groups the sessions under it.
+        parents = union(
+            select(ancestors.c.id), select(ancestors.c.parent_session_id)
+        ).subquery()
+        child = (
+            select(session.id, session.account_id)
+            .where(session.parent_session_id == parents.c.id)
+            .correlate(parents)
+            .offset(0)
+            .lateral()
+        )
+        return union(
+            select(ancestors.c.id),
+            select(child.c.id)
+            .select_from(parents.join(child, true()))
+            .where(child.c.account_id == account_id),
+        )
+
+    # Decide privacy for this family only, not for every session of the account.
+    # The walk without the rule finds at least what the walk with it can reach.
+    family = lineage("session_family", [])
+    visible = [
+        session.id.notin_(select(hidden.cte().c.id))
+        for hidden in private_aliases(db, account_id, target_ids=family)
+    ]
     if owner_user_id is not None:
         visible.append(session.id.in_(_owned_sessions(account_id, owner_user_id)))
-    ancestors = (
-        select(session.id, session.parent_session_id)
-        .where(session.account_id == account_id, session.id.in_(session_ids), *visible)
-        .cte("session_ancestors", recursive=True)
-    )
-    ancestors = ancestors.union(
-        select(session.id, session.parent_session_id)
-        .join(ancestors, session.id == ancestors.c.parent_session_id)
-        .where(session.account_id == account_id, *visible)
-    )
     query = db.query(session.id).filter(
         session.account_id == account_id,
+        among(session.id, lineage("session_ancestors", visible)),
         *visible,
-        or_(
-            session.id.in_(select(ancestors.c.id)),
-            session.parent_session_id.in_(select(ancestors.c.id)),
-            session.parent_session_id.in_(select(ancestors.c.parent_session_id)),
-        ),
     )
     if since is not None:
         query = query.filter(

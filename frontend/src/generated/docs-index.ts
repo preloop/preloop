@@ -1007,6 +1007,19 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       "Call Preloop's built-in MCP tools from any connected agent, and gate them with access rules and approval routes. This page is the argument reference for every built-in tool.",
   },
   {
+    title: 'Local MCP servers through a runner',
+    section: 'Governance and approvals',
+    url: 'https://docs.preloop.ai/guide/tools/runner-mcp/',
+    headings: [
+      'Choose a server',
+      'Scan and choose who can call',
+      'When the computer sleeps',
+      'Stop sharing',
+    ],
+    excerpt:
+      'Your agent connects to Preloop. A runner on your computer makes the local call. You can use an installed stdio server or a Streamable HTTP server on loopback without opening an inbound port.',
+  },
+  {
     title: 'External MCP tools',
     section: 'Governance and approvals',
     url: 'https://docs.preloop.ai/guide/tools/external-mcp/',
@@ -2339,6 +2352,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     url: 'https://docs.preloop.ai/guide/flows/durable-implementation-feedback/',
     headings: [
       'Enable a subscription',
+      'Flows started by a webhook, a schedule or a person',
       'Upgrade an older issue-only flow',
       'Provider gates',
       'Terminal failure classification',

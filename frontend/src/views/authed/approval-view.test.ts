@@ -785,6 +785,61 @@ describe('ApprovalView', () => {
     return element;
   }
 
+  for (const modern of [true, false]) {
+    it(`shows a failed note change after a vote (new console: ${modern})`, async () => {
+      setNewConsoleForTest(modern);
+      try {
+        const notice = 'The note changed during review. Read it and ask again.';
+        const view = await renderRequest(
+          pendingRequest({
+            status: 'approved',
+            tool_name: 'update_connection_note',
+            tool_args: {
+              current_note: 'Old',
+              note: 'New',
+              reason: 'Correct it',
+            },
+            rule_context: { connection_note_review: true },
+            execution_notice: notice,
+          })
+        );
+        expect(view.shadowRoot!.textContent).to.contain(notice);
+      } finally {
+        resetConsolePreferencesForTest();
+      }
+    });
+
+    it(`shows the complete note change as plain text (new console: ${modern})`, async () => {
+      setNewConsoleForTest(modern);
+      try {
+        const view = await renderRequest(
+          pendingRequest({
+            tool_name: 'update_connection_note',
+            tool_args: {
+              current_note: 'Keep this line.\nOld guidance',
+              note: 'Keep this line.\n<b>New guidance</b>',
+              reason: 'Correct the instructions',
+            },
+            rule_context: { connection_note_review: true },
+          })
+        );
+        const review = view.shadowRoot!.querySelector('.note-review')!;
+        expect(review.textContent).to.contain('even if the agent disconnects');
+        expect(review.textContent).to.contain('Correct the instructions');
+        expect(review.querySelector('del')!.textContent).to.contain(
+          'Old guidance'
+        );
+        expect(review.querySelector('ins')!.textContent).to.contain(
+          '<b>New guidance</b>'
+        );
+        expect(review.querySelector('b')).to.be.null;
+        expect(review.textContent?.match(/Keep this line/g)).to.have.length(2);
+      } finally {
+        resetConsolePreferencesForTest();
+      }
+    });
+  }
+
   function decisionCall(action: 'approve' | 'decline') {
     return fetchStub
       .getCalls()
@@ -1576,6 +1631,29 @@ describe('ApprovalView', () => {
       'text',
       '_preloop_note',
     ]);
+  });
+
+  it('summarises only the live tool arguments returned to an approver', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        tool_name: 'billing_create_refund',
+        tool_args: { matches: [{ amount: 99 }] },
+        rule_context: {
+          source: 'sensitive_data_rule',
+          target: 'tool.args',
+          has_held_content: true,
+        },
+      }),
+      heldContent: { body: { items: [{ amount: 45 }, { amount: 4200 }] } },
+    });
+    const view = await fixture<ApprovalView>(
+      html`<approval-view .requestId=${'req-1'}></approval-view>`
+    );
+    const root = view.shadowRoot!;
+    await waitUntil(() => root.querySelector('approval-request-content'));
+    expect(root.querySelector('[data-material]')?.textContent)
+      .to.include('4200')
+      .and.not.include('99');
   });
 
   it('does not let an argument named target turn a held call into a result', async () => {
@@ -2715,6 +2793,17 @@ describe('ApprovalView', () => {
       expect(
         root.querySelector('a[href*="from_approval"]')?.getAttribute('href')
       ).to.equal('/console/rule-editor?from_approval=req-1');
+    });
+
+    it('ignores batch arguments on older public token responses', async () => {
+      const element = await mountWithToken({
+        getStatus: 403,
+        publicData: pendingRequest({
+          tool_args: { body: { items: [{ amount: 4200 }] } },
+        }),
+      });
+      expect(element.shadowRoot!.querySelector('[data-material]')).to.be.null;
+      expect(element.shadowRoot!.textContent).not.to.include('4200');
     });
 
     it('does not infer eligibility from an empty public argument object', async () => {

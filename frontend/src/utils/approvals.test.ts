@@ -12,7 +12,9 @@ import {
   isUnexpiredPendingRequest,
   millisUntilExpiry,
   normalizeApprovalRequest,
+  heldCallNews,
   isAbandoned,
+  liveRuleContext,
   partitionApprovalRequests,
   historyDetail,
   requestsHoldingAgentUp,
@@ -164,6 +166,51 @@ describe('isAbandoned', () => {
 
   it('is never a question whose answer is still collected', () => {
     expect(isAbandoned({ rule_context, item_kind: 'decide' })).to.be.false;
+  });
+});
+
+describe('a live message without the call details', () => {
+  const stopped = '2026-01-01T00:00:00Z';
+  const slim = (caller_state: object, over: object = {}) => ({
+    type: 'approval_updated',
+    approval_request_id: 'large-1',
+    tool_name: 'large_tool',
+    status: 'pending',
+    details_omitted: true,
+    caller_state,
+    ...over,
+  });
+
+  it('still says that the agent stopped waiting', () => {
+    const state = { caller_left_at: null, caller_stopped_at: stopped };
+    expect(heldCallNews(slim(state))!.evidence).to.deep.include({
+      caller_stopped: true,
+      did_not_run: false,
+    });
+    expect(
+      heldCallNews(slim(state, { status: 'approved' }))!.evidence.did_not_run
+    ).to.be.true;
+  });
+
+  it('still says that the agent left and may ask again', () => {
+    const state = { caller_left_at: stopped, caller_stopped_at: null };
+    expect(
+      heldCallNews(slim(state, { awaiting_poll: true }))!.evidence
+    ).to.deep.include({ caller_left: true, caller_stopped: false });
+  });
+
+  it('renews the caller state and keeps the rest of the context', () => {
+    const known = { source: 'rule', caller_left_at: stopped } as never;
+    expect(
+      liveRuleContext(
+        slim({ caller_left_at: null, caller_stopped_at: stopped }),
+        known
+      )
+    ).to.deep.equal({
+      source: 'rule',
+      caller_left_at: null,
+      caller_stopped_at: stopped,
+    });
   });
 });
 

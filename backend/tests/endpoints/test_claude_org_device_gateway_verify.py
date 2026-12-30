@@ -24,7 +24,7 @@ from tests.endpoints.test_anthropic_gateway_claude_seat import (  # noqa: F401
     account_admin,
     profiles,
 )
-from tests.endpoints.test_claude_org_devices import _claim, _claim_body, _status
+from tests.endpoints.claude_org_device_support import _claim, _claim_body, _status
 from tests.endpoints.test_claude_org_plugin_reports import REPORT, _ext, _report
 
 API = "/api/v1/account/claude-org-connections"

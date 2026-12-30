@@ -6,7 +6,7 @@ import json
 import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -301,7 +301,9 @@ def test_readiness_response_carries_human_items() -> None:
         ("console", "console"),
         ("mobile", "mobile"),
         ("slack", "slack"),
-        ("teams", "slack"),
+        ("teams", "teams"),
+        ("mattermost", "mattermost"),
+        ("discord", "discord"),
         ("cli", "cli"),
         ("api", "cli"),
         ("watch", "cli"),
@@ -311,7 +313,12 @@ def test_readiness_response_carries_human_items() -> None:
     ],
 )
 def test_answered_via_for_channel(channel: str | None, via: str | None) -> None:
+    """Mapped surfaces must also be valid on item and conflict responses."""
+    from preloop.schemas.human_items import AnsweredVia
+
     assert hi.answered_via_for_channel(channel) == via
+    assert via is None or via in hi.ANSWERED_VIA
+    assert set(hi.ANSWERED_VIA) == set(get_args(AnsweredVia))
 
 
 # ---------------------------------------------------------------------------

@@ -68,6 +68,7 @@ from .container import (
 )
 from .images import DEFAULT_AGENT_IMAGES, default_agent_image
 from .kubernetes import detect_kubernetes_environment
+from .npm_install import NPM_RETRY_FUNCTION, retried_npm_install
 
 logger = logging.getLogger(__name__)
 
@@ -707,7 +708,10 @@ fi
             if self.environment_profile
             # Checkpoint setup leaves umask 077. Keep credentials private,
             # but make the public CLI package executable by the agent.
-            else f"(umask 022; npm install -g @openai/codex@{cli_version})"
+            else (
+                f"{NPM_RETRY_FUNCTION}\n(umask 022; "
+                f"{retried_npm_install(f'-g @openai/codex@{cli_version}')})"
+            )
         )
 
         # Get execution details for logging

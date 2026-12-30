@@ -148,6 +148,8 @@ def visible_inspection(
         return None
     key = "statements" if "statements" in binding else "requests"
     evidence = {"complete": binding["complete"], key: binding[key]}
+    if key == "requests" and not binding["complete"] and binding.get("reason"):
+        evidence["reason"] = binding["reason"]
     if profile:
         evidence["language"] = (
             "sql" if isinstance(profile, SqlProfile) else profile.language
@@ -171,6 +173,8 @@ def inspection_question(tool: str, reading: dict[str, Any]) -> str:
         )
     requests = reading["requests"]
     if not reading["complete"] or not requests:
+        if reason := reading.get("reason"):
+            return f"Allow {tool}? Could not read: {reason}."
         return f"Allow {tool}? The code could not be fully read."
     first = requests[0]
     extra = f" and {len(requests) - 1} more" if len(requests) > 1 else ""
