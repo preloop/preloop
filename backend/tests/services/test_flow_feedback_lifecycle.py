@@ -160,6 +160,7 @@ class ProviderLifecycle:
                 "sha": self.head,
                 "state": "merged" if self.closed else "opened",
                 "blocking_discussions_resolved": not self.comments,
+                "author": {"id": 19},
                 "head_pipeline": {"id": 30, "sha": self.head, "project_id": 123},
             }
         if "/statuses?" in path:

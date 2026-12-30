@@ -53,6 +53,49 @@ from preloop.schemas.tracker_models import (
 )
 
 
+class GitLabApprovalIndependenceError(TrackerPermissionError):
+    """The authenticated user and MR author are not verifiably distinct."""
+
+
+def _gitlab_user_id(value: object) -> str | None:
+    """Normalize positive GitLab IDs without coercing booleans or floats."""
+    if type(value) is int and value > 0:
+        return str(value)
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        return value.lstrip("0") or None
+    return None
+
+
+def independent_approvals_met(
+    mr: dict[str, Any], approvals: dict[str, Any], minimum: int
+) -> bool:
+    """Check provider and configured minima using distinct non-author voters."""
+    required = approvals.get("approvals_required", 0)
+    if (
+        type(required) is not int
+        or required < 0
+        or approvals.get("approvals_left") != 0
+    ):
+        return False
+    minimum = max(minimum, required)
+    if minimum == 0:
+        return True
+    author = mr.get("author")
+    author_id = _gitlab_user_id(author.get("id") if isinstance(author, dict) else None)
+    votes = approvals.get("approved_by")
+    if not author_id or not isinstance(votes, list):
+        return False
+    voters = {
+        actor
+        for vote in votes
+        if isinstance(vote, dict)
+        and isinstance(user := vote.get("user"), dict)
+        and (actor := _gitlab_user_id(user.get("id")))
+        and actor != author_id
+    }
+    return len(voters) >= minimum
+
+
 def _discussion_notes(discussion: Any) -> List[Any]:
     """Return discussion notes from python-gitlab list or manager objects."""
     notes = getattr(discussion, "notes", [])
@@ -2182,7 +2225,21 @@ class GitLabTracker(BaseTracker):
             mr_id = str(getattr(mr, "id", mr_iid))
             mr_identity_iid = getattr(mr, "iid", mr_iid)
 
-            # Approve the merge request
+            # python-gitlab populates user from GET /user during auth().
+            # A project token may also have opened this MR, and some hosts
+            # accept that token's own vote.
+            actor = _gitlab_user_id(getattr(self.gl.user, "id", None))
+            author = getattr(mr, "author", None)
+            author_id = _gitlab_user_id(
+                author.get("id") if isinstance(author, dict) else None
+            )
+            if not actor or not author_id or actor == author_id:
+                raise GitLabApprovalIndependenceError(
+                    "The connected GitLab user is the MR author."
+                    if actor and actor == author_id
+                    else "Could not verify the GitLab user and MR author IDs."
+                )
+
             approval = await self._make_request_no_retry(mr.approve)
 
             return {
@@ -2497,7 +2554,7 @@ class GitLabTracker(BaseTracker):
                     discussion_data["position"]["old_line"] = position["old_line"]
 
             # Create the discussion
-            discussion = await self._make_request(
+            discussion = await self._make_request_no_retry(
                 mr.discussions.create, discussion_data
             )
 

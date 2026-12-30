@@ -769,3 +769,13 @@ def test_documented_rule_holds_the_approval_and_nothing_else(template: str) -> N
         )
     ]
     assert held == [["pull_request", "review_action", "review_body", "review_comments"]]
+
+
+def test_gitlab_review_does_not_imply_merge_readiness() -> None:
+    """Keep the verdict separate from provider checks and independence."""
+    prompt = _norm((PRESETS_DIR / PRESET_FILE).read_text())
+    for claim in ("ready to merge", "ready for merge", "pr is mergeable"):
+        assert claim not in prompt.lower()
+    assert "independent GitLab approval" in prompt
+    assert "review_action='comment'" in prompt
+    assert "Comment only" in prompt
