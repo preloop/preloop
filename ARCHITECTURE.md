@@ -105,6 +105,7 @@ graph LR
 | [Subscription credential recovery](docs/guide/clients/subscription-recovery.md) | Claude renewal after tool completion, access-only gateway copies, dedicated tokens, and credential retention and local-store recovery during offboarding. |
 | [Managed tracker OAuth storage](docs/architecture/managed-oauth-storage.md) | Provider-neutral storage contract for managed tracker OAuth credentials. |
 | [Runners and remote sessions](docs/architecture/runners.md) | Private runner capabilities, daily read-only discovery with scoped reporting and opt-outs, owner consent, native host-profile publication and continuation, remote harness sessions and workspace policy. |
+| [Local MCP servers](docs/architecture/runner-local-mcp.md) | Owner-approved stdio and loopback tools on the authenticated runner socket, with account and caller checks at dispatch. |
 | [Runner-proxied local models](docs/architecture/runner-local-models.md) | Local models proxied through a private runner (#1833), with request keepalives and configurable deadlines bounded by the flow. |
 | [Identity, membership and SSO](docs/architecture/identity.md) | Canonical person identities, users, teams, edition overlays, enterprise sign-on persistence, session assurance and offboarding. |
 | [Chat connections](docs/architecture/chat.md) | Chat provider setup (including single-tenant Teams REST transport), signed Slack approval interactions, authenticated operations, durable chat-triggered flow replies, and bindings to shared interactive conversations. |
