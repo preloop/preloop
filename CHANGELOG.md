@@ -851,6 +851,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is told to read the run again (`resync_required`). Output of other flows no
   longer waits in that buffer. A recovered overflow is logged as a warning.
 
+- **A run no longer fails because a package is being published.** An image
+  without the agent's CLI installs it when the run starts. A 404, a missing
+  version, a network error or a 5xx from the registry is now tried again for up
+  to six minutes. This covers Pi, DeepSeek Harness, Codex and OpenCode.
+
 - **MCP tool refusals no longer open incidents.** A tool that answers its caller
   with a 4xx status is logged as a warning. The caller gets the same text, and a
   5xx or an unexpected exception is still reported as an error.
