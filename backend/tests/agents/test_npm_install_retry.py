@@ -173,3 +173,22 @@ def test_a_retry_does_not_trust_the_cached_package_list(tmp_path: Path) -> None:
         "online=true install example",
     ]
     assert "after=unset" in result.stdout
+
+
+def test_slow_attempts_use_up_the_same_six_minutes(tmp_path: Path) -> None:
+    """Each round takes a minute more than its pause, on the shell's own clock."""
+    clock = (
+        f'sleep() {{ echo "$1" >> "{tmp_path}/pauses"; '
+        "SECONDS=$((SECONDS + $1 + 60)); }"
+    )
+    script = f"set -e\n{clock}\n{NPM_RETRY_FUNCTION}\n{retried_npm_install('example')}"
+
+    result, calls, pauses = _run(tmp_path, script, error=ETARGET, failures=99)
+
+    # 315 seconds are gone after the fourth round, so the fifth pause is cut
+    # short, and nothing starts after the limit.
+    assert pauses[:4] == [5, 10, 20, 40]
+    assert pauses[4] == pytest.approx(45, abs=3)
+    assert (len(pauses), calls) == (5, 6)
+    assert result.returncode == 7
+    assert "No matching version found" in result.stdout
