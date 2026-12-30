@@ -326,7 +326,7 @@ The Sessions page opts into the observer's `serverOrdered` and
 `mobileListDetail` properties. Other hosts retain activity ordering and stacked
 phone panes. Toolbar actions use a separate slot from the live result count.
 
-In the opt-in frame, the session case keeps Live, Replay and Optimize in one
+In the new console, the session case keeps Live, Replay and Optimize in one
 view. Opening Optimize reads the retained turns, prior results and applied
 changes. Only Generate starts an analysis. The server scopes each job to the
 reader, frozen turn selection and model. Apply rebuilds the proposed settings
