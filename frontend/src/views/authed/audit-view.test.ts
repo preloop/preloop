@@ -250,6 +250,19 @@ describe('AuditView', () => {
     expect(container.querySelector('approval-request-content')).to.exist;
     expect(content).to.contain('PUT /zones/demo');
     expect(content).to.contain('could not be fully read');
+    render(
+      view._renderEventDetails({
+        ...details,
+        code_inspection: {
+          ...details.code_inspection,
+          reason: 'computed call on line 4',
+        },
+      }),
+      container
+    );
+    expect(container.textContent).to.contain(
+      'Could not read: computed call on line 4.'
+    );
     expect(content.indexOf('Requests')).to.be.lessThan(
       content.indexOf('Arguments')
     );

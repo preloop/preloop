@@ -21,7 +21,17 @@ export function requestOutline(inspection: Inspection) {
   return html`<ol>
       ${inspection.requests.map((r) => html`<li><code>${visibleLine(`${r.method} ${r.path}`)}</code></li>`)}
     </ol>
-    ${inspection.complete ? nothing : html`<p>The code could not be fully read.</p>`}`;
+    ${
+      inspection.complete
+        ? nothing
+        : html`<p>
+            ${
+              inspection.reason
+                ? `Could not read: ${visibleLine(inspection.reason)}.`
+                : 'The code could not be fully read.'
+            }
+          </p>`
+    }`;
 }
 
 @customElement('approval-request-content')
