@@ -50,9 +50,9 @@ def instance_enabled() -> bool:
     return os.getenv("PRELOOP_AGENT", "").lower() in {"true", "1", "on", "yes"}
 
 
-def everyone() -> bool:
-    """Only this rollout admits owners independently of flow permissions."""
-    return os.getenv("PRELOOP_AGENT_ROLLOUT") == "all"
+def private_rollout() -> bool:
+    """Use private conversation checks independently of ordinary flow access."""
+    return os.getenv("PRELOOP_AGENT_ROLLOUT") in {"all", "selected"}
 
 
 def personal(user: models.User) -> bool:
@@ -279,7 +279,7 @@ def choose_model(
     problem: str | None
     # A shared host must have one account-wide binding even if different
     # members can each see only one of several defaults.
-    if len(visible) > 1 or (everyone() and len(own) > 1):
+    if len(visible) > 1 or (private_rollout() and len(own) > 1):
         problem, status = "ambiguous", "ambiguous"
     elif not visible:
         problem, status = "hidden", "missing"
@@ -306,7 +306,7 @@ def account_included(account_id: UUID | str) -> bool:
     cohort = os.getenv("PRELOOP_AGENT_ROLLOUT", "internal")
     if cohort == "opt-in":
         return str(account_id) in os.getenv("PRELOOP_AGENT_ACCOUNTS", "").split(",")
-    return cohort == "admins"
+    return cohort in {"admins", "selected"}
 
 
 def rollout(db: Session, user: models.User) -> bool:
@@ -314,9 +314,18 @@ def rollout(db: Session, user: models.User) -> bool:
     account = crud_account.get(db, id=user.account_id)
     if not account or not account.is_active or not user.is_active:
         return False
-    if everyone():
+    cohort = os.getenv("PRELOOP_AGENT_ROLLOUT", "internal")
+    if cohort == "all":
         return True
-    if os.getenv("PRELOOP_AGENT_ROLLOUT", "internal") == "internal":
+    if cohort == "selected":
+        # User.id is the UUID primary key of one account membership. Compare
+        # its canonical form directly so malformed entries never match.
+        entries = os.getenv("PRELOOP_AGENT_USER_IDS", "").split(",")
+        if isinstance(user.id, UUID) and any(
+            str(user.id) == item.strip() for item in entries
+        ):
+            return True
+    if cohort == "internal":
         return user.is_superuser is True
     if not account_included(account.id):
         return False
@@ -460,7 +469,7 @@ def eligibility(
         crud_account_halt.active_scopes(db, account_id=user.account_id)
         or halted_scopes(db, user.account_id)
     )
-    private = everyone()
+    private = private_rollout()
     account = crud_account.get(db, id=user.account_id)
     admin = (
         flag

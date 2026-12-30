@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 from fastmcp.exceptions import ToolError
 from preloop.api.endpoints import flow_conversations
 from preloop.api.auth.jwt import create_access_token
@@ -109,7 +110,56 @@ def restrictive(
     return None
 
 
+@pytest.mark.parametrize("role", ["developer", "viewer"])
+def test_selected_membership(
+    panel: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+) -> None:
+    """Only listed memberships can chat, and removal revokes access."""
+    enable(monkeypatch)
+    monkeypatch.setattr(permissions, "members_have_full_access", lambda: False)
+    monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", "selected")
+    user, client = _member(panel, "example")
+    assigned = crud_role.get_by_name(panel.db, name=role)
+    assert assigned
+    crud_user_role.create(panel.db, obj_in=dict(user_id=user.id, role_id=assigned.id))
+    monkeypatch.delenv("PRELOOP_AGENT_USER_IDS", raising=False)
+    assert panel.state()["can_manage"]
+    assert not client.get(ACCESS).json()["rollout"]
+    invalid = (
+        f",*,{user.email},{user.account_id},{user.person_id},{user.id.hex},{user.id}x"
+    )
+    monkeypatch.setenv("PRELOOP_AGENT_USER_IDS", invalid)
+    assert not client.get(ACCESS).json()["rollout"]
+    assert client.post(CHAT, json=ask(panel)).status_code == 403
+    monkeypatch.setenv("PRELOOP_AGENT_USER_IDS", f"{invalid}, {user.id} ,")
+    state = client.get(ACCESS).json()
+    assert state["available"]
+    assert not state["can_manage"] and not state["can_rules"]
+    with monkeypatch.context() as patch:
+        hosted = models.AIModel(id=uuid4(), name="Hosted example")
+        patch.setattr(agent, "choose_model", lambda *_: (hosted, "ready", None))
+        patch.setattr(agent, "_opening_cost", lambda *_: Decimal("0.01"))
+        full = (Decimal("2.50"), Decimal(0))
+        patch.setattr(agent_reservation, "day_totals", lambda *_: full)
+        assert client.get(ACCESS).json()["reason"] == "daily_cap"
+        assert client.post(CHAT, json=ask(panel)).status_code == 403
+    result = client.post(CHAT, json=ask(panel))
+    assert result.status_code == 200
+    thread = flow_conversation.get(panel.db, UUID(result.json()["id"]), user.account_id)
+    assert thread and thread.owner_user_id == user.id
+    assert agent.live_owner(panel.db, thread) == user
+    monkeypatch.setenv("PRELOOP_AGENT_USER_IDS", "")
+    with pytest.raises(HTTPException, match="access changed") as error:
+        agent.live_owner(panel.db, thread)
+    assert error.value.status_code == 403
+    assert client.post(CHAT, json=ask(panel)).status_code == 403
+
+
+@pytest.mark.parametrize("mode", ["all", "selected"])
 def test_member_chat_is_private(
+    mode: str,
     panel: Fixture,  # noqa: F811 - fixture reuse
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -118,6 +168,8 @@ def test_member_chat_is_private(
     monkeypatch.setattr(permissions, "members_have_full_access", lambda: False)
     user, client = _member(panel, "member", "view_ai_models")
 
+    monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", mode)
+    monkeypatch.setenv("PRELOOP_AGENT_USER_IDS", str(user.id))
     monkeypatch.setattr(hooks, "_authorizer", restrictive)
     state = client.get(ACCESS).json()
     assert state["available"] and state["flow_id"] is None
@@ -158,7 +210,9 @@ def test_member_chat_is_private(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["all", "selected"])
 async def test_chat_does_not_grant_tool_permissions(
+    mode: str,
     panel: Fixture,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -166,6 +220,8 @@ async def test_chat_does_not_grant_tool_permissions(
     enable(monkeypatch)
     monkeypatch.setattr(permissions, "members_have_full_access", lambda: False)
     user, client = _member(panel, "member", "view_ai_models")
+    monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", mode)
+    monkeypatch.setenv("PRELOOP_AGENT_USER_IDS", str(user.id))
     monkeypatch.setattr(hooks, "_authorizer", restrictive)
     target = _flow(panel)
     member = Fixture(panel.db, user, client, panel.model, panel.app)
@@ -191,13 +247,17 @@ async def test_chat_does_not_grant_tool_permissions(
     assert panel.enabled(target)
 
 
+@pytest.mark.parametrize("mode", ["all", "selected"])
 def test_chat_does_not_grant_account_controls(
+    mode: str,
     panel: Fixture,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Model access lets a member chat without letting them override an opt-out."""
     enable(monkeypatch)
     user, client = _member(panel, "member", "view_ai_models")
+    monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", mode)
+    monkeypatch.setenv("PRELOOP_AGENT_USER_IDS", str(user.id))
     member = Fixture(panel.db, user, client, panel.model, panel.app)
     state = member.state()
     assert state["available"], state
@@ -288,13 +348,41 @@ def test_rule_before_first_send_preserves_enabled_policy(
     assert policy.daily_usd == Decimal("2.50")
 
 
-def test_rollout_requires_active_membership(
+def test_selected_is_account_specific(
     panel: Fixture,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Neither an inactive account nor a suspended person qualifies for all."""
+    """A second membership for the same person does not inherit the pilot."""
+    user, _ = _member(panel, "example")
+    monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", "selected")
+    monkeypatch.setenv("PRELOOP_AGENT_USER_IDS", str(user.id))
+    other = crud_account.create(panel.db, obj_in={"organization_name": "Second"})
+    new_user = crud_user.create(
+        panel.db,
+        obj_in=dict(
+            account_id=other.id,
+            person_id=user.person_id,
+            username="second",
+            email=user.email,
+            is_active=True,
+        ),
+    )
+    assert new_user.person_id == user.person_id
+    assert agent.rollout(panel.db, user)
+    assert not agent.rollout(panel.db, new_user)
+
+
+@pytest.mark.parametrize("mode", ["all", "selected"])
+def test_rollout_requires_active_membership(
+    mode: str,
+    panel: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neither an inactive account nor a suspended person qualifies."""
     enable(monkeypatch)
     user, _ = _member(panel, "member")
+    monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", mode)
+    monkeypatch.setenv("PRELOOP_AGENT_USER_IDS", str(user.id))
     assert agent.rollout(panel.db, user)
     user.is_active = False
     assert not agent.rollout(panel.db, user)
@@ -310,7 +398,8 @@ def test_default_and_refusals(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Old installations, invalid modes and disabled accounts stay closed."""
-    _, client = _member(panel, "member")
+    user, client = _member(panel, "member")
+    monkeypatch.setenv("PRELOOP_AGENT_USER_IDS", str(user.id))
     for setting in ("PRELOOP_AGENT_ROLLOUT", "PRELOOP_AGENT_DEFAULT_ON"):
         monkeypatch.delenv(setting, raising=False)
     assert client.get(ACCESS).json()["reason"] == "rollout"
