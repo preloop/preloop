@@ -1,0 +1,265 @@
+"""Private, link-only alerts for new actionable Inbox entries."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.models.crud import (
+    console_inbox,
+    crud_chat,
+    notification_delivery as ledger,
+    notification_preferences,
+)
+from preloop.models.db.session import get_session_factory
+from preloop.services import notification_dispatch as dispatch
+
+TITLES = {
+    "review": "An extension needs review",
+    "pricing": "A model price needs review",
+    "report_review": "A report proposal needs review",
+    "agent_review": "An agent type needs review",
+    "handoff": "A plan step needs a new assignee",
+    "access": "An access request needs review",
+    "connection": "A server connection needs review",
+    "worker_question": "A worker needs an answer",
+    "worker_pickup": "An answer did not reach a worker",
+    "step": "A plan step is waiting for you",
+    "governor": "A flow needs attention",
+    "sign_in": "Sign in to restore a connection",
+    "pickup": "An answer is waiting for pickup",
+}
+
+
+def eligible(db: Session, user: models.User, event: Any) -> bool:
+    """Use only the authenticated Inbox projection, including worker visibility."""
+    from preloop.api.endpoints.console_inbox import inbox_access
+
+    return bool(
+        user
+        and user.is_active
+        and user.account_id == event.account_id
+        and console_inbox.can_act(
+            db, user, inbox_access(db, user), event.item, event.phase
+        )
+    )
+
+
+def destinations(
+    db: Session, user: models.User, kind: str
+) -> dict[str, tuple[bool, bool]]:
+    """Evaluate every personal switch, keeping multiple chat installations distinct."""
+    prefs = notification_preferences.get_by_user(db, user.id)
+    result = {
+        "email": (prefs is None or prefs.enable_email, bool(user.email)),
+        "mobile_push": (
+            bool(
+                prefs
+                and prefs.enable_mobile_push
+                and getattr(prefs, dispatch.KINDS[kind].switch)
+            ),
+            bool(prefs and prefs.get_device_tokens()),
+        ),
+    }
+    linked = set()
+    for identity, connection in crud_chat.approval_identities(
+        db, user.account_id, {user.id}
+    ):
+        linked.add(connection.provider)
+        result[f"{connection.provider}:{connection.id}"] = (
+            identity.approval_notifications,
+            True,
+        )
+    for provider in dispatch.CHAT:
+        if provider not in linked:
+            result[provider] = (True, False)
+    return result
+
+
+def route() -> bool:
+    """Resolve one page of a new audience outside the producer transaction."""
+    with get_session_factory()() as db:
+        event = ledger.next_event(db)
+        if not event:
+            return False
+        identifier = event.id
+        try:
+            schedule_page(db, event)
+        except Exception:
+            db.rollback()
+            ledger.defer(db, identifier)
+            raise
+        return True
+
+
+def policy(
+    db: Session, event: models.NotificationEvent | models.NotificationDelivery
+) -> dispatch.NotificationPolicy:
+    """Combine the current account and flow choices on admission and dispatch."""
+    return dispatch.settings_for(
+        db,
+        event.account_id,
+        execution_id=event.phase
+        if event.kind in {"governor", "report_review"}
+        else None,
+    )
+
+
+def muted(db: Session, user: models.User) -> bool:
+    """A personal workspace-wide mute also applies to newly covered requests."""
+    from preloop.models.crud.approval_bypass import crud_approval_bypass
+
+    return (
+        crud_approval_bypass.get_active_for_user(
+            db, account_id=user.account_id, user_id=user.id
+        )
+        is not None
+    )
+
+
+def plans(
+    db: Session,
+    user: models.User,
+    item: dispatch.Item,
+    rules: dispatch.NotificationPolicy,
+    now: datetime,
+) -> dict[str, dispatch.Plan]:
+    """Plan a personal fan-out with the same live links and quiet switch."""
+    result = {}
+    channels = destinations(db, user, item.kind)
+    silent = muted(db, user)
+    prefs = notification_preferences.get_by_user(db, user.id)
+    quiet = bool(
+        prefs
+        and prefs.stagger_email
+        and any(
+            enabled and connected
+            for name, (enabled, connected) in channels.items()
+            if name != "email"
+        )
+    )
+    for channel, (enabled, connected) in channels.items():
+        action = dispatch.plan(
+            item,
+            channel.partition(":")[0],
+            enabled=enabled,
+            connected=connected,
+            now=now,
+            stagger=quiet,
+            rules=rules,
+        )
+        result[channel] = dispatch.Plan(None, "muted") if silent else action
+    return result
+
+
+def schedule_page(db: Session, event: models.NotificationEvent) -> None:
+    """Resolve permissions and switches while holding one event lock."""
+    page = ledger.members(db, event)
+    rules = policy(db, event)
+    now = datetime.utcnow()
+    for user in page:
+        if not eligible(db, user, event):
+            continue
+        item = dispatch.Item(event.kind, "inbox", None)
+        for channel, action in plans(db, user, item, rules, now).items():
+            ledger.schedule(
+                db,
+                event.account_id,
+                user.id,
+                event.item,
+                event.kind,
+                channel,
+                action.due,
+                reason=action.reason,
+                phase=event.phase,
+            )
+    ledger.routed(db, event, page)
+
+
+def send(attempt: models.NotificationDelivery, base_url: str) -> dict[str, Any]:
+    """Reload rights at send time. Never include requester-supplied text."""
+    from preloop.api.endpoints.chat import provider_config
+    from preloop.services.chat_providers import send_private_reply
+    from preloop.services.policy_notice_delivery import send_push_to_owners
+    from preloop.utils.email import send_email
+
+    title = TITLES[attempt.kind]
+    path = "/console/inbox?item=" + quote(attempt.item, safe="")
+    if attempt.kind == "pickup":
+        path = "/console/approval/" + attempt.item.split(":")[1]
+    text = title + ". " + base_url.rstrip("/") + path
+    with get_session_factory()() as db:
+        user = ledger.destination_member(db, attempt.account_id, attempt.user_id)
+        if not user or not eligible(db, user, attempt):
+            return {"skipped": 1, "reason": "no_longer_needed"}
+        if muted(db, user):
+            return {"skipped": 1, "reason": "muted"}
+        if not dispatch.alerts_enabled(policy(db, attempt), attempt.kind):
+            return {"skipped": 1, "reason": "off"}
+        channels = destinations(db, user, attempt.kind)
+        enabled, connected = channels.get(attempt.channel, (True, False))
+        if not enabled or not connected:
+            return {"skipped": 1, "reason": "off" if not enabled else "disconnected"}
+        if attempt.item.startswith("sign_in:"):
+            from preloop.models.crud import crud_flow_execution
+            from preloop.services.model_credential_alerts import codex_sign_in_title
+
+            title = codex_sign_in_title(
+                crud_flow_execution.flows_waiting_for_sign_in(
+                    db, account_id=user.account_id, agent_type="codex"
+                )
+            )
+            path = "/console/settings/subscriptions"
+            text = title + ". " + base_url.rstrip("/") + path
+        if attempt.channel == "mobile_push":
+            count = send_push_to_owners(
+                db,
+                [user],
+                title=title,
+                body="Open Preloop to review.",
+                data={
+                    "type": "codex_sign_in"
+                    if attempt.item.startswith("sign_in:")
+                    else "inbox",
+                    "url": path,
+                    "account_id": str(user.account_id),
+                },
+                preference=dispatch.KINDS[attempt.kind].switch,
+            )
+            return {"sent": count, "success": count > 0}
+        if attempt.channel == "email":
+            address = user.email
+        else:
+            identity, connection = next(
+                (i, c)
+                for i, c in crud_chat.approval_identities(
+                    db, user.account_id, {user.id}
+                )
+                if f"{c.provider}:{c.id}" == attempt.channel
+            )
+            config = provider_config(connection)
+            external = identity.external_user_id
+            stored = identity.provider_state or {}
+    if attempt.channel == "email":
+        sent = send_email(address, title, text, timeout=10)
+        return {"sent": int(sent), "not_configured": not sent}
+
+    async def post() -> str:
+        async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
+            return await send_private_reply(
+                config,
+                external,
+                text,
+                delivery_id=str(attempt.id),
+                client=client,
+                service_url=stored.get("service_url", ""),
+                conversation_id=stored.get("conversation_id", ""),
+            )
+
+    return {"sent": int(bool(asyncio.run(post())))}

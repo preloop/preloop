@@ -210,6 +210,21 @@ def _audit(
     details: dict[str, Any] | None = None,
 ) -> None:
     """One Audit log event per recorded change, in the same transaction."""
+    if (
+        row.owner_id
+        and not row.invitation_id
+        and action in {"plan_step_handed_off", "plan_step_handed_back"}
+    ):
+        from .notification_delivery import publish
+
+        publish(
+            db,
+            row.account_id,
+            f"assignment:{row.step_key}",
+            "step",
+            recipient=row.owner_id,
+            phase=f"step:{row.step_key}:{row.revision}",
+        )
     crud_audit_log.log_action(
         db,
         account_id=user.account_id,
@@ -313,6 +328,17 @@ def hand_off(
                 "actor": str(user.id),
                 "invitation": str(invitation.id),
             },
+        )
+        from .notification_delivery import publish
+
+        publish(
+            db,
+            row.account_id,
+            f"plan-invite:{row.step_key}",
+            "handoff",
+            phase=f"step:{row.step_key}:{row.revision}",
+            recipient=user.id,
+            due=invitation.expires_at.astimezone(UTC).replace(tzinfo=None),
         )
         _audit(
             db,
@@ -505,6 +531,16 @@ def route_accepted_invitation(
             _record(
                 row, {"action": "insufficient_access", "invitation": str(invitation.id)}
             )
+            from .notification_delivery import publish
+
+            publish(
+                db,
+                row.account_id,
+                f"plan-access:{row.step_key}",
+                "handoff",
+                phase=f"step:{row.step_key}:{row.revision}",
+                recipient=row.assigned_by_id,
+            )
             continue
         moved.append(row)
         row.owner_id = member.id
@@ -516,6 +552,16 @@ def route_accepted_invitation(
                 "actor": str(member.id),
                 "invitation": str(invitation.id),
             },
+        )
+        from .notification_delivery import publish
+
+        publish(
+            db,
+            row.account_id,
+            f"assignment:{row.step_key}",
+            "step",
+            recipient=member.id,
+            phase=f"step:{row.step_key}:{row.revision}",
         )
     db.flush()
     return moved

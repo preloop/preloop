@@ -26,9 +26,38 @@ The web dashboard always shows pending requests in real time regardless of chann
 
 ### Email and Push Interplay
 
-Mobile push and opted-in private chat delivery start as soon as the approval is ready for a human. With email and **Quiet duplicate alerts** on, a successful push or a queued private chat message delays email by 60 seconds. If the request closes first, the email is skipped. A queued chat message counts even if push is unavailable or the chat worker fails. A channel post alone never delays email. Turn off **Quiet duplicate alerts** for immediate email.
+By default, linked private chats and mobile push start together. With
+**Quiet duplicate alerts** on, email follows after at most a minute if
+another personal channel is available. If only a minute remains on the
+request, email is due after 30 seconds. A failed delivery brings forward
+the remaining channels for that person. A shared channel post alone never
+delays email.
 
-Preloop reads the request again right before each email, push and chat message, and sends nothing once it is decided or expired. A decision made after the mail server accepted a message cannot recall it.
+In **Settings → Notifications**, account managers can open **Notification
+order and timing**. Enter seconds from the request for each channel. Zero
+means immediately. Equal times send together. A blank field inherits the
+setting. For example, enter 0 for Slack, 10 for push and 40 for email.
+If you answer in Slack after five seconds, the later alerts stop. If only
+a short time remains, Preloop shortens the delays together to leave time
+for a reply.
+
+Use the same controls on a route or flow to override individual values.
+Preloop uses the flow choice first, then the route, then the account.
+You can also turn off alerts for a type of request at each level.
+The request still waits in the Inbox. Your own channel switches and mutes
+apply even when an administrator enables alerts.
+
+Preloop checks the request again before sending. Your vote stops your own
+alerts while other reviewers may still need to vote. A decision or expiry
+ends the remaining alerts. A message accepted by a provider can still
+arrive after the decision. An automatic decision does not start a new
+delivery sequence.
+
+Open a request or expand its Inbox row to see **Notifications for you**.
+A queued alert is still waiting. A sent alert was accepted by the provider.
+A disconnected destination needs setup. The owner can see a warning when
+all personal channels failed or were skipped. Other reviewers' individual
+settings remain private.
 
 In **Settings → Notifications**, look for **Slack**. If it says **Not connected**, an administrator can select **Connect Slack** to open setup. If it says **Not delivering**, check worker readiness and the latest failure in Chat. [Link Slack and send a test](slack.md#link-your-account-and-send-a-test).
 
@@ -42,11 +71,23 @@ Each user can configure delivery in **Settings → Notifications**.
 
 | Setting | Values | Description |
 |---------|--------|-------------|
-| `preferred_channel` | `email`, `mobile_push` | Which channel to prioritize |
+| `preferred_channel` | `email`, `mobile_push` | Saved for compatibility. Timing follows the settings above. |
 | `enable_email` | on/off | Receive approval emails |
 | `enable_mobile_push` | on/off | Receive push notifications on registered devices |
 
-Each linked chat connection has its own approval switch, delivery history, and test button.
+Each linked chat connection has its own approval switch, delivery history,
+and test button. In New and Classic, **Test email** uses your verified
+address and **Test push** uses your paired devices. A browser alert test
+runs in this tab after you grant permission. A webhook test goes to the
+saved endpoint and is available only to its managers. The Webhooks page
+shows the result of a queued test.
+
+New access and connection requests, worker questions, extension reviews,
+plan assignments and sign-in reminders use link-only messages. You must
+still have permission to act when the message is delivered. A chat link
+opens the Inbox. It gives the chat app no new decision rights. Existing
+items are not replayed when you change settings. Reports, budgets and
+failure notices keep their own subscriptions.
 
 **Rule proposals** use these same private chat switches, email and mobile push
 settings. You can receive a Slack direct message even when the default route

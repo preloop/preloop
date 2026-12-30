@@ -595,6 +595,8 @@
   decide_request_api_v1_approval_requests__request_id__decide_post
 - H POST /api/v1/approval-requests/{request_id}/decline
   decline_request_api_v1_approval_requests__request_id__decline_post
+- W POST /api/v1/approval-requests/{request_id}/desktop-delivery
+  desktop_delivery_api_v1_approval_requests__request_id__desktop_delivery_post
 - R GET /api/v1/approval-requests/{request_id}/edit-form
   get_approval_edit_form_api_v1_approval_requests__request_id__edit_form_get closed
 - R GET /api/v1/approval-requests/{request_id}/history
@@ -1441,6 +1443,8 @@
   get_registration_qr_code_api_v1_notification_preferences_me_qr_code_get
 - P POST /api/v1/notification-preferences/me/register-device
   register_mobile_device_api_v1_notification_preferences_me_register_device_post
+- W POST /api/v1/notification-preferences/me/test-channel
+  test_my_channel_api_v1_notification_preferences_me_test_channel_post
 - W POST /api/v1/notification-preferences/me/test-push
   send_test_push_notification_api_v1_notification_preferences_me_test_push_post
 - P POST /api/v1/notification-preferences/register-via-token

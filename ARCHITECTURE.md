@@ -23,6 +23,13 @@ journal. Where publishing is turned on, an approved issue or pull request is
 published under the person's own GitHub name. See
 the [private console agent](docs/architecture/flows.md#private-console-agent).
 
+[Personal notifications](docs/guide/approvals/notifications.md) use
+`services/notification_dispatch.py` for category switches, channel timing
+and receipts. Producers enqueue new Inbox keys in their write transaction.
+API replicas claim due work from PostgreSQL. Approval chat and route webhooks
+keep their existing transport workers and authorization checks. See
+[approval delivery](docs/architecture/approvals.md#push-notifications).
+
 ## High-Level Architecture
 
 ```mermaid

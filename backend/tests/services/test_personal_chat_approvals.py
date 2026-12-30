@@ -753,9 +753,14 @@ async def test_personal_approval_reports_authentication_refusal(
         account_id=str(f.account.id),
         event_id=f"approval:{request.id}:{f.user.id}",
     )[0]
+    assert row.status == "pending" and row.attempts == 1
+    row.next_attempt_at = datetime.utcnow()
+    f.db.commit()
+    assert await chat_worker.process_one(f.db, real_app)
+    f.db.refresh(row)
     assert row.status == "failed"
     if refusal == "slack":
-        post.assert_awaited_once()
+        assert post.await_count == 2
         deliveries = chat.list_deliveries(f.connection.id, f.db, f.user)["deliveries"]
         assert (
             row.last_error
@@ -771,3 +776,44 @@ async def test_personal_approval_reports_authentication_refusal(
     )
     deliveries = chat.list_deliveries(f.connection.id, f.db, f.user)["deliveries"]
     assert "linked approver" in deliveries[0]["last_error"]
+
+
+def test_private_queue_failure_does_not_skip_other_links(
+    fixture_db: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A broken installation has one retry without aborting another destination."""
+    from typing import Any
+    from preloop.models.crud import notification_delivery
+    from tests.services.test_policy_proposal_delivery import link
+
+    f = fixture_db
+    request = default_request(f)
+    crud_chat.identities.update(
+        f.db, db_obj=f.identity, obj_in={"approval_notifications": True}
+    )
+    link(f.db, f.user, "discord")
+    monkeypatch.setattr(
+        chat_worker, "get_session_factory", lambda: sessionmaker(f.engine)
+    )
+    receive = crud_chat.receive
+    failed = []
+
+    def queue(*args: Any, **kwargs: Any) -> models.ChatWork:
+        if kwargs["connection"].id == f.connection.id:
+            failed.append(kwargs["event_id"])
+            raise RuntimeError("queue unavailable")
+        return receive(*args, **kwargs)
+
+    monkeypatch.setattr(crud_chat, "receive", queue)
+    assert (
+        chat_worker.enqueue_approval_notifications(
+            f.account.id, request.id, [f.user.id]
+        )
+        == 1
+    )
+    assert len(failed) == 2 and failed[0] == failed[1]
+    key = f"approval:{request.id}"
+    records = notification_delivery.receipts(f.db, f.account.id, f.user.id, [key])[key]
+    states = {row["channel"]: row["state"] for row in records}
+    assert states[f.connection.provider] == "failed"
+    assert states["discord"] == "pending"

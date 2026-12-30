@@ -334,6 +334,19 @@ def append_outcome(
         spawn_id=spawn_id, created_at=func.clock_timestamp(), **fields
     )
     db.add(result)
+    if result.state == "needs_owner":
+        from .notification_delivery import publish
+
+        db.flush()
+        spawn = db.get(models.SessionSpawn, spawn_id)
+        if spawn:
+            publish(
+                db,
+                spawn.account_id,
+                f"worker:{spawn_id}",
+                "worker_question",
+                phase=f"needs_owner:{result.id}",
+            )
     if commit:
         db.commit()
     else:

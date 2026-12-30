@@ -6,6 +6,8 @@ from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from preloop.schemas.notification_policy import NotificationPolicy
+
 from pydantic import (
     AliasChoices,
     computed_field,
@@ -1664,6 +1666,7 @@ class FlowSuccessNotifications(BaseModel):
 class FlowNotifications(BaseModel):
     """Per-flow terminal notifications. NULL on the row means none."""
 
+    notification_policy: NotificationPolicy | None = None
     on_failure: FlowFailureNotifications = Field(
         default_factory=FlowFailureNotifications,
         description="Actions to take when the execution fails or times out.",

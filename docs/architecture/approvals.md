@@ -173,6 +173,36 @@ for the exceptions.
 
 ### Push notifications
 
+`notification_dispatch.KINDS` records which notices wait for a reply.
+`INBOX` and `NOTICES` map the console filters and registered core readers.
+When adding a source, publish its stable Inbox key and revision in the
+transaction that makes it visible. Use a single recipient for an assignment.
+Otherwise `inbox_notifications` visits account members in pages and checks
+the current Inbox permissions again at delivery. Retain the same decision
+and redaction builders for each approval transport.
+
+`notification_event` holds the source key and audience cursor.
+`notification_delivery` has a unique key across account, item, member,
+destination and phase. A correction, reminder or escalation gets its own
+phase. Personal offsets come from the flow, route and account, per key.
+They are compressed against the stored expiry. Neither the originating
+client nor a background worker chooses a new deadline.
+
+The API worker claims due rows with `FOR UPDATE SKIP LOCKED`, commits a
+lease and releases the connection before provider I/O. Only the matching
+attempt can finish the lease. A refusal advances the other pending
+destinations and permits one retry. Chat reconciles an existing provider
+message in `chat_work` and records the post with its lease transition.
+Ambiguous chat writes require inspection to avoid duplicating a post.
+Shared webhook delivery remains in the signed endpoint outbox.
+
+Receipts contain state and bounded reason codes. They exclude addresses,
+device tokens, provider errors, tool arguments and question text.
+The authenticated detail and Inbox reads select the viewer's own records.
+Subscriptions for alerts without a response retain their incident and
+recipient rules and have no escalation delay.
+
+
 `notification_preferences` holds one row per person. `enable_mobile_push` applies
 to every push; after that each kind has its own switch:
 

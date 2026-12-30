@@ -884,6 +884,7 @@ class TestApprovalWorkflowEndpoints:
         policy.is_default = False
         policy.workflow_type = "simple"
         policy.workflow_config = None
+        policy.notification_policy = None
         policy.approver_user_ids = None
         policy.approver_team_ids = None
         policy.approvals_required = 1
@@ -983,6 +984,7 @@ class TestApprovalWorkflowEndpoints:
         policy.is_default = False
         policy.workflow_type = "simple"
         policy.workflow_config = None
+        policy.notification_policy = None
         policy.approver_user_ids = None
         policy.approver_team_ids = None
         policy.approvals_required = 1

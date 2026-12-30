@@ -284,13 +284,26 @@ def receipt_statuses(
 ) -> dict[str, str]:
     """Look up only this proposal's outstanding outbox primary keys."""
     result = {}
-    for model in (models.ChatWork, models.WebhookDelivery):
+    for model in (models.ChatWork, models.WebhookDelivery, models.NotificationDelivery):
         ids = [
             UUID(key)
             for key, item in pending.items()
             if (item["channel"] == "webhook") == (model is models.WebhookDelivery)
+            and (item["channel"] in {"email", "push"})
+            == (model is models.NotificationDelivery)
         ]
-        if ids:
+        if ids and model is models.NotificationDelivery:
+            for key, state, due in db.execute(
+                select(model.id, model.state, model.due).where(
+                    model.account_id == account, model.id.in_(ids)
+                )
+            ):
+                result[str(key)] = (
+                    "pending"
+                    if due
+                    else {"sent": "delivered", "skipped": "cancelled"}.get(state, state)
+                )
+        elif ids:
             result.update(
                 {
                     str(key): status
