@@ -101,11 +101,7 @@ async def _personal_approval_due(
     reason = None
     if user is None or str(user.id) != row.payload["actor_id"] or identity is None:
         reason = "Linked identity is no longer available"
-    elif (
-        not row.provider_message_id
-        and not identity.approval_notifications
-        and not row.payload.get("workflow_dm")
-    ):
+    elif not row.provider_message_id and not identity.approval_notifications:
         reason = "Personal approval notifications were turned off"
     elif not has_permission(user, "decide_approvals", db):
         reason = "Approver permission revoked"
@@ -120,6 +116,43 @@ async def _personal_approval_due(
             if exc.status_code not in {403, 404}:
                 raise
             reason = "Approval request is no longer visible to this member"
+    if reason is None and not row.provider_message_id and request and user:
+        from preloop.models.crud.approval_bypass import crud_approval_bypass
+
+        from preloop.services.notification_dispatch import allowed_note_reviewer
+
+        if not allowed_note_reviewer(db, request, user):
+            reason = "Approver no longer eligible"
+        elif crud_approval_bypass.get_active_for_user(
+            db,
+            account_id=request.account_id,
+            user_id=user.id,
+            managed_agent_id=request.managed_agent_id,
+        ):
+            reason = "Personal notifications muted"
+        elif row.payload.get(
+            "delivery_phase"
+        ) == "initial" and request.arguments_version != row.payload.get(
+            "delivery_version", 0
+        ):
+            reason = "Question replaced"
+        elif (
+            row.payload.get("delivery_phase", "").startswith("edit:")
+            and row.payload["delivery_phase"] != f"edit:{request.arguments_version}"
+        ):
+            reason = "Question replaced"
+        elif row.payload.get("delivery_channel"):
+            from preloop.services.notification_dispatch import (
+                alerts_enabled,
+                approval_kind,
+                settings_for,
+            )
+
+            rules = settings_for(
+                db, request.account_id, request.approval_workflow, request.execution_id
+            )
+            if not alerts_enabled(rules, approval_kind(request)):
+                reason = "Personal approval notifications were turned off"
     if reason is None:
         assert request is not None and user is not None
         status = request.status
@@ -171,6 +204,7 @@ async def _personal_approval_due(
         return False
     if connection.provider == "slack":
         return True
+    assert request is not None
     if status != "pending" or (voted and not row.payload.get("prompt_closed")):
         final = (
             "automatically approved at timeout"
@@ -192,6 +226,12 @@ async def _personal_approval_due(
                 " by "
                 + escape_chat_markdown(outcome.decided_by).replace("@", "@\u200b")[:160]
             )
+        if (
+            status == "approved"
+            and (request.rule_context or {}).get("connection_note_review") is True
+            and request.execution_notice
+        ):
+            final += ". " + request.execution_notice.rstrip(".")
         text = (
             f"Preloop approval {request_id}: {final}."
             if status != "pending"
@@ -344,8 +384,17 @@ def _approval_prompt(
         for label, value in rows
         if label not in {"Agent", "Tool", "API key"}
     ]
+    note = (data.get("rule_context") or {}).get("connection_note_review") is True
+    if note:
+        from preloop.services.approval_review import note_fields
+
+        headline = "Summary. Replace the note for all agents? Open the full comparison."
+        rows = [
+            (label, shorten(value, 4000))
+            for label, value in note_fields(data.get("tool_args") or {})
+        ]
     lines = [headline, *(f"{label}: {value}" for label, value in rows)]
-    if connection.provider in {"mattermost", "discord"}:
+    if note or connection.provider in {"mattermost", "discord"}:
         lines = [
             f"**{escape_chat_markdown(headline)}**",
             *(
@@ -364,8 +413,9 @@ def _approval_prompt(
     if connection.provider in {"mattermost", "discord"}:
         notice = escape_chat_markdown(notice).replace("@", "@\u200b")
     deadline = f"{notice}\n" if notice else ""
-    if connection.provider == "mattermost":
+    if note or connection.provider == "mattermost":
         lines = [line.replace("@", "@\u200b") for line in lines]
+    if connection.provider == "mattermost":
         # Private links use the signed-in approver's credentials.
         actions = (
             f"[Approve]({link}?action=approve) · [Decline]({link}?action=decline) · "
@@ -876,6 +926,12 @@ async def process_one(db: Session, app: Any) -> bool:
                 ),
             )
         if row.payload.get("personal_approval"):
+            from preloop.services.approval_service import audit_chat_approval_delivery
+
+            request_id = UUID(row.payload["approval_request_id"])
+            recipient_id = row.user_id
+            provider = connection.provider
+            account_id = connection.account_id
             _watch_approval(
                 db,
                 row,
@@ -887,6 +943,22 @@ async def process_one(db: Session, app: Any) -> bool:
                 },
                 last_error=None,
             )
+            if message_id:
+                from preloop.models.crud import crud_approval_request
+
+                posted = crud_approval_request.get(
+                    db, id=request_id, account_id=str(account_id)
+                )
+                if posted:
+                    tool_name = posted.tool_name
+                    end_read_transaction(db)
+                    await audit_chat_approval_delivery(
+                        request_id=request_id,
+                        account_id=account_id,
+                        tool_name=tool_name,
+                        channel=f"{provider}-dm",
+                        recipient_id=recipient_id,
+                    )
         else:
             payload = row.payload
             if payload.get("approval_test"):
@@ -1006,10 +1078,30 @@ def enqueue_approval_notifications(
     destination: dict[str, Any] | None = None,
     include_workspace_approvers: bool = False,
     queued_recipients: set[UUID] | None = None,
+    phase: str = "initial",
+    kind: str = "approval",
+    expires: datetime | None = None,
+    rules: Any = None,
 ) -> int:
     """Hook called by existing approval notification service after recipients resolve."""
+    from preloop.models.crud import notification_delivery as ledger
+    from preloop.services.notification_dispatch import CHAT, Item, plan, queue_chat
+
     count = 0
+    key = f"approval:{request_id}"
+    now = datetime.utcnow()
     with get_session_factory()() as db:
+        version = 0
+        if expires is None:
+            from preloop.models.crud import crud_approval_request
+
+            current = crud_approval_request.get(
+                db, id=request_id, account_id=str(account_id)
+            )
+            if current:
+                version = current.arguments_version
+                expires = current.expires_at
+        item = Item(kind, "approval", expires)
         posted_in: dict[UUID, str] = {}
         workflow_dm_connection = None
         if destination:
@@ -1022,27 +1114,54 @@ def enqueue_approval_notifications(
                         posted_in[connection.id] = (
                             "Also posted in #" + channel_name.lstrip("#")
                         )
-                    crud_chat.receive(
-                        db,
-                        connection=connection,
-                        event_id=f"approval:{request_id}:channel",
-                        external_user_id="",
-                        payload={
-                            "slack_approval": str(request_id),
-                            "channel_id": channel,
-                            "channel_name": destination.get("channel_name"),
-                        },
-                    )
-                    count += 1
+                    try:
+                        crud_chat.receive(
+                            db,
+                            connection=connection,
+                            event_id=f"approval:{request_id}:channel",
+                            external_user_id="",
+                            payload={
+                                "slack_approval": str(request_id),
+                                "channel_id": channel,
+                                "channel_name": destination.get("channel_name"),
+                            },
+                        )
+                        count += 1
+                    except Exception:
+                        db.rollback()
+                        logger.warning("Shared approval chat unavailable")
                 if destination.get("dms"):
                     workflow_dm_connection = connection.id
         recipients = None if include_workspace_approvers else set(user_ids)
         identities = crud_chat.approval_identities(db, account_id, recipients)
-        deliveries: list[tuple[models.ChatConnection, str, UUID, bool]] = []
+        deliveries: list[tuple[models.ChatConnection, str, UUID, bool, datetime]] = []
+        linked: set[tuple[UUID, str]] = set()
         labels: dict[UUID, str] = {}
         for identity, connection in identities:
             workflow_dm = connection.id == workflow_dm_connection
-            if not workflow_dm and not identity.approval_notifications:
+            linked.add((identity.user_id, connection.provider))
+            action = plan(
+                item,
+                connection.provider,
+                enabled=identity.approval_notifications,
+                connected=True,
+                stagger=False,
+                now=now,
+                rules=rules,
+            )
+            if action.due is None:
+                if identity.user_id in user_ids:
+                    ledger.schedule(
+                        db,
+                        account_id,
+                        identity.user_id,
+                        key,
+                        kind,
+                        f"{connection.provider}:{connection.id}",
+                        None,
+                        phase=phase,
+                        reason=action.reason,
+                    )
                 continue
             user = crud_chat.principal(db, connection, identity.external_user_id)
             if (
@@ -1055,13 +1174,39 @@ def enqueue_approval_notifications(
                 continue
             labels[user.id] = member_name(user)[:80]
             deliveries.append(
-                (connection, identity.external_user_id, user.id, workflow_dm)
+                (
+                    connection,
+                    identity.external_user_id,
+                    user.id,
+                    workflow_dm,
+                    action.due,
+                )
             )
-        for connection, external_user_id, user_id, workflow_dm in deliveries:
-            crud_chat.receive(
+        for uid in set(user_ids).union(labels):
+            for provider in CHAT:
+                if (uid, provider) not in linked:
+                    ledger.schedule(
+                        db,
+                        account_id,
+                        uid,
+                        key,
+                        kind,
+                        provider,
+                        None,
+                        phase=phase,
+                        reason="disconnected",
+                    )
+        db.commit()
+        for connection, external_user_id, user_id, workflow_dm, due in deliveries:
+            work = queue_chat(
                 db,
                 connection=connection,
-                event_id=f"approval:{request_id}:{user_id}",
+                item=item,
+                key=key,
+                phase=phase,
+                event_id=f"approval:{request_id}:{user_id}"
+                + (f":{phase}" if phase != "initial" else ""),
+                due=max(due, datetime.utcnow()),
                 external_user_id=external_user_id,
                 user_id=user_id,
                 payload={
@@ -1072,6 +1217,7 @@ def enqueue_approval_notifications(
                     ): str(request_id),
                     "actor_id": str(user_id),
                     "personal_approval": True,
+                    "delivery_version": version,
                     "workflow_dm": workflow_dm,
                     "chat_recipient_context": " · ".join(
                         filter(
@@ -1084,6 +1230,8 @@ def enqueue_approval_notifications(
                     ),
                 },
             )
+            if work is None:
+                continue
             if queued_recipients is not None:
                 queued_recipients.add(user_id)
             count += 1

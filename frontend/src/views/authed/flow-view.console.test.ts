@@ -2681,6 +2681,84 @@ describe('FlowView flow editors', () => {
     }
   });
 
+  it('reviews only the dispatch toggle and reopens the saved triage policy', async () => {
+    const config = {
+      sandbox_type: 'exec',
+      enable_auto_lint: false,
+      reasoning_effort: 'high',
+      limits: { max_iterations: 42 },
+      extra: { retained: true },
+      harness: 'codex_cli',
+      harness_fallback: 'queue',
+      execution_path: 'ephemeral',
+      dispatch: {
+        enabled: false,
+        label: 'implement',
+        policy: { readiness: ['approved'], complexity: ['small'] },
+      },
+    };
+    const expected = {
+      agent_config: {
+        ...config,
+        dispatch: { ...config.dispatch, enabled: true },
+      },
+    };
+    const previews: unknown[] = [];
+    let saved = {};
+    fetch = stubApi({
+      flow: () => json({ ...FLOW, agent_config: config, ...saved }),
+      preview: (init) => {
+        previews.push(JSON.parse(String(init.body)).changes);
+        return json({
+          ...REVIEW,
+          changes: [
+            {
+              field: 'agent_config.dispatch',
+              before: config.dispatch,
+              after: expected.agent_config.dispatch,
+              kind: 'changed',
+            },
+          ],
+        });
+      },
+      save: (init) => {
+        saved = JSON.parse(String(init.body));
+        return json({ ...FLOW, ...saved, revision: 5 });
+      },
+    });
+    const selector = '[data-field=triage-dispatch]';
+    const el = await mount('?edit=true');
+    await waitUntil(() => !!(q(el, 'preloop-flow-form') as any)?.formSnapshot);
+    const form = q(el, 'preloop-flow-form')!;
+    const toggle = q(form, selector) as HTMLInputElement;
+    expect(toggle).to.exist;
+    expect(toggle.checked).false;
+    expect(toggle.parentElement!.textContent)
+      .contains('implement')
+      .and.contains('approved')
+      .and.not.contains('agent-ready');
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('sl-change'));
+    q(form, 'sl-button[type=submit]')!.click();
+    await waitUntil(() => !!q(el, '[data-testid=edit-save]'));
+    expect(previews[0]).deep.equal(expected);
+    expect(text(q(q(el, 'flow-edit-review')!, '[data-testid=edit-changes]')))
+      .contains('Dispatch › Enabled')
+      .and.contains('No')
+      .and.contains('Yes');
+    q(el, '[data-testid=edit-save]')!.click();
+    await waitUntil(() => !!q(el, '[data-edit-step="3"]'));
+    expect(saved).deep.equal(expected);
+    el.remove();
+    const again = await mount('?edit=true');
+    await waitUntil(
+      () => !!(q(again, 'preloop-flow-form') as any)?.formSnapshot
+    );
+    expect(
+      (q(q(again, 'preloop-flow-form')!, selector) as HTMLInputElement).checked
+    ).true;
+  });
+
   it('keeps the saved filter out of unrelated edits, then reviews, saves and reopens IDs', async () => {
     const previews: Record<string, unknown>[] = [];
     let saved: Record<string, unknown> = {};
@@ -2892,6 +2970,53 @@ describe('FlowView flow editors', () => {
     await el.updateComplete;
     return () => saved;
   }
+
+  it('reviews and saves only the edited spend limit on a GitLab flow', async () => {
+    const flow = {
+      ...tracked,
+      max_budget: 50,
+      agent_config: { limits: { max_usd: 50, max_turns: 20 } },
+    };
+    const previews: unknown[] = [];
+    const writes: unknown[] = [];
+    fetch = stubApi({
+      flow,
+      trackers: [gitlab],
+      preview: (init) => {
+        previews.push(JSON.parse(String(init.body)).changes);
+        return json({
+          ...REVIEW,
+          changes: [
+            { field: 'max_budget', before: 50, after: 0.7, kind: 'changed' },
+          ],
+        });
+      },
+      save: (init) => {
+        writes.push(JSON.parse(String(init.body)));
+        return json({ ...flow, max_budget: 0.7, revision: 5 });
+      },
+    });
+    const el = await mount('?edit=true');
+    const form = await classicForm(el);
+    change(form, '[data-field=max_budget]', '0.70');
+    await form.updateComplete;
+    q(form, 'sl-button[type=submit]')!.click();
+    await waitUntil(
+      () =>
+        !!q(el, 'flow-edit-review')?.shadowRoot?.querySelector(
+          '[data-testid=edit-changes]'
+        )
+    );
+    expect(text(q(q(el, 'flow-edit-review')!, '[data-testid=edit-changes]')))
+      .contains('Spend limit')
+      .and.contains('0.7');
+    expect(writes).empty;
+    q(el, '[data-testid=edit-save]')!.click();
+    await waitUntil(() => !!q(el, '[data-edit-step="3"]'));
+    const draft = { max_budget: 0.7 };
+    expect(previews).deep.equal([draft, draft]);
+    expect(writes).deep.equal([draft]);
+  });
 
   it('omits untouched checkout defaults, keeps Access out of Edit and blocks a no-op', async () => {
     let sent: Record<string, unknown> = {};

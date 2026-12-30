@@ -6,7 +6,16 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Annotated, Any, AsyncGenerator, Callable, Dict, Optional, Union
+from typing import (
+    Annotated,
+    Any,
+    AsyncGenerator,
+    Callable,
+    Dict,
+    Literal,
+    Optional,
+    Union,
+)
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -206,6 +215,17 @@ async def _bind_console_vote(
         from preloop.services.builtin_conversation import human
         from preloop.models.crud import action_plan
 
+        # Only the internal broker can mint a method- and path-bound action.
+        # Neither the user agent nor a public approval token proves a chat link.
+        if (
+            note
+            and getattr(user, "_auth_bound_channel_action", False) is True
+            and getattr(request.state, "paired_channel_action", False) is True
+            and request.state.channel_provider
+            in {"slack", "mattermost", "discord", "teams"}
+        ):
+            service.note_voter = (row.id, user.id)
+            return
         human(user, request.headers.get("authorization", ""))
         if _decision_channel(request, user) != AUTHENTICATED_DECISION_CHANNEL:
             raise HTTPException(403, "Use your signed-in console session.")
@@ -820,6 +840,33 @@ def _for_caller(
     return item.model_copy(update={"my_decision": decision})
 
 
+@router.post("/{request_id}/desktop-delivery")
+@_require_approval_permission("view_approvals")
+def desktop_delivery(
+    request_id: uuid.UUID,
+    action: Literal["claim", "sent", "failed"],
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> bool:
+    """Authorize a browser alert for the caller and record its local outcome."""
+    from preloop.models.crud import notification_delivery
+    from preloop.services import notification_dispatch as dispatch
+
+    request = _visible_request(db, request_id, current_user)
+    kind = dispatch.approval_kind(request)
+    if action == "claim":
+        if request.expires_at and request.expires_at <= datetime.utcnow():
+            return False
+        if dispatch.current(db, request, current_user.id, "desktop"):
+            return False
+        rules = dispatch.settings_for(
+            db, request.account_id, request.approval_workflow, request.execution_id
+        )
+        if not dispatch.alerts_enabled(rules, kind):
+            return False
+    return notification_delivery.desktop(db, request, current_user.id, kind, action)
+
+
 @router.get("/{request_id}", response_model=ApprovalRequestResponse)
 @_require_approval_permission("view_approvals")
 def get_approval_request(
@@ -869,6 +916,26 @@ def get_approval_request(
         from preloop.services.approval_outcome import remaining_approver_label
 
         item.remaining_approver = remaining_approver_label(db, approval_request)
+    from preloop.models.crud import crud_account, notification_delivery
+
+    key = f"approval:{approval_request.id}"
+    item.delivery = notification_delivery.receipts(
+        db, current_user.account_id, current_user.id, [key]
+    ).get(key, [])
+    if item.webhook_posted_at or item.webhook_error:
+        item.delivery.append(
+            dict(
+                channel="route_webhook",
+                state="sent" if item.webhook_posted_at else "failed",
+                reason=None,
+            )
+        )
+    if item.status == "pending":
+        account = crud_account.get(db, id=current_user.account_id)
+        if account and account.primary_user_id == current_user.id:
+            item.unreachable = key in notification_delivery.unreachable(
+                db, current_user.account_id, [key]
+            )
     item.chat_delivery_status = crud_approval_request.chat_delivery_states(
         db, current_user.account_id, [approval_request.id]
     ).get(approval_request.id)

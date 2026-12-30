@@ -110,9 +110,8 @@ def describe_readiness(
             else workflow_label(workflow)
         )
         result.workflow_id = str(workflow.id)
-    # create_and_notify passes the workflow timeout as requested_seconds.
     result.timeout_seconds = resolve_approval_window(
-        requested_seconds=workflow.timeout_seconds, account=account
+        workflow=workflow, account=account
     ).seconds
     result.external = uses_external_link(workflow)
     if result.external:
@@ -146,7 +145,12 @@ def describe_readiness(
     routed = bool(workflow.approver_user_ids or workflow.approver_team_ids)
     deciders = [user for user in permitted if not routed or user.id in recipient_ids]
     result.deciders = [member_name(user) for user in deciders]
-    recipients = [user for user in users if user.id in recipient_ids]
+    recipients = deciders
+    recipient_ids = {user.id for user in recipients}
+    muted_ids = crud_readiness.muted_user_ids(
+        db, account_id=account.id, user_ids=recipient_ids, agent_id=agent_id
+    )
+    muted_by_bypass = bool(recipient_ids) and recipient_ids <= muted_ids
     result.recipients = [member_name(user) for user in recipients]
     destinations: set[str] = set()
     target = resolve_webhook_target(workflow)
@@ -157,8 +161,10 @@ def describe_readiness(
         db, account_id=account.id, user_ids=recipient_ids
     )
     for user in recipients:
+        if user.id in muted_ids:
+            continue
         prefs = preferences.get(user.id)
-        if prefs and prefs.enable_email and user.email and email_configured:
+        if (not prefs or prefs.enable_email) and user.email and email_configured:
             destinations.add("Email")
         if prefs and prefs.enable_mobile_push and prefs.notify_when_needed:
             apns_available = get_apns_service() is not None
@@ -171,7 +177,7 @@ def describe_readiness(
             )
             if ios or android:
                 destinations.add("Mobile push")
-    eligible_ids = {user.id for user in deciders}
+    eligible_ids = recipient_ids - muted_ids
     chat = set(
         crud_readiness.chat_destinations(
             db, account_id=account.id, user_ids=eligible_ids
@@ -192,13 +198,7 @@ def describe_readiness(
             connection
             and connection.enabled
             and connection.provider == "slack"
-            and (
-                slack.get("channel_id")
-                or (
-                    slack.get("dms")
-                    and eligible_ids & crud_chat.linked_users(db, connection)
-                )
-            )
+            and slack.get("channel_id")
         ):
             destinations.add("Slack")
     destinations.update(
@@ -210,10 +210,6 @@ def describe_readiness(
         }.get(provider, provider)
         for provider in chat
     )
-    muted_ids = crud_readiness.muted_user_ids(
-        db, account_id=account.id, user_ids=recipient_ids, agent_id=agent_id
-    )
-    muted_by_bypass = bool(recipient_ids) and recipient_ids <= muted_ids
     if muted_by_bypass:
         destinations.clear()
         result.report(

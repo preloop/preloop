@@ -459,6 +459,7 @@ def test_ambiguous_operation_or_missing_type() -> None:
         (Kind.PERSON_ONLY, "POST policies/proposals/{pid}/decline"),
         (Kind.PERSON_ONLY, "POST approval-requests/decide-batch"),
         (Kind.PERSON_ONLY, "POST approval-requests/{request_id}/approve"),
+        (Kind.PERSON_ONLY, "POST approval-requests/{request_id}/desktop-delivery"),
         (Kind.PERSON_ONLY, "POST agents/items/{item_id}/terminal-answer"),
         (Kind.PERSON_ONLY, "POST tools/registry/{entry_id}/decision"),
         (Kind.PERSON_ONLY, "POST auth/mfa/disable"),

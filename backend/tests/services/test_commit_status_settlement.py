@@ -10,6 +10,7 @@ finishing worker died between the terminal write and the status.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -181,7 +182,12 @@ async def run_until_drained(runner: Any) -> None:
 
 
 async def resume(
-    db: Session, flow: Flow, drained: Any, agent_result: dict[str, Any]
+    db: Session,
+    flow: Flow,
+    drained: Any,
+    agent_result: dict[str, Any],
+    *,
+    monitor: Callable[..., Awaitable[dict[str, str]]] | None = None,
 ) -> Any:
     from preloop.services.flow_execution_runner import resume_existing_execution
 
@@ -195,6 +201,7 @@ async def resume(
             "_monitor_agent_execution",
             new_callable=AsyncMock,
             return_value=agent_result,
+            side_effect=monitor,
         ),
     ):
         await resume_existing_execution(peer, "agent-session-ref")
@@ -241,12 +248,12 @@ async def test_run_resumed_after_a_deploy_replaces_its_pending_status(
         (
             {"status": "FAILED", "error_message": "tests failed"},
             "failure",
-            "Preloop review failed: tests failed",
+            "Preloop review failed: Agent error",
         ),
         (
             {"status": "TIMEOUT", "error_message": "time limit reached"},
             "failure",
-            "Preloop review failed: time limit reached",
+            "Preloop review failed: Timed out",
         ),
         (
             {
@@ -254,7 +261,7 @@ async def test_run_resumed_after_a_deploy_replaces_its_pending_status(
                 "error_message": "The agent ran out of memory.\n\nTo fix it, split it.",
             },
             "failure",
-            "Preloop review failed: The agent ran out of memory.",
+            "Preloop review failed: Agent error",
         ),
         ({"status": "STOPPED"}, "failure", "Preloop execution was stopped"),
     ],
@@ -332,6 +339,66 @@ async def test_normal_run_sets_one_final_status(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("resumed", [False, True])
+async def test_stored_budget_failure_takes_precedence_over_checkpoint_error(
+    db_session: Session, flow: Flow, tracker: FakeTracker, resumed: bool
+) -> None:
+    """Only the fixed budget reason may leave the execution."""
+    runner = orchestrator(db_session, flow, trigger())
+    private_reason = "Model budget exceeded for private deployment"
+    failure = {
+        "status": "FAILED",
+        "error_message": "PRELOOP_CHECKPOINT failed HTTPError status=409 "
+        "detail=artifact_execution_closed",
+    }
+
+    async def monitor(*args: Any, **kwargs: Any) -> dict[str, str]:
+        """Simulate a gateway refusal during monitoring."""
+        crud_flow_execution.update(
+            db_session,
+            db_obj=runner.execution_log,
+            obj_in={
+                "status": "FAILED",
+                "failure_category": "budget_exceeded",
+                "error_message": private_reason,
+            },
+        )
+        db_session.commit()
+
+        return failure
+
+    if resumed:
+        await run_until_drained(runner)
+        runner = await resume(db_session, flow, runner, failure, monitor=monitor)
+    else:
+        with (
+            patch(
+                "preloop.services.flow_orchestrator.create_executor_for_execution",
+                return_value=executor(),
+            ),
+            patch.object(runner, "_monitor_agent_execution", side_effect=monitor),
+        ):
+            await runner.run()
+
+    assert runner.execution_log.error_message == private_reason
+    assert tracker.states == [("pending", HEAD), ("failure", HEAD)]
+    assert tracker.calls[-1]["description"] == "Preloop review failed: Budget exceeded"
+
+
+@pytest.mark.asyncio
+async def test_unrecognized_category_is_not_public(
+    db_session: Session, flow: Flow
+) -> None:
+    """An unmapped key must not be rendered as a label."""
+    runner = orchestrator(db_session, flow, trigger())
+    await run_until_drained(runner)
+    runner.execution_log.failure_category = "private_diagnostic"
+    with patch.object(runner, "_update_commit_status") as post:
+        await runner.settle_commit_status("FAILED")
+    post.assert_awaited_once_with(state="failure", description="Preloop review failed")
+
+
+@pytest.mark.asyncio
 async def test_error_after_the_final_status_does_not_overwrite_it(
     db_session: Session, flow: Flow, tracker: FakeTracker
 ) -> None:
@@ -378,6 +445,7 @@ async def test_run_that_crashes_before_finishing_sets_failure_once(
     ):
         await runner.run()
     assert tracker.states == [("pending", HEAD), ("failure", HEAD)]
+    assert tracker.calls[-1]["description"] == "Preloop execution failed"
 
 
 @pytest.mark.asyncio
@@ -501,7 +569,7 @@ async def test_sweep_settles_once_and_the_second_pass_does_nothing(
     assert {call["sha"] for call in finals} == {HEAD}
     by_state = {call["state"]: call["description"] for call in finals}
     assert by_state["success"] == f"Preloop review completed: {FLOW_NAME}"
-    assert by_state["failure"] == "Preloop review failed: agent exited"
+    assert by_state["failure"] == "Preloop review failed: Execution error"
     lines = [
         r.getMessage()
         for r in caplog.records

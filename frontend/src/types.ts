@@ -1,3 +1,4 @@
+import type { PersonalDelivery } from './components/notification-receipts';
 import type { PlatformReviewConfig } from './utils/platform-review';
 export interface GitCloneRepository {
   /** Dedicated project binding returned by hosted restricted CI flows. */
@@ -73,8 +74,14 @@ export interface FlowSuccessNotifications {
   comment_on_trigger_issue?: boolean;
 }
 
+export interface NotificationPolicy {
+  delays?: Record<string, number>;
+  alerts?: Record<string, boolean>;
+}
+
 /** Per-flow terminal notifications. Null means no comments. */
 export interface FlowNotifications {
+  notification_policy?: NotificationPolicy | null;
   on_failure?: FlowFailureNotifications;
   on_success?: FlowSuccessNotifications;
 }
@@ -1423,6 +1430,9 @@ export interface AgentToolLimit {
  * carries no explicit per-agent value. Final fallback is "enforce".
  */
 export interface AccountGovernanceDefaults {
+  question_window_seconds?: number | null;
+  approval_window_seconds?: number | null;
+  notification_policy?: NotificationPolicy | null;
   prefix_builtin_tools?: boolean;
   justification_mode?: 'off' | 'optional' | 'required';
   native_tool_approvals?: 'enforce' | 'off' | null;
@@ -1452,6 +1462,8 @@ export type McpDefault =
   'allow' | 'deny' | 'require_approval' | 'approve_first_use';
 
 export interface AccountGovernanceDefaultsResponse {
+  window_cap_seconds?: number;
+  default_approval_seconds?: number;
   mcp_default?: McpDefault | null;
   defaults: AccountGovernanceDefaults;
   /** Managed agent ids carrying an explicit per-agent override. */
@@ -2997,6 +3009,7 @@ export interface InvitationEmailDelivery {
 }
 
 export interface InvitationCreate {
+  seat_confirmation?: string;
   tool_set_id?: string;
   workflow_id?: string;
   no_tools?: boolean;
@@ -3166,7 +3179,7 @@ export interface AnswerFieldError {
  * The question fields are optional so older backends that omit them degrade to
  * the plain approve/decline UI.
  */
-export interface ApprovalRequest extends ChangedArguments {
+export interface ApprovalRequest extends ChangedArguments, PersonalDelivery {
   /** An approver can change the arguments before approving. */
   can_edit_arguments?: boolean;
   /** Why the arguments cannot be changed. */
@@ -3308,6 +3321,9 @@ export type ApprovalRuleContextSource =
  * this call, an expression simply evaluated true.
  */
 export interface ApprovalRuleContext {
+  answer_window_seconds?: number;
+  answer_window_source?: string;
+  answer_window_reason?: string;
   connection_note_review?: boolean;
   approval_behavior?: 'every_call' | 'attended_only';
   /** The asking program puts the question to its own user when this expires. */

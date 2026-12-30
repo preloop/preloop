@@ -36,7 +36,6 @@ from preloop.models.db.session import (
     SyncApprovalSession,
     end_read_transaction,
     in_permission_check_db_scope,
-    permission_check_db_scope,
 )
 from preloop.services import question_defaults
 from preloop.services.audit.async_writer import outbox_enabled
@@ -400,197 +399,6 @@ async def enqueue_approval_audit(
 
 # Thread pool for running sync database operations
 _sync_db_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
-
-# Push first; email dual-channel users only if still pending after this delay.
-APPROVAL_EMAIL_STAGGER_SECONDS = 60
-
-# Retain strong references to delayed-email tasks so they are not GC'd mid-sleep.
-# Cap prevents unbounded growth if completions stall under load.
-_MAX_DELAYED_EMAIL_TASKS = 500
-_delayed_email_tasks: Set["asyncio.Task[Any]"] = set()
-
-
-def _retain_delayed_email_task(task: "asyncio.Task[Any]") -> None:
-    """Keep a strong reference to a delayed-email task until it completes.
-
-    Evicts done tasks first. If the set is still at capacity, cancels the
-    oldest retained task so a stuck completion callback cannot grow forever.
-    """
-    done = {t for t in _delayed_email_tasks if t.done()}
-    if done:
-        _delayed_email_tasks.difference_update(done)
-
-    if len(_delayed_email_tasks) >= _MAX_DELAYED_EMAIL_TASKS:
-        # Prefer cancelling an unfinished task over dropping the new one:
-        # the new schedule is the live approval; oldest may be orphaned.
-        oldest = next(iter(_delayed_email_tasks))
-        logger.warning(
-            "Delayed-email task set at cap (%s); cancelling oldest task",
-            _MAX_DELAYED_EMAIL_TASKS,
-        )
-        oldest.cancel()
-        _delayed_email_tasks.discard(oldest)
-
-    _delayed_email_tasks.add(task)
-
-    def _discard(finished: "asyncio.Task[Any]") -> None:
-        _delayed_email_tasks.discard(finished)
-
-    task.add_done_callback(_discard)
-
-
-async def _send_delayed_approval_email(
-    *,
-    request_id: uuid.UUID,
-    user_ids: List[uuid.UUID],
-    delay_seconds: int,
-    base_url: str,
-    correlation_id: Optional[str],
-    account_id: str,
-    tool_name: Optional[str],
-) -> None:
-    """Send staggered approval emails after a delay if still pending.
-
-    Opens a fresh DB session at fire time so status reflects commits from
-    other sessions. Never raises into the event loop.
-
-    Args:
-        request_id: Approval request to re-check.
-        user_ids: Dual-channel users waiting for delayed email.
-        delay_seconds: Seconds to wait before the status re-check.
-        base_url: Application base URL for approval links.
-        correlation_id: Optional audit correlation id.
-        account_id: Account id for audit logging.
-        tool_name: Tool name for audit logging.
-    """
-    try:
-        await asyncio.sleep(delay_seconds)
-
-        from preloop.models.db.session import get_async_db_session
-
-        async with get_async_db_session() as db:
-            current_request = await get_approval_request_async(db, request_id)
-            # Only "pending" should receive delayed email; any other status
-            # (terminal or unexpected) skips. Checking terminal separately
-            # was redundant with the pending equality check.
-            if not current_request or current_request.status != "pending":
-                reason = (
-                    f"status_{current_request.status}"
-                    if current_request
-                    else "not_found"
-                )
-                logger.info(
-                    "Skipping delayed email for approval %s: %s",
-                    request_id,
-                    reason,
-                )
-                await enqueue_approval_audit(
-                    db,
-                    "log_approval_notification",
-                    account_id=account_id,
-                    approval_id=request_id,
-                    channel="email",
-                    status="skipped",
-                    tool_name=tool_name,
-                    recipient_user_ids=list(user_ids),
-                    skipped_count=len(user_ids),
-                    error="resolved_before_email",
-                    correlation_id=correlation_id,
-                )
-                await db.commit()
-                return
-
-            if (
-                current_request.expires_at
-                and datetime.utcnow() > current_request.expires_at
-            ):
-                logger.info(
-                    "Skipping delayed email for approval %s: expired",
-                    request_id,
-                )
-                await enqueue_approval_audit(
-                    db,
-                    "log_approval_notification",
-                    account_id=account_id,
-                    approval_id=request_id,
-                    channel="email",
-                    status="skipped",
-                    tool_name=tool_name,
-                    recipient_user_ids=list(user_ids),
-                    skipped_count=len(user_ids),
-                    error="resolved_before_email",
-                    correlation_id=correlation_id,
-                )
-                await db.commit()
-                return
-
-            service = ApprovalService(db, base_url)
-            workflow = current_request.approval_workflow
-            if workflow is None:
-                logger.warning(
-                    "Delayed email for %s missing workflow; skipping send",
-                    request_id,
-                )
-                await enqueue_approval_audit(
-                    db,
-                    "log_approval_notification",
-                    account_id=account_id,
-                    approval_id=request_id,
-                    channel="email",
-                    status="skipped",
-                    tool_name=tool_name,
-                    recipient_user_ids=list(user_ids),
-                    skipped_count=len(user_ids),
-                    error="missing_workflow",
-                    correlation_id=correlation_id,
-                )
-                await db.commit()
-                return
-
-            result = await service._send_email_notification(
-                current_request, workflow, user_ids=user_ids
-            )
-            sent_raw = result.get("sent")
-            failed_raw = result.get("failed")
-            sent_count = sent_raw if isinstance(sent_raw, int) else 0
-            failed_count = failed_raw if isinstance(failed_raw, int) else 0
-            if result.get("not_configured"):
-                status = "not_configured"
-            elif sent_count > 0 and failed_count == 0:
-                status = "sent"
-            elif sent_count > 0:
-                status = "partial"
-            elif result.get("success") is False:
-                status = "failed"
-            else:
-                status = "sent"
-            await enqueue_approval_audit(
-                db,
-                "log_approval_notification",
-                account_id=account_id,
-                approval_id=request_id,
-                channel="email",
-                status=status,
-                tool_name=tool_name or current_request.tool_name,
-                recipient_user_ids=list(user_ids),
-                sent_count=sent_count,
-                failed_count=failed_count,
-                error=str(result.get("error")) if result.get("error") else None,
-                correlation_id=correlation_id,
-            )
-            await db.commit()
-            logger.info(
-                "Delayed email for approval %s: sent=%s failed=%s",
-                request_id,
-                sent_count,
-                failed_count,
-            )
-    except asyncio.CancelledError:
-        logger.info("Delayed email task cancelled for approval %s", request_id)
-    except Exception as exc:
-        logger.error(
-            "Failed delayed email for approval %s: %s", request_id, type(exc).__name__
-        )
 
 
 def _push_expiration(expires_at: Optional[datetime]) -> Dict[str, int]:
@@ -1015,9 +823,8 @@ class ApprovalService:
             execution_id: Flow execution ID (if applicable)
             timeout_workflow: Server-selected workflow to snapshot for executable
                 calls that can use a timeout decision.
-            timeout_seconds: Requested decision window in seconds. Resolved
-                and capped by services/approval_window.py; None falls back to
-                the deployment default (300s).
+            timeout_seconds: Server-resolved decision window in seconds.
+                Omit to inherit from the route, account or built-in default.
             managed_agent_id: Managed agent that asked, when known.
             runtime_session_id: Runtime session the call came from, when known.
             managed_agent_name: Display name for the agent. Backfilled from
@@ -1097,10 +904,7 @@ class ApprovalService:
         elif desktop_view_id is not None or desktop_requester_id is not None:
             raise HTTPException(403, "Desktop control provenance is server-owned")
 
-        # Calculate expiration time. The window is resolved in one place
-        # (services/approval_window.py) from the tool argument, the flow, the
-        # workflow and the deployment default, in that order, capped per
-        # account. A caller that already resolved it passes timeout_seconds.
+        # Set the final deadline before broadcasting or scheduling delivery.
         from preloop.services.approval_window import (
             asked_locally_on_expiry,
             can_approve_on_timeout,
@@ -1109,19 +913,53 @@ class ApprovalService:
 
         account = None
         try:
-            from preloop.models.models.account import Account
+            from preloop.models.crud.approval_request import account_for_window
 
-            account = await self.db.get(Account, uuid.UUID(str(account_id)))
+            account = await account_for_window(self.db, account_id)
         except Exception:
             # The cap then falls back to the deployment ceiling, which is the
             # safe direction: a missing account row must not lift the limit.
             logger.debug(
                 "Could not load account %s for the approval window cap", account_id
             )
-        window = resolve_approval_window(
-            requested_seconds=timeout_seconds, account=account
+        from preloop.services.approval_window import (
+            MAX_BLOCKING_SECONDS,
+            account_window_cap,
         )
-        timeout = window.seconds
+
+        asking = is_asking_tool(tool_name, tool_args, rule_context)
+        window = resolve_approval_window(
+            account=account,
+            workflow=timeout_workflow,
+            tool_name=tool_name if asking else "",
+        )
+        # Only server-side callers supply an already resolved flow/route window.
+        timeout = (
+            min(timeout_seconds, account_window_cap(account))
+            if timeout_seconds and timeout_seconds > 0
+            else window.seconds
+        )
+        rule_context = dict(rule_context or {})
+        rule_context.setdefault("answer_window_source", window.source)
+        if rule_context.get("original_call_only") and not asking:
+            # Only the live process has these arguments or can release the result.
+            timeout = min(timeout, MAX_BLOCKING_SECONDS)
+            rule_context["answer_window_source"] = "live_call"
+            rule_context["answer_window_reason"] = (
+                "Only the live call holds the original data. It cannot run later."
+            )
+        if tool_name == DESKTOP_CONTROL_TOOL:
+            # The view token cannot grant control of a future desktop session.
+            remaining = (
+                view.expires_at.replace(tzinfo=None) - datetime.utcnow()
+            ).total_seconds()
+            if remaining <= timeout:
+                timeout = max(0, int(remaining))
+                rule_context["answer_window_source"] = "desktop"
+                rule_context["answer_window_reason"] = (
+                    "Control requires this desktop view to stay open."
+                )
+        rule_context["answer_window_seconds"] = timeout
         from preloop.models.crud import crud_account_halt
 
         await self.db.run_sync(
@@ -1174,6 +1012,20 @@ class ApprovalService:
 
         if stored_tool_args != tool_args:
             rule_context = {**(rule_context or {}), "tool_args_redacted": True}
+            if not asking and (
+                rule_context.get("mcp_execution")
+                or rule_context.get("tool_source") == "builtin"
+            ):
+                # The redacted copy cannot safely re-create the original call.
+                timeout = min(timeout, MAX_BLOCKING_SECONDS)
+                expires_at = datetime.utcnow() + timedelta(seconds=timeout)
+                rule_context.update(
+                    original_call_only=True,
+                    mcp_execution="inline",
+                    answer_window_source="live_call",
+                    answer_window_seconds=timeout,
+                    answer_window_reason="Only the live call has the unredacted input.",
+                )
 
         # Only the trusted hold path can supply an original.
         from preloop.services.sensitive_data.reference import (
@@ -1284,8 +1136,10 @@ class ApprovalService:
             }
         requested_at = datetime.utcnow()
         auto_at_timeout = (
-            (rule_context or {}).get("connection_note_review") is not True
+            rule_context.get("connection_note_review") is not True
             and can_approve_on_timeout(timeout_workflow, tool_name, timeout)
+            and not rule_context.get("short_wait_fail_closed")
+            and not rule_context.get("original_call_only")
             and not is_question_tool(tool_name, tool_args, rule_context)
             and not (
                 tool_args.get("input_schema")
@@ -1301,7 +1155,9 @@ class ApprovalService:
                 question_defaults.refusal(
                     timeout_workflow,
                     account=account,
-                    seconds=timeout,
+                    seconds=min(
+                        timeout, rule_context.get("default_wait_seconds", timeout)
+                    ),
                     source=(rule_context or {}).get("source"),
                 )
                 if is_question_tool(tool_name, tool_args, rule_context)
@@ -2225,7 +2081,8 @@ class ApprovalService:
             user_id is None or self.note_voter != (approval_request.id, user_id)
         ):
             raise HTTPException(
-                403, "Review the full note in your signed-in console session."
+                403,
+                "Review this note in linked chat or a signed-in console session.",
             )
         owner_consent = await self._require_consent_owner(approval_request, user_id)
         if approving:
@@ -2798,6 +2655,14 @@ class ApprovalService:
                 raise ValueError("Missing authenticated voter")
             seal_votes(approval_request, self.plan_voter[2])
         if resolves:
+            if (approval_request.rule_context or {}).get(
+                "connection_note_review"
+            ) is True:
+                from preloop.services.connection_note_tools import apply_approved_note
+
+                approval_request.tool_result = await apply_approved_note(
+                    self.db, approval_request
+                )
             # Quorum met - resolve as approved
             update = ApprovalRequestUpdate(
                 **self._item_decision_fields(approval_request, channel),
@@ -4249,7 +4114,7 @@ class ApprovalService:
         if note_review and uses_external_link(approval_workflow):
             from fastapi import HTTPException
 
-            raise HTTPException(403, "Note changes require a console approval route.")
+            raise HTTPException(403, "Note changes require a route to a tool manager.")
         stamps = dict(server_args or {})
         stamps.pop(EXTERNAL_GRANT_MARKER, None)
         if external_grant is not None:
@@ -4267,7 +4132,7 @@ class ApprovalService:
             execution_id=execution_id,
             # An explicitly resolved window (flow setting or tool argument)
             # outranks the workflow default; see services/approval_window.py.
-            timeout_seconds=timeout_seconds or approval_workflow.timeout_seconds,
+            timeout_seconds=timeout_seconds,
             managed_agent_id=managed_agent_id,
             runtime_session_id=runtime_session_id,
             managed_agent_name=managed_agent_name,
@@ -4665,6 +4530,22 @@ class ApprovalService:
             return None
         if approval_request.status in self._TERMINAL_STATUSES:
             return approval_request
+        if reason == "hook_deadline":
+            # A host deadline disconnects the waiter. Only expires_at can
+            # settle the decision, including an explicit timeout policy.
+            resolved = await self.expire_if_overdue(approval_request)
+            if resolved is not None:
+                return resolved
+            if await self._approvals_frozen(
+                approval_request.account_id, approval_request.expires_at
+            ):
+                return approval_request
+            from preloop.models.crud.approval_request import mark_wait_ended
+
+            pending = await mark_wait_ended(self.db, request_id)
+            if pending is not None:
+                await self._broadcast_approval_update(pending, "updated", webhook=False)
+            return pending or approval_request
         if getattr(approval_request, "timeout_decision", None) == "approve":
             resolved = await self.expire_if_overdue(approval_request)
             if resolved is not None or reason == "approval_window":
@@ -4710,13 +4591,14 @@ class ApprovalService:
         recipient_user_ids: Optional[List[uuid.UUID]] = None,
         external_handoff_complete: bool = False,
         asked_again: bool = False,
+        delivery_phase: str = "initial",
     ) -> Dict[str, Any]:
         """Send notifications for an approval request based on user preferences.
 
         Queue private chat before push. With stagger_email enabled, a queued
         private message or successful push delays email until the request has
-        waited APPROVAL_EMAIL_STAGGER_SECONDS. When push is unavailable, only
-        users with queued private chat and stagger_email keep this delay.
+        waited at most a minute or half the remaining decision window.
+        A refused delivery releases deferred email immediately.
         Email goes out immediately for everyone else who has email enabled.
 
         For webhook-based policies (slack, mattermost, webhook), those are
@@ -4730,6 +4612,7 @@ class ApprovalService:
                 no per-user notifications. Webhooks keep the workflow destination.
             external_handoff_complete: Resume a durable hand-off after webhook
                 delivery; retries and recovered claims may be older than 30 seconds.
+            delivery_phase: Idempotency scope for reminders and escalations.
             asked_again: The arguments changed, so the question is new however
                 old the request is.
 
@@ -4738,31 +4621,14 @@ class ApprovalService:
         """
         results: Dict[str, Any] = {}
 
-        # Keep the existing age limit for push and email. Chat receipts are
-        # deduplicated by connection, request and recipient in the durable queue.
-        request_too_old = False
-        try:
-            if approval_request.requested_at:
-                request_age = (
-                    datetime.utcnow() - approval_request.requested_at
-                ).total_seconds()
-                request_too_old = (
-                    request_age > 30
-                    and approval_request.tool_name != "owner_consent"
-                    and not external_handoff_complete
-                    and not asked_again
-                )
-        except (TypeError, AttributeError):
-            # Some callers do not have a persisted request timestamp.
-            pass
-
         from preloop.services.external_approval import uses_external_link
         from preloop.models.crud import external_approval as handoff_crud
 
-        if request_too_old and uses_external_link(approval_workflow):
-            return {"skipped": True, "reason": "request_too_old"}
-
-        if uses_external_link(approval_workflow) and not external_handoff_complete:
+        if (
+            delivery_phase == "initial"
+            and uses_external_link(approval_workflow)
+            and not external_handoff_complete
+        ):
             # The machine receives the token URLs first. Human channels are
             # resumed durably by the worker once the external URL is known.
             if getattr(approval_request, "external_handoff_state", None) is None:
@@ -4813,6 +4679,19 @@ class ApprovalService:
                 mute.id,
                 mute.mode,
             )
+            from preloop.services.notification_dispatch import record_mute
+
+            muted_users = (
+                recipient_user_ids
+                if recipient_user_ids is not None
+                else await self._get_all_approver_user_ids(approval_workflow)
+            )
+            await self.db.run_sync(
+                lambda db: record_mute(
+                    db, approval_request, muted_users, delivery_phase
+                )
+            )
+            await self._end_read_transaction()
             return {
                 "skipped": True,
                 "reason": "notifications_muted",
@@ -4837,6 +4716,26 @@ class ApprovalService:
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug(f"Failed to resolve approver list for audit: {exc}")
 
+        from preloop.services import notification_dispatch
+        from preloop.models.notification_policy import NotificationPolicy
+
+        rules = await self.db.run_sync(
+            lambda db: notification_dispatch.settings_for(
+                db,
+                approval_request.account_id,
+                approval_workflow,
+                approval_request.execution_id,
+            )
+        )
+        if not isinstance(rules, NotificationPolicy):
+            rules = NotificationPolicy()
+        phase = (
+            f"edit:{approval_request.arguments_version}"
+            if asked_again
+            else delivery_phase
+        )
+        kind = notification_dispatch.approval_kind(approval_request)
+        enabled = notification_dispatch.alerts_enabled(rules, kind)
         queued_recipients: set[uuid.UUID] = set()
         try:
             from preloop.services.chat_worker import enqueue_approval_notifications
@@ -4847,14 +4746,25 @@ class ApprovalService:
             destination = (
                 configs.get("slack_bot") if isinstance(configs, dict) else None
             )
-            routing: Dict[str, Any] = {"queued_recipients": queued_recipients}
+            routing: Dict[str, Any] = {
+                "queued_recipients": queued_recipients,
+                "rules": rules,
+                "phase": phase,
+                "kind": kind,
+                "expires": approval_request.expires_at,
+            }
             if (
                 recipient_user_ids is None
                 and not approval_workflow.approver_user_ids
                 and not approval_workflow.approver_team_ids
             ):
+                from preloop.services.notification_dispatch import workspace_approvers
+
+                approver_user_ids = await self.db.run_sync(
+                    lambda db: workspace_approvers(db, approval_request)
+                )
                 routing["include_workspace_approvers"] = True
-            if destination and not request_too_old:
+            if destination and enabled and delivery_phase == "initial":
                 routing["destination"] = destination
             await self._end_read_transaction()
             results["chat"] = {
@@ -4874,110 +4784,26 @@ class ApprovalService:
                 "error": "Chat notification queue unavailable",
             }
 
-        if request_too_old:
-            return {**results, "skipped": True, "reason": "request_too_old"}
-
         await self._end_read_transaction()
-        partition = await self._partition_approvers_for_stagger(
-            approver_user_ids, queued_recipients
-        )
-
-        # Push first so watch/mobile get the head start.
         try:
-            push_result = await self._send_push_notification(
-                approval_request, approval_workflow, user_ids=approver_user_ids
-            )
-            results["mobile_push"] = push_result
-        except Exception as e:
-            logger.error(f"Failed to send push notifications: {type(e).__name__}")
-            results["mobile_push"] = {"success": False, "error": str(e)}
-
-        notification_audits.append(
-            dict(
-                channel="mobile_push",
-                channel_result=results["mobile_push"],
-                recipient_user_ids=partition["push_capable"] or approver_user_ids,
-                correlation_id=correlation_id,
-            )
-        )
-
-        push_unavailable = results["mobile_push"].get("success") is False or bool(
-            results["mobile_push"].get("no_devices")
-        )
-
-        if push_unavailable:
-            delayed_email_ids = [
-                uid for uid in partition["both_stagger"] if uid in queued_recipients
-            ]
-            deferred = set(delayed_email_ids)
-            immediate_email_ids = [
-                uid for uid in partition["all_email"] if uid not in deferred
-            ]
-        else:
-            immediate_email_ids = list(partition["email_only"]) + list(
-                partition["both_immediate"]
-            )
-            delayed_email_ids = list(partition["both_stagger"])
-
-        # Immediate email: recipients from the partition, or a no-op/legacy
-        # call when nothing is staggered (empty workflow / push-only).
-        send_immediate_email = bool(immediate_email_ids) or not delayed_email_ids
-        if send_immediate_email:
-            if immediate_email_ids:
-                email_user_ids: Optional[List[uuid.UUID]] = immediate_email_ids
-            elif approver_user_ids or recipient_user_ids is not None:
-                # Approvers exist but none are due immediate email (e.g. push-only).
-                email_user_ids = []
-            else:
-                # Preserve legacy "no approvers configured" reporting.
-                email_user_ids = None
-            try:
-                email_result = await self._send_email_notification(
+            results.update(
+                await notification_dispatch.start(
+                    self,
                     approval_request,
                     approval_workflow,
-                    user_ids=email_user_ids,
-                )
-                results["email"] = email_result
-            except Exception as e:
-                logger.error(f"Failed to send email notifications: {type(e).__name__}")
-                results["email"] = {"success": False, "error": str(e)}
-
-            notification_audits.append(
-                dict(
-                    channel="email",
-                    channel_result=results["email"],
-                    recipient_user_ids=immediate_email_ids or approver_user_ids,
-                    correlation_id=correlation_id,
+                    approver_user_ids,
+                    queued_recipients,
+                    phase,
+                    correlation_id,
+                    notification_audits,
+                    rules,
                 )
             )
-
-        if delayed_email_ids:
-            delay_seconds = APPROVAL_EMAIL_STAGGER_SECONDS
-            with permission_check_db_scope(enabled=False):
-                task = asyncio.create_task(
-                    _send_delayed_approval_email(
-                        request_id=approval_request.id,
-                        user_ids=delayed_email_ids,
-                        delay_seconds=delay_seconds,
-                        base_url=self.base_url,
-                        correlation_id=correlation_id,
-                        account_id=str(approval_request.account_id),
-                        tool_name=approval_request.tool_name,
-                    )
-                )
-            _retain_delayed_email_task(task)
-            results["email_delayed"] = {
-                "scheduled": len(delayed_email_ids),
-                "delay_seconds": delay_seconds,
-            }
-            notification_audits.append(
-                dict(
-                    channel="email",
-                    channel_result=results["email_delayed"],
-                    recipient_user_ids=delayed_email_ids,
-                    correlation_id=correlation_id,
-                )
+        except Exception as exc:
+            logger.warning(
+                "Personal delivery admission failed (%s)", type(exc).__name__
             )
+            results["personal"] = {"success": False, "error": "delivery unavailable"}
 
         # Handle webhook-based notifications (these are workflow-level, not per-user).
         # The channel comes from the configured destination, not approval_type:
@@ -4989,7 +4815,12 @@ class ApprovalService:
 
         target = resolve_webhook_target(approval_workflow)
         workflow_channels = (
-            [target[0]] if target and not external_handoff_complete else []
+            [target[0]]
+            if target
+            and enabled
+            and delivery_phase == "initial"
+            and not external_handoff_complete
+            else []
         )
         for channel in workflow_channels:
             if channel in ["slack", "mattermost", "teams", "webhook"]:
@@ -5068,9 +4899,8 @@ class ApprovalService:
             ``both_immediate``, and ``all_email``.
         """
 
-        def _partition() -> Dict[str, List[uuid.UUID]]:
+        def _partition(sync_db: Session) -> Dict[str, List[uuid.UUID]]:
             from preloop.models.crud import notification_preferences
-            from preloop.models.db.session import get_db_session
 
             push_capable: List[uuid.UUID] = []
             email_only: List[uuid.UUID] = []
@@ -5078,37 +4908,36 @@ class ApprovalService:
             both_immediate: List[uuid.UUID] = []
             all_email: List[uuid.UUID] = []
 
-            sync_db = next(get_db_session())
-            try:
-                for user_id in approver_user_ids:
-                    prefs = notification_preferences.get_by_user(sync_db, user_id)
-                    if not prefs:
-                        # Email is enabled by default until the member opts out.
-                        all_email.append(user_id)
-                        email_only.append(user_id)
-                        continue
+            disconnected: list[uuid.UUID] = []
+            for user_id in approver_user_ids:
+                prefs = notification_preferences.get_by_user(sync_db, user_id)
+                if not prefs:
+                    # Email is enabled by default until the member opts out.
+                    all_email.append(user_id)
+                    email_only.append(user_id)
+                    continue
 
-                    has_email = bool(prefs.enable_email)
-                    has_tokens = bool(prefs.get_device_tokens())
-                    has_push = bool(prefs.enable_mobile_push and has_tokens)
-                    stagger_on = bool(getattr(prefs, "stagger_email", True))
+                has_email = bool(prefs.enable_email)
+                has_tokens = bool(prefs.get_device_tokens())
+                enabled = prefs.enable_mobile_push and getattr(
+                    prefs, "notify_when_needed", True
+                )
+                has_push = bool(enabled and has_tokens)
+                if enabled and not has_tokens:
+                    disconnected.append(user_id)
+                stagger_on = bool(getattr(prefs, "stagger_email", True))
 
-                    if has_push:
-                        push_capable.append(user_id)
-                    if has_email:
-                        all_email.append(user_id)
-                        if has_push or (
-                            queued_recipients and user_id in queued_recipients
-                        ):
-                            if stagger_on:
-                                both_stagger.append(user_id)
-                            else:
-                                both_immediate.append(user_id)
+                if enabled:
+                    push_capable.append(user_id)
+                if has_email:
+                    all_email.append(user_id)
+                    if has_push or (queued_recipients and user_id in queued_recipients):
+                        if stagger_on:
+                            both_stagger.append(user_id)
                         else:
-                            email_only.append(user_id)
-            finally:
-                sync_db.close()
-
+                            both_immediate.append(user_id)
+                    else:
+                        email_only.append(user_id)
             logger.info(
                 "Partitioned %s approvers: %s push-capable, %s email-only, "
                 "%s both-stagger, %s both-immediate",
@@ -5124,9 +4953,10 @@ class ApprovalService:
                 "both_stagger": both_stagger,
                 "both_immediate": both_immediate,
                 "all_email": all_email,
+                "disconnected": disconnected,
             }
 
-        return await run_db_off_loop(_partition)
+        return await self.db.run_sync(_partition)
 
     async def _resolve_recipient_labels(
         self, account_id: Any, user_ids: Optional[List[uuid.UUID]], limit: int = 5
@@ -5258,11 +5088,8 @@ class ApprovalService:
     ) -> bool:
         """Re-notify approvers halfway and near the end of a long window.
 
-        A three-day approval window is a real improvement over five minutes
-        and a real way to forget a decision entirely. Reminders go out through
-        the same per-user preferences as the original notification (push, then
-        email); ``send_notifications`` itself cannot be reused because it
-        deliberately refuses to fire for a request older than 30 seconds.
+        Each threshold is a distinct delivery phase. Reuse the personal
+        destinations without publishing another shared webhook.
 
         Returns True when the reminder was recorded on the timeline, which is
         also what makes it fire at most once per threshold.
@@ -5288,16 +5115,14 @@ class ApprovalService:
             )
             return False
 
-        # Best effort from here: a failed channel must not cost the timeline
-        # entry, and must never re-raise into the sweep.
         try:
-            await self._send_push_notification(approval_request, approval_workflow)
+            await self.send_notifications(
+                approval_request,
+                approval_workflow,
+                delivery_phase=f"reminder:{percent}",
+            )
         except Exception:
-            logger.warning("Push reminder failed for approval %s", approval_request.id)
-        try:
-            await self._send_email_notification(approval_request, approval_workflow)
-        except Exception:
-            logger.warning("Email reminder failed for approval %s", approval_request.id)
+            logger.warning("Reminder failed for approval %s", approval_request.id)
         return recorded
 
     async def _get_all_approver_user_ids(
@@ -5703,14 +5528,6 @@ class ApprovalService:
                         for token in android_tokens:
                             android_tokens_list.append((user_id, token))
 
-                if _operator_present_at_machine(sync_db, approval_request):
-                    logger.info(
-                        "Skipping approval push for %s: operator is present "
-                        "at the machine",
-                        approval_request.id,
-                    )
-                    return approver_user_ids, [], []
-
                 if review:
                     current = crud_approval_request.get(
                         sync_db,
@@ -6095,8 +5912,17 @@ class ApprovalService:
                 _record_failure(platform="android", token=token, reason=str(e))
                 failed_count += 1
 
-        # Remove invalid tokens in background
-        if invalid_tokens:
+        if invalid_tokens and escalated:
+            from preloop.services.push_notifications.dead_tokens import (
+                remove_dead_tokens,
+            )
+
+            await loop.run_in_executor(
+                _sync_db_executor,
+                remove_dead_tokens,
+                [(uid, token) for uid, token, _ in invalid_tokens],
+            )
+        elif invalid_tokens:
 
             def _remove_invalid_tokens():
                 from preloop.models.db.session import get_db_session
@@ -6157,7 +5983,7 @@ class ApprovalService:
             prune_future.add_done_callback(_log_prune_outcome)
 
         # Notify admins if push notifications failed (and we had devices to send to)
-        if failed_count > 0 and (ios_tokens or android_tokens):
+        if not escalated and failed_count > 0 and (ios_tokens or android_tokens):
             try:
                 task_publisher = await get_task_publisher()
                 if task_publisher:
@@ -6323,7 +6149,9 @@ class ApprovalService:
                         approval_request.escalation_triggered_at = datetime.utcnow()
 
                         # Extend the timeout - give escalation recipients the same amount of time
-                        original_timeout = approval_workflow.timeout_seconds or 300
+                        original_timeout = (
+                            approval_request.expires_at - approval_request.requested_at
+                        ).total_seconds()
                         new_expires_at = datetime.utcnow() + timedelta(
                             seconds=original_timeout
                         )
@@ -6395,300 +6223,37 @@ class ApprovalService:
         approval_request: ApprovalRequest,
         approval_workflow: ApprovalWorkflow,
     ) -> Dict[str, Any]:
-        """Send notifications to escalation targets.
+        """Open a personal phase only for the escalation contacts."""
+        from preloop.models.crud import crud_team
 
-        Uses run_in_executor for sync DB/email operations to avoid blocking the event loop.
-
-        Args:
-            approval_request: The approval request that timed out
-            approval_workflow: The approval workflow with escalation configuration
-
-        Returns:
-            Dict with notification results
-        """
-        from preloop.models.crud import notification_preferences
-        from preloop.services.push_notifications import (
-            get_apns_service,
-            NotificationPayloadBuilder,
-            is_fcm_configured,
-            select_apns_service,
-        )
-        from preloop.services.push_notifications.dead_tokens import (
-            is_dead_apns_token,
-            remove_dead_tokens,
-        )
-        from preloop.services.push_proxy import (
-            is_push_proxy_configured,
-            send_push_via_proxy,
-        )
-
-        logger.info(
-            f"Sending escalation notifications for request {approval_request.id}"
-        )
-
+        if not await self._still_awaiting_decision(approval_request.id):
+            return {"success": False, "reason": "resolved"}
         await self._record_event(
             approval_request_id=approval_request.id,
             account_id=approval_request.account_id,
             event_type="escalation_triggered",
-            detail="Approval request escalated due to timeout - notifying escalation contacts",
+            detail="Approval request escalated after timeout",
         )
-
-        # The expiry extension is already committed. Persist the timeline
-        # event and release the async connection before notifying recipients.
         await self.db.commit()
-        loop = asyncio.get_event_loop()
-
-        from preloop.services.approval_review import policy_review
-
-        if policy_review(approval_request):
-            from preloop.models.crud import crud_team
-
-            def escalation_recipients(db: Session) -> list[uuid.UUID]:
-                """Resolve direct and team recipients for escalation."""
-                users = set(approval_workflow.escalation_user_ids or ())
-                for team_id in approval_workflow.escalation_team_ids or ():
-                    users.update(
-                        member.user_id
-                        for member in crud_team.get_team_members(db, team_id)
-                    )
-                return list(users)
-
-            recipients = await self.db.run_sync(escalation_recipients)
-            await self._end_read_transaction()
-            if not recipients:
-                return {"success": False, "error": "No escalation targets"}
-            email = await self._send_email_notification(
-                approval_request, approval_workflow, user_ids=recipients, escalated=True
+        contacts = set(approval_workflow.escalation_user_ids or ())
+        for team_id in approval_workflow.escalation_team_ids or ():
+            members = await self.db.run_sync(
+                lambda db, team_id=team_id: crud_team.get_team_members(db, team_id)
             )
-            push = await self._send_push_notification(
-                approval_request, approval_workflow, user_ids=recipients, escalated=True
-            )
-            return {
-                "success": email.get("success", False) or push.get("success", False),
-                "escalation_users": len(recipients),
-                "push_sent": push.get("sent", 0),
-            }
-
-        # Capture values needed in sync function
-        request_id = str(approval_request.id)
-        tool_name = approval_request.tool_name
-        approval_token = approval_request.approval_token
-        default_caller = notification_caller(approval_request.managed_agent_name)
-        callers: dict[str, str | None] = {}
-        base_url = self.base_url
-        escalation_users = tuple(approval_workflow.escalation_user_ids or ())
-        escalation_teams = tuple(approval_workflow.escalation_team_ids or ())
-
-        def _get_escalation_users_and_send_emails() -> tuple[set, list, list]:
-            """Sync function to get escalation users, their tokens, and send emails."""
-            from preloop.models.db.session import get_db_session
-            from preloop.models.crud import crud_team, crud_user
-            from preloop.utils.email import send_escalation_email
-
-            sync_db = next(get_db_session())
-            try:
-                # Collect escalation user IDs
-                escalation_user_ids = set(escalation_users)
-                for team_id in escalation_teams:
-                    team_members = crud_team.get_team_members(sync_db, team_id)
-                    escalation_user_ids.update(m.user_id for m in team_members)
-
-                if not escalation_user_ids:
-                    return set(), [], []
-
-                callers.update(
-                    notification_callers(sync_db, approval_request, escalation_user_ids)
-                )
-                emails: list[tuple[str, str | None]] = []
-                ios_tokens_list = []
-                android_tokens_list = []
-
-                for user_id in escalation_user_ids:
-                    user = crud_user.get(sync_db, id=user_id)
-                    if user and user.email:
-                        emails.append(
-                            (user.email, callers.get(str(user_id), default_caller))
-                        )
-
-                    # Get device tokens
-                    prefs = notification_preferences.get_by_user(sync_db, user_id)
-                    if prefs and prefs.enable_mobile_push:
-                        for token, apns_env in prefs.get_device_entries(platform="ios"):
-                            ios_tokens_list.append((user_id, token, apns_env))
-
-                        android_tokens = prefs.get_device_tokens(platform="android")
-                        if android_tokens:
-                            for token in android_tokens:
-                                android_tokens_list.append((user_id, token))
-
-            finally:
-                sync_db.close()
-
-            emails_sent = 0
-            for email, agent_name in emails:
-                try:
-                    send_escalation_email(
-                        user_email=email,
-                        tool_name=tool_name,
-                        request_id=request_id,
-                        approval_token=approval_token,
-                        base_url=base_url,
-                        agent_name=agent_name,
-                    )
-                    emails_sent += 1
-                except Exception as exc:
-                    logger.error("Escalation email failed: %s", type(exc).__name__)
-            logger.info("Sent %d escalation emails", emails_sent)
-            return escalation_user_ids, ios_tokens_list, android_tokens_list
-
-        if not await self._still_awaiting_decision(approval_request.id):
-            return {"success": True, "skipped": True, "reason": "resolved"}
-
-        # Run sync operations in thread pool
-        escalation_user_ids, ios_tokens, android_tokens = await loop.run_in_executor(
-            _sync_db_executor, _get_escalation_users_and_send_emails
-        )
-
-        if not escalation_user_ids:
-            logger.warning("No escalation targets configured")
+            contacts.update(member.user_id for member in members)
+        if not contacts:
             return {"success": False, "error": "No escalation targets"}
-
-        # Send push notifications
-        apns_service = get_apns_service()
-        fcm_available = is_fcm_configured()
-        use_proxy = not apns_service and is_push_proxy_configured()
-
-        if not ios_tokens and not android_tokens:
-            logger.info("No push-enabled devices for escalation users")
-            return {
-                "success": True,
-                "escalation_users": len(escalation_user_ids),
-                "push_sent": 0,
-            }
-
-        # Build escalation notification payload (redact tool_args for display)
-        from preloop.services.chat_approval_context import call_kept_back
-        from preloop.services.external_approval import external_url
-        from preloop.utils.redaction import redact_dict
-
-        payload_kwargs = dict(
-            request_id=request_id,
-            tool_name=tool_name,
-            priority="high",  # Escalations are always high priority
-            expires_at=approval_request.expires_at,
-            agent_reasoning=f"ESCALATED: {approval_request.agent_reasoning or 'Original approvers did not respond'}",
-            tool_args=redact_dict(approval_request.tool_args or {}),
-            summary=approval_request.summary,
-            rule_context=approval_request.rule_context,
-            review_required=call_kept_back(approval_request),
-            external_url=external_url(approval_request),
-            account_id=str(approval_request.account_id),
-            runtime_session_id=(
-                str(approval_request.runtime_session_id)
-                if approval_request.runtime_session_id
-                else None
-            ),
+        results = await self.send_notifications(
+            approval_request,
+            approval_workflow,
+            recipient_user_ids=list(contacts),
+            delivery_phase="escalation",
         )
-
-        sent_count = 0
-        failed_count = 0
-        dead_tokens: list[tuple[uuid.UUID, str]] = []
-
-        @cache
-        def escalation_payload(caller: str | None, native: bool) -> dict[str, Any]:
-            """Use the same transport-specific title as the initial alert."""
-            return NotificationPayloadBuilder.new_approval_request(
-                **payload_kwargs, agent_name=caller, include_caller_in_title=not native
-            )
-
-        # Send to iOS devices
-        for user_id, token, apns_env in ios_tokens:
-            try:
-                token_apns_service = select_apns_service(apns_service, apns_env)
-                payload = escalation_payload(
-                    callers.get(str(user_id), default_caller), bool(token_apns_service)
-                )
-                if token_apns_service:
-                    (
-                        success,
-                        status_code,
-                        error_reason,
-                    ) = await token_apns_service.send_notification(
-                        device_token=token,
-                        payload=payload,
-                        priority=10,  # High priority
-                        **_push_expiration(approval_request.expires_at),
-                    )
-                    if success:
-                        sent_count += 1
-                    else:
-                        logger.warning("Escalation APNs failed: status=%s", status_code)
-                        failed_count += 1
-                        if is_dead_apns_token(status_code, error_reason, apns_env):
-                            dead_tokens.append((user_id, token))
-                elif use_proxy:
-                    result = await send_push_via_proxy(
-                        device_token=token,
-                        platform="ios",
-                        title=payload["aps"]["alert"]["title"],
-                        body=payload["aps"]["alert"]["body"],
-                        data=payload["data"],
-                        apns_environment=apns_env,
-                        category=payload["aps"].get("category"),
-                        thread_id=payload["aps"].get("thread-id"),
-                    )
-                    if result.get("success"):
-                        sent_count += 1
-                    else:
-                        failed_count += 1
-                        if is_dead_apns_token(None, result.get("error"), apns_env):
-                            dead_tokens.append((user_id, token))
-            except Exception as e:
-                logger.error(f"Escalation iOS push error: {type(e).__name__}")
-                failed_count += 1
-
-        # Send to Android devices. Transport dispatch is shared with the main
-        # push path via _send_android_push_transport — this branch previously
-        # hand-copied the calls and drifted (`device_token=` against a `token`
-        # parameter), which is how escalation pushes came to fail silently.
-        for user_id, token in android_tokens:
-            try:
-                payload = escalation_payload(
-                    callers.get(str(user_id), default_caller), False
-                )
-                result = await _send_android_push_transport(
-                    token=token,
-                    title=payload["aps"]["alert"]["title"],
-                    body=payload["aps"]["alert"]["body"],
-                    data=payload["data"],
-                    priority="high",
-                    fcm_available=fcm_available,
-                    use_proxy=use_proxy,
-                )
-                # The transport returns a dict, which is always truthy — even
-                # for a failed send. Check the flag, as the main path does.
-                if result.get("success"):
-                    sent_count += 1
-                else:
-                    failed_count += 1
-                    if result.get("should_prune") is True:
-                        dead_tokens.append((user_id, token))
-            except Exception as e:
-                logger.error(f"Escalation Android push error: {type(e).__name__}")
-                failed_count += 1
-
-        if dead_tokens:
-            await loop.run_in_executor(
-                _sync_db_executor, remove_dead_tokens, dead_tokens
-            )
-
-        logger.info(
-            f"Escalation push notifications: sent={sent_count}, failed={failed_count}"
-        )
-
+        push = results.get("mobile_push", {})
         return {
-            "success": True,
-            "escalation_users": len(escalation_user_ids),
-            "push_sent": sent_count,
-            "push_failed": failed_count,
+            **results,
+            "success": not results.get("personal", {}).get("error"),
+            "escalation_users": len(contacts),
+            "push_sent": push.get("sent", 0),
+            "push_failed": push.get("failed", 0),
         }

@@ -38,7 +38,7 @@ def new_native_approval_workflow(
         name=AGENT_TOOL_APPROVALS_WORKFLOW_NAME,
         description="Auto-created for onboarded-agent native tool approvals",
         approval_type=DEFAULT_APPROVAL_TYPE,
-        timeout_seconds=300,
+        timeout_seconds=None,
         require_reason=False,
         async_approval_enabled=False,
         is_default=False,

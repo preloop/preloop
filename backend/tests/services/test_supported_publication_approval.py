@@ -242,7 +242,7 @@ class TestSupportedPublicationApproval:
         try:
             raw = await _call_request_approval(seed, publication_candidates=candidates)
             payload = json.loads(raw)
-            assert payload["status"] == "pending_approval"
+            assert payload["status"] == "parked_for_human"
             request_id = uuid.UUID(payload["request_id"])
 
             with Session(db_engine) as db:

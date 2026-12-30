@@ -344,7 +344,7 @@ async def test_proof_drift(
         class Later(datetime):
             @classmethod
             def now(cls, tz: Any = None) -> Self:
-                return super().now(tz) + timedelta(minutes=6)
+                return super().now(tz) + timedelta(days=2)
 
         monkeypatch.setattr(plan_workflows, "datetime", Later)
     else:

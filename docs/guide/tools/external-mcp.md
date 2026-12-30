@@ -560,17 +560,24 @@ For example, an agent can call `update_connection_note` with
 
 Choose an approval route that reaches someone who can manage tools. If no
 rule or tool route applies, Preloop uses the account's default route. Without
-a route the call fails. Keep the call open during review. A disconnected
-agent must ask again.
+a route the call fails. The normal approval window applies. Preloop saves
+the request and applies it once on approval, even if the agent disconnects.
+A waiting call gets the result. If the tool returns a pending request, use
+`get_approval_status` with its `request_id` to read the result later.
 
 Even **Allow** requires human review for this edit. A web page can trick an
 agent into passing instructions to every other agent. Neither automatic
 approval nor the setting that lets members decide their own Ask calls
-grants permission to change the note. A routed tool manager must sign in
-and approve each change. Follow the link in Slack or email to compare the
-current note with the proposed text and check the reason. If someone edits
-the note during review, the agent must read it again and submit a new request.
-A successful edit takes effect on each agent's next connection.
+grants permission to change the note. A routed tool manager must approve each
+change. In a linked Slack message, **Approve** opens a form with both notes
+and the reason. **Decline** works directly. Other linked chats keep their
+usual buttons or commands. Follow the link in a summary or email for the
+full comparison.
+
+At approval, Preloop checks that the proposer can still manage tools and
+the tool is still enabled. If someone edited the note during review, Preloop
+leaves it alone and tells both the reviewer and the agent. Read it again
+and submit a new request. Agents receive a saved edit on their next connection.
 
 ## Tool Discovery
 

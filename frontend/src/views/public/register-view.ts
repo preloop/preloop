@@ -11,6 +11,7 @@ import {
 } from '../../api';
 import { formStyles } from '../../styles/form-styles';
 import { STARTING_MESSAGE, untilStarted } from '../../utils/startup-retry';
+import { beginOwnerSetup } from '../../utils/first-owner-setup';
 import { getBrandConfig } from '../../brand-config';
 import { trackGoal } from '../../services/web-analytics';
 import { cloudPlans, loadPricingContent } from '../../utils/pricing-content';
@@ -506,6 +507,7 @@ export class RegisterView extends LitElement {
           if (redirectPath) {
             Router.go(redirectPath);
           } else {
+            if (this.firstAccountPending) beginOwnerSetup();
             Router.go('/console');
           }
           return;

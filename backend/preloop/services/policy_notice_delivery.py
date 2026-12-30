@@ -215,10 +215,10 @@ def send_email_notices(
         if prefs is not None and not prefs.enable_email:
             continue
         try:
-            send_email(
+            if send_email(
                 owner.email, message["subject"], message["text"], message["html"]
-            )
-            sent += 1
+            ):
+                sent += 1
         except Exception:  # noqa: BLE001 - one bad address must not stop the rest
             logger.warning("Policy notice email failed")
     return sent
@@ -527,23 +527,26 @@ def deliver_policy_notice(
     Returns:
         Per-channel counts, for logs and tests.
     """
-    result: Dict[str, Any] = {"email": 0, "push": 0, "webhook": False}
+    from preloop.services.notification_dispatch import inform
+
     owners = policy_owners(db, hit.account_id)
-    result["recipients"] = len(owners)
-    for channel, send in (
-        ("email", lambda: send_email_notices(db, hit, owners)),
-        ("push", lambda: send_push_notices(db, hit, owners)),
-        (
-            "webhook",
-            lambda: send_webhook_notice(db, hit, approval_workflow=approval_workflow),
-        ),
-    ):
-        try:
-            result[channel] = send()
-        except Exception:  # noqa: BLE001 - one channel must not stop the others
-            logger.warning("Policy notice %s delivery failed", channel)
-            try:
-                db.rollback()
-            except Exception:  # noqa: BLE001
-                pass
+    result: Dict[str, Any] = inform(
+        db,
+        hit.account_id,
+        f"policy:{hit.rule_id}",
+        "policy",
+        owners,
+        phase=str(hit.id),
+        email=lambda user: send_email_notices(db, hit, [user]),
+        push=lambda user: send_push_notices(db, hit, [user]),
+    )
+    db.commit()
+    try:
+        result["webhook"] = send_webhook_notice(
+            db, hit, approval_workflow=approval_workflow
+        )
+    except Exception:
+        logger.warning("Policy notice webhook delivery failed")
+        db.rollback()
+        result["webhook"] = False
     return result

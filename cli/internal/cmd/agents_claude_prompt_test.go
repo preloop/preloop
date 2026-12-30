@@ -123,6 +123,7 @@ func TestClaudePromptDecisionSchema(t *testing.T) {
 	}{
 		{"person approved", `{"decision":"allow","reason":"","decided_by":"jane",` + outcomeJSON("approved", "jane", "") + `}`, allow},
 		{"person declined", `{"decision":"deny","reason":"not now","decided_by":"jane",` + outcomeJSON("declined", "jane", "") + `}`, map[string]interface{}{"behavior": "deny", "message": "not now"}},
+		{"still waiting", `{"decision":"deny","reason_code":"approval_pending","request_id":"r1","reason":"Still waiting for a person."}`, map[string]interface{}{"behavior": "deny", "message": "Still waiting for a person."}},
 		{"deny rule", `{"decision":"deny","reason":"No deletes"}`, map[string]interface{}{"behavior": "deny", "message": "No deletes"}},
 		{"allow rule", `{"decision":"allow","reason":"Allow shell"}`, nil},
 		{"remembered approval or approvals off", `{"decision":"allow","reason":"","request_id":"r1","decided_by":"policy"}`, nil},
@@ -501,8 +502,8 @@ func TestClaudePromptHookInstallLifecycle(t *testing.T) {
 	doc := readJSONDoc(t, settings)
 	entries := doc["hooks"].(map[string]interface{})["PermissionRequest"].([]interface{})
 	hook := entries[len(entries)-1].(map[string]interface{})["hooks"].([]interface{})[0].(map[string]interface{})
-	if hook["timeout"] != float64(30*24*60*60+30) {
-		t.Errorf("timeout=%v, want the longest approval window plus headroom", hook["timeout"])
+	if hook["timeout"] != float64(600) {
+		t.Errorf("timeout=%v, want the bounded hook wait plus headroom", hook["timeout"])
 	}
 
 	// The opt-out removes only this hook and survives a plain re-onboard.
@@ -558,9 +559,9 @@ func TestClaudePromptStatusSaysWhetherItWorks(t *testing.T) {
 		want []string
 	}{
 		"on":             {`{"enforced":true,"route_name":"Team","route_id":"r1","timeout_seconds":300}`, []string{"Asked in Preloop", "Team, timeout 5 min", "only in Preloop", "edit_workflow=r1", "43200"}},
-		"long":           {`{"enforced":true,"workflow_name":"Team","workflow_id":"r1","timeout_seconds":43200}`, []string{"Team, timeout 12 h"}},
+		"long":           {`{"enforced":true,"workflow_name":"Team","workflow_id":"r1","timeout_seconds":43200}`, []string{"Team, timeout 12 h", "hook waits up to 9 min 30 s", "must ask again"}},
 		"old server off": {`{"enforced":false,"route_name":"Team","route_id":"r1"}`, []string{"Not asked in Preloop", "Update the server", "/console/agents/agent-1?tab=tools"}},
-		"native off":     {`{"enforced":false,"claude_code_prompts":"ask","claude_code_prompts_source":"default","route_name":"Team","route_id":"r1"}`, []string{"Asked in Preloop", "Team, timeout 5 min", "nothing is set", "Native approvals are off", "does not affect these prompts", "/console/agents/agent-1?tab=tools"}},
+		"native off":     {`{"enforced":false,"claude_code_prompts":"ask","claude_code_prompts_source":"default","route_name":"Team","route_id":"r1"}`, []string{"Asked in Preloop", "Team, timeout inherited", "nothing is set", "Native approvals are off", "does not affect these prompts", "/console/agents/agent-1?tab=tools"}},
 		"agent asks":     {`{"enforced":true,"claude_code_prompts":"ask","claude_code_prompts_source":"agent","route_name":"Team","route_id":"r1"}`, []string{"Asked in Preloop", "setting on this agent decides"}},
 		"agent terminal": {`{"enforced":true,"claude_code_prompts":"terminal","claude_code_prompts_source":"agent","route_name":"Team","route_id":"r1"}`, []string{"Not asked in Preloop", "setting on this agent decides", "/console/agents/agent-1?tab=tools"}},
 		"account":        {`{"enforced":true,"claude_code_prompts":"terminal","claude_code_prompts_source":"account","route_name":"Team","route_id":"r1"}`, []string{"Not asked in Preloop", "account default decides", "Claude Code's own prompts"}},

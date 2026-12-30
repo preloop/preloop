@@ -17,6 +17,7 @@ from preloop.models.crud import (
     crud_review_publication_receipt,
 )
 from preloop.models.models import Organization, Project, Tracker
+from preloop.models.models.user import User
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
 
@@ -269,7 +270,7 @@ async def test_gitlab_approval_records_receipt_without_head(db_session, test_use
     tracker = MagicMock()
     tracker.tracker_type = "gitlab"
     tracker.approve_merge_request = AsyncMock(return_value={"id": 9})
-    tracker.create_mr_discussion = AsyncMock(return_value={"id": "d1"})
+    tracker.create_mr_note = AsyncMock(return_value={"id": "n1"})
     await _call(
         db_session,
         test_user,
@@ -282,6 +283,83 @@ async def test_gitlab_approval_records_receipt_without_head(db_session, test_use
     assert receipt.provider == "gitlab"
     assert receipt.head_sha is None
     assert receipt.provider_review_id == "9"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_finding", [False, True])
+async def test_gitlab_summary_with_optional_finding(
+    db_session: Session, test_user: User, with_finding: bool
+) -> None:
+    """Only the finding should require resolution, even with a same-IID issue."""
+    from preloop.sync.trackers.gitlab import GitLabTracker
+
+    _project(db_session, test_user, tracker_type="gitlab")
+    execution = _execution(db_session, test_user)
+    tracker = GitLabTracker("t", "k", {"project_id": "42"}, initialize_client=False)
+    tracker.gl = MagicMock()
+    project = tracker.gl.projects.get.return_value
+    mr = project.mergerequests.get.return_value
+    mr.notes.create.return_value.id = 31
+    body = "Review complete."
+    result = await _call(
+        db_session,
+        test_user,
+        tracker,
+        execution,
+        review_action="comment",
+        review_body=body,
+        review_comments=[
+            {"path": "example.py", "line": 7, "body": "Check empty inputs."}
+        ]
+        if with_finding
+        else None,
+    )
+    project.issues.get.assert_not_called()
+    project.mergerequests.get.assert_called_with("7")
+    mr.notes.create.assert_called_once_with({"body": body})
+    if with_finding:
+        mr.discussions.create.assert_called_once_with(
+            {"body": "**example.py:7**\n\nCheck empty inputs."}
+        )
+    else:
+        mr.discussions.create.assert_not_called()
+    mr.approve.assert_not_called()
+    assert result.pull_request_id == "31"
+    [receipt] = _receipts(db_session, test_user, execution)
+    assert receipt.provider_review_id == "31"
+    assert receipt.review_action == "comment"
+
+
+@pytest.mark.asyncio
+async def test_gitlab_notice_failure_after_approval(
+    db_session: Session, test_user: User
+) -> None:
+    """A lost note response must not replay the vote or publish a receipt."""
+    from preloop.sync.trackers.gitlab import GitLabTracker
+
+    _project(db_session, test_user, tracker_type="gitlab")
+    execution = _execution(db_session, test_user)
+    tracker = GitLabTracker("t", "k", {"project_id": "42"}, initialize_client=False)
+    tracker.gl = MagicMock()
+    tracker.approve_merge_request = AsyncMock(return_value={"id": 9})
+    mr = tracker.gl.projects.get.return_value.mergerequests.get.return_value
+    mr.notes.create.side_effect = TimeoutError("response lost")
+    with pytest.raises(HTTPException) as error:
+        await _call(
+            db_session,
+            test_user,
+            tracker,
+            execution,
+            review_action="approve",
+            review_body="Looks good.",
+        )
+    assert error.value.status_code == 502
+    assert "Do not replay" in error.value.detail
+    assert "response lost" not in error.value.detail
+    tracker.approve_merge_request.assert_awaited_once_with("7")
+    mr.notes.create.assert_called_once_with({"body": "Looks good."})
+    mr.discussions.create.assert_not_called()
+    assert not _receipts(db_session, test_user, execution)
 
 
 @pytest.mark.asyncio
@@ -622,6 +700,7 @@ async def test_gitlab_approval_rejection_has_no_receipt(
     )
     tracker.approve_merge_request = tracker.unapprove_merge_request = denied
     tracker.create_mr_discussion = AsyncMock()
+    tracker.create_mr_note = AsyncMock()
     with pytest.raises(HTTPException) as caught:
         await _call(
             db_session,
@@ -635,6 +714,7 @@ async def test_gitlab_approval_rejection_has_no_receipt(
     assert "GitLab" in caught.value.detail
     assert "private-provider-detail" not in caught.value.detail
     denied.assert_awaited_once()
+    tracker.create_mr_note.assert_not_awaited()
     tracker.create_mr_discussion.assert_not_awaited()
     assert _receipts(db_session, test_user, execution_id) == []
 
@@ -676,3 +756,44 @@ def test_prior_approval_ignores_newer_reviews_from_other_flows(
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_bitbucket_retry_after_denied_approval(
+    db_session: Session, test_user: User
+) -> None:
+    """Retry only the denied verdict and record only the successful approval."""
+    import json
+
+    import httpx
+
+    from tests.endpoints.test_mcp_bitbucket import FakeBitbucket, client_for
+
+    _project(db_session, test_user, tracker_type="bitbucket")
+    execution_id = _execution(db_session, test_user)
+    approve = ("POST", "/approve")
+    fake = FakeBitbucket({approve: httpx.Response(403, json={"error": {}})})
+    original = {"review_action": "approve", "review_body": "Looks good."}
+    with pytest.raises(HTTPException) as denied:
+        await _call(db_session, test_user, client_for(fake), execution_id, **original)
+    assert denied.value.status_code == 502
+    assert "403" in denied.value.detail
+    assert not _receipts(db_session, test_user, execution_id)
+
+    # Without recovery instructions a caller would repeat the full request.
+    detail, _, retry = denied.value.detail.partition("Retry fields: ")
+    fake.overrides.clear()
+    result = await _call(
+        db_session,
+        test_user,
+        client_for(fake),
+        execution_id,
+        **(json.loads(retry) if retry else original),
+    )
+    assert fake.calls() == [("POST", "/comments"), approve, approve]
+    assert "summary comment 101" in detail
+    assert "approve was not confirmed" in detail
+    assert result.status == "updated"
+    [receipt] = _receipts(db_session, test_user, execution_id)
+    assert receipt.review_action == "approve"
+    assert receipt.provider_review_id is None

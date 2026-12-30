@@ -2022,6 +2022,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                     session_query=session_query.filter(self.model.id.in_(page_ids)),
                     usage_join=usage_links.c.session_id == self.model.id,
                     usage_model=session_usage,
+                    model_alias=usage_links.c.model_alias,
                     failed_purpose=usage_links.c.failed_purpose,
                     summary_columns_available=self._summary_columns_available(db),
                     summary_failure_reason_available=(
@@ -2556,12 +2557,18 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         session_query: Any,
         usage_join: Any,
         usage_model: Any,
+        model_alias: Any,
         failed_purpose: Any,
         summary_columns_available: bool,
         summary_failure_reason_available: bool = False,
         parent_session_id_available: bool,
     ) -> Any:
-        """Build the runtime session aggregate query."""
+        """Build the runtime session aggregate query.
+
+        ``model_alias`` is the usage subquery's own column. After a rename it
+        is an expression, which ``usage_model.model_alias`` cannot resolve to:
+        it would name the raw usage table and join every row of it.
+        """
         summary_column = (
             literal_column("runtime_session.summary")
             if summary_columns_available
@@ -2628,7 +2635,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 func.max(cast(usage_model.flow_execution_id, String)).label(
                     "flow_execution_id"
                 ),
-                func.max(usage_model.model_alias).label("latest_model_alias"),
+                func.max(model_alias).label("latest_model_alias"),
                 func.max(usage_model.provider_name).label("latest_provider_name"),
                 func.count(usage_model.id).label("request_count"),
                 func.coalesce(

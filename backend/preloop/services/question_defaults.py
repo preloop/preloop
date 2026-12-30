@@ -183,20 +183,37 @@ def deadline_text(value: datetime, *, now: Optional[datetime] = None) -> str:
     )
 
 
+def _wait_deadline(row: Any) -> datetime:
+    """Return the earliest time the caller may proceed provisionally."""
+    wait = (getattr(row, "rule_context", None) or {}).get("default_wait_seconds")
+    if isinstance(wait, int) and wait > 0 and isinstance(row.requested_at, datetime):
+        return min(
+            row.expires_at, row.requested_at + timedelta(seconds=min(wait, 2592000))
+        )
+    return row.expires_at
+
+
 def person_notice(row: Any) -> str:
-    """What the people who can answer read before the default applies."""
+    """Explain that the choice stays open after the agent continues."""
+    if _wait_deadline(row) == row.expires_at:
+        return (
+            f"If you do not answer by {deadline_text(row.expires_at)}, "
+            f"the agent goes ahead with: {shown_default(row)}"
+        )
     return (
-        f"If you do not answer by {deadline_text(row.expires_at)}, "
-        f"the agent goes ahead with: {shown_default(row)}"
+        f"If you do not answer by {deadline_text(_wait_deadline(row))}, "
+        f"the agent may go ahead with: {shown_default(row)}. "
+        f"You can still answer until {deadline_text(row.expires_at)}."
     )
 
 
 def agent_notice(row: Any) -> str:
-    """What the agent that asked reads while the question is open."""
+    """Give the caller a provisional choice without recording a human vote."""
     return (
-        f"If nobody answers by {deadline_text(row.expires_at)}, your "
-        f"default_option is applied: {shown_default(row)}. The status is then "
-        "'approved' and the result says that nobody answered."
+        f"If nobody answers by {deadline_text(_wait_deadline(row))}, you may "
+        f"continue with your default_option: {shown_default(row)}. "
+        f"This is not permission to run an action. A person can still answer "
+        f"until {deadline_text(row.expires_at)}."
     )
 
 

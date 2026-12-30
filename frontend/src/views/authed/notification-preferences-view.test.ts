@@ -202,7 +202,7 @@ describe('NotificationPreferencesView', () => {
             missing: 'Connect Slack',
             linked: 'Linked as',
             failure: 'Not delivering',
-            off: 'An approval route',
+            off: 'You won’t get approval messages in this direct chat',
             blocked: 'Nothing to send',
             disabled: 'This chat connection is disabled.',
           }[state]!;

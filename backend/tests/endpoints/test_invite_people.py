@@ -595,3 +595,89 @@ def test_join_rolls_back_the_whole_review_if_audit_fails() -> None:
         }
         db.rollback.assert_called_once_with()
         db.commit.assert_not_called()
+
+
+def test_redemption_checks_the_locked_invitation(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    delivery: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Redemption must recheck the reservation even after approved issuance."""
+    gate = MagicMock(return_value=None)
+    monkeypatch.setitem(
+        get_plugin_manager()._services, "multiuser_invitation_gate", gate
+    )
+    token = _invite(client, db_session, delivery)
+    pending = crud_user_invitation.get_by_email(
+        db_session, account_id=test_user.account_id, email=EMAIL
+    )
+    assert pending
+    gate.reset_mock()
+    gate.side_effect = HTTPException(402, "Review again")
+    response = client.post(
+        API + "/accept",
+        json={"token": token, "username": "recipient", "password": "SecureP@ssw0rd123"},
+    )
+    assert response.status_code == 402
+    gate.assert_called_once()
+    assert gate.call_args.kwargs["invitation"].id == pending.id
+    assert gate.call_args.kwargs["additional_seats"] == 0
+    assert gate.call_args.kwargs["include_details"] is False
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_reviewed_member_claim_skips_only_one_capacity_check(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    restore: bool,
+) -> None:
+    """Both direct routes consume one reviewed claim before committing."""
+    from preloop.models.crud import capacity
+
+    user = crud_user.create(
+        db_session,
+        obj_in={
+            "username": "inactive",
+            "email": "inactive@example.com",
+            "account_id": test_user.account_id,
+            "is_active": False,
+            "hashed_password": "test",
+            "user_source": "local",
+        },
+    )
+    gate = MagicMock(return_value={"actor": str(test_user.id)})
+    authorizer = MagicMock()
+    monkeypatch.setitem(
+        get_plugin_manager()._services, "multiuser_invitation_gate", gate
+    )
+    monkeypatch.setattr(capacity, "_authorizer", authorizer)
+    with patch.object(multiuser, "sync_subscription_quantity"):
+        if restore:
+            response = client.patch(
+                f"/api/v1/users/{user.id}",
+                json={"is_active": True, "seat_confirmation": "approved"},
+            )
+        else:
+            response = client.post(
+                "/api/v1/users",
+                json={
+                    "email": EMAIL,
+                    "username": "recipient",
+                    "password": "SecureP@ssw0rd123",
+                    "seat_confirmation": "approved",
+                },
+            )
+    assert response.status_code == (200 if restore else 201), response.text
+    gate.assert_called_once()
+    assert gate.call_args.kwargs["inviter"].id == test_user.id
+    assert gate.call_args.kwargs["seat_confirmation"] == "approved"
+    assert gate.call_args.kwargs["membership_subject"] == (
+        f"reactivate:{user.id}" if restore else f"create:{EMAIL}"
+    )
+    authorizer.assert_not_called()
+    capacity.authorize_capacity(db_session, str(test_user.account_id), "users")
+    authorizer.assert_called_once()

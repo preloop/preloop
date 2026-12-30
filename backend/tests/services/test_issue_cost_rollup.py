@@ -9,6 +9,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Optional
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import select
@@ -541,9 +542,31 @@ def test_review_comment_without_approval_is_not_an_approval(world: World) -> Non
     assert world.rollup().approved_at is None
 
 
-def test_gitlab_approval_without_time_uses_arrival(db_session: Session) -> None:
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "expected"),
+    [
+        ("open", "merge_request_opened"),
+        ("update", "merge_request_updated"),
+        ("merge", "merge_request_merged"),
+        ("approval", "merge_request_approval"),
+        ("unapproval", "merge_request_unapproval"),
+        ("approved", "merge_request_approved"),
+        ("unapproved", "merge_request_unapproved"),
+    ],
+)
+async def test_gitlab_mr_dispatch_and_timing(
+    db_session: Session, action: str, expected: str
+) -> None:
+    """Only an open starts review and only full approval stamps arrival."""
+    from preloop.services.flow_feedback import FEEDBACK_TYPES
+    from preloop.services.flow_trigger_service import FlowTriggerService
+    from preloop.sync.event_normalizer import normalize_event_type
+
     world = World(db_session, name="gitlab")
     world.tracker.tracker_type = "gitlab"
+    world.review.trigger_event_source = str(world.tracker.id)
+    world.review.trigger_event_types = ["merge_request_opened"]
     db_session.commit()
     mr_url = "https://gitlab.example.com/group/app/-/merge_requests/3"
     details = {
@@ -559,24 +582,31 @@ def test_gitlab_approval_without_time_uses_arrival(db_session: Session) -> None:
     }
     world.run(world.implement, details, start=T0, result={"pr_url": mr_url})
     arrival = T0 + timedelta(hours=3)
-    world.webhook(
-        {
-            "source": "gitlab",
-            "tracker_id": str(world.tracker.id),
-            "account_id": str(world.account.id),
-            "type": "merge_request_approved",
-            "payload": {
-                "object_kind": "merge_request",
-                "project": {"path_with_namespace": "group/app"},
-                "object_attributes": {"iid": 3, "url": mr_url},
-            },
-        },
-        now=arrival,
-    )
+    payload = {
+        "object_kind": "merge_request",
+        "project": {"id": 42, "path_with_namespace": "group/app"},
+        "object_attributes": {"iid": 3, "url": mr_url, "action": action},
+    }
+    event_type = normalize_event_type("gitlab", "Merge Request Hook", payload)
+    event = {**details, "type": event_type, "payload": payload}
+    service = FlowTriggerService(db_session)
+    with (
+        patch(
+            "preloop.services.flow_trigger_service.get_nats_client",
+            new_callable=AsyncMock,
+        ),
+        patch.object(service, "_start_flow_execution", return_value=None) as start,
+    ):
+        await service.process_event(event)
+    assert start.await_count == int(action == "open")
+    assert event_type == expected
+    assert (event_type in FEEDBACK_TYPES) == (action in {"update", "merge"})
+    world.webhook(event, now=arrival)
     rows = world.rollups()
     assert len(rows) == 1
     assert rows[0].issue_key == "group/app#8"
-    assert rows[0].approved_at == arrival
+    assert rows[0].approved_at == (arrival if action == "approved" else None)
+    assert rows[0].merged_at == (arrival if action == "merge" else None)
 
 
 def test_replay_does_not_change_sums(world: World) -> None:

@@ -616,7 +616,10 @@ class FlowExecutionResponse(
             "comparison that failed. It can stay set when a later attempt "
             "fails for another reason while that read-back is still owed, "
             "and is null once the publication is posted or no read-back has "
-            "failed. Null without the opt-in."
+            "failed. review is incomplete when the reviewer reported that it "
+            "could not finish and what it found was posted as a comment "
+            "marked as incomplete: not a review, so status is not posted. "
+            "Null without the opt-in."
         ),
     )
 

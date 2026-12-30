@@ -1606,13 +1606,7 @@ class Settings(BaseSettings):
         description="Maximum wall-clock time to wait for one flow execution before failing it",
     )
     approval_default_window_seconds: int = Field(
-        300,
-        description=(
-            "How long a human has to decide an approval when nothing more "
-            "specific applies. Interactive tool calls keep the historical 5 "
-            "minutes; a flow that needs a compliance timescale sets "
-            "approval_window_seconds on the flow instead of moving this."
-        ),
+        86400, description="Default approval window when the account inherits."
     )
     approval_timeout_auto_approve_min_seconds: int = Field(
         120, ge=60, description="Minimum window for a route that approves at timeout"
@@ -2325,7 +2319,7 @@ class Settings(BaseSettings):
                 os.getenv("FLOW_EXECUTION_MAX_WAIT_SECONDS", "3600")
             ),
             approval_default_window_seconds=int(
-                os.getenv("APPROVAL_DEFAULT_WINDOW_SECONDS", "300")
+                os.getenv("APPROVAL_DEFAULT_WINDOW_SECONDS", "86400")
             ),
             approval_timeout_auto_approve_min_seconds=int(
                 os.getenv("APPROVAL_TIMEOUT_AUTO_APPROVE_MIN_SECONDS", "120")

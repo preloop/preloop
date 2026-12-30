@@ -136,7 +136,6 @@ async def settle_commit_statuses(limit: int = BATCH_SIZE) -> dict[str, int]:
                 before = _attempts(execution)
                 await orchestrator.settle_commit_status(
                     str(execution.status),
-                    error_message=execution.error_message,
                     result=execution.result
                     if isinstance(execution.result, dict)
                     else None,

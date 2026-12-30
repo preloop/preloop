@@ -1,5 +1,7 @@
 """Transient MCP and checkout inputs for host-exec leases."""
 
+import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -167,6 +169,28 @@ async def test_hydrate_mints_mcp_token_only_for_flows_with_tools(monkeypatch):
     assert "host_exec_mcp" not in job
     assert mint.call_args.kwargs["execution_id"] == execution.id
     assert mint.call_args.kwargs["runtime_session_id"] == session.id
+
+
+@pytest.mark.asyncio
+async def test_waiting_for_the_account_lock_does_not_stop_the_event_loop(monkeypatch):
+    """Minting waits for a row lock; the pod must keep answering its probes."""
+    flow, execution, _, mint = _patch_rows(
+        monkeypatch, tools=[{"name": "get_pull_request"}]
+    )
+    released = threading.Event()
+
+    def wait_for_lock(*args, **kwargs):
+        # On the loop thread nothing could set the event, so this times out.
+        assert released.wait(5), "the event loop stopped while minting"
+        return "flow-mcp-token", uuid4()
+
+    mint.side_effect = wait_for_lock
+    delivery = asyncio.create_task(
+        hydrate_host_exec_job(MagicMock(), _host_job(execution.id))
+    )
+    await asyncio.sleep(0)
+    released.set()
+    assert (await delivery)["host_exec_mcp"] == {"token": "flow-mcp-token"}
 
 
 @pytest.mark.asyncio

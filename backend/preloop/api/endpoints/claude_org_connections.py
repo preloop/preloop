@@ -501,7 +501,13 @@ def invite_claude_org_seat(
     from preloop.services.claude_seat_invitations import invite_seat
 
     connection = _get_owned(db, current_user.account_id, connection_id)
-    return invite_seat(db, connection, payload.email, actor=current_user)
+    return invite_seat(
+        db,
+        connection,
+        payload.email,
+        actor=current_user,
+        seat_confirmation=payload.seat_confirmation,
+    )
 
 
 @router.get(

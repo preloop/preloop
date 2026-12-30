@@ -181,8 +181,8 @@ async def test_no_rule_still_allows_without_parking() -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_that_cannot_park_is_denied_not_held() -> None:
-    """An unattended hook is never held; an unparkable pending call denies."""
+async def test_run_that_cannot_park_reports_pending() -> None:
+    """An unattended hook returns without settling the open approval."""
     with _Patched(rule=REQUIRE) as env:
         env.park.return_value = False
         req = MagicMock(status="pending", approver_comment=None)
@@ -193,7 +193,8 @@ async def test_run_that_cannot_park_is_denied_not_held() -> None:
             decision, _reason, request_id, _ = await request_agent_permission(
                 **_kwargs(env.account_id, uuid.uuid4())
             )
-    assert decision == "deny"
+    assert decision == "pending"
+    assert "get_approval_status" in _reason
     assert request_id == str(env.approval.id)
 
 
@@ -408,6 +409,12 @@ def test_native_grant_is_consumed_exactly_once(db_session, test_user) -> None:
         marker_key=native_flow_park.NATIVE_PARK_MARKER,
         execution_id="resumed",
         commit=False,
+    )
+    assert not crud_approval_request.consume_native_grant(
+        db_session,
+        fingerprint=fingerprint,
+        rule_context={"rule_id": "changed"},
+        **kwargs,
     )
     assert not crud_approval_request.consume_native_grant(
         db_session, fingerprint="other", **kwargs

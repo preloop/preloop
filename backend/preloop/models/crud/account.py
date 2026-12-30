@@ -88,7 +88,9 @@ class CRUDAccount(CRUDBase[Account]):
             db.refresh(account)
         return account
 
-    def update(self, db: Session, *, db_obj: Account, obj_in: Any) -> Account:
+    def update(
+        self, db: Session, *, db_obj: Account, obj_in: Any, commit: bool = True
+    ) -> Account:
         """Update account and its last_updated timestamp."""
         if isinstance(obj_in, dict):
             update_data = obj_in
@@ -96,9 +98,9 @@ class CRUDAccount(CRUDBase[Account]):
             update_data = obj_in.model_dump(exclude_unset=True)
 
         # Update last_updated field
-        update_data["last_updated"] = datetime.now(timezone.utc)
+        update_data["last_updated"] = datetime.now(timezone.utc).replace(tzinfo=None)
 
-        return super().update(db=db, db_obj=db_obj, obj_in=update_data)
+        return super().update(db=db, db_obj=db_obj, obj_in=update_data, commit=commit)
 
     def ids_with_meta_key(
         self, db: Session, *, key: str, active_only: bool = False

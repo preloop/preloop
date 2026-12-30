@@ -531,6 +531,11 @@ and Preloop posts only the error status, never a passing verdict. Add
 bound to the commit it describes. See
 [Result binding and repository inspection](restricted-ci.md#result-binding-and-repository-inspection).
 
+A reviewer that cannot finish answers with verdict `error`. The commit status
+stays an error, and Preloop posts what the reviewer found as a comment that
+says it is incomplete and does not count as a review. See
+[Incomplete reviews](restricted-ci.md#incomplete-reviews).
+
 ## Estimating and checking review cost
 
 During setup, select a model to see an estimate per review and the run's

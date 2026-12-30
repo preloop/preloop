@@ -504,7 +504,12 @@ export class BillingPlanComparison extends LitElement {
     const hosted = priced
       ? `${this.feature(plan, 'hosted_models_monthly_limit_usd')} for built-in models`
       : null;
-    const parts = [seats, hosted].filter((part) => part !== null);
+    const parts = [
+      plan?.seat_addon
+        ? `${seats} included, up to ${plan.seat_addon.max_users} with paid seats`
+        : seats,
+      hosted,
+    ].filter((part) => part !== null);
     return parts.length
       ? `${parts.join(', ')}.`
       : 'Your included limits are shown when you compare plans.';
@@ -1076,6 +1081,23 @@ export class BillingPlanComparison extends LitElement {
                   <td>${this.feature(target, key)}</td>
                 </tr>`
             )}
+            ${
+              current?.seat_addon || target?.seat_addon
+                ? html`<tr>
+                    <th scope="row">Extra people</th>
+                    ${[current, target].map(
+                      (plan) =>
+                        html`<td>
+                          ${
+                            plan?.seat_addon
+                              ? `${formatCurrencyCents(plan.seat_addon.price_per_user_monthly * 100, 'USD')}/month or ${formatCurrencyCents(plan.seat_addon.price_per_user_annually * 100, 'USD')}/year each, up to ${plan.seat_addon.max_users} total`
+                              : 'Not available'
+                          }
+                        </td>`
+                    )}
+                  </tr>`
+                : nothing
+            }
             ${capabilities.map(
               (key) =>
                 html`<tr>

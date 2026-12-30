@@ -76,6 +76,10 @@ class CRUDDiscoveredExtension:
         context must be complete to remove an absent row from that profile/app.
         """
         crud_expected_device.lock_account(db, account_id=account_id)
+        from . import discovery_rule
+        from .notification_delivery import publish
+
+        legacy = discovery_rule.get(db, account_id) is None
         received = now or datetime.now(UTC)
         model = models.DiscoveredExtension
         contexts: dict[tuple[str, str], list[Any]] = defaultdict(list)
@@ -145,6 +149,32 @@ class CRUDDiscoveredExtension:
                     )
                     seen.add(key)
                     row = existing.get(key)
+                    if legacy and (
+                        row is None or row.content_hash != extension.content_hash
+                    ):
+                        # A second device seeing the same version is not a new review.
+                        known = select(model.id).where(
+                            model.account_id == account_id,
+                            model.agent_kind == agent_kind,
+                        )
+                        if not db.scalar(known.limit(1)):
+                            publish(
+                                db, account_id, f"agent:{agent_kind}", "agent_review"
+                            )
+                        if not db.scalar(
+                            known.where(
+                                model.extension_kind == extension.kind,
+                                model.extension_id == extension.id,
+                                model.content_hash == extension.content_hash,
+                            ).limit(1)
+                        ):
+                            publish(
+                                db,
+                                account_id,
+                                f"discovery:{agent_kind}:{extension.kind}:{extension.id}",
+                                "review",
+                                phase=extension.content_hash or "unknown",
+                            )
                     if row is None:
                         row = model(
                             account_id=account_id,

@@ -49,7 +49,8 @@ legacy invitation metadata likewise does not advertise commercial role grants.
 Team membership labels remain descriptive and grant no account privileges.
 
 `preloop.services.multiuser` resolves optional services through PluginManager:
-`multiuser_seat_gate`, `multiuser_billing_service`, `multiuser_membership` and
+`multiuser_seat_gate`, `multiuser_invitation_gate`, `multiuser_billing_service`,
+`multiuser_membership` and
 `multiuser_access_control`. The last implements the `AccessControl` protocol
 (`validate_invitation_roles`, `apply_invitation_roles`,
 `ensure_can_remove_member`). Moved controllers import no proprietary packages.
@@ -60,6 +61,22 @@ and all access control: roles and role assignment (`/users/{id}/roles`,
 on the core endpoints. They register only their additional routes, never a
 second copy of a core route. Invitation context includes the invitee email so
 the overlay can recognize an existing seat across its account tree.
+
+The optional `multiuser_invitation_gate` receives the authenticated `inviter`,
+the address and any `seat_confirmation` returned after reviewing the quoted
+cost. The policy checks billing authority and current terms while holding
+the account lock. It returns approved terms only for a paid claim. A client
+receiving HTTP 402 with `seat_confirmation_required` must present the cost
+and wait for explicit approval before retrying. Core stores the returned
+terms as a completed `seat_consent` billing operation keyed by account and
+`invitation:<id>` in the same transaction as the invitation. Redemption passes
+the locked `invitation` and zero additional reservations to the policy so it
+can verify the receipt before activating a member.
+
+Direct creation and reactivation use `membership_subject` to bind a quote
+to the action and person. An approved claim covers one membership write in
+that transaction. Automated provisioning has no implicit billing authority.
+Without the review service, core continues to consult `multiuser_seat_gate`.
 
 Preloop Cloud and Preloop Enterprise also retain resource rules and sharing,
 team budgets, subaccount hierarchy, pooled billing, SSO/SAML/SCIM, fleet
@@ -275,8 +292,15 @@ configuration. Without the feature it offers the existing upgrade action.
 Submitted client secrets and signing keys are cleared immediately and never
 repopulated from configuration reads; SCIM tokens appear once until dismissed.
 
-Email-first login is enabled only when the feature is advertised. Discovery
-can offer a local SSO start URL or return the user to existing sign-in methods.
+When `GET /api/v1/features` advertises `sso_login`, self-hosted login makes an
+anonymous, uncached `GET /api/v1/auth/sso/google` request. The server selects
+the single eligible Google Workspace connection. The client accepts only a
+relative `/api/v1/auth/sso/<uuid>/start` path without a query or fragment and
+loads it as a document on user activation. A null or invalid route, a failed
+request or a five-second timeout falls back to email discovery. Other editions
+skip this lookup. Discovery can offer a local SSO start URL or return the user
+to existing sign-in methods.
+
 Provider callback/metadata URLs and test-sign-in availability come from the
 server. Enforcement controls require a current configuration test completed by the signed-in administrator within 24 hours, a verified
 domain and an enabled connection; missing support is explained in the UI.

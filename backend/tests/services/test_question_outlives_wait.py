@@ -68,7 +68,8 @@ async def asked(
             )
         db.commit()
     update = AsyncMock()
-    monkeypatch.setattr(ApprovalService, "send_notifications", AsyncMock())
+    notify = AsyncMock()
+    monkeypatch.setattr(ApprovalService, "send_notifications", notify)
     monkeypatch.setattr(ApprovalService, "_broadcast_pending", AsyncMock())
     monkeypatch.setattr(ApprovalService, "_broadcast_approval_update", update)
     real_sleep = asyncio.sleep
@@ -83,6 +84,7 @@ async def asked(
             "workflow_id": workflow_id,
             "agents": agents,
             "update": update,
+            "notify": notify,
             "sleep": real_sleep,
         }
     finally:
@@ -235,9 +237,10 @@ async def test_a_caller_that_disconnects_is_owed_the_answer(
     try:
         for _ in range(200):
             await asked["sleep"](0.05)
-            if requests(approval_db_engine, asked):
+            rows = requests(approval_db_engine, asked)
+            if rows and rows[0].item_kind:
                 break
-        await asked["sleep"](0.2)
+        await asked["sleep"](0)
     finally:
         call.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -254,19 +257,21 @@ async def test_a_caller_that_disconnects_is_owed_the_answer(
     assert not human_items.answer_is_owed(row), "a waiting caller reads it itself"
 
 
-async def test_another_tool_still_expires_with_its_wait(
+async def test_request_approval_joins_after_wait(
     approval_db_engine: Engine, asked: dict[str, Any]
 ) -> None:
-    """Only a question outlives the wait; an approval is over when it is."""
-    approved, said = await ask(
-        asked, tool_name="create_issue", arguments={"title": "Example"}
-    )
+    """Both asking tools stay actionable after a brief wait."""
+    fields = {"tool_name": "request_approval", "arguments": {"action": "Example"}}
+    approved, said = await ask(asked, **fields)
+    _, again = await ask(asked, **fields)
     assert approved is False
     [row] = requests(approval_db_engine, asked)
-    assert row.status == "expired"
-    assert "wait_ended_at" not in (row.rule_context or {})
-    assert "question_open" not in str(said)
-    assert row.expires_at - row.requested_at < timedelta(hours=1)
+    assert row.status == "pending"
+    assert json.loads(again)["request_id"] == str(row.id)
+    assert "continue with other work" in json.loads(said)["message"].lower()
+    assert abs(row.expires_at - row.requested_at - timedelta(days=7)) < timedelta(
+        seconds=2
+    )
 
 
 async def test_flow_runs_and_filed_items_keep_their_own_rules() -> None:
@@ -293,7 +298,7 @@ async def test_flow_runs_and_filed_items_keep_their_own_rules() -> None:
     assert digest() is not None
     assert digest(in_flow) is None
     assert digest(filed=True) is None
-    assert digest(tool_name="request_approval") is None
+    assert digest(tool_name="request_approval") != digest()
     assert digest(tool_source="mcp") is None
     # The wait is not part of the question; its words are.
     assert digest(arguments={**QUESTION, "timeout_seconds": 60}) == digest()
@@ -339,3 +344,45 @@ async def test_a_question_asked_again_by_another_session_becomes_that_sessions(
     [row] = requests(approval_db_engine, asked)
     assert (row.rule_context or {})["asked_count"] == 3
     assert row.runtime_session_id == second
+
+
+async def test_concurrent_repeats_send_one_notification(
+    approval_db_engine: Engine, asked: dict[str, Any]
+) -> None:
+    """Race the initial lookup and creation for the same agent."""
+    results = await asyncio.gather(ask(asked), ask(asked))
+    [row] = requests(approval_db_engine, asked)
+    assert {json.loads(result)["request_id"] for _, result in results} == {str(row.id)}
+    assert asked["notify"].await_count == 1
+
+
+async def test_short_agent_wait_does_not_enable_approval_on_silence(
+    approval_db_engine: Engine, asked: dict[str, Any]
+) -> None:
+    """Lengthening a request must preserve the original fail-closed result."""
+    with Session(approval_db_engine) as db:
+        route = db.get(models.ApprovalWorkflow, asked["workflow_id"])
+        assert route
+        route.timeout_decision = "approve"
+        db.commit()
+    await ask(asked, tool_name="request_approval", arguments={"action": "Example"})
+    [row] = requests(approval_db_engine, asked)
+    assert row.timeout_decision == "decline"
+    assert row.status == "pending"
+
+
+async def test_async_questions_owe_the_answer_on_the_next_turn(
+    approval_db_engine: Engine, asked: dict[str, Any]
+) -> None:
+    """An async route has no inline reader, including after a repeat."""
+    with Session(approval_db_engine) as db:
+        route = db.get(models.ApprovalWorkflow, asked["workflow_id"])
+        assert route
+        route.async_approval_enabled = True
+        db.commit()
+    for _ in range(2):
+        _, said = await ask(asked)
+        assert json.loads(said)["status"] == "pending_approval"
+        [row] = requests(approval_db_engine, asked)
+        assert row.rule_context and row.rule_context.get("wait_ended_at")
+    assert asked["notify"].await_count == 1

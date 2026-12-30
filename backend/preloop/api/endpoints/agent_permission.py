@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Header, HTTPException, Response, status
+from fastapi import APIRouter, Header, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
@@ -766,6 +766,12 @@ class AgentPermissionRepository(BaseModel):
 class AgentPermissionCheckRequest(BaseModel):
     """A native tool-call permission check from an onboarded agent."""
 
+    hook_wait_seconds: int | None = Field(
+        None,
+        ge=1,
+        le=86400,
+        description="Remaining native hook wait, excluding HTTP headroom. Does not set the answer deadline.",
+    )
     tool_name: str = Field(..., description="Native tool name, e.g. 'Bash'")
     tool_origin: Optional[Literal["native", "mcp"]] = Field(
         None, description="Tool origin observed by the harness hook."
@@ -834,7 +840,7 @@ class AgentPermissionCheckRequest(BaseModel):
         None,
         description=(
             "Id the hook proposes for an approval this call may create, so it "
-            "can expire that approval through POST /approvals/{id}/expire when "
+            "can end its wait through POST /approvals/{id}/expire when "
             "its own deadline passes. Ignored when the id is taken."
         ),
     )
@@ -1065,6 +1071,7 @@ def _audit_permission_denial(
 async def agent_permission_check(
     payload: AgentPermissionCheckRequest,
     authorization: Optional[str] = Header(None),
+    request: Request = None,  # type: ignore[assignment]
 ) -> AgentPermissionCheckResponse:
     """Decide whether an onboarded agent's native tool call may proceed."""
     from preloop.services.denial_audit import reason_for_detail
@@ -1075,7 +1082,7 @@ async def agent_permission_check(
         else ""
     )
     try:
-        result = await _agent_permission_check(payload, authorization)
+        result = await _agent_permission_check(payload, authorization, request)
     except PermissionConfigTimeoutError:
         logger.warning("Permission check tool configuration lookup timed out")
         raise HTTPException(
@@ -1318,7 +1325,9 @@ def _self_answer_denial(
 
 
 async def _agent_permission_check(
-    payload: AgentPermissionCheckRequest, authorization: Optional[str]
+    payload: AgentPermissionCheckRequest,
+    authorization: Optional[str],
+    request: Request | None = None,
 ) -> AgentPermissionCheckResponse:
     """Authenticate and evaluate a native call; the public wrapper audits refusals."""
     if not authorization or not authorization.lower().startswith("bearer "):
@@ -1553,6 +1562,8 @@ async def _agent_permission_check(
         flow_id=identity.flow_id,
         flow_policy_label=flow_policy_label,
         approval_request_id=payload.approval_request_id,
+        hook_wait_seconds=payload.hook_wait_seconds,
+        disconnected=request.is_disconnected if request is not None else None,
         flow_execution_id=identity.flow_execution_id,
         call_id=call_id,
         accepts_prompt_answers=payload.accepts_prompt_answers,
@@ -1587,8 +1598,9 @@ async def _agent_permission_check(
         elif updated_input is not None:
             reason = changes_note or reason
             payload = payload.model_copy(update={"tool_input": updated_input})
+    pending = decision == "pending"
     parked = decision == "park"
-    if parked:
+    if parked or pending:
         decision = "deny"
     # No approval workflow exists: the host agent's own prompt decides.
     released = decision == "release"
@@ -1663,7 +1675,7 @@ async def _agent_permission_check(
             )
         )
     outcome, decided_by = None, None
-    if request_id and not parked:
+    if request_id and not parked and not pending:
         outcome, decided_by = await run_db_off_loop(
             lambda: _native_approval_details(identity, request_id)
         )
@@ -1673,7 +1685,7 @@ async def _agent_permission_check(
             or (outcome.status == "expired") != timed_out
         ):
             outcome, decided_by = None, None
-    reason_code = None
+    reason_code = "approval_pending" if pending else None
     if released and reason == CLAUDE_CODE_PROMPTS_RELEASE_REASON:
         reason_code = "claude_code_prompts_terminal"
     elif released and reason == CLAUDE_CODE_PROMPTS_OLD_CLI_REASON:
@@ -1885,12 +1897,12 @@ async def expire_approval_by_hook(
     payload: ApprovalExpireRequest,
     authorization: Optional[str] = Header(None),
 ) -> ApprovalExpireResponse:
-    """Expire an approval whose permission hook stopped waiting.
+    """Release a permission hook while leaving the approval open.
 
     The hook proposes the approval id on permission-check, so it can name the
     request even while that call is still held. Only the agent (or key) that
-    raised the approval may expire it. A pending request becomes ``expired``
-    and is broadcast, so no surface keeps offering Approve or Deny.
+    raised the approval may report the end of its wait. The returned status
+    stays pending until the person decides or their own deadline passes.
     """
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(
@@ -1918,8 +1930,11 @@ async def expire_approval_by_hook(
         updated = await service.expire_request(
             approval_id, reason=payload.reason, detail=detail
         )
-        # Read while the session is open: a decision that landed first leaves
-        # the row expired, and nothing can load it afterwards.
+        # A retry and a hook reporting its deadline can observe the same
+        # approval. Only one can take the native grant.
+        from preloop.services import session_grant
+
+        session_call = session_grant.is_session_call(updated)
         comment = agent_visible_comment(updated) if updated is not None else None
         final_status = updated.status if updated is not None else None
     if final_status is None:
@@ -1931,6 +1946,20 @@ async def expire_approval_by_hook(
         lambda: _native_approval_details(identity, str(approval_id))
     )
     updated_input, changes_note = None, None
+    if (
+        final_status == "approved"
+        and session_call
+        and not await run_db_off_loop(
+            lambda: session_grant.taken_by_waiting_call(
+                account_id=identity.account_id, request_id=approval_id
+            )
+        )
+    ):
+        final_status, comment, outcome = (
+            "cancelled",
+            "Approval already used or unavailable.",
+            None,
+        )
     if final_status == "approved":
         refusal, updated_input, changes_note = await _changed_call(
             identity,

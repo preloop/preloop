@@ -21,7 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from preloop.utils.approval_origin import is_own_tool
+from preloop.utils.approval_origin import hook_recorded_tool_origin, is_own_tool
 
 from .account import Account
 from .tool_configuration import ApprovalWorkflow, ToolConfiguration
@@ -609,8 +609,13 @@ class ApprovalRequest(Base):
 
     @property
     def execution_notice(self) -> Optional[str]:
-        """Describe what a human decision can do for this MCP caller."""
+        """Describe how the caller can act on a human decision."""
         context = self.rule_context or {}
+        if context.get("connection_note_review") is True:
+            if self.status == "pending":
+                return "Approval applies the note even if the agent disconnects."
+            if self.status == "approved" and self.tool_result:
+                return self.tool_result.get("_error") or self.tool_result.get("message")
         if context.get("caller_stopped_at"):
             if self.status == "approved":
                 return "Approved, not executed: agent stopped."
@@ -622,7 +627,25 @@ class ApprovalRequest(Base):
                     "Approving or denying only records your decision; if the "
                     "agent tries the call again, it asks for a new approval."
                 )
+        if context.get("wait_ended_at") and self.status in ("pending", "approved"):
+            if self.asks_question:
+                return (
+                    "The agent has stopped waiting. It can collect your answer "
+                    "when it asks again."
+                )
+            if hook_recorded_tool_origin(self.tool_args) and self.tool_result is None:
+                if (self.tool_args or {}).get("_permission_prompt_consumed"):
+                    return None
+                return (
+                    "The agent has stopped waiting. Approval alone does not run "
+                    "the call. The agent must ask again in the same session."
+                )
         if self.awaiting_poll:
+            if self.status == "pending" and context.get("handed_off_at"):
+                return (
+                    "The agent has stopped waiting. If you approve, the call "
+                    "runs when the agent asks again."
+                )
             if self.status == "pending" and context.get("caller_left_at"):
                 return (
                     "The caller disconnected. If you approve, the call runs when "

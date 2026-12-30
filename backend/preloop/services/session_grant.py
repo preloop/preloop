@@ -130,6 +130,8 @@ def spend_in(
     runtime_session_id: Any,
     tool_name: str,
     tool_input: Optional[Dict[str, Any]],
+    rule_context: dict[str, Any] | None = None,
+    workflow_id: Any = None,
     commit: bool = True,
 ) -> Optional[str]:
     """Spend a late approval for exactly this call of this session, once.
@@ -141,6 +143,8 @@ def spend_in(
         runtime_session_id: Session that makes the call.
         tool_name: Native tool name.
         tool_input: Tool arguments as the hook sent them.
+        rule_context: Evaluated policy for the new call.
+        workflow_id: Explicit route required by the rule.
         commit: Commit the update.
 
     Returns:
@@ -164,6 +168,8 @@ def spend_in(
         marker_key=SESSION_GRANT_MARKER,
         fingerprint=fingerprint,
         max_age_seconds=GRANT_SECONDS,
+        rule_context=rule_context,
+        workflow_id=workflow_id,
     ):
         if crud_approval_request.consume_native_grant(
             db,
@@ -172,6 +178,8 @@ def spend_in(
             marker_key=SESSION_GRANT_MARKER,
             fingerprint=fingerprint,
             execution_id=f"session:{runtime_session_id}",
+            rule_context=rule_context,
+            workflow_id=workflow_id,
             commit=commit,
         ):
             return str(request_id)
@@ -185,6 +193,8 @@ def spend(
     runtime_session_id: Any,
     tool_name: str,
     tool_input: Optional[Dict[str, Any]],
+    rule_context: dict[str, Any] | None = None,
+    workflow_id: Any = None,
 ) -> Optional[str]:
     """Spend a late approval in a session of its own, and audit it.
 
@@ -194,6 +204,8 @@ def spend(
         runtime_session_id: Session that makes the call.
         tool_name: Native tool name.
         tool_input: Tool arguments as the hook sent them.
+        rule_context: Evaluated policy for the new call.
+        workflow_id: Explicit route required by the rule.
 
     Returns:
         The approval request id spent, or None.
@@ -208,13 +220,15 @@ def spend(
             runtime_session_id=runtime_session_id,
             tool_name=tool_name,
             tool_input=tool_input,
+            rule_context=rule_context,
+            workflow_id=workflow_id,
         )
     if spent:
         _audit(account_id, spent, tool_name, runtime_session_id)
     return spent
 
 
-def taken_by_waiting_call(*, account_id: Any, request_id: Any) -> None:
+def taken_by_waiting_call(*, account_id: Any, request_id: Any) -> bool:
     """Record that the hook that waited took the approval. Never raises.
 
     Args:
@@ -226,14 +240,15 @@ def taken_by_waiting_call(*, account_id: Any, request_id: Any) -> None:
 
     try:
         with get_session_factory()() as db:
-            crud_approval_request.mark_used_by_waiting_call(
+            return crud_approval_request.mark_used_by_waiting_call(
                 db,
                 request_id=uuid.UUID(str(request_id)),
                 account_id=uuid.UUID(str(account_id)),
                 marker_key=SESSION_GRANT_MARKER,
             )
-    except Exception:  # noqa: BLE001 - the decision itself already stands
+    except Exception:  # noqa: BLE001 - an uncertain claim cannot allow the call
         logger.error("Could not record the use of approval %s", request_id)
+        return False
 
 
 def _audit(account_id: Any, request_id: Any, tool_name: str, session_id: Any) -> None:
