@@ -2225,7 +2225,8 @@ class ApprovalService:
             user_id is None or self.note_voter != (approval_request.id, user_id)
         ):
             raise HTTPException(
-                403, "Review the full note in your signed-in console session."
+                403,
+                "Review this note in linked chat or a signed-in console session.",
             )
         owner_consent = await self._require_consent_owner(approval_request, user_id)
         if approving:
@@ -2798,6 +2799,14 @@ class ApprovalService:
                 raise ValueError("Missing authenticated voter")
             seal_votes(approval_request, self.plan_voter[2])
         if resolves:
+            if (approval_request.rule_context or {}).get(
+                "connection_note_review"
+            ) is True:
+                from preloop.services.connection_note_tools import apply_approved_note
+
+                approval_request.tool_result = await apply_approved_note(
+                    self.db, approval_request
+                )
             # Quorum met - resolve as approved
             update = ApprovalRequestUpdate(
                 **self._item_decision_fields(approval_request, channel),
@@ -4249,7 +4258,7 @@ class ApprovalService:
         if note_review and uses_external_link(approval_workflow):
             from fastapi import HTTPException
 
-            raise HTTPException(403, "Note changes require a console approval route.")
+            raise HTTPException(403, "Note changes require a route to a tool manager.")
         stamps = dict(server_args or {})
         stamps.pop(EXTERNAL_GRANT_MARKER, None)
         if external_grant is not None:

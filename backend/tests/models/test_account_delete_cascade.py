@@ -58,6 +58,14 @@ OVERRIDES: dict[str, Callable[[Connection, dict[str, dict]], dict[str, Any]]] = 
         "threshold": 50,
     },
     "access_rule": lambda conn, seeded: {"actions": ["tool:call"]},
+    # Exercise the runner foreign key with a valid local server shape.
+    "mcp_server": lambda conn, seeded: {
+        "transport": "runner",
+        "url": "",
+        "auth_type": "none",
+        "connection_mode": "shared",
+        "runner_generation": "a" * 64,
+    },
     "runner_share_grant": lambda conn, seeded: {"scopes": ["flows"]},
     "entitlement_enforcement_setting": lambda conn, seeded: {
         "scope": str(seeded["account"]["id"])

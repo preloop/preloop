@@ -1740,6 +1740,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The Pi harness install resolves `minimatch` 11.0.31 instead of 11.0.10.
+  11.0.25 fixes GHSA-p9q2-3w37-w9wr (Dependabot #674): compiling a glob
+  could take superlinear CPU in `mergeRows`. The override also pins
+  `brace-expansion` 5.1.6, which 11.0.31 requires.
+
 - **Approval route credentials are write-only.** Webhook URLs, tokens and other
   credentials in `channel_configs` and `approval_config` are shown as
   `••••••••` in the API, the console, policy exports and the CLI. An update that

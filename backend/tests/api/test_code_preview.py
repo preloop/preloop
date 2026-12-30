@@ -133,6 +133,7 @@ def _payload(tool_id: str, user: models.User, script: str = GET) -> dict[str, An
     ("script", "outcome", "methods", "complete", "rule"),
     [
         (GET, "allowed", ["GET"], True, 3),
+        (f"{GET};\nbox[action]()", "approval_required", ["GET"], False, 2),
         (
             f"await {GET}.then(r=>r.map(row=>Boolean(row.id)))",
             "approval_required",
@@ -172,6 +173,8 @@ def test_inspect_saved_rules(
     assert result["profile"] == "cloudflare"
     assert not result["redacted"]
     assert result["complete"] is complete
+    if "box[action]" in script:
+        assert result["reason"] == "computed call on line 2"
     assert [r["method"] for r in result["requests"]] == methods
     assert result["preview"]["outcome"] == outcome
     assert result["preview"]["rule"]["priority"] == rule

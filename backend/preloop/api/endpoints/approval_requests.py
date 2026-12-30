@@ -206,6 +206,17 @@ async def _bind_console_vote(
         from preloop.services.builtin_conversation import human
         from preloop.models.crud import action_plan
 
+        # Only the internal broker can mint a method- and path-bound action.
+        # Neither the user agent nor a public approval token proves a chat link.
+        if (
+            note
+            and getattr(user, "_auth_bound_channel_action", False) is True
+            and getattr(request.state, "paired_channel_action", False) is True
+            and request.state.channel_provider
+            in {"slack", "mattermost", "discord", "teams"}
+        ):
+            service.note_voter = (row.id, user.id)
+            return
         human(user, request.headers.get("authorization", ""))
         if _decision_channel(request, user) != AUTHENTICATED_DECISION_CHANNEL:
             raise HTTPException(403, "Use your signed-in console session.")

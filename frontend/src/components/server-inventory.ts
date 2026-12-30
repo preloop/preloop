@@ -56,6 +56,7 @@ import {
   pendingRuleSuggestions,
   clearRuleSuggestions,
 } from '../utils/pending-rule-suggestions';
+import { runnerSetup } from './runner-server';
 import { confirmDialog } from './confirm-dialog';
 import { changeServerStatus } from './mcp-server-form';
 import type { ConnectServer } from './connect-server';
@@ -124,16 +125,22 @@ function serverState(row: ServerSummary): string {
   if (row.status === 'error')
     return signInIssue(row) ? 'Sign-in needed' : 'Scan failed';
   if (row.status !== 'active') return 'Unknown';
+  if (row.transport === 'runner')
+    return (row.runner_online ? 'Online' : 'Offline') + ' · ' + row.runner_name;
   if (row.unreachable) return 'Unreachable';
   if (!row.last_scan_at) return 'Unverified';
   return row.connection_mode === 'per_member' ? 'Active' : 'Connected';
 }
 const signin = (row: ServerSummary): string =>
-  row.connection_mode === 'per_member'
-    ? 'Personal'
-    : row.auth_type === 'none'
-      ? 'None'
-      : 'Shared';
+  row.transport === 'runner'
+    ? row.runner_shared
+      ? 'Runner · Whole account'
+      : 'Runner · Private'
+    : row.connection_mode === 'per_member'
+      ? 'Personal'
+      : row.auth_type === 'none'
+        ? 'None'
+        : 'Shared';
 const states = [
   ['active', 'Active'],
   ['error', 'Needs attention'],
@@ -1420,9 +1427,13 @@ export class ServerInventory extends LitElement {
             ? html` ${this.canScan(row) ? html`<sl-menu-item value="scan">Scan tools</sl-menu-item>` : nothing}
               ${
                 this.canChange(row, 'edit_mcp_servers')
-                  ? html`<sl-menu-item value="edit"
-                        >${row.rest_source === 'manual' ? 'Edit operations' : row.rest_source === 'upload' ? 'Upload a newer document' : 'Edit server'}</sl-menu-item
-                      >
+                  ? html`${
+                        row.transport === 'runner'
+                          ? nothing
+                          : html`<sl-menu-item value="edit"
+                              >${row.rest_source === 'manual' ? 'Edit operations' : row.rest_source === 'upload' ? 'Upload a newer document' : 'Edit server'}</sl-menu-item
+                            >`
+                      }
                       <sl-menu-item value="toggle"
                         >${row.status === 'disabled' ? 'Enable' : 'Disable'}
                         server</sl-menu-item
@@ -2047,10 +2058,17 @@ export class ServerInventory extends LitElement {
               <div class="page-state">
                 ${
                   row
-                    ? html`${issue ? this.discoveryNotice(row) : (row.connection_mode === 'per_member' ? 'Server · ' : '') + serverState(row) + ' ·'}
-                      ${row.no_rule == null && !row.tools ? 'Tool count unknown' : row.tools + ' tools'}
-                      · Last scan ${stamp(row.last_scan_at)} ·
-                      ${row.connection_mode === 'per_member' && !row.shared && row.status !== 'disabled' ? html`Your connection · ${this.personal(row)}` : html`${row.auth_type === 'none' ? 'No' : signin(row)} sign-in`}`
+                    ? row.transport === 'runner'
+                      ? html`<runner-server
+                          .server=${row}
+                          .manage=${this.can('manage_mcp_servers')}
+                          .edit=${this.canChange(row, 'edit_mcp_servers')}
+                          @runner-changed=${this.refresh}
+                        ></runner-server>`
+                      : html`${issue ? this.discoveryNotice(row) : (row.connection_mode === 'per_member' ? 'Server · ' : '') + serverState(row) + ' ·'}
+                        ${row.no_rule == null && !row.tools ? 'Tool count unknown' : row.tools + ' tools'}
+                        · Last scan ${stamp(row.last_scan_at)} ·
+                        ${row.connection_mode === 'per_member' && !row.shared && row.status !== 'disabled' ? html`Your connection · ${this.personal(row)}` : html`${row.auth_type === 'none' ? 'No' : signin(row)} sign-in`}`
                     : this.server && !missing
                       ? html`<sl-skeleton effect="none"></sl-skeleton>`
                       : this.server
@@ -2113,6 +2131,14 @@ export class ServerInventory extends LitElement {
           </header>
           ${this.server ? this.detailTabs() : all ? nothing : tabs('Servers', this.warmSets)}
         </div>
+        ${
+          !this.server && !all && this.can('create_mcp_servers')
+            ? html`<details>
+                <summary>Use a local MCP server</summary>
+                ${runnerSetup}
+              </details>`
+            : nothing
+        }
         <slot name="connection-status"></slot>
         ${this.server && row ? this.contactNotice(row) : nothing}
         ${!this.server && !all && !this.can('create_mcp_servers') ? html`<server-asks></server-asks>` : nothing}

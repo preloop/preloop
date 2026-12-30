@@ -28,6 +28,7 @@ from preloop.services.approval_review import (
     Excerpt,
     can_receive_original,
     held_excerpt,
+    note_fields,
     pending_original,
     policy_review,
 )
@@ -88,6 +89,8 @@ def excerpt_block(excerpt: Excerpt) -> dict[str, Any]:
 
 def ordinary_call(request: models.ApprovalRequest) -> bool:
     """Keep specialized questions, external workflows and reviews unchanged."""
+    if (request.rule_context or {}).get("connection_note_review") is True:
+        return not uses_external_link(request.approval_workflow)
     question = approval_question_context(
         request.tool_name, request.tool_args or {}, request.rule_context
     )
@@ -170,6 +173,23 @@ def call_blocks(
                 piece = piece[:1450]
             blocks.append({"type": "section", "text": plain(piece)})
             text = text[len(piece) :]
+
+    if (request.rule_context or {}).get("connection_note_review") is True:
+        who = "Asked by " + (
+            requester or request.managed_agent_name or api_key_name or "an agent"
+        )
+        section(who)
+        if not full:
+            section("Summary. Open the full request to compare both notes.")
+        for label, value in note_fields(request.tool_args or {}, full=full):
+            section(f"{label}\n{value}")
+        return (
+            blocks,
+            headline,
+            who,
+            "Preloop applies the note on approval, even if the agent disconnects.",
+            True,
+        )
 
     if shorten(headline, 150) != headline:
         section(headline)
@@ -286,6 +306,7 @@ def approval_message(
     requester: str | None = None,
     pressed: str = "",
     recipient_voted: bool = False,
+    linked: bool = True,
     api_key_name: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Build bounded, non-mentioning blocks from the stored rule and votes."""
@@ -411,7 +432,12 @@ def approval_message(
         if isinstance(comment, str) and comment.strip():
             summary += f"\nReason: {comment.strip()[:500]}"
     actions = []
-    if active and context.get("connection_note_review") is not True:
+    note = context.get("connection_note_review") is True
+    if note and not linked:
+        active = False
+    if note and status == "approved" and request.execution_notice:
+        summary += " · " + request.execution_notice
+    if active:
         if question["is_question"]:
             actions = ([("answer", "Answer")] if can_answer else []) + [
                 ("decline", "Decline to answer")
@@ -420,7 +446,7 @@ def approval_message(
             actions = [("decline", "Decline")]
         else:
             actions = [("approve", "Approve"), ("decline", "Decline")]
-    buttons = [
+    buttons: list[dict[str, Any]] = [
         {
             "type": "button",
             "action_id": action,
@@ -438,7 +464,7 @@ def approval_message(
             "url": console_url(f"/console/approval/{request.id}"),
         }
     )
-    ordinary = ordinary_call(request)
+    ordinary = ordinary_call(request) and (not note or linked)
     # Said without a time: the message is not edited again after the call ran.
     on_poll = ordinary and getattr(request, "awaiting_poll", None) is True
     runs_later = "The call runs when the agent asks again."
@@ -447,7 +473,9 @@ def approval_message(
             request, api_key_name, requester
         )
         buttons[-1]["text"] = plain("Open case")
-        if active:
+        if active and note:
+            buttons[0]["action_id"] = "review"
+        elif active:
             buttons[1]["text"] = plain("Deny")
             if review:
                 buttons[0].update(action_id="review", text=plain("Review and approve"))
@@ -534,7 +562,16 @@ def approval_message(
     )
     if ordinary:
         fallback = "\n".join(
-            filter(None, [headline, who, deadline_text, buttons[-1]["url"]])
+            filter(
+                None,
+                [
+                    summary if note else "",
+                    headline,
+                    who,
+                    deadline_text,
+                    buttons[-1]["url"],
+                ],
+            )
         )
     return {
         "text": shorten(fallback, 4000),
@@ -705,6 +742,7 @@ async def deliver_approval(
         asked=payload.get("chat_recipient_context", "") if actor is not None else "",
         frozen=frozen,
         recipient_voted=recipient_voted,
+        linked=actor is not None,
         requester=slack_requester(db, request, actor),
         api_key_name=api_key.name if api_key else None,
     )
@@ -965,6 +1003,9 @@ def handle_interaction(
             else None
         )
         name = api_key.name if api_key else None
+    note = (request.rule_context or {}).get("connection_note_review") is True
+    if note and not row.payload.get("actor_id"):
+        raise ChatProviderError("Open the full request to decide.")
     if action == "review" or (action == "approve" and ordinary_call(request)):
         if not ordinary_call(request):
             raise ChatProviderError("Invalid Slack action")
@@ -985,7 +1026,7 @@ def handle_interaction(
             request, str(receipt), name, requester
         ):
             raise ChatProviderError("Invalid Slack action")
-    elif not submission and action in {"decline", "answer"}:
+    elif not submission and action in {"decline", "answer"} and not note:
         view = (
             answer_modal(str(receipt))
             if action == "answer"
@@ -1003,7 +1044,7 @@ def handle_interaction(
             view=view,
         )
         return {}
-    if submission or action == "approve":
+    if submission or action == "approve" or (note and action == "decline"):
         nonce = str(uuid4())
         decision = crud_chat.receive(
             db,

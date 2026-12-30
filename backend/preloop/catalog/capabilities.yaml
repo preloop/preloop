@@ -400,7 +400,7 @@ capabilities:
   actions: [server.connect, server.disconnect]
   destinations: [page.tools, draft.server.connect]
   docs: [architecture/mcp, guide/tools/builtin, guide/tools/external-mcp, guide/tools/rest-api,
-    guide/tools/upstream-connection-modes, guide/tools/member-connections]
+    guide/tools/runner-mcp, guide/tools/upstream-connection-modes, guide/tools/member-connections]
   areas: [mcp, mcp-servers, server-requests, tools, tool-configurations]
   parts:
   - id: own-sign-ins

@@ -103,6 +103,20 @@ def _visible(db: Session, user: models.User) -> Any:
     owned = server.account_id == user.account_id
     shared = extra_visible_ids(db, user.account_id, VISIBLE_MCP_SERVER)
     visible = or_(owned, server.id.in_(shared)) if shared else owned
+    from preloop.services.runner_mcp import personal_id
+
+    personal = personal_id(user)
+    visible = and_(
+        visible,
+        or_(
+            server.transport != "runner",
+            and_(
+                owned,
+                server.owner_user_id.is_not(None),
+                or_(server.runner_shared, server.owner_user_id == personal),
+            ),
+        ),
+    )
     if get_authorizer() is None:
         return visible
     candidates = db.scalars(
@@ -150,6 +164,9 @@ def _routes(
             s.name,
             case((pending, "error"), else_=s.status).label("status"),
             s.last_scan_at,
+            s.transport,
+            s.runner_shared,
+            s.runner_id,
             s.connection_mode,
             s.tool_prefix,
             s.auth_type,
@@ -519,6 +536,16 @@ def inventory(
         interactive = (
             user.id is not None and getattr(user, "_auth_api_key", None) is None
         )
+        from preloop.models.crud import crud_mcp_server
+        from preloop.services.runner_mcp import online
+
+        machines = crud_mcp_server.runner_machines(
+            db,
+            account_id=user.account_id,
+            server_ids=[
+                row["id"] for row in result["items"] if row["transport"] == "runner"
+            ],
+        )
         manage_own: bool | None = None
         for row in result["items"]:
             # The recorded reason may name addresses. Only the fact and its
@@ -526,6 +553,11 @@ def inventory(
             away, since = unreachable_since(row.pop("_last_error"))
             row["unreachable"] = away and row["status"] == "active"
             row["unreachable_since"] = since if row["unreachable"] else None
+            if row["transport"] == "runner":
+                machine = machines.get(row["id"])
+                row["runner_name"] = machine.name if machine else "Unavailable runner"
+                row["runner_online"] = bool(machine and online(machine))
+                row["runner_owner"] = row["_owned"]
             eligible = (
                 row.pop("_owned") is True
                 and interactive

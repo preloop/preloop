@@ -38,21 +38,6 @@ Tool-call audit metadata records `agent_owned` or `key_owned` and
 `credential_kind` of `key`. Policy exports include the header name and exclude
 caller credentials.
 
-## Reviewing a note for all agents
-
-In New and Classic, the request page shows the account-wide effect first,
-then the agent's reason and both complete notes. The reason and note are
-untrusted plain text. The comparison uses the console's line diff and
-makes hidden direction controls visible. Removed lines have a minus sign
-and inserted lines have a plus sign. Unchanged lines stay in both versions.
-An empty replacement says explicitly that it removes the note.
-
-The review belongs to one open MCP call. Slack and email link to the
-signed-in request. A vote requires a routed member with permission to
-manage tools. The call checks the note's original revision under the account
-lock before writing. A concurrent change requires a fresh review, even if
-the note has since been restored.
-
 ## Batch amounts at approval
 
 The decision shows the item count, total when safe, highest amount and a
@@ -71,3 +56,23 @@ A total requires a readable amount for every item, a single field and the
 same explicit or inherited unit. Minor units keep their field name and scale.
 For mixed fields or units, extrema refer to the raw numbers. Unreadable items
 are counted separately. Masking an unrelated memo leaves the total available.
+
+## Reviewing a note for all agents
+
+In New and Classic, the request page shows the account-wide effect first,
+then the agent's reason and both complete notes. The reason and note are
+untrusted plain text. The comparison uses the console's line diff and
+makes hidden direction controls visible. Removed lines have a minus sign
+and inserted lines have a plus sign. Unchanged lines stay in both versions.
+An empty replacement says explicitly that it removes the note.
+
+Slack opens both texts and the reason in its approval form. Decline works
+directly. Other linked chats keep their usual actions. Summaries link to the
+full request. Shared messages without identity and incoming webhooks only
+link. A vote requires a routed member who can manage tools.
+
+The server applies the proposal when the last required vote arrives, even
+after a disconnect. The account and request locks cover the revision check,
+the write, the audit and the stored result. A concurrent change requires a
+fresh review, even if the note has since been restored. The reviewer and
+agent see the same outcome.

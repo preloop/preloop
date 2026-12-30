@@ -168,10 +168,17 @@ class CRUDResourceShare:
         )
         if account is None:
             raise ShareConflictError("account not found")
-        resource = db.get(
+        resource: Any = db.get(
             RESOURCE_MODELS[definition.resource_type], definition.resource_id
         )
-        if resource is None or resource.account_id != owner:
+        if (
+            resource is None
+            or resource.account_id != owner
+            or (
+                isinstance(resource, models.MCPServer)
+                and resource.transport == "runner"
+            )
+        ):
             raise ShareConflictError("resource not found in owning account")
         target_ids = set(definition.selected_account_ids)
         children = descendants(db, account)
@@ -807,6 +814,7 @@ class CRUDResourceShare:
                 (kind, row.id): row
                 for kind, model in RESOURCE_MODELS.items()
                 for row in db.scalars(select(model).where(model.account_id == owner.id))
+                if not (isinstance(row, models.MCPServer) and row.transport == "runner")
             }
             # Permit share rules are standing intent: tagged resources join or
             # leave without requiring an endpoint write for each resource.

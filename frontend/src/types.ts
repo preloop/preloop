@@ -2997,6 +2997,7 @@ export interface InvitationEmailDelivery {
 }
 
 export interface InvitationCreate {
+  seat_confirmation?: string;
   tool_set_id?: string;
   workflow_id?: string;
   no_tools?: boolean;
@@ -3329,6 +3330,7 @@ export interface ApprovalRuleContext {
     statements: { kind: string; relations: string[] }[];
   };
   code_inspection?: {
+    reason?: string;
     language?: string;
     argument?: string;
     complete: boolean;

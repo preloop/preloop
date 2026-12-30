@@ -8,6 +8,7 @@ import {
 import { canReviewToolRule } from '../utils/rule-authority';
 import { isUpstreamExecutor } from '../utils/upstream-executor';
 import { openRuleEditor } from '../utils/rule-motion';
+import { runnerLabel } from './runner-server';
 import { LitElement, html, css, nothing } from 'lit';
 import { ruleActionMeta } from '../utils/rule-actions';
 import { formatAbsoluteTime } from '../utils/date';
@@ -1264,6 +1265,15 @@ export class ToolsEditorComponent extends LitElement {
   private _renderConnection(group: ToolGroup, readOnly: boolean) {
     const server = group.server;
     if (!server) return nothing;
+    if (server.transport === 'runner')
+      return html`<section class="connection" aria-label="Connection">
+        <runner-server
+          .server=${server}
+          .manage=${!readOnly && this.can('manage_mcp_servers')}
+          .edit=${!readOnly && this.can('edit_mcp_servers')}
+        ></runner-server>
+        ${this._renderExecutorReview(group, readOnly)}
+      </section>`;
     const oauth = server.auth_type === 'oauth';
     const state = this._connectionStatus(server);
     let host = '';
@@ -1373,6 +1383,7 @@ export class ToolsEditorComponent extends LitElement {
     const server = group.server;
     const discovery = server?.connection_mode === 'per_member';
     const canEdit =
+      server?.transport !== 'runner' &&
       (!discovery || this.canManageDiscovery) &&
       canManageServer(
         this.permissions,
@@ -1818,7 +1829,12 @@ export class ToolsEditorComponent extends LitElement {
   ) {
     const server = group.server;
     const origin = this._originLabel(group);
-    const status = server ? this._connectionStatus(server) : '';
+    const status =
+      server?.transport === 'runner'
+        ? runnerLabel(server)
+        : server
+          ? this._connectionStatus(server)
+          : '';
     const name = html`<span class="initial" aria-hidden="true"
         >${group.name.charAt(0).toUpperCase()}</span
       >

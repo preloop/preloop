@@ -380,6 +380,22 @@ class CRUDBilling:
         db.refresh(user)
         return user
 
+    def record_invitation_consent(
+        self, db: Session, invitation: models.UserInvitation, terms: dict[str, Any]
+    ) -> None:
+        """Save approved terms in the same transaction as the invitation."""
+        db.add(
+            models.BillingOperation(
+                account_id=invitation.account_id,
+                operation_key=f"invitation:{invitation.id}",
+                kind="seat_consent",
+                status="completed",
+                payload=terms,
+                result={},
+            )
+        )
+        db.flush()
+
     def accept_invitation_flush(
         self, db: Session, invitation_id: Any, user_data: dict[str, Any]
     ) -> models.User:

@@ -1790,6 +1790,12 @@ export class ApprovalView extends AuthedElement {
 
   /** An approval is not a run: say so while the call still waits. */
   private decidedMessage(updated: ApprovalRequest, usual: string): string {
+    if (
+      updated.status === 'approved' &&
+      updated.rule_context?.connection_note_review &&
+      updated.execution_notice
+    )
+      return updated.execution_notice;
     return updated.status === 'approved' && callRunsWhenAsked(updated)
       ? `Approved. ${NOT_RUN_YET}`
       : usual;
@@ -4120,8 +4126,8 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
     return html`<section class="content-section note-review">
       <h2>Note for all agents</h2>
       <p>
-        Every agent in this account receives the new instructions on its next
-        connection.
+        Preloop applies the note on approval, even if the agent disconnects.
+        Every agent receives the new instructions on its next connection.
       </p>
       <h3>Agent’s reason</h3>
       <pre>${visibleText(reason)}</pre>

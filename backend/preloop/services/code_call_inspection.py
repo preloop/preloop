@@ -19,6 +19,16 @@ MAX_SECONDS = 0.25
 UNKNOWN = "{…}"
 # A field or element of a JSON response has unknown content, but no client.
 DATA = object()
+# Computed primitives cannot supply a trusted property name. A projection may
+# also hide a local alias, so it cannot be part of a request options tree.
+SCALAR = object()
+ARRAY_LENGTH = object()
+PROJECTION = object()
+FETCH_RESPONSE = object()
+CAUGHT = object()
+UNSAFE_KEYS = frozenset(
+    {"__proto__", "prototype", "constructor", "then", "toString", "valueOf", "toJSON"}
+)
 UNINITIALIZED = object()
 CALLBACK_METHODS = {
     "map",
@@ -94,7 +104,37 @@ PURE_STATICS = {
     },
 }
 RESERVED_BUILTINS = PURE_GLOBALS | PURE_STATICS.keys() | {"Promise"}
-DATA_METHODS = {"slice", "join", "includes", "trim", "toLowerCase", "toUpperCase"}
+DATA_METHODS = {
+    "at",
+    "charAt",
+    "charCodeAt",
+    "codePointAt",
+    "concat",
+    "endsWith",
+    "flat",
+    "includes",
+    "indexOf",
+    "join",
+    "lastIndexOf",
+    "localeCompare",
+    "padEnd",
+    "padStart",
+    "repeat",
+    "replace",
+    "replaceAll",
+    "reverse",
+    "slice",
+    "split",
+    "startsWith",
+    "substring",
+    "substr",
+    "toLowerCase",
+    "toUpperCase",
+    "trim",
+    "trimEnd",
+    "trimStart",
+    "toReversed",
+}
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 VERB_MEMBERS = frozenset(
     {"get", "head", "options", "post", "put", "delete", "patch", "trace", "connect"}
@@ -137,7 +177,7 @@ class BoundedParser(Parser):
 
     def __init__(self, source: str, budget: Budget) -> None:
         self.budget = budget
-        super().__init__(source)
+        super().__init__(source, options={"loc": True})
 
     def nextToken(self) -> Any:  # noqa: N802 - Esprima parser hook
         self.budget.step()
@@ -155,6 +195,23 @@ class Helper:
     scope: ChainMap[str, Any]
 
 
+@dataclass(eq=False)
+class Local:
+    """A literal allocation shared by aliases. Never update inferred field values."""
+
+    fields: dict[str, Any]
+    array: bool = False
+    modified: bool = False
+    options: bool = False
+
+
+def is_data(value: Any) -> bool:
+    """Recognize inert results, including literals checked at construction."""
+    return value in (DATA, SCALAR, ARRAY_LENGTH, PROJECTION) or isinstance(
+        value, (str, int, Local)
+    )
+
+
 class Inspection:
     """Interpret only syntax with known request effects. Never invoke user code."""
 
@@ -167,20 +224,27 @@ class Inspection:
         self.active: set[int] = set()
         self.pending: set[int] = set()
         self.in_callback = False
+        self.line = 0
 
     def uncertain(self, reason: str) -> None:
         if not self.reason:
-            self.reason = reason
+            self.reason = reason[0].lower() + reason[1:]
+            if self.line:
+                self.reason += f" on line {self.line}"
 
     def bind(self, name: Any, scope: ChainMap[str, Any], value: Any) -> None:
         self.budget.step()
         if name.type in {"ObjectPattern", "ArrayPattern"}:
-            if value is not UNINITIALIZED and value is not DATA:
+            if isinstance(value, Local) and value.array:
+                value = PROJECTION
+            if value not in (UNINITIALIZED, DATA, PROJECTION):
                 raise UnreadableError("Destructuring requires response data")
             if name.type == "ObjectPattern":
                 for prop in name.properties:
                     if prop.type != "Property" or prop.computed:
                         raise UnreadableError("Dynamic destructuring")
+                    if self.property_name(prop) in UNSAFE_KEYS:
+                        raise UnreadableError("Prototype or conversion property")
                     self.bind(prop.value, scope, value)
             else:
                 for element in name.elements:
@@ -204,6 +268,18 @@ class Inspection:
         self.budget.step()
         if n is None:
             return None
+        previous = self.line
+        self.line = n.loc.start.line
+        try:
+            return self.expression(n, scope)
+        except UnreadableError as exc:
+            self.uncertain(str(exc))
+            raise
+        finally:
+            self.line = previous
+
+    def expression(self, n: Any, scope: ChainMap[str, Any]) -> Any:
+        """Walk one node with its location active for diagnostics."""
         kind = n.type
         if kind in {"Program", "BlockStatement"}:
             local = scope.new_child()
@@ -236,11 +312,11 @@ class Inspection:
             return self.visit(n.expression, scope)
         elif kind == "AwaitExpression":
             value = self.visit(n.argument, scope)
-            return value if value is DATA or isinstance(value, (str, int)) else None
+            return value if value is FETCH_RESPONSE or is_data(value) else None
         elif kind == "Literal":
             if type(n.value) is int and abs(n.value) < 2**53:
                 return n.value
-            return n.value if isinstance(n.value, str) else None
+            return n.value if isinstance(n.value, str) else SCALAR
         elif kind == "Identifier":
             if n.name in {
                 self.profile.client,
@@ -257,6 +333,8 @@ class Inspection:
             if isinstance(value, Helper):
                 self.uncertain("Indirect helper")
             return value
+        elif kind == "AssignmentExpression" and n.operator == "=":
+            return self.assign(n, scope)
         elif kind == "BinaryExpression":
             left, right = self.visit(n.left, scope), self.visit(n.right, scope)
             if n.operator == "+":
@@ -264,11 +342,13 @@ class Inspection:
                     total = left + right
                     return total if abs(total) < 2**53 else None
                 if not isinstance(left, str) and not isinstance(right, str):
-                    return None
+                    return SCALAR if is_data(left) and is_data(right) else None
                 result = self.string(left) + self.string(right)
                 if len(result) > MAX_PATH:
                     raise UnreadableError("String limit reached")
                 return result
+            if is_data(left) and is_data(right):
+                return SCALAR
         elif kind == "TemplateLiteral":
             parts = [n.quasis[0].value.cooked]
             for expr, quasi in zip(n.expressions, n.quasis[1:], strict=True):
@@ -285,15 +365,22 @@ class Inspection:
         elif kind == "ObjectExpression":
             return self.object_fields(n, scope)
         elif kind == "ArrayExpression":
-            elements = [self.visit(item, scope) for item in n.elements]
-            if all(item is DATA or isinstance(item, (str, int)) for item in elements):
-                return DATA
+            elements = {
+                str(i): self.visit(item, scope) for i, item in enumerate(n.elements)
+            }
+            if not all(
+                is_data(item) or item is FETCH_RESPONSE for item in elements.values()
+            ):
+                raise UnreadableError("Unknown array element")
+            return Local(elements, array=True)
         elif kind == "IfStatement":
             for child in (n.test, n.consequent, n.alternate):
                 self.visit(child, scope)
         elif kind == "ConditionalExpression":
-            for child in (n.test, n.consequent, n.alternate):
-                self.visit(child, scope)
+            self.visit(n.test, scope)
+            yes, no = self.visit(n.consequent, scope), self.visit(n.alternate, scope)
+            if is_data(yes) and is_data(no):
+                return PROJECTION
         elif kind == "UnaryExpression" and n.operator in {
             "!",
             "typeof",
@@ -302,7 +389,8 @@ class Inspection:
             "-",
             "~",
         }:
-            self.visit(n.argument, scope)
+            if is_data(self.visit(n.argument, scope)):
+                return SCALAR
         elif kind == "SequenceExpression":
             value = None
             for expression in n.expressions:
@@ -319,8 +407,17 @@ class Inspection:
                         raise UnreadableError("Switch-scoped declaration")
                     self.visit(statement, scope)
         elif kind == "LogicalExpression":
-            self.visit(n.left, scope)
-            self.visit(n.right, scope)
+            left, right = self.visit(n.left, scope), self.visit(n.right, scope)
+            if (
+                left is DATA
+                and n.operator in {"||", "??"}
+                and n.right.type == "ArrayExpression"
+                and not n.right.elements
+            ):
+                # The empty fallback contributes no elements to a loop.
+                return DATA
+            if is_data(left) and is_data(right):
+                return PROJECTION
         elif kind in {"WhileStatement", "DoWhileStatement"}:
             self.visit(n.test, scope)
             self.visit(n.body, scope)
@@ -345,7 +442,7 @@ class Inspection:
             if n.handler:
                 local = scope.new_child()
                 if n.handler.param:
-                    self.bind(n.handler.param, local, None)
+                    self.bind(n.handler.param, local, CAUGHT)
                 self.visit(n.handler.body, local)
             self.visit(n.finalizer, scope)
         elif kind == "ForOfStatement":
@@ -353,23 +450,23 @@ class Inspection:
                 raise UnreadableError("Unsupported loop binding")
             items = self.visit(n.right, scope)
             local = scope.new_child()
-            self.bind(n.left.declarations[0].id, local, DATA if items is DATA else None)
+            element = DATA if items is DATA else PROJECTION if is_data(items) else None
+            self.bind(n.left.declarations[0].id, local, element)
             self.visit(n.body, local)
         elif kind == "MemberExpression":
             receiver = self.visit(n.object, scope)
-            if n.computed:
-                key = self.visit(n.property, scope)
-                if receiver is not DATA or type(key) is not int:
-                    self.uncertain("Unknown computed member")
-                    return None
-            if receiver is DATA:
-                if not n.computed and n.property.name in {
-                    "__proto__",
-                    "prototype",
-                    "constructor",
-                }:
-                    raise UnreadableError("Prototype access")
+            key = self.visit(n.property, scope) if n.computed else n.property.name
+            if isinstance(key, str) and key in UNSAFE_KEYS:
+                raise UnreadableError("Prototype or conversion property")
+            if n.computed and (not is_data(receiver) or type(key) is not int):
+                self.uncertain("Unknown computed member")
+                return None
+            if receiver is DATA or receiver is FETCH_RESPONSE:
                 return DATA
+            if isinstance(receiver, Local) and receiver.array and key == "length":
+                return ARRAY_LENGTH
+            if is_data(receiver):
+                return PROJECTION
         elif kind not in {"EmptyStatement", "BreakStatement", "ContinueStatement"}:
             self.uncertain("Unsupported JavaScript expression")
         return None
@@ -378,7 +475,50 @@ class Inspection:
         self.pending.add(id(node))
         return Helper(node, scope)
 
-    def object_fields(self, node: Any, scope: ChainMap[str, Any]) -> dict[str, Any]:
+    def modify(self, target: Local) -> None:
+        """Invalidate the literal for request use, in either visitation order."""
+        if target.options:
+            raise UnreadableError("Request options mutation")
+        target.modified = True
+
+    def assign(self, node: Any, scope: ChainMap[str, Any]) -> Any:
+        """Only direct local bindings confer permission to write a property."""
+        lhs = node.left
+        if lhs.type != "MemberExpression" or lhs.object.type != "Identifier":
+            raise UnreadableError("Indirect assignment")
+        target = self.visit(lhs.object, scope)
+        if not isinstance(target, Local):
+            raise UnreadableError("Nonlocal property write")
+        key = self.visit(lhs.property, scope) if lhs.computed else lhs.property.name
+        if isinstance(key, str):
+            if key in UNSAFE_KEYS or UNKNOWN in key:
+                raise UnreadableError("Unsafe property key")
+        elif type(key) is not int and key not in (DATA, ARRAY_LENGTH):
+            raise UnreadableError("Unknown property key")
+        self.modify(target)
+        value = self.visit(node.right, scope)
+        if not is_data(value):
+            raise UnreadableError("Unknown property value")
+        return value
+
+    def request_options(self, value: Any) -> None:
+        """Protect the entire literal tree, including aliased headers and query."""
+        if value is PROJECTION:
+            raise UnreadableError("Indirect request options")
+        if isinstance(value, Local) and not value.options:
+            self.budget.step()
+            if value.modified:
+                raise UnreadableError("Modified request options")
+            value.options = True
+            for child in value.fields.values():
+                self.request_options(child)
+
+    @staticmethod
+    def property_name(prop: Any) -> str:
+        """Read a noncomputed object literal or pattern key."""
+        return prop.key.name if prop.key.type == "Identifier" else str(prop.key.value)
+
+    def object_fields(self, node: Any, scope: ChainMap[str, Any]) -> Local:
         values = {}
         for prop in node.properties:
             if (
@@ -388,11 +528,17 @@ class Inspection:
                 or prop.method
             ):
                 raise UnreadableError("Dynamic object properties")
-            key = prop.key.name if prop.key.type == "Identifier" else prop.key.value
-            if key in {"__proto__", "then", "toString", "valueOf"} or key in values:
+            key = self.property_name(prop)
+            if key in UNSAFE_KEYS or key in values:
                 raise UnreadableError("Ambiguous object properties")
             values[key] = self.visit(prop.value, scope)
-        return values
+            if not is_data(values[key]):
+                self.uncertain(
+                    "Unknown HTTP method"
+                    if key == "method"
+                    else "Unknown object property"
+                )
+        return Local(values)
 
     def invoke(self, helper: Helper, args: list[Any]) -> Any:
         """Inspect the body with lexical capture and bounded specialization."""
@@ -409,7 +555,7 @@ class Inspection:
         return value
 
     def data_method(
-        self, prop: str, arguments: list[Any], scope: ChainMap[str, Any]
+        self, prop: str, arguments: list[Any], scope: ChainMap[str, Any], receiver: Any
     ) -> Any:
         """Check each argument, including the body of callbacks on response data."""
         for index, arg in enumerate(arguments):
@@ -418,7 +564,15 @@ class Inspection:
                 and prop in {"replace", "replaceAll"}
                 and arg.type != "Literal"
             ):
-                if self.pure_global(arg, scope):
+                if self.pure_global(arg, scope) or (
+                    arg.type == "MemberExpression"
+                    and not arg.computed
+                    and arg.object.type == "Identifier"
+                    and arg.object.name == "Number"
+                    and "Number" not in scope
+                    and self.profile.client != "Number"
+                    and arg.property.name in PURE_STATICS["Number"]
+                ):
                     continue
                 callback = (
                     scope.get(arg.name)
@@ -429,13 +583,40 @@ class Inspection:
                     raise UnreadableError("Unknown response callback")
                 outer_callback = self.in_callback
                 self.in_callback = True
-                self.invoke(callback, [DATA] * len(callback.node.params))
+                item = (
+                    DATA
+                    if receiver is DATA and prop not in {"reduce", "reduceRight"}
+                    else PROJECTION
+                )
+                self.invoke(callback, [item] * len(callback.node.params))
                 self.in_callback = outer_callback
             else:
                 value = self.visit(arg, scope)
-                if value is not DATA and not isinstance(value, (str, int)):
+                if not is_data(value):
                     raise UnreadableError("Unknown method argument")
-        return DATA
+        if receiver is DATA and prop in {
+            "filter",
+            "slice",
+            "find",
+            "at",
+            "sort",
+            "reverse",
+        }:
+            return DATA
+        if prop in {
+            "map",
+            "flatMap",
+            "flat",
+            "filter",
+            "slice",
+            "split",
+            "concat",
+            "toReversed",
+        }:
+            # Fresh results may contain aliases. Keep them out of options, but
+            # allow in-place sorting and reversal of the result itself.
+            return Local({}, array=True, modified=True)
+        return PROJECTION
 
     def pure_global(self, node: Any, scope: ChainMap[str, Any]) -> bool:
         """Recognize only direct references to unbound global functions."""
@@ -446,17 +627,15 @@ class Inspection:
             and node.name not in scope
         )
 
-    def pure_call(self, arguments: list[Any], scope: ChainMap[str, Any]) -> Any:
+    def pure_call(
+        self, arguments: list[Any], scope: ChainMap[str, Any], *, string: bool = False
+    ) -> Any:
         """Inspect every argument without invoking conversions or trusting aliases."""
         for arg in arguments:
             value = self.visit(arg, scope)
-            if (
-                value is not DATA
-                and not isinstance(value, (str, int))
-                and arg.type != "Literal"
-            ):
+            if not is_data(value) and not (string and value is CAUGHT):
                 raise UnreadableError("Unknown built-in argument")
-        return DATA
+        return SCALAR
 
     def call(self, n: Any, scope: ChainMap[str, Any]) -> Any:
         callee = n.callee
@@ -464,30 +643,49 @@ class Inspection:
         prop = callee.property.name if member else ""
         receiver = callee.object if member else None
         name = receiver.name if receiver and receiver.type == "Identifier" else None
+        if callee.type == "MemberExpression" and callee.computed:
+            self.uncertain("Computed call")
+            return None
         if self.pure_global(callee, scope):
-            return self.pure_call(n.arguments, scope)
+            return self.pure_call(n.arguments, scope, string=callee.name == "String")
         if member and name != self.profile.client:
             if name in PURE_STATICS and name not in scope:
                 # Reject revivers and replacers, even if they look like data.
                 if prop in PURE_STATICS[name] and (
                     name != "JSON" or len(n.arguments) == 1
                 ):
-                    return self.pure_call(n.arguments, scope)
+                    result = self.pure_call(n.arguments, scope)
+                    if name == "Object" or (name == "JSON" and prop == "parse"):
+                        return PROJECTION
+                    return result
             elif name == "Promise" and name not in scope:
                 if (
                     prop == "all"
                     and len(n.arguments) == 1
                     and n.arguments[0].type == "ArrayExpression"
-                    and self.visit(n.arguments[0], scope) is DATA
+                    and isinstance(self.visit(n.arguments[0], scope), Local)
+                ):
+                    return PROJECTION
+            else:
+                value = self.visit(receiver, scope)
+                if (
+                    value is FETCH_RESPONSE
+                    and prop in {"json", "text"}
+                    and not n.arguments
                 ):
                     return DATA
-            elif self.visit(
-                receiver, scope
-            ) is DATA and prop in CALLBACK_METHODS | DATA_METHODS | {
-                "replace",
-                "replaceAll",
-            }:
-                return self.data_method(prop, n.arguments, scope)
+                array = isinstance(value, Local) and value.array
+                if value is PROJECTION and prop in {"reverse", "sort"}:
+                    raise UnreadableError("Indirect array mutation")
+                if array and prop in {"push", "reverse", "sort"}:
+                    self.modify(value)
+                    return self.data_method(prop, n.arguments, scope, value)
+                if (
+                    array
+                    or value in (DATA, PROJECTION, SCALAR)
+                    or isinstance(value, str)
+                ) and prop in CALLBACK_METHODS | DATA_METHODS:
+                    return self.data_method(prop, n.arguments, scope, value)
             self.uncertain("Unknown member call")
             return None
 
@@ -496,7 +694,7 @@ class Inspection:
             helper := scope.get(callee.name), Helper
         ):
             if any(
-                arg is not DATA
+                arg not in (DATA, PROJECTION, SCALAR)
                 and (
                     not isinstance(arg, (str, int))
                     or (isinstance(arg, str) and UNKNOWN in arg)
@@ -505,7 +703,7 @@ class Inspection:
             ):
                 raise UnreadableError("Unknown helper argument")
             value = self.invoke(helper, args)
-            return DATA if value is DATA else None
+            return value if value in (DATA, PROJECTION, SCALAR) else None
         if self.in_callback:
             self.uncertain("Response callback uses the client")
         path: Any = None
@@ -515,10 +713,13 @@ class Inspection:
             and callee.name == "fetch"
             and self.profile.fetch
         ):
-            options = args[1] if len(args) == 2 else {}
-            if len(args) in (1, 2) and isinstance(options, dict):
+            options = args[1] if len(args) == 2 else Local({})
+            if len(args) in (1, 2) and isinstance(options, Local) and not options.array:
+                self.request_options(options)
                 path = args[0]
-                method = options.get("method", "GET" if isinstance(path, str) else None)
+                method = options.fields.get(
+                    "method", "GET" if isinstance(path, str) else None
+                )
         elif (
             callee.type == "MemberExpression"
             and not callee.computed
@@ -530,14 +731,18 @@ class Inspection:
                 prop == "request"
                 and self.profile.request
                 and len(args) == 1
-                and isinstance(args[0], dict)
+                and isinstance(args[0], Local)
+                and not args[0].array
             ):
-                options = args[0]
-                method = options.get("method", self.profile.request_default)
-                keys = [k for k in self.profile.path_keys if k in options]
+                self.request_options(args[0])
+                fields = args[0].fields
+                method = fields.get("method", self.profile.request_default)
+                keys = [k for k in self.profile.path_keys if k in fields]
                 if len(keys) == 1:
-                    path = options[keys[0]]
+                    path = fields[keys[0]]
             elif self.profile.verbs and prop in VERB_MEMBERS and args:
+                for arg in args[1:]:
+                    self.request_options(arg)
                 method, path = prop.upper(), args[0]
             else:
                 self.uncertain("Unknown client call")
@@ -593,7 +798,7 @@ class Inspection:
             self.requests.append(request)
         if not resolved:
             self.uncertain("Unknown request target")
-        return DATA
+        return FETCH_RESPONSE if callee.type == "Identifier" else DATA
 
 
 def inspect_code(code: str, profile: Profile) -> dict[str, Any]:
@@ -614,7 +819,10 @@ def inspect_code(code: str, profile: Profile) -> dict[str, Any]:
             inspection.uncertain("No recognized requests")
     except UnreadableError as exc:
         inspection.uncertain(str(exc))
-    except (Error, RecursionError, ValueError, IndexError, TypeError, OverflowError):
+    except Error as exc:
+        inspection.line = exc.lineNumber or 0
+        inspection.uncertain("Invalid or unsupported syntax")
+    except (RecursionError, ValueError, IndexError, TypeError, OverflowError):
         inspection.uncertain("Invalid or unsupported syntax")
     return {
         "requests": inspection.requests,

@@ -193,6 +193,7 @@ type runnerAPIRecord struct {
 }
 
 type runnerWSMessage struct {
+	MCP json.RawMessage `json:"mcp,omitempty"`
 	runnerModelRequest
 	LogAcknowledgements bool   `json:"log_acknowledgements,omitempty"`
 	BatchID             string `json:"batch_id,omitempty"`
@@ -392,6 +393,7 @@ func loadOrRegisterRunner(
 	runnerFingerprint.Store("")
 	req := map[string]any{
 		"model_proxy_version":    1,
+		"mcp_proxy_version":      1,
 		"harness_inventory":      runnerInventory.current(true),
 		"host_exec_profiles":     hostExecAdvertisements(),
 		"authorized_directories": authorizedDirectoryAdvertisements(),
@@ -815,6 +817,8 @@ func runRunnerSession(
 	}
 	modelProxy := newRunnerModelProxy(localModels)
 	defer modelProxy.cancel()
+	mcp := newMCPProxy()
+	defer mcp.close()
 	logAcknowledgements := false
 
 	logTicker := time.NewTicker(100 * time.Millisecond)
@@ -838,6 +842,7 @@ func runRunnerSession(
 				event.release()
 			} else if !sleeping {
 				sleeping = true
+				mcp.cancel()
 				err := writeRunnerJSON(conn, map[string]any{"type": "going_to_sleep"})
 				event.release()
 				if err != nil {
@@ -916,6 +921,10 @@ func runRunnerSession(
 			if err := applyJobOutcome(conn, outcome, jobs); err != nil {
 				return err
 			}
+		case frame := <-mcp.frames:
+			if err := writeRunnerJSON(conn, frame); err != nil {
+				return err
+			}
 		case frame := <-modelProxy.frames:
 			if err := writeRunnerJSON(conn, frame); err != nil {
 				return err
@@ -937,6 +946,20 @@ func runRunnerSession(
 				command := msg.herdrPromptCommand
 				command.Text = msg.Text
 				jobs.herdrPrompts.submit(command)
+				continue
+			}
+			if msg.Type == "mcp_probe" {
+				if !sleeping && len(msg.RequestID) <= 128 {
+					if err := writeRunnerJSON(conn, map[string]any{"type": "mcp_ready", "request_id": msg.RequestID}); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if msg.Type == "mcp_request" {
+				if !sleeping {
+					mcp.handle(msg.RequestID, msg.MCP)
+				}
 				continue
 			}
 			if msg.Type == "model_request" {

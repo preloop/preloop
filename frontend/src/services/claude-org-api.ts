@@ -1,5 +1,9 @@
 import { REST_API_PREFIX } from '../api-path';
-import { extractErrorMessage, fetchWithAuth } from '../api';
+import {
+  extractErrorMessage,
+  fetchWithAuth,
+  reviewedWriteCurrent,
+} from '../api';
 
 export type BlockSection =
   'tools' | 'routing' | 'discovery' | 'overlay' | 'telemetry' | 'local_setup';
@@ -158,7 +162,8 @@ const BASE = REST_API_PREFIX + '/account/claude-org-connections';
 async function request<T>(
   path: string,
   method = 'GET',
-  body?: unknown
+  body?: unknown,
+  seat?: { email: string; current: () => boolean }
 ): Promise<T> {
   const response = await fetchWithAuth(BASE + path, {
     method,
@@ -173,12 +178,35 @@ async function request<T>(
   if (!response.ok) {
     let message = 'The request could not be completed.';
     let code: string | null = null;
+    let confirmation: unknown;
     try {
       const data = await response.json();
       message = extractErrorMessage(data, message);
+      confirmation = data?.detail?.confirmation;
       if (typeof data?.detail?.code === 'string') code = data.detail.code;
     } catch {
       // Keep the generic message when the body is not JSON.
+    }
+    if (
+      seat &&
+      response.status === 402 &&
+      code === 'seat_confirmation_required' &&
+      typeof confirmation === 'string' &&
+      seat.current()
+    ) {
+      const { confirmSeat } = await import('../components/seat-confirmation');
+      if (
+        (await confirmSeat(seat.email, message, seat.current)) &&
+        seat.current()
+      )
+        return request(path, method, {
+          email: seat.email,
+          seat_confirmation: confirmation,
+        });
+      throw new ClaudeOrgApiError(
+        'Invitation cancelled. No charge was added.',
+        409
+      );
     }
     throw new ClaudeOrgApiError(message, response.status, code);
   }
@@ -208,7 +236,12 @@ export const claudeOrgApi = {
     connectionId: string,
     email: string
   ): Promise<import('../types').InvitationEmailDelivery> =>
-    request(`/${id(connectionId)}/seat-invitations`, 'POST', { email }),
+    request(
+      `/${id(connectionId)}/seat-invitations`,
+      'POST',
+      { email },
+      { email, current: reviewedWriteCurrent() }
+    ),
   devices: (connectionId: string, offset = 0): Promise<ClaudeOrgDevicePage> =>
     request(`/${id(connectionId)}/devices?limit=25&offset=${offset}`),
   deviceAction: (

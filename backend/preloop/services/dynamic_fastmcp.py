@@ -75,6 +75,7 @@ from preloop.services.mcp_catalogue import (
     catalogue_store,
     declares_param_headers,
 )
+from preloop.services import runner_mcp
 from preloop.services import mcp_code_gateway
 from preloop.services.mcp_code_catalog import CodeCatalog, CodeEntry
 from preloop.services.mcp_code_outbound import current_write
@@ -1001,7 +1002,7 @@ async def _prepare_grant_dispatch(
         db = next(get_db())
         try:
             server = _resolve_proxied_tool_server(db, account_id, tool_name)
-            if server is None:
+            if server is None or not runner_mcp.can_use(server, caller):
                 return None
             identity = {
                 "mode": "shared",
@@ -1015,6 +1016,14 @@ async def _prepare_grant_dispatch(
                 auth, identity, version = select_connection(db, server, caller)
             if check_justification and caller is not None:
                 _check_proxy_justification(db, caller, tool_name, server)
+            local = {}
+            if server.transport == "runner":
+                machine = runner_mcp.target(db, server, caller)
+                local["runner_target"] = machine
+                # A deferred approval cannot resume on a later socket.
+                identity["runner_session"] = hashlib.sha256(
+                    (machine.connection or "offline").encode()
+                ).hexdigest()
             if not per_member:
                 auth = deepcopy(server.auth_config)
             auth_type = server.auth_type
@@ -1059,6 +1068,7 @@ async def _prepare_grant_dispatch(
                         else {}
                     ),
                     "transport": server.transport,
+                    **local,
                 },
             )
         finally:
@@ -2827,6 +2837,7 @@ class DynamicFastMCP(FastMCP):
                         if isinstance(pair[1], CatalogueTool)
                         else (pair[0], as_catalogue_tool(*pair))
                         for pair in _get_proxied_tools_sync(user_context.account_id, db)
+                        if runner_mcp.can_use(pair[0], user_context)
                     ]
                     if allowed_resources is not None:
                         # Discovery retains the current deterministic owner of
@@ -3578,6 +3589,7 @@ async def proxied_tool_wrapper({params_str}):
             is_mcp_unavailable_error,
             MCPAuthenticationError,
             MCPToolOutcomeUnknownError,
+            MCPDiscoveryUnavailableError,
             MCPReadOnlyCallError,
             MCPReadValidationError,
             MCPToolNotAdvertisedError,
@@ -3616,7 +3628,7 @@ async def proxied_tool_wrapper({params_str}):
             result.structured_content = error.details
             return result
         if isinstance(cause, (
-            MCPToolOutcomeUnknownError, MCPReadOnlyCallError,
+            MCPDiscoveryUnavailableError, MCPToolOutcomeUnknownError, MCPReadOnlyCallError,
             MCPReadValidationError, MCPToolNotAdvertisedError
         )):
             return _wrapper_tool_error(str(cause), status=outcome)
@@ -6934,6 +6946,10 @@ async def proxied_tool_wrapper({params_str}):
                 if snapshot and not matches_approval(
                     snapshot.identity, approved_identity
                 ):
+                    if machine := snapshot.client_config.get("runner_target"):
+                        return (
+                            f"Runner {machine.name} went offline. The tool did not run."
+                        )
                     return "Access denied: approved upstream identity changed"
                 private_checks: dict[str, Any] = {}
                 if snapshot and snapshot.restoration:

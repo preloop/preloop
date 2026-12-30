@@ -26,6 +26,11 @@ class AdminUserCreate(UserBase):
     """Schema for creating a new user."""
 
     model_config = {"title": "AdminUserCreate"}
+    seat_confirmation: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Send the reviewed seat_confirmation_required quote to approve this membership cost.",
+    )
 
     password: str = Field(..., min_length=8, max_length=72)
     user_source: str = Field(default="local")
@@ -61,6 +66,11 @@ class AdminUserUpdate(BaseModel):
     """Schema for updating a user."""
 
     model_config = ConfigDict(title="AdminUserUpdate")
+    seat_confirmation: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Send the reviewed seat_confirmation_required quote to approve this membership cost.",
+    )
 
     username: Optional[str] = Field(None, min_length=3, max_length=50)
     email: Optional[EmailStr] = None

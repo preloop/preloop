@@ -1280,10 +1280,11 @@ describe('AccountView', () => {
     expect(element.shadowRoot?.querySelector('.quota-bar')).to.not.exist;
   });
 
-  it('shows seats as capacity and quotes the add-on only when over', async () => {
+  it('shows the number of extra people and their combined annual price', async () => {
     fetchStub = createFetchStub({
       billing: true,
       seats: {
+        interval: 'year',
         active_users: 22,
         included_users: 20,
         max_users: 50,
@@ -1302,9 +1303,9 @@ describe('AccountView', () => {
     await element.updateComplete;
 
     const text = copy(element);
-    expect(text).to.contain('22 of 20');
+    expect(text).to.contain('20 of 20');
     expect(text).to.contain('Agents are unlimited');
-    expect(text).to.contain('$15.00 each per month');
+    expect(text).to.contain('2 extra people cost $300.00 per year');
   });
 
   it('omits the seat line when the plan has no seat bracket', async () => {

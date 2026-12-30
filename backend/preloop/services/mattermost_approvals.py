@@ -33,6 +33,7 @@ from preloop.models.crud import (
 from preloop.models.db.session import end_read_transaction
 from preloop.services.approval_attribution import visible_requester
 from preloop.services.approval_edit import edits_of
+from preloop.services.approval_review import note_fields
 from preloop.services.chat_approval_context import (
     BATCH_LABEL,
     CHANGED_LABEL,
@@ -140,7 +141,8 @@ def approval_card(
         request, api_key_name=api_key_name, requester=requester
     )
     facts = dict(rows)
-    args = approval_arguments(request)
+    note = (request.rule_context or {}).get("connection_note_review") is True
+    args = [] if note else approval_arguments(request)
     hidden: list[str] = []
     shortened: list[str] = []
     fields: list[dict[str, Any]] = []
@@ -148,15 +150,19 @@ def approval_card(
     def field(label: str, value: str, *, short: bool = False) -> None:
         fields.append({"title": label, "value": value, "short": short})
 
-    field(
-        "Tool",
-        _literal(
-            " · ".join(filter(None, [facts.get("Tool"), facts.get("Server")])), 400
-        ),
-        short=True,
-    )
-    if facts.get(BATCH_LABEL):
-        field(BATCH_LABEL, _literal(facts[BATCH_LABEL]))
+    if note:
+        for label, value in note_fields(request.tool_args or {}):
+            field(label, _literal(value, 4000))
+    else:
+        field(
+            "Tool",
+            _literal(
+                " · ".join(filter(None, [facts.get("Tool"), facts.get("Server")])), 400
+            ),
+            short=True,
+        )
+        if facts.get(BATCH_LABEL):
+            field(BATCH_LABEL, _literal(facts[BATCH_LABEL]))
     if facts.get(CHANGED_LABEL):
         field(CHANGED_LABEL, _literal(facts[CHANGED_LABEL], 900))
     for index, arg in enumerate(args):
@@ -212,7 +218,7 @@ def approval_card(
     return (
         f"**{_literal(headline, 300)}** · [Open in Preloop]({link})",
         attachment,
-        bool(hidden or shortened),
+        bool(note or hidden or shortened),
     )
 
 
