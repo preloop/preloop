@@ -84,6 +84,14 @@ def test_recommended_member_access() -> None:
     )
 
 
+def test_system_roles_with_flow_access_can_view_models() -> None:
+    """Seeded roles that can view flows can also inspect their models."""
+    for name in SYSTEM_ROLES:
+        grants = _role_permissions(name)
+        if "view_flows" in grants:
+            assert "view_ai_models" in grants, name
+
+
 def test_system_role_matrix_matches_permission_vocabulary() -> None:
     permission_names = _permission_names()
 
