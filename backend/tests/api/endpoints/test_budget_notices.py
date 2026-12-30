@@ -50,8 +50,11 @@ def test_classic_limit_round_trip(
     """Classic accepts zero and equal amounts before and after choosing Classic."""
     client, _, user = budget_client
     prefs = console_preference.get(db_session, user)
-    assert prefs.frame is None
-    if choice is not None:
+    assert prefs.frame and prefs.frame.new_console is True
+    if choice is None:
+        db_session.delete(prefs.frame)
+        db_session.flush()
+    else:
         console_preference.update(
             db_session, user, revision=prefs.revision, changes={"new_console": choice}
         )

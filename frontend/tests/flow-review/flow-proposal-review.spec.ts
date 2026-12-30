@@ -111,7 +111,9 @@ test('a reviewing flow proposes a change that an operator accepts in the console
   await page.locator('sl-button[type="submit"]').click();
   await page.waitForURL(/\/console/, { timeout: 30_000 });
 
-  await page.goto('/console/flows/proposals');
+  // Exercise the Classic review cards even when this fresh operator starts
+  // in New. The comparison link leaves the saved preference untouched.
+  await page.goto('/console/flows/proposals?ui=classic');
   const view = page.locator('flow-proposals-view');
   const card = view.locator('article').filter({ hasText: 'Usage report' });
   await expect(card).toBeVisible({ timeout: 30_000 });
