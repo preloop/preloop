@@ -459,6 +459,9 @@ export class CodeProtectionPreview extends LitElement {
       p.controlling?.key === 'credential' &&
       p.controlling.outcome === 'unknown' &&
       p.credential.upstream?.mode === 'shared';
+    const inspectionMessage = reason
+      ? `Could not read: ${reason.replace(/\.$/, '')}.`
+      : 'Could not fully inspect this script.';
     const held = p.outcome === 'approval_required';
     const reasonText =
       decidingPhrase(p) ||
@@ -520,7 +523,7 @@ export class CodeProtectionPreview extends LitElement {
                   ·
                   ${profile === 'cloudflare' ? 'Cloudflare' : 'JavaScript fetch'}</small
                 >
-                ${!complete ? html`<p>Could not fully inspect this script. ${reason} ${p.outcome === 'allowed' || policy?.outcome === 'pass' ? 'These rules let unverified code through. Consider requiring approval.' : nothing}</p>` : nothing}
+                ${!complete ? html`<p>${inspectionMessage} ${p.outcome === 'allowed' || policy?.outcome === 'pass' ? 'These rules let unverified code through. Consider requiring approval.' : nothing}</p>` : nothing}
                 ${
                   requests.length
                     ? html`<ul class="requests">
