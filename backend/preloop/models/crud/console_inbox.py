@@ -1210,11 +1210,21 @@ def _approval_entry(
     inspection = rule_context.get("sql_inspection") or rule_context.get(
         "code_inspection"
     )
+    reference = is_reference_record(arguments) or rule_context.get("reference_only")
     evidence["arguments_complete"] = isinstance(row.tool_args, dict) and not (
-        sealed
-        or is_reference_record(arguments)
-        or rule_context.get("reference_only")
-        or rule_context.get("tool_args_redacted")
+        sealed or reference or rule_context.get("tool_args_redacted")
+    )
+    # A redacted input can still carry visible batch amounts. Reference records
+    # and held output metadata describe something other than the tool inputs.
+    evidence["has_tool_arguments"] = isinstance(arguments, dict) and not (
+        question
+        or reference
+        or rule_context.get("runner_flow")
+        or rule_context.get("source") == "model_io_rule"
+        or (
+            rule_context.get("source") == "sensitive_data_rule"
+            and rule_context.get("target", arguments.get("target")) == "tool.result"
+        )
     )
     if isinstance(inspection, dict) and arguments and evidence["arguments_complete"]:
         evidence["inspection"] = inspection

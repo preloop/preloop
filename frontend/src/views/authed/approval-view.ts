@@ -1,4 +1,7 @@
-import { approvalBatches } from '../../utils/approval-batches';
+import {
+  approvalBatches,
+  hasToolArguments,
+} from '../../utils/approval-batches';
 import { diffLines, toDiffLines } from '../../utils/line-diff';
 import { visibleLine, visibleText } from '../../utils/visible-text';
 import { saveGovernanceChange } from '../../utils/governance-change';
@@ -3431,16 +3434,8 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     args: Record<string, unknown> | undefined,
     inCase: boolean
   ): unknown {
-    const target = approvalTarget(request);
+    if (!args || this.publicOnly || !hasToolArguments(request)) return nothing;
     const context = request.rule_context;
-    if (
-      !args ||
-      this.publicOnly ||
-      request.is_question ||
-      (target && target !== 'tool.args') ||
-      context?.runner_flow
-    )
-      return nothing;
     const hidden =
       context?.tool_args_redacted ||
       context?.restorations?.length ||

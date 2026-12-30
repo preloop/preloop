@@ -130,6 +130,9 @@ export interface ApprovalEvidence extends ChangedArguments {
   tool_source?: string | null;
   server?: string | null;
   arguments: Record<string, unknown>;
+  /** False for reference records, runner consent, model and result holds. */
+  has_tool_arguments?: boolean;
+  arguments_complete?: boolean;
   reasoning?: string | null;
   inspection?: Inspection;
   rule?: string | null;
@@ -642,6 +645,17 @@ function titleOf(row: InboxRow): string {
   );
 }
 
+/** Older servers only distinguish complete arguments from protected data. */
+function inboxBatches(
+  evidence: ApprovalEvidence,
+  args: Record<string, unknown>
+): string[] {
+  const inputs = evidence.has_tool_arguments ?? evidence.arguments_complete;
+  return inputs === false || evidence.arguments?._preloop_reference === true
+    ? []
+    : batchLines(args);
+}
+
 /**
  * The second line of a request, the same on Home and in the Inbox: what the
  * title leaves out, the arguments, the rule that held it and the time left.
@@ -670,7 +684,7 @@ export function requestLine(row: InboxRow): string {
         ? all
         : argumentsBesideTitle(evidence.arguments)
     );
-    parts.push(...batchLines(all));
+    parts.push(...inboxBatches(evidence, all));
     if (args.line || !Object.keys(all).length)
       parts.push(
         (args.line || 'No arguments') +
@@ -1121,6 +1135,7 @@ export class InboxDecision extends LitElement {
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
       }
+      .said,
       [data-batch] {
         overflow-wrap: anywhere;
         max-height: 32vh;
@@ -1862,7 +1877,7 @@ export class InboxDecision extends LitElement {
         ${inboxToolLabel(evidence)}, with your changes to ${this.changedNames}
       </p>`;
     const args = visibleApprovalArguments(evidence.arguments);
-    const batches = batchLines(args);
+    const batches = inboxBatches(evidence, args);
     const batch = batches.length
       ? html`<p class="call" data-batch>
           ${inboxToolLabel(evidence)} · ${batches.join(' · ')}

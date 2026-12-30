@@ -1,3 +1,5 @@
+import type { ApprovalRequest } from '../types';
+import { approvalTarget } from './approval-question';
 import { visibleLine } from './visible-text';
 
 interface Amount {
@@ -186,6 +188,18 @@ function batchAmounts(
     summary: parts,
     highest: { index: first.index, label: label(first) },
   };
+}
+
+/** Only a tool's inputs can describe a batch the reviewer is approving. */
+export function hasToolArguments(request: ApprovalRequest): boolean {
+  const target = approvalTarget(request);
+  return (
+    !request.is_question &&
+    !request.rule_context?.reference_only &&
+    !request.rule_context?.runner_flow &&
+    request.tool_args?._preloop_reference !== true &&
+    (!target || target === 'tool.args')
+  );
 }
 
 /** Find batches inside REST bodies and other wrappers, including lists of groups. */
