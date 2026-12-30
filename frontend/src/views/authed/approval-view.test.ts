@@ -785,6 +785,37 @@ describe('ApprovalView', () => {
     return element;
   }
 
+  for (const modern of [true, false]) {
+    it(`shows the complete note change as plain text (new console: ${modern})`, async () => {
+      setNewConsoleForTest(modern);
+      try {
+        const view = await renderRequest(
+          pendingRequest({
+            tool_name: 'update_connection_note',
+            tool_args: {
+              current_note: 'Keep this line.\nOld guidance',
+              note: 'Keep this line.\n<b>New guidance</b>',
+              reason: 'Correct the instructions',
+            },
+            rule_context: { connection_note_review: true },
+          })
+        );
+        const review = view.shadowRoot!.querySelector('.note-review')!;
+        expect(review.textContent).to.contain('Correct the instructions');
+        expect(review.querySelector('del')!.textContent).to.contain(
+          'Old guidance'
+        );
+        expect(review.querySelector('ins')!.textContent).to.contain(
+          '<b>New guidance</b>'
+        );
+        expect(review.querySelector('b')).to.be.null;
+        expect(review.textContent?.match(/Keep this line/g)).to.have.length(2);
+      } finally {
+        resetConsolePreferencesForTest();
+      }
+    });
+  }
+
   function decisionCall(action: 'approve' | 'decline') {
     return fetchStub
       .getCalls()

@@ -411,7 +411,7 @@ def approval_message(
         if isinstance(comment, str) and comment.strip():
             summary += f"\nReason: {comment.strip()[:500]}"
     actions = []
-    if active:
+    if active and context.get("connection_note_review") is not True:
         if question["is_question"]:
             actions = ([("answer", "Answer")] if can_answer else []) + [
                 ("decline", "Decline to answer")

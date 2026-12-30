@@ -1,4 +1,5 @@
 import { approvalBatches } from '../../utils/approval-batches';
+import { diffLines, toDiffLines } from '../../utils/line-diff';
 import { visibleLine, visibleText } from '../../utils/visible-text';
 import { saveGovernanceChange } from '../../utils/governance-change';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
@@ -641,6 +642,44 @@ export class ApprovalView extends AuthedElement {
       .copy-id::part(base) {
         padding: 0;
         font-size: 0.875rem;
+      }
+
+      .note-review {
+        overflow-wrap: anywhere;
+      }
+      .note-review h3 {
+        margin: 1.25rem 0 0.4rem;
+        font-size: 1rem;
+      }
+      .note-review pre {
+        margin: 0;
+        white-space: pre-wrap;
+        font: inherit;
+        line-height: 1.6;
+      }
+      .note-review pre > * {
+        display: block;
+        min-height: 1.6em;
+        padding: 0.25rem 0.75rem;
+        unicode-bidi: plaintext;
+        text-decoration: none;
+        border-left: 3px solid var(--console-hairline);
+      }
+      .note-review del {
+        border-color: var(--sl-color-danger-600);
+        background: var(--sl-color-danger-50);
+        color: var(--sl-color-danger-900);
+      }
+      .note-review ins {
+        border-color: var(--sl-color-success-600);
+        background: var(--sl-color-success-50);
+        color: var(--sl-color-success-900);
+      }
+      .note-review del::before {
+        content: '− ';
+      }
+      .note-review ins::before {
+        content: '+ ';
       }
 
       /* D27: a command block rests on the page surface, not on a third one. */
@@ -2537,7 +2576,9 @@ export class ApprovalView extends AuthedElement {
                 </details>
               </div>
             `
-          : argsSection;
+          : request.rule_context?.connection_note_review
+            ? this.renderNoteReview(storedArgs)
+            : argsSection;
     const overruling = this.canOverrule;
     const deadlineNotice = request.timeout_approval_notice
       ? html`<p role="status" data-testid="timeout-notice">
@@ -3192,9 +3233,11 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     const approval =
       request.status === 'pending'
         ? html`${
-            approvers.length
-              ? `${approvers.join(' or ')} can decide in Inbox.`
-              : 'Any approver can decide in Inbox.'
+            request.rule_context?.connection_note_review
+              ? 'Only a routed approver who can manage tools can decide this change.'
+              : approvers.length
+                ? `${approvers.join(' or ')} can decide in Inbox.`
+                : 'Any approver can decide in Inbox.'
           }${quorum}${
             countdown
               ? ` If nobody decides ${countdown.slice(countdown.lastIndexOf(' in ') + 1)}, ${timeout}.`
@@ -4055,6 +4098,43 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
       write: (config, revision) =>
         updateAgentGovernance(agentId, config, revision),
     });
+  }
+
+  /** Render the two complete texts, highlighting changes without parsing markup. */
+  private renderNoteReview(args: Record<string, unknown>) {
+    const { current_note: before, note: after, reason } = args;
+    if (
+      typeof before !== 'string' ||
+      typeof after !== 'string' ||
+      typeof reason !== 'string'
+    ) {
+      return html`<p>Full note unavailable. Do not approve this request.</p>`;
+    }
+    const lines = diffLines(
+      before ? toDiffLines(before) : [],
+      after ? toDiffLines(after) : []
+    );
+    const side = (current: boolean) =>
+      lines.map(({ type, text }) => {
+        const shown = visibleText(text);
+        if (type === 'context') return html`<span>${shown}</span>`;
+        if (current && type === 'removed') return html`<del>${shown}</del>`;
+        if (!current && type === 'added') return html`<ins>${shown}</ins>`;
+        return nothing;
+      });
+    return html`<section class="content-section note-review">
+      <h2>Note for all agents</h2>
+      <p>
+        Every agent in this account receives the new instructions on its next
+        connection.
+      </p>
+      <h3>Agent’s reason</h3>
+      <pre>${visibleText(reason)}</pre>
+      <h3>Current note</h3>
+      ${before ? html`<pre>${side(true)}</pre>` : 'No note set.'}
+      <h3>Proposed note</h3>
+      ${after ? html`<pre>${side(false)}</pre>` : 'Remove the note for all agents.'}
+    </section>`;
   }
 
   /**

@@ -196,9 +196,11 @@ def register_management_tools(mcp: DynamicFastMCP) -> None:
         """Read a filtered page of the account audit log."""
         return await _read("search_audit_log", filters, ctx)
 
+    from preloop.services.connection_note_tools import register_note_tools
     from preloop.services.policy_management_tools import register_policy_tools
 
     register_policy_tools(mcp)
+    register_note_tools(mcp)
 
     @mcp.tool()
     async def export_policy(ctx: Context | None = None) -> Any:
